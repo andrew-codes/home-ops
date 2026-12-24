@@ -16,8 +16,9 @@ name: "Run all tests"
 # file or tool its Nx inputs do not declare. Nx stores only a task that succeeded, so a pass
 # available for reuse has passed its audit, and a hit needs no audit. Only the steps that run
 # cacheable test targets get the token, and with it AUDIT_TEST_INPUTS=1, which is an Nx input, so an
-# audited result is keyed apart from an ordinary local one; a run with no token is not audited. The prepare step and the uncached targets (scripts and
-# windows-dev) set NX_NO_CLOUD, and so do the coverage uploads, which hold the Codecov token.
+# audited result is keyed apart from an ordinary local one; a run with no token is not audited.
+# The prepare step and the uncached targets (scripts, windows-dev and pve's bounded storage-guard
+# check) set NX_NO_CLOUD, and so do the coverage uploads, which hold the Codecov token.
 on:
   workflow_call:
     inputs:
@@ -119,8 +120,9 @@ jobs:
         env:
           NX_NO_CLOUD: "true"
       - name: Run pve and windows-dev tests
-        # Both run together and both results count. windows-dev's tests time out under strace, so
-        # they are not cached or audited and use no Nx Cloud, and the process does not get the token.
+        # All three run together and every result counts. windows-dev's tests and pve's bounded
+        # storage-guard check take too long under strace, so they are not cached or audited and
+        # use no Nx Cloud, and their processes do not get the token.
         run: |
           skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
           # Only a run that can use the cache is audited; the tokenless fallback just runs the tests.
@@ -128,8 +130,11 @@ jobs:
           status=0
           env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run windows-dev:test --excludeTaskDependencies &
           windows_dev=$!
+          env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run pve:test/bounded --excludeTaskDependencies &
+          pve_bounded=$!
           yarn nx run pve:test --excludeTaskDependencies $skip || status=1
           wait "$windows_dev" || status=1
+          wait "$pve_bounded" || status=1
           exit "$status"
         env:
           NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}

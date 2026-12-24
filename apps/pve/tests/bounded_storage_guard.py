@@ -14,6 +14,10 @@ storage port up (the approved plan for pve-next's storage port):
 
 The expected answer comes from the tree before the cycle (is the chip missing or reading
 all ones) and from the event, never from the guard's own state.
+
+It runs as the uncached pve:test/bounded, so its name keeps it out of pve:test's own discovery.
+Under the test input audit's trace its thousands of throwaway trees ran past 27 minutes and
+5 GB of trace, against 141 seconds without it, so it cannot be audited and cached.
 """
 
 import contextlib
