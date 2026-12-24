@@ -150,9 +150,14 @@ function Test-TailscaleAtLeastAvailableVersion {
     if ($installedOutput -notmatch '(?m)^\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$') { return $false }
     try { $installed = [version]$Matches[1] } catch { return $false }
 
-    $available = Invoke-Winget @('show', '--id', $Id, '--exact', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity')
-    if ($available.ExitCode -ne 0 -or $available.Output -notmatch '(?m)^\s*Version:\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$') { return $false }
-    try { return $installed -ge [version]$Matches[1] } catch { return $false }
+    $available = Invoke-Winget @('show', '--id', $Id, '--exact', '--source', 'winget', '--versions', '--accept-source-agreements', '--disable-interactivity')
+    if ($available.ExitCode -ne 0) { return $false }
+    $versions = @([regex]::Matches($available.Output, '(?m)^\s*(\d+\.\d+\.\d+(?:\.\d+)?)\s*$') | ForEach-Object {
+            try { [version]$_.Groups[1].Value } catch { }
+        })
+    if ($versions.Count -eq 0) { return $false }
+    $latest = $versions | Sort-Object -Descending | Select-Object -First 1
+    return $installed -ge $latest
 }
 
 function Install-WingetPackage {
@@ -210,28 +215,29 @@ function Install-WingetPackage {
     if ($verb -eq 'install') { Write-Log "  $Name ($Id): installing from $Source..." }
     $result = Invoke-Winget $arguments
 
-    if ($verb -eq 'upgrade') {
-        if ($result.ExitCode -eq $script:WingetNoApplicableUpdate) {
-            $current = $false
-            try { $current = Test-TailscaleAtLeastAvailableVersion -Id $Id } catch { $current = $false }
-            if ($current) {
-                Write-Log "  $Name ($Id): already current or newer"
-                return 'Present'
+    if ($UpgradeTailscale) {
+        if (-not (Test-WingetSuccess -ExitCode $result.ExitCode)) {
+            throw "winget $verb of $Name ($Id) failed with exit code $($result.ExitCode).`n$($result.Output)"
+        }
+        $noChange = $result.ExitCode -in @($script:WingetNoApplicableUpdate, $script:WingetPackageAlreadyInstalled)
+        if (-not $noChange) {
+            # Installer messages are localized; retain them without guessing their language.
+            $notice = "Tailscale winget $verb completed. Review its installer output for restart instructions: $($result.Output)"
+            if ($script:WingetRebootRequiredCodes -contains $result.ExitCode) {
+                $notice += ' A reboot is required to finish.'
             }
-            throw "winget could not upgrade $Name ($Id), and its installed version could not be confirmed current.`n$($result.Output)"
+            $script:Warnings.Add($notice)
         }
-        if ($result.ExitCode -ne 0 -and $script:WingetRebootRequiredCodes -notcontains $result.ExitCode) {
-            throw "winget upgrade of $Name ($Id) failed with exit code $($result.ExitCode).`n$($result.Output)"
+        $current = $false
+        try { $current = Test-TailscaleAtLeastAvailableVersion -Id $Id } catch { $current = $false }
+        if (-not $current) {
+            throw "winget $verb of $Name ($Id) did not establish a current installed version.`n$($result.Output)"
         }
-        if ($script:WingetRebootRequiredCodes -contains $result.ExitCode) {
-            Write-Log "  $Name ($Id): upgraded; the machine wants a reboot to finish"
+        if ($noChange) {
+            Write-Log "  $Name ($Id): already current or newer"
+            return 'Present'
         }
-        elseif ($result.Output -match '(?i)\b(reboot|restart)\b') {
-            Write-Log "  $Name ($Id): upgraded; winget reported: $($result.Output)"
-        }
-        else {
-            Write-Log "  $Name ($Id): upgraded"
-        }
+        Write-Log "  $Name ($Id): $verb completed"
         return 'Installed'
     }
 
