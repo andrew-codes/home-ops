@@ -1,0 +1,10 @@
+---
+# Ruby, for scripts/tests/tailscale-macos.test.sh. The script it tests runs on the MacBooks and
+# calls macOS's own /usr/bin/ruby, which is also where Ubuntu's package puts it, so a Ruby from
+# devtools or Nix would not do. NEEDRESTART_MODE is there for the reason powershell.yml gives.
+- name: Install Ruby
+  ansible.builtin.apt:
+    name: ruby
+    state: present
+  environment:
+    NEEDRESTART_MODE: l

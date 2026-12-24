@@ -24,6 +24,7 @@
     xrdp_keymap_dir: /etc/xrdp
     pam_keyring_module: /usr/lib/x86_64-linux-gnu/security/pam_gnome_keyring.so
     inotify_live_file: /proc/sys/fs/inotify/max_user_instances
+    ruby_program: /usr/bin/ruby
     # The mount and its settings come from vars/main.yml; the tests point them at stand-ins.
     ha_config_probe: "{{ ha_config_mount }}/.git/firstmate-verify-probe"
     infinitary_update_files:
@@ -387,6 +388,15 @@
       environment:
         PATH: "{{ devtools_path }}"
       register: powershell_version
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # By its path, because the MacBooks' Tailscale updater calls it by that path.
+    - name: Ask Ruby for its version as the admin user
+      ansible.builtin.command: "{{ ruby_program }} --version"
+      register: ruby_version
       become: false
       changed_when: false
       failed_when: false
@@ -803,6 +813,8 @@
             ok: "{{ (machine_facts.nix | default('no')) == 'yes' }}"
           - name: "PowerShell (pwsh) starts for {{ admin_username }}, for the gaming-pc tests"
             ok: "{{ powershell_version.rc | default(1) == 0 }}"
+          - name: "Ruby ({{ ruby_program }}) starts for {{ admin_username }}, for the MacBook Tailscale test"
+            ok: "{{ ruby_version.rc | default(1) == 0 }}"
           - name: "yarn starts for {{ admin_username }}, for the repository's tests"
             ok: "{{ yarn_version.rc | default(1) == 0 }}"
           - name: "the VM has {{ expected_cores }} CPUs"

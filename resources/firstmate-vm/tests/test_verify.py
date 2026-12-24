@@ -1,7 +1,7 @@
 """Runs src/deployment/verify.yml on localhost against stand-in system commands.
 
 The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`,
-`infinitary`, `infinitary-axi`, `sudo`, `unlock-keyring`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `yarn`, `gcx`) answer from a table, so the tests check the
+`infinitary`, `infinitary-axi`, `sudo`, `unlock-keyring`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `ruby`, `yarn`, `gcx`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
@@ -48,7 +48,7 @@ sys.exit(answer.get("rc", 0))
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "arping", "ssh", "secret-tool", "kubectl-keyring-credential", "gcx",
-    "devtools-gcx", "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn", "unlock-keyring", "otelcol-contrib",
+    "devtools-gcx", "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "ruby", "yarn", "unlock-keyring", "otelcol-contrib",
 )
 VARS_FILE = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
 PINNED_COLLECTOR = re.search(r'(?m)^otelcol_version: "(.+)"$', VARS_FILE).group(1)
@@ -172,6 +172,7 @@ HEALTHY = {
     "systemctl is-active " + MOUNT_UNIT: {"stdout": "active\n"},
     "findmnt -n -o FSTYPE --mountpoint": {"stdout": "autofs\ncifs\n"},
     "pwsh --version": {"stdout": "PowerShell 7.7.1\n"},
+    "ruby --version": {"stdout": "ruby 3.2.3 (2024-01-18 revision 52bb2ac0a6) [x86_64-linux-gnu]\n"},
     "yarn --version": {"stdout": "4.19.0\n"},
     # What Grafana 13.3.1 answers a Viewer token.
     "gcx api /api/org": {"stdout": '{"address":{"address1":"","address2":"","city":"","zipCode":"","state":"","country":""},"id":1,"name":"Main Org."}\n'},
@@ -343,6 +344,7 @@ class VerifyTests(unittest.TestCase):
                     "xsession_hook_file": str(self.hook),
                     "inotify_live_file": str(self.inotify_live),
                     "inotify_sysctl_file": str(self.inotify_drop_in),
+                    "ruby_program": str(self.root / "bin" / "ruby"),
                     "sesman_ini_file": str(self.sesman),
                     "xrdp_pam_file": str(self.pam),
                     "xrdp_ini_file": str(self.xrdp_ini),
@@ -656,6 +658,14 @@ class VerifyTests(unittest.TestCase):
     def test_reports_powershell_that_is_installed_but_does_not_start(self):
         self.answers["pwsh --version"] = {"rc": 134}
         self.only_failure("PowerShell (pwsh) starts")
+
+    def test_reports_ruby_missing(self):
+        self.remove_tool("ruby")
+        self.only_failure("Ruby (")
+
+    def test_reports_ruby_that_is_installed_but_does_not_start(self):
+        self.answers["ruby --version"] = {"rc": 127}
+        self.only_failure("Ruby (")
 
     def test_reports_yarn_missing(self):
         self.remove_tool("yarn")

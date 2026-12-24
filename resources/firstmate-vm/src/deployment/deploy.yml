@@ -73,7 +73,7 @@
         name: xrdp
         state: restarted
 
-# Yarn and PowerShell are for the repository's tests; the guest itself needs neither. They have
+# Yarn, Ruby and PowerShell are for the repository's tests; the guest itself needs none. They have
 # their own play so that a first deploy finishes everything above, devtools and the handlers
 # included, before it asks for their downloads. Later deploys do not have that for PowerShell:
 # Microsoft's source is registered by then, so the package list refresh in tasks/base.yml needs
@@ -93,6 +93,9 @@
     - name: Default Yarn
       ansible.builtin.import_tasks: tasks/yarn.yml
       when: devtools_enabled | bool
+
+    - name: Ruby
+      ansible.builtin.import_tasks: tasks/ruby.yml
 
     - name: Microsoft's apt repository, for PowerShell only
       ansible.builtin.import_tasks: tasks/powershell-repository.yml
