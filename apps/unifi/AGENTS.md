@@ -5,8 +5,8 @@ This project creates the storage VLAN on the UDM and assigns the storage ports, 
 They write to the live UDM with the captain's login, and a wrong port assignment or firewall policy can cut a link or open a runner network; a wrong reservation can move a hypervisor off the address its cluster recorded. The captain runs them. Even `probe`, `storage-plan`, `storage-verify` and the `runner-*` and `ci-*` read modes log in to the UDM, so leave those to the captain too. Validate with the tests only:
 
 ```bash
-nx run unifi:test
-nx run unifi-client:test
+yarn nx run unifi:test
+yarn nx run unifi-client:test
 ```
 
 # The Cable Gate Is A Hard Rule

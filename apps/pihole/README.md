@@ -2,20 +2,20 @@
 
 Two Pi-hole v6 instances serve the household's DNS: Pi-hole 1 (`pihole/ip`) is an LXC on Proxmox (`pve-next`) and
 Pi-hole 2 (`pihole2/ip`) is a container on the TrueNAS NAS, so losing `pve-next` does not take all DNS down. Provisioning Pi-hole 2 is
-`nx run pihole:provision-pihole2` (`pihole:provision` is [not safe to run yet](#pi-hole-1-terraform-piholeprovision)), configuration [`nx run pihole:deploy`](#deploy-nx-run-piholedeploy), DNS records `nx run pihole:dns-records`.
+`yarn nx run pihole:provision-pihole2` (`pihole:provision` is [not safe to run yet](#pi-hole-1-terraform-piholeprovision)), configuration [`yarn nx run pihole:deploy`](#deploy-yarn-nx-run-piholedeploy), DNS records `yarn nx run pihole:dns-records`.
 
 The Tailscale exit node LXC (`apps/tailscale`, 10.2.0.170, CT 20170 on node `pve-next`) resolves through both Pi-holes, so the phone
 keeps DNS when one Pi-hole is down: tailscaled forwards exit node clients' DNS through the LXC's OS resolver. A freshly
-provisioned exit node gets both resolvers from the `nameserver` variable, which `nx run tailscale:provision` builds from
+provisioned exit node gets both resolvers from the `nameserver` variable, which `yarn nx run tailscale:provision` builds from
 `pihole/ip` and `pihole2/ip`. Provision only creates a new container, so it cannot change the existing one. Change the
 existing exit node in place, with the commands in [apps/tailscale/README.md](../tailscale/README.md#changing-the-resolvers-of-the-existing-exit-node).
 
 The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops`
 vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
-## Deploy (`nx run pihole:deploy`)
+## Deploy (`yarn nx run pihole:deploy`)
 
-`nx run pihole:deploy` runs [`src/deployment/index.yml`](src/deployment/index.yml) on both Pi-holes (`pihole/ip`, `pihole2/ip`), then `pihole:deploy-observability`. The play is safe to run against a live Pi-hole, because the household's DNS is the Pi-hole. It first looks at each host (pre-flight) and prints what it found:
+`yarn nx run pihole:deploy` runs [`src/deployment/index.yml`](src/deployment/index.yml) on both Pi-holes (`pihole/ip`, `pihole2/ip`), then `pihole:deploy-observability`. The play is safe to run against a live Pi-hole, because the household's DNS is the Pi-hole. It first looks at each host (pre-flight) and prints what it found:
 
 | The host has                                                                           | The play                                                                                                                                                                |
 | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -73,15 +73,15 @@ The current `setupVars.conf` is saved first as `setupVars.conf.<id>.<date>~`. If
 
 ### Recovering a host a failed run left without DNS
 
-Run `nx run pihole:deploy` again: on a host with the `pihole` and `pihole-FTL` commands its first step enables and starts `pihole-FTL`. By hand, on the host: `systemctl enable --now pihole-FTL`, then `dig @127.0.0.1 example.com`. A `setupVars.conf` that a failed run of the old play rewrote is harmless once `pihole.toml` exists, and the play leaves it alone.
+Run `yarn nx run pihole:deploy` again: on a host with the `pihole` and `pihole-FTL` commands its first step enables and starts `pihole-FTL`. By hand, on the host: `systemctl enable --now pihole-FTL`, then `dig @127.0.0.1 example.com`. A `setupVars.conf` that a failed run of the old play rewrote is harmless once `pihole.toml` exists, and the play leaves it alone.
 
 ## Pi-hole 2 on TrueNAS
 
-`nx run pihole:provision-pihole2` runs the container play in
+`yarn nx run pihole:provision-pihole2` runs the container play in
 [`apps/truenas/src/containers`](../truenas/src/containers/index.yml) to create Pi-hole 2 on the NAS, then runs
-`nx run pihole:deploy`. It reads only `truenas/ip`, `truenas/username`, `pihole2/ip`, `pihole2/nic`, `unifi/ip` and the SSH public
+`yarn nx run pihole:deploy`. It reads only `truenas/ip`, `truenas/username`, `pihole2/ip`, `pihole2/nic`, `unifi/ip` and the SSH public
 keys, no Proxmox setting, and never runs Terraform.
-Each of `proxmox/ssh-key/public`, `dev/ssh-key/public` and `home-assistant/ssh-key-public` holds one public key per line ([`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); they are checked before anything is written, and a key two fields hold is authorized once. The play rewrites root's `authorized_keys` in the container's filesystem only while the container is stopped (a new one, or one you stopped), and leaves a running Pi-hole alone, so a key added later does not reach a running Pi-hole: add the line to `/root/.ssh/authorized_keys` there. Pi-hole 1 gets the same keys as one newline-joined Terraform string when its container is created; do not run `nx run pihole:provision` just to add a key, because the container can be replaced. Use it for the Pi-hole 2 migration.
+Each of `proxmox/ssh-key/public`, `dev/ssh-key/public` and `home-assistant/ssh-key-public` holds one public key per line ([`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); they are checked before anything is written, and a key two fields hold is authorized once. The play rewrites root's `authorized_keys` in the container's filesystem only while the container is stopped (a new one, or one you stopped), and leaves a running Pi-hole alone, so a key added later does not reach a running Pi-hole: add the line to `/root/.ssh/authorized_keys` there. Pi-hole 1 gets the same keys as one newline-joined Terraform string when its container is created; do not run `yarn nx run pihole:provision` just to add a key, because the container can be replaced. Use it for the Pi-hole 2 migration.
 
 Pi-hole 2 takes the address of the old Proxmox container (`pihole2/ip`), so nothing that points at it
 changes: clients, the Tailscale exit node's resolvers, the vmagent scrape and probe jobs and the alerts all use that address.
@@ -132,11 +132,11 @@ Do this from the captain's machine, not an agent session. Everything below write
 
 Before step 1, in the terminal you run every `nx` command from: `export OP_VAULT=<vault>`, because the `nx` commands read the 1Password vault from `OP_VAULT` and stop without it. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see that vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
-1. **Set `pihole2/nic`** in 1Password (see above), and check the NAS runs 27.0 (`nx run truenas:upgrade-check`).
+1. **Set `pihole2/nic`** in 1Password (see above), and check the NAS runs 27.0 (`yarn nx run truenas:upgrade-check`).
 2. **Only if a Pi-hole 2 runs on Proxmox, stop it and stop it autostarting**, so the address is free. The old container was destroyed on 2026-12-15, so there is one only after a [rollback](#rollback). Run `pct stop <vmid>` on `pve-next` (the vmid is `pihole2/ip` without its first octet, dots removed), or press Stop in the web interface. Then run `pct set <vmid> --onboot 0` on `pve-next`. Without this, that container autostarts when `pve-next` reboots (or if anyone starts it), and it would share `pihole2/ip` with the NAS container: a duplicate address that takes out half of DNS. If the container on the NAS is still there from before the rollback, turn its autostart on again (`midclt call container.update <id> '{"autostart": true}'` on the NAS), because the rollback turned it off and the play never changes the settings of an existing container. Undo the rollback's monitoring change too. Pi-hole 1 now answers all DNS alone. The alerts are per Pi-hole, so `PiholeDnsNotAnswering` and `PiholeHostDown` for `pihole-2` fire (critical), and `PiholeWebApiNotAnswering` (warning) after 10 minutes once it has been down for 2 and 3 minutes; silence them in Alertmanager first, or expect them until step 4 finishes.
 3. **Dry run (optional, read-only):** `ansible-playbook --check -i "<truenas/ip>," -e ansible_user=<user> -e container_name=pihole2 -e container_ip=<pihole2/ip> -e container_gateway=<unifi/ip> -e '{"container_ssh_keys":["<a public key>"]}' -e container_nic_attach=<nic> apps/truenas/src/containers/index.yml`.
-4. **Provision and deploy:** `OP_VAULT=<vault> nx run pihole:provision-pihole2`. It creates the container, waits for SSH, and runs the [deploy](#deploy-nx-run-piholedeploy) on both Pi-holes: it installs Pi-hole on the fresh Pi-hole 2 and leaves the working Pi-hole 1 as it is (no installer, no `setupVars.conf`, `pihole-FTL` kept running). Do not use `pihole:provision` for this, see below. To deploy again without provisioning: `nx run pihole:deploy`. Before the first run, check Pi-hole 1 answers (`dig @<pihole/ip> example.com`).
-5. **Set the home gateway names** on both Pi-holes: `nx run pihole:dns-records`. It writes the exact-name records for `ha`, `grafana`, `zwave`, `ps`, `nas`, `synology`, `homebox` and `c4` under `smith-simms.family` to `dns.hosts` on Pi-hole 1 and Pi-hole 2. **It replaces the whole record list on each Pi-hole**, so records added by hand in the web interface are overwritten (the previous list is printed first). A new Pi-hole 2 has none of these records until this step runs. If the terminal has `OP_SERVICE_ACCOUNT_TOKEN` set to a 1Password service token that cannot see the home-ops vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first. Then `nx run pihole:list-dns-records` should print the same list from both Pi-holes and report that they are identical.
+4. **Provision and deploy:** `OP_VAULT=<vault> yarn nx run pihole:provision-pihole2`. It creates the container, waits for SSH, and runs the [deploy](#deploy-yarn-nx-run-piholedeploy) on both Pi-holes: it installs Pi-hole on the fresh Pi-hole 2 and leaves the working Pi-hole 1 as it is (no installer, no `setupVars.conf`, `pihole-FTL` kept running). Do not use `pihole:provision` for this, see below. To deploy again without provisioning: `yarn nx run pihole:deploy`. Before the first run, check Pi-hole 1 answers (`dig @<pihole/ip> example.com`).
+5. **Set the home gateway names** on both Pi-holes: `yarn nx run pihole:dns-records`. It writes the exact-name records for `ha`, `grafana`, `zwave`, `ps`, `nas`, `synology`, `homebox` and `c4` under `smith-simms.family` to `dns.hosts` on Pi-hole 1 and Pi-hole 2. **It replaces the whole record list on each Pi-hole**, so records added by hand in the web interface are overwritten (the previous list is printed first). A new Pi-hole 2 has none of these records until this step runs. If the terminal has `OP_SERVICE_ACCOUNT_TOKEN` set to a 1Password service token that cannot see the home-ops vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first. Then `yarn nx run pihole:list-dns-records` should print the same list from both Pi-holes and report that they are identical.
 6. **Verify DNS from a client** (replace `<pihole2/ip>`):
    ```bash
    dig @<pihole2/ip> example.com +short       # answers
@@ -144,12 +144,12 @@ Before step 1, in the terminal you run every `nx` command from: `export OP_VAULT
    dig @<pihole1/ip> example.com +short       # Pi-hole 1 still answers
    dig @<pihole2/ip> c4.smith-simms.family +short   # a gateway name, from Pi-hole 2 (Pi-hole 1 the same)
    ```
-   Then check the `pihole-exporter`, `pihole-host`, `pihole-dns` and `pihole-web-api` targets are `up` for `pihole-2` and `probe_success{job="pihole-web-api"}` is 1 for it (a target can be up while the probe says the web API is down) in the vmagent targets page, the `Pi-hole` dashboard shows both, and `app_name:=pihole-FTL` lines for `hostname:pihole-2` arrive in VictoriaLogs. Run `nx run pve:deploy-guest-observability` once, so the OS logs of Pi-hole 2 carry the `pihole-2` name (it reaches the guest by address, not through Proxmox).
+   Then check the `pihole-exporter`, `pihole-host`, `pihole-dns` and `pihole-web-api` targets are `up` for `pihole-2` and `probe_success{job="pihole-web-api"}` is 1 for it (a target can be up while the probe says the web API is down) in the vmagent targets page, the `Pi-hole` dashboard shows both, and `app_name:=pihole-FTL` lines for `hostname:pihole-2` arrive in VictoriaLogs. Run `yarn nx run pve:deploy-guest-observability` once, so the OS logs of Pi-hole 2 carry the `pihole-2` name (it reaches the guest by address, not through Proxmox).
 7. **Failover test.** Stop the Pi-hole 1 container on `pve-next` and confirm a client resolves through Pi-hole 2 (`dig @<pihole2/ip> example.com`, and a phone or laptop with both resolvers still browses). The per-Pi-hole alerts for the stopped one will fire (as in step 2, including `PiholeWebApiNotAnswering` after 10 minutes); `ExitNodeDnsUnavailable` fires only if both are down. Start Pi-hole 1 again. Then the reverse: stop the Pi-hole 2 container in the NAS web interface (Containers) and confirm Pi-hole 1 alone answers, then start it.
 
 ### Pi-hole 1 Terraform (`pihole:provision`)
 
-`nx run pihole:provision` still creates Pi-hole 1 with Terraform (`src/provision`), then runs the same Pi-hole 2 step as `provision-pihole2`, then deploys. **It is not safe to run yet**, for two reasons:
+`yarn nx run pihole:provision` still creates Pi-hole 1 with Terraform (`src/provision`), then runs the same Pi-hole 2 step as `provision-pihole2`, then deploys. **It is not safe to run yet**, for two reasons:
 
 1. It reads `proxmox/host/pve`, `proxmox/username` and `proxmox/password`, which are the old Proxmox host's values, but Pi-hole 1 now lives on `pve-next`. Run against them, the apply fails with `api error: code: 401 message: authentication failure` (provider `telmate/proxmox`, `provision.tf` line 12).
 2. Pi-hole 1 on `pve-next` was restored from a PBS backup, not created by Terraform. An apply would try to create a container whose vmid already exists, and the Terraform state (key `pihole/terraform.tfstate` of the shared bucket) knows nothing about it.
@@ -160,7 +160,7 @@ The script has no guard: it does not check which host `proxmox/host/pve` names o
 
 The old Pi-hole 2 container on Proxmox is gone: it was destroyed on 2026-12-15. There are two ways back.
 
-**Only the container on the NAS is broken.** Make it again. First check Pi-hole 1 answers, because it serves all DNS alone until the new one is up: `dig @<pihole/ip> example.com +short`. Delete the container in the NAS web interface (Containers). Then run `nx run pihole:provision-pihole2`, `nx run pihole:dns-records` and `nx run pve:deploy-guest-observability`. Its settings come from this repo; the query history is lost.
+**Only the container on the NAS is broken.** Make it again. First check Pi-hole 1 answers, because it serves all DNS alone until the new one is up: `dig @<pihole/ip> example.com +short`. Delete the container in the NAS web interface (Containers). Then run `yarn nx run pihole:provision-pihole2`, `yarn nx run pihole:dns-records` and `yarn nx run pve:deploy-guest-observability`. Its settings come from this repo; the query history is lost.
 
 **Pi-hole 2 has to leave the NAS.** Restore the old container from its last backup, made on 2026-12-14, onto `pve-next`. It holds Pi-hole as it was when the container was stopped on 2026-12-10. The vmid is `pihole2/ip` without its first octet, dots removed. Run the `pvesm` and `pct` commands as root on `pve-next`. Leave the container on the NAS running until step 4.
 
@@ -171,7 +171,7 @@ The old Pi-hole 2 container on Proxmox is gone: it was destroyed on 2026-12-15. 
 5. Start the restored container: `pct start <vmid>`. Check it answers: `dig @<pihole2/ip> example.com +short`. If it does not, repeat the check for two minutes: a computer that just used the address still sends to the old container until its ARP entry expires.
    - If it answers, swap the autostart: `pct set <vmid> --onboot 1`, and on the NAS `midclt call container.update <id> '{"autostart": false}'` (or the web interface). With autostart still on, the NAS starts its container at its next boot, and two hosts share `pihole2/ip`.
    - If it still does not answer, run `pct stop <vmid>`, then start the container on the NAS again in the web interface, or with `midclt call container.start <id>`. No autostart setting has changed yet, so there is nothing else to put back.
-6. Bring its settings up to date: `nx run pihole:deploy`, `nx run pihole:dns-records` and `nx run pve:deploy-guest-observability`.
+6. Bring its settings up to date: `yarn nx run pihole:deploy`, `yarn nx run pihole:dns-records` and `yarn nx run pve:deploy-guest-observability`.
 7. Change the monitoring in this repo. Pi-hole 2's CPU comes from the NAS's container series, which have stopped: point `PiholeHighLoad` and the `Pi-hole` dashboard at Proxmox's `host="pihole2"` series, as for Pi-hole 1. Take the vmid out of the three backup rules in [`pbs-vmrules.yaml`](../../deployments/production/alerting/pbs-vmrules.yaml), or nothing alerts when a backup of the restored container fails. The address is the same, so the scrape jobs, probes and other alerts keep working.
 
 Nothing in the repo deletes either container. Terraform does not manage the Proxmox one: `provision.tf` has a `removed` block with `destroy = false`, so an apply never stops or deletes it.
@@ -180,11 +180,11 @@ The Proxmox commands were run on a disposable Proxmox VE 9 host with a small tes
 
 ### The NAS rebooting takes Pi-hole 2 down
 
-The container starts on boot (`autostart`), but while the NAS reboots (`nx run truenas:upgrade`, a power cut) Pi-hole 2 does not answer for several minutes. Pi-hole 1 on `pve-next` answers alone meanwhile, so DNS stays up as long as `pve-next` does. Before an upgrade or planned reboot of either host, check the other Pi-hole answers (`dig @<other ip> example.com`), and never reboot both hosts at once. After the NAS is back, check `dig @<pihole2/ip> example.com` before touching `pve-next`. The NAS upgrade play does not check this for you.
+The container starts on boot (`autostart`), but while the NAS reboots (`yarn nx run truenas:upgrade`, a power cut) Pi-hole 2 does not answer for several minutes. Pi-hole 1 on `pve-next` answers alone meanwhile, so DNS stays up as long as `pve-next` does. Before an upgrade or planned reboot of either host, check the other Pi-hole answers (`dig @<other ip> example.com`), and never reboot both hosts at once. After the NAS is back, check `dig @<pihole2/ip> example.com` before touching `pve-next`. The NAS upgrade play does not check this for you.
 
 ### What was and was not confirmed
 
-The API shape comes from the TrueNAS 27.0 API reference ([container.create](https://api.truenas.com/v27.0/api_methods_container.create.html), `container.device.*`, `container.pool_choices`, `container.image.query_registry`) and the [containers documentation](https://www.truenas.com/docs/scale/containers/containers/). **Nothing has run on the NAS, Proxmox or the Pi-holes** (agents may not). The play is exercised against a stand-in `midclt` in `nx test truenas` and syntax-checked.
+The API shape comes from the TrueNAS 27.0 API reference ([container.create](https://api.truenas.com/v27.0/api_methods_container.create.html), `container.device.*`, `container.pool_choices`, `container.image.query_registry`) and the [containers documentation](https://www.truenas.com/docs/scale/containers/containers/). **Nothing has run on the NAS, Proxmox or the Pi-holes** (agents may not). The play is exercised against a stand-in `midclt` in `yarn nx test truenas` and syntax-checked.
 
 Confirmed from the documentation: `container.create` is a job that takes `name`, `pool`, `image {name, version}`, `memory` (MiB), `autostart`; a NIC is added with `container.device.create` and `{"dtype": "NIC", "type": "VIRTIO", "nic_attach": ...}`; `container.start` takes the container id; the image comes from `container.image.query_registry`, whose entries are `{name, versions: [{version}]}`; the play passes the matched entry's `name` and the chosen `version` to `container.create` unchanged. The image name and timestamp versions were confirmed against the real NAS registry output (`debian:trixie:amd64:default`). A NIC device takes the interface name from either list of `container.device.nic_attach_choices` (`BRIDGE` or `MACVLAN`) in `nic_attach`; the `type` field is the virtual controller (`VIRTIO`), not the attach kind.
 
@@ -199,7 +199,7 @@ Not confirmed on the host, so check these on the first run:
 
 Not confirmed for the deploy play, because nothing has run on the Pi-holes (the stand-in tests use the commands' documented behaviour): that `pihole-FTL --config <key>` prints the bare value of a leaf key the play compares against (the play also accepts a `key = value` line, as FTL prints for a table; any other form makes the play set the value again, which restarts FTL's resolver once, but it does not fail), that `/usr/local/bin` is on the `PATH` of the SSH session (the play adds it), and that the v6.0.4 installer finishes on Debian 13 after the OS check is skipped (its dependency step did, in the captain's run).
 
-**Manual fallback** when the host cannot seed the guest: in the NAS web interface open Containers, Pi-hole 2, Shell, and give the guest the address `pihole2/ip`, the gateway, and `/root/.ssh/authorized_keys` with the public keys of `proxmox/ssh-key/public`, `dev/ssh-key/public` and `home-assistant/ssh-key-public`; enable `ssh`; then run `nx run pihole:deploy`. When only the packages are the problem, install them by hand in the same shell: `apt-get update && apt-get install -y openssh-server python3 sudo ca-certificates iproute2` (the container needs working DNS first), then `systemctl enable --now ssh`. Run the play with `-e container_seed_guest=false` so it only creates the container and NIC.
+**Manual fallback** when the host cannot seed the guest: in the NAS web interface open Containers, Pi-hole 2, Shell, and give the guest the address `pihole2/ip`, the gateway, and `/root/.ssh/authorized_keys` with the public keys of `proxmox/ssh-key/public`, `dev/ssh-key/public` and `home-assistant/ssh-key-public`; enable `ssh`; then run `yarn nx run pihole:deploy`. When only the packages are the problem, install them by hand in the same shell: `apt-get update && apt-get install -y openssh-server python3 sudo ca-certificates iproute2` (the container needs working DNS first), then `systemctl enable --now ssh`. Run the play with `-e container_seed_guest=false` so it only creates the container and NIC.
 
 ## Observability
 
@@ -262,10 +262,10 @@ rsyslog ruleset, so they do not also fill `/var/log/syslog` on the Pi-hole.
    `pihole2-sealed.yaml` and adds them to that directory's `kustomization.yaml`. Commit the two new files and the
    kustomization change. Both Pi-holes use the one web password, the same one `deploy.ts` sets.
 
-2. **Deploy to the hosts.** `nx run pihole:deploy-observability` installs `prometheus-node-exporter` (and masks the ipmitool timer of its collectors, which fails in these containers) and the rsyslog
+2. **Deploy to the hosts.** `yarn nx run pihole:deploy-observability` installs `prometheus-node-exporter` (and masks the ipmitool timer of its collectors, which fails in these containers) and the rsyslog
    forwarding of the two log files on both Pi-holes. It does not touch Pi-hole's configuration or need its password, and
-   it is safe to run again. `nx run pihole:deploy` runs it as its last step. The Pi-hole hosts' OS logs need
-   `nx run pve:deploy-guest-observability` to have run once, which sets the `pihole-1` and `pihole-2` host names the log
+   it is safe to run again. `yarn nx run pihole:deploy` runs it as its last step. The Pi-hole hosts' OS logs need
+   `yarn nx run pve:deploy-guest-observability` to have run once, which sets the `pihole-1` and `pihole-2` host names the log
    files reuse.
 3. **Restart vmagent** (delete its pod in the `default` namespace and let the Deployment recreate it)
    after the secrets exist. vmagent reads `PIHOLE_1_IP` and `PIHOLE_2_IP` from its environment at startup, and the secret
@@ -279,6 +279,6 @@ Pi-hole web password, which the exporter holds only in its pod environment.
 
 ### Tests
 
-`nx test pihole` runs Jest for the DNS records, the deploy play (`src/__tests__/deployment.test.ts` runs the real `src/deployment/index.yml` against stand-in `pihole`, `pihole-FTL`, `systemctl`, `sqlite3` and installer commands: the installer is not run and `setupVars.conf` is not written on a host that has Pi-hole, `pihole-FTL` is left running when a step fails, a fresh Debian 13 host needs the skip variable; needs `ansible-playbook`) and, through `scripts/test-rules.sh`, the `vmalert-tool` tests for the alert
+`yarn nx test pihole` runs Jest for the DNS records, the deploy play (`src/__tests__/deployment.test.ts` runs the real `src/deployment/index.yml` against stand-in `pihole`, `pihole-FTL`, `systemctl`, `sqlite3` and installer commands: the installer is not run and `setupVars.conf` is not written on a host that has Pi-hole, `pihole-FTL` is left running when a step fails, a fresh Debian 13 host needs the skip variable; needs `ansible-playbook`) and, through `scripts/test-rules.sh`, the `vmalert-tool` tests for the alert
 rules in `tests/pihole-rules.test.yaml`, and, through `scripts/test-scrape.sh`, the `pihole-host` and `pihole-dns` jobs in vmagent
-with each Pi-hole's address set, unset and empty, which must scrape or probe only a set address (both need Docker). `nx lint pihole` checks every playbook's syntax.
+with each Pi-hole's address set, unset and empty, which must scrape or probe only a set address (both need Docker). `yarn nx lint pihole` checks every playbook's syntax.

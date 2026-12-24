@@ -23,10 +23,10 @@ Everything is found by name or by switch MAC, never by position. Names that are 
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
-OP_VAULT=<vault> nx run unifi:probe          # read-only: switches, ports, free ports, link speeds, profiles
-OP_VAULT=<vault> nx run unifi:storage-plan   # read-only: what would change, what is held
-OP_VAULT=<vault> UNIFI_STORAGE=apply nx run unifi:storage-apply
-OP_VAULT=<vault> nx run unifi:storage-verify # read-only PASS/FAIL
+OP_VAULT=<vault> yarn nx run unifi:probe          # read-only: switches, ports, free ports, link speeds, profiles
+OP_VAULT=<vault> yarn nx run unifi:storage-plan   # read-only: what would change, what is held
+OP_VAULT=<vault> UNIFI_STORAGE=apply yarn nx run unifi:storage-apply
+OP_VAULT=<vault> yarn nx run unifi:storage-verify # read-only PASS/FAIL
 ```
 
 Without `UNIFI_STORAGE=apply`, `storage-apply` only prints the plan and says `HELD`. `UNIFI_STORAGE=remove` takes the setup out again (see [Rollback](#rollback)).
@@ -35,7 +35,7 @@ Credentials come from the 1Password item `unifi` (`ip`, `username`, `password`),
 
 ### Pin the certificate
 
-The UDM serves a self-signed certificate. The reservation commands (`node-address-apply` and the cluster check) trust it only by the SHA-256 fingerprint saved in 1Password, item `unifi`, field `tls-fingerprint`, copied from the certificate page of the controller itself; a fingerprint that the tool reads from the network is never a source. They refuse an empty or malformed field, and refuse a `UNIFI_TLS_FINGERPRINT` that differs from the saved one. The storage and runner commands accept `UNIFI_TLS_FINGERPRINT` alone: without it the connection is accepted as it is and each run logs a warning. Read the certificate's fingerprint without logging in, with `openssl s_client -connect <controller>:443 </dev/null | openssl x509 -noout -fingerprint -sha256`, and compare it with the certificate page of the controller itself before you save or export it: a changed certificate then stops the run. `nx run unifi:probe` logs in with the controller's credentials, so run it only with the pin already set; it does not find the first pin. A pin that is not 64 hex characters is rejected at start-up, not ignored.
+The UDM serves a self-signed certificate. The reservation commands (`node-address-apply` and the cluster check) trust it only by the SHA-256 fingerprint saved in 1Password, item `unifi`, field `tls-fingerprint`, copied from the certificate page of the controller itself; a fingerprint that the tool reads from the network is never a source. They refuse an empty or malformed field, and refuse a `UNIFI_TLS_FINGERPRINT` that differs from the saved one. The storage and runner commands accept `UNIFI_TLS_FINGERPRINT` alone: without it the connection is accepted as it is and each run logs a warning. Read the certificate's fingerprint without logging in, with `openssl s_client -connect <controller>:443 </dev/null | openssl x509 -noout -fingerprint -sha256`, and compare it with the certificate page of the controller itself before you save or export it: a changed certificate then stops the run. `yarn nx run unifi:probe` logs in with the controller's credentials, so run it only with the pin already set; it does not find the first pin. A pin that is not 64 hex characters is rejected at start-up, not ignored.
 
 ## Two phases, and the cables
 
@@ -51,13 +51,13 @@ One FAIL changes no port at all. The two ports go in together.
 
 ```bash
 # after plugging the cables in:
-OP_VAULT=<vault> nx run unifi:storage-plan    # read the port precheck first
-OP_VAULT=<vault> UNIFI_STORAGE=apply STORAGE_LINKS_CABLED=confirmed nx run unifi:storage-apply
+OP_VAULT=<vault> yarn nx run unifi:storage-plan  # read the port precheck first
+OP_VAULT=<vault> UNIFI_STORAGE=apply STORAGE_LINKS_CABLED=confirmed yarn nx run unifi:storage-apply
 ```
 
 ### Choosing the ports
 
-`ports.json` names both ends from the output of `nx run unifi:probe`, which lists every switch with its MAC, model, and for each port the link state, speed, media, profile and clients, and marks ports that are down and unused with `FREE`. Set `UNIFI_PROBE_SWITCH_MAC=<mac>` to print one switch only. The entries were picked on 2026-12-15 from the probe's output: the NAS's second port and the pve-next spare port, both on the same USW Flex Mini switch. Each port was matched by the hardware address the controller reported behind it, not by its position in the list. A port must never be picked by a guess: a wrong one cuts off whatever uses it.
+`ports.json` names both ends from the output of `yarn nx run unifi:probe`, which lists every switch with its MAC, model, and for each port the link state, speed, media, profile and clients, and marks ports that are down and unused with `FREE`. Set `UNIFI_PROBE_SWITCH_MAC=<mac>` to print one switch only. The entries were picked on 2026-12-15 from the probe's output: the NAS's second port and the pve-next spare port, both on the same USW Flex Mini switch. Each port was matched by the hardware address the controller reported behind it, not by its position in the list. A port must never be picked by a guess: a wrong one cuts off whatever uses it.
 
 The USW Flex Mini is reported to support port-based VLANs only, so it was an open question whether it takes a custom port profile such as `Storage access`. The storage network setup showed that it does. After the setup assigned the profile to both storage ports, the two storage ends reached each other: `resource-k8s:storage-network/verify` passed its ping from the node to the NAS. Neither storage port's hardware address answered an ARP request sent on the main network, but the NAS's second port had answered the same request before the assignment. Since the cutover on 2026-12-17, every iSCSI volume of the cluster runs over VLAN 20 on these two ports. The setup kept no reading of the switch's own VLAN table, so this proof comes from what the ports did.
 
@@ -84,7 +84,7 @@ PASS or FAIL for: the network exists, is `vlan-only` on VLAN 20, is enabled and 
 ## Rollback
 
 ```bash
-OP_VAULT=<vault> UNIFI_STORAGE=remove nx run unifi:storage-apply
+OP_VAULT=<vault> UNIFI_STORAGE=remove yarn nx run unifi:storage-apply
 ```
 
 It puts every port that has the `Storage access` profile back on `All` (an override that only carried the profile is dropped), deletes the profile, and deletes the network unless something else still uses it. On a controller with no profile named `All`, which the 2026-12-15 probe found, the profile is removed from the port's override instead, and the port keeps its other settings. It reports what it kept. Unplugging a cable needs nothing in UniFi.
@@ -186,7 +186,7 @@ If the Mac cannot be reached over SSH, or `RUNNER_MAC_SSH` is not set, the run f
 ### Rollback
 
 ```bash
-OP_VAULT='<vault>' RUNNER_MAC_STOPPED=confirmed UNIFI_RUNNER=remove nx run unifi:runner-apply
+OP_VAULT='<vault>' RUNNER_MAC_STOPPED=confirmed UNIFI_RUNNER=remove yarn nx run unifi:runner-apply
 ```
 
 Stop the runner on the Mac and unplug it or turn it off first. While a port still holds the profile, the rollback refuses without `RUNNER_MAC_STOPPED=confirmed` and writes nothing. It then re-reads each switch and releases only the port listed in `src/runner/ports.json` that holds the profile, keeping the port's name and other settings. It puts the port back on `All`, or, on a controller with no profile named `All`, clears only the runner profile from it. If a port holds the profile and `ports.json` is empty, it refuses. Any other port that holds the profile keeps it, and with it the firewall. It deletes the `Runner network - ...` policies, the profile, the network and then the zone only when no port still has the profile, no other profile uses the network and no client is on `192.168.40.0/24`; otherwise the firewall stays. It deletes only policies it recognises as its own and leaves each return rule to the router, refuses to go on when one of our names is listed twice, and keeps a zone that does not hold exactly the runner network. Before it releases a port or deletes anything, it checks every policy under our name prefix: one that is not exactly ours (our name, our action and our zone at both ends), or a name listed twice, stops the rollback with nothing changed. It also needs the switch to show no link on the Mac's port, as well as `RUNNER_MAC_STOPPED=confirmed`. A policy of someone else, not a controller default, that refers to the runner zone keeps the zone, the network, the profile and our policies, with a KEPT line. The [CI network](#ci-network)'s blocks are such policies: take the CI network out first to remove the runner firewall too. The port is released either way, so a repair works without that. A network named `Runners` that is not on VLAN 40 with `192.168.40.1/24` is kept, and so is anything else that is not ours.
@@ -307,7 +307,7 @@ and does not follow a new DHCP lease. Each node keeps DHCP, so the router must h
 
 ```bash
 # Reads and prints the plan; writes only with UNIFI_NODE_ADDRESS=apply. The pin is required: see the controller certificate section above.
-UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops nx run unifi:node-address-apply
+UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops yarn nx run unifi:node-address-apply
 ```
 
 It reads the addresses from the `pve-next` item (`host`) and from `PVE_NODE`'s item (default `pve-node-2`: `hostname`, `host`)
@@ -315,7 +315,7 @@ and nothing about them is written in this repository. For each node it finds the
 name (the controller's name or the host name the node sent to DHCP), so the node must have been on the network once. It refuses,
 and writes nothing, when an address is not a canonical dotted IPv4 address (a zero-padded octet such as `192.0.2.06` is refused) or both nodes have the same one, when no client or several have that name, when the address is outside every network of the controller,
 or when another client holds it or is using it now. It writes `use_fixedip`, `fixed_ip` and `network_id` of that client only,
-on Network 11.x only, then reads the reservations back. Run it before `nx run pve:cluster-check`, which reads the same
+on Network 11.x only, then reads the reservations back. Run it before `yarn nx run pve:cluster-check`, which reads the same
 reservations (read-only) and compares each MAC with the node's bridge.
 
 Rollback: in the controller, clear "Fixed IP address" on the client. The node keeps its lease until it expires.
@@ -324,4 +324,4 @@ Rollback: in the controller, clear "Fixed IP address" on the client. The node ke
 
 The storage network plan has four parts: this project (VLAN and ports), `apps/truenas` (NIC 2 address, portal and target limits), `apps/pve` and `resources/k8s` (the `vmbr1` bridge, the second vNIC and the guest network), and `infrastructure/base/truenas-csi` (the portal switch and the workload cutover). Every step that needs a cable in a port is gated on `STORAGE_LINKS_CABLED=confirmed` in every project; the storage network's cables are in and in use.
 
-Tests: `nx run unifi:test` and `nx run unifi-client:test`. They need no controller.
+Tests: `yarn nx run unifi:test` and `yarn nx run unifi-client:test`. They need no controller.

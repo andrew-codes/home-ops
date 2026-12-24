@@ -67,10 +67,10 @@ The VM id is `30000` ([`scripts/vm.ts`](scripts/vm.ts)), outside the ranges the 
 **Neither `provision` nor `finish-install` restarts the running VM.** `provision.tf` sets `automatic_reboot = false`,
 because the provider would otherwise restart the VM to apply a setting, and unsaved work would be lost.
 
-1. Change [`provision.tf`](src/provision/provision.tf), then run `OP_VAULT=home-ops nx run windows-dev:plan`. It
+1. Change [`provision.tf`](src/provision/provision.tf), then run `OP_VAULT=home-ops yarn nx run windows-dev:plan`. It
    changes nothing and prints each planned change. It must say `proxmox_vm_qemu.windows_dev update`, never create,
    delete or replace. If it says anything else, stop. `finish-install` applies its plan without printing it first.
-2. Run `OP_VAULT=home-ops nx run windows-dev:finish-install`.
+2. Run `OP_VAULT=home-ops yarn nx run windows-dev:finish-install`.
    Do not use `provision` on an installed VM. It builds the autounattend ISO again and adds the install media to the VM's
    settings. If you ran it, `finish-install` takes both back.
 3. A setting that needs a restart, such as the memory, the cores or an ISO, stays pending. The run succeeds and the VM
@@ -337,7 +337,7 @@ The guest GPU check runs after the same reboot, so a Code 43 caused by Hyper-V's
 ## Infinitary
 
 windows-dev runs tasks for the first mate on firstmate-vm that need Windows. `deploy` (or
-`OP_VAULT=home-ops nx run windows-dev:deploy-infinitary`, which runs only these steps) sets it up
+`OP_VAULT=home-ops yarn nx run windows-dev:deploy-infinitary`, which runs only these steps) sets it up
 for the user `windows-dev/username`:
 
 - **Install.** [`infinitary.ps1`](src/deployment/files/infinitary.ps1), copied to
@@ -408,7 +408,7 @@ ssh <username>@<ip> 'Get-ScheduledTaskInfo "home-ops Infinitary update"'
 
 ## Tailscale
 
-`deploy` (or `OP_VAULT=home-ops nx run windows-dev:deploy-tailscale`, which runs only this step) puts
+`deploy` (or `OP_VAULT=home-ops yarn nx run windows-dev:deploy-tailscale`, which runs only this step) puts
 windows-dev on the tailnet as `windows-dev`
 ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml), [`tailscale.ps1`](src/deployment/files/tailscale.ps1)):
 
@@ -483,7 +483,7 @@ the whole OpenSSH key file (`ssh-keygen -t ed25519 -N ""`, no passphrase). `depl
 [Infinitary](#infinitary). Never print it. Its public half is the signing key to register on GitHub.
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
-`root@pam`, the same account `nx run pve:deploy` uses; the old host's `proxmox/*` entries are
+`root@pam`, the same account `yarn nx run pve:deploy` uses; the old host's `proxmox/*` entries are
 not used), and `tailscale/auth-key` (see [Tailscale](#tailscale)).
 
 ## Using it
@@ -494,28 +494,28 @@ the machine that runs it, and the host prepared as below.
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault,
 run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
-1. **Prepare the host** (`nx run pve:deploy-gpu`, then reboot from the console and
-   `nx run pve:verify-gpu`) - see [apps/pve](../../apps/pve/README.md#running-the-gpu-preparation)
+1. **Prepare the host** (`yarn nx run pve:deploy-gpu`, then reboot from the console and
+   `yarn nx run pve:verify-gpu`) - see [apps/pve](../../apps/pve/README.md#running-the-gpu-preparation)
    and its [verification steps](../../apps/pve/README.md#verify-after-the-reboot). `provision`
    refuses to go on until the card is bound to `vfio-pci` in a group of its own.
 2. **Create the `windows-dev` 1Password item.**
-3. `OP_VAULT=home-ops nx run windows-dev:provision` creates the VM and starts the install.
+3. `OP_VAULT=home-ops yarn nx run windows-dev:provision` creates the VM and starts the install.
 4. Watch the install in the Proxmox console. It restarts a few times and ends on the desktop.
    Wait until the first-logon scripts are done (`C:\Windows\Temp\windows-dev-enable-ssh.log` ends
    with `DONE`, and the guest tools are installed) before you go on: the scripts run from the
    ISOs, and the reboot in step 6 kills a script that is still running.
-5. `OP_VAULT=home-ops nx run windows-dev:finish-install` takes the ISOs out of the VM's settings,
+5. `OP_VAULT=home-ops yarn nx run windows-dev:finish-install` takes the ISOs out of the VM's settings,
    turns the guest agent on there and deletes the autounattend ISO.
 6. Press **Reboot** on the VM in Proxmox. `finish-install` does not restart the VM. Until this reboot the
    ISOs stay attached, Windows can still read the deleted autounattend ISO with the account password,
    and the guest agent does not answer.
 7. Reserve an address for the VM, put it in `windows-dev/ip`, and run
-   `OP_VAULT=home-ops nx run windows-dev:deploy`.
+   `OP_VAULT=home-ops yarn nx run windows-dev:deploy`.
 
 `deploy` makes sure SSH is up itself. It first probes a login with the `windows-dev/public` key
 (read-only: it runs `exit`, trusts no host key). When that works, nothing else happens and the guest
 is not touched. When it does not (no SSH server, a first logon that did not finish, a missing key),
-`deploy` runs the same idempotent step as `nx run windows-dev:enable-ssh` on `pve-next` through the
+`deploy` runs the same idempotent step as `yarn nx run windows-dev:enable-ssh` on `pve-next` through the
 guest agent. It waits up to 5 minutes for the agent, up to 15 minutes for the setup script to end and
 then up to 2 minutes for port 22, and fails with an error naming the guest log if a wait runs out. Only
 then does it run the play. SSH never uses the password.
@@ -592,7 +592,7 @@ not hold it. If the bucket's key is empty, Terraform would plan to create the VM
 
 Do not import the VM to rebuild a lost state: importing it has not been tried here, and a failed import would leave a state
 that plans a replacement. Restore the previous version of the key in the Backblaze web page instead.
-Run `nx run windows-dev:plan` to check the state against the running VM: it must not say create, delete or replace.
+Run `yarn nx run windows-dev:plan` to check the state against the running VM: it must not say create, delete or replace.
 
 ## Host readiness plan
 
@@ -628,9 +628,9 @@ pvesh get /cluster/mapping/pci                  # existing mappings
    from `lspci` at run time), then `update-initramfs -u -k all` and the boot entries refreshed.
 4. A reboot, from the console.
 
-`nx run pve:deploy-gpu` runs only that GPU part (read-only pre-check first, no reboot), without the
-network, storage and backup steps of `nx run pve:deploy`; run it with console access. Afterwards,
-reboot from the console and run `nx run pve:verify-gpu`. See
+`yarn nx run pve:deploy-gpu` runs only that GPU part (read-only pre-check first, no reboot), without the
+network, storage and backup steps of `yarn nx run pve:deploy`; run it with console access. Afterwards,
+reboot from the console and run `yarn nx run pve:verify-gpu`. See
 [apps/pve](../../apps/pve/README.md#running-the-gpu-preparation).
 
 **Risks**
@@ -668,7 +668,7 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
   to every profile and then connects to port 22 from `pve-next`; when that fails it prints the
   rule's profile and the network category. On a VM set up before this fix, run
   `ssh root@10.0.207.204 qm guest exec 30000 -- powershell -NoProfile -Command Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Profile Any`.
-  `OP_VAULT=home-ops nx run windows-dev:enable-ssh` still runs the repair on its own. Either way it runs `enable-ssh.ps1` in the guest
+  `OP_VAULT=home-ops yarn nx run windows-dev:enable-ssh` still runs the repair on its own. Either way it runs `enable-ssh.ps1` in the guest
   through the guest agent, authorizing every key of `windows-dev/public`.
 - **`qga command '...' failed - got timeout`.** Proxmox opens a new connection to the guest agent for every
   call, and Windows sometimes loses the answer to the first request on it, although the agent did the work.
@@ -679,7 +679,7 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
   answers or 15 minutes are over. It succeeds only when that run's script ended with exit code 0. You can
   stop it and run it again at any time: the new run waits for a script that is still going, then runs its own.
 - **A key added to `windows-dev/public` after the install.** The first-logon script only runs once, at install, so
-  the autounattend ISO is not a backfill. On a healthy VM run `OP_VAULT=home-ops nx run windows-dev:enable-ssh`: it adds every listed key that `administrators_authorized_keys` lacks and leaves the keys and permissions already there alone (a key removed from the field stays on the guest until you delete its line), then restarts sshd, without reinstalling Windows. The script exits non-zero, and so does the target, when it cannot write the keys or read them back. It needs the guest agent to answer.
+  the autounattend ISO is not a backfill. On a healthy VM run `OP_VAULT=home-ops yarn nx run windows-dev:enable-ssh`: it adds every listed key that `administrators_authorized_keys` lacks and leaves the keys and permissions already there alone (a key removed from the field stays on the guest until you delete its line), then restarts sshd, without reinstalling Windows. The script exits non-zero, and so does the target, when it cannot write the keys or read them back. It needs the guest agent to answer.
 - **`provision` stops at the nested virtualization check, or `deploy` fails at the Hyper-V
   features or check.** See [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization).
 - **`provision` stops at the card check.** It lists why: a host driver on the card, another
@@ -690,7 +690,7 @@ removed as described under [If it goes wrong](#if-it-goes-wrong).
 or device was found`.** The key press missed the prompt (or the VM was created by an older
   `provision`). With the VM still attached to the install media, run `qm reset 30000` on
   `pve-next` and press any key from the console within a few seconds, or stop the VM
-  (`qm stop 30000`) and run `OP_VAULT=home-ops nx run windows-dev:provision` again, which
+  (`qm stop 30000`) and run `OP_VAULT=home-ops yarn nx run windows-dev:provision` again, which
   reattaches the media if needed, starts the VM and presses the key. If the VM was already
   removed or has no media attached, re-provision it as under "Remove it" below.
 - **Setup is stuck on the Product key page.** The VM was provisioned before the answer file
@@ -725,7 +725,7 @@ or device was found`.** The key press missed the prompt (or the VM was created b
 `provision` and `finish-install` built the VM on Dec 11, 2026, and a full `deploy` ended without a failed step
 on Dec 17, 2026. Two more ended without a failed step on Dec 22, 2026. SSH did not answer before the first, so
 `deploy` ran `enable-ssh` through the guest agent, and it set up the SSH server. The local tests
-(`nx run windows-dev:test`) run the scripts against stand-ins, not against Windows or `pve-next`. These have never
+(`yarn nx run windows-dev:test`) run the scripts against stand-ins, not against Windows or `pve-next`. These have never
 run on windows-dev or its host:
 
 - **48 GiB and 32 cores.** Set in `provision.tf` on 2026-12-22. Nobody has recorded applying them with

@@ -24,10 +24,10 @@ The `nx` commands read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_T
 see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 1. Create the 1Password fields below (`keyring-password` included: `provision` needs it), the Tailscale auth key field (see [Tailscale](#tailscale)) and the two TrueNAS fields the first `deploy` needs (see [Home Assistant config share](#home-assistant-config-share)).
-2. `OP_VAULT=home-ops nx run firstmate-vm:plan` shows what Terraform would create and changes nothing.
-3. `OP_VAULT=home-ops nx run firstmate-vm:provision` creates the VM.
-4. `OP_VAULT=home-ops nx run firstmate-vm:deploy` sets up the guest. Drain active work and plan a safe window before running it again.
-5. `OP_VAULT=home-ops nx run firstmate-vm:verify` prints PASS or FAIL per check.
+2. `OP_VAULT=home-ops yarn nx run firstmate-vm:plan` shows what Terraform would create and changes nothing.
+3. `OP_VAULT=home-ops yarn nx run firstmate-vm:provision` creates the VM.
+4. `OP_VAULT=home-ops yarn nx run firstmate-vm:deploy` sets up the guest. Drain active work and plan a safe window before running it again.
+5. `OP_VAULT=home-ops yarn nx run firstmate-vm:verify` prints PASS or FAIL per check.
 
 | Target                            | What it does                                                                                                                                                          | Changes something |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
@@ -150,7 +150,7 @@ The admin has passwordless `sudo`, so the password is for the desktop login (and
 SSH uses the operator key pinning of [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md):
 one public identity per line of `firstmate-vm/public`, with `IdentitiesOnly` and a private agent socket that lists only that key and signs through your own agent, so your other agent keys and certificates are not offered for the VM (a key file your ssh configuration names for it may still be tried after the selected key, but never counts when `deploy` picks its key). Each key is tried on its own connection first and `deploy` opens one connection with the first that logs in and runs its commands and file transfers over it (a reconnect uses the same options and tries the selected key first), so a long list cannot use up the server's `MaxAuthTries`.
 `deploy` authorizes every listed key for the admin user and `verify` fails when one is missing. cloud-init creates the
-admin user once, so a key added later reaches a running VM through `nx run firstmate-vm:deploy`, not through `provision`.
+admin user once, so a key added later reaches a running VM through `yarn nx run firstmate-vm:deploy`, not through `provision`.
 
 ## Home Assistant config share
 
@@ -250,7 +250,7 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
 
 ### Updating Tailscale without a full deploy
 
-A crewmate runs `OP_VAULT=home-ops nx run firstmate-vm:tailscale-update` from Andrew’s MacBook Pro, and only after
+A crewmate runs `OP_VAULT=home-ops yarn nx run firstmate-vm:tailscale-update` from Andrew’s MacBook Pro, and only after
 the captain says yes to that run.
 It refreshes the signed Noble repository, upgrades only Tailscale, starts the daemon if needed and enables
 automatic updates. It never joins a tailnet or reads an auth key. A current package is not reinstalled.
@@ -860,7 +860,7 @@ running guest without a deploy, run this from Andrew's MacBook Pro. It takes eff
 restarts nothing:
 
 ```sh
-OP_VAULT=home-ops nx run firstmate-vm:kernel-limits
+OP_VAULT=home-ops yarn nx run firstmate-vm:kernel-limits
 ```
 
 `verify` checks the live value and the file that restores it at boot, `/etc/sysctl.d/90-inotify.conf`. To read both
@@ -1037,7 +1037,7 @@ the token from the Default keyring.
   4. Press **Reboot** on the VM in Proxmox. Until then the VM still uses the old value, although `plan` no longer names
      it. Do not run `provision` for a new address before the Reboot: it would wait 5 minutes for SSH on that address and
      fail. For a username, cloud-init now creates the new account and keeps the old one.
-  5. Run `nx run firstmate-vm:deploy`. It unlocks the admin password, as the next point says, and sets a new account's.
+  5. Run `yarn nx run firstmate-vm:deploy`. It unlocks the admin password, as the next point says, and sets a new account's.
 
   The gateway and the nameserver come from 1Password fields that other projects share, so a change made for one of them
   stops `provision` here too. The error also names a search domain or a second address somebody set on the VM by hand,
@@ -1053,7 +1053,7 @@ the token from the Default keyring.
   [cloud-init template](src/provision/templates/cloud-init-user.yaml.j2):** cloud-init repeats its first-boot steps at
   the next **Reboot** in Proxmox. It locks the admin password, which the desktop and RDP need, and makes new SSH host
   keys. Any change of the template counts, even with the same keys and username, once `provision` has written the file
-  to the host. Your SSH key still works: run `nx run firstmate-vm:deploy` **after** the Reboot to unlock the password.
+  to the host. Your SSH key still works: run `yarn nx run firstmate-vm:deploy` **after** the Reboot to unlock the password.
   A `deploy` before the Reboot does not help, because the Reboot locks the password again.
 - **Rebuild:** `prevent_destroy` stops a plan that would destroy or replace the VM. Remove it by hand
   in `provision.tf`, deliberately, and restore it afterwards.

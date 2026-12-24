@@ -10,4 +10,4 @@ Add `--secret=<name>` to seal one Secret by its Kubernetes name, such as `--secr
 
 ## Running unit tests
 
-Run `nx test nx-secrets-generators` to execute the unit tests via [Jest](https://jestjs.io).
+Run `yarn nx test nx-secrets-generators` to execute the unit tests via [Jest](https://jestjs.io).

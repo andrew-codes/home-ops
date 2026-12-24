@@ -33,22 +33,22 @@ cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 4. **Install `sshpass`** on the machine that runs the deploy. Ansible needs it to log in
    with the root password, to create the admin user and until SSH hardening turns
    password logins off.
-5. **Run `nx run pve:deploy`** - see [Deploying](#deploying). Not from an agent session,
+5. **Run `yarn nx run pve:deploy`** - see [Deploying](#deploying). Not from an agent session,
    see [AGENTS.md](AGENTS.md).
    To prepare only the GPU, before or without the rest, run
-   `OP_VAULT=home-ops nx run pve:deploy-gpu` instead - see
+   `OP_VAULT=home-ops yarn nx run pve:deploy-gpu` instead - see
    [Running it](#running-the-gpu-preparation).
 6. **Reboot from the console** - required for the IOMMU, vfio and kernel command line
    changes to take effect, and a manually supervised step. It takes down every guest on
-   pve-next. Then run `OP_VAULT=home-ops nx run pve:verify-gpu` to
+   pve-next. Then run `OP_VAULT=home-ops yarn nx run pve:verify-gpu` to
    [verify the GPU binding](#verify-after-the-reboot).
 7. **Restore the guests** from the PBS storage this automation registers. k8s-main is the
    exception: it is rebuilt as a VM, not restored, by following
    [resources/k8s/README.md](../../resources/k8s/README.md). The old backups are encrypted: copy the key first, see
    [Restoring guests from the old backups](#restoring-guests-from-the-old-backups).
-8. **Run `nx run pve:deploy-observability`** once k8s-main is up, so the host's logs, NVMe
+8. **Run `yarn nx run pve:deploy-observability`** once k8s-main is up, so the host's logs, NVMe
    health, trim and metrics reach the cluster - see
-   [Observability](#10-observability-tasksobservabilityyml-taskslogsyml). `nx run pve:deploy-metrics`
+   [Observability](#10-observability-tasksobservabilityyml-taskslogsyml). `yarn nx run pve:deploy-metrics`
    runs the metric server step alone - see [Metrics](#11-metrics-metricsyml).
 
 ## Adding another node
@@ -57,9 +57,9 @@ cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 knows is `pve-node-2`, the second hypervisor:
 
 ```bash
-PVE_NODE=pve-node-2 PVE_NODE_RESERVATION=confirmed OP_VAULT=home-ops nx run pve:deploy
-PVE_NODE=pve-node-2 OP_VAULT=home-ops nx run pve:deploy-observability   # after k8s-main is up
-PVE_NODE=pve-node-2 OP_VAULT=home-ops nx run pve:deploy-metrics
+PVE_NODE=pve-node-2 PVE_NODE_RESERVATION=confirmed OP_VAULT=home-ops yarn nx run pve:deploy
+PVE_NODE=pve-node-2 OP_VAULT=home-ops yarn nx run pve:deploy-observability  # after k8s-main is up
+PVE_NODE=pve-node-2 OP_VAULT=home-ops yarn nx run pve:deploy-metrics
 ```
 
 Not from an agent session ([AGENTS.md](AGENTS.md)). Without `PVE_NODE`, or with `PVE_NODE=pve-next`,
@@ -81,7 +81,7 @@ is refused, so a typo never deploys to `pve-next`, and so is a blank `PVE_NODE`.
    `unifi`, field `tls-fingerprint`, copied from the controller's own certificate page (see
    [Checking the cluster](#checking-the-cluster)): the command trusts only that saved value and needs no
    `UNIFI_TLS_FINGERPRINT`. Then run
-   `UNIFI_NODE_ADDRESS=apply PVE_NODE=pve-node-2 OP_VAULT=home-ops nx run unifi:node-address-apply`
+   `UNIFI_NODE_ADDRESS=apply PVE_NODE=pve-node-2 OP_VAULT=home-ops yarn nx run unifi:node-address-apply`
    (the node must have been on the network once, which the installer did). It reads `host` from both
    items, refuses an ambiguous or held address and an address that is the network's gateway, network or
    broadcast address, writes nothing then, and reads each reservation back; run it without
@@ -164,9 +164,9 @@ that differs from it; a fingerprint read from the network by the tool itself is 
 # 1. Already done before the first deploy of each node (node setup, step 3); a deploy of a node with
 #    PVE_NODE_RESERVATION=confirmed follows only once its reservation was read back. Repeating this
 #    changes nothing when both addresses are reserved, and `cluster-check` refuses without them
-UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops nx run unifi:node-address-apply
+UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops yarn nx run unifi:node-address-apply
 # 2. Read-only: every refusal below at once, nothing changed
-OP_VAULT=home-ops nx run pve:cluster-check
+OP_VAULT=home-ops yarn nx run pve:cluster-check
 ```
 
 **`cluster-check`** refuses, naming every reason together, unless:
@@ -211,7 +211,7 @@ the router read. Nothing about the nodes is written in the repository.
 ## What the automation does
 
 [`src/deploy/index.yml`](src/deploy/index.yml) is one Ansible playbook, wired into
-`nx run pve:deploy`. It connects as `root`, with an operator key once root accepts one and
+`yarn nx run pve:deploy`. It connects as `root`, with an operator key once root accepts one and
 with the root password before that, on the first run; [`scripts/deploy.ts`](scripts/deploy.ts)
 reads both from 1Password at run time. Every task
 checks current state before changing it and is safe to re-run - see each section for
@@ -493,13 +493,13 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
-OP_VAULT=home-ops nx run pve:deploy-gpu     # pre-check, then change only what differs; never reboots
+OP_VAULT=home-ops yarn nx run pve:deploy-gpu  # pre-check, then change only what differs; never reboots
 # reboot pve-next from the console when it says REBOOT REQUIRED
-OP_VAULT=home-ops nx run pve:verify-gpu     # after the reboot: PASS or FAIL per check, read-only
+OP_VAULT=home-ops yarn nx run pve:verify-gpu  # after the reboot: PASS or FAIL per check, read-only
 ```
 
 Both log in as `root` like `deploy`, with the password from 1Password while no operator key
-logs in to root, so they work before the admin user exists. `nx run pve:deploy` still runs
+logs in to root, so they work before the admin user exists. `yarn nx run pve:deploy` still runs
 the same tasks (tag `gpu`), so
 `ansible-playbook --tags gpu` against `src/deploy/index.yml` is the same step.
 `deploy-gpu` is safe to re-run: on a host that is already correct and rebooted it changes
@@ -566,7 +566,7 @@ windows-dev VM build confirmed `vfio-pci` binding and IOMMU isolation - see
 
 #### Verify after the reboot
 
-`OP_VAULT=home-ops nx run pve:verify-gpu` runs [`gpu-verify.yml`](src/deploy/gpu-verify.yml),
+`OP_VAULT=home-ops yarn nx run pve:verify-gpu` runs [`gpu-verify.yml`](src/deploy/gpu-verify.yml),
 which changes nothing, prints the running state and one `PASS` or `FAIL` line per check,
 and fails when any check fails. It checks that:
 
@@ -590,7 +590,7 @@ done | grep -i nvidia
 ```
 
 If the kernel command line check fails after a reboot, the generated boot config did not
-carry the parameter. Run `OP_VAULT=home-ops nx run pve:deploy-gpu` (it regenerates the
+carry the parameter. Run `OP_VAULT=home-ops yarn nx run pve:deploy-gpu` (it regenerates the
 boot config), or by hand on a GRUB host `update-grub` and confirm
 `grep -c disable_idle_d3 /boot/grub/grub.cfg` is not 0. Either way **reboot afterwards**:
 the parameter only reaches `/proc/cmdline` on the next boot.
@@ -748,9 +748,9 @@ If `ifreload` applies a bad config and SSH drops:
 ### 10. Observability ([`tasks/observability.yml`](src/deploy/tasks/observability.yml), [`tasks/logs.yml`](src/deploy/tasks/logs.yml))
 
 Sends a Proxmox host's logs and metrics to the cluster, so nothing is typed into the Proxmox UI.
-`nx run pve:deploy` does **not** run these for pve-next: they need the Kubernetes node
+`yarn nx run pve:deploy` does **not** run these for pve-next: they need the Kubernetes node
 (`k8s/ip`), which is not there until k8s-main is restored, and the log check fails the play
-while it is missing. Run `nx run pve:deploy-observability` after k8s-main is up. It targets
+while it is missing. Run `yarn nx run pve:deploy-observability` after k8s-main is up. It targets
 pve-next (`pve-next/host`) and logs in as the admin user `andrew` (`pve_admin_user` in
 [`vars/pve-next.yml`](src/deploy/vars/pve-next.yml)), which the `deploy` target creates, with the
 operator's SSH key and sudo. The metric server step alone is
@@ -782,7 +782,7 @@ deployments publish. The log half is [`tasks/logs.yml`](src/deploy/tasks/logs.ym
   `--tags observability`, or the `deploy-observability` target below.
 
 [`src/deploy/observability.yml`](src/deploy/observability.yml) runs only these tasks, and
-`nx run pve:deploy-observability` runs it against pve-next. It no longer reads `proxmox/ip` or
+`yarn nx run pve:deploy-observability` runs it against pve-next. It no longer reads `proxmox/ip` or
 `proxmox2/ip`: the old host is not configured by this app any more. The ports are in
 [`vars/pve-next.yml`](src/deploy/vars/pve-next.yml). Logs, NVMe series and trim series carry
 the host name `pve-next`; the old host reported as `pve`. The `PVETrimStale` alert leaves the
@@ -827,7 +827,7 @@ SMART log, and the Proxmox metric stream does not carry SMART data. So the host 
   name in its sealed secret, also when that node never pushed.
   They exclude `job="gaming-pc"`: the gaming PC reports the same `nvme_smart_*` series
   ([`apps/gaming-pc`](../gaming-pc/README.md#drive-health)) and has rules of its own.
-  They are unit-tested by `nx run pve:test`.
+  They are unit-tested by `yarn nx run pve:test`.
 
 #### Weekly TRIM ([`tasks/trim.yml`](src/deploy/tasks/trim.yml))
 
@@ -836,13 +836,13 @@ The containers (cluster node, Pi-holes, subnet router) live on the LVM-thin pool
 - Enables the distro `fstrim.timer`, which trims the host's own file systems.
 - Installs [`files/pve-trim.sh`](src/deploy/files/pve-trim.sh) (to `/usr/local/lib/pve-trim/`), the `pve-trim.service` unit and the `pve-trim.timer` timer. The timer runs every Sunday at 03:30 with a random delay of up to 30 minutes and `Persistent=true`, so a host that was off then trims at the next boot. The script runs `pct fstrim` for every running container, skips stopped ones, goes on after a container that fails, and runs at idle I/O priority. `pve-trim.sh print` trims and shows the metrics instead of pushing them.
 - Checks `lvs -o discards pve/data` and fails the play with the fix (`lvchange --discards passdown pve/data`) unless it says `passdown`: with `nopassdown` or `ignore`, a trim of the containers frees blocks in the pool but never reaches the drive. A pool that does not exist is reported and skipped; set `pve_trim_thin_pool` in the play vars for a pool with another name.
-- Pushes `pve_trim_containers_trimmed`, `pve_trim_containers_failed` and `pve_trim_last_run_timestamp_seconds` after each run, plus `pve_trim_last_success_timestamp_seconds` only when every container was trimmed, to the same VictoriaMetrics endpoint as the NVMe health series. `PVETrimStale` (warning) fires when a host that has reported before has had no clean run for 10 days. It cannot fire before the first clean run. It is unit-tested by `nx run pve:test`.
+- Pushes `pve_trim_containers_trimmed`, `pve_trim_containers_failed` and `pve_trim_last_run_timestamp_seconds` after each run, plus `pve_trim_last_success_timestamp_seconds` only when every container was trimmed, to the same VictoriaMetrics endpoint as the NVMe health series. `PVETrimStale` (warning) fires when a host that has reported before has had no clean run for 10 days. It cannot fire before the first clean run. It is unit-tested by `yarn nx run pve:test`.
 
 The deploy does not run a trim itself, so the first one is the next Sunday slot. To trim now, run `systemctl start pve-trim.service` on the host, which can take minutes and loads the drive. Check the schedule with `systemctl list-timers fstrim.timer pve-trim.timer`.
 
 ### 11. Metrics ([`metrics.yml`](src/deploy/metrics.yml))
 
-A separate playbook, `nx run pve:deploy-metrics`, points the Proxmox metric server
+A separate playbook, `yarn nx run pve:deploy-metrics`, points the Proxmox metric server
 at the VictoriaMetrics on the k8s-main VM. The entry is the cluster's: `pve-next` manages it, and a node selected with `PVE_NODE` only while it is on its own (no `corosync.conf`), so a joined node never takes it over. It is separate from `deploy` because k8s-main
 is restored onto pve-next after the host is set up, so VictoriaMetrics is not there yet
 when `deploy` runs.
@@ -883,7 +883,7 @@ The `pve-host` rule group in [`pve-vmrules.yaml`](../../deployments/production/a
 
 The `pve:expected_node` record in the same `pve-expected-nodes` file lists `pve-next` and the node named in that secret. The `pve NVMe reports` panel of the Hardware health dashboard shows only the nodes it lists and keeps a silent one shown until it is retired, so taking a name out of the field also takes that node off the panel: after Flux applies the change, it leaves at the dashboard's first refresh (every 5 minutes) once the record has not named it for 2 minutes 30 seconds, since the panel reads the last 2 minutes of the record as VictoriaMetrics evaluates it, 30 seconds behind the clock. A further node needs a line in the record as well. If the record stops arriving, the panel says so and falls back to every node that pushed in the last 7 days.
 
-A stopped guest has no alert: the Pi-hole and tailscale containers have their own, and the development VMs may be off on purpose. If the host itself goes down, so do Grafana and the alerts (k8s-main runs on it), which the Healthchecks.io heartbeat covers. `nx run pve:test` unit-tests every rule with `vmalert-tool`.
+A stopped guest has no alert: the Pi-hole and tailscale containers have their own, and the development VMs may be off on purpose. If the host itself goes down, so do Grafana and the alerts (k8s-main runs on it), which the Healthchecks.io heartbeat covers. `yarn nx run pve:test` unit-tests every rule with `vmalert-tool`.
 
 ### 12. Storage bridge ([`tasks/storage-bridge.yml`](src/deploy/tasks/storage-bridge.yml))
 
@@ -896,11 +896,11 @@ It is a separate playbook, not part of `deploy`, and the old `storage` tag of `i
 **The spare port is not a default: read it from the host before any write.** On 2026-12-15 the captain's reading named nic1 as the spare port, in its own bridge. Read it again. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
-OP_VAULT=home-ops nx run pve:probe-storage            # read-only: every physical port, its link, speed, address and bridge
-PVE_STORAGE_NIC=<port> OP_VAULT=home-ops nx run pve:deploy-storage     # reports what it would write, writes nothing
-PVE_STORAGE_NIC=<port> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops nx run pve:deploy-storage   # writes the bridge, brings up vmbr1
-PVE_STORAGE_NIC=<port> OP_VAULT=home-ops nx run pve:verify-storage     # PASS or FAIL per check, read-only
-STORAGE_LINKS_CABLED=confirmed PVE_STORAGE_NIC=<port> OP_VAULT=home-ops nx run pve:verify-storage   # once the cable is in: adds the link check
+OP_VAULT=home-ops yarn nx run pve:probe-storage            # read-only: every physical port, its link, speed, address and bridge
+PVE_STORAGE_NIC=<port> OP_VAULT=home-ops yarn nx run pve:deploy-storage     # reports what it would write, writes nothing
+PVE_STORAGE_NIC=<port> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops yarn nx run pve:deploy-storage   # writes the bridge, brings up vmbr1
+PVE_STORAGE_NIC=<port> OP_VAULT=home-ops yarn nx run pve:verify-storage     # PASS or FAIL per check, read-only
+STORAGE_LINKS_CABLED=confirmed PVE_STORAGE_NIC=<port> OP_VAULT=home-ops yarn nx run pve:verify-storage   # once the cable is in: adds the link check
 ```
 
 The spare port is the one that is in no bridge, has no address and is not configured as a port of any bridge. The probe also shows the speed: pve-next has a 10G and a 2.5G port, and a 2.5G port caps the storage link at 2.5G. Today everything sits on a 1G switch, so expect 1G until the rack install.
@@ -927,20 +927,20 @@ The storage port guard (section 13) is built for the I226-V chip of nic1 and ref
 1. While nic1 is still healthy, retire the guard: steps 1 to 3 of the [guard rollback](#storage-port-guard-rollback). A guard that is still running would put nic1 back into `vmbr1` after step 3.
 2. Read the new port with `probe-storage` and make sure it is free (no bridge, no address). Pin its name first if it has a changing one.
 3. Take the old port out of the bridge, at the console or over the management bridge: `ip link set <old> nomaster`.
-4. Write the bridge with the new port: `PVE_STORAGE_NIC=<new> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops nx run pve:deploy-storage`. It refuses while another physical port is in `vmbr1`, and a failed syntax check or `ifup` puts the previous file back (a file this run created is removed, a directory or link at that path is refused and never touched) and, after a failed `ifup`, takes the new port back out of the bridge with `ip link set <new> nomaster`.
+4. Write the bridge with the new port: `PVE_STORAGE_NIC=<new> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops yarn nx run pve:deploy-storage`. It refuses while another physical port is in `vmbr1`, and a failed syntax check or `ifup` puts the previous file back (a file this run created is removed, a directory or link at that path is refused and never touched) and, after a failed `ifup`, takes the new port back out of the bridge with `ip link set <new> nomaster`.
 5. Read the live bridge membership, and move the cable only on a match: `ls /sys/class/net/vmbr1/brif` must succeed and list `<new>` as the only physical port (a name with a `/sys/class/net/<name>/device` entry) together with k8s-main's tap (`tap120144i1`). Every other result is a stop and never permission to move the cable: a listing that fails or a missing `vmbr1`, only the tap and no physical port, the old port still listed, a second physical port, or the tap missing. After a stop the apply has succeeded, so the new stanza is on disk and the way back is the **Step 5 check failed** entry below, not the one for a failed step 4. On a match, move the cable from the old port to the new one (same switch port).
-6. Check: `STORAGE_LINKS_CABLED=confirmed PVE_STORAGE_NIC=<new> OP_VAULT=home-ops nx run pve:verify-storage`. It passes only when `<new>` is the one physical port of `vmbr1`.
+6. Check: `STORAGE_LINKS_CABLED=confirmed PVE_STORAGE_NIC=<new> OP_VAULT=home-ops yarn nx run pve:verify-storage`. It passes only when `<new>` is the one physical port of `vmbr1`.
 
 Way back, by how far the move got:
 
-- **Before step 3** (nothing moved): reinstall the guard with `PVE_STORAGE_NIC=<old> OP_VAULT=home-ops nx run pve:deploy-storage-guard`. Leave a new card out if it was the cause.
+- **Before step 3** (nothing moved): reinstall the guard with `PVE_STORAGE_NIC=<old> OP_VAULT=home-ops yarn nx run pve:deploy-storage-guard`. Leave a new card out if it was the cause.
 - **Step 4 failed** (the cable is still in the old port): the play takes the new port out of `vmbr1` itself and says so only after reading it back; when it says `<new>` IS STILL A PORT OF `vmbr1`, run `ip link set <new> nomaster` yourself. Whatever it said, read the bridge before going on: `ls /sys/class/net/vmbr1/brif` must not list `<new>` (a port with no carrier can still be in the bridge, so `NO-CARRIER` proves nothing). Then put the old port back with `ip link set <old> master vmbr1` and `ip link set <old> up`, check with `verify-storage` for `<old>`, then reinstall the guard as above.
-- **Step 5 check failed** (the apply succeeded, so `/etc/network/interfaces.d/storage` already holds the new port; the cable is still in the old port, leave it there): putting the old port back with `ip link set` alone would leave the new stanza on disk, to attach the new port again at the next boot or `ifup`. Reapply the old stanza instead. First `ip link set <new> nomaster`, then read `ls /sys/class/net/vmbr1/brif` again. If `<old>` is now the only physical port, leave it attached and do not take it down by hand: the live path is already the old one, and only the stanza on disk needs rewriting. If no physical port is listed, the play attaches `<old>` itself. If any other physical port is listed, stop and look. Then run `PVE_STORAGE_NIC=<old> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops nx run pve:deploy-storage`, the same rollback as below, which rewrites the old stanza. Storage counts as restored only when `ls /sys/class/net/vmbr1/brif` lists `<old>` as its only physical port and lists k8s-main's tap `tap120144i1`, and `verify-storage` for `<old>` passes. Then reinstall the guard as above.
+- **Step 5 check failed** (the apply succeeded, so `/etc/network/interfaces.d/storage` already holds the new port; the cable is still in the old port, leave it there): putting the old port back with `ip link set` alone would leave the new stanza on disk, to attach the new port again at the next boot or `ifup`. Reapply the old stanza instead. First `ip link set <new> nomaster`, then read `ls /sys/class/net/vmbr1/brif` again. If `<old>` is now the only physical port, leave it attached and do not take it down by hand: the live path is already the old one, and only the stanza on disk needs rewriting. If no physical port is listed, the play attaches `<old>` itself. If any other physical port is listed, stop and look. Then run `PVE_STORAGE_NIC=<old> PVE_STORAGE_BRIDGE=apply OP_VAULT=home-ops yarn nx run pve:deploy-storage`, the same rollback as below, which rewrites the old stanza. Storage counts as restored only when `ls /sys/class/net/vmbr1/brif` lists `<old>` as its only physical port and lists k8s-main's tap `tap120144i1`, and `verify-storage` for `<old>` passes. Then reinstall the guard as above.
 - **After step 5 (cable moved):** move the cable back to the old port, `ip link set <new> nomaster`, run `deploy-storage` with `PVE_STORAGE_NIC=<old>`, check with `verify-storage` for `<old>`, then reinstall the guard as above.
 
 #### Storage bridge rollback
 
-At the console or over the management bridge: `ifdown vmbr1`, remove `/etc/network/interfaces.d/storage`, and remove the second NIC from k8s-main first (`nx run resource-k8s:vm-plan` shows the change). The management bridge is not involved.
+At the console or over the management bridge: `ifdown vmbr1`, remove `/etc/network/interfaces.d/storage`, and remove the second NIC from k8s-main first (`yarn nx run resource-k8s:vm-plan` shows the change). The management bridge is not involved.
 
 ### 13. Storage port guard ([`tasks/storage-guard.yml`](src/deploy/tasks/storage-guard.yml))
 
@@ -954,10 +954,10 @@ On Dec 21 the storage port (nic1, an Intel I226-V chip) lost its PCIe link to th
 - **Power saving off.** At the first run after each boot, on `power`, and after each repair, the guard writes `0` to the ASPM and clock power management files in the `link/` directory of the chip and of its parent port (`l0s_aspm`, `l1_aspm`, `l1_1_aspm`, `l1_2_aspm`, `l1_1_pcipm`, `l1_2_pcipm`, `clkpm`) and `on` to their `power/control`, for those two devices only. It logs the state it found first (`journalctl -u storage-guard`, and `power_found_first` in `status`). Files a link does not have are skipped. A file that cannot be written or read back makes the state `unknown`, not off: `status` reports `power_saving_off` only when every setting was read back as off, and the `power` command exits non-zero until then. These settings last until the next reboot, which is why the guard writes them again at each start; the kernel command line is untouched.
 - **What it will not do.** It writes only after a check that the chip, its parent port and its bus are the learned ones and that the network name still belongs to that chip. A chip that answers while its network port is missing is reported as `unreadable`, not repaired, because its hardware address cannot be checked. A chip that is on the bus but silent after the bus rescan gets no whole-bus rescan: that is for a chip that is absent. A repair counts as finished only after the driver, the bridge membership and the administrative up state of the port are read back. `reset` keeps the fault of the same chip; `reset --forget-identity` also drops the learned chip, its fault and its power record, so the next healthy chip is learned from scratch. The kernel log is read from a saved position; after `reset` or an empty journal only records written later count. `status` shows `chip` (`answering`, `all-ones`, `missing`, `unreadable`), `identity_confirmed` and `power_saving_off`, which is true only when the live chip and its parent were read back.
 - **Series** (labels `host`, `nic`), pushed to VictoriaMetrics like the NVMe health series: `storage_guard_state{state}` (`ok`, `lost`, `halted`, `no_identity`, `identity_mismatch`, `unreadable`; one is 1), `storage_guard_repairs_total`, `storage_guard_repairs_succeeded_total`, `storage_guard_failed_tries`, `storage_guard_last_repair_timestamp_seconds`, `storage_guard_last_repair_verified`, `storage_guard_repair_event{repair="<start time>"}` (pushed for 30 minutes after each repair), `storage_guard_link_carrier`, `storage_guard_link_speed_mbps`, `storage_guard_power_saving_items_on`, `storage_guard_power_saving_unknown` and the heartbeat `storage_guard_heartbeat_timestamp_seconds`, written last.
-- **Rules**, in the `pve-storage-guard` group of [`pve-vmrules.yaml`](../../deployments/production/alerting/pve-vmrules.yaml), both warnings: `PVEStoragePortRepaired` (one alert per repair, from its `storage_guard_repair_event` series, so back-to-back repairs and late samples each warn; Alertmanager routes it with `group_by: ["..."]`, so each repair is its own notification) and `PVEStorageGuardSilent` (a guard that has reported once and has pushed no heartbeat for 8 minutes). The silent rule rests on a record kept in the rule file itself, one line per guard in the expression of `PVEStorageGuardSilent` (the `pve-next` / `nic1` line shows the shape), not on the metrics store, so neither the store's 2 year retention, an evaluator outage nor a guard that stays stopped can end it. The record is maintained by hand: after the first deploy, once the guard's first `storage_guard_heartbeat_timestamp_seconds` is seen in the store (the deploy does not query it; look it up after the install), add the guard's line and merge it; until a line exists nothing fires, so nothing fires before the first deploy. The `pve-next` / `nic1` line is in the record from the enrollment change; the warning takes effect once the merged rules reach the cluster. The warning then stays until the guard reports again or its line is deleted. To retire a guard for good, stop it, then delete its line and merge that change; a late heartbeat or a queued write cannot bring it back. A guard whose line was never added is not watched. The warning cannot tell a stopped guard from metrics that do not arrive while the guard still runs; its text says so, and a repair alert says an attempt happened, not that it worked. `nx run pve:test` unit-tests them. The metrics store sits on the NAS behind the same link, so these alerts can arrive late or not at all while the port is down; the guard works without them.
+- **Rules**, in the `pve-storage-guard` group of [`pve-vmrules.yaml`](../../deployments/production/alerting/pve-vmrules.yaml), both warnings: `PVEStoragePortRepaired` (one alert per repair, from its `storage_guard_repair_event` series, so back-to-back repairs and late samples each warn; Alertmanager routes it with `group_by: ["..."]`, so each repair is its own notification) and `PVEStorageGuardSilent` (a guard that has reported once and has pushed no heartbeat for 8 minutes). The silent rule rests on a record kept in the rule file itself, one line per guard in the expression of `PVEStorageGuardSilent` (the `pve-next` / `nic1` line shows the shape), not on the metrics store, so neither the store's 2 year retention, an evaluator outage nor a guard that stays stopped can end it. The record is maintained by hand: after the first deploy, once the guard's first `storage_guard_heartbeat_timestamp_seconds` is seen in the store (the deploy does not query it; look it up after the install), add the guard's line and merge it; until a line exists nothing fires, so nothing fires before the first deploy. The `pve-next` / `nic1` line is in the record from the enrollment change; the warning takes effect once the merged rules reach the cluster. The warning then stays until the guard reports again or its line is deleted. To retire a guard for good, stop it, then delete its line and merge that change; a late heartbeat or a queued write cannot bring it back. A guard whose line was never added is not watched. The warning cannot tell a stopped guard from metrics that do not arrive while the guard still runs; its text says so, and a repair alert says an attempt happened, not that it worked. `yarn nx run pve:test` unit-tests them. The metrics store sits on the NAS behind the same link, so these alerts can arrive late or not at all while the port is down; the guard works without them.
 
 ```bash
-PVE_STORAGE_NIC=<port> OP_VAULT=home-ops nx run pve:deploy-storage-guard   # installs the guard, touches nothing else
+PVE_STORAGE_NIC=<port> OP_VAULT=home-ops yarn nx run pve:deploy-storage-guard  # installs the guard, touches nothing else
 ```
 
 It is a separate playbook, not part of `deploy` and not run from an agent session. It logs in as the admin user, installs the script and two systemd units, runs the guard once, turns the power saving off and ends by printing whether the guard runs and power saving is off, plus the NIC's driver and firmware version from `ethtool -i` (read-only; nobody has read it on this host yet, and no firmware or BIOS is changed). The play always prints the state it found, and fails when the guard does not run or a setting is on or cannot be read. When the play fails, including during the install steps, it tries to disarm the timer only when this run reached the step that arms it and systemd showed the timer as inactive and either disabled or not loaded at all, as on a clean host with no timer unit yet (an already installed guard, or one whose state could not be read, is never stopped), then reads back what systemd says about the timer (enabled and active) and prints it with the verdict, so the output shows whether the guard is still armed. A failed re-run leaves the installed guard running. It is safe to run again.
@@ -1011,7 +1011,7 @@ a short-lived pod (the `incident-ack-sync` job, once a minute, before it became 
 restarts `systemd-networkd` only when the drop-in changes; the netplan addresses and routes stay in place.
 `Unmanaged=yes` on the veth links does not help, because they are already unmanaged and the dispatcher still fires.
 
-`nx run pve:deploy-guest-observability` targets the guests this repo manages: the two Pi-hole
+`yarn nx run pve:deploy-guest-observability` targets the guests this repo manages: the two Pi-hole
 containers (`pihole/ip` on this host, `pihole2/ip` on the TrueNAS NAS, which it reaches by address, see
 [`apps/pihole`](../pihole/README.md#pi-hole-2-on-truenas)), the Tailscale container (`tailscale/ip`) and the Kubernetes
 node VM (`k8s/ip`). It is safe to run any time and again after provisioning a guest. Not from an agent
@@ -1150,7 +1150,7 @@ During the outage:
 
 Run these after the restart, in order. The storage guard runs every 15 seconds, so a heartbeat older than a minute is not a current result.
 
-1. **GPU passthrough:** `OP_VAULT=home-ops nx run pve:verify-gpu` must print PASS for every check. It is operator only: run it from the operator's terminal, not from an agent session.
+1. **GPU passthrough:** `OP_VAULT=home-ops yarn nx run pve:verify-gpu` must print PASS for every check. It is operator only: run it from the operator's terminal, not from an agent session.
 2. **Storage port guard, fresh and on the right port:** all of these, from VictoriaMetrics, must hold for `host="pve-next"` and `nic="nic1"`:
    - `time() - storage_guard_heartbeat_timestamp_seconds{host="pve-next",nic="nic1"}` is under 60;
    - `storage_guard_state{host="pve-next",nic="nic1",state="ok"}` is 1;
@@ -1225,7 +1225,7 @@ moved:** `proxmox/ip`, `proxmox/host/pve`, `proxmox/password`, `proxmox/username
 and `proxmox/ssh-key/public`, which the `provision` targets read. Those targets now name the node
 `pve-next`, so they fail against the old host.
 
-`nx run pve:deploy` fails fast with `op`'s own "item not found" error if a secret is
+`yarn nx run pve:deploy` fails fast with `op`'s own "item not found" error if a secret is
 missing - it does not silently skip a step.
 
 ### Keeping secrets out of logs
@@ -1257,11 +1257,11 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
-OP_VAULT=home-ops nx run pve:deploy            # set up pve-next, as root
-OP_VAULT=home-ops nx run pve:deploy-gpu        # only the GPU passthrough preparation, as root
-OP_VAULT=home-ops nx run pve:verify-gpu        # after the reboot it asks for: read-only PASS or FAIL checks
-OP_VAULT=home-ops nx run pve:deploy-metrics    # once k8s-main is restored and running
-PVE_NODE=pve-node-2 PVE_NODE_RESERVATION=confirmed OP_VAULT=home-ops nx run pve:deploy   # the same, for the second node, once its router reservation is read back
+OP_VAULT=home-ops yarn nx run pve:deploy            # set up pve-next, as root
+OP_VAULT=home-ops yarn nx run pve:deploy-gpu        # only the GPU passthrough preparation, as root
+OP_VAULT=home-ops yarn nx run pve:verify-gpu        # after the reboot it asks for: read-only PASS or FAIL checks
+OP_VAULT=home-ops yarn nx run pve:deploy-metrics    # once k8s-main is restored and running
+PVE_NODE=pve-node-2 PVE_NODE_RESERVATION=confirmed OP_VAULT=home-ops yarn nx run pve:deploy   # the same, for the second node, once its router reservation is read back
 ```
 
 <!-- prettier-ignore-start -->
@@ -1321,11 +1321,11 @@ named below. The journal records invocations, not a final Ansible recap, so
 
 | What                                                                                                                                                               | How                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Version, storage, backup job and metric server tasks, and the no-secret-in-output check                                                                            | `nx run pve:test`, with stand-in `pveversion`, `pvesh` and `pvesm` commands, on localhost                                                                                                                                                                                                                                                                         |
-| Version, kernel command line, boot loader, PCI id and `/etc/hosts` and DNS decisions                                                                               | `nx run pve:test`, unit tests of the filters and of `pve-host-network.py`                                                                                                                                                                                                                                                                                         |
-| The GPU pre-check and `verify-gpu` checks: the inspect script on a fake sysfs, the group, binding, parameter and reset checks, and the two task files on localhost | `nx run pve:test`, with stand-in `lspci` and `proxmox-boot-tool` commands and a fake sysfs                                                                                                                                                                                                                                                                        |
+| Version, storage, backup job and metric server tasks, and the no-secret-in-output check                                                                            | `yarn nx run pve:test`, with stand-in `pveversion`, `pvesh` and `pvesm` commands, on localhost                                                                                                                                                                                                                                                                    |
+| Version, kernel command line, boot loader, PCI id and `/etc/hosts` and DNS decisions                                                                               | `yarn nx run pve:test`, unit tests of the filters and of `pve-host-network.py`                                                                                                                                                                                                                                                                                    |
+| The GPU pre-check and `verify-gpu` checks: the inspect script on a fake sysfs, the group, binding, parameter and reset checks, and the two task files on localhost | `yarn nx run pve:test`, with stand-in `lspci` and `proxmox-boot-tool` commands and a fake sysfs                                                                                                                                                                                                                                                                   |
 | The repositories, ssh, gpu-passthrough and network tasks, twice each (the second run changes nothing)                                                              | By hand, in a Debian 13 container with stand-in `lspci`, `proxmox-boot-tool`, `update-grub` and `ifreload`, a dummy `vmbr0`, and the real Proxmox no-subscription repository. The GPU task ran for GRUB (with and without an IOMMU flag) and for systemd-boot, including a card that shares an IOMMU group (it stops before any change) and the post-reboot no-op |
-| Syntax of all nine playbooks                                                                                                                                       | `nx run pve:lint`                                                                                                                                                                                                                                                                                                                                                 |
+| Syntax of all nine playbooks                                                                                                                                       | `yarn nx run pve:lint`                                                                                                                                                                                                                                                                                                                                            |
 
 The next full `deploy` is still a manually supervised action, with console access available
 as a fallback per [Network rollback](#network-rollback-if-this-goes-wrong). Any reboot it
@@ -1368,7 +1368,7 @@ A runbook for later use - **this task does not run any of this.** Nothing is hel
    ```
 2. **Back up first.** Every VM and container should have a current backup (the daily
    `daily-pbs` job writes to the `pbs-nas` storage, or take a manual one) before upgrading.
-3. **Confirm the repository configuration** - `nx run pve:deploy` leaves the enterprise
+3. **Confirm the repository configuration** - `yarn nx run pve:deploy` leaves the enterprise
    sources disabled and `pve-no-subscription` enabled:
    ```bash
    grep -H '^Enabled' /etc/apt/sources.list.d/*.sources   # enterprise files: Enabled: no
@@ -1394,5 +1394,5 @@ A runbook for later use - **this task does not run any of this.** Nothing is hel
    ```
    A new kernel can rename the NIC under the bridge and cut the host off. Proxmox's
    `pve-network-interface-pinning generate` pins the names; run it once from the console.
-7. **Re-run `nx run pve:deploy`** if anything drifted - every step is idempotent, so it
+7. **Re-run `yarn nx run pve:deploy`** if anything drifted - every step is idempotent, so it
    only touches what changed.

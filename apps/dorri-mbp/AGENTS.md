@@ -2,7 +2,7 @@ This project configures a second, real, in-use MacBook Pro belonging to somebody
 
 # Never Deploy From An Agent Session
 
-`nx run dorri-mbp:deploy` mutates the machine the agent is running on: it installs Nix and Homebrew, switches the nix-darwin system generation, installs applications, turns Spotlight off, creates an administrator account, and repoints Time Machine. Never run it, and never run `darwin-rebuild switch`, the Nix installer, `brew install`, `mdutil -i off`, or `src/setup.sh`.
+`yarn nx run dorri-mbp:deploy` mutates the machine the agent is running on: it installs Nix and Homebrew, switches the nix-darwin system generation, installs applications, turns Spotlight off, creates an administrator account, and repoints Time Machine. Never run it, and never run `darwin-rebuild switch`, the Nix installer, `brew install`, `mdutil -i off`, or `src/setup.sh`.
 
 # Never Configure Time Machine
 
@@ -17,7 +17,7 @@ Reading is fine: `strings`/`nm` on the binaries, `id -u`, and `dseditgroup -o ch
 Validate with non-mutating commands only:
 
 ```bash
-nx run dorri-mbp:test                                            # stubbed; skips off Apple Silicon macOS
+yarn nx run dorri-mbp:test  # stubbed; skips off Apple Silicon macOS
 cd apps/dorri-mbp/src && nix flake check
 nix eval --json '.#darwinConfigurations.dorri-mbp.config.homebrew.casks' --apply 'cs: map (c: c.name) cs'
 nix eval --raw '.#darwinConfigurations.dorri-mbp.config.system.primaryUser'
@@ -27,7 +27,7 @@ nix eval --raw '.#darwinConfigurations.dorri-mbp.config.system.primaryUser'
 
 # Never Print A Password
 
-`ADMIN_PASSWORD` and `NAS_PASSWORD` reach `setup.sh` through the environment and must never appear on a command line, on disk, or in output - all arguments to a program are world-visible via `ps`. Beware command substitutions inside either credential pipeline: they inherit the password on stdin. `nx run dorri-mbp:test` includes a sentinel leak check for both; re-run it after any change to step 3 or step 5.
+`ADMIN_PASSWORD` and `NAS_PASSWORD` reach `setup.sh` through the environment and must never appear on a command line, on disk, or in output - all arguments to a program are world-visible via `ps`. Beware command substitutions inside either credential pipeline: they inherit the password on stdin. `yarn nx run dorri-mbp:test` includes a sentinel leak check for both; re-run it after any change to step 3 or step 5.
 
 # Verify Every Package Identifier
 

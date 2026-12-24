@@ -4,7 +4,7 @@ Bootstraps and self-manages Flux on the production cluster.
 
 ## How Flux is managed here
 
-`nx run resource-fluxcd:provision` (`scripts/provision.ts`) runs
+`yarn nx run resource-fluxcd:provision` (`scripts/provision.ts`) runs
 `flux bootstrap github --owner=andrew-codes --repository=home-ops --branch=main
 --namespace=default --path=clusters/${env}` against the cluster in
 `resources/k8s/._secrets/${env}/.kube/config`. There is no CI workflow that applies
@@ -107,7 +107,7 @@ Deployments. Since a crashed source-controller cannot fetch the repo to reconcil
 itself back to the committed state, this is a deadlock GitOps cannot resolve on its
 own.
 
-Fix (for the `default` install only): rerun `nx run resource-fluxcd:provision`.
+Fix (for the `default` install only): rerun `yarn nx run resource-fluxcd:provision`.
 `flux bootstrap` applies CRDs and controllers directly (not via the cluster's own
 broken reconciler) and is idempotent - safe to rerun any time to force the live
 cluster back into lockstep with the committed manifests. Confirm recovery with
@@ -173,7 +173,7 @@ kubectl -n default describe kustomization <name>   # expect no validation error
 
 `infrastructure/<env>/*` and `deployments/<env>/*` are hand-maintained, per-cluster
 copies (not templated) - a Flux CRD/controller version bump via
-`nx run resource-fluxcd:provision` does not update `apiVersion`s already committed
+`yarn nx run resource-fluxcd:provision` does not update `apiVersion`s already committed
 under `infrastructure/`/`deployments/`. When bumping the Flux release, grep for
 stale `source.toolkit.fluxcd.io`/`helm.toolkit.fluxcd.io` versions across those
 trees (compare against `spec.versions` in `gotk-components.yaml`) and cross-check

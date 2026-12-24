@@ -20,7 +20,7 @@ the deploy paths.
 The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the
 `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
-`nx run resource-k8s:provision` does, in order:
+`yarn nx run resource-k8s:provision` does, in order:
 
 1. `src/provision/pve-prepare.yml` on pve-next (as the admin user `pve:deploy` created, with your SSH key): enables
    `snippets` on the `local` storage, creates the storage's `snippets` directory (Proxmox does not), writes
@@ -29,12 +29,12 @@ The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERV
 2. Terraform (`src/provision/provision.tf`): clones the template into the VM.
 3. `src/provision/provision.yml`: waits for SSH.
 
-4. `nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (`kubeadm reset`, skipped on a fresh VM with no kubeadm, and
+4. `yarn nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (`kubeadm reset`, skipped on a fresh VM with no kubeadm, and
    [detaching the iSCSI volumes](#deploy-on-a-node-that-has-volumes)), `prepare` (packages, containerd, kubeadm, iSCSI,
    multipath), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,
    Flannel). It then saves the kubeconfig to `k8s/config`.
 
-The VM accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before any write, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); each lands as one quoted line in the cloud-init user-data. Cloud-init seeds the keys when the VM is created and does not backfill a running k8s-main: a key added later reaches it only by adding the line to `~/.ssh/authorized_keys` there. Do not run `nx run resource-k8s:provision` or `nx run resource-k8s:deploy` to add a key: both reset kubeadm. Terraform ignores changes to `sshkeys`, so editing the 1Password fields never shows up as a change that `vm-plan` or `vm-apply` (the NIC-only workflow) would refuse.
+The VM accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before any write, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); each lands as one quoted line in the cloud-init user-data. Cloud-init seeds the keys when the VM is created and does not backfill a running k8s-main: a key added later reaches it only by adding the line to `~/.ssh/authorized_keys` there. Do not run `yarn nx run resource-k8s:provision` or `yarn nx run resource-k8s:deploy` to add a key: both reset kubeadm. Terraform ignores changes to `sshkeys`, so editing the 1Password fields never shows up as a change that `vm-plan` or `vm-apply` (the NIC-only workflow) would refuse.
 
 This is how the running VM was created. The VM (guest ID `120144`) runs on `pve-next` after the cut-over described
 [below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is gone.
@@ -57,7 +57,7 @@ guest exists and the state does not hold it.
 Do not import the VM to rebuild a lost state: an import plans a replacement, because the state then lacks `clone_id`.
 `prevent_destroy` makes that plan fail.
 
-`nx run resource-k8s:clean/provision` deletes the clone's working files and any leftover local `terraform.tfstate`. It does
+`yarn nx run resource-k8s:clean/provision` deletes the clone's working files and any leftover local `terraform.tfstate`. It does
 not touch the bucket. Run it only to drop a local state that no longer describes a guest you want to keep, and never before
 `terraform state pull` shows that the bucket holds the VM: in a clone whose local file is the only copy, it deletes the only
 copy.
@@ -78,8 +78,8 @@ kernel default of 30 loses writes after a 3 minute outage). The task writes a ud
 once, logs nothing out and leaves the VM's own disks alone. The reasoning and the trade-off are in the
 [CSI README](../../infrastructure/base/truenas-csi/README.md#a-truenas-reboot-is-not-a-pause).
 
-- `nx run resource-k8s:iscsi` applies it to the running node. Idempotent; it does not reboot the VM.
-- `nx run resource-k8s:iscsi/verify` changes nothing and prints PASS or FAIL for: `iscsiadm` and `iscsid` installed,
+- `yarn nx run resource-k8s:iscsi` applies it to the running node. Idempotent; it does not reboot the VM.
+- `yarn nx run resource-k8s:iscsi/verify` changes nothing and prints PASS or FAIL for: `iscsiadm` and `iscsid` installed,
   `iscsid` running, `iscsi_tcp` loaded, the initiator name, the replacement timeout in `iscsid.conf` and on every live
   session, the command timeout in the udev rule and on every attached iSCSI disk, and TCP 3260 and 443 from the node to `truenas/ip`. It exits non-zero when any item fails. After the portal cutover run it with `TRUENAS_ISCSI_PATH=storage` (needs `STORAGE_LINKS_CABLED=confirmed`): it then checks TCP 3260 on `192.168.20.1` and that every live session connects there.
 - The IQN is `iscsi_initiator_name` in `src/deployment/vars/iscsi.yml`. The StorageClass allows only that name
@@ -88,7 +88,7 @@ once, logs nothing out and leaves the VM's own disks alone. The reasoning and th
 
 ### Deploy on a node that has volumes
 
-`nx run resource-k8s:deploy` and `nx run resource-k8s:reset` work on a node whose pods have iSCSI volumes. After
+`yarn nx run resource-k8s:deploy` and `yarn nx run resource-k8s:reset` work on a node whose pods have iSCSI volumes. After
 `kubeadm reset` has stopped the pods, `src/deployment/tasks/iscsi-detach.yml` waits until nothing uses the iSCSI disks.
 Then it logs the node out of all of them. The zvols on TrueNAS and their data stay.
 
@@ -122,8 +122,8 @@ share it.
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run
 `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
-- `nx run resource-k8s:kernel-limits` applies it to the running node. Idempotent.
-- `nx run resource-k8s:kernel-limits/verify` changes nothing and prints PASS or FAIL for the live value and the file. It
+- `yarn nx run resource-k8s:kernel-limits` applies it to the running node. Idempotent.
+- `yarn nx run resource-k8s:kernel-limits/verify` changes nothing and prints PASS or FAIL for the live value and the file. It
   also prints an estimate of the instances root holds: it counts open descriptors, so a shared one counts twice. It exits
   non-zero when either check fails.
 
@@ -133,12 +133,12 @@ The node reaches the NAS for iSCSI over its own network: VLAN 20, `192.168.20.0/
 
 **Cabled, and in use.** The pve-next spare port was cabled on 2026-12-15 (its switch port is in [`apps/unifi/src/storage/ports.json`](../../apps/unifi/src/storage/ports.json)). Everything on this page up to the address needs no cable, because a virtio NIC is up whether or not the bridge behind it has a link. Reaching the NAS needs the NAS port and the pve-next spare port plugged into the switch, and the checks for that run only when the captain sets `STORAGE_LINKS_CABLED=confirmed`; they print `PAUSED` otherwise. The NAS's main port must have its fixed address first: see [Before the second cable](../../infrastructure/base/truenas-csi/README.md#before-the-second-cable).
 
-| Step                                | Needs the cable     | How                                                                                          |
-| ----------------------------------- | ------------------- | -------------------------------------------------------------------------------------------- |
-| Add the NIC to the running VM       | No                  | `nx run resource-k8s:vm-plan`, read it, then `nx run resource-k8s:vm-apply`                  |
-| Address the NIC (`192.168.20.2/29`) | No                  | `nx run resource-k8s:storage-network`                                                        |
-| Check the node side                 | The NAS checks only | `STORAGE_LINKS_CABLED=confirmed nx run resource-k8s:storage-network/verify`                  |
-| Check iSCSI on the storage address  | Yes                 | `TRUENAS_ISCSI_PATH=storage STORAGE_LINKS_CABLED=confirmed nx run resource-k8s:iscsi/verify` |
+| Step                                | Needs the cable     | How                                                                                               |
+| ----------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------- |
+| Add the NIC to the running VM       | No                  | `yarn nx run resource-k8s:vm-plan`, read it, then `yarn nx run resource-k8s:vm-apply`             |
+| Address the NIC (`192.168.20.2/29`) | No                  | `yarn nx run resource-k8s:storage-network`                                                        |
+| Check the node side                 | The NAS checks only | `STORAGE_LINKS_CABLED=confirmed yarn nx run resource-k8s:storage-network/verify`                  |
+| Check iSCSI on the storage address  | Yes                 | `TRUENAS_ISCSI_PATH=storage STORAGE_LINKS_CABLED=confirmed yarn nx run resource-k8s:iscsi/verify` |
 
 **Never use `provision` for this.** `provision` runs the deploy playbook, which resets kubeadm. `vm-plan` and `vm-apply` run Terraform only:
 
@@ -204,7 +204,7 @@ directories and leave the existing data orphaned. The migration therefore carrie
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run
 `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
-1. `OP_VAULT=home-ops nx run resource-k8s:backup` saves an etcd snapshot and `/etc/kubernetes/pki` to
+1. `OP_VAULT=home-ops yarn nx run resource-k8s:backup` saves an etcd snapshot and `/etc/kubernetes/pki` to
    `resources/k8s/._secrets/<env>/backup/` (git-ignored, private keys: never print, commit or share it). Check that
    both files exist and are not empty. Keep a copy in 1Password.
 
@@ -229,13 +229,13 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
    must not start again by accident. Skip this step in a rebuild, because the container is gone.
 6. Check that the shared Terraform state holds no container (provision refuses to run while the state tracks an LXC, since
    applying it would destroy the container).
-7. `OP_VAULT=home-ops nx run resource-k8s:provision --restore`. It reads `etcd-snapshot.db` and `pki.tar.gz` from that folder. It takes the pve-prepare, Terraform and deploy steps
+7. `OP_VAULT=home-ops yarn nx run resource-k8s:provision --restore`. It reads `etcd-snapshot.db` and `pki.tar.gz` from that folder. It takes the pve-prepare, Terraform and deploy steps
    above, and restores etcd and the PKI before `kubeadm init`. Without `--restore` you get an empty cluster.
 8. Restore the postgres directory onto the VM before the pod starts it empty: `rsync -a <source>/ root@<k8s/ip>:/mnt/data/home-assistant-postgres/`,
    then `chown -R` to the uid the pod runs as if the copy changed it, and scale the StatefulSet back to 1.
-9. Reconnect Flux: `OP_VAULT=home-ops nx run resource-fluxcd:provision` (idempotent, re-applies the controllers from git).
+9. Reconnect Flux: `OP_VAULT=home-ops yarn nx run resource-fluxcd:provision` (idempotent, re-applies the controllers from git).
    Always pass `-n default` to `flux` commands; see [resources/fluxcd/AGENTS.md](../fluxcd/AGENTS.md).
-10. Run `nx run pve:deploy-observability`, `nx run pve:deploy-metrics` and `nx run pve:deploy-guest-observability`
+10. Run `yarn nx run pve:deploy-observability`, `yarn nx run pve:deploy-metrics` and `yarn nx run pve:deploy-guest-observability`
     so the host and the guest send logs and metrics to the new node.
 
 ### Verify
@@ -320,7 +320,7 @@ stopped changing on 2026-12-11, when the volumes moved to TrueNAS.
 
    If a line is missing, [add that volume](#if-the-snapshot-does-not-have-everything) before you go on.
 
-3. Get an empty cluster: run `OP_VAULT=home-ops nx run resource-k8s:deploy`, without `--restore`. The node may still have
+3. Get an empty cluster: run `OP_VAULT=home-ops yarn nx run resource-k8s:deploy`, without `--restore`. The node may still have
    volumes attached. The deploy [detaches them](#deploy-on-a-node-that-has-volumes) first.
 
 4. Put the keys and the PVs into the empty cluster:
@@ -381,7 +381,7 @@ volume as above, and leave the keys out of step 4. After step 5 nothing in git o
 key. Run these two commands from the root of the repository, then commit and merge:
 
 ```sh
-OP_VAULT=home-ops nx run resource-sealed-secrets:provision
+OP_VAULT=home-ops yarn nx run resource-sealed-secrets:provision
 OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
 ```
 

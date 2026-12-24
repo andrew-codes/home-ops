@@ -47,7 +47,7 @@ Things that are easy to get wrong:
 - Do not import a lost state. For a cloned VM an import plans a replacement, and for a container Terraform follows the old
   container id and plans to replace the running one. For windows-dev, which is installed from an ISO, an import has not
   been tried.
-- `nx run <project>:clean/provision` deletes the clone's local state files. Run it only once `statePull` shows that the
+- `yarn nx run <project>:clean/provision` deletes the clone's local state files. Run it only once `statePull` shows that the
   bucket holds that VM, and never in a clone whose local state file is the only copy.
 - The bucket's lifecycle rule must keep all versions. A bad write is then rolled back by restoring the previous version in
   the Backblaze web page.
