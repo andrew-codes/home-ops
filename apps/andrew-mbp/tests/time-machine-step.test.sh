@@ -64,7 +64,7 @@ check() { # description, expected, actual
 harness() {
   {
     echo 'set -euo pipefail'
-    echo "SCRIPT_DIR=$SRC_DIR"
+    echo "SCRIPT_DIR=$(printf %q "$SRC_DIR")"
     # shellcheck disable=SC2016  # emitted verbatim into the harness, expanded there
     echo 'NAS_SHARE="${NAS_SHARE:-tm-mbp-14}"'
     echo "TM_CRED_HASH_FILE=$WORK/tm-cred-hash"
@@ -213,7 +213,7 @@ esac
 # remedy has to be named at the point of failure or the operator never sees it.
 {
   echo 'set -euo pipefail'
-  echo "SCRIPT_DIR=$SRC_DIR"
+  echo "SCRIPT_DIR=$(printf %q "$SRC_DIR")"
   # shellcheck disable=SC2016  # emitted verbatim into the harness, expanded there
   echo 'NAS_SHARE="${NAS_SHARE:-tm-mbp-14}"'
   echo "TM_CRED_HASH_FILE=$WORK/tm-cred-hash"

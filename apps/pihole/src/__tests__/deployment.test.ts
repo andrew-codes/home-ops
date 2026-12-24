@@ -70,6 +70,14 @@ const runPlay = (options: Options): Result => {
   const write = (file: string, body: string) =>
     fs.writeFileSync(file, `#!/bin/sh\n${body}`, { mode: 0o755 })
 
+  // Ansible's git module splits its git path at spaces, so a git that lives in a
+  // folder with one (Infinitary's own, under Application Support) fails. Put a git
+  // on `bin`, which is first on the PATH, that hands over to the real one.
+  const realGit = spawnSync("sh", ["-c", "command -v git"], {
+    encoding: "utf8",
+  }).stdout.trim()
+  write(path.join(bin, "git"), `exec '${realGit}' "$@"\n`)
+
   // The Pi-hole commands, in `commands`. A host that has Pi-hole has them on
   // its PATH (in `bin`); the installer stand-in copies them there.
   write(

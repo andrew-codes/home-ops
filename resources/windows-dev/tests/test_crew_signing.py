@@ -25,7 +25,9 @@ class CrewSigningTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.tmp = pathlib.Path(self._tmp.name)
+        # git matches an includeIf gitdir against real paths and cannot resolve a pattern whose
+        # folder does not exist yet, so the scratch folder must not sit behind a symlink (macOS /var).
+        self.tmp = pathlib.Path(self._tmp.name).resolve()
         self.home = self.tmp / "home"
         self.appdata = self.tmp / "appdata"
         self.home.mkdir()

@@ -368,7 +368,15 @@ const runPlay = (host: Host = {}, prior?: Result): Result => {
     [
       playbook,
       "-e",
-      `ansible_user=captain observability_host=10.5.90.20 health_dir=${dir} truenas_hac_find_become=false truenas_firstmate_user=${host.firstmateUser ?? ""} truenas_hac_walk_path=${tree} truenas_hac_acl_script=${SCRIPT}`,
+      JSON.stringify({
+        ansible_user: "captain",
+        observability_host: "10.5.90.20",
+        health_dir: dir,
+        truenas_hac_find_become: "false",
+        truenas_firstmate_user: host.firstmateUser ?? "",
+        truenas_hac_walk_path: tree,
+        truenas_hac_acl_script: SCRIPT,
+      }),
       ...(host.batches ? ["-e", `truenas_hac_batches=${host.batches}`] : []),
     ],
     {
