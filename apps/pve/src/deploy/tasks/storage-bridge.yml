@@ -81,7 +81,6 @@
         content: "{{ storage_file_wanted }}"
         dest: "{{ pve_storage_interfaces_file }}"
         mode: "0644"
-        backup: yes
       register: storage_file_written
 
     - name: Check the interfaces with ifupdown2's parser (warnings do not fail it)
@@ -91,19 +90,22 @@
       ansible.builtin.command: "ifup {{ pve_storage_bridge }}"
       changed_when: true
   rescue:
-    - name: Put the previous storage file back, or remove the new one
+    # The previous text is restored from memory, never from a backup file: any file left in
+    # interfaces.d is imported by `source /etc/network/interfaces.d/*`, and ifupdown2 joins the
+    # bridge-ports of every stanza of vmbr1, so a backup of the old stanza would put the old port
+    # back into the bridge.
+    - name: Put the previous storage file back
       ansible.builtin.copy:
-        src: "{{ storage_file_written.backup_file }}"
+        content: "{{ storage_file_current_text }}"
         dest: "{{ pve_storage_interfaces_file }}"
-        remote_src: yes
         mode: "0644"
-      when: storage_file_written is defined and storage_file_written.backup_file is defined
+      when: storage_file_current.content is defined
 
     - name: Remove the storage file that was not there before
       ansible.builtin.file:
         path: "{{ pve_storage_interfaces_file }}"
         state: absent
-      when: storage_file_written is defined and storage_file_written is changed and storage_file_written.backup_file is not defined
+      when: storage_file_current.content is not defined
 
     - name: Stop, because the storage bridge could not be brought up
       ansible.builtin.fail:

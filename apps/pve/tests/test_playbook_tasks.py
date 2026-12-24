@@ -246,14 +246,6 @@ class PlaybookTaskTests(unittest.TestCase):
             "pve_storage_nic": "nic2",
         }
 
-    def test_storage_bridge_precheck_lets_nic2_in_when_only_a_guest_tap_is_in_vmbr1(self):
-        variables = self.storage_host([])
-
-        result = self.run_tasks("storage-bridge.yml", {**variables, "pve_storage_apply": True})
-
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(["ifup", "vmbr1"], self.calls())
-
     def test_storage_bridge_reports_vmbr1_up_with_nic2_beside_a_guest_tap(self):
         variables = self.storage_host(["nic2"])
 
@@ -262,19 +254,13 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("vmbr1: up with nic2", result.stdout)
 
-    def test_storage_verify_passes_the_bridge_check_with_nic2_and_a_guest_tap(self):
-        variables = self.storage_host(["nic2"])
+    def test_storage_bridge_names_the_physical_port_that_blocks_it_and_says_guests_do_not_count(self):
+        variables = self.storage_host(["nic1"])
 
-        result = self.run_tasks("storage-verify.yml", variables)
+        result = self.run_tasks("storage-bridge.yml", {**variables, "pve_storage_apply": True})
 
-        self.assertIn("PASS - vmbr1 exists and has exactly nic2 as its physical port", result.stdout)
-
-    def test_storage_verify_fails_the_bridge_check_when_nic1_is_still_in_vmbr1(self):
-        variables = self.storage_host(["nic1", "nic2"])
-
-        result = self.run_tasks("storage-verify.yml", variables)
-
-        self.assertIn("FAIL - vmbr1 exists and has exactly nic2 as its physical port", result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already has another physical port (guest ports do not count)", result.stdout)
 
     def test_storage_probe_shows_the_physical_ports_and_the_guest_ports_apart(self):
         variables = self.storage_host(["nic2"])
