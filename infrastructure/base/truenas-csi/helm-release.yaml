@@ -141,8 +141,8 @@ spec:
       # libraries, so the tags are set here by hand. Each is the latest release
       # that scans clean. Do not take provisioner v6.1.2 or v6.2.1, or
       # resizer v2.2.1: they still have findings. Remove an override to return to
-      # the chart's tag. The postRenderers above match these containers by name
-      # and argument position, so a tag change must keep both.
+      # the chart's tag. On a chart bump, drop each override the chart has caught
+      # up with, or it holds that sidecar back.
       csiProvisioner:
         tag: v6.4.1
       csiAttacher:

@@ -229,8 +229,9 @@ Prove the whole path with a canary after a change to the driver, the node or Tru
 2. On TrueNAS, check that the zvol `fast/k8s/pvc-<uid>` exists with the right size, and that its target allows only the node IQN.
 3. Check on the node that `iscsiadm -m session` shows the session, and inside the pod that the mount works and the ownership is right.
 4. Expand the PVC online, then take a `VolumeSnapshot` and restore a clone from it.
-5. Restart the pod and then the node, and check that the volume comes back.
-6. Delete the PVC. The zvol must stay, because of `Retain`. Remove the canary zvol and its target on TrueNAS by hand.
+5. Restart the pod, and check that the volume comes back. Do not restart the node here: it is the only node, and that stops every service.
+6. Delete the PVC. The zvol must stay, because of `Retain`: check it on TrueNAS.
+7. Set the reclaim policy of both canary PVs, the claim and the restored clone, to `Delete`, then delete both PVCs. The driver removes their zvols and targets itself, which also tests the delete path that `Retain` never reaches. Check on TrueNAS that the canary zvols are gone.
 
 The controller and node pods crash-loop while TrueNAS is unreachable, and they recover on their own when it answers.
 
