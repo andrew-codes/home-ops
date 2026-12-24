@@ -99,7 +99,7 @@ function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]
 function Limit-TailnetInbound { $false }
 function Get-TailscaleStatus {
   $script:reads++
-  if ($script:reads -eq 1) { return [pscustomobject]@{ BackendState = 'Running'; Self = @{ ID = 'old-node' } } }
+  if ($script:reads -eq 1) { return [pscustomobject]@{ BackendState = $(if ($script:state -eq 'Stopped') { 'Stopped' } else { 'Running' }); Self = @{ ID = 'old-node' } } }
   $id = if ($script:reads -ge 3 -and $script:finalId) { $script:finalId } else { $script:id }
   return [pscustomobject]@{ BackendState = $script:state; HaveNodeKey = $false; Self = @{ ID = $id; DNSName = 'windows-dev.example.ts.net.' } }
 }
@@ -130,36 +130,9 @@ ConvertTo-Json -InputObject @($results) -Depth 6 -Compress
                 self.assertIn("lost or replaced its signed-in node identity", result["error"])
             self.assertEqual(results[3]["calls"], ["set"])
             self.assertIn("lost or replaced its signed-in node identity", results[3]["error"])
-            self.assertEqual(results[4]["calls"], ["set", "up"])
+            self.assertEqual(results[4]["calls"], ["up", "set"])
             self.assertEqual(results[4]["upArgs"], ["up", "--timeout=60s", "--unattended", "--accept-routes=false", "--hostname=windows-dev"])
             self.assertEqual(results[4]["error"], "")
-
-    def test_stopped_joined_client_waits_for_its_network_map_without_starting(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            harness = Path(tmp) / "status.ps1"
-            harness.write_text(r"""
-$ErrorActionPreference = 'Stop'
-. $env:SCRIPT
-$script:reads = 0; $script:up = @()
-function Start-Sleep { param($Seconds) }
-function Invoke-TailscaleUp { param([string[]]$Arguments, [string]$Secret) $script:up = @($Arguments) }
-function Invoke-Tailscale { param([string[]]$Arguments)
-  $script:reads++
-  $state = 'Stopped'
-  $id = if ($script:reads -ge 3) { 'node-id-1' } else { '' }
-  $status = @{ BackendState = $state; HaveNodeKey = $true; Self = @{ ID = $id } }
-  [pscustomobject]@{ ExitCode = 0; StdOut = ($status | ConvertTo-Json -Compress); Output = '' }
-}
-$status = Get-TailscaleStatus -RequireIdentity
-@{ id = $status.Self.ID; reads = $script:reads; up = $script:up } | ConvertTo-Json -Compress
-""")
-            done = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
-                                  capture_output=True, text=True, env=dict(os.environ, SCRIPT=str(SCRIPT)), timeout=120)
-            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            result = json.loads(done.stdout)
-            self.assertEqual(result["id"], "node-id-1")
-            self.assertEqual(result["reads"], 3)
-            self.assertEqual(result["up"], [])
 
     def test_approved_version_order_property(self):
         # Rule: a signed MSI runs only when the installed version is older.

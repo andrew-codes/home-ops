@@ -73,6 +73,8 @@ function Get-TailscaleMsiVersion {
 }
 
 function Install-Tailscale {
+  # UpSettings are the flags Connect-Tailnet applies. A stopped client is brought up with them and no key.
+  param([string[]]$UpSettings = @())
   $temp = [IO.Path]::GetTempPath()
   $run = [guid]::NewGuid().ToString('N')
   $file = Join-Path $temp "tailscale-$run.msi"
@@ -94,7 +96,14 @@ function Install-Tailscale {
       $installedVersion = ConvertTo-TailscaleVersion (($installed.StdOut -split "`r?`n")[0].Trim())
       $msiVersion = ConvertTo-TailscaleVersion (Get-TailscaleMsiVersion $file)
       if ($installedVersion -ge $msiVersion) { return $false }
-      $before = Get-TailscaleStatus -RequireIdentity
+      $before = Get-TailscaleStatus
+      if ($before.BackendState -eq 'Stopped') {
+        # A stopped client has no network map, so its identity is read only once it is up.
+        Invoke-TailscaleUp $UpSettings
+        $before = Get-TailscaleStatus -RequireIdentity
+      } elseif (-not $before.Self.ID) {
+        $before = Get-TailscaleStatus -RequireIdentity
+      }
       $signedOut = $before.BackendState -eq 'NeedsLogin' -or ($before.BackendState -eq 'NoState' -and -not $before.HaveNodeKey)
       if (-not $signedOut) {
         if (-not $before.Self.ID) { throw 'Cannot upgrade a signed-in Tailscale client without its node identity.' }
@@ -177,7 +186,7 @@ function Connect-Tailnet {
   # routes by default, and the tailnet's subnet router advertises the home network
   # itself, which would send windows-dev's own LAN traffic through the tunnel.
   $settings = '--unattended', '--accept-routes=false', "--hostname=$Hostname"
-  $installed = Install-Tailscale
+  $installed = Install-Tailscale $settings
 
   $status = if ($script:PreUpgradeIdentity) { Get-TailscaleStatus -RequireIdentity } else { Get-TailscaleStatus }
   $state = $status.BackendState
