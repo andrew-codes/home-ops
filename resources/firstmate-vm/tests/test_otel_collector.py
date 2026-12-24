@@ -33,6 +33,9 @@ import uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "fixtures"))
 import infinitary_usage as usage  # noqa: E402
+import leftovers  # noqa: E402
+
+leftovers.begin()
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 ROOT = APP.parent.parent
@@ -48,7 +51,7 @@ VARS = {
     name: value.strip().strip('"')
     for name, value in re.findall(r"(?m)^(otelcol_\w+): (.+)$", (DEPLOYMENT / "vars" / "main.yml").read_text())
 }
-CACHE = pathlib.Path(tempfile.gettempdir()) / "firstmate-vm-tests"
+CACHE = pathlib.Path(leftovers.shared_folder()) / "firstmate-vm-tests"
 DAY = 86400
 _vmsingle = VMSINGLE.read_text()
 CLUSTER_STORE = {
@@ -120,7 +123,7 @@ def collector_package():
     if not shared.exists():
         url = VARS["otelcol_deb_url"].replace("{{ otelcol_version }}", VARS["otelcol_version"])
         with urllib.request.urlopen(url, timeout=300) as answer:
-            partial = CACHE / f"{shared.name}.{uuid.uuid4().hex}"
+            partial = pathlib.Path(tempfile.mkdtemp()) / shared.name
             partial.write_bytes(answer.read())
         os.replace(partial, shared)
     return shared
@@ -145,7 +148,7 @@ def render_config(into, **overrides):
     done = subprocess.run(
         [ANSIBLE, "--inventory", "localhost,", "--extra-vars", json.dumps(values), "--connection", "local", str(play)],
         capture_output=True, text=True, stdin=subprocess.DEVNULL,
-        env={"PATH": os.environ["PATH"], "ANSIBLE_HOME": str(into / "ansible-home"), "ANSIBLE_LOCAL_TEMP": str(into / "ansible-tmp")},
+        env={"PATH": os.environ["PATH"], "TMPDIR": str(into), "ANSIBLE_HOME": str(into / "ansible-home"), "ANSIBLE_LOCAL_TEMP": str(into / "ansible-tmp")},
     )
     if done.returncode != 0:
         raise AssertionError(done.stdout + done.stderr)
@@ -649,8 +652,8 @@ class PackageInstallInGuestTests(unittest.TestCase):
             done = docker(
                 "run", "--rm", "--platform", "linux/amd64", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{folder}:/pkg:ro",
                 "--env", "FIRSTMATE_TEST_GUEST=1", "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", f"FIRSTMATE_TEST_DEB=file:///pkg/{package.name}",
-                "--workdir", "/repo/resources/firstmate-vm", GUEST_IMAGE,
-                "python3", "-m", "unittest", "tests.test_deploy.OtelCollectorPackageGuestTests", "-v",
+                "--workdir", "/repo/resources/firstmate-vm/tests", GUEST_IMAGE,
+                "python3", "-m", "unittest", "test_deploy.OtelCollectorPackageGuestTests", "-v",
                 check=False, timeout=900,
             )
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

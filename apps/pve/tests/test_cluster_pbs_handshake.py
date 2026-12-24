@@ -18,6 +18,10 @@ import threading
 import time
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 TASKS = APP / "src" / "deploy" / "tasks" / "cluster-witness.yml"
 FILTERS = APP / "src" / "deploy" / "filter_plugins"

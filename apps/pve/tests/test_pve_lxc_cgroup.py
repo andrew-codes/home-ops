@@ -7,6 +7,10 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 
+import leftovers
+
+leftovers.begin()
+
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "src" / "deploy" / "files" / "pve-lxc-cgroup.py"
 spec = importlib.util.spec_from_file_location("pve_lxc_cgroup", SCRIPT)
 mod = importlib.util.module_from_spec(spec)

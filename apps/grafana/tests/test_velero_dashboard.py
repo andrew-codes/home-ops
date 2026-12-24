@@ -10,6 +10,10 @@ import time
 import unittest
 from pathlib import Path
 
+import leftovers
+
+leftovers.begin()
+
 ROOT = Path(__file__).resolve().parents[3]
 DASHBOARD = ROOT / "deployments/base/grafana/dashboards/velero.json"
 VMSINGLE = ROOT / "deployments/base/metrics/vmsingle.yaml"

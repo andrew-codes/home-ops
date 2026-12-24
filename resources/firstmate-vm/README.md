@@ -853,7 +853,8 @@ test container exited with `inotify_init: too many open files`.
   container. The guest's own services take about 22 and one k3s about 28, so 128 is full at about 75 other containers.
 - **k3s exits when almost none are left.** k3s v1.33.5 with 16 free stayed Ready and only logged `too many open files`.
   k3s v1.37.4 with 4 free kept exiting. A container that runs systemd takes about 12 before k3s starts in it.
-- **A test run that is killed leaves its containers running.** 85 of them had piled up in three days.
+- **A test run that is killed leaves its containers running** until the next one begins. Before runs removed what
+  earlier ones left, 85 of them had piled up in three days.
 
 `deploy` sets the limit with the same tasks as [`resources/k8s`](../k8s/README.md#kernel-limits). To raise it on the
 running guest without a deploy, run this from Andrew's MacBook Pro. It takes effect at once, lasts across a restart and
@@ -871,8 +872,17 @@ sysctl -n fs.inotify.max_user_instances   # 8192
 cat /etc/sysctl.d/90-inotify.conf         # fs.inotify.max_user_instances=8192
 ```
 
-The limit does not remove leftover containers, which still use memory. `docker ps` shows them by age. Remove one only
-when the run that made it has ended: no test process on the guest is older than the container.
+A home-ops test run that begins removes the containers, networks, volumes and temporary folders of every run that has
+ended, and nothing of a run still in progress
+([`packages/test-leftovers/leftovers.py`](../../packages/test-leftovers/leftovers.py) says how). It finds them by the
+label `home-ops.test-run`:
+
+```sh
+docker ps --all --filter label=home-ops.test-run --format '{{.Names}} {{.Label "home-ops.test-run"}} {{.Status}}'
+```
+
+A container without the label is not removed, such as one another project made. Remove one by hand only when the run that
+made it has ended: no test process on the guest is older than the container.
 
 ## Cluster access and Grafana
 

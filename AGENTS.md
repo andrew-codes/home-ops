@@ -22,6 +22,11 @@ Found in Jira `HO` project.
 When Nx detects an AI agent, it prints only a summary after the whole run ends, with no task output and no sign that a task started.
 A long target therefore looks stuck before it starts. Pass `--output-style=stream` to see each task's output as it runs.
 
+# Tests that use Docker or temporary folders
+
+A new Python or shell test begins a test run before it makes a container, network, volume or temporary folder, so that the next run removes what a killed one leaves.
+The header of [packages/test-leftovers/leftovers.py](packages/test-leftovers/leftovers.py) says how. Jest does it for every project that uses `@ha/configure-jest`.
+
 # Troubleshooting with gcx
 
 `gcx` (Grafana CLI) is installed and already logged in to the production Grafana with a read-only token.

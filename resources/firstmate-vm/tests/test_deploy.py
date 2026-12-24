@@ -21,6 +21,10 @@ import tempfile
 import time
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 PLAYBOOK = APP / "src" / "deployment" / "deploy.yml"
 ANSIBLE = shutil.which("ansible-playbook")

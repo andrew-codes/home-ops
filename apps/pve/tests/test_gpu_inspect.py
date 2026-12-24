@@ -8,6 +8,9 @@ import tempfile
 import unittest
 
 from fake_sysfs import FakeSysfs
+import leftovers
+
+leftovers.begin()
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "src" / "deploy" / "files" / "gpu-inspect.py"
 

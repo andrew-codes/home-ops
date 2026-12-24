@@ -13,5 +13,5 @@
     }
   },
   "tags": [],
-  "implicitDependencies": []
+  "implicitDependencies": ["test-leftovers"]
 }

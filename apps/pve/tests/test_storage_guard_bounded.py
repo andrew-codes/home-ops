@@ -25,6 +25,9 @@ import unittest
 from unittest import mock
 
 from fake_storage_sysfs import LOST, FakeHost, guard_module  # noqa: E402
+import leftovers  # noqa: E402
+
+leftovers.begin()
 
 EVENTS = ("ok", "degraded", "fall", "log_chip", "never", "reset")
 MAX_LENGTH = 5

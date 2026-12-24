@@ -18,6 +18,10 @@ import sys
 import tempfile
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 PLAY = pathlib.Path(__file__).resolve().parent.parent / "src/deployment/index.yml"
 ANSIBLE = shutil.which("ansible-playbook")
 KEY = "tskey-auth-kTestNotReal-abcdef"

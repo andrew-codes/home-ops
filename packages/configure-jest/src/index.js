@@ -11,6 +11,9 @@ const defaultConfig = {
       },
     ],
   },
+  // What a killed run leaves behind is removed by the next one (packages/test-leftovers).
+  globalSetup: require.resolve("./begin-test-run"),
+  globalTeardown: require.resolve("./end-test-run"),
   resetMocks: true,
   modulePathIgnorePatterns: ["<rootDir>/dist/"],
   passWithNoTests: true,

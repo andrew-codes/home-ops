@@ -16,10 +16,9 @@ set -uo pipefail
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GALLERY="$TESTS_DIR/../../deployments/production/remodel-gallery"
 IMAGE="${CADDY_IMAGE:-caddy:2.11.9-alpine}"
+. "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
 WORK="$(mktemp -d)"
 NAME="gallery-eadir-test-$$"
-cleanup() { docker rm -f "$NAME" >/dev/null 2>&1; rm -rf "$WORK"; }
-trap cleanup EXIT
 
 for t in docker curl; do
   command -v "$t" >/dev/null 2>&1 || { echo "SKIP  remodel-gallery-hide-eadir tests: $t is not installed"; exit 0; }

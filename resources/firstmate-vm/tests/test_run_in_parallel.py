@@ -25,7 +25,10 @@ import tempfile
 import time
 import unittest
 
+import leftovers
 import run_in_parallel
+
+leftovers.begin()
 
 RUNNER = pathlib.Path(run_in_parallel.__file__)
 MODULE_KINDS = ("plain", "setUpModule", "tearDownModule")
@@ -157,6 +160,7 @@ class OutcomeTests(unittest.TestCase):
         folder = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder)
         shutil.copy(RUNNER, folder / RUNNER.name)
+        shutil.copy(leftovers.__file__, folder / "leftovers.py")
         for name, text in files.items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text(text)

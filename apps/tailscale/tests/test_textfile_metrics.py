@@ -6,6 +6,10 @@ import tempfile
 import unittest
 from unittest import mock
 
+import leftovers
+
+leftovers.begin()
+
 SCRIPT = (
     pathlib.Path(__file__).resolve().parent.parent
     / "src/observability/files/tailscale-textfile-metrics.py"

@@ -12,8 +12,8 @@ set -uo pipefail
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$TESTS_DIR/../bin/with-stream-token.sh"
+. "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
 
 SECRET="dummy-stream-secret_9f3a7c1e"
 ACCOUNT="dummy-account-id_42"

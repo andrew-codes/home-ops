@@ -15,14 +15,9 @@ victorialogs_image="victoriametrics/victoria-logs:v1.54.0"
 vmalert_image="victoriametrics/vmalert:v1.155.0"
 yq_image="mikefarah/yq:4.54.3"
 
+. "$root/../../packages/test-leftovers/leftovers.sh"
 work="$(mktemp -d)"
 run="log-rules-$$"
-cleanup() {
-  docker rm -fv "$run-vmalert" "$run" >/dev/null 2>&1 || true
-  docker network rm "$run" >/dev/null 2>&1 || true
-  rm -rf "$work"
-}
-trap cleanup EXIT
 # mktemp -d is mode 0700; the container user must be able to read the mount.
 chmod 755 "$work"
 

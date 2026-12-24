@@ -29,6 +29,10 @@ import threading
 import time
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 SELF = os.path.abspath(__file__)
 TESTS = os.path.dirname(SELF)
 COUNTS = ("failures", "errors", "skipped", "expected failures", "unexpected successes")

@@ -9,6 +9,9 @@ import tempfile
 import unittest
 
 from fake_sysfs import FakeSysfs
+import leftovers
+
+leftovers.begin()
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = APP / "src" / "provision" / "files" / "gpu-functions.py"

@@ -15,8 +15,8 @@ if [ ! -x /usr/bin/ruby ]; then
 fi
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+. "$root/packages/test-leftovers/leftovers.sh"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin"
 export WORK="$work" PATH="$work/bin:$PATH"
 sed -e "s|^app=/Applications/Tailscale.app$|app=\"$work/Tailscale.app\"|" \

@@ -14,7 +14,10 @@ import tempfile
 import unittest
 from unittest import mock
 
+import leftovers
 import ubuntu_image
+
+leftovers.begin()
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
 # Ends as docker does. A failing step cannot read its archive: the snapshot is down, the live archive

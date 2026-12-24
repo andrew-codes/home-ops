@@ -18,8 +18,11 @@ import tempfile
 import uuid
 import unittest
 
+import leftovers
 import ubuntu_image
 import walkthrough
+
+leftovers.begin()
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 HELPER = APP / "src" / "deployment" / "files" / "kubectl-keyring-credential"

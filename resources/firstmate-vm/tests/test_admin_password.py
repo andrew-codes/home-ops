@@ -21,7 +21,10 @@ import tempfile
 import unittest
 import uuid
 
+import leftovers
 import ubuntu_image
+
+leftovers.begin()
 
 TASKS = pathlib.Path(__file__).resolve().parent.parent / "src" / "deployment" / "tasks" / "admin-user.yml"
 ANSIBLE = shutil.which("ansible-playbook")

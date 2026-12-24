@@ -15,9 +15,10 @@ set -uo pipefail
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$TESTS_DIR/../bin/remodel-gallery-publish-video.sh"
 MOCK="$TESTS_DIR/mock-stream-api.py"
+. "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
 WORK="$(mktemp -d)"
 MOCK_PID=""
-cleanup() { [ -z "$MOCK_PID" ] || kill "$MOCK_PID" 2>/dev/null; rm -rf "$WORK"; }
+cleanup() { [ -z "$MOCK_PID" ] || kill "$MOCK_PID" 2>/dev/null; end_test_run; }
 trap cleanup EXIT
 
 for t in curl jq python3; do

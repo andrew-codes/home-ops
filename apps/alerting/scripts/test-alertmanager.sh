@@ -16,8 +16,8 @@ image="prom/alertmanager:v0.34.1"
 yq_image="mikefarah/yq:4.54.3"
 yq() { docker run --rm -i "$yq_image" "$@"; }
 
+. "$root/../../packages/test-leftovers/leftovers.sh"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 # mktemp -d is mode 0700; the container user must be able to read the mount.
 chmod 755 "$work"
 mkdir -p "$work/secrets"

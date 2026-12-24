@@ -17,7 +17,10 @@ import subprocess
 import unittest
 import uuid
 
+import leftovers
 import ubuntu_image
+
+leftovers.begin()
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 FILES = APP / "src" / "deployment" / "files"

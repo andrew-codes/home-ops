@@ -16,7 +16,10 @@ import subprocess
 import tempfile
 import unittest
 
+import leftovers
 from test_deploy import ANSIBLE, PLAYBOOK, plays_of
+
+leftovers.begin()
 
 DEPLOYMENT = PLAYBOOK.parent
 

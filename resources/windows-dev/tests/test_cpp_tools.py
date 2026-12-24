@@ -21,8 +21,11 @@ import tempfile
 import textwrap
 import unittest
 
+import leftovers
 from test_deploy import ANSIBLE, PLAYBOOK, PWSH, plays_of
 from test_tailscale import MODULE
+
+leftovers.begin()
 
 SCRIPT = PLAYBOOK.parent / "files" / "cpp-tools.ps1"
 INSTALL = "Install the C++ tools for Unreal Engine"

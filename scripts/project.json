@@ -8,6 +8,7 @@
       "executor": "nx:run-commands",
       "inputs": [
         "{projectRoot}/**/*",
+        "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/.github/workflows/pull-request-master.yml",
         "{workspaceRoot}/.github/workflows/tests.yml",
         "{workspaceRoot}/.github/workflows/commit-main.yml",
@@ -20,5 +21,5 @@
     }
   },
   "tags": [],
-  "implicitDependencies": []
+  "implicitDependencies": ["test-leftovers"]
 }

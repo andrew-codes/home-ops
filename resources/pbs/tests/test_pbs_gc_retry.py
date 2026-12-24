@@ -15,6 +15,10 @@ import tempfile
 import unittest
 from unittest import mock
 
+import leftovers
+
+leftovers.begin()
+
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "files" / "pbs-gc-retry.py"
 spec = importlib.util.spec_from_file_location("pbs_gc_retry", SCRIPT)
 gc_retry = importlib.util.module_from_spec(spec)

@@ -23,6 +23,10 @@ import sys
 import tempfile
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 ANSIBLE_PACKAGE = APP.parent.parent / "packages" / "ansible"
 TASKS = APP / "src" / "deployment" / "tasks" / "home-assistant-config.yml"

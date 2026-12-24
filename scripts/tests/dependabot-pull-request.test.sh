@@ -14,6 +14,7 @@ TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKFLOWS="$TESTS_DIR/../../.github/workflows"
 WORKFLOW="${1:-$WORKFLOWS/pull-request-master.yml}"
 TESTS_WORKFLOW="${2:-$WORKFLOWS/tests.yml}"
+. "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
 # Pinned as in apps/alerting/scripts/test-rules.sh, so a developer machine and CI parse alike.
 yq_image="mikefarah/yq:4.54.3"
 

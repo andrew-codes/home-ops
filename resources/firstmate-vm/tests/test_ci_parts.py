@@ -12,6 +12,9 @@ import textwrap
 import unittest
 
 import ci_parts
+import leftovers
+
+leftovers.begin()
 
 TESTS = pathlib.Path(__file__).resolve().parent
 

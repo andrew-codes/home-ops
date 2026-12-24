@@ -25,8 +25,11 @@ import tempfile
 import textwrap
 import unittest
 
+import leftovers
 from test_deploy import ANSIBLE, PLAYBOOK, PWSH, final_check_stand_ins, plays_of, with_files
 from test_tailscale import MODULE
+
+leftovers.begin()
 
 STEP = "Turn sudo on in the developer settings"
 CHECK = "Check the NVIDIA driver, the RTX 5080, RDP, UAC and sudo"

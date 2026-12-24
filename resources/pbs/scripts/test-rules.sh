@@ -1,15 +1,15 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Unit-tests deployments/production/alerting/pbs-vmrules.yaml with vmalert-tool:
 # it feeds the series in tests/pbs-rules.test.yaml to the rules and checks which
 # alerts fire, with their labels and text. Needs docker and yq.
 #
-#   sh resources/pbs/scripts/test-rules.sh
+#   bash resources/pbs/scripts/test-rules.sh
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
+. "$here/../../../packages/test-leftovers/leftovers.sh"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 # vmalert-tool reads plain rule groups, not the VMRule object that wraps them.
 rules="$repo/deployments/production/alerting/pbs-vmrules.yaml"

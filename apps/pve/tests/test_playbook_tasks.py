@@ -33,7 +33,10 @@ import unittest
 
 from fake_storage_sysfs import FakeHost, guard_module
 from fake_sysfs import FakeSysfs
+import leftovers
 from test_pve_storage_nic import ADDRESSES, ROUTE, FakeNet
+
+leftovers.begin()
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = APP / "src" / "deploy"
