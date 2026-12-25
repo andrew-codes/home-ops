@@ -461,7 +461,7 @@ describe("probe", () => {
     },
   )
 
-  // The review's finding: a failed probe must still say which target Windows reached.
+  // A failed probe must still say which target Windows reached.
   it("goes on to verify, which names the targets, when Windows reached one", async () => {
     answers("guest")
 

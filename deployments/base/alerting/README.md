@@ -249,7 +249,7 @@ The backup server pushes its host and datastore usage through its InfluxDB metri
 
 ## Windows CI reset
 
-The `windows-ci` VMRule (`deployments/production/alerting/windows-ci-vmrules.yaml`) covers the service that gives the Windows CI VM its jobs: stopped, held too long, not reporting, a failed reset and an old clean snapshot. What each alert means and what to do is under [Alerts](../../../resources/windows-ci/README.md#alerts) in the windows-ci README.
+The `windows-ci` VMRule (`deployments/production/alerting/windows-ci-vmrules.yaml`) covers the service that gives the Windows CI VM its jobs: stopped, held too long, not reporting, a failed reset and an old clean snapshot. Each alert's description in that file says what it means and what to do, and [If it goes wrong](../../../resources/windows-ci/README.md#if-it-goes-wrong) in the windows-ci README covers the service.
 
 ## Gaming PC
 
