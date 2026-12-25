@@ -779,8 +779,8 @@ class StorageTaskTests(unittest.TestCase):
         result = self.run_tasks("storage-probe.yml")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("enp5s0: aa:bb:cc:dd:ee:01, link down, in no bridge, no address", result.stdout)
-        self.assertIn("enp2s0: aa:bb:cc:dd:ee:01, link up at 1000 Mbit/s, port of vmbr0", result.stdout)
+        self.assertIn("enp5s0: aa:bb:cc:dd:ee:01, chip 0x8086:0x125c, link down, in no bridge, no address", result.stdout)
+        self.assertIn("enp2s0: aa:bb:cc:dd:ee:01, chip 0x8086:0x125c, link up at 1000 Mbit/s, port of vmbr0", result.stdout)
         self.assertIn("vmbr0: physical ports enp2s0", result.stdout)
         self.assertEqual(self.writes(), [])
 

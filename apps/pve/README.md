@@ -67,7 +67,10 @@ each of the three targets configures `pve-next` from the `pve-next` item as befo
 is refused, so a typo never deploys to `pve-next`, and so is a blank `PVE_NODE`. `deploy-gpu`, `verify-gpu`,
 `probe-storage`, `deploy-storage`, `verify-storage` and `deploy-storage-guard` are `pve-next`'s: they refuse a
 `PVE_NODE` other than `pve-next` before they read a host, instead of ignoring it and acting on `pve-next`.
-`deploy-observability` and `deploy-metrics` check the host name the same way `deploy` does.
+`probe-storage`, `deploy-storage` and `verify-storage` act on the node `PVE_NODE` names as well, and without it on
+`pve-next` exactly as before. `verify-node-ready` is the check that a node other than `pve-next` can take k8s-main: it
+runs `verify-storage`'s checks, the snippet k8s-main boots with, and prints the negotiated speed of each port. It refuses
+`pve-next`. `deploy-observability` and `deploy-metrics` check the host name the same way `deploy` does.
 
 1. **Install Proxmox VE 9.3.1 from the ISO** with the final host name, no guests, and the default ext4
    layout with LVM-thin. Nothing else is set by hand: the rest is this deploy. The installer writes the

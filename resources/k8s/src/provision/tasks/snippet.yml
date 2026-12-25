@@ -1,0 +1,32 @@
+---
+# The k8s-main cloud-init snippet on a Proxmox node: enables the snippets content type on the
+# `local` storage, creates the snippets directory Proxmox does not create, and writes the
+# user-data. Included by pve-prepare.yml (pve-next, before the VM is cloned) and by
+# snippet-node.yml (the node that takes k8s-main). Every task checks first and is safe to re-run.
+- name: Read the content types of the snippet storage
+  command: pvesh get /storage/{{ snippet_storage }} --output-format json
+  register: snippet_storage_config
+  changed_when: false
+
+- name: Enable snippets on the snippet storage
+  command: >-
+    pvesm set {{ snippet_storage }} --content
+    {{ ((snippet_storage_config.stdout | from_json).content.split(',') + ['snippets']) | unique | join(',') }}
+  when: "'snippets' not in (snippet_storage_config.stdout | from_json).content.split(',')"
+
+- name: Create the snippets directory
+  file:
+    path: "{{ snippet_dir }}"
+    state: directory
+    owner: "{{ snippet_owner }}"
+    group: "{{ snippet_group }}"
+    mode: "0755"
+
+- name: Write the cloud-init user-data snippet
+  copy:
+    content: "{{ lookup('template', 'templates/cloud-init-user.yaml.j2') }}"
+    dest: "{{ snippet_dir }}/{{ hostname }}-user.yaml"
+    owner: "{{ snippet_owner }}"
+    group: "{{ snippet_group }}"
+    mode: "0644"
+
