@@ -1403,7 +1403,7 @@ class TwoFamilyFixture(GrafanaPanelReads):
             cls.NEWEST = (int(time.time()) - 360) // 300 * 300
             extra_times, extra = live(cls.NEWEST)
         midnights = [cls.M - n * DAY for n in range(3, -1, -1) if cls.M - n * DAY not in skip]
-        times = sorted([*midnights, cls.END, *extra_times])
+        times = sorted({*midnights, cls.END, *extra_times})
         counts = {MARKER: 0}
         for name, (label, _, _) in cls.FAMILIES.items():
             if name == appearing:
@@ -1491,23 +1491,33 @@ class LiveMidnightTests(TwoFamilyFixture, unittest.TestCase):
 class LiveTailTests(LiveTailFixture, unittest.TestCase):
     """The newest complete snapshot is about 10 minutes old."""
 
+    @staticmethod
+    def today(newest):
+        """The last midnight whose snapshot the bars need. From 00:00 to 08:00 UTC it is the one after M, and without it the bars on both its sides are blank.
+
+        The 5 minutes are for a run just after midnight: from 00:05 the bars need midnight's own snapshot, and NEWEST can still be 23:55."""
+        return (newest + 300) // DAY * DAY
+
     @classmethod
     def setUpClass(cls):
-        cls.build(steady=None, live=lambda newest: ([newest], []))
+        cls.build(steady=None, live=lambda newest: ([newest, cls.today(newest)], []))
 
     def test_a_range_ending_now_or_later_reads_the_newest_complete_snapshot_and_one_that_ended_earlier_does_not_borrow_it(self):
         for name, (_, title, chart) in self.FAMILIES.items():
             with self.subTest(panel=title):
                 now = int(time.time())
-                # S has 10 a day to the last midnight and 5 more by END and at NEWEST: 45 there, 20 at the midnight 2 days back.
+                # S has 10 a day to M and 5 more by END, and stays there: 45 at NEWEST, 20 at the midnight 2 days before M.
                 self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=now), 25)
                 # Intent: Today, This week and the other quick ranges end after now; the end reads as now, so they have a number.
                 self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=now + DAY), 25)
                 bars = self.frames(chart, start=self.M - 2 * DAY, end=now + DAY)
                 self.assertEqual(sum(v for points in bars.values() for _, v in points), 25)
+                # Today's bar adds 0 to that sum when today's midnight is after END, so the sum alone would not miss it.
+                self.assertEqual([t for t, _ in bars["S"]], list(range(self.M - 2 * DAY, self.today(self.NEWEST) + 1, DAY)))
                 self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=self.NEWEST + 3600), 25)
-                # An end that is past and has no marker of its own (an hour before the newest one) is unknown and borrows nothing.
-                self.assertEqual(self.frames(title, start=self.M - 2 * DAY, end=self.NEWEST - 3600), {})
+                # An end that is past and has no marker of its own is unknown and borrows nothing, not even the marker 5 minutes before it.
+                # It is set from END because an hour before NEWEST is itself a midnight, with a marker, at about 01:06 UTC.
+                self.assertEqual(self.frames(title, start=self.M - 2 * DAY, end=self.END + 300), {})
                 self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=self.NEWEST + 100), 25)
 
 
