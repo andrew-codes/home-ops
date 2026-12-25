@@ -315,7 +315,10 @@ const ensurePolicies = async (
           ? `another policy allows traffic into or out of the runner zone: ${extra.map((p) => p.name).join(", ")}`
           : undefined))
   if (unsafe) {
-    return stopWith(lines, `STOP: ${unsafe}. Run yarn nx run unifi:runner-plan.`)
+    return stopWith(
+      lines,
+      `STOP: ${unsafe}. Run yarn nx run unifi:runner-plan.`,
+    )
   }
 
   if (staged.enabled === true) {
