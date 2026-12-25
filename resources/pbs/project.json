@@ -24,7 +24,8 @@
         "default",
         "^default",
         "testShared",
-        "{workspaceRoot}/deployments/production/alerting/pbs-vmrules.yaml"
+        "{workspaceRoot}/deployments/production/alerting/pbs-vmrules.yaml",
+        "{workspaceRoot}/apps/pve/src/deploy/vars/cluster.yml"
       ],
       "executor": "nx:run-commands",
       "options": {
