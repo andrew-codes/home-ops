@@ -22,8 +22,8 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml"
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"
