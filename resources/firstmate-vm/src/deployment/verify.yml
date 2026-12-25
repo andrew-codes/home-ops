@@ -317,7 +317,7 @@
     # while it restarts, so a failed request is sent again for a minute. infinitary-axi itself
     # waits up to 2 minutes for an app that hangs.
     - name: Ask Infinitary for its update status
-      ansible.builtin.command: /usr/bin/timeout 20 infinitary-axi api inf:home-update:status --json
+      ansible.builtin.command: /usr/bin/timeout {{ infinitary_status_timeout | default(20) }} infinitary-axi api inf:home-update:status --json
       register: infinitary_update_status
       until: infinitary_update_status.rc | default(1) == 0
       retries: 6

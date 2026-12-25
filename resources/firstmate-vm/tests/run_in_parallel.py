@@ -1,17 +1,19 @@
 """Runs every test in this folder, several at a time, and fails when any of them fails.
 
-`python3 -m unittest discover -s tests` runs the same tests one after another, which takes about an
-hour: most of them run a whole Ansible play, and Ansible spends about half a second of processor time
-on each task. Each test here runs in a Python process of its own, except that the tests of a class or
-module with a shared fixture (setUpClass, setUpModule and their teardowns), or one skipped as a whole,
-run together in one process, so the fixture is set up once. A line is printed as each of them ends.
+Most of the tests run a whole Ansible play, and Ansible spends about half a second of processor time on
+each task, so one after another they take about an hour. `python3 -m unittest discover -s tests` runs the
+same tests, but only those of test_verify several at a time. Each test here runs in a Python process of
+its own, except that the tests of a class or module with a shared fixture (setUpClass, setUpModule and
+their teardowns), or one skipped as a whole, run together in one process, so the fixture is set up once.
+A line is printed as each of them ends.
 
 From resources/firstmate-vm:
 
     python3 tests/run_in_parallel.py                 # every test, FIRSTMATE_VM_TEST_JOBS at a time
-    python3 tests/run_in_parallel.py test_verify     # the named tests, one after another
+    python3 tests/run_in_parallel.py test_deploy     # the named tests, one after another
 
-FIRSTMATE_VM_TEST_JOBS defaults to the number of processors this process may use.
+A module that makes itself a parallel_suite.ParallelSuite, such as test_verify, runs its tests several at a
+time when it is named too. FIRSTMATE_VM_TEST_JOBS defaults to the number of processors this process may use.
 """
 
 import collections

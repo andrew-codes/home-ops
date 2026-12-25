@@ -4,8 +4,12 @@ The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`
 `infinitary`, `infinitary-axi`, `sudo`, `unlock-keyring`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `yarn`, `gcx`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
-`ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
+`ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests -p test_verify.py`
 from resources/firstmate-vm.
+
+Nearly every test runs the whole play, 10 to 20 seconds of processor time, so load_tests runs them several at
+a time. Each test's play therefore changes only that test's own folder and opens no port. The one folder the
+plays share is MODULE_CODE_CACHE, which fixtures/module-python.py keeps safe to share.
 """
 
 import getpass
@@ -20,6 +24,7 @@ import tempfile
 import unittest
 
 import leftovers
+import parallel_suite
 import walkthrough
 
 leftovers.begin()
@@ -76,6 +81,8 @@ PINNED_INFINITARY = re.search(
 HOOK_NAME = "19firstmate-private-session-bus"
 HOOK = APP / "src" / "deployment" / "files" / HOOK_NAME
 GCX_LAUNCHER = APP / "src" / "deployment" / "templates" / "gcx.j2"
+MODULE_PYTHON = APP / "tests" / "fixtures" / "module-python.py"
+MODULE_CODE_CACHE = pathlib.Path(tempfile.gettempdir()) / "ansible-module-code"
 SESMAN_INI = "[Globals]\nEnableUserWindowManager=true\n\n[Sessions]\nKillDisconnected=false\n"
 XRDP_PAM = """@include common-auth
 -auth optional pam_gnome_keyring.so
@@ -222,12 +229,17 @@ class VerifyTests(unittest.TestCase):
             stub = bin_dir / command
             stub.write_text(STUB)
             stub.chmod(0o755)
+        self.module_python = self.root / "module-python"
+        self.module_python.write_text(f"#!{sys.executable}\n{MODULE_PYTHON.read_text()}")
+        self.module_python.chmod(0o755)
+        MODULE_CODE_CACHE.mkdir(exist_ok=True)
         self.env = dict(
             os.environ,
             PATH=f"{bin_dir}:{os.environ['PATH']}",
             STUB_ANSWERS=str(self.root / "answers.json"),
             ANSIBLE_LOCAL_TEMP=str(self.root / "tmp"),
             ANSIBLE_HOME=str(self.root / "home"),
+            MODULE_CODE_CACHE=str(MODULE_CODE_CACHE),
             ANSIBLE_NOCOLOR="1",
             ANSIBLE_LOCALHOST_WARNING="False",
             ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
@@ -348,7 +360,8 @@ class VerifyTests(unittest.TestCase):
         extra.write_text(
             json.dumps(
                 {
-                    "ansible_python_interpreter": sys.executable,
+                    "ansible_python_interpreter": str(self.module_python),
+                    "ansible_remote_tmp": str(self.root / "remote-tmp"),
                     "ansible_connection": "local",
                     "ansible_become": False,
                     "admin_username": "dev",
@@ -554,6 +567,7 @@ class VerifyTests(unittest.TestCase):
         failing = self.failing(result)
         self.assertEqual(len(failing), 1, result.stdout)
         self.assertIn(fragment, failing[0])
+        return result
 
     def test_reports_a_missing_session_bus_hook(self):
         self.hook.unlink()
@@ -752,8 +766,7 @@ class VerifyTests(unittest.TestCase):
             "    auth-provider:\n      config:\n        id-token: abc.def.ghi",
         ):
             self.write_kubeconfig(KUBECONFIG_FIXTURE.replace(FIXTURE_HELPER_LINE, FIXTURE_HELPER_LINE + line + "\n"))
-            result = self.run_play()
-            self.only_failure("gives every user only the keyring exec helper")
+            result = self.only_failure("gives every user only the keyring exec helper")
             self.assertNotIn("abc.def.ghi", result.stdout + result.stderr)
             self.assertNotIn("hunter2", result.stdout + result.stderr)
 
@@ -959,7 +972,11 @@ class VerifyTests(unittest.TestCase):
         # pass also shows that verify did not wait for it.
         hanging = {"seconds": 120, "stdout": healthy["stdout"].replace('"current"', '"elsewhere"')}
         self.answers[UPDATE_STATUS] = [hanging, APP_CLOSED, healthy]
-        result = self.run_play()
+        # Only this play gives up sooner than verify does. verify's own limit, which every other test's play
+        # runs with, must end this request too.
+        limit = re.search(r"infinitary_status_timeout \| default\((\d+)\)", PLAYBOOK.read_text()).group(1)
+        self.assertLess(int(limit), hanging["seconds"])
+        result = self.run_play({"infinitary_status_timeout": 2})
         self.assertEqual(self.failing(result), [], result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -1152,6 +1169,10 @@ class VerifyTests(unittest.TestCase):
     def test_does_not_need_the_admin_password(self):
         result = self.run_play()
         self.assertNotIn("admin_password", result.stdout + result.stderr)
+
+
+def load_tests(loader, tests, pattern):
+    return parallel_suite.ParallelSuite(tests)
 
 
 if __name__ == "__main__":

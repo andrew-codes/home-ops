@@ -40,7 +40,15 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 `test` runs the Python tests several at a time with [`tests/run_in_parallel.py`](tests/run_in_parallel.py),
 one per processor it may use unless `FIRSTMATE_VM_TEST_JOBS` sets how many. Most of them run a whole
-Ansible play, so one after another they take about an hour.
+Ansible play, so one after another they take about an hour. `test_verify.py` holds most of those plays, so it
+runs its tests several at a time by itself too, with the same setting
+([`tests/parallel_suite.py`](tests/parallel_suite.py)). From `resources/firstmate-vm`:
+
+```sh
+python3 -m unittest discover -s tests -p test_verify.py
+```
+
+On Dec 25, 2026 its 110 tests took about 4 minutes on 16 processors of the VM and about 12 minutes on 4.
 
 ## How it is built
 
