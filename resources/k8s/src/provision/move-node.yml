@@ -192,9 +192,10 @@
           {{ to_node }} does not have all of them, each on exactly one port. Nothing was changed.
         quiet: true
 
-    # Link state is what the VM's network needs: a port with no cable, or on the wrong VLAN, passes
-    # the check above. The VM's ports are read on the target over the root ssh the play uses below;
-    # /sys/class/net/<port>/carrier reads 1 when the link is up, as apps/pve's verify reads it.
+    # The carrier is 1 when the port has link: a missing cable or a down switch port fails here. It
+    # does not show the VLAN the switch puts the port in; that is HOO-997's ready check to confirm.
+    # The ports are read on the target over the root ssh the play uses below, as apps/pve's verify
+    # reads them.
     - name: Read the physical port of each bridge the VM uses on the target node
       ansible.builtin.set_fact:
         target_ports: "{{ target_bridges | selectattr('iface', 'in', vm_bridges.stdout_lines) | map(attribute='bridge_ports') | map('regex_findall', '[^ ]+') | flatten }}"

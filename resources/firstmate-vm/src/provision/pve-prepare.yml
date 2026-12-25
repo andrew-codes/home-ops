@@ -10,8 +10,9 @@
 # made and checked before this play):
 #   1. the guest id is free, or is already a VM named vm_name that the shared
 #      Terraform state holds (a re-run);
-#   2. the Ubuntu 24.04 template exists and is a template (it is built by
-#      resources/k8s's pve-prepare, which this play does not repeat);
+#   2. the Ubuntu 24.04 template exists and is a template. No home-ops play
+#      builds it now: resources/k8s's pve-prepare builds the k8s template on
+#      pve-node-2, under its own ID, and this play never builds or changes it;
 #   3. memory: the configured maximum of every running guest of pve_node except
 #      this one, plus this VM's maximum, plus host_reserve_mib, fits in the host's
 #      RAM. Guests of other cluster nodes do not share this host's memory, so
@@ -111,8 +112,9 @@
     - name: Require the Ubuntu template
       ansible.builtin.fail:
         msg: >-
-          Template {{ template_id }} (proxmox/vm-template-id) is missing or is not a template. It is built by
-          resources/k8s's pve-prepare.yml; this play only clones it and never builds or changes it.
+          Template {{ template_id }} (proxmox/vm-template-id) is missing or is not a template. No home-ops play
+          builds it now: resources/k8s's pve-prepare builds the k8s template on pve-node-2 under its own ID. This
+          play only clones it and never builds or changes it.
       when: "template_config.rc != 0 or 'template: 1' not in template_config.stdout"
 
     - name: Read the host's memory

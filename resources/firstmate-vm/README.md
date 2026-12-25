@@ -7,8 +7,8 @@ development happens, so it carries the QEMU guest agent, an admin account from 1
 personal-profile devtools.
 
 **The VM is live.** An agent session must never run `provision`, `deploy` or `verify` against it. It runs
-`kernel-limits`, [`infinitary-computers`](#infinitary-computers-in-grafana) (see [AGENTS.md](AGENTS.md)) and
-[`tailscale-update`](#updating-tailscale-without-a-full-deploy) only after the captain's yes. What the code and tests could not check is listed in [Not verified](#not-verified).
+`kernel-limits` (see [AGENTS.md](AGENTS.md)) and [`tailscale-update`](#updating-tailscale-without-a-full-deploy)
+only after the captain's yes. What the code and tests could not check is listed in [Not verified](#not-verified).
 
 ## Run order
 
@@ -35,7 +35,6 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 | `provision`                       | Terraform plan, then prepares the host, applies that plan and waits for the guest agent and SSH.                                                                      | Yes               |
 | `deploy`                          | Ansible over SSH as the admin user. Applies devtools and `kernel-limits` too; pass `--devtools=false` to skip it for one run.                                         | Yes               |
 | `kernel-limits`                   | Raises the guest's [inotify limit](#inotify-limit-for-container-tests) and nothing else. Restarts nothing, so it needs no safe window.                                | Yes               |
-| `infinitary-computers`            | Installs the [sender](#infinitary-computers-in-grafana) behind the computers dashboard and nothing else. Restarts nothing, so it needs no safe window.                | Yes               |
 | `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`.                                    | Probe file only   |
 | `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python and alert rule tests (the last need Docker). None of them touches a host. | Local only        |
 
@@ -51,41 +50,27 @@ python3 -m unittest discover -s tests -p test_verify.py
 
 On Dec 25, 2026 its 110 tests took about 4 minutes on 16 processors of the VM and about 12 minutes on 4.
 
-## 1Password CLI
-
-Deploy leaves an existing working `op` in place. Otherwise it installs only the binary from a pinned,
-checksum-checked release archive. Verify runs `op --version` as the admin user and reports PASS or FAIL.
-
-For a CLI-only install and version check, run `OP_VAULT=home-ops yarn nx run firstmate-vm:deploy-op`
-from Andrew's MacBook Pro with approval. It requires direct SSH and an already verified server key in
-`~/.ssh/known_hosts`. It refuses configured proxies and does not change SSH trust. This target restarts nothing. It does not install the app,
-configure a 1Password account, or allow firstmate to run live Home Ops commands.
-
-For live verification, compare `/proc/sys/kernel/random/boot_id`, the LightDM start timestamp and
-Infinitary's user-service `InvocationID` before the install, after it, and after the rerun. A version
-and a zero-change recap do not show whether the guest or service restarted.
-
 ## How it is built
 
 It follows [`resources/k8s`](../k8s/README.md) and [`resources/windows-dev`](../windows-dev/README.md):
 Ansible prepares the host, Terraform (Telmate `proxmox` provider, same pinned version, state in the shared Backblaze bucket)
 defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ---- | --------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`, and the `args` line that names the keyring password file. Plans only: `provision` stops here, with the host and the VM unchanged, when the plan would delete the VM, [change a cloud-init value](#resizing-rebuilding-removing) or move the EFI disk of a running VM.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| 2    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Stops when the VM exists and the shared Terraform state does not hold it. Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| 3    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Applies the plan of step 1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| 4    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Checks that the VM's settings name the keyring password file, then waits for the guest agent and port 22.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| 5    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [inotify limit](#inotify-limit-for-container-tests), the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), the [keyring unlock](#the-keyring-opens-by-itself), its [nightly update](#nightly-update), the [computers sender](#infinitary-computers-in-grafana), the [Collector for Infinitary's spend](#infinitary-spend-in-grafana), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run), [PowerShell](#powershell) and [kind](#kind-for-throwaway-cluster-checks). |
-| 6    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Step | Tool      | File                                               | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---- | --------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Defines the one VM: q35, OVMF, `host` CPU, balloon, virtio disk and NIC, guest agent, cloud-init, `prevent_destroy`, and the `args` line that names the keyring password file. Plans only: `provision` stops here, with the host and the VM unchanged, when the plan would delete the VM, [change a cloud-init value](#resizing-rebuilding-removing) or move the EFI disk of a running VM.                                                                                                                                                                                                                                                                                                                                                                              |
+| 2    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Stops when the VM exists and the shared Terraform state does not hold it. Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| 3    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Applies the plan of step 1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| 4    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Checks that the VM's settings name the keyring password file, then waits for the guest agent and port 22.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 5    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [inotify limit](#inotify-limit-for-container-tests), the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), the [keyring unlock](#the-keyring-opens-by-itself), its [nightly update](#nightly-update), the [Collector for Infinitary's spend](#infinitary-spend-in-grafana), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run) and [PowerShell](#powershell). |
+| 6    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 ## The VM
 
 | Setting           | Value                                                            | Why                                                                                                                                            |
 | ----------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | VM id, name       | `30100`, `firstmate`                                             | Outside the `1<ip>` (k8s-main) and `2<ip>` (containers) ranges, and next to windows-dev (`30000`).                                             |
-| Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. It is built by `resources/k8s`.                                                                                     |
+| Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. No home-ops play builds it now: `resources/k8s` builds its template on pve-node-2 under its own ID.                 |
 | CPU               | `host`, 1 socket x 32 cores, `units` 50                          | Every logical CPU on `pve-next`. Under contention k8s-main and windows-dev get twice firstmate's share; idle, it can use all 32.               |
 | Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                                           |
 | Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                                            |
@@ -603,45 +588,6 @@ sudo systemctl start infinitary-update              # update now, as the timer d
 sudo systemctl disable --now infinitary-update.timer   # stop the nightly updates until the next deploy
 ```
 
-## Infinitary computers in Grafana
-
-Grafana's **Infinitary computers** dashboard (uid `infinitary-computers`,
-[`dashboards/infinitary-computers.json`](../../deployments/base/grafana/dashboards/infinitary-computers.json))
-shows every computer that runs Infinitary work, this VM included. For each one it shows CPU, memory and startup
-disk use, whether it is in reach and when it was last seen, its projects, and its working and waiting tasks.
-
-Every minute `infinitary-computers.timer` runs [`infinitary-computers`](src/deployment/files/infinitary-computers)
-as the admin user, with no root rights. It asks the running app, through `infinitary-axi api`, for three things
-that it only reads: the computers' resources (twice, a few seconds apart, because a CPU figure needs two
-moments), the device list and the open task board. It then pushes numbers to VictoriaMetrics.
-
-- **What is sent.** Computer and project names, the id the app gives each paired computer, and numbers. No task
-  title or key, no person's activity, no process name and no address.
-- **Sampling rate.** It asks for the resources with no argument, so the app samples at its normal rate, every
-  2 seconds. Infinitary 0.8.21 refuses the argument that asks for the slower rate.
-- **A missing figure is not sent**, so it is never shown as 0. A computer that is asleep and one that is off
-  the network both show as out of reach, with when they were last seen.
-- **Tasks.** Each started, unfinished task counts once, on the computer that runs it. A task is working while a
-  turn is starting or running, and waiting otherwise. A project counts on a computer while it has such a task there.
-- **A new or renamed computer** appears within a minute, with no change here.
-- **A failed read** fails the run, and the dashboard's **Last update** turns orange after 2 minutes and red
-  after 3. Infinitary's command must be on, under **Settings > Integrations**.
-
-To install it on the running guest without a deploy, run this from Andrew's MacBook Pro. It restarts nothing:
-
-```sh
-OP_VAULT=home-ops yarn nx run firstmate-vm:infinitary-computers
-```
-
-`deploy` applies the same tasks, and `verify` checks that the files are current, the timer is on and the last
-run worked. On the guest:
-
-```sh
-systemctl list-timers infinitary-computers.timer     # the next and the last run
-journalctl -u infinitary-computers --since -1h       # why a run failed
-sudo systemctl disable --now infinitary-computers.timer   # stop sending until the next deploy
-```
-
 ## Infinitary spend in Grafana
 
 Infinitary's estimated spend and token counts reach Grafana's **Infinitary spend** dashboard (uid
@@ -706,9 +652,9 @@ The dashboard's **Projects and Control4 drivers** row reads what the home cost e
 `infinitary_attributed_cost_usd{project, driver, bucket_kind}` and the heartbeat
 `infinitary_cost_export_confirmed_through_seconds`. One sample is one minute, timestamped at the minute's end.
 `bucket_kind` is `regular`, or `late` for a cost posted after its minute was sealed. `project` is a listed project
-key, `other`, `firstmate` or `unattributed` (cost with no task). Driver labels identify Control4 work in any
-project, including Scratch: a single `driver:` tag gives its name, `shared` is separate, and no or multiple tags
-are `unattributed`. Other work is `not_applicable`. A resent minute can sit in the store twice, so the panels
+key, `other`, `firstmate` or `unattributed` (cost with no task). `driver` is `unattributed` for the `COD` project and
+`not_applicable` for every other, until Infinitary publishes the driver tags view (INA-22); the driver panel then
+gets `shared` and named drivers without a change here. A resent minute can sit in the store twice, so the panels
 take one value per minute and label set, `max_over_time(...[1m])` inside a one-minute subquery, before they sum,
 and count `regular` and `late` together.
 
@@ -716,28 +662,18 @@ and count `regular` and `late` together.
   minutes after it ends, so a lag of ten to fifteen minutes is normal. A longer lag turns the stat orange, then
   red, and means the totals below are low, not that spend stopped. No heartbeat for a day reads "No heartbeat":
   the exporter is stopped, held or has never run.
-- **Spend by project** covers the 7 days before the end of the dashboard's range. **Spend by Control4 driver**
-  covers the selected range and its rows add to **Control4 spend in selected range**. Range figures start at
-  7:00 PM EST on December 22, 2026; earlier spend is only in the all-time panels. Driver names were switched on at
-  10:22 AM EST on December 27, 2026, and show from the first Control4 work after that. Between those times, COD
-  spend stays unattributed and Scratch spend is not in the driver breakdown. Each minute keeps the label it had
-  when exported.
-- The separate **All-time spend by Control4 driver** uses current tags across the whole ledger, with Scratch,
-  shared and unattributed included. Its rows add to **Control4 spend, all time**. Do not add this snapshot to
-  the selected-range total. Unpriced calls are counted separately; every dollar figure is a list-price estimate,
-  not a bill. The cost and unpriced-call panels read only the latest complete snapshot. They show no data after an
-  hour without one; **All-time snapshot age** shows how old the latest snapshot is. A selected range can also
-  show no snapshot for a few seconds just after a gap or a backfill, while the store makes the marker searchable.
+- **Spend by project** and **Spend by Control4 driver** cover the 7 days before the end of the dashboard's range
+  (the window is in the query, so a longer or absolute range changes neither). The driver panel is the `COD` project.
 - **Project spend, rolling 24 hours** has the same collapse over a 24-hour window at every point, and about one
   point a day on a year's range. It follows the dashboard's range, so its right edge lines up with the stats, and draws stacked
   bands with no outline.
-- The exporter panels use the **victoriametrics-cost** data source ([`helm-release.yaml`](../../deployments/base/grafana/helm-release.yaml)),
+- All five panels use the **victoriametrics-cost** data source ([`helm-release.yaml`](../../deployments/base/grafana/helm-release.yaml)),
   the same store with `nocache=1`, so a late cost posted into a window already drawn shows on the next read. The
   other panels keep the store's cache.
 
-The rolling chart and both selected-range driver panels evaluate a one-minute subquery across the whole range.
-They answer a year in the tests with the cluster's point and memory limits. Longer ranges can exceed the store's
-point limit (about 763 days) and return an error rather than partial results.
+The chart's range is the one limit the query cannot hold: the store evaluates the one-minute subquery across the
+whole range. It answers a year in the tests, with the cluster's point limit and memory limit, and refuses a range
+past that limit (about 763 days) with an error rather than a partial chart.
 
 The ExporterPanelsTests in `tests/test_otel_collector.py` write samples in that shape, with a resend of each, into a
 VictoriaMetrics run with the cluster's query cache, point limit and memory limit, provision the dashboard and the
@@ -864,7 +800,7 @@ Left for you in the guest either way (the same as on Windows): fill the empty se
 
 ## PowerShell
 
-`deploy` installs PowerShell (`pwsh`) in the play for what the repository's tests need. Nothing on the VM
+`deploy` installs PowerShell (`pwsh`) last, in the play for what the repository's tests need. Nothing on the VM
 needs it to run. The tests of [`apps/gaming-pc`](../../apps/gaming-pc/README.md#tests) do, so the repository's full
 test run cannot pass here without it. The tests of `resources/windows-dev` that need it are skipped when it is
 missing, and run when it is there.
@@ -882,7 +818,7 @@ missing, and run when it is there.
 - **The install restarts no service.** After any package install Ubuntu's `needrestart` restarts the services
   that still run an outdated library, xrdp among them. [`tasks/powershell.yml`](src/deployment/tasks/powershell.yml)
   makes it only list them.
-- **If Microsoft's repository is down,** the first deploy stops during PowerShell setup, before it installs kind.
+- **If Microsoft's repository is down,** the first deploy fails at its end, with everything else already set up.
   A later deploy can stop much earlier, at the base packages: the source is registered by then, and the refresh of
   the package lists fails when one source does. Run `deploy` again when the repository is back.
 - `verify` runs `pwsh --version` as the admin user.
@@ -907,16 +843,6 @@ yarn run test/all
 ```
 
 On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for Linux ones; do not commit that.
-
-## kind for throwaway cluster checks
-
-`deploy` installs kind in `/usr/local/bin` for the repository's throwaway Kubernetes checks, including
-[`firstmate/verify/verify.sh`](../../infrastructure/base/firstmate/verify/verify.sh). It pins the Linux amd64
-release by version and SHA-256 in [`vars/main.yml`](src/deployment/vars/main.yml), separate from devtools.
-A repeat deploy leaves the matching binary in place. If a check cannot find kind, run `kind version` as the admin user.
-
-The check script gives its cluster a separate kubeconfig. When creating a cluster by hand, use the
-[throwaway kubeconfig instructions](#cluster-access-and-grafana) to keep the VM's kubeconfig untouched.
 
 ## Inotify limit for container tests
 
@@ -948,20 +874,17 @@ cat /etc/sysctl.d/90-inotify.conf         # fs.inotify.max_user_instances=8192
 ```
 
 A home-ops test run that begins removes the containers, networks, volumes and temporary folders of every run that has
-ended and the images it built, stops the processes it left, and touches nothing of a run still in progress
+ended, stops the processes it left, and touches nothing of a run still in progress
 ([`packages/test-leftovers/leftovers.py`](../../packages/test-leftovers/leftovers.py) says how). It finds what Docker
 holds by the label `home-ops.test-run`, and a process by the run's temporary folder, `ho-test-...`, in its command line:
 
 ```sh
 docker ps --all --filter label=home-ops.test-run --format '{{.Names}} {{.Label "home-ops.test-run"}} {{.Status}}'
-docker image ls --all --filter label=home-ops.test-run
 ps -ww -U "$USER" -o pid,lstart,args | grep '/ho-test-'
 ```
 
-An image labelled `home-ops.test-run=kept` stays, because later runs use it again.
-
-A container or image without the label is not removed, such as one another project made. Remove one by hand only when your
-own run made it, by the ID that run recorded. Otherwise leave it alone and report it.
+A container without the label is not removed, such as one another project made. Remove one by hand only when your own run
+made it, by the ID that run recorded. Otherwise leave it alone and report it.
 
 ## Cluster access and Grafana
 
@@ -1223,9 +1146,6 @@ start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, wh
   Collector itself with the rendered config runs only in Docker (`tests/test_otel_collector.py`). Not seen: `deploy`
   installing the package on the VM, `verify` passing for it, and a real Infinitary batch arriving in the shared
   store. The first of those is after the first `deploy` that carries it, and the last after Usage reporting is saved.
-- **The computers sender on the VM.** It has not run there. It ran under systemd in a container and against
-  stand-in commands. The running app's device list and task board answers have not been seen: the tests build
-  them from the app's source.
 - **Two cases of `deploy`:** unlocking an admin password that cloud-init
   [locked](#resizing-rebuilding-removing), because the password was not locked when `deploy` last ran, and the
   message that names a [devtools](#devtools) checkout it left unpulled.
