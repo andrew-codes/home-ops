@@ -1,0 +1,372 @@
+{
+  "readings": {
+    "firstmate": {
+      "fresh": {
+        "computerId": null,
+        "label": "firstmate",
+        "reading": {
+          "status": "fresh",
+          "observation": {
+            "status": "sampled",
+            "sampleMs": 2447.609100997448,
+            "cpu": {
+              "logicalCpus": 32,
+              "idleFraction": 0.7492537313432835
+            },
+            "memory": {
+              "totalBytes": 29996109824,
+              "swapUsedBytes": 0,
+              "freeBytes": 6672769024,
+              "availableBytes": 19193716736
+            }
+          },
+          "disks": [
+            {
+              "startup": true,
+              "name": "Startup disk",
+              "freeBytes": 54172524544,
+              "totalBytes": 518933680128
+            }
+          ],
+          "ageMs": 735.0,
+          "memoryUsedBytes": 10802393088
+        },
+        "load": {
+          "runs": [],
+          "status": "fresh"
+        }
+      }
+    },
+    "studio-laptop": {
+      "fresh": {
+        "computerId": "11111111-1111-4111-8111-111111111111",
+        "label": "studio-laptop",
+        "reading": {
+          "status": "fresh",
+          "observation": {
+            "status": "sampled",
+            "sampleMs": 2456.4110000133514,
+            "cpu": {
+              "logicalCpus": 18,
+              "idleFraction": 0.5945761166818596
+            },
+            "memory": {
+              "totalBytes": 137438953472,
+              "swapUsedBytes": 0,
+              "freeBytes": 41710370816,
+              "purgeableBytes": 1489928192,
+              "fileBackedBytes": 37602394112,
+              "inactiveBytes": 40914829312,
+              "speculativeBytes": 1142046720,
+              "memoryPressure": "normal"
+            }
+          },
+          "disks": [
+            {
+              "startup": true,
+              "name": "Startup disk",
+              "freeBytes": 1016218095616,
+              "totalBytes": 1994956021760
+            }
+          ],
+          "ageMs": 735.5,
+          "memoryUsedBytes": 53671706624
+        },
+        "load": {
+          "runs": [],
+          "status": "fresh"
+        }
+      },
+      "unknown": {
+        "computerId": "11111111-1111-4111-8111-111111111111",
+        "label": "studio-laptop",
+        "reading": {
+          "status": "unknown",
+          "reason": "out-of-reach"
+        },
+        "load": {
+          "runs": [],
+          "status": "unknown"
+        }
+      }
+    },
+    "travel-laptop": {
+      "unknown": {
+        "computerId": "33333333-3333-4333-8333-333333333333",
+        "label": "travel-laptop",
+        "reading": {
+          "status": "unknown",
+          "reason": "out-of-reach"
+        },
+        "load": {
+          "runs": [],
+          "status": "unknown"
+        }
+      },
+      "fresh": {
+        "computerId": "33333333-3333-4333-8333-333333333333",
+        "label": "travel-laptop",
+        "reading": {
+          "status": "fresh",
+          "observation": {
+            "status": "sampled",
+            "sampleMs": 1991.2355000078678,
+            "cpu": {
+              "logicalCpus": 10,
+              "idleFraction": 0.9819367787255394
+            },
+            "memory": {
+              "totalBytes": 34359738368,
+              "swapUsedBytes": 0,
+              "freeBytes": 825507840,
+              "purgeableBytes": 654458880,
+              "fileBackedBytes": 13624459264,
+              "inactiveBytes": 13623771136,
+              "speculativeBytes": 3358720,
+              "memoryPressure": "normal"
+            }
+          },
+          "disks": [
+            {
+              "startup": true,
+              "name": "Startup disk",
+              "freeBytes": 542795427840,
+              "totalBytes": 994610155520
+            }
+          ],
+          "ageMs": 553.1,
+          "memoryUsedBytes": 19255312384
+        },
+        "load": {
+          "runs": [],
+          "status": "fresh"
+        }
+      }
+    },
+    "windows-box": {
+      "fresh": {
+        "computerId": "22222222-2222-4222-8222-222222222222",
+        "label": "windows-box",
+        "reading": {
+          "status": "fresh",
+          "observation": {
+            "status": "sampled",
+            "sampleMs": 2455.5379999876022,
+            "cpu": {
+              "logicalCpus": 16,
+              "idleFraction": 0.8208601584376422
+            },
+            "memory": {
+              "totalBytes": 34288873472,
+              "freeBytes": 16465768448,
+              "availableBytes": 16465768448
+            }
+          },
+          "disks": [
+            {
+              "startup": true,
+              "name": "Startup disk",
+              "freeBytes": 84553154560,
+              "totalBytes": 428140916736
+            }
+          ],
+          "ageMs": 735.0,
+          "memoryUsedBytes": 17823105024
+        },
+        "load": {
+          "runs": [],
+          "status": "fresh"
+        }
+      }
+    }
+  },
+  "devices": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "kind": "mac",
+      "name": "studio-laptop",
+      "pairedAt": 1797000000000,
+      "system": "macos",
+      "chip": "arm64",
+      "user": "sentinel-user",
+      "remoteLogin": "sentinel-user@sentinel-address.invalid",
+      "inReach": true,
+      "seenAt": 1798200000000,
+      "controlling": true
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "kind": "work",
+      "name": "windows-box",
+      "pairedAt": 1797000000000,
+      "system": "windows",
+      "chip": "x64",
+      "user": "sentinel-user",
+      "inReach": true,
+      "seenAt": 1798206000000
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "kind": "work",
+      "name": "travel-laptop",
+      "pairedAt": 1797000000000,
+      "system": "macos",
+      "chip": "arm64",
+      "user": "sentinel-user",
+      "inReach": true,
+      "seenAt": 1798055106047
+    },
+    {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "kind": "view",
+      "name": "pocket-phone",
+      "pairedAt": 1797000000000,
+      "system": "ios",
+      "chip": "arm64",
+      "inReach": false,
+      "seenAt": 1798100000000
+    }
+  ],
+  "board": {
+    "seq": 1,
+    "at": 1798206443517,
+    "projects": [
+      {
+        "id": "p-home",
+        "key": "HA",
+        "name": "home-ops"
+      },
+      {
+        "id": "p-scratch",
+        "key": "SCR",
+        "name": "Scratch"
+      }
+    ],
+    "tasks": [
+      {
+        "id": "task-1",
+        "key": "SENTINELKEY-1",
+        "projectId": "p-home",
+        "parentId": null,
+        "kind": "work",
+        "status": "active",
+        "activity": "running",
+        "title": "sentinel title 1",
+        "goal": null,
+        "outcomeSummary": "sentinel summary 1",
+        "assignee": "crewmate 1",
+        "executionDeviceId": null
+      },
+      {
+        "id": "task-2",
+        "key": "SENTINELKEY-2",
+        "projectId": "p-home",
+        "parentId": null,
+        "kind": "work",
+        "status": "active",
+        "activity": "idle",
+        "title": "sentinel title 2",
+        "goal": null,
+        "outcomeSummary": "sentinel summary 2",
+        "assignee": "crewmate 2",
+        "executionDeviceId": null
+      },
+      {
+        "id": "task-3",
+        "key": "SENTINELKEY-3",
+        "projectId": "p-home",
+        "parentId": null,
+        "kind": "work",
+        "status": "active",
+        "activity": "starting",
+        "title": "sentinel title 3",
+        "goal": null,
+        "outcomeSummary": "sentinel summary 3",
+        "assignee": "crewmate 3",
+        "executionDeviceId": "11111111-1111-4111-8111-111111111111",
+        "place": {
+          "name": "studio-laptop",
+          "where": "sentinel-where.invalid"
+        }
+      },
+      {
+        "id": "task-4",
+        "key": "SENTINELKEY-4",
+        "projectId": "p-home",
+        "parentId": null,
+        "kind": "work",
+        "status": "active",
+        "activity": "interrupted",
+        "title": "sentinel title 4",
+        "goal": null,
+        "outcomeSummary": "sentinel summary 4",
+        "assignee": "crewmate 4",
+        "executionDeviceId": "11111111-1111-4111-8111-111111111111",
+        "place": {
+          "name": "studio-laptop",
+          "where": "sentinel-where.invalid"
+        }
+      },
+      {
+        "id": "task-5",
+        "key": "SENTINELKEY-5",
+        "projectId": "p-scratch",
+        "parentId": null,
+        "kind": "work",
+        "status": "active",
+        "activity": null,
+        "title": "sentinel title 5",
+        "goal": null,
+        "outcomeSummary": "sentinel summary 5",
+        "assignee": "crewmate 5",
+        "executionDeviceId": "22222222-2222-4222-8222-222222222222",
+        "place": {
+          "name": "windows-box",
+          "where": "sentinel-where.invalid"
+        }
+      },
+      {
+        "id": "task-6",
+        "key": "SENTINELKEY-6",
+        "projectId": "p-home",
+        "parentId": null,
+        "kind": "work",
+        "status": "done",
+        "activity": "idle",
+        "title": "sentinel title 6",
+        "goal": null,
+        "outcomeSummary": "sentinel summary 6",
+        "assignee": "crewmate 6",
+        "executionDeviceId": null
+      },
+      {
+        "id": "task-7",
+        "key": "SENTINELKEY-7",
+        "projectId": "p-home",
+        "parentId": null,
+        "kind": "work",
+        "status": "open",
+        "activity": null,
+        "title": "sentinel title 7",
+        "goal": null,
+        "outcomeSummary": "sentinel summary 7",
+        "assignee": "crewmate 7",
+        "executionDeviceId": null
+      },
+      {
+        "id": "task-8",
+        "key": "SENTINELKEY-8",
+        "projectId": "p-scratch",
+        "parentId": null,
+        "kind": "decision",
+        "status": "active",
+        "activity": null,
+        "title": "sentinel title 8",
+        "goal": null,
+        "outcomeSummary": "sentinel summary 8",
+        "assignee": "crewmate 8"
+      }
+    ],
+    "links": []
+  }
+}

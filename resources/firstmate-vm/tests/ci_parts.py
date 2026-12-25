@@ -31,6 +31,7 @@ WEIGHTS = {
     "test_gcx.GcxTests": 203,
     "test_unlock_keyring.UnlockKeyringTests": 263,
     "test_keyring_credential.KeyringCredentialTests": 211,
+    "test_infinitary_computers.DashboardTests": 40,
     "test_otel_collector.SpendPipelineTests": 40,
     "test_otel_collector.AtMostOnceTests": 40,
     "test_otel_collector.ProvisionedDashboardTests": 25,

@@ -165,6 +165,11 @@ infinitary_update_unit_dir: /etc/systemd/system
 infinitary_update_needrestart_file: /etc/needrestart/conf.d/infinitary-update.conf
 observability_port: 30080
 
+# The sender behind the Infinitary computers dashboard (tasks/infinitary-computers.yml). It
+# pushes to the same import endpoint.
+infinitary_computers_script: /usr/local/lib/infinitary-computers/infinitary-computers
+infinitary_computers_unit_dir: /etc/systemd/system
+
 # The OpenTelemetry Collector Contrib (tasks/otel-collector.yml): Infinitary's Usage reporting
 # connection posts its estimated spend to it on the loopback address, and it passes the two spend
 # series on to VictoriaMetrics' OpenTelemetry endpoint on observability_host:observability_port.

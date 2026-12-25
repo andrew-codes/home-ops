@@ -410,6 +410,38 @@ class InfinitaryUpdateTaskTests(TaskFileTests):
         self.assertRegex(self.output, r"changed=0\b")
 
 
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class InfinitaryComputersTaskTests(TaskFileTests):
+    """HOO-1002: deploying the computers dashboard's sender turns its timer on and leaves Infinitary alone."""
+
+    tasks = "infinitary-computers.yml"
+    stand_ins = {"systemctl": SYSTEMCTL}
+
+    def variables(self):
+        return {
+            "observability_host": "192.0.2.20",
+            "infinitary_computers_script": str(self.root / "lib" / "infinitary-computers"),
+            "infinitary_computers_unit_dir": str(self.root),
+        }
+
+    def changes(self, calls):
+        return [call for call in calls if call.split()[1] not in ("show", "is-enabled", "is-active")]
+
+    def test_turns_the_timer_on_and_touches_no_other_unit(self):
+        calls = self.run_tasks()
+        self.assertEqual(
+            self.changes(calls),
+            ["systemctl daemon-reload", "systemctl enable infinitary-computers.timer", "systemctl start infinitary-computers.timer"],
+        )
+        self.assertTrue(os.access(self.root / "lib" / "infinitary-computers", os.X_OK))
+
+    def test_a_second_run_changes_nothing(self):
+        self.run_tasks()
+        self.log.write_text("")
+        self.assertEqual(self.changes(self.run_tasks()), [])
+        self.assertRegex(self.output, r"changed=0\b")
+
+
 OTELCOL_BINARY = """#!/bin/sh
 echo "otelcol-contrib $*" >> "$STUB_LOG"
 [ -z "$STUB_VALIDATE_FAILS" ]

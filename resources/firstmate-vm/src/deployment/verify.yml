@@ -35,6 +35,13 @@
         wanted: "{{ lookup('ansible.builtin.file', 'infinitary-update.timer', rstrip=false) }}"
       - path: "{{ infinitary_update_unit_dir }}/infinitary-update.service"
         wanted: "{{ lookup('ansible.builtin.template', 'infinitary-update.service.j2') }}"
+    infinitary_computers_files:
+      - path: "{{ infinitary_computers_script }}"
+        wanted: "{{ lookup('ansible.builtin.file', 'infinitary-computers', rstrip=false) }}"
+      - path: "{{ infinitary_computers_unit_dir }}/infinitary-computers.timer"
+        wanted: "{{ lookup('ansible.builtin.file', 'infinitary-computers.timer', rstrip=false) }}"
+      - path: "{{ infinitary_computers_unit_dir }}/infinitary-computers.service"
+        wanted: "{{ lookup('ansible.builtin.template', 'infinitary-computers.service.j2') }}"
 
   tasks:
     - name: Require the admin account and its keys
@@ -283,6 +290,27 @@
         - show infinitary-update.timer --property=NextElapseUSecRealtime --value
         - show infinitary-update.service --property=Result --value
       register: infinitary_update_units
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Read the Infinitary computers sender's installed files
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ infinitary_computers_files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: infinitary_computers_installed
+      failed_when: false
+      check_mode: false
+
+    - name: Ask about the Infinitary computers sender's timer and its last run
+      ansible.builtin.command: "systemctl {{ item }}"
+      loop:
+        - is-enabled infinitary-computers.timer
+        - is-active infinitary-computers.timer
+        - show infinitary-computers.service --property=Result --value
+      register: infinitary_computers_units
       changed_when: false
       failed_when: false
       check_mode: false
@@ -788,6 +816,16 @@
                  (infinitary_update_units.results[2].stdout | default('')) is search(' 23:00:00 E[DS]T$') }}
           - name: the last nightly Infinitary update did not fail (journalctl -u infinitary-update says why)
             ok: "{{ (infinitary_update_units.results[3].stdout | default('')) == 'success' }}"
+          - name: the Infinitary computers sender's script, service and timer are installed and current
+            ok: >-
+              {{ infinitary_computers_installed.results | map(attribute='content', default='') | map('b64decode') | list
+                 == infinitary_computers_files | map(attribute='wanted') | list }}
+          - name: the Infinitary computers sender's timer is on
+            ok: >-
+              {{ (infinitary_computers_units.results[0].stdout | default('')) == 'enabled' and
+                 (infinitary_computers_units.results[1].stdout | default('')) == 'active' }}
+          - name: the last send of Infinitary's computers did not fail (journalctl -u infinitary-computers says why)
+            ok: "{{ (infinitary_computers_units.results[2].stdout | default('')) == 'success' }}"
           - name: Infinitary takes the nightly update's requests and can install one with nobody there
             ok: >-
               {{ infinitary_update_status.rc | default(1) == 0 and
