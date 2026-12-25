@@ -4699,7 +4699,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@redux-saga/core", "npm:1.3.0"],\
           ["@redux-saga/is", "npm:1.1.3"],\
-          ["@redux-saga/symbols", "npm:1.1.3"],\
+          ["@redux-saga/symbols", "npm:1.2.1"],\
           ["@types/jest", "npm:29.5.14"],\
           ["@types/node", "npm:18.19.76"],\
           ["async-mqtt", "npm:2.6.3"],\
@@ -7543,6 +7543,13 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/@redux-saga-symbols-npm-1.1.3-d95f758fa4-005cb09396.zip/node_modules/@redux-saga/symbols/",\
         "packageDependencies": [\
           ["@redux-saga/symbols", "npm:1.1.3"]\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["npm:1.2.1", {\
+        "packageLocation": "./.yarn/cache/@redux-saga-symbols-npm-1.2.1-e9d1c9a5aa-0190c8a16a.zip/node_modules/@redux-saga/symbols/",\
+        "packageDependencies": [\
+          ["@redux-saga/symbols", "npm:1.2.1"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -16899,7 +16906,7 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/__virtual__/redux-saga-test-plan-virtual-3c7f8e3036/0/cache/redux-saga-test-plan-npm-4.0.6-69b45008e0-078f53c314.zip/node_modules/redux-saga-test-plan/",\
         "packageDependencies": [\
           ["@redux-saga/is", "npm:1.1.3"],\
-          ["@redux-saga/symbols", "npm:1.1.3"],\
+          ["@redux-saga/symbols", "npm:1.2.1"],\
           ["@types/redux-saga", null],\
           ["@types/redux-saga__is", null],\
           ["@types/redux-saga__symbols", null],\
