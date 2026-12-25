@@ -1,0 +1,11 @@
+---
+# The Tailscale task alone, run against stand-ins (tailscale.test.ts).
+- name: Tailscale
+  hosts: all
+  gather_facts: false
+  become: false
+  vars_files:
+    - vars/main.yml
+  tasks:
+    - name: Tailscale
+      ansible.builtin.import_tasks: tasks/tailscale.yml

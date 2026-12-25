@@ -1,0 +1,11 @@
+---
+# The daily Tailscale update alone, run against stand-ins (tailscale-update.test.ts).
+- name: Daily Tailscale update
+  hosts: all
+  gather_facts: false
+  become: false
+  vars_files:
+    - vars/main.yml
+  tasks:
+    - name: Daily Tailscale update
+      ansible.builtin.import_tasks: tasks/tailscale-update.yml

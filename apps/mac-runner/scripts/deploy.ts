@@ -1,8 +1,9 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { requireValue } from "./config"
 import path from "node:path"
-import { devtoolsGate, withHost } from "./host"
+import { devtoolsGate, tailnetJoined, withHost } from "./host"
 import { runPlaybook } from "./playbook"
 
 /**
@@ -24,19 +25,31 @@ const deploy = async (
     )
   }
 
-  await withHost(configurationApi, options, (host) =>
-    runPlaybook(
+  await withHost(configurationApi, options, async (host) => {
+    // The Tailscale key is read from 1Password only while the Mac is not on the tailnet.
+    const joined = await tailnetJoined(host)
+    const tailnetSecrets = joined
+      ? {}
+      : {
+          tailscale_auth_key: await requireValue(
+            configurationApi,
+            "tailscale/auth-key",
+            undefined,
+          ),
+        }
+    return runPlaybook(
       path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
       host.ip,
       { ...host.hostVars, ...devtoolsGate(options) },
       {
         ...host.secretVars,
+        ...tailnetSecrets,
         ...(password
           ? { ansible_become_password: password, admin_password: password }
           : {}),
       },
-    ),
-  )
+    )
+  })
 
   logger.info(
     "Deploy finished. Run `yarn nx run mac-runner:verify` for PASS/FAIL. Add the Mac to Infinitary from Settings once verify passes; deploy never joins it.",

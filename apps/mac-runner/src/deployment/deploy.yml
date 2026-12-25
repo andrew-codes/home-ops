@@ -48,5 +48,11 @@
     - name: Screen Sharing
       ansible.builtin.import_tasks: tasks/screen-sharing.yml
 
+    - name: Tailscale
+      ansible.builtin.import_tasks: tasks/tailscale.yml
+
+    - name: Daily Tailscale update
+      ansible.builtin.import_tasks: tasks/tailscale-update.yml
+
     - name: Automatic login
       ansible.builtin.import_tasks: tasks/auto-login.yml

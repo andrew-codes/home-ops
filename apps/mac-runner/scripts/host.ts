@@ -5,6 +5,7 @@ import {
   probeSshLogin,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
+import { execFile } from "node:child_process"
 import { readFile } from "node:fs/promises"
 import path from "node:path"
 import { requireValue } from "./config"
@@ -183,6 +184,47 @@ const withHost = async <T>(
 }
 
 /** `--devtools=false` on the Nx target skips devtools (the long step). */
+/**
+ * Whether the Mac is on the tailnet already, read over the deploy's own connection: `tailscale status
+ * --json` as the admin user, with the connection's ssh options. The auth key is read only when this
+ * says no, so a Mac that is joined never has its key read. A status that cannot be read (the daemon is
+ * not installed yet, or the Mac is not on the tailnet) reads as not joined; the play then needs the key.
+ */
+const tailnetJoined = (
+  host: Host,
+  sshCommand = "ssh",
+): Promise<boolean> =>
+  new Promise((resolve, reject) => {
+    const common = String(host.hostVars.ansible_ssh_common_args ?? "")
+      .split(/\s+/)
+      .filter((part) => part !== "")
+    const port = String(host.hostVars.ansible_port ?? 22)
+    execFile(
+      sshCommand,
+      [
+        ...common,
+        "-p",
+        port,
+        "-o",
+        "BatchMode=yes",
+        `${host.username}@${host.ip}`,
+        "/opt/homebrew/bin/tailscale status --json",
+      ],
+      { encoding: "utf8", timeout: 60_000 },
+      (error, stdout) => {
+        if (error) {
+          resolve(false)
+          return
+        }
+        try {
+          resolve(JSON.parse(stdout).BackendState === "Running")
+        } catch {
+          reject(new Error("The Mac's Tailscale status is not readable JSON, so the deploy stops."))
+        }
+      },
+    )
+  })
+
 const devtoolsGate = (
   options?: Record<string, unknown>,
 ): Record<string, boolean> => {
@@ -198,6 +240,7 @@ export {
   connectHost,
   devtoolsGate,
   readKeys,
+  tailnetJoined,
   withHost,
 }
 export type { Host }

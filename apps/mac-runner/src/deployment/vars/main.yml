@@ -118,3 +118,23 @@ devtools_personalize: >-
 # Written after a finished devtools setup: the devtools revision and profile it applied.
 devtools_stamp: "{{ admin_home }}/.local/state/mac-runner/devtools-applied"
 
+
+# Tailscale (tasks/tailscale.yml, tasks/tailscale-update.yml). The formula's binaries are Homebrew's; the
+# daemon's plist name is Tailscale's own and verify checks it on the Mac.
+tailscale_host_name: mac-mini
+tailscale_binary: /opt/homebrew/bin/tailscale
+tailscaled_binary: /opt/homebrew/bin/tailscaled
+tailscale_daemon_plist: /Library/LaunchDaemons/com.tailscale.tailscaled.plist
+tailscale_state_dir: /var/db/mac-mini-tailscale
+tailscale_update_label: com.mac-mini.tailscale-update
+tailscale_update_script: /usr/local/libexec/mac-mini-tailscale-update
+tailscale_update_plist: /Library/LaunchDaemons/com.mac-mini.tailscale-update.plist
+tailscale_update_log: /var/log/mac-mini-tailscale-update.log
+# The update looks for connection this many times, this many seconds apart (a minute in all).
+tailscale_update_attempts: 12
+# verify reaches the Mac at its tailnet address from the computer that runs it; that computer must be on the tailnet.
+tailnet_check_from_here: true
+tailscale_update_poll_seconds: 5
+# The owner of the root-only files the deploy writes; a test runs them as the user that runs it.
+root_owner: root
+root_group: wheel

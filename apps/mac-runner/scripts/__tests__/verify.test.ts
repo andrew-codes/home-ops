@@ -42,6 +42,8 @@ const verify = (
         probes,
         admin_username: "andrew",
         admin_ssh_public_keys: expectedKeys,
+        // The tailnet address is reached only from a computer on the tailnet, which a test is not.
+        tailnet_check_from_here: false,
       }),
     )
     const run = spawnSync(
@@ -106,6 +108,9 @@ const expectedItems = [
   "only andrew may use SSH",
   "andrew runs Packer, QEMU, xz and swtpm",
   "Homebrew's tools for backroom's builds are installed (Brewfile satisfied)",
+  "Tailscale is Homebrew's formula, started at boot by a root LaunchDaemon",
+  "the Mac is joined to the tailnet as mac-mini, untagged, with no key expiry",
+  "the daily Tailscale update is installed and loaded",
   "Screen Sharing answers on port 5900",
   "macOS lets Screen Sharing read the screen and take clicks",
   "only andrew may share the screen",
@@ -414,6 +419,33 @@ suite("verify.yml", () => {
     })
     expect(failing(lines)).toEqual([
       "no start-up item, automatic login or staging folder is left from the CI accounts",
+    ])
+  })
+
+  // Intent: the approved plan (HOO-981, spec item 3): the Mac stays on the tailnet without a key
+  // expiry, so an expiry date or a daemon that is not root's fails verify.
+  it("fails when the tailnet device has a key expiry date", () => {
+    const { lines } = verify({
+      ...readings,
+      tailscale_status: {
+        out: JSON.stringify({
+          BackendState: "Running",
+          Self: { HostName: "mac-mini", Tags: null, KeyExpiry: "2026-06-22T00:00:00Z" },
+        }),
+      },
+    })
+    expect(failing(lines)).toEqual([
+      "the Mac is joined to the tailnet as mac-mini, untagged, with no key expiry",
+    ])
+  })
+
+  it("fails when tailscaled's plist is not owned by root", () => {
+    const { lines } = verify({
+      ...readings,
+      tailscale_plist_owner: { out: "andrew\n" },
+    })
+    expect(failing(lines)).toEqual([
+      "Tailscale is Homebrew's formula, started at boot by a root LaunchDaemon",
     ])
   })
 

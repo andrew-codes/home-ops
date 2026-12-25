@@ -71,5 +71,12 @@
   "ci_homes": { "out": "" },
   "ci_launch_items": { "out": "" },
   "autologin": { "out": "andrew\n" },
-  "ci_staging": { "out": "" }
+  "ci_staging": { "out": "" },
+  "tailscale_formula": {"out": "tailscale 1.90.0\n"},
+  "tailscale_plist_owner": {"out": "root\n"},
+  "tailscale_daemon": {"out": "system/com.tailscale.tailscaled = {\n\tstate = running\n}\n"},
+  "tailscale_status": {"out": "{\"BackendState\": \"Running\", \"Self\": {\"HostName\": \"mac-mini\", \"Tags\": null, \"KeyExpiry\": null, \"TailscaleIPs\": [\"100.64.0.9\"]}}"},
+  "tailscale_ip": {"out": "100.64.0.9\n"},
+  "tailscale_update_job": {"out": "system/com.mac-mini.tailscale-update = {\n\tstate = not running\n}\n"},
+  "tailscale_update_file": {"out": "root 755\n"}
 }

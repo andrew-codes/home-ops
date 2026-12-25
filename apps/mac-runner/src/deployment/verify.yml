@@ -54,6 +54,13 @@
       brew_tools: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-runner/Brewfile"
       admin_tools: "{{ as_admin }} 'cd / && packer version && qemu-system-aarch64 --version && xz --version && swtpm --version'"
       # What the CI accounts and their leftovers still are (tasks/cleanup.yml); each prints nothing once gone.
+      tailscale_formula: "{{ devtools_homebrew }} list --formula --versions tailscale"
+      tailscale_plist_owner: "stat -f '%Su' {{ tailscale_daemon_plist | quote }}"
+      tailscale_daemon: "sudo -n launchctl print system/com.tailscale.tailscaled"
+      tailscale_status: "{{ tailscale_binary }} status --json"
+      tailscale_ip: "{{ tailscale_binary }} ip -4 2>/dev/null; true"
+      tailscale_update_job: "sudo -n launchctl print system/{{ tailscale_update_label }}"
+      tailscale_update_file: "stat -f '%Su %Lp' {{ tailscale_update_script | quote }}"
       ci_accounts: "for a in {{ ci_accounts | join(' ') }}; do dscl . -read /Users/$a UniqueID >/dev/null 2>&1 && echo $a; done; true"
       ci_homes: "for a in {{ ci_accounts | join(' ') }}; do test -e {{ users_root }}/$a && echo $a; done; true"
       ci_launch_items: "for a in {{ ci_accounts | join(' ') }}; do grep -l -F -- \"<string>$a</string>\" {{ ci_launch_dirs | join('/*.plist ') }}/*.plist 2>/dev/null; done; true"
@@ -91,6 +98,22 @@
       changed_when: false
       failed_when: false
       check_mode: false
+
+    # The Mac's tailnet address, read from this computer: SSH and Screen Sharing answer there. Only a
+    # check run from the tailnet can prove it, so verify runs it from the operator's Mac (vars: tailnet_check_from_here).
+    - name: Reach the Mac at its tailnet address from here
+      ansible.builtin.shell: >-
+        ip={{ r_tailnet_ip | quote }};
+        nc -z -w 5 "$ip" 22 && nc -z -w 5 "$ip" 5900
+      vars:
+        r_tailnet_ip: "{{ probed.results | selectattr('item.key', 'equalto', 'tailscale_ip') | map(attribute='stdout') | first | trim }}"
+      delegate_to: localhost
+      become: false
+      register: tailnet_reach
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      when: tailnet_check_from_here | bool and (probed.results | selectattr('item.key', 'equalto', 'tailscale_ip') | map(attribute='stdout') | first | trim) != ''
 
     - name: Index the readings
       ansible.builtin.set_fact:
@@ -213,6 +236,20 @@
             ok: "{{ r.admin_tools.rc == 0 }}"
           - name: Homebrew's tools for backroom's builds are installed (Brewfile satisfied)
             ok: "{{ r.brew_tools.rc == 0 }}"
+          - name: Tailscale is Homebrew's formula, started at boot by a root LaunchDaemon
+            ok: >-
+              {{ r.tailscale_formula.rc == 0 and 'tailscale' in r.tailscale_formula.stdout and
+                 r.tailscale_plist_owner.stdout | trim == 'root' and
+                 r.tailscale_daemon.rc == 0 and 'state = running' in r.tailscale_daemon.stdout }}
+          - name: "the Mac is joined to the tailnet as {{ tailscale_host_name }}, untagged, with no key expiry"
+            ok: >-
+              {{ r.tailscale_status.rc == 0 and
+                 (r.tailscale_status.stdout | from_json).BackendState == 'Running' and
+                 (r.tailscale_status.stdout | from_json).Self.HostName == tailscale_host_name and
+                 ((r.tailscale_status.stdout | from_json).Self.Tags | default([], true) | length) == 0 and
+                 ((r.tailscale_status.stdout | from_json).Self.KeyExpiry | default('', true)) == '' }}
+          - name: the daily Tailscale update is installed and loaded
+            ok: "{{ r.tailscale_update_job.rc == 0 and r.tailscale_update_file.stdout | trim == 'root 755' }}"
           - name: Screen Sharing answers on port 5900
             ok: "{{ r.screen_port.stdout | trim == 'RFB' }}"
           - name: macOS lets Screen Sharing read the screen and take clicks
@@ -221,6 +258,14 @@
             ok: >-
               {{ group_states.screen | bool and
                  r.admin_screen_member.stdout is match('yes') }}
+
+    # The tailnet address is checked only from a computer on the tailnet, so the item is listed only then.
+    - name: Add the tailnet address check
+      ansible.builtin.set_fact:
+        results: >-
+          {{ results + ([{'name': 'the Mac answers SSH and Screen Sharing at its tailnet address from here',
+                          'ok': tailnet_reach is defined and tailnet_reach.rc == 0}]
+                        if tailnet_check_from_here | bool else []) }}
 
     - name: Report each check
       ansible.builtin.debug:
