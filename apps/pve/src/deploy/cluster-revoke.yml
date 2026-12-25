@@ -1,0 +1,41 @@
+---
+# Takes the setup key of tasks/cluster-vote.yml away from the PBS VM and reads that it is gone.
+# scripts/cluster.ts runs it after every join, however the join ended, over the PBS VM's own login, so
+# it needs neither node. If it cannot run, the key still stops working at the end time in its line.
+- name: Take the setup key away from the PBS VM
+  hosts: all
+  become: yes
+  gather_facts: no
+  connection: ssh
+  vars_files:
+    - vars/cluster.yml
+  environment: "{{ cluster_environment | default({}) }}"
+
+  tasks:
+    - name: Remove every line that carries the marker of the setup key
+      ansible.builtin.lineinfile:
+        path: "{{ cluster_pbs_authorized_keys }}"
+        regexp: "\\s{{ cluster_grant_marker }}$"
+        state: absent
+
+    - name: See whether root has a key file there
+      ansible.builtin.stat:
+        path: "{{ cluster_pbs_authorized_keys }}"
+      register: cluster_pbs_keys
+
+    # Status 1 is grep's answer for a file it read without finding the marker; 2 is a file it could not read.
+    - name: Read that no line carries the marker any more
+      ansible.builtin.command:
+        argv:
+          [
+            grep,
+            -F,
+            -q,
+            -e,
+            "{{ cluster_grant_marker }}",
+            "{{ cluster_pbs_authorized_keys }}",
+          ]
+      register: cluster_grant_left
+      changed_when: false
+      failed_when: cluster_grant_left.rc != 1
+      when: cluster_pbs_keys.stat.exists

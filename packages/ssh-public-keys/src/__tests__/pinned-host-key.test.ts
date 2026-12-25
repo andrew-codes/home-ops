@@ -1,8 +1,13 @@
-import { probeSshLogin, withSshPublicKeyIdentities } from "../index"
+import {
+  probeSshLogin,
+  withPinnedPasswordLogin,
+  withSshPublicKeyIdentities,
+} from "../index"
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process"
 import { promisify } from "node:util"
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -170,6 +175,51 @@ const freePort = (): Promise<number> =>
       expect(changed.identity.found).toBe(false)
       expect(changed.output).toBe("")
       expect(changed.refused).toContain("Host key verification failed")
+
+      // The password login of the PBS VM, which runs the ssh found on PATH: only the machine that
+      // holds the pinned key gets as far as being asked for a login, and it is offered no key.
+      const bin = join(dir, "bin")
+      mkdirSync(bin)
+      writeFileSync(
+        join(bin, "ssh"),
+        readFileSync(wrapper, "utf8").replace(
+          "exec ssh",
+          `exec ${execFileSync("/bin/sh", ["-c", "command -v ssh"], { encoding: "utf8" }).trim()}`,
+        ),
+        {
+          mode: 0o755,
+        },
+      )
+      const previousPath = process.env.PATH
+      process.env.PATH = `${bin}:${previousPath}`
+      stops.push(() => {
+        process.env.PATH = previousPath
+      })
+      const passwordLogin = (pinned: string) =>
+        withPinnedPasswordLogin(`${user}@node`, pinned, async (vars) => {
+          const failure = await promisify(execFile)(
+            "ssh",
+            [
+              ...vars.ansible_ssh_common_args.split(" "),
+              "-v",
+              "-o",
+              "BatchMode=yes",
+              `${user}@node`,
+              "true",
+            ],
+            { env: process.env },
+          ).catch((caught: { stderr: string }) => caught)
+          return { vars, log: String(failure.stderr) }
+        })
+
+      const pbs = await passwordLogin(hostKey)
+      expect(pbs.vars.ansible_host_key_checking).toBe("true")
+      expect(pbs.vars.ansible_ssh_password_mechanism).toBe("sshpass")
+      expect(pbs.log).toContain("Permission denied")
+      expect(pbs.log).not.toContain("Offering public key")
+      const elsewhere = await passwordLogin(otherHostKey)
+      expect(elsewhere.log).toContain("Host key verification failed")
+      expect(elsewhere.log).not.toContain("Permission denied")
     } finally {
       for (const stop of stops.reverse()) {
         try {

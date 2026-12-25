@@ -88,6 +88,14 @@ class PbsHandshakeTests(unittest.TestCase):
             "cluster_qdevice_host": "127.0.0.1",
             "cluster_pbs_host_key": pinned,
             "cluster_pbs_ssh_port": port or self.port,
+            # What the step reads of the PBS VM once the endpoint is verified: another test's subject
+            # (tests/test_cluster_join.py), answered here by programs that say nothing.
+            "cluster_qdevice_reach": "127.0.0.1",
+            "cluster_qdevice_port": self.port,
+            "cluster_pbs_login": {"ansible_connection": "local", "ansible_become": False},
+            "cluster_pbs_password": "unused",
+            "cluster_sshd": "true",
+            "cluster_first_address": "192.0.2.5",
         }
         (self.root / "inventory.ini").write_text("localhost ansible_connection=local\nnode-a ansible_connection=local\nnode-b ansible_connection=local\n")
         (self.root / "vars.json").write_text(json.dumps(variables))

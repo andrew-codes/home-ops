@@ -252,6 +252,127 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
   )
 })
 
+// The rule this holds: runPlaybook with a signal settles only when nothing it started runs any more, so
+// what the caller does next (the cluster join takes a key away) never races the play.
+describe("runPlaybook with a signal", () => {
+  // A play with a worker of its own. It writes both process ids, ends the way $ON_INT says when it is
+  // interrupted, and otherwise runs until the test ends. A shell starts its background programs with
+  // SIGINT ignored, which sleep keeps and node resets.
+  const longPlay = `#!/bin/sh
+case "$ON_INT" in
+  ignore) trap '' INT; sleep 60 & ;;
+  *) trap 'sleep 0.3; echo cleaned > "$RECORD.cleaned"; exit 1' INT; "$NODE" -e 'setTimeout(() => {}, 60000)' & ;;
+esac
+echo "$$ $!" > "$RECORD.part"; mv "$RECORD.part" "$RECORD"
+wait
+`
+  const runs = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const inFolder = async (
+    playbookProgram: string,
+    env: Record<string, string>,
+    use: (record: string) => Promise<void>,
+  ): Promise<void> => {
+    const directory = mkdtempSync(join(tmpdir(), "run-playbook-signal-"))
+    const record = join(directory, "record")
+    writeFileSync(join(directory, "ansible-playbook"), playbookProgram, {
+      mode: 0o755,
+    })
+    const previous = { ...process.env }
+    Object.assign(process.env, env, {
+      PATH: `${directory}:${process.env.PATH}`,
+      RECORD: record,
+    })
+    try {
+      await use(record)
+    } finally {
+      process.env = previous
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }
+  const started = async (record: string): Promise<number[]> => {
+    while (!existsSync(record)) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    return readFileSync(record, "utf8").trim().split(" ").map(Number)
+  }
+
+  test.each([
+    ["resolves", "0", undefined],
+    ["rejects", "3", "ansible-playbook ended with status 3"],
+  ])(
+    "%s as the play ends with status %s when nothing interrupts it",
+    async (_how, status, failure) => {
+      await inFolder(`#!/bin/sh\nexit ${status}\n`, {}, async () => {
+        const run = runPlaybook("p.yml", ["a"], {}, undefined, undefined, {
+          signal: new AbortController().signal,
+        })
+        if (failure) await expect(run).rejects.toThrow(failure)
+        else await expect(run).resolves.toBeUndefined()
+      })
+    },
+  )
+
+  test("starts nothing when it is already interrupted", async () => {
+    await inFolder(longPlay, {}, async (record) => {
+      await expect(
+        runPlaybook("p.yml", ["a"], {}, undefined, undefined, {
+          signal: AbortSignal.abort(new Error("stopped before")),
+        }),
+      ).rejects.toThrow("stopped before")
+      expect(existsSync(record)).toBe(false)
+    })
+  })
+
+  test.each([
+    ["a play that cleans up first", "cleanup"],
+    ["a play and a worker that ignore the interrupt", "ignore"],
+  ])(
+    "waits for %s to be gone before it rejects with the reason",
+    async (_what, onInt) => {
+      const env = { ON_INT: onInt, NODE: process.execPath }
+      await inFolder(longPlay, env, async (record) => {
+        const stopped = new AbortController()
+        const run = runPlaybook("p.yml", ["a"], {}, undefined, undefined, {
+          signal: stopped.signal,
+        }).catch((error: Error) => error)
+        const pids = await started(record)
+        expect(pids.every(runs)).toBe(true)
+
+        stopped.abort(new Error("the join was interrupted"))
+
+        expect(((await run) as Error).message).toBe("the join was interrupted")
+        expect(pids.filter(runs)).toEqual([])
+        if (onInt === "cleanup") {
+          expect(existsSync(`${record}.cleaned`)).toBe(true)
+        }
+      })
+    },
+    30_000,
+  )
+
+  test("leads a process group of its own, so the terminal's Ctrl-C reaches it only through the signal", async () => {
+    await inFolder(
+      `#!/bin/sh\nps -o pgid= -p $$ | tr -d ' ' > "$RECORD.part"; echo $$ >> "$RECORD.part"; mv "$RECORD.part" "$RECORD"\n`,
+      {},
+      async (record) => {
+        await runPlaybook("p.yml", ["a"], {}, undefined, undefined, {
+          signal: new AbortController().signal,
+        })
+        const [group, pid] = readFileSync(record, "utf8").trim().split("\n")
+        expect(group).toBe(pid)
+      },
+    )
+  })
+})
+
 describe("runPlaybook with Ansible", () => {
   test("each secret reaches the play exactly as given, never read as a template", async () => {
     const directory = mkdtempSync(join(tmpdir(), "run-playbook-ansible-"))

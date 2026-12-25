@@ -1,0 +1,166 @@
+---
+# Forms the cluster, run on pve-next once the judge of cluster.yml found no problem. Every step is
+# decided by what the same run read from the nodes and writes only what is missing, so a run that was
+# interrupted anywhere is finished, or refused with what to undo, by running it again.
+# The order matters: tests/join_order_spec.py states it and tests/test_join_order.py holds this file to it.
+# HA stays off: nothing here enables ha-manager or adds a resource (README.md, "Cluster and HA").
+
+- name: Save what each node had before it is in the cluster
+  ansible.builtin.command:
+    argv: "{{ [cluster_helper_python, '-c', lookup('ansible.builtin.file', 'files/pve-cluster-baseline.py'), '--dir', cluster_baseline_dir] + (hostvars[item].cluster_baseline_args | default([])) }}"
+  delegate_to: "{{ item }}"
+  environment: "{{ hostvars[item].cluster_environment | default({}) }}"
+  loop: "{{ cluster_both }}"
+  register: cluster_baselines
+  changed_when: (cluster_baselines.stdout | from_json).baseline == 'saved'
+
+# Before any membership write, so a package source that does not answer stops the run while both nodes still stand alone.
+- name: Install the witness client on a node that lacks it
+  ansible.builtin.shell: apt-get update && apt-get install -y --no-install-recommends corosync-qdevice
+  delegate_to: "{{ item }}"
+  environment: "{{ hostvars[item].cluster_environment | default({}) | combine({'DEBIAN_FRONTEND': 'noninteractive'}) }}"
+  loop: "{{ cluster_both }}"
+  when: hostvars[item].cluster_facts.qdevice.status == 'absent'
+
+- name: Keep the cluster's local-lvm on pve-next when the new node has no thin pool
+  when:
+    - not cluster_new_facts.thin_pool
+    - cluster_facts.storages | selectattr('storage', 'equalto', 'local-lvm') | list | length > 0
+  block:
+    - name: Restrict local-lvm to pve-next
+      ansible.builtin.command: "pvesm set local-lvm --nodes {{ cluster_facts.hostname }}"
+      when: (cluster_facts.storages | selectattr('storage', 'equalto', 'local-lvm') | first).nodes | default('') != cluster_facts.hostname
+
+    - name: Read the restriction back
+      ansible.builtin.command: pvesh get /storage/local-lvm --output-format json
+      register: cluster_local_lvm
+      changed_when: false
+      failed_when: cluster_local_lvm.rc != 0 or (cluster_local_lvm.stdout | from_json).nodes | default('') != cluster_facts.hostname
+
+- name: Create the cluster
+  ansible.builtin.command: "pvecm create {{ cluster_name }} --link0 {{ cluster_first_address }}"
+  when: not cluster_facts.corosync.present
+
+- name: Wait until pve-next's cluster file system takes writes
+  ansible.builtin.command: "cat {{ cluster_members_file }}"
+  register: cluster_members
+  until: cluster_members.stdout | pve_members_ready(cluster_name, [cluster_facts.hostname] + ([cluster_new_facts.hostname] if cluster_new_facts.corosync.present else []))
+  retries: "{{ cluster_wait_retries }}"
+  delay: "{{ cluster_wait_delay }}"
+  changed_when: false
+
+- name: Join the new node
+  when: not cluster_new_facts.corosync.present
+  block:
+    # pvecm create issues pve-next a new certificate, so the fingerprint the new node must trust is read after it.
+    - name: Read pve-next's certificate as it is now
+      ansible.builtin.command:
+        argv: "{{ cluster_facts_argv }}"
+      register: cluster_first_reread
+      changed_when: false
+      failed_when: cluster_first_reread.rc != 0 or (cluster_first_reread.stdout | from_json).fingerprint is not string
+
+    # A run whose connection ended leaves its pvecm working on the node. The lock keeps the next run
+    # from starting a second one beside it; status 75 says it is held.
+    - name: Run pvecm add on the new node
+      ansible.builtin.command:
+        argv:
+          - flock
+          - -n
+          - -E
+          - "75"
+          - "{{ cluster_lock_file }}"
+          - "{{ cluster_helper_python }}"
+          - -c
+          - "{{ lookup('ansible.builtin.file', 'files/pve-cluster-join.py') }}"
+        stdin: "{{ {'hostname': cluster_first_address, 'fingerprint': (cluster_first_reread.stdout | from_json).fingerprint, 'password': cluster_first_root_password, 'link0': cluster_new_address, 'timeout': cluster_command_timeout} | to_json }}"
+      delegate_to: "{{ cluster_new_host }}"
+      environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
+      vars:
+        ansible_pipelining: true
+      register: cluster_join_run
+      failed_when: false
+      ignore_unreachable: true
+      no_log: true
+
+    # Said here, outside the no_log task: the helper removes the password from its message.
+    - name: Fail when pvecm add did not finish
+      ansible.builtin.fail:
+        msg: >-
+          pvecm add did not join the new node. {{ (cluster_join_run | pve_helper_result).message }}
+          Run the join again: it finishes what was started, or names what to undo first (README, "Going back").
+      when: not (cluster_join_run | pve_helper_result).ok
+
+- name: Wait until both nodes see each other in the cluster
+  ansible.builtin.command: "cat {{ cluster_members_file }}"
+  delegate_to: "{{ item }}"
+  environment: "{{ hostvars[item].cluster_environment | default({}) }}"
+  loop: "{{ cluster_both }}"
+  register: cluster_pair
+  until: cluster_pair.stdout | default('') | pve_members_ready(cluster_name, [cluster_facts.hostname, cluster_new_facts.hostname])
+  retries: "{{ cluster_wait_retries }}"
+  delay: "{{ cluster_wait_delay }}"
+  changed_when: false
+
+# Every node's /root/.ssh/authorized_keys is a link to this one file from now on. It is in the cluster
+# file system, which refuses the ownership change of Ansible's usual replace, so it is written in place.
+- name: Have each operator key in the cluster's shared key file
+  ansible.builtin.lineinfile:
+    path: "{{ cluster_authorized_keys_file }}"
+    line: "{{ item | trim }}"
+    unsafe_writes: true
+  loop: "{{ ssh_public_keys }}"
+  loop_control:
+    label: "{{ item.split(' ')[0] }} ...{{ item.split(' ')[1][-12:] }}"
+
+- name: Put back the new node's own storages and check what it can use
+  ansible.builtin.include_tasks: cluster-storages.yml
+
+- name: Set up the third vote on the PBS VM
+  ansible.builtin.include_tasks: cluster-vote.yml
+  when: (cluster_facts | pve_qdevice_plan(cluster_new_facts, cluster_qdevice_host ~ ':' ~ cluster_qdevice_port)).action == 'setup'
+
+- name: Read both nodes again until each is connected to the PBS VM
+  ansible.builtin.command:
+    argv: "{{ cluster_facts_command + (hostvars[item].cluster_facts_args | default([])) }}"
+  delegate_to: "{{ item }}"
+  environment: "{{ hostvars[item].cluster_environment | default({}) }}"
+  loop: "{{ cluster_both }}"
+  register: cluster_after
+  until: >-
+    cluster_after.rc == 0
+    and (cluster_after.stdout | from_json | pve_qdevice_plan(cluster_after.stdout | from_json, cluster_qdevice_host ~ ':' ~ cluster_qdevice_port)).action == 'keep'
+  retries: "{{ cluster_wait_retries }}"
+  delay: "{{ cluster_wait_delay }}"
+  changed_when: false
+
+- name: Read the votes on both nodes
+  ansible.builtin.command: pvecm status
+  delegate_to: "{{ item }}"
+  environment: "{{ hostvars[item].cluster_environment | default({}) }}"
+  loop: "{{ cluster_both }}"
+  register: cluster_votes
+  until: cluster_votes.stdout | default('') | pve_votes == cluster_votes_wanted
+  vars:
+    cluster_votes_wanted:
+      {
+        name: "{{ cluster_name }}",
+        nodes: 2,
+        expected: 3,
+        total: 3,
+        flags: [Qdevice, Quorate],
+      }
+  retries: "{{ cluster_wait_retries }}"
+  delay: "{{ cluster_wait_delay }}"
+  changed_when: false
+
+- name: Report the cluster
+  ansible.builtin.debug:
+    msg: >-
+      The cluster {{ cluster_name }} has {{ cluster_facts.hostname }}, {{ cluster_new_facts.hostname }} and the PBS VM's vote:
+      3 of 3 votes, quorate, both nodes connected to the PBS VM.
+      {% if cluster_baselines.results | map(attribute='stdout') | map('from_json') | selectattr('baseline', 'equalto', 'missing') | list | length > 0 -%}
+      A node's saved state from before the cluster is gone, so the new node's own storages were not compared with it.
+      {%- else -%}
+      What each node had before is in {{ cluster_baseline_dir }} on it; remove it once you will not go back.
+      {%- endif %}

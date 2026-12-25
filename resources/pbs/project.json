@@ -11,6 +11,14 @@
         "module": "scripts/deploy.ts"
       }
     },
+    "deploy-qdevice": {
+      "executor": "@ha/nx-executors:invoke",
+      "dependsOn": ["^prepare", "prepare"],
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/deploy-qdevice.ts"
+      }
+    },
     "test": {
       "executor": "nx:run-commands",
       "options": {

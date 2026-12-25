@@ -1,11 +1,12 @@
-"""Jinja filters for cluster.yml: the refusals of the cluster check and the reading of `pvecm status`.
+"""Jinja filters for cluster.yml: the refusals of the cluster check and what the join reads back.
 
-They are plain functions of the facts files/pve-cluster-facts.py prints, so
-`python3 -m unittest discover -s tests` checks every refusal without a Proxmox host.
+They are plain functions of the facts files/pve-cluster-facts.py prints and of what Proxmox VE
+prints, so `python3 -m unittest discover -s tests` checks every one without a Proxmox host.
 """
 
 import base64
 import hashlib
+import json
 import re
 
 CLOCK_TOLERANCE_SECONDS = 5
@@ -62,6 +63,16 @@ def pve_cluster_problems(first, new, settings):
         # Names and addresses both: a cluster that lists the same short name at another address,
         # or members this play did not name, is a different cluster.
         wanted = {first_identity, new_identity} if resume else {first_identity}
+        if not resume and _members(first) == {first_identity, new_identity}:
+            # Said alone: pve-next has no quorum in this state, and whatever else fails follows from that.
+            return [
+                "pve-next's cluster already lists the new node, which holds no part of the cluster: an earlier join stopped between the two. Take %s off pve-next again (README, \"Going back\", \"The new node was added but never joined\"), then join again."
+                % new["hostname"]
+            ]
+        if not resume and not first["baseline"]:
+            problems.append(
+                "pve-next is already in the cluster, but what it had before is not saved on it, so there would be nothing to go back to. Take pve-next out of the cluster (README, \"Going back\"), then join again."
+            )
         if _members(first) != wanted:
             problems.append(
                 "pve-next's cluster lists %s, not exactly %s."
@@ -122,9 +133,15 @@ def pve_cluster_problems(first, new, settings):
             "The new node has no LVM-thin pool pve/data, so the cluster's local-lvm storage would be broken on it. Set PVE_CLUSTER_RESTRICT_LOCAL_LVM=confirmed to accept that local-lvm will be restricted to pve-next when the cluster is formed."
         )
 
+    if not resume:
+        problems.extend(_storage_problems(first, new))
+
     witness = settings.get("witness")
-    if witness is not None and not witness["keys_agree"]:
-        problems.append("A node could not complete an SSH key exchange with the PBS VM under the host key verified for it (pbs/ssh-host-key): it is unreachable or answers with another key, so it is not talking to the PBS VM.")
+    if witness is not None:
+        plan = pve_qdevice_plan(first, new, witness["endpoint"])
+        if plan["action"] == "refuse":
+            problems.append(plan["reason"])
+        problems.extend(_witness_problems(witness))
 
     expected = settings.get("expected_names")
     if expected is not None:
@@ -151,6 +168,229 @@ def pve_cluster_problems(first, new, settings):
     elif not settings.get("api_login"):
         problems.append("pve-next's root password from 1Password did not log in to its API.")
     return problems
+
+
+def pve_qdevice_plan(first, new, endpoint):
+    """What to do about the third vote: {"action": "setup"|"keep"|"refuse", "reason": sentence or None}.
+
+    It rests on the cluster's configuration and on each node's own daemon together. "setup" needs a
+    configuration without a device and no daemon running; "keep" needs both nodes connected to
+    exactly `endpoint` (address:port) and the configuration naming its address. Everything between
+    those is refused, a read that failed included, so no second setup is started on a guess.
+    """
+    nodes = (("pve-next", first), ("The new node", new))
+    unread = [label for label, facts in nodes if facts["qdevice"]["status"] == "unknown"]
+    if unread:
+        return {"action": "refuse", "reason": "%s did not say whether it has a witness (corosync-qdevice-tool -s), so the third vote cannot be judged." % " and ".join(unread)}
+    device = first["corosync"].get("device")
+    if device is None and new["corosync"].get("device") is None and all(facts["qdevice"]["status"] != "running" for _, facts in nodes):
+        return {"action": "setup", "reason": None}
+    host = endpoint.rsplit(":", 1)[0]
+    if all(facts["corosync"].get("device") == {"model": "net", "host": host} and facts["qdevice"]["status"] == "running" and facts["qdevice"]["endpoint"] == endpoint and facts["qdevice"]["state"] == "Connected" for _, facts in nodes):
+        return {"action": "keep", "reason": None}
+    shown = ", ".join("%s: %s" % (label, " ".join(part for part in (facts["qdevice"]["status"], facts["qdevice"]["endpoint"], facts["qdevice"]["state"]) if part)) for label, facts in nodes)
+    return {
+        "action": "refuse",
+        "reason": "The cluster has a third vote that is not both nodes connected to the PBS VM: corosync.conf names %s, and the nodes report %s. If the vote was set up only a moment ago, run it again in a minute. If the PBS VM or its corosync-qnetd is down, bring it back; otherwise run pvecm qdevice remove on pve-next and join again."
+        % ((device or {}).get("host") or "no readable witness", shown),
+    }
+
+
+def _witness_problems(witness):
+    """What of the PBS VM is not ready to hold the third vote, from the reads of tasks/cluster-witness.yml."""
+    if not witness["keys_agree"]:
+        return ["A node could not complete an SSH key exchange with the PBS VM under the host key verified for it (pbs/ssh-host-key): it is unreachable or answers with another key, so it is not talking to the PBS VM."]
+    problems = []
+    prepare = "Prepare it with pbs:deploy-qdevice."
+    for host in witness["closed_from"]:
+        problems.append("The PBS VM's vote port (TCP %s) does not answer %s. %s" % (witness["endpoint"].rsplit(":", 1)[1], host, prepare))
+    if not witness["login"]:
+        problems.append("The PBS VM could not be logged in to with the account and password from 1Password (pbs/username, pbs/password), or that account cannot use sudo there, so the setup key could be neither granted nor taken away. %s" % witness["login_error"])
+        return problems
+    if not witness["service"]:
+        problems.append("corosync-qnetd is not running on the PBS VM. " + prepare)
+    if not witness["root_keys"]:
+        problems.append("The PBS VM's sshd does not let root log in with a key, which pvecm qdevice setup needs for the few minutes of the setup.")
+    return problems
+
+
+def pve_root_key_login(settings):
+    """True when the lines `sshd -T` printed for root let root log in with a key."""
+    lines = set(settings)
+    # sshd prints prohibit-password under its older name.
+    allowed = {"permitrootlogin yes", "permitrootlogin prohibit-password", "permitrootlogin without-password"}
+    return bool(lines & allowed) and "pubkeyauthentication yes" in lines
+
+
+# What Proxmox VE means when a directory storage does not name a setting, so a setting that is
+# only spelled out compares equal to one left out, and one that was added does not.
+_STORAGE_DEFAULTS = {
+    "shared": "0", "disable": "0", "is_mountpoint": "0", "mkdir": "1", "create-base-path": "1", "create-subdirs": "1",
+    "preallocation": "metadata", "prune-backups": "keep-all=1", "snapshot-as-volume-chain": "0",
+}
+# Not settings of the storage: its id, what this comparison treats on its own, and the file's own bookkeeping.
+_STORAGE_IDENTITY = {"storage", "nodes", "digest", "priority"}
+# Every option of a directory storage that `pvesm add dir` takes back (PVE::Storage::DirPlugin::options).
+_STORAGE_OPTIONS = (
+    "path", "content", "content-dirs", "shared", "disable", "prune-backups", "max-protected-backups", "format", "mkdir",
+    "create-base-path", "create-subdirs", "is_mountpoint", "bwlimit", "preallocation", "snapshot-as-volume-chain",
+)
+# The storages every installation has. Proxmox VE itself keeps `local` the same type and path on every node.
+_INSTALLED_STORAGES = ("local", "local-lvm")
+
+
+def _setting(key, value):
+    text = {True: "1", False: "0", "yes": "1", "no": "0"}.get(value, str(value))
+    return ",".join(sorted(filter(None, text.split(",")))) if key in ("content", "prune-backups") else text
+
+
+def _effective(entry):
+    settings = {key: _setting(key, value) for key, value in entry.items() if key not in _STORAGE_IDENTITY}
+    return dict(_STORAGE_DEFAULTS, **settings) if entry["type"] == "dir" else settings
+
+
+def pve_storage_differences(one, other):
+    """The settings in which two storages differ in effect, compared both ways: one that only `other` has counts."""
+    a, b = _effective(one), _effective(other)
+    return sorted(key for key in set(a) | set(b) if a.get(key) != b.get(key))
+
+
+def pve_storages_replaced(first, new):
+    """The storages every installation has whose settings on the new node give way to the cluster's: {"storage", "settings"}.
+
+    Only for a node with the thin pool: its guests' disks go to local-lvm, so what `local` may hold is
+    the cluster's choice. On a node without the pool `local` may be the only place for them, so there
+    a difference is refused instead.
+    """
+    if not new["thin_pool"]:
+        return []
+    cluster = {entry["storage"]: entry for entry in first["storages"]}
+    replaced = []
+    for entry in new["storages"]:
+        if entry["storage"] in _INSTALLED_STORAGES and entry["storage"] in cluster:
+            differing = pve_storage_differences(entry, cluster[entry["storage"]])
+            if differing and not {"type", "path", "vgname", "thinpool"} & set(differing):
+                replaced.append({"storage": entry["storage"], "settings": differing})
+    return replaced
+
+
+def _storage_problems(first, new):
+    """The new node's own storages that would not survive a join, which replaces its storage.cfg with the cluster's."""
+    problems = []
+    cluster = {entry["storage"]: entry for entry in first["storages"]}
+    replaced = {entry["storage"] for entry in pve_storages_replaced(first, new)}
+    for entry in new["storages"]:
+        name = entry["storage"]
+        if name in cluster:
+            nodes = cluster[name].get("nodes")
+            differing = [] if name in replaced else pve_storage_differences(entry, cluster[name])
+            if differing:
+                problems.append("The new node's storage %s is not the cluster's storage of that name: they differ in %s. Make them the same, or rename or remove one of them." % (name, ", ".join(differing)))
+            elif nodes and new["hostname"] not in str(nodes).split(","):
+                problems.append("The cluster restricts its storage %s to %s, so the new node would lose its own. Rename or remove one of them." % (name, nodes))
+        elif entry["type"] != "dir":
+            problems.append("The new node has the storage %s of type %s, which the join cannot put back. Remove it first." % (name, entry["type"]))
+        else:
+            unknown = sorted(set(entry) - _STORAGE_IDENTITY - {"type"} - set(_STORAGE_OPTIONS))
+            if unknown:
+                problems.append("The new node's storage %s has the setting %s, which the join cannot put back. Remove the setting or the storage first." % (name, ", ".join(unknown)))
+    return problems
+
+
+def pve_storages_to_restore(own, now):
+    """The directory storages the new node had before the join and the cluster does not have."""
+    present = {entry["storage"] for entry in now}
+    return [entry for entry in own if entry["type"] == "dir" and entry["storage"] not in present]
+
+
+def pve_storage_add_args(entry, hostname):
+    """The `pvesm add` that puts a directory storage back with every setting it had, on the new node only."""
+    args = ["pvesm", "add", "dir", entry["storage"]]
+    for key in _STORAGE_OPTIONS:
+        if key in entry:
+            args += ["--" + key, {True: "1", False: "0"}.get(entry[key], str(entry[key]))]
+    return args + ["--nodes", hostname]
+
+
+def pve_storages_back_problems(own, now, hostname, replaced=()):
+    """Which of the new node's own storages it does not have back, with the settings they had, for this node."""
+    cluster = {entry["storage"]: entry for entry in now}
+    excused = {entry["storage"] for entry in replaced}
+    problems = []
+    for entry in own:
+        name = entry["storage"]
+        if name not in cluster:
+            problems.append("%s is missing" % name)
+            continue
+        nodes = cluster[name].get("nodes")
+        if nodes and hostname not in str(nodes).split(","):
+            problems.append("%s is restricted to %s" % (name, nodes))
+        differing = [] if name in excused else pve_storage_differences(entry, cluster[name])
+        if differing:
+            problems.append("%s differs in %s" % (name, ", ".join(differing)))
+    return problems
+
+
+def pve_inactive_storages(text, wanted):
+    """Which of the storage ids in `wanted` are not active in `pvesh get /nodes/<node>/storage --output-format json`."""
+    try:
+        active = {entry["storage"] for entry in json.loads(text or "") if entry.get("active") == 1}
+    except (ValueError, TypeError, AttributeError, KeyError):
+        active = set()
+    return sorted(set(wanted) - active)
+
+
+def pve_members_ready(text, cluster, hostnames):
+    """True when /etc/pve/.members shows exactly `hostnames`, all online, in the quorate cluster `cluster`.
+
+    This is the cluster file system's own view, which the next write under /etc/pve needs. `pvecm status`
+    asks corosync and says Quorate a moment earlier, when a join against this node still aborts.
+    """
+    try:
+        shown = json.loads(text or "")
+        nodes = shown["nodelist"]
+        return (
+            shown["cluster"]["name"] == cluster
+            and shown["cluster"]["quorate"] == 1
+            and set(nodes) == set(hostnames)
+            and all(node["online"] == 1 for node in nodes.values())
+        )
+    except (ValueError, TypeError, KeyError):
+        return False
+
+
+def pve_votes(text):
+    """The votes and flags `pvecm status` prints; a number it does not print is None."""
+    def number(label):
+        match = re.search(r"^%s:\s*(\d+)" % label, text or "", re.M)
+        return int(match.group(1)) if match else None
+
+    flags = re.search(r"^Flags:\s*(.*)$", text or "", re.M)
+    name = re.search(r"^Name:\s*(\S+)", text or "", re.M)
+    return {
+        "name": name.group(1) if name else None,
+        "nodes": number("Nodes"),
+        "expected": number("Expected votes"),
+        "total": number("Total votes"),
+        "flags": sorted(flags.group(1).split()) if flags else [],
+    }
+
+
+# What flock exits with when another run holds the lock (tasks/cluster-form.yml, tasks/cluster-vote.yml).
+LOCK_HELD = 75
+
+
+def pve_helper_result(result):
+    """What a helper of this play printed, {"ok": bool, "message": str}; anything else is a fixed reason that says the outcome is unknown."""
+    if result.get("rc") == LOCK_HELD:
+        return {"ok": False, "message": "An earlier run of the join is still working on the node. Wait until it has ended there, which takes a few minutes at most."}
+    try:
+        said = json.loads(result.get("stdout") or "")
+        if isinstance(said["ok"], bool) and isinstance(said["message"], str):
+            return {"ok": said["ok"], "message": said["message"]}
+    except (ValueError, TypeError, KeyError):
+        pass
+    return {"ok": False, "message": "The helper returned nothing usable (status %s), so whether it finished is unknown." % result.get("rc")}
 
 
 def _listing(identities):
@@ -348,4 +588,14 @@ class FilterModule:
             "pve_udp_held_by_corosync": pve_udp_held_by_corosync,
             "pve_pinned_handshake": pve_pinned_handshake,
             "pve_version_lines": pve_version_lines,
+            "pve_qdevice_plan": pve_qdevice_plan,
+            "pve_root_key_login": pve_root_key_login,
+            "pve_storages_replaced": pve_storages_replaced,
+            "pve_storages_to_restore": pve_storages_to_restore,
+            "pve_storage_add_args": pve_storage_add_args,
+            "pve_storages_back_problems": pve_storages_back_problems,
+            "pve_inactive_storages": pve_inactive_storages,
+            "pve_members_ready": pve_members_ready,
+            "pve_votes": pve_votes,
+            "pve_helper_result": pve_helper_result,
         }

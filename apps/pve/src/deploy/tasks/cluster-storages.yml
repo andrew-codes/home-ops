@@ -1,0 +1,62 @@
+---
+# The join replaced the new node's storage.cfg with the cluster's. The node's own directory storages,
+# as its saved state from before the join lists them, are put back for that node alone, and then the
+# new node itself is asked what it has and can use. A storage is only expected to be active after it
+# is back. The judge refused, before the join, any storage that could not be put back.
+- name: Read what the new node had before the join
+  ansible.builtin.command: "cat {{ cluster_baseline_dir }}/storage.json"
+  delegate_to: "{{ cluster_new_host }}"
+  environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
+  register: cluster_own_read
+  changed_when: false
+  failed_when: cluster_own_read.rc != 0 and (cluster_baselines.results[1].stdout | from_json).baseline != 'missing'
+
+- name: Read the cluster's storages
+  ansible.builtin.command: pvesh get /storage --output-format json
+  register: cluster_storages_now
+  changed_when: false
+
+- name: Keep the new node's own storages
+  ansible.builtin.set_fact:
+    cluster_own_storages: "{{ cluster_own_read.stdout | from_json if cluster_own_read.rc == 0 else [] }}"
+
+- name: Put back the new node's own directory storages
+  ansible.builtin.command:
+    argv: "{{ item | pve_storage_add_args(cluster_new_facts.hostname) }}"
+  loop: "{{ cluster_own_storages | pve_storages_to_restore(cluster_storages_now.stdout | from_json) }}"
+  loop_control:
+    label: "{{ item.storage }}"
+
+- name: Read the storages back from the new node
+  ansible.builtin.command: pvesh get /storage --output-format json
+  delegate_to: "{{ cluster_new_host }}"
+  environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
+  register: cluster_storages_back
+  changed_when: false
+
+- name: Fail when the new node does not have one of its own storages back as it was
+  ansible.builtin.fail:
+    msg: "The new node's own storages are not back as they were: {{ cluster_storages_wrong | join('; ') }}. What they were is in {{ cluster_baseline_dir }}/storage.json on it."
+  vars:
+    # What the new node has now stands for the cluster's side; whether it has the thin pool does not change with a join.
+    cluster_storages_replaced: "{{ {'storages': cluster_storages_back.stdout | from_json} | pve_storages_replaced({'storages': cluster_own_storages, 'thin_pool': cluster_new_facts.thin_pool}) }}"
+    cluster_storages_wrong: "{{ cluster_own_storages | pve_storages_back_problems(cluster_storages_back.stdout | from_json, cluster_new_facts.hostname, cluster_storages_replaced) }}"
+  when: cluster_storages_wrong | length > 0
+
+- name: Wait until the new node can use its own storages and the cluster's
+  ansible.builtin.command: "pvesh get /nodes/{{ cluster_new_facts.hostname }}/storage --output-format json"
+  delegate_to: "{{ cluster_new_host }}"
+  environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
+  register: cluster_new_storages
+  vars:
+    cluster_wanted_active: "{{ (cluster_expected_storages + (cluster_own_storages | rejectattr('disable', 'defined') | map(attribute='storage') | list)) | unique }}"
+  until: cluster_new_storages.stdout | default('') | pve_inactive_storages(cluster_wanted_active) | length == 0
+  retries: "{{ cluster_wait_retries }}"
+  delay: "{{ cluster_wait_delay }}"
+  changed_when: false
+
+- name: Check that the new node holds the key the backups are encrypted with
+  ansible.builtin.command: "test -s {{ cluster_backup_key_file }}"
+  delegate_to: "{{ cluster_new_host }}"
+  environment: "{{ hostvars[cluster_new_host].cluster_environment | default({}) }}"
+  changed_when: false

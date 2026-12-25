@@ -13,25 +13,26 @@ Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox
 
 ## What it manages
 
-| Concern                                                                                                                                     | Where                                      |
-| ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| Timezone (`America/New_York`)                                                                                                               | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| DNS (`1.1.1.1`, `1.0.0.1`) and search domain (`smith-simms.family`)                                                                         | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| Hostname (`pbs`) and `/etc/hosts`                                                                                                           | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| Andrew's SSH public key                                                                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| apt sources: no enterprise source, one no-subscription source (see [below](#package-and-repositories))                                      | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| Proxmox Backup Server package: installed only when absent, never pinned or held                                                             | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| Backup user, its ACL, prune and verify jobs and the GC schedule of datastore `main`, each added only when missing (see [Storage](#storage)) | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| QXL display driver kept from loading (see [below](#qxl-display-driver))                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| Firewall (`ufw`: SSH and the PBS web UI)                                                                                                    | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| NUT UPS monitoring, opt-in and off by default (see [below](#nut-ups-monitoring))                                                            | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| Logs and metrics sent to the cluster (see [below](#observability))                                                                          | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| Backup and task health timer (see [below](#backup-and-task-health))                                                                         | [`scripts/deploy.yml`](scripts/deploy.yml) |
-| Garbage collection retry timer (see [below](#garbage-collection-retry))                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml) |
+| Concern                                                                                                                                     | Where                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| Timezone (`America/New_York`)                                                                                                               | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| DNS (`1.1.1.1`, `1.0.0.1`) and search domain (`smith-simms.family`)                                                                         | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| Hostname (`pbs`) and `/etc/hosts`                                                                                                           | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| Andrew's SSH public key                                                                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| apt sources: no enterprise source, one no-subscription source (see [below](#package-and-repositories))                                      | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| Proxmox Backup Server package: installed only when absent, never pinned or held                                                             | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| Backup user, its ACL, prune and verify jobs and the GC schedule of datastore `main`, each added only when missing (see [Storage](#storage)) | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| QXL display driver kept from loading (see [below](#qxl-display-driver))                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| Firewall (`ufw`: SSH and the PBS web UI)                                                                                                    | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| NUT UPS monitoring, opt-in and off by default (see [below](#nut-ups-monitoring))                                                            | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| Logs and metrics sent to the cluster (see [below](#observability))                                                                          | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| Backup and task health timer (see [below](#backup-and-task-health))                                                                         | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| Garbage collection retry timer (see [below](#garbage-collection-retry))                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)   |
+| Third vote of the Proxmox cluster (see [below](#third-vote-of-the-proxmox-cluster))                                                         | [`scripts/qdevice.yml`](scripts/qdevice.yml) |
 
 Not managed: the network, the datastore itself, any mount, and every datastore other than `main`.
 
-Everything is applied by one playbook, [`scripts/deploy.yml`](scripts/deploy.yml), run by [`scripts/deploy.ts`](scripts/deploy.ts) against the single host `pbs/ip` names.
+All rows but the last are applied by one playbook, [`scripts/deploy.yml`](scripts/deploy.yml), run by [`scripts/deploy.ts`](scripts/deploy.ts) against the single host `pbs/ip` names. The last row has a playbook and a target of its own.
 
 ## Deploying
 
@@ -61,12 +62,14 @@ OP_VAULT=<vault-name> yarn nx run pbs:deploy
 | `pbs/backup-username`                | infra vault (`OP_VAULT`)    | always                          |
 | `pbs/backup-password`                | infra vault (`OP_VAULT`)    | always                          |
 | `k8s/ip`                             | infra vault (`OP_VAULT`)    | always (the observability node) |
+| `pbs/ssh-host-key`                   | infra vault (`OP_VAULT`)    | only for `deploy-qdevice`       |
+| `pve-next/host`, `pve-node-2/host`   | infra vault (`OP_VAULT`)    | only for `deploy-qdevice`       |
 | `op://Private/andrew-mbp/public key` | `Private` vault, fixed item | always                          |
 | `truenas/ip`                         | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
 | `nut/monitor-username`               | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
 | `nut/monitor-password`               | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
 
-All of these exist today, so a default deploy needs no new 1Password field.
+A default deploy needs no new 1Password field. Save `pbs/ssh-host-key` before the first `deploy-qdevice`: run `cat /etc/ssh/ssh_host_ed25519_key.pub` at the VM's console and save that line.
 
 `pbs/backup-username` and `pbs/backup-password` are the credentials the PBS-side backup user is created with and the ones any client (`pve`, or a manual `proxmox-backup-client`) authenticates as against the `main` datastore. The play creates the user only when it is missing, and never changes the password of an existing one.
 
@@ -91,6 +94,20 @@ To enable it, run `PBS_ENABLE_NUT=1 OP_VAULT=<vault-name> yarn nx run pbs:deploy
 The UPS name `ups` is an assumption until the TrueNAS side exists. Change `nut_ups_name` in [`scripts/deploy.yml`](scripts/deploy.yml) if the server names it differently.
 
 Without `PBS_ENABLE_NUT=1`, the play removes any active `MONITOR` line from an existing `/etc/nut/upsmon.conf` and stops and disables `nut-monitor`. A host that an earlier run pointed at an old UPS server is therefore left with no active monitor. A host that never had NUT has no file, and nothing happens.
+
+## Third vote of the Proxmox cluster
+
+This VM holds the third vote of the cluster that `pve-next` and the second node form ([Joining the cluster](../../apps/pve/README.md#joining-the-cluster)), so the cluster keeps its quorum while one of the three is away. Prepare the VM before the join, from either Mac:
+
+```bash
+OP_VAULT=<vault-name> yarn nx run pbs:deploy-qdevice --output-style=stream
+```
+
+[`scripts/qdevice.yml`](scripts/qdevice.yml) installs `corosync-qnetd`, opens TCP 5403 to the addresses of the two nodes only, and starts the service. It changes nothing else on the VM: the UPS monitor keeps running as it is, and `deploy` is not part of it. It logs in with `pbs/username` and `pbs/password`, only to the machine that has the host key saved as `pbs/ssh-host-key`, and reads the nodes' addresses from `pve-next/host` and `pve-node-2/host` (`PVE_NODE` names another item).
+
+The join lets the root key of `pve-next` in to this VM while it sets the vote up. The line it adds to `/root/.ssh/authorized_keys` ends in `home-ops-cluster-setup`, works from the address of `pve-next` only and stops working after at most 15 minutes. The join takes the line away itself. If a join could not, run `deploy-qdevice` again: it removes the line and reads that it is gone.
+
+While this VM is away, the cluster runs on the votes of its two nodes. Before you replace the VM, run `pvecm qdevice remove` on `pve-next`. Then save the new host key, run `deploy-qdevice` and run `pve:cluster-join` again, which sets the vote up on the new VM.
 
 ## Observability
 
@@ -240,7 +257,8 @@ The 1Password field name (`public key`, not `public-key`) and vault (`Private`) 
 
 ## Nx targets
 
-| Target   | What it does                                                                                                                                                                                                                                                                                                                                |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `deploy` | Runs [`scripts/deploy.ts`](scripts/deploy.ts), which reads its values from 1Password and runs [`scripts/deploy.yml`](scripts/deploy.yml) against the host.                                                                                                                                                                                  |
-| `test`   | Runs the Python unit tests (`python3 -m unittest`: the health script, and the backup user and `upsmon.conf` tasks, checking that Ansible stages no file holding their passwords), the `vmalert-tool` tests of the alert rules ([`scripts/test-rules.sh`](scripts/test-rules.sh), needs Docker and `yq`) and the `deploy.ts` tests (`jest`). |
+| Target           | What it does                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy`         | Runs [`scripts/deploy.ts`](scripts/deploy.ts), which reads its values from 1Password and runs [`scripts/deploy.yml`](scripts/deploy.yml) against the host.                                                                                                                                                                                                                                     |
+| `deploy-qdevice` | Runs [`scripts/deploy-qdevice.ts`](scripts/deploy-qdevice.ts), which prepares the VM to hold the [third vote of the Proxmox cluster](#third-vote-of-the-proxmox-cluster) and changes nothing else on it.                                                                                                                                                                                       |
+| `test`           | Runs the Python unit tests (`python3 -m unittest`: the health script, and the backup user and `upsmon.conf` tasks, checking that Ansible stages no file holding their passwords, and the removal of a leftover setup key), the `vmalert-tool` tests of the alert rules ([`scripts/test-rules.sh`](scripts/test-rules.sh), needs Docker and `yq`) and the tests of the target scripts (`jest`). |

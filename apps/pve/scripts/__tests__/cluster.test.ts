@@ -1,8 +1,12 @@
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { withSshPublicKeyIdentities } from "@ha/ssh-public-keys"
+import {
+  withPinnedPasswordLogin,
+  withSshPublicKeyIdentities,
+} from "@ha/ssh-public-keys"
 import { listKnownClients, withUnifiSession } from "@ha/unifi-client"
+import { EventEmitter } from "events"
 
 import cluster from "../cluster"
 
@@ -12,6 +16,7 @@ jest.mock("@ha/logger", () => ({
 }))
 jest.mock("@ha/ssh-public-keys", () => ({
   ...jest.requireActual("@ha/ssh-public-keys"),
+  withPinnedPasswordLogin: jest.fn(),
   withSshPublicKeyIdentities: jest.fn(),
 }))
 jest.mock("@ha/unifi-client", () => ({
@@ -21,9 +26,10 @@ jest.mock("@ha/unifi-client", () => ({
   trustedFingerprint: jest.requireActual("@ha/unifi-client").trustedFingerprint,
 }))
 
-// Intent: HOO-529 part form-cluster, first step (the checks). pve:cluster-check reads both nodes
-// from 1Password (pve-next and pve-node-2), keeps the root password off the command line, reads the
-// router's reservations and hands the play the cluster name (home) and the PBS VM it will check.
+// Intent: pve:cluster-check and pve:cluster-join read both nodes from 1Password (pve-next and
+// pve-node-2), keep the passwords off the command line, read the router's reservations and hand the
+// play the cluster name (home) and the PBS VM that holds the third vote.
+// A join always ends with the setup key taken away from the PBS VM, once the play has stopped.
 // The values are made up: the real ones never enter the repository.
 const KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto laptop"
@@ -42,7 +48,7 @@ const values: Record<string, string> = {
   "pbs/ssh-host-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPbsStandInHostKey",
   "proxmox-ssh-key/public": `${KEY}\n`,
   "pbs/ip": "192.0.2.21",
-  "pbs/username": "root",
+  "pbs/username": "pbs-login\n",
   "pbs/password": "pbs login password",
   "unifi/ip": "192.0.2.1",
   "unifi/tls-fingerprint": "aa".repeat(32),
@@ -83,6 +89,11 @@ beforeEach(() => {
       },
       found: keyLogsIn,
     }))) as never)
+  jest
+    .mocked(withPinnedPasswordLogin)
+    .mockImplementation((async (destination, hostKey, use) =>
+      use({ pinned: `${destination} ${hostKey}` })) as never)
+  run.mockResolvedValue(undefined)
   jest
     .mocked(withUnifiSession)
     .mockImplementation((async (_transport, _credentials, use) =>
@@ -202,7 +213,7 @@ describe("cluster", () => {
     await cluster(configuration(), undefined, { mode: "check" })
 
     const vars = run.mock.calls[0][2]
-    expect(vars.cluster_ssh).toEqual({
+    expect(vars?.cluster_ssh).toEqual({
       "192.0.2.5": {
         ansible_ssh_common_args: "-o ControlPath=/cp/root@192.0.2.5",
       },
@@ -213,7 +224,7 @@ describe("cluster", () => {
     // Ansible keeps the delegating host's inventory_hostname for a delegated task, so no
     // connection variable may be templated from it: the play sets them per host itself.
     expect(JSON.stringify(vars)).not.toContain("inventory_hostname")
-    expect(vars.ansible_ssh_common_args).toBeUndefined()
+    expect(vars?.ansible_ssh_common_args).toBeUndefined()
   })
 
   it("hands the play the name each node must answer to", async () => {
@@ -269,7 +280,8 @@ describe("cluster", () => {
   })
 
   it.each([
-    ["the join mode of the later step", {}, { mode: "join" }, /Unknown mode/],
+    ["a mode it does not have", {}, { mode: "form" }, /Unknown mode/],
+    ["a run without a mode", {}, {}, /Unknown mode/],
     [
       "pve-next as the new node",
       { PVE_NODE: "pve-next" },
@@ -308,7 +320,133 @@ describe("cluster", () => {
 
     await expect(
       cluster(configuration(), undefined, { mode: "check" }),
-    ).rejects.toThrow(/Deploy it first/)
+    ).rejects.toThrow(/deploy the node first/)
     expect(run).not.toHaveBeenCalled()
+  })
+
+  it("hands the play a PBS login pinned to the saved key, its password only as a secret", async () => {
+    await cluster(configuration(), undefined, { mode: "check" })
+
+    const [, , vars, , secretVars] = run.mock.calls[0]
+    expect(vars?.cluster_pbs_login).toEqual({
+      pinned: `pbs-login@192.0.2.21 ${values["pbs/ssh-host-key"]}`,
+      ansible_user: "pbs-login",
+    })
+    expect(secretVars).toMatchObject({
+      cluster_pbs_password: "pbs login password",
+    })
+    expect(JSON.stringify(vars)).not.toContain("pbs login password")
+  })
+
+  it("only checks in check mode: one play, told to check, and nothing on the PBS VM to take back", async () => {
+    await cluster(configuration(), undefined, { mode: "check" })
+
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(run.mock.calls[0][2]).toMatchObject({ cluster_mode: "check" })
+  })
+})
+
+describe("cluster join", () => {
+  const join = (): Promise<void> =>
+    cluster(configuration(), undefined, { mode: "join" })
+  const played = (): string[] =>
+    run.mock.calls.map(([playbook]) => playbook.replace(/^.*\//, ""))
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const
+  // Yarn's loader replaces process.emit with one bound to jest's own process object, which has none
+  // of the listeners a test's code registers.
+  const deliver = (name: NodeJS.Signals): boolean =>
+    EventEmitter.prototype.emit.call(process, name, name)
+  const listeners = (): number[] =>
+    signals.map((name) => process.listenerCount(name))
+
+  it("forms the cluster, then takes the setup key away over the pinned PBS login", async () => {
+    await join()
+
+    expect(played()).toEqual(["cluster.yml", "cluster-revoke.yml"])
+    const [form, revoke] = run.mock.calls
+    expect(form[2]).toMatchObject({
+      cluster_mode: "join",
+      cluster_first_host_key: values["pve-next/ssh-host-key"].replace(
+        " pve-next",
+        "",
+      ),
+      cluster_new_host_key: values["pve-node-2/ssh-host-key"],
+    })
+    expect(revoke[1]).toEqual(["192.0.2.21"])
+    expect(revoke[2]).toEqual(form[2]?.cluster_pbs_login)
+    expect(revoke[4]).toEqual({ ansible_password: "pbs login password" })
+  })
+
+  it("takes the setup key away after a join that failed, and still reports the failure", async () => {
+    run.mockRejectedValueOnce(new Error("pvecm add did not finish"))
+
+    await expect(join()).rejects.toThrow("pvecm add did not finish")
+    expect(played()).toEqual(["cluster.yml", "cluster-revoke.yml"])
+  })
+
+  it.each([
+    ["a finished join", undefined],
+    ["a failed join", new Error("pvecm add did not finish")],
+  ])(
+    "says when the setup key may still be there after %s and how to take it away",
+    async (_why, failure) => {
+      if (failure) run.mockRejectedValueOnce(failure)
+      else run.mockResolvedValueOnce(undefined)
+      run.mockRejectedValueOnce(new Error("unreachable"))
+
+      const error = await join().catch((caught: Error) => caught)
+      const message = (error as Error).message
+      expect(message).toMatch(/stops working by itself 15 minutes/)
+      expect(message).toMatch(/pbs:deploy-qdevice/)
+      if (failure) expect(message).toContain(failure.message)
+    },
+  )
+
+  // The key is taken away only once the play is gone, and a second Ctrl-C does not cut that short.
+  it.each(signals)(
+    "on %s stops the play, waits for it to end and only then takes the setup key away",
+    async (name) => {
+      const before = listeners()
+      const order: string[] = []
+      run.mockImplementationOnce(
+        async (_playbook, _hosts, _vars, _key, _secrets, options) =>
+          new Promise<void>((_resolve, reject) => {
+            const signal = options?.signal as AbortSignal
+            signal.addEventListener("abort", () => {
+              order.push("play told to stop")
+              setTimeout(() => {
+                order.push("play ended")
+                reject(signal.reason)
+              }, 20)
+            })
+            setImmediate(() => deliver(name))
+          }),
+      )
+      run.mockImplementationOnce(async () => {
+        order.push("key taken away")
+        deliver(name)
+        order.push("still running")
+      })
+
+      await expect(join()).rejects.toThrow("The join was interrupted")
+      expect(order).toEqual([
+        "play told to stop",
+        "play ended",
+        "key taken away",
+        "still running",
+      ])
+      expect(listeners()).toEqual(before)
+    },
+  )
+
+  it("never lets the interrupt reach the play that takes the key away", async () => {
+    await join()
+    expect(run.mock.calls[1][5]).toBeUndefined()
+  })
+
+  it("does not start the join on a node that takes no operator key", async () => {
+    keyLogsIn = false
+    await expect(join()).rejects.toThrow(/deploy the node first/)
+    expect(played()).not.toContain("cluster.yml")
   })
 })

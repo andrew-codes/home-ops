@@ -1345,10 +1345,12 @@ PASSWORD_TASKS_PLAYBOOK = """
         msg: >-
           {% set ns = namespace(found=[]) %}
           {% for f in files %}
-          {% for t in (lookup('file', f) | from_yaml) %}
+          {% for step in (lookup('file', f) | from_yaml) %}
+          {% for t in [step | dict2items | rejectattr('key', 'in', ['block', 'rescue', 'always']) | items2dict] + step.block | default([]) + step.rescue | default([]) + step.always | default([]) %}
           {% if (t | dict2items | rejectattr('key', 'in', ['name', 'fail_msg']) | list | string | lower) is search('[{][{][^}]*password') %}
           {% set ns.found = ns.found + [[f, t.name, t.no_log | default(None)]] %}
           {% endif %}
+          {% endfor %}
           {% endfor %}
           {% endfor %}
           {{ ns.found | to_json }}
