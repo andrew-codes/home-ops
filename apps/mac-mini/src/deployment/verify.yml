@@ -247,7 +247,9 @@
                  r.tailscale_daemon.rc == 0 and 'state = running' in r.tailscale_daemon.stdout }}
           - name: "Tailscale is current: Homebrew has no newer formula, and the daemon runs that version"
             ok: >-
-              {{ r.tailscale_outdated.stdout | trim == '' and
+              {{ r.tailscale_status.rc == 0 and r.tailscale_formula.rc == 0 and
+                 r.tailscale_formula.stdout | trim != '' and
+                 r.tailscale_outdated.stdout | trim == '' and
                  (r.tailscale_status.stdout | from_json).Version | default('', true) is string and
                  (r.tailscale_status.stdout | from_json).Version.startswith(r.tailscale_formula.stdout.split()[-1]) }}
           - name: "the Mac is joined to the tailnet as {{ tailscale_host_name }}, untagged, with no key expiry"

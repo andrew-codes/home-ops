@@ -40,6 +40,9 @@ describe("whether the Mac is on the tailnet", () => {
     await withSsh(`echo '{"BackendState": "NeedsLogin"}'`, async (ssh) => {
       await expect(tailnetJoined(host, ssh)).resolves.toBe(false)
     })
+    await withSsh(`echo '{"BackendState": "Stopped"}'`, async (ssh) => {
+      await expect(tailnetJoined(host, ssh)).resolves.toBe(false)
+    })
     await withSsh(`echo "no such file" >&2; exit 127`, async (ssh) => {
       await expect(tailnetJoined(host, ssh)).resolves.toBe(false)
     })

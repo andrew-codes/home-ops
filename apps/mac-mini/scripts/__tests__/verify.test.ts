@@ -470,6 +470,21 @@ suite("verify.yml", () => {
     ])
   })
 
+  // Intent: verify prints FAIL for an item it cannot read, rather than stopping with a template error.
+  it("prints FAIL, not an error, when Tailscale's status cannot be read", () => {
+    const { lines, status, output } = verify({
+      ...readings,
+      tailscale_status: { out: "Tailscale is stopped.\n", rc: 1 },
+    })
+    expect(status).not.toBe(0)
+    expect(output).toContain("2 of 31 Mac mini checks failed")
+    expect(output).not.toMatch(/TemplateError|Unexpected templating|Traceback/)
+    expect(failing(lines)).toEqual([
+      "Tailscale is current: Homebrew has no newer formula, and the daemon runs that version",
+      "the Mac is joined to the tailnet as mac-mini, untagged, with no key expiry",
+    ])
+  })
+
   it("fails when Homebrew has a newer Tailscale formula", () => {
     const { lines } = verify({
       ...readings,
