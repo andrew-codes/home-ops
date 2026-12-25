@@ -21,8 +21,8 @@ The fixed values are in [`scripts/vm.ts`](scripts/vm.ts). The k3s and Flux pins 
 [`src/deployment/vars/main.yml`](src/deployment/vars/main.yml). The VLAN and the addresses must
 match the network that [`apps/unifi`](../../apps/unifi/README.md) builds.
 
-The [`windows-ci`](../windows-ci/README.md) VM is on the same network, and nothing filters between
-the two. [Its README](../windows-ci/README.md#network) lists what each can reach on the other.
+The [`windows-ci`](../windows-ci/README.md) VM is on the same network. A
+[filter on the node](../windows-ci/README.md#the-node-filter) keeps the two apart.
 
 The new node has 128 GB of memory and 16 cores, about 123 GiB of usable memory. The VM takes
 24 GiB and 12 vCPUs of that. CPU weight only matters when the node is busy, and then other guests

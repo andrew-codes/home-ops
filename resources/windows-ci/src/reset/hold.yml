@@ -1,0 +1,16 @@
+---
+- name: Hold the reset service
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
+
+  tasks:
+    - name: Hold the reset service
+      ansible.builtin.import_tasks: tasks/hold.yml

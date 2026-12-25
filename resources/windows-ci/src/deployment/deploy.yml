@@ -77,6 +77,14 @@
       async: 1800
       poll: 15
 
+    # The reset service starts each job's runner from a scheduled task with this user's
+    # password, which needs the batch logon right.
+    - name: Let the jobs' user run a scheduled task
+      ansible.windows.win_user_right:
+        name: SeBatchLogonRight
+        users: "{{ runner_user }}"
+        action: add
+
     # The last two tasks are the clean snapshot's conditions: an activated Windows with
     # nothing wrong, then shut down.
     - name: Require an activated Windows that is fit to run jobs

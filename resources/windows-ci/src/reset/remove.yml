@@ -1,0 +1,54 @@
+---
+# What destroy removes from the node before the VM goes: the service, the App key and
+# the filter. It waits for a running job first.
+- name: Remove the reset service and the node filter
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
+
+  tasks:
+    - name: Hold the service, after any running job
+      ansible.builtin.import_tasks: tasks/hold.yml
+
+    - name: Look for each unit
+      ansible.builtin.stat:
+        path: "{{ unit_dir }}/{{ item }}"
+      loop:
+        - windows-ci-report.timer
+        - windows-ci-reset.service
+        - windows-ci-filter.service
+      register: units
+
+    - name: Stop and disable the units
+      ansible.builtin.command: systemctl disable --now {{ item.item }}
+      loop: "{{ units.results | selectattr('stat.exists') }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Remove the filter's table
+      ansible.builtin.command: nft delete table bridge windows_ci
+      register: table_removed
+      failed_when: table_removed.rc != 0 and 'No such file or directory' not in table_removed.stderr
+
+    - name: Remove the units, the key and the service's files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ unit_dir }}/windows-ci-filter.service"
+        - "{{ unit_dir }}/windows-ci-reset.service"
+        - "{{ unit_dir }}/windows-ci-report.service"
+        - "{{ unit_dir }}/windows-ci-report.timer"
+        - "{{ config_dir }}"
+        - "{{ install_dir }}"
+        - "{{ state_dir }}"
+
+    - name: Reload systemd
+      ansible.builtin.command: systemctl daemon-reload

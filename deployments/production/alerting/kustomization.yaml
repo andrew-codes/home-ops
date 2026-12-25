@@ -10,6 +10,7 @@ resources:
   - gaming-pc-vmrules.yaml
   - pihole-vmrules.yaml
   - pve-vmrules.yaml
+  - windows-ci-vmrules.yaml
   - exitnode-vmrules.yaml
   - infinitary-update-vmrules.yaml
   - door-lock-vmrules.yaml

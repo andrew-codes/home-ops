@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Check runner-pod refusals and router isolation using one target inventory."""
+"""Check the isolation of the CI machines using one target inventory.
+
+The Linux cluster is checked from a runner pod and from its host. The Windows CI VM is
+checked from inside Windows (resources/windows-ci), whose observations `guest` turns into
+a host record for the same controls.
+"""
 
 import argparse
 import errno
@@ -13,6 +18,7 @@ import uuid
 from pathlib import Path
 
 REFUSED = {errno.ECONNREFUSED, errno.EACCES, errno.EPERM}
+GUEST_STATES = {"open", "refused", "timeout", "unreachable", "unproven"}
 CONTROL_WINDOW_SECONDS = 900
 
 
@@ -108,9 +114,34 @@ def check_record(record, fingerprint, count, phase):
         raise ValueError("The observations do not cover every target")
 
 
+def guest_record(observed, targets, local_subnet):
+    """The guest's observations as host observations.
+
+    A target on the VM's own network has no router between, so "unreachable" there is the
+    node filter dropping the address lookup. Anywhere else it proves nothing.
+    """
+    try:
+        states = [observed["targets"][index] for index in range(len(targets))]
+        public, github = observed["public"], observed["github"]
+        if len(observed["targets"]) != len(targets) or not {*states, public, github} <= GUEST_STATES:
+            raise ValueError
+        subnet = ipaddress.ip_network(local_subnet) if local_subnet else None
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise ValueError("The guest observations are incomplete or invalid") from None
+    for index, (_, address, _, _) in enumerate(targets):
+        if states[index] == "unreachable":
+            local = subnet is not None and ipaddress.ip_address(address) in subnet
+            states[index] = "timeout" if local else "unproven"
+    return states, public, github == "open"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("pod", "control-before", "host", "control-after", "verify"))
+    parser.add_argument(
+        "mode", choices=("pod", "control-before", "host", "guest-targets", "guest", "control-after", "verify")
+    )
+    parser.add_argument("--observed")
+    parser.add_argument("--local-subnet")
     parser.add_argument("--inventory", required=True)
     parser.add_argument("--before")
     parser.add_argument("--host-result")
@@ -125,6 +156,14 @@ def main():
         if not 0 < args.timeout <= 30:
             raise ValueError("The timeout is invalid")
         targets, public, fingerprint = inventory(args.inventory, args.test_private_public)
+        if args.mode == "guest-targets":
+            # What the guest is to connect to. It holds addresses, so keep it private.
+            print(json.dumps({
+                "targets": [{"address": address, "port": number} for _, address, number, _ in targets],
+                "public": {"address": public[0], "port": public[1]},
+                "github": {"address": "github.com", "port": 443},
+            }))
+            return 0
         if args.mode == "pod":
             if not args.out:
                 raise ValueError("A result file is required")
@@ -158,6 +197,15 @@ def main():
             print("Host observations captured; a control-after check is required")
             return 2 if public_result == "open" and all(x in {"refused", "timeout"} for x in results) else 1
 
+        if args.mode == "guest":
+            if not args.out or not args.observed or any(value != "open" for value in before["targets"]):
+                raise ValueError("Every target needs a reachable control before the guest check")
+            states, public_result, github_ok = guest_record(load_json(args.observed), targets, args.local_subnet)
+            save(args.out, {"phase": "host", "guest": True, "session": before["session"], "inventory": fingerprint, "targets": states, "public": public_result, "github": github_ok})
+            print("Guest observations captured; a control-after check is required")
+            blocked = all(state in {"refused", "timeout"} for state in states)
+            return 2 if github_ok and public_result == "open" and blocked else 1
+
         if not args.host_result:
             raise ValueError("A host result is required")
         host_bytes = Path(args.host_result).read_bytes()
@@ -174,10 +222,12 @@ def main():
             print("Control after: " + ("all targets reachable" if all(x == "open" for x in results) else "unproven"))
             return 0 if all(x == "open" for x in results) else 1
 
-        if not args.after or not args.pod_result:
+        guest = host.get("guest") is True
+        if not args.after or (not guest and not args.pod_result):
             raise ValueError("A control-after result and pod result are required")
-        pod = load_json(args.pod_result)
-        check_record(pod, fingerprint, len(targets), "pod")
+        if not guest:
+            pod = load_json(args.pod_result)
+            check_record(pod, fingerprint, len(targets), "pod")
         after = load_json(args.after)
         check_record(after, fingerprint, len(targets), "after")
         if after["session"] != before["session"] or after.get("host_result") != host_digest:
@@ -186,12 +236,17 @@ def main():
         last_time = after.get("observed_at")
         if not isinstance(first_time, (int, float)) or not isinstance(last_time, (int, float)) or not 0 <= last_time - first_time <= CONTROL_WINDOW_SECONDS:
             raise ValueError("The controls must bracket one run within fifteen minutes")
-        pod_ok = pod.get("github") is True and all(result == "refused" for result in pod["targets"])
-        print("Runner pod: passed" if pod_ok else "Runner pod: unproven")
-        ok = host.get("public") == "open" and pod_ok
+        if guest:
+            github_ok = host.get("github") is True
+            print("GitHub: reachable" if github_ok else "GitHub: unproven")
+            inside, ok = "the Windows guest", host.get("public") == "open" and github_ok
+        else:
+            pod_ok = pod.get("github") is True and all(result == "refused" for result in pod["targets"])
+            print("Runner pod: passed" if pod_ok else "Runner pod: unproven")
+            inside, ok = "the CI host", host.get("public") == "open" and pod_ok
         for index, (first, observed, last) in enumerate(zip(before["targets"], host["targets"], after["targets"]), 1):
             passed = first == last == "open" and observed in {"refused", "timeout"}
-            print(f"Target {index}: {'blocked from the CI host' if passed else 'unproven'}")
+            print(f"Target {index}: {'blocked from ' + inside if passed else 'unproven'}")
             ok = ok and passed
         print("Public address: reachable" if host.get("public") == "open" else "Public address: unproven")
         return 0 if ok else 1

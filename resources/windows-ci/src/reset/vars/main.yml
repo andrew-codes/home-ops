@@ -1,0 +1,18 @@
+---
+# Where the reset service lives on the node. reset.py and its units name the same paths.
+install_dir: /usr/local/lib/windows-ci-reset
+config_dir: /etc/windows-ci-reset
+state_dir: /var/lib/windows-ci-reset
+unit_dir: /etc/systemd/system
+lock_file: /run/windows-ci-reset.lock
+# Overridable so the tests can run the plays as an unprivileged user.
+file_owner: root
+file_group: root
+
+interfaces_file: /etc/network/interfaces
+bridge: vmbr0
+github_api_url: https://api.github.com
+# The port VictoriaMetrics is published on, which apps/pve owns.
+observability_port: >-
+  {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../../../apps/pve/src/deploy/vars/pve-next.yml')
+      | from_yaml).observability_influx_port }}

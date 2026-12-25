@@ -32,6 +32,20 @@
         "cwd": "{projectRoot}"
       }
     },
+    "deploy-reset": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/deploy-reset.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "probe": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/probe.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "destroy": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -53,6 +67,13 @@
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/snapshot.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify-node.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/deploy.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/hold.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/release.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/remove.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/verify.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/probe-node.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/probe.yml </dev/null",
           "terraform -chdir=src/provision fmt -check -recursive",
           "bash scripts/test-terraform.sh"
         ],
@@ -67,13 +88,17 @@
         "{workspaceRoot}/packages/configure-jest/src/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/apps/pve/src/deploy/vars/pve-next.yml",
+        "{workspaceRoot}/infrastructure/base/arc/probe.py",
+        "{workspaceRoot}/deployments/production/alerting/windows-ci-vmrules.yaml",
+        "{projectRoot}/tests/**/*",
         "{workspaceRoot}/resources/windows-dev/src/**/*",
         "{workspaceRoot}/resources/k8s-ci/src/**/*",
         "{workspaceRoot}/resources/k8s-ci/scripts/*"
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "command": "jest",
+        "commands": ["jest", "bash scripts/test-alerts.sh"],
+        "parallel": false,
         "cwd": "{projectRoot}"
       }
     }

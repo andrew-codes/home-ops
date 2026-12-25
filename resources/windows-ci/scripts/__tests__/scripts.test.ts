@@ -2,11 +2,14 @@ import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
+import { spawnSync } from "node:child_process"
 import fs from "fs"
 import path from "path"
 import { parse } from "yaml"
 import deploy from "../deploy"
+import deployReset from "../deploy-reset"
 import destroy from "../destroy"
+import probe from "../probe"
 import provision from "../provision"
 import refresh from "../refresh"
 import { terraformVars } from "../settings"
@@ -17,6 +20,7 @@ jest.mock("@ha/ansible", () => ({
   ensureCollection: jest.fn(),
   runPlaybook: jest.fn(),
 }))
+jest.mock("node:child_process", () => ({ spawnSync: jest.fn() }))
 jest.mock("@ha/terraform", () => ({
   plan: jest.fn(),
   applyPlan: jest.fn(),
@@ -70,6 +74,12 @@ const planOf = (...actions: string[]) =>
     ],
   }) as any
 
+// The reset service's playbooks carry their folder: two folders hold a verify.yml.
+const named = (playbook: string) =>
+  path.basename(path.dirname(playbook)) === "reset"
+    ? `reset/${path.basename(playbook)}`
+    : path.basename(playbook)
+
 let steps: string[]
 beforeEach(() => {
   jest.resetAllMocks()
@@ -84,7 +94,7 @@ beforeEach(() => {
     .mockImplementation(async (playbook, _hosts, vars) => {
       const media =
         vars?.install_media === undefined ? "" : ` media=${vars.install_media}`
-      steps.push(`${path.basename(playbook)}${media}`)
+      steps.push(`${named(playbook)}${media}`)
     })
   jest.mocked(terraform.plan).mockImplementation(async (vars) => {
     steps.push(`plan media=${vars.installMedia}`)
@@ -247,7 +257,24 @@ describe("destroy", () => {
   it("only cleans up when the state holds no VM", async () => {
     await destroy(configurationApi())
 
-    expect(steps).toEqual(["cleanup.yml"])
+    expect(steps).toEqual(["reset/remove.yml", "cleanup.yml"])
+  })
+
+  // The service would roll back and start a VM that is being destroyed.
+  it("removes the reset service before it destroys the VM", async () => {
+    jest.mocked(terraform.statePull).mockResolvedValue(state(ciVm))
+    jest.mocked(terraform.plan).mockResolvedValue({
+      resource_changes: [
+        {
+          address: "proxmox_vm_qemu.windows_ci",
+          change: { actions: ["delete"], before: ciVm },
+        },
+      ],
+    } as any)
+
+    await destroy(configurationApi())
+
+    expect(steps).toEqual(["reset/remove.yml", "apply", "cleanup.yml"])
   })
 })
 
@@ -256,28 +283,41 @@ describe("deploy and refresh", () => {
     ["deploy", deploy, false],
     ["refresh", refresh, true],
   ])(
-    "%s snapshots only after Windows was set up",
+    "%s holds the reset service, and snapshots only after Windows was set up",
     async (_name, command, fromClean) => {
       await command(configurationApi())
 
       expect(steps).toEqual([
         "collection ansible.windows",
+        "reset/hold.yml",
         "start.yml",
         "deploy.yml",
         "snapshot.yml",
+        "reset/release.yml",
       ])
-      const [start, guest] = jest.mocked(runPlaybook).mock.calls
+      const [, start, guest] = jest.mocked(runPlaybook).mock.calls
       expect(start[2]).toMatchObject({ from_clean: fromClean })
       expect(guest[2]).toMatchObject({ update_windows: fromClean })
     },
   )
+
+  it("changes nothing on the VM when the reset service cannot be held", async () => {
+    jest.mocked(runPlaybook).mockImplementation(async (playbook) => {
+      steps.push(named(playbook))
+      if (named(playbook) === "reset/hold.yml") throw new Error("still busy")
+    })
+
+    await expect(refresh(configurationApi())).rejects.toThrow("still busy")
+
+    expect(steps).toEqual(["collection ansible.windows", "reset/hold.yml"])
+  })
 
   // Every step before the snapshot: a failure in any of them saves nothing.
   it.each(["start.yml", "deploy.yml"])(
     "saves no snapshot when %s fails",
     async (failing) => {
       jest.mocked(runPlaybook).mockImplementation(async (playbook) => {
-        steps.push(path.basename(playbook))
+        steps.push(named(playbook))
         if (path.basename(playbook) === failing) throw new Error("failed")
       })
 
@@ -285,6 +325,9 @@ describe("deploy and refresh", () => {
       await expect(refresh(configurationApi())).rejects.toThrow("failed")
 
       expect(steps).not.toContain("snapshot.yml")
+      expect(steps.filter((step) => step === "reset/release.yml")).toHaveLength(
+        2,
+      )
     },
   )
 
@@ -297,11 +340,12 @@ describe("deploy and refresh", () => {
 
 describe("verify", () => {
   it("checks the node and then Windows, and changes nothing", async () => {
-    await verify(configurationApi(), undefined, {})
+    await verify(configurationApi())
 
     expect(steps).toEqual([
       "collection ansible.windows",
       "verify-node.yml",
+      "reset/verify.yml",
       "verify.yml",
     ])
     expect(jest.mocked(runPlaybook).mock.calls[0][2]).toMatchObject({
@@ -313,6 +357,118 @@ describe("verify", () => {
       vlan_tag: 50,
     })
     expect(terraform.plan).not.toHaveBeenCalled()
+  })
+})
+
+const app = {
+  "arc-github-app/github_app_id": "12345",
+  "arc-github-app/github_app_installation_id": "67890",
+  // Stands for the key: only where it goes matters here.
+  "arc-github-app/github_app_private_key": "line one\nline two\n",
+  "k8s/ip": "192.0.2.20",
+}
+const routerMac = "02:00:00:00:00:01"
+
+describe("deploy-reset", () => {
+  it("gives the play the App's key as a secret, and the node filter its addresses", async () => {
+    await deployReset(configurationApi(app), undefined, { routerMac })
+
+    const [, hosts, vars, , secrets] = jest.mocked(runPlaybook).mock.calls[0]
+    expect(steps).toEqual(["reset/deploy.yml"])
+    expect(hosts).toEqual(["192.0.2.12"])
+    expect(vars).toMatchObject({
+      vm_id: "30400",
+      vm_address: "192.168.50.20",
+      ci_network: "192.168.50.0/24",
+      gateway: "192.168.50.1",
+      vlan_tag: 50,
+      router_mac: routerMac,
+      repository: "andrew-codes/control4-drivers",
+      runner_label: "control4-drivers-windows",
+    })
+    // Extra vars are on ansible-playbook's command line; secrets are not.
+    expect(JSON.stringify(vars)).not.toContain("line one")
+    expect(secrets).toEqual({
+      github_app_id: "12345",
+      github_app_installation_id: "67890",
+      github_app_private_key: "line one\nline two\n",
+    })
+  })
+
+  it.each([undefined, "", "192.168.50.1", "02:00:00:00:00:01 accept"])(
+    "installs nothing for the router MAC address %j",
+    async (value) => {
+      await expect(
+        deployReset(configurationApi(app), undefined, { routerMac: value }),
+      ).rejects.toThrow("--routerMac")
+
+      expect(steps).toEqual([])
+    },
+  )
+})
+
+describe("probe", () => {
+  // probe.py answers 2 for observations that still need the control after them.
+  const answers = (failing?: string) =>
+    jest.mocked(spawnSync).mockImplementation(((
+      _program: string,
+      args: string[],
+    ) => {
+      const mode = args[1]
+      steps.push(`probe.py ${mode}`)
+      const status = mode === failing ? 1 : mode === "guest" ? 2 : 0
+      return { status, stdout: "{}\n", stderr: "" }
+    }) as unknown as typeof spawnSync)
+
+  const run = () =>
+    probe(configurationApi(), undefined, { inventory: "/private/targets.json" })
+
+  it("checks from Windows between two controls, with the reset service held", async () => {
+    answers()
+
+    await run()
+
+    expect(steps).toEqual([
+      "collection ansible.windows",
+      "reset/hold.yml",
+      "probe.py control-before",
+      "reset/probe-node.yml",
+      "start.yml",
+      "probe.py guest-targets",
+      "reset/probe.yml",
+      "probe.py guest",
+      "probe.py control-after",
+      "probe.py verify",
+      "reset/release.yml",
+    ])
+    const start = jest
+      .mocked(runPlaybook)
+      .mock.calls.find(([playbook]) => named(playbook) === "start.yml")
+    expect(start?.[2]).toMatchObject({ from_clean: true })
+  })
+
+  it.each(["control-before", "guest", "control-after", "verify"])(
+    "fails, and releases the service, when %s does",
+    async (mode) => {
+      answers(mode)
+
+      await expect(run()).rejects.toThrow("Isolation is not proven")
+
+      expect(steps.at(-1)).toBe("reset/release.yml")
+    },
+  )
+
+  it("starts no VM without a filter on the node", async () => {
+    answers()
+    jest.mocked(runPlaybook).mockImplementation(async (playbook) => {
+      steps.push(named(playbook))
+      if (named(playbook) === "reset/probe-node.yml") throw new Error("none")
+    })
+
+    await expect(run()).rejects.toThrow("none")
+
+    expect(steps).not.toContain("start.yml")
+    expect(steps.at(-1)).toBe("reset/release.yml")
   })
 })
 

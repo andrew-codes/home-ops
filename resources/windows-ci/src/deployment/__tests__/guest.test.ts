@@ -36,6 +36,10 @@ describeWithPwsh("deploy.yml", () => {
     })
     expect(fs.existsSync(path.join(guest.runnerRoot, "run.cmd"))).toBe(true)
     expect(guest.calls()).toContain("registry NoAutoUpdate=1")
+    // The reset service starts each job's runner from a scheduled task.
+    expect(guest.calls()).toContain(
+      "win_user_right SeBatchLogonRight add c4-runner",
+    )
     // The install's copy of the administrator password is gone.
     expect(fs.existsSync(guest.unattend)).toBe(false)
     expect(JSON.stringify(state.registry)).not.toContain("left by the install")

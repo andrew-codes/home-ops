@@ -1,0 +1,48 @@
+# Keeps the windows-ci VM from its neighbours, on the Proxmox node that holds it.
+# The home router filters between networks and never sees frames that stay inside
+# the CI network or on this node's bridge, so the node does.
+#
+# Loaded by /etc/windows-ci-reset/filter.conf, which resources/windows-ci writes:
+# it defines the names below and includes this file.
+#   $vm_tap      the VM's interface on the bridge
+#   $uplinks     the node's own ports to the physical network
+#   $vm_address  the VM's address
+#   $ci_network  the CI network
+#   $gateway     the router's address on it
+#   $router_mac  the router's MAC address on it
+#
+# Matches use `meta protocol`, which reads the protocol inside a VLAN tag too.
+
+# Declare and delete first, so that loading again replaces the table in one step.
+table bridge windows_ci
+delete table bridge windows_ci
+
+table bridge windows_ci {
+	chain from_vm {
+		oifname != $uplinks drop comment "another guest on this node"
+		# The router's own address is one of them: the VM uses public DNS and needs
+		# nothing the router serves. The router still routes for it.
+		meta protocol ip ip daddr $ci_network drop comment "a CI address, through the router"
+		ether daddr $router_mac meta protocol ip ip saddr $vm_address accept
+		ether daddr $router_mac meta protocol arp arp saddr ip $vm_address accept
+		ether daddr ff:ff:ff:ff:ff:ff meta protocol arp arp operation request arp saddr ip $vm_address arp daddr ip $gateway accept
+		drop comment "anything not for the router"
+	}
+
+	chain to_vm {
+		iifname != $uplinks drop comment "another guest on this node"
+		ether saddr != $router_mac drop comment "another machine on the CI network"
+		meta protocol ip ip saddr $ci_network ip saddr != $gateway drop comment "a CI address, through the router"
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		iifname $vm_tap jump from_vm
+		oifname $vm_tap jump to_vm
+	}
+
+	chain input {
+		type filter hook input priority filter; policy accept;
+		iifname $vm_tap drop comment "the node itself"
+	}
+}

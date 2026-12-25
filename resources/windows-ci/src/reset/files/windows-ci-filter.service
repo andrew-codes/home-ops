@@ -1,0 +1,15 @@
+# Managed by resources/windows-ci (deploy-reset). Edits are overwritten.
+[Unit]
+Description=Keep the windows-ci VM from its neighbours
+Documentation=https://smithsimms.atlassian.net/wiki/spaces/HA/overview
+# Debian's own nftables unit flushes every table when it starts.
+After=nftables.service
+Before=pve-guests.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/windows-ci-reset/filter.conf
+
+[Install]
+WantedBy=multi-user.target

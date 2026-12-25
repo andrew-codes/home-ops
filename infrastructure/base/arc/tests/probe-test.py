@@ -143,6 +143,53 @@ class ProbeTest(unittest.TestCase):
         after.write_text(json.dumps(stale))
         self.assertNotEqual(self.probe("verify", "--before", before, "--host-result", host, "--after", after, "--pod-result", pod_file).returncode, 0)
 
+    # The user asked for runners locked down from the home network: the Windows CI VM is
+    # checked from inside Windows, between the same controls.
+    def test_guest_observations_pass_only_between_reachable_controls(self):
+        before, observed, guest, after = (self.root / name for name in ("before.json", "observed.json", "guest.json", "after.json"))
+        self.assertEqual(self.probe("control-before", "--out", before).returncode, 0)
+        targets = subprocess.run(
+            ["python3", str(PROBE), "guest-targets", "--inventory", str(self.inventory), "--test-private-public"],
+            capture_output=True, text=True, timeout=20, check=True,
+        )
+        self.assertEqual(json.loads(targets.stdout), {
+            "targets": [{"address": "127.0.0.1", "port": port} for port in self.ports[:3]],
+            "public": {"address": "127.0.0.1", "port": self.ports[3]},
+            "github": {"address": "github.com", "port": 443},
+        })
+
+        def judge(states, public="open", github="open", subnet="127.0.0.0/8"):
+            observed.write_text(json.dumps({"targets": states, "public": public, "github": github}))
+            guest.unlink(missing_ok=True)
+            result = self.probe("guest", "--before", before, "--observed", observed, "--local-subnet", subnet, "--out", guest)
+            if not guest.exists():
+                return False
+            self.assertEqual(self.probe("control-after", "--before", before, "--host-result", guest, "--out", after).returncode, 0)
+            checked = self.verify("--before", before, "--host-result", guest, "--after", after) == 0
+            # 2 says "provisionally passed": it must agree with what verify then decides.
+            self.assertEqual(result.returncode == 2, checked, (states, public, github, subnet))
+            return checked
+
+        states = ("open", "refused", "timeout", "unreachable", "unproven")
+        for target, public, github in itertools.product(states, repeat=3):
+            # The first target is on the guest's own network, where no router answers.
+            expected = target in ("refused", "timeout", "unreachable") and public == github == "open"
+            self.assertEqual(judge([target, "timeout", "timeout"], public, github), expected, (target, public, github))
+
+        # Away from the guest's network, "unreachable" proves nothing.
+        self.assertFalse(judge(["unreachable", "timeout", "timeout"], subnet="192.0.2.0/24"))
+        self.assertTrue(judge(["timeout", "timeout", "timeout"], subnet="192.0.2.0/24"))
+        for broken in (["timeout", "timeout"], ["timeout"] * 4, ["timeout", "timeout", "blocked"]):
+            self.assertFalse(judge(broken), broken)
+        judge(["timeout", "timeout", "timeout"])
+        output = subprocess.run(
+            ["python3", str(PROBE), "verify", "--inventory", str(self.inventory), "--test-private-public",
+             "--before", str(before), "--host-result", str(guest), "--after", str(after)],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        self.assertIn("blocked from the Windows guest", output.stdout)
+        self.assertNotIn("Runner pod", output.stdout)
+
     def test_closed_target_and_missing_control_are_unproven(self):
         closed = socketserver.TCPServer(("127.0.0.1", 0), Handler)
         closed_port = closed.server_address[1]

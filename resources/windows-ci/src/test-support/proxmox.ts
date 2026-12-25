@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-// One stand-in for pvesh, qm, xorriso and apt-get. It keeps the VM's status and
+// One stand-in for pvesh, qm, nft, systemctl, xorriso and apt-get. It keeps the VM's status and
 // snapshots as Proxmox would, answers each other `pvesh get` from the given answers,
 // fails the commands it is told to and records every command that writes.
 const standIn = `#!/usr/bin/env python3
@@ -87,7 +87,14 @@ const runOnStandIn = (
 ) => {
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin, { recursive: true })
-  for (const name of ["pvesh", "qm", "xorriso", "apt-get"]) {
+  for (const name of [
+    "pvesh",
+    "qm",
+    "nft",
+    "systemctl",
+    "xorriso",
+    "apt-get",
+  ]) {
     fs.writeFileSync(path.join(bin, name), standIn, { mode: 0o755 })
   }
   const stateFile = path.join(dir, "state.json")

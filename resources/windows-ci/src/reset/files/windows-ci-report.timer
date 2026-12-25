@@ -1,0 +1,11 @@
+# Managed by resources/windows-ci (deploy-reset). Edits are overwritten.
+[Unit]
+Description=Report the windows-ci reset service every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

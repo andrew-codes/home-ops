@@ -1,0 +1,25 @@
+---
+# Lets the service run again. It starts with a rollback to the newest clean snapshot.
+- name: Release the reset service
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
+
+  tasks:
+    - name: Look for the reset service
+      ansible.builtin.stat:
+        path: "{{ install_dir }}/reset.py"
+      register: reset_service
+
+    - name: Release the reset service
+      ansible.builtin.command: python3 {{ install_dir }}/reset.py release
+      environment:
+        WINDOWS_CI_RESET_CONFIG: "{{ config_dir }}/config.json"
+      when: reset_service.stat.exists

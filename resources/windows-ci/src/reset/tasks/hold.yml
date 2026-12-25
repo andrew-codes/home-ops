@@ -1,0 +1,13 @@
+---
+# Waits for a running job, stops the service and keeps it stopped, so nothing else rolls
+# back, starts or stops the VM. Does nothing on a node without the service.
+- name: Look for the reset service
+  ansible.builtin.stat:
+    path: "{{ install_dir }}/reset.py"
+  register: reset_service
+
+- name: Hold the reset service
+  ansible.builtin.command: python3 {{ install_dir }}/reset.py hold
+  environment:
+    WINDOWS_CI_RESET_CONFIG: "{{ config_dir }}/config.json"
+  when: reset_service.stat.exists

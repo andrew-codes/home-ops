@@ -2,7 +2,7 @@ import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
-import { deploymentDir } from "./paths"
+import { deploymentDir, resetDir } from "./paths"
 import { loadNode } from "./settings"
 import { guestConnection } from "./snapshot"
 import {
@@ -17,7 +17,7 @@ import {
 } from "./vm"
 
 /**
- * Checks the VM's settings and clean snapshot on the node, and Windows itself when
+ * Checks the VM's settings, clean snapshot, reset service and filter on the node, and Windows itself when
  * the VM is running. Read-only: it starts, stops and rolls back nothing.
  */
 const run = async (
@@ -37,6 +37,7 @@ const run = async (
     snapshot_prefix: snapshotPrefix,
     guest_ip: network.address,
   })
+  await runPlaybook(path.join(resetDir, "verify.yml"), [nodeHost])
   await runPlaybook(
     path.join(deploymentDir, "verify.yml"),
     [network.address],

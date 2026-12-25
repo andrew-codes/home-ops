@@ -1,0 +1,12 @@
+# Managed by resources/windows-ci (deploy-reset). Edits are overwritten.
+[Unit]
+Description=Report the windows-ci reset service to VictoriaMetrics
+Documentation=https://smithsimms.atlassian.net/wiki/spaces/HA/overview
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/windows-ci-reset/report.env
+ExecStart=/usr/bin/python3 /usr/local/lib/windows-ci-reset/reset.py report ${REPORT_URL}
+TimeoutStartSec=120
