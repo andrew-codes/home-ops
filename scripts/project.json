@@ -18,6 +18,7 @@
         "{workspaceRoot}/infrastructure/production/secrets/control4-licenses-sealed.yaml",
         "{workspaceRoot}/infrastructure/production/secrets/kustomization.yaml",
         "{workspaceRoot}/tools/nx-secrets-generators/**/*",
+        "{workspaceRoot}/packages/configuration-1password/**/*",
         "{workspaceRoot}/apps/andrew-mbp/src/setup.sh",
         "{workspaceRoot}/apps/dorri-mbp/src/setup.sh"
       ],
