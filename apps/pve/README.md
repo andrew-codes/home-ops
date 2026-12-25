@@ -338,7 +338,8 @@ do step 3 first and step 1 after it.
 
 To put another machine in its place at the same address, first run `ssh-keygen -R <host>` on the computer that
 deploys, with the `host` of the node's 1Password item. The first deploy logs in with a password, which `ssh`
-refuses while the old node's host key is saved there. Then set the machine up as in
+refuses while the old node's host key is saved there. On the router, remove the old node's client and its
+reservation, because the reservation command refuses while they hold the address. Then set the machine up as in
 [Adding another node](#adding-another-node), save its `ssh-host-key` and run `cluster-join`.
 
 ### Cluster and HA

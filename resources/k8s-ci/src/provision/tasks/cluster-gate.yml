@@ -25,5 +25,5 @@
       - here == [pve_node]
     fail_msg: >-
       The CI node is not in a quorate Proxmox cluster with {{ cluster_node }}. Nothing was changed.
-      A guest made before the join blocks it, so join first (apps/pve/README.md, "Forming the cluster").
+      A guest made before the join blocks it, so join first (apps/pve/README.md, "Joining the cluster").
     quiet: true

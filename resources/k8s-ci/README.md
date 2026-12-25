@@ -80,7 +80,7 @@ Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API from i
 [Trust the machines](#trust-the-machines) before step 4.
 
 1. Set up the new node, then join it to the Proxmox cluster ([adding another node](../../apps/pve/README.md#adding-another-node),
-   [forming the cluster](../../apps/pve/README.md#forming-the-cluster)).
+   [joining the cluster](../../apps/pve/README.md#joining-the-cluster)).
    `provision` stops before any write if the node is not in the cluster. A VM or a template made
    before the join blocks the join.
 2. Before the first `provision`, make sure that the nightly PBS job leaves VM `30200` out. The
