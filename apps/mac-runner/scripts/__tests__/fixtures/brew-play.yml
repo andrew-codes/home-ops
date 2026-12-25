@@ -6,4 +6,4 @@
   vars_files:
     - vars/main.yml
   tasks:
-    - ansible.builtin.import_tasks: tasks/ci-brew.yml
+    - ansible.builtin.import_tasks: tasks/brew-tools.yml

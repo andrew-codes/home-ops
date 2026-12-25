@@ -53,33 +53,6 @@ ci_launch_dirs:
   - /Library/LaunchDaemons
   - /Library/LaunchAgents
 
-# The user backroom's CI runner runs as: a standard account, not in the admin group, with no
-# password anyone knows (the deploy sets a random one it never keeps). Its home is closed to
-# every other account.
-ci_username: backroom-ci
-ci_full_name: Backroom CI runner
-ci_home: "/Users/{{ ci_username }}"
-
-# GitHub Actions runner, unpacked and not registered (BACK-22 registers it per job). The checksum
-# is the one the release publishes in its notes for actions-runner-osx-arm64-<version>.tar.gz.
-actions_runner_version: "2.339.1"
-actions_runner_sha256: 7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962
-actions_runner_url: "https://github.com/actions/runner/releases/download/v{{ actions_runner_version }}/actions-runner-osx-arm64-{{ actions_runner_version }}.tar.gz"
-actions_runner_dir: "{{ ci_home }}/actions-runner"
-
-# What backroom's CI needs on the Mac, installed by Homebrew from files/Brewfile. Each name is the
-# program verify asks for its version (swtpm and packer print it too). make and git come with the
-# Xcode command line tools.
-ci_programs:
-  - go
-  - packer
-  - qemu-system-aarch64
-  - xz
-  - swtpm
-
-# The PATH a shell of the CI user gets: Homebrew first.
-ci_path: /opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-
 # Reading of `softwareupdate -l` (tasks/interpret-updates.yml): every "* Label:" line must come with
 # a Title line that names its version, or the listing is refused rather than read as "no update".
 softwareupdate_labels: '(?m)^\* Label: (.+)$'
@@ -120,7 +93,7 @@ screen_permission_services:
   - kTCCServicePostEvent
   - kTCCServiceScreenCapture
 
-# Root-owned, so the runner download stays out of reach of the CI user.
+# The runner download's folder from before the cleanup; root-owned, and removed by tasks/cleanup.yml.
 ci_staging_dir: /Library/Application Support/mac-runner
 
 # The check of an applied devtools, for deploy's tests and verify: the personalization in flake.nix
@@ -140,7 +113,3 @@ devtools_personalize: >-
 # Written after a finished devtools setup: the devtools revision and profile it applied.
 devtools_stamp: "{{ admin_home }}/.local/state/mac-runner/devtools-applied"
 
-# One readiness check of the runner for deploy and verify: the entry points the launcher needs and the pinned version.
-runner_ready_command: >-
-  cd / && test -x {{ actions_runner_dir | quote }}/config.sh && test -x {{ actions_runner_dir | quote }}/run.sh &&
-  {{ actions_runner_dir | quote }}/bin/Runner.Listener --version

@@ -13,8 +13,6 @@
   vars:
     ansible_python_interpreter: /usr/bin/python3
     ansible_pipelining: true
-    # A shell of the CI user, as the launcher starts one: its own PATH file, run from a folder it can read.
-    as_ci: "sudo -n -u {{ ci_username }} -H /bin/zsh -l -c"
     # A login shell of the admin, as an SSH sign-in starts one, so devtools' PATH applies. Each runtime
     # runs from /, where no project pins another version.
     as_admin: "/bin/zsh -l -c"
@@ -54,31 +52,23 @@
         /usr/bin/clang -o "$d/main" "$d/main.c" && "$d/main"; rc=$?; rm -rf "$d"; exit $rc
       homebrew: "{{ devtools_homebrew }} --version"
       brew_tools: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-runner/Brewfile"
+      admin_tools: "{{ as_admin }} 'cd / && packer version && qemu-system-aarch64 --version && xz --version && swtpm --version'"
+      # What the CI accounts and their leftovers still are (tasks/cleanup.yml); each prints nothing once gone.
+      ci_accounts: "for a in {{ ci_accounts | join(' ') }}; do dscl . -read /Users/$a UniqueID >/dev/null 2>&1 && echo $a; done; true"
+      ci_homes: "for a in {{ ci_accounts | join(' ') }}; do test -e {{ users_root }}/$a && echo $a; done; true"
+      ci_launch_items: "for a in {{ ci_accounts | join(' ') }}; do grep -l -F -- \"<string>$a</string>\" {{ ci_launch_dirs | join('/*.plist ') }}/*.plist 2>/dev/null; done; true"
+      ci_autologin: "defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null; true"
+      ci_staging: "test -e {{ ci_staging_dir | quote }} && echo present; true"
       infinitary: "test -d {{ infinitary_app }} && /usr/bin/codesign --verify --deep --strict {{ infinitary_app }}"
       devtools: "{{ devtools_applied_command }}"
       admin_node: "{{ as_admin }} 'cd / && command -v node && node -p 1+1'"
       admin_python: '{{ as_admin }} ''cd / && command -v python3 && python3 -c "print(1 + 1)"'''
       admin_go: "{{ as_admin }} 'cd / && command -v go && go version'"
       admin_home_mode: "stat -f '%Lp' {{ admin_home }}"
-      ci_exists: "id -Gn {{ ci_username }}"
-      ci_hidden: "dscl . -read /Users/{{ ci_username }} IsHidden"
-      ci_home_mode: "stat -f '%Lp %Su' {{ ci_home }}"
-      ci_reads_ssh: "{{ as_ci }} 'cat {{ admin_home }}/.ssh/authorized_keys' 2>&1"
-      ci_reads_keychains: "{{ as_ci }} 'ls {{ admin_home }}/Library/Keychains' 2>&1"
-      ci_reads_documents: "{{ as_ci }} 'ls {{ admin_home }}/Documents' 2>&1"
       admin_uuid: "dscl . -read /Users/{{ admin_username }} GeneratedUID"
       ssh_group: "dscl . -read /Groups/com.apple.access_ssh"
       admin_ssh_member: "dseditgroup -o checkmember -m {{ admin_username }} com.apple.access_ssh"
-      ci_ssh_member: "dseditgroup -o checkmember -m {{ ci_username }} com.apple.access_ssh"
       admin_screen_member: "dseditgroup -o checkmember -m {{ admin_username }} com.apple.access_screensharing"
-      ci_screen_member: "dseditgroup -o checkmember -m {{ ci_username }} com.apple.access_screensharing"
-      ci_sudo: "sudo -n -l -U {{ ci_username }} 2>&1"
-      ci_go: "{{ as_ci }} 'cd / && go version'"
-      ci_packer: "{{ as_ci }} 'cd / && packer version'"
-      ci_qemu: "{{ as_ci }} 'cd / && qemu-system-aarch64 --version'"
-      ci_xz: "{{ as_ci }} 'cd / && xz --version'"
-      ci_swtpm: "{{ as_ci }} 'cd / && swtpm --version'"
-      ci_runner: "{{ as_ci }} {{ runner_ready_command | quote }}"
       screen_group: "dscl . -read /Groups/com.apple.access_screensharing"
       screen_port: "sleep 1 | nc -w 3 127.0.0.1 5900 | head -c 3"
       screen_permission: "sudo -n {{ screen_permission_command }}"
@@ -207,37 +197,20 @@
                  (r.admin_go.stdout_lines | last | default('')) is match('go version go') }}
           - name: Infinitary is installed and its signature holds (not joined to a first mate)
             ok: "{{ r.infinitary.rc == 0 }}"
-          - name: "{{ ci_username }} is a standard user (not an administrator)"
-            ok: "{{ r.ci_exists.rc == 0 and 'admin' not in r.ci_exists.stdout.split() }}"
-          - name: "{{ ci_username }} is hidden from the login window and cannot use SSH"
-            ok: "{{ r.ci_hidden.stdout | trim is search('IsHidden: 1$') and r.ci_ssh_member.stdout is match('no') }}"
+          - name: "the CI accounts {{ ci_accounts | join(' and ') }} are gone, with their homes"
+            ok: "{{ r.ci_accounts.stdout | trim == '' and r.ci_homes.stdout | trim == '' }}"
+          - name: "no start-up item, automatic login or staging folder is left from the CI accounts"
+            ok: >-
+              {{ r.ci_launch_items.stdout | trim == '' and
+                 (r.ci_autologin.stdout | trim) not in ci_accounts and
+                 r.ci_staging.stdout | trim == '' }}
           - name: "only {{ admin_username }} may use SSH"
             ok: >-
               {{ group_states.ssh | bool and r.admin_ssh_member.stdout is match('yes') }}
-          - name: "{{ ci_home }} is private to {{ ci_username }}"
-            ok: "{{ r.ci_home_mode.stdout | trim == '700 ' ~ ci_username }}"
-          - name: "{{ ci_username }} cannot read {{ admin_username }}'s SSH keys, keychains or documents"
-            ok: >-
-              {{ r.ci_reads_ssh.rc != 0 and r.ci_reads_keychains.rc != 0 and r.ci_reads_documents.rc != 0 and
-                 'Permission denied' in r.ci_reads_ssh.stdout and
-                 'Permission denied' in r.ci_reads_keychains.stdout and
-                 'Permission denied' in r.ci_reads_documents.stdout }}
-          - name: "{{ ci_username }} has no sudo rights"
-            ok: "{{ r.ci_sudo.stdout is search('is not allowed to run sudo') }}"
-          - name: Homebrew's CI tools are installed (Brewfile satisfied)
+          - name: "{{ admin_username }} runs Packer, QEMU, xz and swtpm"
+            ok: "{{ r.admin_tools.rc == 0 }}"
+          - name: Homebrew's tools for backroom's builds are installed (Brewfile satisfied)
             ok: "{{ r.brew_tools.rc == 0 }}"
-          - name: "{{ ci_username }} runs Go"
-            ok: "{{ r.ci_go.rc == 0 }}"
-          - name: "{{ ci_username }} runs Packer"
-            ok: "{{ r.ci_packer.rc == 0 }}"
-          - name: "{{ ci_username }} runs QEMU"
-            ok: "{{ r.ci_qemu.rc == 0 }}"
-          - name: "{{ ci_username }} runs xz"
-            ok: "{{ r.ci_xz.rc == 0 }}"
-          - name: "{{ ci_username }} runs swtpm"
-            ok: "{{ r.ci_swtpm.rc == 0 }}"
-          - name: "{{ ci_username }} runs the GitHub Actions runner {{ actions_runner_version }}"
-            ok: "{{ r.ci_runner.rc == 0 and r.ci_runner.stdout | trim == actions_runner_version }}"
           - name: Screen Sharing answers on port 5900
             ok: "{{ r.screen_port.stdout | trim == 'RFB' }}"
           - name: macOS lets Screen Sharing read the screen and take clicks
@@ -245,8 +218,7 @@
           - name: "only {{ admin_username }} may share the screen"
             ok: >-
               {{ group_states.screen | bool and
-                 r.admin_screen_member.stdout is match('yes') and
-                 r.ci_screen_member.stdout is match('no') }}
+                 r.admin_screen_member.stdout is match('yes') }}
 
     - name: Report each check
       ansible.builtin.debug:

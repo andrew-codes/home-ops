@@ -42,8 +42,8 @@
     - name: devtools, Homebrew and Infinitary
       ansible.builtin.import_tasks: tasks/devtools.yml
 
-    - name: Homebrew tools for backroom's builds
-      ansible.builtin.import_tasks: tasks/ci-brew.yml
+    - name: Homebrew tools for the admin user's builds
+      ansible.builtin.import_tasks: tasks/brew-tools.yml
 
     - name: Screen Sharing
       ansible.builtin.import_tasks: tasks/screen-sharing.yml

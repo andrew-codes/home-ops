@@ -53,7 +53,7 @@ const withBrew = (
     const copy = path.join(root, "deployment")
     cpSync(deployment, copy, { recursive: true, dereference: true })
     writeFileSync(path.join(copy, "play.yml"), readFileSync(play, "utf8"))
-    const tasks = path.join(copy, "tasks", "ci-brew.yml")
+    const tasks = path.join(copy, "tasks", "brew-tools.yml")
     let text = readFileSync(tasks, "utf8").replace("poll: 30", "poll: 1")
     if (dropTrust)
       text = text.replace(

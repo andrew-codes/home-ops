@@ -100,19 +100,11 @@ const expectedItems = [
   "andrew runs devtools' Python",
   "andrew runs devtools' Go",
   "Infinitary is installed and its signature holds (not joined to a first mate)",
-  "backroom-ci is a standard user (not an administrator)",
-  "backroom-ci is hidden from the login window and cannot use SSH",
+  "the CI accounts backroom-ci and c4-ci are gone, with their homes",
+  "no start-up item, automatic login or staging folder is left from the CI accounts",
   "only andrew may use SSH",
-  "/Users/backroom-ci is private to backroom-ci",
-  "backroom-ci cannot read andrew's SSH keys, keychains or documents",
-  "backroom-ci has no sudo rights",
-  "Homebrew's CI tools are installed (Brewfile satisfied)",
-  "backroom-ci runs Go",
-  "backroom-ci runs Packer",
-  "backroom-ci runs QEMU",
-  "backroom-ci runs xz",
-  "backroom-ci runs swtpm",
-  "backroom-ci runs the GitHub Actions runner 2.339.1",
+  "andrew runs Packer, QEMU, xz and swtpm",
+  "Homebrew's tools for backroom's builds are installed (Brewfile satisfied)",
   "Screen Sharing answers on port 5900",
   "macOS lets Screen Sharing read the screen and take clicks",
   "only andrew may share the screen",
@@ -191,30 +183,6 @@ suite("verify.yml", () => {
       ])
     },
   )
-
-  // Intent: the CI user "cannot read andrew's private folders or keychain".
-  it("fails when the CI user can read the admin's keychains", () => {
-    const { status, lines } = verify({
-      ...readings,
-      ci_reads_keychains: { out: "login.keychain-db\n", rc: 0 },
-    })
-    expect(status).not.toBe(0)
-    expect(failing(lines)).toEqual([
-      "backroom-ci cannot read andrew's SSH keys, keychains or documents",
-    ])
-  })
-
-  // Intent: the CI user is "a separate standard (non-admin) macOS user".
-  it("fails when the CI user is in the admin group", () => {
-    const { status, lines } = verify({
-      ...readings,
-      ci_exists: { out: "staff everyone localaccounts admin\n" },
-    })
-    expect(status).not.toBe(0)
-    expect(failing(lines)).toEqual([
-      "backroom-ci is a standard user (not an administrator)",
-    ])
-  })
 
   // Intent: devtools' nix-darwin writes its own sudoers file on the real Mac; it is not a second file of this deploy.
   it("passes with the sudoers file nix-darwin adds", () => {
@@ -427,10 +395,25 @@ suite("verify.yml", () => {
     expect(failing(nested.lines)).toEqual(["only andrew may share the screen"])
   })
 
-  it("fails when the runner's entry points are missing", () => {
-    expect(
-      failing(verify({ ...readings, ci_runner: { out: "", rc: 1 } }).lines),
-    ).toEqual(["backroom-ci runs the GitHub Actions runner 2.339.1"])
+  // Intent: the approved plan (HOO-981, spec item 2): verify fails while any CI account, its home or a
+  // start-up item that names it is still on the Mac.
+  it("fails while a CI account is still on the Mac", () => {
+    const { lines } = verify({ ...readings, ci_accounts: { out: "c4-ci\n" } })
+    expect(failing(lines)).toEqual([
+      "the CI accounts backroom-ci and c4-ci are gone, with their homes",
+    ])
+  })
+
+  it("fails while a start-up item names a CI account", () => {
+    const { lines } = verify({
+      ...readings,
+      ci_launch_items: {
+        out: "/Library/LaunchDaemons/com.backroom-ci.runner.plist\n",
+      },
+    })
+    expect(failing(lines)).toEqual([
+      "no start-up item, automatic login or staging folder is left from the CI accounts",
+    ])
   })
 
   // Intent: an unfinished update cannot count as ready.
@@ -454,22 +437,6 @@ suite("verify.yml", () => {
     expect(failing(lines)).toEqual([
       "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
     ])
-  })
-
-  it("fails when another runner version than the pinned one answers", () => {
-    expect(
-      failing(verify({ ...readings, ci_runner: { out: "2.339.10\n" } }).lines),
-    ).toEqual(["backroom-ci runs the GitHub Actions runner 2.339.1"])
-  })
-
-  it("fails when the CI user may share the screen through a nested group", () => {
-    const { lines } = verify({
-      ...readings,
-      ci_screen_member: {
-        out: "yes backroom-ci is a member of com.apple.access_screensharing\n",
-      },
-    })
-    expect(failing(lines)).toEqual(["only andrew may share the screen"])
   })
 
   it("fails when the update list cannot be read, and when a macOS 27 update is pending", () => {

@@ -1,5 +1,5 @@
 ---
-# The Brewfile's tools, installed by the admin user. Split from ci-tools.yml so a test can run it alone.
+# The Brewfile's tools, installed by the admin user. So a test can run it alone.
 - name: Create the Brewfile's folder
   ansible.builtin.file:
     path: "{{ admin_home }}/.config/mac-runner"
