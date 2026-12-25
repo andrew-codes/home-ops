@@ -25,8 +25,9 @@ const interrupted =
 
 /**
  * Runs `form`, and however it ends runs `revoke` after it. An interrupt (Ctrl-C, or the signal nx
- * passes on) aborts the signal `form` was given and never ends this process, so `revoke` starts only
- * once the play has stopped and is not cut short itself.
+ * passes on) aborts the signal `form` was given and does not end this process, so `revoke` starts only
+ * once the play has stopped. `revoke` has to be uninterruptible: nx kills this process five seconds
+ * after a Ctrl-C.
  */
 const formThenRevoke = async (
   form: (signal: AbortSignal) => Promise<void>,
@@ -229,6 +230,7 @@ const run = async (
             pbsLogin,
             undefined,
             { ansible_password: pbsPassword },
+            { uninterruptible: true },
           ),
       )
     },

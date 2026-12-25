@@ -1,5 +1,5 @@
 import { describe, expect, test } from "@jest/globals"
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
 import {
   existsSync,
@@ -12,6 +12,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { text } from "node:stream/consumers"
 import sh from "shelljs"
 import { buildPlaybookCommand, runPlaybook } from "../src/index"
 
@@ -371,6 +372,97 @@ wait
       },
     )
   })
+})
+
+// The rule this holds: a play that cleans up runs to its end although nx stops the task, which ends every
+// program below it, then the task itself, and closes the pipe their output went to.
+describe("runPlaybook uninterruptible", () => {
+  // It ends at the first line it cannot write, as ansible-playbook does.
+  const talkingPlay = `#!/bin/sh
+echo $$ > "$RECORD.part"; mv "$RECORD.part" "$RECORD"
+for step in 1 2 3 4 5; do sleep 0.3; echo "step $step"; done
+echo done > "$RECORD.done"
+exit "$ENDING"
+`
+  const deployScript = `
+    require("esbuild-register/dist/node").register()
+    require("./src/index.ts")
+      .runPlaybook("p.yml", ["a"], {}, undefined, undefined, { uninterruptible: true })
+      .then(() => console.log("play ended well"), (error) => console.log(error.message))
+  `
+  const below = (root: number): number[] => {
+    const processes = execFileSync("ps", ["-A", "-o", "pid=,ppid="], {
+      encoding: "utf8",
+    })
+      .trim()
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/).map(Number))
+    const found = [root]
+    for (const parent of found) {
+      found.push(
+        ...processes.filter(([, ppid]) => ppid === parent).map(([pid]) => pid),
+      )
+    }
+    return found
+  }
+  const appears = async (file: string): Promise<void> => {
+    while (!existsSync(file)) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+  const start = (ending: string) => {
+    const directory = mkdtempSync(join(tmpdir(), "run-playbook-to-its-end-"))
+    const record = join(directory, "record")
+    writeFileSync(join(directory, "ansible-playbook"), talkingPlay, {
+      mode: 0o755,
+    })
+    const task = spawn(process.execPath, ["-e", deployScript], {
+      cwd: join(__dirname, ".."),
+      stdio: ["ignore", "pipe", "inherit"],
+      env: {
+        ...process.env,
+        PATH: `${directory}:${process.env.PATH}`,
+        RECORD: record,
+        ENDING: ending,
+      },
+    })
+    return { directory, record, task }
+  }
+
+  test.each([
+    ["0", "play ended well"],
+    ["3", "ansible-playbook ended with status 3"],
+  ])(
+    "shows the output and settles as the play ends with status %s",
+    async (ending, said) => {
+      const { directory, task } = start(ending)
+      try {
+        const output = await text(task.stdout)
+        expect(output).toContain("step 5")
+        expect(output).toContain(said)
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    },
+    30_000,
+  )
+
+  test("goes on to its end when the task that started it is killed with everything below it", async () => {
+    const { directory, record, task } = start("0")
+    try {
+      await appears(record)
+      const play = Number(readFileSync(record, "utf8"))
+      const killed = below(task.pid!)
+      for (const pid of killed) process.kill(pid, "SIGKILL")
+      task.stdout.destroy()
+
+      expect(killed).not.toContain(play)
+      expect(existsSync(`${record}.done`)).toBe(false)
+      await appears(`${record}.done`)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  }, 30_000)
 })
 
 describe("runPlaybook with Ansible", () => {

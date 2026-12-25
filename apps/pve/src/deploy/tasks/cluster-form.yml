@@ -162,5 +162,6 @@
       {% if cluster_baselines.results | map(attribute='stdout') | map('from_json') | selectattr('baseline', 'equalto', 'missing') | list | length > 0 -%}
       A node's saved state from before the cluster is gone, so the new node's own storages were not compared with it.
       {%- else -%}
-      What each node had before is in {{ cluster_baseline_dir }} on it; remove it once you will not go back.
+      What each node had before is in {{ cluster_baseline_dir }} on it. Once you will not go back, remove it on
+      {{ cluster_new_facts.hostname }} only: {{ cluster_facts.hostname }} needs its copy to take in another node.
       {%- endif %}

@@ -6,6 +6,7 @@ Needs `ansible-playbook` and `openssl` (skipped without them).
 
 import json
 import pathlib
+import shutil
 import socket
 import sys
 import unittest
@@ -116,6 +117,27 @@ class ClusterJoinTests(unittest.TestCase):
         (world.root / "first" / "baseline").rename(world.root / "elsewhere")
         world.run()
         self.assert_refused(world, "what it had before is not saved on it")
+
+    # resources/pbs/README.md: a PBS VM is replaced months after the join, when the new node holds guests.
+    def test_the_vote_is_set_up_again_on_a_replaced_pbs_vm_while_the_new_node_holds_a_guest(self):
+        world = self.world()
+        world.run()
+        world.answer("new", "qm list", {"stdout": "VMID NAME STATUS\n 120 guest running\n"})
+        world.run()
+        self.assertTrue(world.runs[-1]["success"], world.runs[-1]["output"])
+        world.remove_the_third_vote()
+        world.run()
+        self.assertTrue(world.runs[-1]["success"], world.runs[-1]["output"])
+        self.assertEqual([write["did"] for write in world.trace if write["run"] > 1], ["vote"])
+
+    def test_the_new_nodes_saved_state_can_go_after_the_join_and_pve_nexts_is_said_to_stay(self):
+        world = self.world(own_storages=[SCRATCH])
+        world.run()
+        self.assertIn("remove it on pve-second only: pve-next needs its copy", " ".join(world.runs[-1]["output"].split()))
+        shutil.rmtree(world.root / "new" / "baseline")
+        world.run()
+        self.assertTrue(world.runs[-1]["success"], world.runs[-1]["output"])
+        self.assertEqual({write["run"] for write in world.trace}, {1})
 
     # A third vote that is there but not working is not set up again.
     def test_a_third_vote_that_lost_its_connection_is_refused_until_it_is_back_or_removed(self):

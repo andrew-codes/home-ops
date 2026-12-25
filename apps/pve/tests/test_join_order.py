@@ -6,8 +6,9 @@ A half-added node is taken off pve-next as README.md, "Going back", says, and th
 Then the spec is broken on purpose: the same play with one step moved or left out must be refused by the rule
 that step serves.
 
-Not reached: two writes lost in one join, a node that answers wrongly instead of being lost, and the Proxmox
-commands themselves, which are stand-ins.
+Not reached: two writes lost in one join, a new node that is cut off after it received corosync.conf and before
+its pvecm add ended, a node that answers wrongly instead of being lost, and the Proxmox commands themselves, which
+are stand-ins.
 """
 
 import concurrent.futures
@@ -26,6 +27,8 @@ from join_order_spec import order_violations  # noqa: E402
 
 FORM = "tasks/cluster-form.yml"
 VOTE = "tasks/cluster-vote.yml"
+REVOKE = "cluster-revoke.yml"
+JUDGE = "filter_plugins/pve_cluster.py"
 SCRATCH = {"storage": "scratch", "type": "dir", "path": "/srv/scratch", "content": "images"}
 WRITES = ("install", "set storage", "create", "add", "add storage", "vote")
 # For every write but the vote, being killed before it leaves what being killed after the one before it leaves.
@@ -76,6 +79,9 @@ BREAKS = {
     "a setup key without an end": (6, VOTE, replaced(',expiry-time="{{ cluster_grant_end.stdout }}"', ""), None),
     "a setup key from any address": (6, VOTE, replaced('from="{{ cluster_first_address }}",', ""), None),
     "own storages not put back": (7, FORM, without("Put back the new node's own storages and check what it can use"), None),
+    "a setup key that is not taken away": (8, REVOKE, replaced("        state: absent\n", "        state: absent\n      when: false\n"), None),
+    "a half-added node refused without the way back": (10, JUDGE, replaced("if not resume and _members(first) == {first_identity, new_identity}:", "if False:"), ("add", "node lost")),
+    "a half-done vote set up again without what makes it possible": (10, VOTE, without("Remove the certificates an unfinished setup left"), ("vote", "node lost")),
 }
 
 

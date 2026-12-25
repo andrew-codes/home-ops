@@ -6,7 +6,11 @@ import {
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
 import { listKnownClients, withUnifiSession } from "@ha/unifi-client"
+import { execFileSync } from "child_process"
 import { EventEmitter } from "events"
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs"
+import { tmpdir } from "os"
+import path from "path"
 
 import cluster from "../cluster"
 
@@ -356,6 +360,21 @@ describe("cluster join", () => {
   // of the listeners a test's code registers.
   const deliver = (name: NodeJS.Signals): boolean =>
     EventEmitter.prototype.emit.call(process, name, name)
+  const programsBelow = (root: number): number[] => {
+    const processes = execFileSync("ps", ["-A", "-o", "pid=,ppid="], {
+      encoding: "utf8",
+    })
+      .trim()
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/).map(Number))
+    const found = [root]
+    for (const parent of found) {
+      found.push(
+        ...processes.filter(([, ppid]) => ppid === parent).map(([pid]) => pid),
+      )
+    }
+    return found.slice(1)
+  }
   const listeners = (): number[] =>
     signals.map((name) => process.listenerCount(name))
 
@@ -439,10 +458,41 @@ describe("cluster join", () => {
     },
   )
 
-  it("never lets the interrupt reach the play that takes the key away", async () => {
-    await join()
-    expect(run.mock.calls[1][5]).toBeUndefined()
-  })
+  // As nx stops a task: every program below it gets the signal, then the task itself.
+  it("takes the setup key away to the end when the interrupt comes while it does", async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), "revoke-interrupted-"))
+    const mark = (name: string): string => path.join(folder, name)
+    writeFileSync(
+      mark("ansible-playbook"),
+      `#!/bin/sh\necho $$ > "${mark("started")}"\nsleep 1\necho gone > "${mark("gone")}"\n`,
+      { mode: 0o755 },
+    )
+    process.env.PATH = `${folder}:${process.env.PATH}`
+    run.mockResolvedValueOnce(undefined)
+    run.mockImplementationOnce(
+      jest.requireActual<typeof import("@ha/ansible")>("@ha/ansible")
+        .runPlaybook,
+    )
+    try {
+      const joined = join()
+      while (!existsSync(mark("started"))) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      for (const pid of programsBelow(process.pid)) {
+        try {
+          process.kill(pid, "SIGTERM")
+        } catch {
+          // ps, which listed itself, has ended.
+        }
+      }
+      deliver("SIGINT")
+
+      await joined
+      expect(existsSync(mark("gone"))).toBe(true)
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
+  }, 30_000)
 
   it("does not start the join on a node that takes no operator key", async () => {
     keyLogsIn = false

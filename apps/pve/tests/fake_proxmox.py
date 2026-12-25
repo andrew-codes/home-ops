@@ -605,8 +605,8 @@ class World:
         result = self.play("cluster.yml", {role: self.machine(role) for role in ("first", "new")}, variables, "run-%d" % (state["run"]))
         if mode == "join" and revoke:
             taken = self.play("cluster-revoke.yml", {"pbs": self.machine("pbs")}, {"cluster_pbs_authorized_keys": variables["cluster_pbs_authorized_keys"]}, "revoke-%d" % state["run"])
-            if taken.returncode != 0:
-                raise AssertionError(taken.stdout)
+            # A key that is not shown to be gone fails the join too, as scripts/cluster.ts has it.
+            result = subprocess.CompletedProcess(result.args, result.returncode or taken.returncode, result.stdout + taken.stdout, "")
         # A fault still waiting names a write the run never reached, so nothing was lost.
         lost = how if did and self.state["fault"] is None else None
         self.runs.append({"run": state["run"], "lost": lost, "success": result.returncode == 0, "output": result.stdout, "after": self.after()})

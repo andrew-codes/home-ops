@@ -150,6 +150,14 @@ class ClusterProblemTests(unittest.TestCase):
         (problem,) = self.problems(new=busy)
         self.assertIn("holds 1 guest(s) (lxc 100)", problem)
 
+    # Only a join replaces /etc/pve, so a guest of a node that joined is no reason to refuse the next run.
+    def test_a_guest_on_the_new_node_is_accepted_once_it_is_a_member(self):
+        member = in_cluster("node-a", "node-b")
+        guest = [{"type": "qemu", "id": "120"}]
+        self.assertEqual(self.problems(node_a(corosync=member), node_b(corosync=member, guests=guest)), [])
+        half = self.problems(node_a(corosync=in_cluster("node-a")), node_b(guests=guest))
+        self.assertIn("holds 1 guest(s) (qemu 120)", half[0])
+
     def test_a_corosync_conf_on_the_new_node_is_accepted_only_as_a_member_of_this_two_node_cluster(self):
         in_cluster = {"present": True, "cluster_name": "home", "config_version": 2, "link_ports": {"0": 5405}, "runtime_link_ports": {"0": 5405}, "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}, {"name": "node-b", "address": "192.0.2.6", "votes": 1}]}
         first = facts("node-a", "192.0.2.5", corosync=in_cluster)

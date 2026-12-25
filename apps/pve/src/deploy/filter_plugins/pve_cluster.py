@@ -47,7 +47,8 @@ def pve_cluster_problems(first, new, settings):
     first_identity = _identity(first["hostname"], settings["first_host"])
     new_identity = _identity(new["hostname"], settings["new_host"])
     resume = bool(new["corosync"]["present"])
-    if new["guests"]:
+    # Only a join replaces the new node's /etc/pve, so the guests of a node that is a member are safe.
+    if new["guests"] and not resume:
         problems.append(
             "The new node holds %d guest(s) (%s). Joining replaces its /etc/pve with the cluster's, so a node with guests would lose their configuration. Move or delete them first."
             % (len(new["guests"]), ", ".join("%s %s" % (guest["type"], guest["id"]) for guest in new["guests"]))

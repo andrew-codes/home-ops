@@ -2,6 +2,8 @@ import { logger } from "@ha/logger"
 import { throwIfError } from "@ha/shell-utils"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
+import type { Readable } from "node:stream"
+import { text } from "node:stream/consumers"
 import { setTimeout as sleep } from "node:timers/promises"
 import sh from "shelljs"
 
@@ -83,8 +85,10 @@ const buildPlaybookCommand = (
     ",",
   )}," --extra-vars '${JSON.stringify({ ...defaultVars, ...vars, ...secretVarReferences(secretVarNames ?? []) })}' ${privateKeyPath ? `--private-key ${shellPath(privateKeyPath)}` : ""} ${shellPath(playbookPath)};`
 
-// ansible-playbook ends its workers and closes its connections on SIGINT, which takes about two seconds.
-const interruptGraceMs = 10_000
+// ansible-playbook ends its workers and closes its connections on SIGINT, which takes about two seconds. nx
+// gives a task it stops five seconds in all before it kills it, and what the caller does after the play has
+// to begin within them.
+const interruptGraceMs = 3_000
 
 const groupRuns = (group: number): boolean => {
   try {
@@ -142,9 +146,46 @@ const runInterruptible = async (
   }
 }
 
+/**
+ * Runs the command to its end, whatever happens to this process or to the terminal. When nx is interrupted
+ * it stops every program it finds below its task and kills what is left after five seconds, so a process
+ * group of its own does not protect a play. Here the shell between ends at once, and the play it leaves
+ * behind is below nothing nx looks at. Two things would still end it: ansible-playbook stops when nobody
+ * reads its output any more, so a second `cat` takes over from one whose terminal is gone; and a signal
+ * can meet the shell before it has let go, which leaves no status and is why the command then runs again.
+ */
+const runUninterruptible = async (
+  command: string,
+  env: NodeJS.ProcessEnv,
+): Promise<void> => {
+  let status = ""
+  for (let attempt = 0; attempt < 3 && status === ""; attempt++) {
+    const shell = spawn(
+      "/bin/sh",
+      [
+        "-c",
+        `{ { { ${command} } 3>&-; echo $? >&3; } 2>&1 | { cat; cat >/dev/null; } 3>&-; } &`,
+      ],
+      { detached: true, env, stdio: ["ignore", "inherit", "inherit", "pipe"] },
+    )
+    const [said] = await Promise.all([
+      text(shell.stdio[3] as Readable),
+      once(shell, "exit"),
+    ])
+    status = said.trim()
+  }
+  if (status !== "0") {
+    throw new Error(
+      `ansible-playbook ended with ${status === "" ? "no status" : `status ${status}`}`,
+    )
+  }
+}
+
 type PlaybookOptions = {
   /** Stops the play: runPlaybook then rejects with the signal's reason, after the play has ended. */
   signal?: AbortSignal
+  /** Lets the play run to its end even when this process is interrupted or killed: for one that cleans up. */
+  uninterruptible?: boolean
 }
 
 /**
@@ -158,7 +199,7 @@ const runPlaybook = async (
   vars?: Record<string, any> | undefined,
   privateKeyPath?: string | undefined,
   secretVars?: Record<string, any> | undefined,
-  { signal }: PlaybookOptions = {},
+  { signal, uninterruptible }: PlaybookOptions = {},
 ): Promise<void> => {
   sh.env["ANSIBLE_HOST_KEY_CHECKING"] = "False"
   sh.env["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
@@ -179,6 +220,10 @@ const runPlaybook = async (
     secretNames.length > 0
       ? { ...process.env, [secretVarsVariable]: secrets }
       : process.env
+  if (uninterruptible) {
+    await runUninterruptible(command, env)
+    return
+  }
   if (signal) {
     await runInterruptible(command, env, signal)
     return
