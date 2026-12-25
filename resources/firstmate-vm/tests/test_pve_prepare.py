@@ -52,8 +52,8 @@ KEYRING_PASSWORD = "invented {{ keyring }} pa$$word ü"
 KEYRING_BASE64 = base64.b64encode(KEYRING_PASSWORD.encode()).decode()
 
 
-def guest(vmid, name, mib, status="running", kind="qemu"):
-    return {"vmid": vmid, "name": name, "maxmem": mib * MIB, "status": status, "type": kind}
+def guest(vmid, name, mib, status="running", kind="qemu", node="pve-next"):
+    return {"vmid": vmid, "name": name, "maxmem": mib * MIB, "status": status, "type": kind, "node": node}
 
 
 # pve-next after k8s-main (24 GiB) and windows-dev (32 GiB) are resized.
@@ -214,6 +214,23 @@ class PvePrepareTests(unittest.TestCase):
         result = self.run_play()
         self.assertIn("pihole1", result.stdout)
         self.assertNotIn("pihole2", result.stdout.split("Running guests:")[1].split("=")[0])
+
+    def test_a_guest_on_another_node_of_the_cluster_does_not_count(self):
+        # Intent: HOO-543. The cluster listing holds every node's guests; k8s-main on
+        # pve-node-2 uses that node's memory, not pve-next's. 64 GiB here would stop the play.
+        self.guests(RESIZED[1:4] + [guest(120144, "k8s-main", 65536, node="pve-node-2")])
+        result = self.run_play()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("k8s-main", result.stdout.split("Running guests:")[1].split("=")[0])
+
+    def test_windows_dev_keeps_its_48_gib_in_the_budget(self):
+        # Intent: HOO-543. Counting only this node's guests must still count windows-dev's 48 GiB.
+        # windows-dev 49152 + pihole1 4096 + tailscale 1024 = 54272 MiB, k8s-main on pve-node-2 excluded.
+        self.guests([guest(30000, "windows-dev", 49152), guest(120144, "k8s-main", 65536, node="pve-node-2")] + RESIZED[2:4])
+        result = self.run_play()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("windows-dev", result.stdout.split("Running guests:")[1].split("=")[0])
+        self.assertIn("= 54272 MiB configured", result.stdout)
 
     def test_a_rerun_with_the_vm_already_there_does_not_count_it_twice(self):
         self.answer("qm config 30100", "name: firstmate\nmemory: 49152\n")
