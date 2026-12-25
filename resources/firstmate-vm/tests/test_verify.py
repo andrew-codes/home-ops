@@ -31,7 +31,7 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y
 SECOND_KEY = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= laptop's: second"
 
 STUB = f"""#!{sys.executable}
-import json, os, sys
+import json, os, sys, time
 name = os.path.basename(sys.argv[0])
 argv = sys.argv[1:]
 answers = json.load(open(os.environ["STUB_ANSWERS"]))
@@ -40,6 +40,13 @@ for length in range(len(argv), -1, -1):
     if answer is not None:
         break
 answer = answer or {{"rc": 127}}
+# A list is one answer per call, in order; its last one stays.
+if isinstance(answer, list):
+    with open(os.environ["STUB_ANSWERS"] + "." + name, "a+") as calls:
+        calls.write(".")
+        calls.flush()
+        answer = answer[min(calls.tell(), len(answer)) - 1]
+time.sleep(answer.get("seconds", 0))
 # Over SSH anything but /dev/null can be a terminal, where the unlock program waits for a password.
 if name == "unlock-keyring" and os.fstat(0).st_rdev != os.stat(os.devnull).st_rdev:
     answer = {{"rc": 2}}
@@ -186,6 +193,13 @@ HEALTHY = {
     "unlock-keyring": {"stdout": "The keyring is already open.\n"},
 }
 PHONE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEr5Ql1m6S0D0n4c0mYc2Ck1l3Yk6hXo0m3bqv1xQnD"
+UPDATE_STATUS = "infinitary-axi api inf:home-update:status --json"
+# What infinitary-axi 0.8.21 prints while the app is closed, which it is for a while as it restarts.
+APP_CLOSED = {
+    "stdout": "error: Infinitary is not open, so infinitary-axi cannot reach it\ncode: NO_CHANNEL\n"
+              "help[1]: Open Infinitary, then run infinitary-axi again\n",
+    "rc": 1,
+}
 AUTOLOGIN = """[Seat:*]
 autologin-user=dev
 autologin-user-timeout=0
@@ -361,6 +375,7 @@ class VerifyTests(unittest.TestCase):
                     "system_file_owner": getpass.getuser(),
                     "infinitary_user_unit": str(self.unit),
                     "infinitary_user_unit_link": str(self.unit_link),
+                    "infinitary_status_delay": 0,
                     "observability_host": "192.0.2.20",
                     "otelcol_config_file": str(self.collector_config),
                     "otelcol_binary": str(self.root / "bin" / "otelcol-contrib"),
@@ -920,18 +935,30 @@ class VerifyTests(unittest.TestCase):
         self.only_failure("last nightly Infinitary update did not fail")
 
     def test_reports_an_infinitary_that_takes_no_request_or_cannot_update_by_itself(self):
-        status = "infinitary-axi api inf:home-update:status --json"
-        by_hand = json.loads(HEALTHY[status]["stdout"])
+        by_hand = json.loads(HEALTHY[UPDATE_STATUS]["stdout"])
         by_hand["value"].update(step="elsewhere", problem="Its installer asks for a password.")
         for command, answer in (
-            (status, {"stdout": "error: infinitary-axi is off in Settings -> Integrations\n", "rc": 1}),
-            (status, {"stdout": json.dumps(by_hand)}),
+            (UPDATE_STATUS, APP_CLOSED),
+            (UPDATE_STATUS, {"stdout": "error: infinitary-axi is off in Settings -> Integrations\n", "rc": 1}),
+            (UPDATE_STATUS, {"stdout": json.dumps(by_hand)}),
             # Right after a deploy the app is current, so only its updater can say this.
             ("sudo -n -k /opt/infinitary/resources/updater/infinitary-update check", {"rc": 1}),
         ):
             with self.subTest(command=command, answer=answer):
                 self.answers = {**HEALTHY, command: answer}
                 self.only_failure("can install one with nobody there")
+
+    def test_an_infinitary_that_restarts_during_verify_passes(self):
+        # Intent: a verify run failed this check alone, most likely because the app restarted during it.
+        self.profile.write_text("personal\n")
+        healthy = HEALTHY[UPDATE_STATUS]
+        # The closing app can leave a request hanging. This one's late answer fails the check, so a
+        # pass also shows that verify did not wait for it.
+        hanging = {"seconds": 120, "stdout": healthy["stdout"].replace('"current"', '"elsewhere"')}
+        self.answers[UPDATE_STATUS] = [hanging, APP_CLOSED, healthy]
+        result = self.run_play()
+        self.assertEqual(self.failing(result), [], result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_console_session_not_started_by_the_automatic_login_is_information_only(self):
         self.profile.write_text("personal\n")
