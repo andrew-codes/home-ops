@@ -4,6 +4,7 @@ set -euo pipefail
 # The approved MacBook plan preserves channels and limits updates to Tailscale.
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=/dev/null
 . "$root/packages/test-leftovers/leftovers.sh"
 
 # The version comparison needs only bash, so this check runs wherever bash does.
