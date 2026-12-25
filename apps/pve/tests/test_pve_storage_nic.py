@@ -327,6 +327,7 @@ class StorageTaskTests(unittest.TestCase):
             text=True,
             cwd=str(self.root),
             timeout=timeout,
+            stdin=subprocess.DEVNULL,
         )
 
     # storage-bridge.yml

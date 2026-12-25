@@ -107,7 +107,7 @@ class SshKeyTaskTests(unittest.TestCase):
         extra.write_text(json.dumps({"ansible_python_interpreter": sys.executable, "ssh_public_keys": [{"__ansible_unsafe": k} for k in keys]}))
         return subprocess.run(
             [ANSIBLE, "-i", "localhost,", "-e", f"@{extra}", str(playbook)],
-            env=self.env, capture_output=True, text=True, cwd=str(self.root),
+            env=self.env, capture_output=True, text=True, cwd=str(self.root), stdin=subprocess.DEVNULL,
         )
 
     ADMIN = ["Check that the operator's public keys", "Ensure the admin user's ~/.ssh exists", "Ensure the operator's SSH public keys are authorized for the admin user"]

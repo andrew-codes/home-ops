@@ -600,7 +600,9 @@ module.exit_json(**result)
         }
         foreach ($name in $settings.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); Set-EnvironmentValue $name $settings[$name] }
         try {
-            $output = & $ansible.Source -v --inventory 'localhost,' --extra-vars "@$varsFile" @Arguments (Join-Path $work 'play.yml') 2>&1 | Out-String
+            # $null gives Ansible an empty input of its own. Ansible refuses a non-blocking one, and a
+            # Node process in a neighbouring task can make the input this test inherits non-blocking.
+            $output = $null | & $ansible.Source -v --inventory 'localhost,' --extra-vars "@$varsFile" @Arguments (Join-Path $work 'play.yml') 2>&1 | Out-String
             return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
         }
         finally {
@@ -776,7 +778,7 @@ module.exit_json(**result)
     }
     foreach ($name in $settings.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); Set-EnvironmentValue $name $settings[$name] }
     try {
-        $reportOutput = & $ansible.Source --inventory 'reporthost,' --extra-vars "@$(Join-Path $reportDir 'vars.json')" --extra-vars "ansible_python_interpreter=$python" (Join-Path $reportDir 'play.yml') 2>&1 | Out-String
+        $reportOutput = $null | & $ansible.Source --inventory 'reporthost,' --extra-vars "@$(Join-Path $reportDir 'vars.json')" --extra-vars "ansible_python_interpreter=$python" (Join-Path $reportDir 'play.yml') 2>&1 | Out-String
         $reportExit = $LASTEXITCODE
     }
     finally {

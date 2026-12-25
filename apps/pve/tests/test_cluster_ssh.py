@@ -43,7 +43,7 @@ def add_host_task():
             "--module-name", "debug", "--args", 'msg={{ lookup("file", playbook) | from_yaml | to_json }}',
             "--extra-vars", json.dumps({"playbook": str(CLUSTER_YML)}),
         ],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
     ).stdout
     start = text.index("=> ") + 3
     plays = json.loads(json.loads(text[start:])["msg"])
@@ -146,7 +146,8 @@ class ClusterSshTests(unittest.TestCase):
         env = {**os.environ, "ANSIBLE_HOST_KEY_CHECKING": "True", "ANSIBLE_SSH_RETRIES": "0", "ANSIBLE_TIMEOUT": "10",
                # A multiplexing master outlives the play and holds the output pipe open until it expires.
                "ANSIBLE_SSH_ARGS": "-o ControlMaster=auto -o ControlPersist=2s", "ANSIBLE_SSH_CONTROL_PATH_DIR": str(self.root / "cp")}
-        return subprocess.run([ANSIBLE_PLAYBOOK, "-i", str(inventory), str(playbook)], capture_output=True, text=True, env=env, timeout=240)
+        return subprocess.run([ANSIBLE_PLAYBOOK, "-i", str(inventory), str(playbook)], capture_output=True, text=True, env=env, timeout=240,
+                              stdin=subprocess.DEVNULL)
 
     # Review finding ssh-two-destinations: the delegate answers on its own connection, and so does each
     # host after the connection is reset.

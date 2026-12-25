@@ -59,7 +59,7 @@ class UpdateVersionTests(unittest.TestCase):
             standin.chmod(0o755)
             result = subprocess.run(
                 [ANSIBLE, "-i", "localhost,", str(play)],
-                text=True, capture_output=True, check=False,
+                text=True, capture_output=True, check=False, stdin=subprocess.DEVNULL,
                 env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}",
                      "PACKAGE_RECORD": str(record)},
             )
