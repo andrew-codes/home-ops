@@ -1,6 +1,6 @@
 #!/bin/bash
 # The deploy's entry point: the program the app's Secrets starts with the admin password in
-# MAC_RUNNER_PASSWORD (`nx run mac-runner:deploy` runs it too, without one), inside the checkout.
+# MAC_RUNNER_PASSWORD (`yarn nx run mac-runner:deploy` runs it too, without one), inside the checkout.
 # This shell is the one process that receives the password in its environment, and only until the
 # exec below, which hands it to the deploy on standard input instead, so no environment of yarn,
 # Node or any program the deploy starts (op, ssh, ansible-playbook) holds it. The subshell that

@@ -39,7 +39,7 @@ const deploy = async (
   )
 
   logger.info(
-    "Deploy finished. Run `nx run mac-runner:verify` for PASS/FAIL. Add the Mac to Infinitary from Settings once verify passes; deploy never joins it.",
+    "Deploy finished. Run `yarn nx run mac-runner:verify` for PASS/FAIL. Add the Mac to Infinitary from Settings once verify passes; deploy never joins it.",
   )
 }
 

@@ -1,7 +1,7 @@
 ---
 # Check of the Mac runner: PASS or FAIL for each item, then the play fails when any item failed.
 # It changes nothing (the compile check builds in a temporary folder it removes) and needs no password:
-# what needs root runs through `sudo -n`, which is itself the first check. Run it with `nx run mac-runner:verify`.
+# what needs root runs through `sudo -n`, which is itself the first check. Run it with `yarn nx run mac-runner:verify`.
 - name: Verify the Mac runner
   hosts: all
   become: false
