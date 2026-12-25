@@ -1,8 +1,9 @@
 ---
-# Checks that pve-next and a second node can form a Proxmox VE cluster, and changes nothing:
-# `nx run pve:cluster-check` (scripts/cluster.ts). The play connects to both nodes as root with
-# the operator key, which only a deployed node accepts. The join itself and the third vote are a
-# later step. See README.md, "Checking the cluster".
+# Checks that pve-next and a second node can form a Proxmox VE cluster (`nx run pve:cluster-check`),
+# and with cluster_mode join also forms it, with the PBS VM as the third vote (`nx run
+# pve:cluster-join`). Both run the same reads and the same judgement first, and that part changes
+# nothing. The play connects to both nodes as root with the operator key, which only a deployed node
+# accepts (scripts/cluster.ts). See README.md, "Checking the cluster" and "Joining the cluster".
 #
 # Nothing here is run by an agent session.
 
@@ -21,6 +22,7 @@
       ansible.builtin.assert:
         that:
           - cluster_first_host != cluster_new_host
+          - cluster_mode in ['check', 'join']
           - cluster_name is match('^[A-Za-z][A-Za-z0-9-]{0,14}$')
         fail_msg: The two nodes must be different machines, and the cluster name a short host-style name.
         quiet: true
@@ -35,6 +37,7 @@
       # `args` sits beside the module, not inside it: inside, Ansible finds no `name`.
       args: "{{ cluster_ssh[item] }}"
       loop: "{{ [cluster_first_host, cluster_new_host] }}"
+      changed_when: false
       when: cluster_ssh is defined
       run_once: true
 
@@ -177,6 +180,14 @@
       ansible.builtin.debug:
         msg: "{{ cluster_first_facts | pve_version_lines(cluster_new_facts) }}"
 
+    # The join replaces the new node's storage.cfg with the cluster's, `local` included.
+    - name: Say which settings of the new node's own storages give way to the cluster's
+      ansible.builtin.debug:
+        msg: "The cluster's storage {{ item.storage }} replaces the new node's own: they differ in {{ item.settings | join(', ') }}."
+      loop: "{{ cluster_first_facts | pve_storages_replaced(cluster_new_facts) if not cluster_new_facts.corosync.present else [] }}"
+      loop_control:
+        label: "{{ item.storage }}"
+
     - name: Refuse
       ansible.builtin.fail:
         msg: |-
@@ -192,3 +203,30 @@
           Every check passed: the nodes can form the cluster {{ cluster_name }}.
           {{ 'pve-next is already a member.' if cluster_first_facts.corosync.present else 'pve-next is standalone.' }}
           {{ hostvars[cluster_first_host].cluster_reach | pve_reach_unproven(cluster_single_member) | join(' ') }}
+
+- name: Form the cluster
+  hosts: "{{ cluster_first_host }}"
+  become: no
+  gather_facts: no
+  connection: ssh
+  remote_user: root
+  vars_files:
+    - vars/cluster.yml
+  vars:
+    cluster_new_facts: "{{ hostvars[cluster_new_host].cluster_facts }}"
+    cluster_both: ["{{ cluster_first_host }}", "{{ cluster_new_host }}"]
+  environment: "{{ cluster_environment | default({}) }}"
+
+  tasks:
+    # A judge that found a problem ended the run above. This holds the join to the judge's own
+    # empty answer, so a run in which the judge never answered cannot reach a write either.
+    - name: Refuse to form a cluster that was not judged
+      ansible.builtin.assert:
+        that: hostvars['localhost'].cluster_problems is defined and hostvars['localhost'].cluster_problems | length == 0
+        fail_msg: The nodes were not shown to be able to form the cluster. Nothing was changed.
+        quiet: true
+      when: cluster_mode == 'join'
+
+    - name: Join the new node and set up the third vote
+      ansible.builtin.include_tasks: tasks/cluster-form.yml
+      when: cluster_mode == 'join'

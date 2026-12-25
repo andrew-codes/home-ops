@@ -9,224 +9,41 @@ each host's `cluster_environment`; the API of pve-next is a local HTTPS server. 
 `ansible-playbook` and `openssl` (skipped without them).
 """
 
-import base64
 import concurrent.futures
-import hashlib
-import http.server
 import json
 import os
 import pathlib
-import shutil
 import socket
 import subprocess
 import sys
-import tempfile
-import threading
 import unittest
-import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+from fake_proxmox import ANSIBLE, DEPLOY, FIRST, KEYS, NEW, OPENSSL, World, locked_state, Machine  # noqa: E402
 import leftovers  # noqa: E402
 from reach_order_spec import order_violations  # noqa: E402
 
 leftovers.begin()
 
-APP = pathlib.Path(__file__).resolve().parent.parent
-DEPLOY = APP / "src" / "deploy"
-ANSIBLE = shutil.which("ansible-playbook")
-OPENSSL = shutil.which("openssl")
-
-_PBS_BLOB = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))
-PBS_KEY = "ssh-ed25519 " + base64.b64encode(_PBS_BLOB).decode()
-# What `ssh -v` prints after a completed key exchange under that key, then the refusal to authenticate.
-PBS_EXCHANGE = (
-    "debug1: Server host key: ssh-ed25519 SHA256:" + base64.b64encode(hashlib.sha256(_PBS_BLOB).digest()).decode().rstrip("=") + "\n"
-    "debug1: Host '192.0.2.50' is known and matches the ED25519 host key.\n"
-    "debug1: SSH2_MSG_NEWKEYS received\ndebug1: SSH2_MSG_SERVICE_ACCEPT received\n"
-    "root@192.0.2.50: Permission denied (publickey,password).\n"
-)
-PASSWORD = "root pa$$word 'q\"{{ 7*7 }}"
-
-STUB = f"""#!{sys.executable}
-import json, os, sys
-argv = sys.argv[1:]
-name = os.path.basename(sys.argv[0])
-with open(os.environ["STUB_CALLS"], "a") as log:
-    log.write(json.dumps([name] + argv) + "\\n")
-answers = json.load(open(os.environ["STUB_ANSWERS"]))
-answer = None
-for length in range(len(argv), -1, -1):
-    answer = answers.get(" ".join([name] + argv[:length]))
-    if answer is not None:
-        break
-answer = answer or {{}}
-for conditional in answer.get("when_file", []):
-    if conditional["contains"] in open(conditional["file"]).read():
-        answer = conditional["answer"]
-        break
-for other, changed in answer.get("after", {{}}).items():
-    answers[other] = changed
-json.dump(answers, open(os.environ["STUB_ANSWERS"], "w"))
-for path, changed in answer.get("also", {{}}).items():
-    other = json.load(open(path))
-    other.update(changed)
-    json.dump(other, open(path, "w"))
-sys.stdout.write(answer.get("stdout", ""))
-sys.stderr.write(answer.get("stderr", ""))
-sys.exit(answer.get("rc", 0))
-"""
-
-COMMANDS = ("pveversion", "hostname", "qm", "pct", "lvs", "ip", "pvecm", "pvesh", "ssh", "ss", "corosync-cfgtool", "corosync-cmapctl")
-
-class FakeApi(http.server.BaseHTTPRequestHandler):
-    logins = []
-
-    def do_POST(self):
-        FakeApi.logins.append(self.path)
-        body = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
-        ok = self.path == "/api2/json/access/ticket" and body.get("username") == ["root@pam"] and body.get("password") == [PASSWORD]
-        self.send_response(200 if ok else 401)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps({"data": {"ticket": "PVE:root@pam:ABC"} if ok else None}).encode())
-
-    def log_message(self, *args):
-        pass
-
 
 @unittest.skipUnless(ANSIBLE and OPENSSL, "ansible-playbook and openssl are required")
 class ClusterPlaybookTests(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.addCleanup(self.dir.cleanup)
-        self.root = pathlib.Path(self.dir.name)
-        # Two listening TCP ports stand for 22 and 8006, one closed port for a refusal.
-        self.listeners = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
-        for listener in self.listeners:
-            self.addCleanup(listener.close)
+        self.world = World()
+        self.addCleanup(self.world.close)
+        self.root = self.world.root
+        self.tcp_ports = self.world.tcp_ports
+        self.udp_port = self.world.state["udp_port"]
         closed = socket.create_server(("127.0.0.1", 0))
         self.closed_port = closed.getsockname()[1]
         closed.close()
-        self.tcp_ports = [listener.getsockname()[1] for listener in self.listeners]
-        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp.bind(("127.0.0.1", 0))
-        self.udp_port = udp.getsockname()[1]
-        udp.close()
-        subprocess.run(
-            [OPENSSL, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=pve-first", "-days", "2",
-             "-keyout", str(self.root / "key.pem"), "-out", str(self.root / "pve-ssl.pem")],
-            check=True, capture_output=True,
-        )
-        self.fingerprint = subprocess.run(
-            [OPENSSL, "x509", "-in", str(self.root / "pve-ssl.pem"), "-noout", "-fingerprint", "-sha256"],
-            check=True, capture_output=True, text=True,
-        ).stdout.strip().split("=")[1].upper()
-        self.serve_api(self.root / "pve-ssl.pem")
-        self.nodes = {}
-        for role, name, address, mac in (("first", "pve-first", "192.0.2.5", "aa:bb:cc:00:00:01"), ("new", "pve-second", "192.0.2.6", "aa:bb:cc:00:00:02")):
-            self.nodes[role] = self.make_node(role, name, address, mac)
-        self.nodes["new"]["answers"]["pvecm status"] = {"stdout": "", "rc": 2}
-        FakeApi.logins.clear()
 
-    def serve_api(self, cert):
-        """The fake API over TLS with `cert`, as pveproxy serves it."""
-        import ssl
-
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(str(cert), str(self.root / "key.pem"))
-        self.server = http.server.HTTPServer(("127.0.0.1", 0), FakeApi)
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
-
-    def make_node(self, role, name, address, mac):
-        node_dir = self.root / role
-        (node_dir / "bin").mkdir(parents=True)
-        for command in COMMANDS:
-            stub = node_dir / "bin" / command
-            stub.write_text(STUB)
-            stub.chmod(0o755)
-        (node_dir / "net" / "vmbr0").mkdir(parents=True)
-        (node_dir / "net" / "vmbr0" / "address").write_text(mac + "\n")
-        (node_dir / "interfaces").write_text("auto vmbr0\niface vmbr0 inet dhcp\n\tbridge-ports nic0\n")
-        answers = {
-            "pveversion": {"stdout": "pve-manager/9.3.1/2a7f6e0d1c (running kernel: 6.17.2-1-pve)\n"},
-            "hostname -s": {"stdout": name + "\n"},
-            "qm list": {"stdout": "      VMID NAME                 STATUS     MEM(MB)    BOOTDISK(GB) PID\n"},
-            "pct list": {"stdout": "VMID       Status     Lock         Name\n"},
-            "lvs": {"stdout": "  pve,data,twi-a-tz--\n"},
-            "ip": {"stdout": json.dumps([{"ifname": "vmbr0", "addr_info": [{"family": "inet", "local": address, "prefixlen": 24}]}])},
-            "ssh": {"stderr": PBS_EXCHANGE, "rc": 255},
-        }
-        return {"dir": node_dir, "name": name, "address": address, "mac": mac, "answers": answers, "corosync": node_dir / "corosync.conf"}
-
-    def run_play(self, playbook="cluster.yml", limit=None, **extra):
-        hosts = {}
-        for role, node in self.nodes.items():
-            (node["dir"] / "answers.json").write_text(json.dumps(node["answers"]))
-            hosts[role] = {
-                "ansible_connection": "local",
-                "ansible_python_interpreter": sys.executable,
-                "cluster_environment": {
-                    "PATH": f"{node['dir'] / 'bin'}:{os.environ['PATH']}",
-                    "STUB_CALLS": str(node["dir"] / "calls.jsonl"),
-                    "STUB_ANSWERS": str(node["dir"] / "answers.json"),
-                },
-                "cluster_facts_args": [
-                    "--corosync", str(node["corosync"]), "--interfaces", str(node["dir"] / "interfaces"),
-                    "--net-root", str(node["dir"] / "net"),
-                ],
-            }
-        inventory = self.root / "inventory.json"
-        inventory.write_text(json.dumps({"all": {"hosts": hosts}}))
-        variables = {
-            "ansible_python_interpreter": sys.executable,
-            "cluster_helper_python": sys.executable,
-            "cluster_first_name": self.nodes["first"]["name"],
-            "cluster_new_name": self.nodes["new"]["name"],
-            "cluster_first_host": "first",
-            "cluster_new_host": "new",
-            "cluster_first_address": "192.0.2.5",
-            "cluster_new_address": "192.0.2.6",
-            "cluster_first_reach": "127.0.0.1",
-            "cluster_new_reach": "127.0.0.1",
-            "cluster_api_host": "127.0.0.1",
-            "cluster_api_port": self.server.server_port,
-            "cluster_tcp_ports": self.tcp_ports,
-            "cluster_udp_ports": str(self.udp_port),
-            "cluster_probe_token": "test-token",
-            # The custom certificate is not installed, so the node's own is the one that is served.
-            "cluster_cert_files": [str(self.root / "pveproxy-ssl.pem"), str(self.root / "pve-ssl.pem")],
-            # As scripts/cluster.ts hands it over: data that Ansible never reads as a template.
-            "cluster_first_root_password": {"__ansible_unsafe": PASSWORD},
-            "cluster_reservations": {"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}, "192.0.2.6": {"macs": ["aa:bb:cc:00:00:02"]}},
-            "cluster_qdevice_host": "192.0.2.50",
-            "cluster_pbs_host_key": PBS_KEY,
-            # The production path: each node's connection comes from add_host, as scripts/cluster.ts hands it over.
-            "cluster_ssh": {"first": {"cluster_ssh_marker": "first"}, "new": {"cluster_ssh_marker": "new"}},
-        }
-        variables.update(extra)
-        (self.root / "vars.json").write_text(json.dumps(variables))
-        env = dict(
-            os.environ,
-            ANSIBLE_HOME=str(self.root / "home"),
-            ANSIBLE_LOCAL_TEMP=str(self.root / "tmp"),
-            ANSIBLE_NOCOLOR="1",
-            ANSIBLE_LOCALHOST_WARNING="False",
-            ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
-            ANSIBLE_HOST_KEY_CHECKING="False",
-            ANSIBLE_ASYNC_DIR=str(self.root / "async"),
-        )
-        return subprocess.run(
-            [ANSIBLE, "-i", str(inventory)] + (["-l", limit] if limit else []) + ["-e", f"@{self.root / 'vars.json'}", str(DEPLOY / playbook)],
-            env=env, capture_output=True, text=True, cwd=str(self.root), stdin=subprocess.DEVNULL,
-        )
+    def run_play(self, **extra):
+        return self.world.run("check", **extra)
 
     def calls(self, role):
-        path = self.nodes[role]["dir"] / "calls.jsonl"
-        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return self.world.calls(role)
 
     # Every command the check may run on a node. Anything else, a write included, is a call the check must not make.
     READ_ONLY_CALLS = {
@@ -235,12 +52,12 @@ class ClusterPlaybookTests(unittest.TestCase):
     }
 
     def node_files(self, role):
-        """Every file a node holds, as the stub environment keeps it, except the stubs' own bookkeeping."""
-        node_dir = self.nodes[role]["dir"]
+        """Every file a node holds, except the stand-in commands."""
+        node_dir = self.root / role
         return {
             str(path.relative_to(node_dir)): path.read_bytes()
             for path in sorted(node_dir.rglob("*"))
-            if path.is_file() and path.name not in ("calls.jsonl", "answers.json") and "bin" not in path.relative_to(node_dir).parts
+            if path.is_file() and "bin" not in path.relative_to(node_dir).parts
         }
 
     # The one ssh invocation the check may make on a node: the key exchange with the PBS VM, typed out from the
@@ -248,7 +65,7 @@ class ClusterPlaybookTests(unittest.TestCase):
     PBS_SSH = [
         "ssh", "-F", "/dev/null", "-p", "22", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes",
         "-o", "UserKnownHostsFile=/dev/null", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "VerifyHostKeyDNS=no",
-        "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "KnownHostsCommand=/bin/echo %H ssh-ed25519 " + PBS_KEY.split()[1],
+        "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "KnownHostsCommand=/bin/echo %H ssh-ed25519 " + KEYS["pbs"].split()[1],
         "-o", "PreferredAuthentications=none", "-o", "PubkeyAuthentication=no", "-o", "IdentityAgent=none", "-o", "LogLevel=DEBUG1",
         "root@192.0.2.50", "true",
     ]
@@ -267,17 +84,20 @@ class ClusterPlaybookTests(unittest.TestCase):
     # check ---------------------------------------------------------------------------------
 
     def test_the_check_passes_for_two_empty_nodes_prints_both_versions_and_changes_nothing(self):
-        before = {role: self.node_files(role) for role in self.nodes}
+        before = {role: self.node_files(role) for role in ("first", "new")}
         result = self.run_play()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("pve-next: pve-manager 9.3.1", result.stdout)
         self.assertIn("new node (pve-second): pve-manager 9.3.1", result.stdout)
         self.assertIn("pve-next is standalone", result.stdout)
-        for role in self.nodes:
+        for role in ("first", "new"):
             self.assert_changed_nothing(role, before)
+        # The stand-ins keep every write they are asked for, on the PBS VM's root key file too.
+        self.assertEqual((self.world.trace, self.world.grant_lines), ([], []))
+        self.assertEqual(self.calls("pbs"), [["systemctl", "is-active", "corosync-qnetd"], ["sshd", "-T", "-C", "user=root,host=192.0.2.5,addr=192.0.2.5"]])
 
     def test_the_check_refuses_a_new_node_with_a_guest(self):
-        self.nodes["new"]["answers"]["qm list"]["stdout"] += "       120 k8s-main             running    16384             128.00 4242\n"
+        self.world.answer("new", "qm list", {"stdout": "VMID NAME STATUS\n       120 k8s-main             running    16384             128.00 4242\n"})
         result = self.run_play()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("holds 1 guest(s) (qemu 120)", result.stdout)
@@ -300,29 +120,23 @@ class ClusterPlaybookTests(unittest.TestCase):
 
     # HOO-612 findings udp-cluster-host-exemption and scenario-coverage: the nodes are already one cluster whose
     # corosync holds the probed UDP port, so the port is excused only by the evidence of the play's real reads.
-    def two_node_cluster(self, mcastport, held_on="192.0.2.6", link_up=True, holder="corosync", running=None, answers=True):
+    def two_node_cluster(self, mcastport, held_on=NEW, link_up=True, holder="corosync", running=None, answers=True):
         """`mcastport` is what corosync.conf says; `running` (default the same) is what the daemon runs; `answers` False is a daemon that does not answer."""
         running = mcastport if running is None else running
-        conf = (
-            "totem {\n  cluster_name: home\n  config_version: 2\n  interface {\n    linknumber: 0\n"
-            f"    mcastport: {mcastport}\n  }}\n}}\nnodelist {{\n"
-            "  node {\n    name: pve-first\n    ring0_addr: 192.0.2.5\n  }\n"
-            "  node {\n    name: pve-second\n    ring0_addr: 192.0.2.6\n  }\n}\n"
-        )
-        for role, local, peer in (("first", "192.0.2.5", "192.0.2.6"), ("new", "192.0.2.6", "192.0.2.5")):
-            node = self.nodes[role]
-            node["corosync"].write_text(conf)
-            node["answers"]["pvecm status"] = {"stdout": "Quorate: Yes\n"}
-            node["answers"]["ss -H -lunp"] = {"stdout": f'UNCONN 0 0 {held_on if role == "new" else local}:{self.udp_port} 0.0.0.0:* users:(("{holder}",pid=811,fd=21))\n'}
-            node["answers"]["corosync-cmapctl runtime.config.totem.interface."] = {"stdout": f"runtime.config.totem.interface.0.mcastport (u16) = {running}\n" if answers else "", "rc": 0 if answers else 1}
-            node["answers"]["corosync-cfgtool -n"] = {"stdout": f"nodeid: 1 reachable\n   LINK: 0 udp ({local}->{peer}) enabled {'connected' if link_up else 'disconnected'} mtu: 1397\n"}
+        self.world.change(cluster={"name": "home", "version": 2, "members": ["first", "new"], "device": None}, udp_port=mcastport)
+        with locked_state(self.root) as state:
+            Machine(self.root, "first", state).write_corosync("first", "new")
+        for role, local, peer in (("first", FIRST, NEW), ("new", NEW, FIRST)):
+            self.world.answer(role, "ss", {"stdout": f'UNCONN 0 0 {held_on if role == "new" else local}:{self.udp_port} 0.0.0.0:* users:(("{holder}",pid=811,fd=21))\n'})
+            self.world.answer(role, "corosync-cmapctl", {"stdout": f"runtime.config.totem.interface.0.mcastport (u16) = {running}\n"} if answers else {"rc": 1})
+            self.world.answer(role, "corosync-cfgtool", {"stdout": f"nodeid: 1 reachable\n   LINK: 0 udp ({local}->{peer}) enabled {'connected' if link_up else 'disconnected'} mtu: 1397\n"})
         self.taken = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.taken.bind(("127.0.0.1", self.udp_port))
         self.addCleanup(self.taken.close)
 
     def test_a_port_corosync_holds_on_the_receiver_is_excused_when_its_link_on_that_port_is_connected(self):
         self.two_node_cluster(self.udp_port)
-        result = self.run_play()
+        result = self.run_play(cluster_udp_ports=str(self.udp_port))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("is held by corosync and was not probed", result.stdout)
 
@@ -330,14 +144,14 @@ class ClusterPlaybookTests(unittest.TestCase):
         for label, arguments in (("another process", {"holder": "nc"}), ("a disconnected link", {"link_up": False}), ("a socket on another address", {"held_on": "198.51.100.9"})):
             with self.subTest(label):
                 self.two_node_cluster(self.udp_port, **arguments)
-                result = self.run_play()
+                result = self.run_play(cluster_udp_ports=str(self.udp_port))
                 self.assertNotEqual(result.returncode, 0, label)
                 self.assertIn("does not reach from first to new", result.stdout, label)
                 self.taken.close()
 
     def test_a_corosync_that_places_its_link_on_another_port_than_the_busy_one_does_not_excuse_it(self):
         self.two_node_cluster(self.udp_port + 1)
-        result = self.run_play()
+        result = self.run_play(cluster_udp_ports=str(self.udp_port))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not reach from first to new", result.stdout)
         self.assertIn(f"UDP {self.udp_port + 1}, which the check does not probe", result.stdout)
@@ -350,7 +164,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         ):
             with self.subTest(label):
                 self.two_node_cluster(self.udp_port, **arguments)
-                result = self.run_play()
+                result = self.run_play(cluster_udp_ports=str(self.udp_port))
                 self.assertNotEqual(result.returncode, 0, label)
                 self.assertNotIn("is held by corosync and was not probed", result.stdout, label)
                 self.assertIn(shown, result.stdout, label)
@@ -362,19 +176,18 @@ class ClusterPlaybookTests(unittest.TestCase):
         other = self.root / "other.pem"
         subprocess.run(
             [OPENSSL, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=elsewhere", "-days", "2",
-             "-keyout", str(self.root / "key.pem"), "-out", str(other)],
+             "-keyout", str(self.root / "other-key.pem"), "-out", str(other)],
             check=True, capture_output=True,
         )
-        self.serve_api(other)
+        self.world.api.certificate, self.world.api.key = other, self.root / "other-key.pem"
         result = self.run_play()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("did not present pve-next's certificate", result.stdout)
-        self.assertEqual(FakeApi.logins, [])
+        self.assertEqual(self.world.api.logins, [])
 
     def test_a_connection_that_reaches_the_other_node_stops_the_check_before_anything_is_trusted(self):
         # Review finding: a delegated task kept the source host's ssh master, so a command could answer from the wrong node.
-        name = self.nodes["new"]["answers"]["hostname -s"]["stdout"]
-        self.nodes["new"]["answers"]["hostname -s"] = {"stdout": name, "after": {"hostname -s": {"stdout": "pve-first\n"}}}
+        self.world.answer("new", "hostname -s", {"stdout": "pve-second\n"}, {"stdout": "pve-next\n"})
         result = self.run_play()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("so its ssh connection is not its own", result.stdout)
@@ -395,11 +208,10 @@ class ClusterPlaybookTests(unittest.TestCase):
     def run_reach_with_a_lost_node(self, lost):
         """cluster-reach.yml for a direction between pve-next (local) and a node that no connection reaches; returns the run."""
         (self.root / "files").symlink_to(DEPLOY / "files")
-        node = self.nodes["first"]
         inventory = self.root / "reach-inventory.json"
         inventory.write_text(json.dumps({"all": {"hosts": {
             "first": {"ansible_connection": "local", "ansible_python_interpreter": sys.executable,
-                      "cluster_environment": {"PATH": f"{node['dir'] / 'bin'}:{os.environ['PATH']}", "STUB_CALLS": str(node["dir"] / "calls.jsonl"), "STUB_ANSWERS": str(node["dir"] / "answers.json")}},
+                      "cluster_environment": self.world.machine("first")["cluster_environment"]},
             "sender": {"ansible_connection": "ssh", "ansible_host": "127.0.0.1", "ansible_port": self.closed_port,
                        "ansible_ssh_common_args": "-o BatchMode=yes -o ConnectTimeout=3 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"},
         }}}))
@@ -519,8 +331,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         (work / "async").mkdir(exist_ok=True)
         if not (work / "files").exists():
             (work / "files").symlink_to(DEPLOY / "files")
-        node = self.nodes["first"]
-        environment = {"PATH": f"{node['dir'] / 'bin'}:{os.environ['PATH']}", "STUB_CALLS": str(work / "calls.jsonl"), "STUB_ANSWERS": str(node["dir"] / "answers.json")}
+        environment = self.world.machine("first")["cluster_environment"]
         inventory = work / "inventory.json"
         inventory.write_text(json.dumps({"all": {"hosts": {
             "first": {"ansible_connection": "local", "ansible_python_interpreter": sys.executable, "cluster_environment": environment},
@@ -603,27 +414,22 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.assertIn("the token t", result.stdout)
         self.assertIn(".ansible_async", result.stdout)
 
-
-
     # HOO-612 choice "Pin three verified keys": the PBS VM is trusted under the one key saved for it, from both nodes.
     def test_a_node_whose_key_exchange_with_the_pbs_vm_fails_the_pinned_key_refuses_the_cluster(self):
-        self.nodes["new"]["answers"]["ssh"] = {"stderr": "Host key verification failed.\n", "rc": 255}
+        self.world.answer("new", "ssh", {"stderr": "Host key verification failed.\n", "rc": 255})
         result = self.run_play()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("could not complete an SSH key exchange with the PBS VM", result.stdout)
 
-
-
-
     def test_a_node_that_cannot_reach_the_pbs_vm_refuses_the_cluster(self):
-        self.nodes["first"]["answers"]["ssh"] = {"stderr": "ssh: connect to host 192.0.2.50 port 22: Connection timed out\n", "rc": 255}
+        self.world.answer("first", "ssh", {"stderr": "ssh: connect to host 192.0.2.50 port 22: Connection timed out\n", "rc": 255})
         result = self.run_play()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("could not complete an SSH key exchange with the PBS VM", result.stdout)
 
     # HOO-612 finding pbs-preflight-authentication: a refusal without the key exchange is not an exchange.
     def test_a_permission_denied_that_came_before_any_key_exchange_does_not_verify_the_pbs_vm(self):
-        self.nodes["first"]["answers"]["ssh"] = {"stderr": "root@192.0.2.50: Permission denied (publickey,password).\n", "rc": 255}
+        self.world.answer("first", "ssh", {"stderr": "root@192.0.2.50: Permission denied (publickey,password).\n", "rc": 255})
         result = self.run_play()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("could not complete an SSH key exchange with the PBS VM", result.stdout)
@@ -637,7 +443,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         result = self.run_play(cluster_first_name="pve-elsewhere")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("reports the name", result.stdout)
-        self.assertEqual(FakeApi.logins, [])
+        self.assertEqual(self.world.api.logins, [])
 
 
 if __name__ == "__main__":

@@ -214,7 +214,7 @@ const secretNames = [
   "pbs/backup-password",
   "pbs/fingerprint",
   // The verified public host key of the PBS VM (ssh-ed25519 AAAA...), read at its console
-  // (apps/pve README, "Forming the cluster"). The cluster commands refuse any other key.
+  // (apps/pve README, "Joining the cluster"). The cluster commands refuse any other key.
   "pbs/ssh-host-key",
   "andrew-mbp/public-key",
   "pve-nas-iso/username",

@@ -4,8 +4,9 @@
 # it (cluster_pbs_host_key). ssh-keyscan would only copy the key text the endpoint advertises, which
 # any machine can do. No credential is offered: authentication is switched off, so a verified endpoint
 # ends in "Permission denied" after the log shows the server's host key and OpenSSH matching it, and a wrong one in "Host key verification failed". A denied connection ends the same way without those lines.
-# The vote itself, corosync-qnetd on that VM, is set up in the later join step, so its port is
-# not tested here. Changes nothing.
+# Then what the join needs from that VM is read: its vote port from each node, and over the VM's own
+# login (cluster_pbs_login, pinned to the same key) that corosync-qnetd runs, that the account can use
+# sudo, and that root may log in with a key. Changes nothing.
 - name: Require the address and the verified host key of the PBS VM
   ansible.builtin.assert:
     that:
@@ -62,8 +63,82 @@
   check_mode: false
   run_once: true
 
+- name: Test the vote port of the PBS VM from each node
+  ansible.builtin.wait_for:
+    host: "{{ cluster_qdevice_reach }}"
+    port: "{{ cluster_qdevice_port }}"
+    timeout: 5
+  delegate_to: "{{ item }}"
+  loop:
+    - "{{ cluster_first_host }}"
+    - "{{ cluster_new_host }}"
+  register: cluster_witness_port
+  ignore_errors: true
+  changed_when: false
+  check_mode: false
+  run_once: true
+
+- name: Keep whether both nodes talk to the machine the key was saved for
+  ansible.builtin.set_fact:
+    cluster_witness_verified: "{{ cluster_witness_keys.results | pve_pinned_handshake(cluster_pbs_host_key, [cluster_first_host, cluster_new_host]) }}"
+  run_once: true
+
+- name: Give the PBS VM its own ssh connection
+  ansible.builtin.add_host:
+    name: "{{ cluster_qdevice_host }}"
+  args: "{{ cluster_pbs_login | combine({'ansible_password': cluster_pbs_password}) }}"
+  no_log: true
+  changed_when: false
+  when: cluster_witness_verified
+  run_once: true
+
+# run_once makes a host that cannot be reached end the play even under ignore_unreachable, unless
+# ignore_errors is set too; the judge names a login that failed beside every other reason.
+- name: Read the vote service on the PBS VM
+  ansible.builtin.command: systemctl is-active corosync-qnetd
+  delegate_to: "{{ cluster_qdevice_host }}"
+  become: true
+  environment: "{{ hostvars[cluster_qdevice_host].cluster_environment | default({}) }}"
+  register: cluster_pbs_service
+  ignore_unreachable: true
+  ignore_errors: true
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: cluster_witness_verified
+  run_once: true
+
+# sshd's effective settings for exactly the login the setup makes: root, from pve-next's address.
+- name: Read whether root may log in to the PBS VM with a key
+  ansible.builtin.command:
+    argv:
+      [
+        "{{ cluster_sshd }}",
+        -T,
+        -C,
+        "user=root,host={{ cluster_first_address }},addr={{ cluster_first_address }}",
+      ]
+  delegate_to: "{{ cluster_qdevice_host }}"
+  become: true
+  environment: "{{ hostvars[cluster_qdevice_host].cluster_environment | default({}) }}"
+  register: cluster_pbs_sshd
+  ignore_unreachable: true
+  ignore_errors: true
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: cluster_witness_verified
+  run_once: true
+
 - name: Keep what it showed
   ansible.builtin.set_fact:
     cluster_witness:
-      keys_agree: "{{ cluster_witness_keys.results | pve_pinned_handshake(cluster_pbs_host_key, [cluster_first_host, cluster_new_host]) }}"
+      endpoint: "{{ cluster_qdevice_host }}:{{ cluster_qdevice_port }}"
+      keys_agree: "{{ cluster_witness_verified }}"
+      closed_from: "{{ cluster_witness_port.results | selectattr('failed', 'true') | map(attribute='item') | list }}"
+      # is-active prints one word whatever the state; without a login or sudo there is no output.
+      login: "{{ cluster_pbs_service.stdout | default('') | trim | length > 0 }}"
+      login_error: "{{ cluster_pbs_service.msg | default('') | trim }}"
+      service: "{{ cluster_pbs_service.stdout | default('') | trim == 'active' }}"
+      root_keys: "{{ cluster_pbs_sshd.stdout_lines | default([]) | pve_root_key_login }}"
   run_once: true

@@ -1,0 +1,73 @@
+---
+# The PBS VM as the third vote of the Proxmox VE cluster (apps/pve): corosync-qnetd, open to the two
+# nodes only. Run by scripts/deploy-qdevice.ts, apart from deploy.yml, so preparing the vote changes
+# nothing else on the VM. See README.md#third-vote-of-the-proxmox-cluster.
+- name: Prepare the PBS VM to hold the cluster's third vote
+  hosts: all
+  become: yes
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: no
+  connection: ssh
+  vars:
+    pbs_qdevice_port: 5403
+    # The marker of the key a cluster join lets in for its setup (apps/pve/src/deploy/vars/cluster.yml).
+    pbs_qdevice_grant_marker: home-ops-cluster-setup
+    pbs_root_authorized_keys: /root/.ssh/authorized_keys
+
+  tasks:
+    - name: Install corosync-qnetd
+      ansible.builtin.apt:
+        name: corosync-qnetd
+        state: present
+        update_cache: yes
+
+    - name: Open the vote port to each node
+      ufw:
+        rule: allow
+        port: "{{ pbs_qdevice_port }}"
+        proto: tcp
+        from_ip: "{{ item }}"
+        comment: Proxmox cluster vote (corosync-qnetd)
+      loop: "{{ pbs_qdevice_nodes }}"
+
+    - name: Have corosync-qnetd running now and after a restart
+      ansible.builtin.systemd:
+        name: corosync-qnetd
+        enabled: yes
+        state: started
+
+    # started is systemd's answer; the port shows that the service took it.
+    - name: Wait until the vote port answers
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ pbs_qdevice_port }}"
+        timeout: 30
+
+    - name: Take away a setup key a cluster join left behind
+      ansible.builtin.lineinfile:
+        path: "{{ pbs_root_authorized_keys }}"
+        regexp: "\\s{{ pbs_qdevice_grant_marker }}$"
+        state: absent
+
+    - name: See whether root has a key file
+      ansible.builtin.stat:
+        path: "{{ pbs_root_authorized_keys }}"
+      register: pbs_root_keys
+
+    # Status 1 is grep's answer for a file it read without finding the marker; 2 is a file it could not read.
+    - name: Read that no setup key is left
+      ansible.builtin.command:
+        argv:
+          [
+            grep,
+            -F,
+            -q,
+            -e,
+            "{{ pbs_qdevice_grant_marker }}",
+            "{{ pbs_root_authorized_keys }}",
+          ]
+      register: pbs_grant_left
+      changed_when: false
+      failed_when: pbs_grant_left.rc != 1
+      when: pbs_root_keys.stat.exists

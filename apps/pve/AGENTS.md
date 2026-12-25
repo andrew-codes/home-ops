@@ -1,4 +1,4 @@
-This project configures `pve-next`, the physical Proxmox VE 9.3 hypervisor - the machine every VM and container in the home lab runs on once it replaces the old host - and, with `PVE_NODE` set (`yarn nx run pve:deploy`, `deploy-observability`, `deploy-metrics`), any other Proxmox VE 9.x node, and checks that the two can form a cluster (`cluster-check`; the join is a later step). Read [README.md](README.md) before changing anything here.
+This project configures `pve-next`, the physical Proxmox VE 9.3 hypervisor - the machine every VM and container in the home lab runs on once it replaces the old host - and, with `PVE_NODE` set (`yarn nx run pve:deploy`, `deploy-observability`, `deploy-metrics`), any other Proxmox VE 9.x node, and forms the cluster of the two with the PBS VM as the third vote (`cluster-check`, `cluster-join`). Read [README.md](README.md) before changing anything here.
 
 # Never Run `yarn nx run pve:deploy` From An Agent Session
 
@@ -15,9 +15,15 @@ ansible-playbook --syntax-check src/deploy/index.yml
 
 `pve` is excluded from `yarn deploy/all` in the root `package.json` for the same reason `andrew-mbp`, `dorri-mbp` and `gaming-pc` are - this is a one-at-a-time, manually supervised deploy, not a fleet target.
 
-# Never Run `yarn nx run pve:cluster-check` From An Agent Session
+# Never Run `yarn nx run pve:cluster-check` Or `pve:cluster-join` From An Agent Session
 
-`cluster-check` only reads, but it logs in to both nodes, the router and 1Password, so the captain supervises it, with `PVE_NODE` naming the new node's 1Password item and `unifi:node-address-apply` before it. The cluster is not formed by this project yet: the join and the PBS third vote are a later step, so add no join, create, qdevice or PBS-grant code to the check. Every connection of the check is pinned to a host key the captain saved in 1Password (`ssh-host-key` of `pve-next`, the new node and `pbs`), and the router read to the certificate fingerprint saved as `unifi/tls-fingerprint`; never read a key or a fingerprint from the network to trust it. HA stays off: add no `ha-manager` resource. The README's [Checking the cluster](README.md#checking-the-cluster) has the order and every refusal.
+Both log in to both nodes, the PBS VM, the router and 1Password, and `cluster-join` writes to all three machines, so the captain supervises them, after `unifi:node-address-apply` and `pbs:deploy-qdevice`. The README's [Joining the cluster](README.md#joining-the-cluster) has the order and [Going back](README.md#going-back) the undo. Before you change either, keep to these:
+
+- Every connection is pinned to a host key the captain saved in 1Password (`ssh-host-key` of `pve-next`, the new node and `pbs`), and the router read to the certificate fingerprint saved as `unifi/tls-fingerprint`. Never read a key or a fingerprint from the network to trust it.
+- A reason to refuse belongs in the judge (`pve_cluster_problems`), before the first write. The order of the writes is stated in `tests/join_order_spec.py`; change the rule there first, and add a break to `tests/test_join_order.py` that shows the replay catches it.
+- `pvecm` can exit 0 after it aborted, so read the cluster's state instead of trusting its status.
+- `pve-next`'s root key is let in to the PBS VM only for the setup of the vote and with an end time. Every way out of `scripts/cluster.ts` goes through `cluster-revoke.yml`.
+- HA stays off: add no `ha-manager` resource.
 
 # Settings Only pve-next Has Live In `vars/nodes/pve-next.yml`
 

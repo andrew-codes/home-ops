@@ -2,6 +2,9 @@
 # Settings of cluster.yml that are not secrets. scripts/cluster.ts passes the addresses
 # and secrets from 1Password and the per-run choices (the cluster name).
 
+# check reads and judges; join also forms the cluster, once the same judgement found no problem.
+cluster_mode: check
+
 # The cluster's name cannot be changed after pvecm create.
 cluster_name: home
 
@@ -18,6 +21,7 @@ cluster_new_address: "{{ cluster_new_host }}"
 # Where the probes of tasks/cluster-reach.yml send to; only the tests differ from the addresses above.
 cluster_first_reach: "{{ cluster_first_address }}"
 cluster_new_reach: "{{ cluster_new_address }}"
+cluster_qdevice_reach: "{{ cluster_qdevice_host }}"
 cluster_api_host: "{{ cluster_first_address }}"
 cluster_api_port: 8006
 
@@ -31,14 +35,48 @@ cluster_cert_files:
 
 cluster_restrict_local_lvm: false
 
+# The third vote: corosync-qnetd on the PBS VM (resources/pbs, pbs:deploy-qdevice).
+cluster_qdevice_port: 5403
+cluster_sshd: /usr/sbin/sshd
+# What a setup of the third vote leaves on a node; `pvecm qdevice remove` removes the same folder.
+cluster_qdevice_state_dir: /etc/corosync/qdevice
+
+# pve-next's root key logs in to the PBS VM only while pvecm sets up the third vote: the line carries
+# this marker and stops working by itself after this long. resources/pbs/scripts/qdevice.yml removes
+# lines with the same marker.
+cluster_grant_marker: home-ops-cluster-setup
+cluster_grant_minutes: 15
+cluster_root_public_key: /root/.ssh/id_rsa.pub
+cluster_pbs_authorized_keys: /root/.ssh/authorized_keys
+
+# What each node had before it was in the cluster (files/pve-cluster-baseline.py), for "Going back".
+cluster_baseline_dir: /root/home-ops-cluster-baseline
+# How long pvecm add and pvecm qdevice setup may take, in seconds, and how often a wait looks again.
+cluster_command_timeout: 300
+cluster_wait_retries: 60
+cluster_wait_delay: 2
+
+# Held on a node while pvecm add or pvecm qdevice setup runs there.
+cluster_lock_file: /run/home-ops-cluster.lock
+cluster_members_file: /etc/pve/.members
+cluster_authorized_keys_file: /etc/pve/priv/authorized_keys
+cluster_nodes_dir: /etc/pve/nodes
+cluster_ssh_config_dir: /etc/ssh/ssh_config.d
+# The program pvecm itself starts for a member (PVE::SSHInfo).
+cluster_member_ssh: /usr/bin/ssh
+# What pve-next brings to the cluster and the new node must be able to use: the two storages and
+# the key its backups are encrypted with (vars/pve-next.yml, tasks/storage-pbs.yml).
+cluster_expected_storages: [nas-iso, pbs-nas]
+cluster_backup_key_file: /etc/pve/priv/storage/pbs-nas.enc
+
 # Where the tasks read from and write to. Only the tests change these, to point at fake files.
 # cluster_environment and cluster_facts_args are host variables with no default here: a play's
 # vars_files would override the inventory's value.
 cluster_helper_python: /usr/bin/python3
 
-# What the node-reading task runs; cluster_facts_args is a host variable (see above).
-cluster_facts_argv: >-
+# What reads a node; cluster_facts_args is a host variable (see above).
+cluster_facts_command: >-
   {{ [cluster_helper_python, '-c', lookup('ansible.builtin.file', 'files/pve-cluster-facts.py'),
-      '--bridge', cluster_bridge, '--thin-pool', cluster_thin_pool]
-     + (cluster_cert_files | map('regex_replace', '^', '--cert=') | list)
-     + (cluster_facts_args | default([])) }}
+      '--bridge', cluster_bridge, '--thin-pool', cluster_thin_pool, '--baseline', cluster_baseline_dir]
+     + (cluster_cert_files | map('regex_replace', '^', '--cert=') | list) }}
+cluster_facts_argv: "{{ cluster_facts_command + (cluster_facts_args | default([])) }}"

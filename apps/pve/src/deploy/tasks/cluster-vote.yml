@@ -1,0 +1,96 @@
+---
+# The third vote, for a cluster whose configuration names no witness and whose nodes run none.
+# pvecm qdevice setup logs in to the PBS VM as root with pve-next's root key. That key is let in here,
+# from pve-next's address only and with an end time sshd itself enforces on the PBS VM's own clock, and
+# taken away by cluster-revoke.yml, which scripts/cluster.ts runs however this play ends.
+
+# A setup that stopped before it wrote the configuration leaves its certificates, and pvecm refuses
+# to start over them. This is what `pvecm qdevice remove` runs on each node.
+- name: Remove the certificates an unfinished setup left
+  ansible.builtin.command: "rm -rf {{ cluster_qdevice_state_dir }}"
+  delegate_to: "{{ item }}"
+  environment: "{{ hostvars[item].cluster_environment | default({}) }}"
+  loop: "{{ cluster_both }}"
+  when: hostvars[item].cluster_facts.qdevice.store
+
+- name: Read the root key of pve-next
+  ansible.builtin.command: "cat {{ cluster_root_public_key }}"
+  register: cluster_root_key
+  changed_when: false
+
+- name: Let the key in to the PBS VM for the setup
+  delegate_to: "{{ cluster_qdevice_host }}"
+  become: true
+  environment: "{{ hostvars[cluster_qdevice_host].cluster_environment | default({}) }}"
+  block:
+    - name: Read the PBS VM's clock for the end of the grant
+      ansible.builtin.command: "date -u -d '+{{ cluster_grant_minutes }} minutes' +%Y%m%d%H%M%SZ"
+      register: cluster_grant_end
+      changed_when: false
+      failed_when: cluster_grant_end.rc != 0 or cluster_grant_end.stdout is not match('^[0-9]{14}Z$')
+
+    - name: Remove an earlier grant
+      ansible.builtin.lineinfile:
+        path: "{{ cluster_pbs_authorized_keys }}"
+        regexp: "\\s{{ cluster_grant_marker }}$"
+        state: absent
+
+    - name: Have root's key folder
+      ansible.builtin.file:
+        path: "{{ cluster_pbs_authorized_keys | dirname }}"
+        state: directory
+        mode: "0700"
+
+    - name: Add the grant
+      ansible.builtin.lineinfile:
+        path: "{{ cluster_pbs_authorized_keys }}"
+        line: >-
+          restrict,from="{{ cluster_first_address }}",expiry-time="{{ cluster_grant_end.stdout }}" {{ cluster_root_key.stdout.split()[:2] | join(' ') }} {{ cluster_grant_marker }}
+        create: true
+        mode: "0600"
+
+# The lock is the one pvecm add takes in tasks/cluster-form.yml, for the same reason.
+- name: Set up the third vote with every connection held to its saved host key
+  ansible.builtin.command:
+    argv:
+      - flock
+      - -n
+      - -E
+      - "75"
+      - "{{ cluster_lock_file }}"
+      - "{{ cluster_helper_python }}"
+      - -c
+      - "{{ lookup('ansible.builtin.file', 'files/pve-cluster-qdevice.py') }}"
+    stdin: "{{ cluster_vote_settings | to_json }}"
+  vars:
+    cluster_vote_settings:
+      witness:
+        {
+          address: "{{ cluster_qdevice_host }}",
+          key: "{{ cluster_pbs_host_key }}",
+        }
+      members:
+        - {
+            name: "{{ cluster_facts.hostname }}",
+            address: "{{ cluster_first_address }}",
+            key: "{{ cluster_first_host_key }}",
+          }
+        - {
+            name: "{{ cluster_new_facts.hostname }}",
+            address: "{{ cluster_new_address }}",
+            key: "{{ cluster_new_host_key }}",
+          }
+      config_dir: "{{ cluster_ssh_config_dir }}"
+      nodes_dir: "{{ cluster_nodes_dir }}"
+      member_ssh: "{{ cluster_member_ssh }}"
+      timeout: "{{ cluster_command_timeout }}"
+  register: cluster_vote_run
+  failed_when: false
+  ignore_unreachable: true
+
+- name: Fail when the third vote was not set up
+  ansible.builtin.fail:
+    msg: >-
+      The two nodes are one cluster, but the third vote was not set up. {{ (cluster_vote_run | pve_helper_result).message }}
+      Until it is, the cluster needs both nodes running. Run the join again: it finishes the vote, or names what to undo first.
+  when: not (cluster_vote_run | pve_helper_result).ok

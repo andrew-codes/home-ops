@@ -18,7 +18,8 @@
           "ansible-playbook --syntax-check src/deploy/metrics.yml </dev/null",
           "ansible-playbook --syntax-check src/deploy/observability.yml </dev/null",
           "ansible-playbook --syntax-check src/deploy/guest-observability.yml </dev/null",
-          "ansible-playbook --syntax-check src/deploy/cluster.yml -i a,b, -e cluster_first_host=a -e cluster_new_host=b </dev/null"
+          "ansible-playbook --syntax-check src/deploy/cluster.yml -i a,b, -e cluster_first_host=a -e cluster_new_host=b </dev/null",
+          "ansible-playbook --syntax-check src/deploy/cluster-revoke.yml -i a, </dev/null"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"
@@ -117,6 +118,15 @@
         "module": "scripts/cluster.ts",
         "cwd": "{projectRoot}",
         "mode": "check"
+      }
+    },
+    "cluster-join": {
+      "executor": "@ha/nx-executors:invoke",
+      "dependsOn": ["^prepare", "prepare"],
+      "options": {
+        "module": "scripts/cluster.ts",
+        "cwd": "{projectRoot}",
+        "mode": "join"
       }
     }
   },

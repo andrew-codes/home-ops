@@ -834,7 +834,31 @@ const withSshPublicKeyIdentities = async <T>(
   }
 }
 
+/**
+ * A password login to `destination` (user@host) that sends the password only to the machine holding
+ * `hostKey`. `use` gets Ansible's ssh options for runPlaybook's vars; the password itself goes in its
+ * secretVars as ansible_password. The connections share a socket in a private directory, so no
+ * connection another run opened without the key is reused. Ansible hands the password to ssh through
+ * sshpass and a pipe: its default since ansible-core 2.19 puts it in a /dev/shm segment, which a run
+ * ended by kill -9 leaves there until the computer restarts.
+ */
+const withPinnedPasswordLogin = async <T>(
+  destination: string,
+  hostKey: string,
+  use: (ansibleVars: Record<string, string>) => Promise<T>,
+): Promise<T> =>
+  withSshPublicKeyIdentities(
+    [],
+    "password",
+    async (select) => {
+      const { ansibleVars } = await select(async () => false)
+      return use({ ...ansibleVars, ansible_ssh_password_mechanism: "sshpass" })
+    },
+    { destination, hostKey },
+  )
+
 export {
+  withPinnedPasswordLogin,
   parseHostKey,
   probeSshLogin,
   ansibleKeyList,

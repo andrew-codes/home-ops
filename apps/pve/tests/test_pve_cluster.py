@@ -74,6 +74,16 @@ totem {
 """
 
 
+# What `pvesh get /storage --output-format json` shows on a fresh installation.
+LOCAL = {"storage": "local", "type": "dir", "path": "/var/lib/vz", "content": "iso,vztmpl,backup", "digest": "d1"}
+LOCAL_LVM = {"storage": "local-lvm", "type": "lvmthin", "vgname": "pve", "thinpool": "data", "content": "rootdir,images", "digest": "d1"}
+NO_WITNESS = {"status": "absent", "endpoint": None, "state": None, "store": False}
+ENDPOINT = "192.0.2.50:5403"
+CONNECTED = {"status": "running", "endpoint": ENDPOINT, "state": "Connected", "store": True}
+# The PBS VM as pbs:deploy-qdevice leaves it.
+READY_WITNESS = {"endpoint": ENDPOINT, "keys_agree": True, "closed_from": [], "login": True, "login_error": "", "service": True, "root_keys": True}
+
+
 def facts(name, address, **override):
     base = {
         "hostname": name,
@@ -84,6 +94,9 @@ def facts(name, address, **override):
         "bridge": {"method": "dhcp", "address": address, "mac": "aa:bb:cc:00:00:01"},
         "thin_pool": True,
         "fingerprint": "AA:BB",
+        "storages": [LOCAL, LOCAL_LVM],
+        "baseline": True,
+        "qdevice": NO_WITNESS,
     }
     base.update(override)
     return base
@@ -101,7 +114,6 @@ def settings(**override):
         "udp_expected": list(range(5405, 5413)),
         "witness": None,
         "expected_names": None,
-        "storages": None,
         "controller_certs": None,
         "api_peer": True,
         "peer_certs": None,
@@ -137,6 +149,14 @@ class ClusterProblemTests(unittest.TestCase):
         busy = facts("node-b", "192.0.2.6", guests=[{"type": "lxc", "id": "100"}], bridge={"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"})
         (problem,) = self.problems(new=busy)
         self.assertIn("holds 1 guest(s) (lxc 100)", problem)
+
+    # Only a join replaces /etc/pve, so a guest of a node that joined is no reason to refuse the next run.
+    def test_a_guest_on_the_new_node_is_accepted_once_it_is_a_member(self):
+        member = in_cluster("node-a", "node-b")
+        guest = [{"type": "qemu", "id": "120"}]
+        self.assertEqual(self.problems(node_a(corosync=member), node_b(corosync=member, guests=guest)), [])
+        half = self.problems(node_a(corosync=in_cluster("node-a")), node_b(guests=guest))
+        self.assertIn("holds 1 guest(s) (qemu 120)", half[0])
 
     def test_a_corosync_conf_on_the_new_node_is_accepted_only_as_a_member_of_this_two_node_cluster(self):
         in_cluster = {"present": True, "cluster_name": "home", "config_version": 2, "link_ports": {"0": 5405}, "runtime_link_ports": {"0": 5405}, "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}, {"name": "node-b", "address": "192.0.2.6", "votes": 1}]}
@@ -332,8 +352,8 @@ class ClusterProblemTests(unittest.TestCase):
 
     # HOO-612 choice "Pin three verified keys": the PBS VM is the machine whose key was verified.
     def test_the_pbs_vm_must_show_the_verified_key_to_both_nodes(self):
-        self.assertEqual(self.problems(witness={"keys_agree": True}), [])
-        (problem,) = self.problems(witness={"keys_agree": False})
+        self.assertEqual(self.problems(witness=READY_WITNESS), [])
+        (problem,) = self.problems(witness=dict(READY_WITNESS, keys_agree=False, login=False, service=False, root_keys=False))
         self.assertIn("pbs/ssh-host-key", problem)
 
     # HOO-612 finding pbs-preflight-authentication: only a completed, pinned key exchange from each distinct node counts.
@@ -393,13 +413,6 @@ class ClusterProblemTests(unittest.TestCase):
         self.assertEqual(CLUSTER.pve_reach_unproven(reach), [])
 
 
-
-
-
-
-
-
-
     def test_a_dhcp_address_without_a_reservation_is_refused(self):
         (problem,) = self.problems(reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}})
         self.assertIn("no DHCP reservation", problem)
@@ -437,6 +450,151 @@ class ClusterProblemTests(unittest.TestCase):
         self.assertEqual(len(self.problems(new=busy, api_login=False)), 3)
 
 
+def node_a(**override):
+    return facts("node-a", "192.0.2.5", **override)
+
+
+def node_b(**override):
+    return facts("node-b", "192.0.2.6", **dict({"bridge": {"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"}}, **override))
+
+
+def in_cluster(*names, device=None):
+    nodes = [{"name": name, "address": {"node-a": "192.0.2.5", "node-b": "192.0.2.6"}[name], "votes": 1} for name in names]
+    return {"present": True, "cluster_name": "home", "config_version": 2, "link_ports": {"0": 5405}, "runtime_link_ports": {"0": 5405}, "nodes": nodes, "device": device}
+
+
+WITNESS_DEVICE = {"model": "net", "host": "192.0.2.50"}
+
+
+class JoinProblemTests(unittest.TestCase):
+    """What the join needs beyond two nodes that can reach each other."""
+
+    def problems(self, first=None, new=None, **override):
+        return CLUSTER.pve_cluster_problems(first or node_a(), new or node_b(), settings(**override))
+
+    # Each thing the PBS VM lacks is its own sentence.
+    def test_each_thing_the_pbs_vm_lacks_is_refused_by_name(self):
+        for lacking, shown in (
+            ({"closed_from": ["node-b"]}, "vote port (TCP 5403) does not answer node-b"),
+            ({"login": False, "login_error": "Missing sudo password"}, "could not be logged in to with the account and password from 1Password"),
+            ({"service": False}, "corosync-qnetd is not running on the PBS VM"),
+            ({"root_keys": False}, "does not let root log in with a key"),
+        ):
+            with self.subTest(lacking=lacking):
+                (problem,) = self.problems(witness=dict(READY_WITNESS, **lacking))
+                self.assertIn(shown, problem)
+
+    def test_root_may_log_in_with_a_key_only_when_sshd_allows_both(self):
+        keys = "pubkeyauthentication yes"
+        for lines, allowed in (
+            (["permitrootlogin without-password", keys], True),
+            (["permitrootlogin prohibit-password", keys], True),
+            (["permitrootlogin yes", keys], True),
+            (["permitrootlogin forced-commands-only", keys], False),
+            (["permitrootlogin no", keys], False),
+            (["permitrootlogin yes", "pubkeyauthentication no"], False),
+            ([], False),
+        ):
+            with self.subTest(lines):
+                self.assertEqual(CLUSTER.pve_root_key_login(lines), allowed)
+
+    # Absent, stopped, unreadable and a witness elsewhere are different answers.
+    def test_the_third_vote_is_set_up_kept_or_refused_from_both_nodes_together(self):
+        stopped, unknown = dict(NO_WITNESS, status="stopped"), dict(NO_WITNESS, status="unknown")
+        connecting, elsewhere = dict(CONNECTED, state="Connecting"), dict(CONNECTED, endpoint="198.51.100.9:5403")
+        plain, voting = in_cluster("node-a", "node-b"), in_cluster("node-a", "node-b", device=WITNESS_DEVICE)
+        for corosync, first, new, action in (
+            (plain, NO_WITNESS, NO_WITNESS, "setup"),
+            (plain, stopped, stopped, "setup"),
+            (plain, unknown, stopped, "refuse"),
+            (plain, stopped, CONNECTED, "refuse"),
+            (voting, CONNECTED, CONNECTED, "keep"),
+            (voting, CONNECTED, stopped, "refuse"),
+            (voting, CONNECTED, connecting, "refuse"),
+            (voting, CONNECTED, elsewhere, "refuse"),
+            (voting, stopped, stopped, "refuse"),
+            (in_cluster("node-a", "node-b", device={"model": "net", "host": "198.51.100.9"}), CONNECTED, CONNECTED, "refuse"),
+        ):
+            with self.subTest(corosync=corosync["device"], first=first["status"], new=new["state"]):
+                plan = CLUSTER.pve_qdevice_plan(node_a(corosync=corosync, qdevice=first), node_b(corosync=corosync, qdevice=new), ENDPOINT)
+                self.assertEqual((plan["action"], bool(plan["reason"])), (action, action == "refuse"))
+
+    # The two states the join cannot finish name the way back.
+    def test_a_node_added_but_never_joined_is_refused_alone_with_the_way_back(self):
+        half = node_a(corosync=in_cluster("node-a", "node-b"))
+        (problem,) = self.problems(half, node_b(pve_manager="8.4.1"), api_login=False)
+        self.assertIn('Take node-b off pve-next again (README, "Going back", "The new node was added but never joined")', problem)
+
+    def test_a_cluster_on_pve_next_whose_state_before_it_was_never_saved_is_refused(self):
+        (problem,) = self.problems(node_a(corosync=in_cluster("node-a"), baseline=False))
+        self.assertIn("what it had before is not saved", problem)
+        self.assertEqual(self.problems(node_a(corosync=in_cluster("node-a"))), [])
+
+    # Settings count in both directions, and only a difference in effect counts.
+    def test_a_setting_that_only_one_of_two_storages_has_is_a_difference_in_either_direction(self):
+        plain, quota = dict(LOCAL, digest="d2"), dict(LOCAL, **{"prune-backups": "keep-last=3"})
+        self.assertEqual(CLUSTER.pve_storage_differences(plain, quota), ["prune-backups"])
+        self.assertEqual(CLUSTER.pve_storage_differences(quota, plain), ["prune-backups"])
+        spelled_out = dict(LOCAL, content="backup,iso,vztmpl", shared=0, disable=False, **{"prune-backups": "keep-all=1"})
+        self.assertEqual(CLUSTER.pve_storage_differences(LOCAL, spelled_out), [])
+
+    def test_a_storage_of_the_new_node_that_the_join_would_lose_is_refused(self):
+        cases = {
+            "it differs from the cluster's": ({"new": [LOCAL, dict(LOCAL, storage="tank", path="/tank")], "first": [LOCAL, dict(LOCAL, storage="tank", path="/other")]}, "they differ in path"),
+            "the cluster keeps it from this node": ({"new": [LOCAL, dict(LOCAL, storage="tank")], "first": [LOCAL, dict(LOCAL, storage="tank", nodes="node-a")]}, "restricts its storage tank to node-a"),
+            "it is no directory": ({"new": [LOCAL, {"storage": "zfs", "type": "zfspool", "pool": "tank"}], "first": [LOCAL]}, "of type zfspool, which the join cannot put back"),
+            "it has a setting pvesm would not take": ({"new": [LOCAL, dict(LOCAL, storage="tank", novel="1")], "first": [LOCAL]}, "has the setting novel"),
+        }
+        for label, (storages, shown) in cases.items():
+            with self.subTest(label):
+                (problem,) = self.problems(node_a(storages=storages["first"]), node_b(storages=storages["new"]))
+                self.assertIn(shown, problem)
+
+    def test_local_gives_way_to_the_clusters_only_on_a_node_with_the_thin_pool(self):
+        first = node_a(storages=[dict(LOCAL, content="iso"), LOCAL_LVM])
+        self.assertEqual(self.problems(first), [])
+        self.assertEqual(CLUSTER.pve_storages_replaced(first, node_b()), [{"storage": "local", "settings": ["content"]}])
+        flat = node_b(storages=[LOCAL], thin_pool=False)
+        (problem,) = self.problems(first, flat, restrict_local_lvm=True)
+        self.assertIn("storage local is not the cluster's storage of that name: they differ in content", problem)
+
+    def test_an_own_storage_goes_back_with_every_setting_for_that_node_alone_and_is_compared_after(self):
+        own = [LOCAL, dict(LOCAL, storage="tank", path="/tank", mkdir=0, **{"prune-backups": "keep-last=3"})]
+        (entry,) = CLUSTER.pve_storages_to_restore(own, [LOCAL, LOCAL_LVM])
+        self.assertEqual(
+            CLUSTER.pve_storage_add_args(entry, "node-b"),
+            ["pvesm", "add", "dir", "tank", "--path", "/tank", "--content", "iso,vztmpl,backup", "--prune-backups", "keep-last=3", "--mkdir", "0", "--nodes", "node-b"],
+        )
+        back = dict(own[1], nodes="node-b")
+        self.assertEqual(CLUSTER.pve_storages_back_problems(own, [LOCAL, back], "node-b"), [])
+        for now, shown in (([LOCAL], ["tank is missing"]), ([LOCAL, dict(back, nodes="node-a")], ["tank is restricted to node-a"]), ([LOCAL, dict(back, shared=1)], ["tank differs in shared"])):
+            self.assertEqual(CLUSTER.pve_storages_back_problems(own, now, "node-b"), shown)
+
+    def test_a_storage_counts_as_usable_only_when_the_node_lists_it_active(self):
+        shown = json.dumps([{"storage": "nas-iso", "active": 1}, {"storage": "pbs-nas", "active": 0}])
+        self.assertEqual(CLUSTER.pve_inactive_storages(shown, ["nas-iso", "pbs-nas", "tank"]), ["pbs-nas", "tank"])
+        self.assertEqual(CLUSTER.pve_inactive_storages("no json", ["nas-iso"]), ["nas-iso"])
+
+    def test_the_cluster_file_system_is_ready_only_with_exactly_the_wanted_nodes_online_and_quorate(self):
+        def shown(quorate=1, online=1, name="home"):
+            return json.dumps({"cluster": {"name": name, "quorate": quorate}, "nodelist": {"node-a": {"online": 1}, "node-b": {"online": online}}})
+
+        both = ["node-a", "node-b"]
+        self.assertTrue(CLUSTER.pve_members_ready(shown(), "home", both))
+        for text, wanted in ((shown(quorate=0), both), (shown(online=0), both), (shown(name="other"), both), (shown(), ["node-a"]), ('{"nodename": "node-a"}', ["node-a"]), ("", both)):
+            self.assertFalse(CLUSTER.pve_members_ready(text, "home", wanted), text)
+
+    def test_the_votes_are_read_from_what_pvecm_status_prints(self):
+        shown = "Cluster information\n-------------------\nName:             home\n\nVotequorum information\n----------------------\nExpected votes:   3\nHighest expected: 3\nTotal votes:      3\nQuorum:           2\nFlags:            Quorate Qdevice \n\nNodes:            2\n"
+        self.assertEqual(CLUSTER.pve_votes(shown), {"name": "home", "nodes": 2, "expected": 3, "total": 3, "flags": ["Qdevice", "Quorate"]})
+        self.assertEqual(CLUSTER.pve_votes(""), {"name": None, "nodes": None, "expected": None, "total": None, "flags": []})
+
+    def test_a_helper_that_did_not_answer_is_never_a_success(self):
+        self.assertEqual(CLUSTER.pve_helper_result({"rc": 0, "stdout": '{"ok": true, "message": ""}'}), {"ok": True, "message": ""})
+        self.assertIn("An earlier run of the join is still working", CLUSTER.pve_helper_result({"rc": 75, "stdout": ""})["message"])
+        for result in ({"rc": 1, "stdout": ""}, {"rc": 0, "stdout": '{"ok": "yes", "message": ""}'}, {"unreachable": True}):
+            said = CLUSTER.pve_helper_result(result)
+            self.assertEqual((said["ok"], "whether it finished is unknown" in said["message"]), (False, True))
 
 
 STUB = f"""#!{sys.executable}
@@ -472,9 +630,10 @@ class FactsScriptTests(unittest.TestCase):
             "qm list": {"stdout": "      VMID NAME                 STATUS     MEM(MB)    BOOTDISK(GB) PID\n"},
             "pct list": {"stdout": "VMID       Status     Lock         Name\n"},
             "lvs": {"stdout": "  pve,data,twi-a-tz--\n  pve,root,-wi-ao----\n  pve,swap,-wi-ao----\n"},
+            "pvesh get /storage": {"stdout": json.dumps([LOCAL, LOCAL_LVM])},
             "ip": {"stdout": json.dumps([{"ifname": "vmbr0", "addr_info": [{"family": "inet", "local": "192.0.2.6", "prefixlen": 24}]}])},
         }
-        for command in ("pveversion", "hostname", "qm", "pct", "lvs", "ip", "corosync-cmapctl"):
+        for command in ("pveversion", "hostname", "qm", "pct", "lvs", "ip", "corosync-cmapctl", "pvesh"):
             stub = self.root / "bin" / command
             stub.write_text(STUB)
             stub.chmod(0o755)
@@ -489,7 +648,8 @@ class FactsScriptTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, "-I", str(DEPLOY / "files" / "pve-cluster-facts.py"),
              "--corosync", str(self.corosync), "--interfaces", str(self.root / "interfaces"),
-             "--net-root", str(self.root / "net"), "--cert", str(self.root / "missing.pem")],
+             "--net-root", str(self.root / "net"), "--cert", str(self.root / "missing.pem"),
+             "--baseline", str(self.root / "baseline"), "--qdevice-store", str(self.root / "nssdb")],
             env=env, capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -503,7 +663,7 @@ class FactsScriptTests(unittest.TestCase):
                 "hostname": "node-b",
                 "pve_manager": "9.3.1",
                 "guests": [],
-                "corosync": {"present": False, "cluster_name": None, "config_version": None, "runtime_link_ports": None, "nodes": []},
+                "corosync": {"present": False, "cluster_name": None, "config_version": None, "runtime_link_ports": None, "nodes": [], "device": None},
                 "bridge": {"method": "dhcp", "address": "192.0.2.6", "mac": "aa:bb:cc:00:00:02"},
                 "thin_pool": True,
             },
@@ -518,8 +678,9 @@ class FactsScriptTests(unittest.TestCase):
         self.answers["qm list"]["rc"] = 2
         (self.root / "answers.json").write_text(json.dumps(self.answers))
         env = dict(os.environ, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}", STUB_ANSWERS=str(self.root / "answers.json"))
-        result = subprocess.run([sys.executable, "-I", str(DEPLOY / "files" / "pve-cluster-facts.py"), "--corosync", str(self.corosync)], env=env, capture_output=True, text=True)
+        result = subprocess.run([sys.executable, "-I", str(DEPLOY / "files" / "pve-cluster-facts.py"), "--corosync", str(self.corosync), "--baseline", str(self.root / "baseline")], env=env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("qm list", result.stderr)
 
     def test_a_node_in_a_cluster_reports_its_name_and_members(self):
         self.corosync.write_text(COROSYNC_TWO_NODES)
@@ -532,8 +693,45 @@ class FactsScriptTests(unittest.TestCase):
                 "config_version": 2,
                 "link_ports": {"0": 5405}, "runtime_link_ports": {"0": 5405},
                 "nodes": [{"name": "node-a", "address": "192.0.2.5", "votes": 1}, {"name": "node-b", "address": "192.0.2.6", "votes": 1}],
+                "device": None,
             },
         )
+
+    # A read that failed is not a node without a witness.
+    def test_the_witness_is_absent_stopped_running_or_unknown_as_the_nodes_own_daemon_says(self):
+        self.assertEqual(self.read()["qdevice"], NO_WITNESS)
+        (self.root / "bin" / "corosync-qdevice-tool").write_text(STUB)
+        (self.root / "bin" / "corosync-qdevice-tool").chmod(0o755)
+        (self.root / "nssdb").mkdir()
+        running = "Qdevice information\nQNetd host:\t\t192.0.2.50:5403\nState:\t\t\tConnected\n"
+        for answer, wanted in (
+            ({"stdout": running}, CONNECTED),
+            ({"stdout": "Can't connect to QDevice socket (is QDevice running?): No such file or directory\n", "rc": 3}, dict(NO_WITNESS, status="stopped", store=True)),
+            ({"stdout": "Error: CS_ERR_ACCESS\n", "rc": 1}, dict(NO_WITNESS, status="unknown", store=True)),
+            ({"stdout": "State:\t\t\tConnected\n"}, dict(NO_WITNESS, status="unknown", store=True)),
+        ):
+            self.answers["corosync-qdevice-tool -s"] = answer
+            self.assertEqual(self.read()["qdevice"], wanted, answer)
+
+    def test_a_third_vote_in_corosync_conf_is_reported_with_its_host(self):
+        self.corosync.write_text(COROSYNC_TWO_NODES.replace("quorum {\n", "quorum {\n  device {\n    model: net\n    net {\n      algorithm: ffsplit\n      host: 192.0.2.50\n      tls: on\n    }\n    votes: 1\n  }\n"))
+        self.assertEqual(self.read()["corosync"]["device"], WITNESS_DEVICE)
+
+    # A block that names no witness, or never ends, is still a third vote, and none to keep.
+    def test_a_third_vote_that_cannot_be_read_is_refused_and_not_taken_as_none(self):
+        for block in ("  device {\n    votes: 1\n  }\n", "  device {\n    model: net\n"):
+            with self.subTest(block):
+                self.corosync.write_text(COROSYNC_TWO_NODES.replace("quorum {\n", "quorum {\n" + block))
+                shown = self.read()["corosync"]
+                self.assertIsNone(shown["device"]["host"])
+                plan = CLUSTER.pve_qdevice_plan(node_a(corosync=shown, qdevice=NO_WITNESS), node_b(corosync=shown, qdevice=NO_WITNESS), ENDPOINT)
+                self.assertEqual(plan["action"], "refuse")
+                self.assertIn("corosync.conf names no readable witness", plan["reason"])
+
+    def test_the_storages_and_whether_the_state_before_a_join_is_saved_are_reported(self):
+        self.assertEqual((self.read()["storages"], self.read()["baseline"]), ([LOCAL, LOCAL_LVM], False))
+        (self.root / "baseline").mkdir()
+        self.assertTrue(self.read()["baseline"])
 
     # Review finding udp-cluster-host-exemption: corosync's own port placement is read, not guessed.
     def test_each_link_reports_the_port_corosync_places_it_on(self):
@@ -570,8 +768,6 @@ class FactsScriptTests(unittest.TestCase):
     def test_a_volume_group_without_a_thin_pool_is_not_one(self):
         self.answers["lvs"]["stdout"] = "  pve,data,-wi-ao----\n  pve,root,-wi-ao----\n"
         self.assertFalse(self.read()["thin_pool"])
-
-
 
 
 class UdpProbeTests(unittest.TestCase):

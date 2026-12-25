@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """Prints, as one JSON object, what the cluster check needs to know about this Proxmox VE node.
 
-Read-only: it runs pveversion, qm, pct, lvs and ip and reads a few files, and changes nothing.
+Read-only: it runs pveversion, qm, pct, lvs, ip, pvesh get and corosync's status tools, reads a few
+files, and changes nothing.
 The paths are arguments only so the tests can point them at a fake tree.
 """
 import argparse
@@ -28,6 +29,22 @@ def guests(command, kind):
     return [{"type": kind, "id": parts[0]} for parts in lines]
 
 
+def quorum_device(text):
+    """The witness corosync.conf names: None when the quorum section has no device, else its `model` and `host`, either of them None when it cannot be read."""
+    start = re.search(r"^\s*device\s*\{", text, re.M)
+    if not start:
+        return None
+    depth, end = 0, len(text)
+    for position in range(start.end() - 1, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[position], 0)
+        if depth == 0:
+            end = position
+            break
+    block = text[start.end():end]
+    field = lambda key: (re.search(r"^\s*%s:\s*(\S+)" % key, block, re.M) or [None, None])[1]
+    return {"model": field("model"), "host": field("host")}
+
+
 def corosync_conf(paths):
     """The first corosync.conf found, as the cluster name, the config version and each node."""
     for path in paths:
@@ -35,7 +52,7 @@ def corosync_conf(paths):
             text = open(path).read()
             break
     else:
-        return {"present": False, "cluster_name": None, "config_version": None, "nodes": []}
+        return {"present": False, "cluster_name": None, "config_version": None, "nodes": [], "device": None}
     name = re.search(r"^\s*cluster_name:\s*(\S+)", text, re.M)
     version = re.search(r"^\s*config_version:\s*(\d+)", text, re.M)
     nodes = []
@@ -55,7 +72,37 @@ def corosync_conf(paths):
         "config_version": int(version.group(1)) if version else None,
         "link_ports": link_ports,
         "nodes": nodes,
+        "device": quorum_device(text),
     }
+
+
+def qdevice(store):
+    """What this node's own witness daemon says, and whether certificates of a setup are on the node.
+
+    `status` is "absent" without the package, "stopped" when no daemon answers, "running" with the
+    `endpoint` (address:port) and the `state` it reports, and "unknown" for any other answer: a read
+    that failed is never the same as a node without a witness.
+    """
+    found = {"status": "unknown", "endpoint": None, "state": None, "store": os.path.isdir(store)}
+    try:
+        result = subprocess.run(["corosync-qdevice-tool", "-s"], capture_output=True, text=True)
+    except FileNotFoundError:
+        return dict(found, status="absent")
+    if result.returncode != 0:
+        return dict(found, status="stopped") if "Can't connect to QDevice socket" in result.stdout + result.stderr else found
+    endpoint = re.search(r"^QNetd host:\s*(\S+)\s*$", result.stdout, re.M)
+    state = re.search(r"^State:\s*(\S.*?)\s*$", result.stdout, re.M)
+    if endpoint and state:
+        found.update(status="running", endpoint=endpoint.group(1), state=state.group(1))
+    return found
+
+
+def storages():
+    """The storages of /etc/pve/storage.cfg with their settings, as Proxmox VE reads them."""
+    code, out = run(["pvesh", "get", "/storage", "--output-format", "json"])
+    if code != 0:
+        raise SystemExit("pvesh get /storage failed with status %d" % code)
+    return json.loads(out)
 
 
 def runtime_link_ports():
@@ -133,6 +180,8 @@ def main():
     parser.add_argument("--bridge", default="vmbr0")
     parser.add_argument("--thin-pool", default="pve/data")
     parser.add_argument("--cert", action="append")
+    parser.add_argument("--qdevice-store", default="/etc/corosync/qdevice/net/nssdb")
+    parser.add_argument("--baseline", required=True)
     args = parser.parse_args()
     code, version = run(["pveversion"])
     match = re.search(r"pve-manager/(\d+)\.(\d+)(?:\.(\d+))?", version)
@@ -142,6 +191,9 @@ def main():
             "pve_manager": ".".join(part for part in match.groups() if part) if match else None,
             "guests": guests("qm", "qemu") + guests("pct", "lxc"),
             "corosync": with_runtime(corosync_conf(args.corosync or ["/etc/pve/corosync.conf", "/etc/corosync/corosync.conf"])),
+            "qdevice": qdevice(args.qdevice_store),
+            "storages": storages(),
+            "baseline": os.path.isdir(args.baseline),
             "epoch": time.time(),
             "bridge": bridge(args.interfaces, args.net_root, args.bridge),
             "thin_pool": thin_pool(args.thin_pool),
