@@ -1506,7 +1506,7 @@ class LiveTailTests(LiveTailFixture, unittest.TestCase):
         for name, (_, title, chart) in self.FAMILIES.items():
             with self.subTest(panel=title):
                 now = int(time.time())
-                # S has 10 a day to the last midnight and 5 more by END and at NEWEST: 45 there, 20 at the midnight 2 days back.
+                # S has 10 a day to M and 5 more by END, and stays there: 45 at NEWEST, 20 at the midnight 2 days before M.
                 self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=now), 25)
                 # Intent: Today, This week and the other quick ranges end after now; the end reads as now, so they have a number.
                 self.assertEqual(self.only_value(title, start=self.M - 2 * DAY, end=now + DAY), 25)
