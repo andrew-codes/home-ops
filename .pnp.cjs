@@ -5207,7 +5207,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/voice-agent", "workspace:apps/voice-agent"],\
           ["@langchain/anthropic", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.5.0"],\
-          ["@langchain/core", "npm:1.5.4"],\
+          ["@langchain/core", "npm:1.5.6"],\
           ["@langchain/langgraph", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.7.9"],\
           ["@langchain/langgraph-cli", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.10.0"],\
           ["@types/node", "npm:22.19.21"],\
@@ -5920,7 +5920,7 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@anthropic-ai/sdk", "virtual:765c926d3b3a877dddab02ce0a12aa2758671bd1bec0c6714d856ef1657e489e9c67a2477f55df69107200a7a7f54d1a007efa6b5e020b6865e99517c769ad16#npm:0.103.0"],\
           ["@langchain/anthropic", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.5.0"],\
-          ["@langchain/core", "npm:1.5.4"],\
+          ["@langchain/core", "npm:1.5.6"],\
           ["@types/langchain__core", null],\
           ["zod", "npm:4.6.7"]\
         ],\
@@ -5932,14 +5932,14 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@langchain/core", [\
-      ["npm:1.5.4", {\
-        "packageLocation": "./.yarn/cache/@langchain-core-npm-1.5.4-3bda92c588-374e2a92a8.zip/node_modules/@langchain/core/",\
+      ["npm:1.5.6", {\
+        "packageLocation": "./.yarn/cache/@langchain-core-npm-1.5.6-f63fb20be5-45ea886ce0.zip/node_modules/@langchain/core/",\
         "packageDependencies": [\
           ["@cfworker/json-schema", "npm:4.1.8"],\
-          ["@langchain/core", "npm:1.5.4"],\
+          ["@langchain/core", "npm:1.5.6"],\
           ["@standard-schema/spec", "npm:1.1.0"],\
           ["js-tiktoken", "npm:1.0.21"],\
-          ["langsmith", "virtual:3bda92c588ffef2ad850deb7b535e5896dbf71b5d2da497290f7e82e65857176d6a0a0bf2f8def6f4c4da198348d53f5bb2915f905432c11002ea63ebb145d38#npm:0.14.6"],\
+          ["langsmith", "virtual:f63fb20be5c27bd3a3a89d63b4cbd32b0cd92aae0860ab0f92ea07b8cf0942e31af00864043220072c653c9b90ddfe3f57dac42b72b030b5d6b8686754d9a4f8#npm:0.14.6"],\
           ["mustache", "npm:4.2.0"],\
           ["p-queue", "npm:6.6.2"],\
           ["zod", "npm:4.6.7"]\
@@ -5958,7 +5958,7 @@ const RAW_RUNTIME_STATE =
       ["virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.7.9", {\
         "packageLocation": "./.yarn/__virtual__/@langchain-langgraph-virtual-dee362747d/0/cache/@langchain-langgraph-npm-1.7.9-0319d0f013-13fbcd67f3.zip/node_modules/@langchain/langgraph/",\
         "packageDependencies": [\
-          ["@langchain/core", "npm:1.5.4"],\
+          ["@langchain/core", "npm:1.5.6"],\
           ["@langchain/langgraph", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.7.9"],\
           ["@langchain/langgraph-checkpoint", "virtual:dee362747dc4c0c61ff0fb89041d25fb17f7fd54643f3461ca22520a6927bd5b70c22a506fcdc3c96e2b5043676726989976623ae56cf140edf1a6c411d83c3e#npm:1.2.3"],\
           ["@langchain/langgraph-sdk", "virtual:dee362747dc4c0c61ff0fb89041d25fb17f7fd54643f3461ca22520a6927bd5b70c22a506fcdc3c96e2b5043676726989976623ae56cf140edf1a6c411d83c3e#npm:1.17.1"],\
@@ -5992,7 +5992,7 @@ const RAW_RUNTIME_STATE =
           ["@hono/node-server", "virtual:7e30592d96b6e4806582d8f5e82c357b87c4f4c33a598a982659bd5a5d5d7cf48a573f6b72278f4c4154d580288d0e12df2a50bb4e4307fda4328a576f512e07#npm:2.1.11"],\
           ["@hono/node-ws", "virtual:7e30592d96b6e4806582d8f5e82c357b87c4f4c33a598a982659bd5a5d5d7cf48a573f6b72278f4c4154d580288d0e12df2a50bb4e4307fda4328a576f512e07#npm:1.3.1"],\
           ["@hono/zod-validator", "virtual:7e30592d96b6e4806582d8f5e82c357b87c4f4c33a598a982659bd5a5d5d7cf48a573f6b72278f4c4154d580288d0e12df2a50bb4e4307fda4328a576f512e07#npm:0.7.6"],\
-          ["@langchain/core", "npm:1.5.4"],\
+          ["@langchain/core", "npm:1.5.6"],\
           ["@langchain/langgraph", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.7.9"],\
           ["@langchain/langgraph-api", "virtual:2b77159dcaa2eafe2fa414710c7ae451017fefcac674c55ca7b1370fd6cc50dc3bddc8e21d4b1fcda5ecc7dcbb1efce6ef06a49f30344376b22540b6c3784208#npm:1.10.0"],\
           ["@langchain/langgraph-checkpoint", null],\
@@ -6011,7 +6011,7 @@ const RAW_RUNTIME_STATE =
           ["dotenv", "npm:16.6.1"],\
           ["exit-hook", "npm:4.0.0"],\
           ["hono", "npm:4.13.24"],\
-          ["langsmith", "virtual:3bda92c588ffef2ad850deb7b535e5896dbf71b5d2da497290f7e82e65857176d6a0a0bf2f8def6f4c4da198348d53f5bb2915f905432c11002ea63ebb145d38#npm:0.14.6"],\
+          ["langsmith", "virtual:f63fb20be5c27bd3a3a89d63b4cbd32b0cd92aae0860ab0f92ea07b8cf0942e31af00864043220072c653c9b90ddfe3f57dac42b72b030b5d6b8686754d9a4f8#npm:0.14.6"],\
           ["open", "npm:10.2.0"],\
           ["semver", "npm:7.8.6"],\
           ["stacktrace-parser", "npm:0.1.11"],\
@@ -6051,7 +6051,7 @@ const RAW_RUNTIME_STATE =
       ["virtual:dee362747dc4c0c61ff0fb89041d25fb17f7fd54643f3461ca22520a6927bd5b70c22a506fcdc3c96e2b5043676726989976623ae56cf140edf1a6c411d83c3e#npm:1.2.3", {\
         "packageLocation": "./.yarn/__virtual__/@langchain-langgraph-checkpoint-virtual-42ee1cd0f6/0/cache/@langchain-langgraph-checkpoint-npm-1.2.3-6efb62c415-a71a2a1d02.zip/node_modules/@langchain/langgraph-checkpoint/",\
         "packageDependencies": [\
-          ["@langchain/core", "npm:1.5.4"],\
+          ["@langchain/core", "npm:1.5.6"],\
           ["@langchain/langgraph-checkpoint", "virtual:dee362747dc4c0c61ff0fb89041d25fb17f7fd54643f3461ca22520a6927bd5b70c22a506fcdc3c96e2b5043676726989976623ae56cf140edf1a6c411d83c3e#npm:1.2.3"],\
           ["@types/langchain__core", null]\
         ],\
@@ -6075,7 +6075,7 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@babel/code-frame", "npm:7.29.7"],\
           ["@commander-js/extra-typings", "virtual:1d9dd31737722971480d9e639590b94be489222d56a298c10a3b0323530dc96ba5723fbc9a16ce4925137b6c93de240565c1d8572aba6f6fa2036da012120d44#npm:13.1.0"],\
-          ["@langchain/core", "npm:1.5.4"],\
+          ["@langchain/core", "npm:1.5.6"],\
           ["@langchain/langgraph", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.7.9"],\
           ["@langchain/langgraph-api", "virtual:2b77159dcaa2eafe2fa414710c7ae451017fefcac674c55ca7b1370fd6cc50dc3bddc8e21d4b1fcda5ecc7dcbb1efce6ef06a49f30344376b22540b6c3784208#npm:1.10.0"],\
           ["@langchain/langgraph-checkpoint", null],\
@@ -6128,7 +6128,7 @@ const RAW_RUNTIME_STATE =
       ["virtual:dee362747dc4c0c61ff0fb89041d25fb17f7fd54643f3461ca22520a6927bd5b70c22a506fcdc3c96e2b5043676726989976623ae56cf140edf1a6c411d83c3e#npm:1.17.1", {\
         "packageLocation": "./.yarn/__virtual__/@langchain-langgraph-sdk-virtual-f71c5ba76a/0/cache/@langchain-langgraph-sdk-npm-1.17.1-2aec337187-d33fc8ce71.zip/node_modules/@langchain/langgraph-sdk/",\
         "packageDependencies": [\
-          ["@langchain/core", "npm:1.5.4"],\
+          ["@langchain/core", "npm:1.5.6"],\
           ["@langchain/langgraph-sdk", "virtual:dee362747dc4c0c61ff0fb89041d25fb17f7fd54643f3461ca22520a6927bd5b70c22a506fcdc3c96e2b5043676726989976623ae56cf140edf1a6c411d83c3e#npm:1.17.1"],\
           ["@langchain/protocol", "npm:0.0.21"],\
           ["@types/json-schema", "npm:7.0.15"],\
@@ -14178,8 +14178,8 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "HARD"\
       }],\
-      ["virtual:3bda92c588ffef2ad850deb7b535e5896dbf71b5d2da497290f7e82e65857176d6a0a0bf2f8def6f4c4da198348d53f5bb2915f905432c11002ea63ebb145d38#npm:0.14.6", {\
-        "packageLocation": "./.yarn/__virtual__/langsmith-virtual-7902a642f8/0/cache/langsmith-npm-0.14.6-ea5e432d83-3d5bcff5de.zip/node_modules/langsmith/",\
+      ["virtual:f63fb20be5c27bd3a3a89d63b4cbd32b0cd92aae0860ab0f92ea07b8cf0942e31af00864043220072c653c9b90ddfe3f57dac42b72b030b5d6b8686754d9a4f8#npm:0.14.6", {\
+        "packageLocation": "./.yarn/__virtual__/langsmith-virtual-2ffdce9624/0/cache/langsmith-npm-0.14.6-ea5e432d83-3d5bcff5de.zip/node_modules/langsmith/",\
         "packageDependencies": [\
           ["@modelcontextprotocol/sdk", null],\
           ["@opentelemetry/api", null],\
@@ -14191,7 +14191,7 @@ const RAW_RUNTIME_STATE =
           ["@types/opentelemetry__exporter-trace-otlp-proto", null],\
           ["@types/opentelemetry__sdk-trace-base", null],\
           ["@types/ws", null],\
-          ["langsmith", "virtual:3bda92c588ffef2ad850deb7b535e5896dbf71b5d2da497290f7e82e65857176d6a0a0bf2f8def6f4c4da198348d53f5bb2915f905432c11002ea63ebb145d38#npm:0.14.6"],\
+          ["langsmith", "virtual:f63fb20be5c27bd3a3a89d63b4cbd32b0cd92aae0860ab0f92ea07b8cf0942e31af00864043220072c653c9b90ddfe3f57dac42b72b030b5d6b8686754d9a4f8#npm:0.14.6"],\
           ["openai", null],\
           ["p-queue", "npm:6.6.2"],\
           ["ws", null]\
