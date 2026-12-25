@@ -24,13 +24,20 @@ const chrome = spawn(
     "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
     "about:blank",
   ],
-  { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] },
+  { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], timeout: 120_000 },
 )
 const exited = new Promise((resolve) => chrome.on("exit", resolve))
 const pending = new Map()
 exited.then(() =>
   pending.forEach(({ reject }) => reject(new Error("Chrome exited"))),
 )
+// Without a handler, a pipe error from a stopped Chrome ends node before the line above reports it.
+chrome.stdio.slice(3).forEach((pipe) => pipe.on("error", () => {}))
+
+// Chrome fails every request still waiting for a connection when a network interface comes or
+// goes on this computer, as one does when another test starts a container. A page load that
+// lost a request is repeated.
+let dropped = false
 
 // The debugging pipe carries JSON messages, each ended by a NUL byte.
 let session
@@ -40,7 +47,8 @@ chrome.stdio[4].setEncoding("utf8").on("data", (chunk) => {
   buffer += chunk
   const messages = buffer.split("\0")
   buffer = messages.pop()
-  messages.map(JSON.parse).forEach(({ id, result, error }) => {
+  messages.map(JSON.parse).forEach(({ id, result, error, params }) => {
+    if (params?.errorText === "net::ERR_NETWORK_CHANGED") dropped = true
     const call = pending.get(id)
     if (!call) return
     pending.delete(id)
@@ -66,12 +74,13 @@ const evaluate = async (expression) => {
     throw new Error(exceptionDetails.exception?.description ?? expression)
   return result.value
 }
-const until = async (what, expression) => {
+const loaded = async (what, expression) => {
   const deadline = Date.now() + 10_000
-  while (!(await evaluate(expression))) {
+  while (!dropped && !(await evaluate(expression))) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
+  return !dropped
 }
 
 const resize = (width, height) =>
@@ -82,12 +91,17 @@ const resize = (width, height) =>
     mobile: width <= 720,
   })
 const open = async (hash, ready) => {
-  await send("Page.navigate", { url: "about:blank" })
-  await send("Page.navigate", { url: base + hash })
-  await until(
-    `the shared bar and ${hash}`,
-    `!!document.getElementById("site-nav") && ${ready}`,
-  )
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await send("Page.navigate", { url: "about:blank" })
+    dropped = false
+    await send("Page.navigate", { url: base + hash })
+    const complete = await loaded(
+      `the shared bar and ${hash}`,
+      `!!document.getElementById("site-nav") && ${ready}`,
+    )
+    if (complete) return
+  }
+  throw new Error(`the network kept changing while loading ${hash}`)
 }
 const VIEWER_OPEN = `!document.getElementById("lightbox").hidden`
 const tiles = (count) =>
@@ -158,6 +172,7 @@ const run = async () => {
   const { targetId } = await send("Target.createTarget", { url: "about:blank" })
   session = (await send("Target.attachToTarget", { targetId, flatten: true }))
     .sessionId
+  await send("Network.enable")
 
   for (const [width, height] of [
     [1280, 800],
