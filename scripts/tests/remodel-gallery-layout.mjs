@@ -21,6 +21,8 @@ const [chromePath, site, frontFiles, galleryFiles] = process.argv.slice(2)
 // file for four hours, whatever shorter time the site asks for. It leaves no-store as it is.
 const edge = createServer(({ url, method, headers }, response) => {
   request(new URL(url, site), { method, headers }, (answer) => {
+    // Chrome can drop a request before its answer arrives, and pipeline throws on a closed response.
+    if (response.destroyed) return answer.destroy()
     const { pathname } = new URL(url, site)
     const kept = !/no-store/.test(answer.headers["cache-control"])
     if (kept && /\.(js|css)$/.test(pathname))
