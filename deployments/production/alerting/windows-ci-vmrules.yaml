@@ -1,0 +1,56 @@
+---
+# The service on a Proxmox node that gives the Windows CI VM its jobs
+# (resources/windows-ci/src/reset). A timer on the node pushes its readings every
+# minute, apart from the service, so a stopped service is still reported.
+#
+# Every rule needs a series that was pushed, so none fires before the service is
+# installed. Current values go through last_over_time: one missed push neither fires
+# nor mutes an alert. Tested by resources/windows-ci/scripts/test-alerts.sh.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: windows-ci
+spec:
+  groups:
+    - name: windows-ci-reset
+      rules:
+        # A hold is how deploy and refresh stop the service on purpose.
+        - alert: WindowsCIResetStopped
+          expr: last_over_time(windows_ci_reset_service_active[5m]) == 0 and last_over_time(windows_ci_reset_held[5m]) == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The Windows CI reset service on {{ $labels.host }} is stopped"
+            description: "No Windows job gets a machine. On the node run `systemctl status windows-ci-reset.service` and `journalctl -u windows-ci-reset`. `yarn nx run resource-windows-ci:deploy-reset` puts it back."
+        - alert: WindowsCIResetHeld
+          expr: last_over_time(windows_ci_reset_held[5m]) == 1
+          for: 4h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The Windows CI reset service on {{ $labels.host }} has been held for 4 hours"
+            description: "A deploy, refresh or probe holds the service and releases it when it ends; one that was killed leaves the hold behind, and no Windows job gets a machine. A probe in which Windows reached a target also leaves it held: close that hole and run the probe again. Otherwise check that none of them is still running, then on the node run `python3 /usr/local/lib/windows-ci-reset/reset.py release`."
+        - alert: WindowsCIResetNotReporting
+          expr: present_over_time(windows_ci_reset_push_timestamp_seconds[7d]) unless present_over_time(windows_ci_reset_push_timestamp_seconds[10m])
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.host }} stopped reporting on the Windows CI reset service"
+            description: "A stopped service or a failed reset would go unnoticed. On the node run `systemctl status windows-ci-report.timer windows-ci-report.service` and `journalctl -u windows-ci-report`. After `resource-windows-ci:destroy` this alert is expected and ends after 7 days."
+        - alert: WindowsCIResetFailed
+          expr: max by (host) (last_over_time(windows_ci_reset_consecutive_failures[5m])) > 0 or max by (host) (time() - last_over_time(windows_ci_reset_last_failure_timestamp_seconds[5m])) < 900
+          labels:
+            severity: warning
+          annotations:
+            summary: "Resetting the Windows CI VM on {{ $labels.host }} failed"
+            description: "The service failed to give a job a clean VM. It retries, waiting longer each time, and the VM stays shut down meanwhile. `journalctl -u windows-ci-reset` on the node names the step."
+        - alert: WindowsCICleanSnapshotOld
+          expr: time() - last_over_time(windows_ci_reset_clean_snapshot_timestamp_seconds[10m]) > 45 * 86400
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The Windows CI VM's clean snapshot on {{ $labels.host }} is over 45 days old"
+            description: "Jobs run on a Windows and a runner that are behind on updates. Run `yarn nx run resource-windows-ci:refresh`."

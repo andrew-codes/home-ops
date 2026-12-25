@@ -1,0 +1,21 @@
+# Managed by resources/windows-ci (deploy-reset). Edits are overwritten.
+[Unit]
+Description=Give the windows-ci VM one CI job at a time, each from its clean snapshot
+Documentation=https://smithsimms.atlassian.net/wiki/spaces/HA/overview
+Requires=windows-ci-filter.service
+After=windows-ci-filter.service network-online.target pve-cluster.service pveproxy.service pve-guests.service
+Wants=network-online.target
+# The files reset.py holds the service with: `hold` makes the first, `keep` the second.
+ConditionPathExists=!/var/lib/windows-ci-reset/hold
+ConditionPathExists=!/var/lib/windows-ci-reset/reached
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/windows-ci-reset/reset.py run
+Restart=on-failure
+RestartSec=30
+# The signal goes to the service alone, so a qm command it started finishes.
+KillMode=mixed
+TimeoutStopSec=600
+
+[Install]
+WantedBy=multi-user.target

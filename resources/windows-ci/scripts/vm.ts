@@ -26,6 +26,14 @@ const cpuUnits = 50
 const memoryMiB = 8192
 const diskGiB = 80
 
+/** The label control4-drivers' workflow asks for when it runs on this VM. */
+const runnerLabel = "control4-drivers-windows"
+/** The repository the runner App's token is limited to. */
+const repository = "andrew-codes/control4-drivers"
+
+/** The VM's address and network, as the node filter and the probe name them. */
+const ciNetwork = `${network.gateway.replace(/\d+$/, "0")}/${network.prefixLength}`
+
 /** The administrator deploy logs in as, with SSH keys only. Jobs never run as this account. */
 const adminUsername = "ciadmin"
 
@@ -43,6 +51,7 @@ export {
   adminUsername,
   apiUsername,
   assertDiskStorage,
+  ciNetwork,
   cleanSnapshotName,
   clusterNodeName,
   cores,
@@ -53,6 +62,8 @@ export {
   nameservers,
   network,
   ownVm,
+  repository,
+  runnerLabel,
   snapshotPrefix,
   vmId,
   vmName,

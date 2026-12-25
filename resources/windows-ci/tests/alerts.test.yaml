@@ -1,0 +1,432 @@
+# vmalert-tool unit tests for deployments/production/alerting/windows-ci-vmrules.yaml,
+# run by scripts/test-alerts.sh. vmalert-tool's clock starts at 946684800. The series are the ones `reset.py report` pushes;
+# the user asked for alerts on a stopped service, a failed reset and a clean
+# snapshot older than 45 days.
+rule_files:
+  - rules.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: a healthy service stays quiet
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="node-b"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_held{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_consecutive_failures{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_clean_snapshot_timestamp_seconds{host="node-b"}'
+        values: "946684800x400"
+      - series: 'windows_ci_reset_push_timestamp_seconds{host="node-b"}'
+        values: "946684800+60x400"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+      - eval_time: 390m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 390m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 390m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 390m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 390m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+  - name: nothing fires before the service is installed
+    interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+  - name: a stopped service
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="node-b"}'
+        values: "1x10 0x60"
+      - series: 'windows_ci_reset_held{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_consecutive_failures{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_clean_snapshot_timestamp_seconds{host="node-b"}'
+        values: "946684800x400"
+      - series: 'windows_ci_reset_push_timestamp_seconds{host="node-b"}'
+        values: "946684800+60x400"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WindowsCIResetStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: node-b
+      - eval_time: 30m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+  - name: a service held for a refresh is not stopped, until the hold is forgotten
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="node-b"}'
+        values: "1x10 0x390"
+      - series: 'windows_ci_reset_held{host="node-b"}'
+        values: "0x10 1x390"
+      - series: 'windows_ci_reset_consecutive_failures{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_clean_snapshot_timestamp_seconds{host="node-b"}'
+        values: "946684800x400"
+      - series: 'windows_ci_reset_push_timestamp_seconds{host="node-b"}'
+        values: "946684800+60x400"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+      - eval_time: 240m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 240m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 240m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 240m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 240m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: WindowsCIResetHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: node-b
+      - eval_time: 300m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 300m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+  - name: one missed push neither fires nor mutes
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="node-b"}'
+        values: "1x10 0x10 _ 0x40"
+      - series: 'windows_ci_reset_held{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_consecutive_failures{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_clean_snapshot_timestamp_seconds{host="node-b"}'
+        values: "946684800x400"
+      - series: 'windows_ci_reset_push_timestamp_seconds{host="node-b"}'
+        values: "946684800+60x400"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: WindowsCIResetStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: node-b
+      - eval_time: 40m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+  - name: a node that stops reporting
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="node-b"}'
+        values: "1x30"
+      - series: 'windows_ci_reset_held{host="node-b"}'
+        values: "0x30"
+      - series: 'windows_ci_reset_consecutive_failures{host="node-b"}'
+        values: "0x30"
+      - series: 'windows_ci_reset_clean_snapshot_timestamp_seconds{host="node-b"}'
+        values: "946684800x400"
+      - series: 'windows_ci_reset_push_timestamp_seconds{host="node-b"}'
+        values: "946684800+60x30"
+    alert_rule_test:
+      - eval_time: 34m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 34m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 34m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 34m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 34m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: node-b
+      - eval_time: 60m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+  - name: a reset that keeps failing
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="node-b"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_held{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_consecutive_failures{host="node-b"}'
+        values: "0x10 2x60"
+      - series: 'windows_ci_reset_clean_snapshot_timestamp_seconds{host="node-b"}'
+        values: "946684800x400"
+      - series: 'windows_ci_reset_push_timestamp_seconds{host="node-b"}'
+        values: "946684800+60x400"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: WindowsCIResetFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: node-b
+      - eval_time: 20m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+  - name: a single failed reset, already recovered
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="node-b"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_held{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_consecutive_failures{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_clean_snapshot_timestamp_seconds{host="node-b"}'
+        values: "946684800x400"
+      - series: 'windows_ci_reset_push_timestamp_seconds{host="node-b"}'
+        values: "946684800+60x400"
+      - series: 'windows_ci_reset_last_failure_timestamp_seconds{host="node-b"}'
+        values: "_x10 946685400x80"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: WindowsCIResetFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: node-b
+      - eval_time: 15m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+  - name: a clean snapshot 44 days old
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="node-b"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_held{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_consecutive_failures{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_clean_snapshot_timestamp_seconds{host="node-b"}'
+        values: "942883200x400"
+      - series: 'windows_ci_reset_push_timestamp_seconds{host="node-b"}'
+        values: "946684800+60x400"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts: []
+  - name: a clean snapshot 46 days old
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="node-b"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_held{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_consecutive_failures{host="node-b"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_clean_snapshot_timestamp_seconds{host="node-b"}'
+        values: "942710400x400"
+      - series: 'windows_ci_reset_push_timestamp_seconds{host="node-b"}'
+        values: "946684800+60x400"
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetNotReporting
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCIResetFailed
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WindowsCICleanSnapshotOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: node-b

@@ -1,0 +1,47 @@
+---
+# Runs the isolation probe inside the running Windows CI VM as the jobs' user, and writes
+# what it saw to observed_file on this computer. Run by scripts/probe.ts.
+- name: Probe from inside the Windows CI VM
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - ../deployment/vars/main.yml
+
+  tasks:
+    - name: Wait for the guest to answer over SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    - name: Run the probe as the jobs' user
+      ansible.windows.win_powershell:
+        script: |
+          param($Request, $Probe, $User, $Root)
+          {{ lookup('ansible.builtin.file', '../deployment/files/guest.ps1') }}
+
+          $ErrorActionPreference = 'Stop'
+          $result = Join-Path $Root '.probe-result.json'
+          if (Test-Path $result) { Remove-Item -LiteralPath $result -Force }
+          Set-Content -LiteralPath (Join-Path $Root '.probe-request.json') -Value $Request
+          Start-AsRunnerUser -TaskName 'windows-ci-probe' -Script $Probe -Root $Root -User $User
+          $deadline = (Get-Date).AddMinutes(10)
+          while (-not (Test-Path $result)) {
+            if ((Get-Date) -gt $deadline) { throw 'The probe wrote no result in ten minutes.' }
+            Start-Sleep -Seconds 2
+          }
+          $Ansible.Result = [string](Get-Content -Raw -LiteralPath $result)
+        parameters:
+          Request: "{{ probe_request }}"
+          Probe: "{{ lookup('ansible.builtin.file', 'files/probe.ps1') }}"
+          User: "{{ runner_user }}"
+          Root: "{{ runner_root }}"
+      register: probe_run
+      # The request names home addresses.
+      no_log: true
+
+    - name: Keep what the guest saw
+      ansible.builtin.copy:
+        content: "{{ probe_run.result }}"
+        dest: "{{ observed_file }}"
+        mode: "0600"
+      delegate_to: localhost

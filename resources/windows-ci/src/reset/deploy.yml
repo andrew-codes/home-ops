@@ -1,0 +1,224 @@
+---
+# Installs the service that gives the Windows CI VM its jobs, and the node filter, on the
+# node. Run by scripts/deploy-reset.ts. It waits for a running job first, and leaves the
+# service held when a step fails, so a half installed service gives no job.
+- name: Install the reset service and the node filter
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
+    - ../deployment/vars/main.yml
+
+  tasks:
+    - name: Require the router's MAC address
+      ansible.builtin.assert:
+        that: router_mac is match('^([0-9a-f]{2}:){5}[0-9a-f]{2}$')
+        fail_msg: >-
+          --routerMac is the router's MAC address on the CI network, such as aa:bb:cc:dd:ee:ff.
+          Nothing was changed.
+        quiet: true
+
+    - name: Read the VM's snapshots
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/snapshot --output-format json
+      register: snapshots_read
+      changed_when: false
+
+    - name: Require a clean snapshot to start jobs from
+      ansible.builtin.assert:
+        that: >-
+          snapshots_read.stdout | from_json | map(attribute='name')
+          | select('match', snapshot_prefix) | list | length > 0
+        fail_msg: >-
+          The VM has no clean snapshot. Nothing was changed. Run
+          `yarn nx run resource-windows-ci:deploy` first.
+        quiet: true
+
+    - name: Read the VM's configuration
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/config --output-format json
+      register: vm_config_read
+      changed_when: false
+
+    - name: Take the VM's hardware address from it
+      ansible.builtin.set_fact:
+        vm_mac: >-
+          {{ (vm_config_read.stdout | from_json).net0 | default('')
+             | regex_search('([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}') | default('', true) | lower }}
+
+    - name: Require the VM's hardware address
+      ansible.builtin.assert:
+        that: vm_mac | length > 0
+        fail_msg: VM {{ vm_id }} has no network device with a hardware address. Nothing was changed.
+        quiet: true
+
+    # The filter lets the VM's frames out on these interfaces only. On a bridge that is not
+    # VLAN aware, Proxmox puts the VM on a bridge of its own VLAN, whose uplink is a
+    # VLAN interface of the same port.
+    - name: Read the ports of the VM's bridge
+      ansible.builtin.command:
+        argv:
+          - awk
+          - '/^iface {{ bridge }} /{f=1;next} /^(iface|auto) /{f=0} f && $1 == "bridge-ports" {$1=""; print; exit}'
+          - "{{ interfaces_file }}"
+      register: bridge_ports
+      changed_when: false
+
+    - name: Require a physical port on the bridge
+      ansible.builtin.assert:
+        that: bridge_ports.stdout.split() | reject('equalto', 'none') | list | length > 0
+        fail_msg: >-
+          {{ bridge }} has no bridge-ports line in {{ interfaces_file }}, so the filter cannot tell
+          the network from the node's other guests. Nothing was changed.
+        quiet: true
+
+    - name: Install nftables, openssl and python3
+      ansible.builtin.command: apt-get install --yes --no-install-recommends nftables openssl python3
+      register: packages
+      changed_when: "'0 newly installed' not in packages.stdout"
+
+    - name: Hold the service, after any running job
+      ansible.builtin.import_tasks: tasks/hold.yml
+
+    - name: Create the folders
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ file_owner }}"
+        group: "{{ file_group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ install_dir }}", mode: "0755" }
+        - { path: "{{ config_dir }}", mode: "0700" }
+        - { path: "{{ state_dir }}", mode: "0700" }
+
+    - name: Install the service and what it sends into Windows
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ install_dir }}/{{ item | basename }}"
+        owner: "{{ file_owner }}"
+        group: "{{ file_group }}"
+        mode: "0755"
+      loop:
+        - "{{ playbook_dir }}/files/reset.py"
+        - "{{ playbook_dir }}/../deployment/files/guest.ps1"
+
+    - name: Install the filter
+      ansible.builtin.copy:
+        src: files/windows-ci.nft
+        dest: "{{ config_dir }}/windows-ci.nft"
+        owner: "{{ file_owner }}"
+        group: "{{ file_group }}"
+        mode: "0600"
+
+    - name: Name the VM, the router and the node's ports for the filter
+      ansible.builtin.copy:
+        content: |
+          # Managed by resources/windows-ci (deploy-reset). Edits are overwritten.
+          define vm_tap = "tap{{ vm_id }}i0"
+          define uplinks = { {% for port in bridge_ports.stdout.split() %}"{{ port }}", "{{ port }}.{{ vlan_tag }}"{{ ", " if not loop.last }}{% endfor %} }
+          define vm_mac = {{ vm_mac }}
+          define vm_address = {{ vm_address }}
+          define ci_network = {{ ci_network }}
+          define gateway = {{ gateway }}
+          define router_mac = {{ router_mac }}
+          include "{{ config_dir }}/windows-ci.nft"
+        dest: "{{ config_dir }}/filter.conf"
+        owner: "{{ file_owner }}"
+        group: "{{ file_group }}"
+        mode: "0600"
+
+    # Before the key and the units: a filter nft refuses must not replace one that loads.
+    - name: Check that nft accepts the filter
+      ansible.builtin.command: nft --check -f {{ config_dir }}/filter.conf
+      changed_when: false
+
+    # Pipelined and secret_file, so no file but the two named holds these values.
+    - name: Write the service's settings
+      secret_file:
+        dest: "{{ config_dir }}/config.json"
+        content: >-
+          {{ {
+            'vmid': vm_id | int,
+            'node': pve_node,
+            'vm_mac': vm_mac,
+            'snapshot_prefix': snapshot_prefix,
+            'app_id': github_app_id,
+            'installation_id': github_app_installation_id,
+            'key_file': config_dir ~ '/app-key.pem',
+            'api_url': github_api_url,
+            'repository': repository,
+            'labels': ['self-hosted', 'Windows', 'X64', runner_label],
+            'runner_root': runner_root,
+            'runner_user': runner_user,
+            'guest_scripts': [install_dir ~ '/guest.ps1'],
+            'filter_file': config_dir ~ '/filter.conf',
+            'state_dir': state_dir,
+            'lock_file': lock_file,
+          } | to_json }}
+        mode: "0600"
+        owner: "{{ file_owner }}"
+        group: "{{ file_group }}"
+      no_log: true
+      vars:
+        ansible_pipelining: true
+
+    - name: Write the GitHub App's private key
+      secret_file:
+        dest: "{{ config_dir }}/app-key.pem"
+        content: "{{ github_app_private_key.strip() }}\n"
+        mode: "0600"
+        owner: "{{ file_owner }}"
+        group: "{{ file_group }}"
+      no_log: true
+      vars:
+        ansible_pipelining: true
+
+    - name: Write where the readings go
+      ansible.builtin.copy:
+        content: |
+          REPORT_URL=http://{{ observability_host }}:{{ observability_port }}/api/v1/import/prometheus
+        dest: "{{ config_dir }}/report.env"
+        owner: "{{ file_owner }}"
+        group: "{{ file_group }}"
+        mode: "0600"
+
+    - name: Install the units
+      ansible.builtin.copy:
+        src: "files/{{ item }}"
+        dest: "{{ unit_dir }}/{{ item }}"
+        owner: "{{ file_owner }}"
+        group: "{{ file_group }}"
+        mode: "0644"
+      loop:
+        - windows-ci-filter.service
+        - windows-ci-reset.service
+        - windows-ci-report.service
+        - windows-ci-report.timer
+
+    - name: Reload systemd
+      ansible.builtin.command: systemctl daemon-reload
+
+    - name: Load the filter, now and at every boot
+      ansible.builtin.command: systemctl {{ item }} windows-ci-filter.service
+      loop: [enable, restart]
+
+    - name: Start the service and the report at every boot
+      ansible.builtin.command: systemctl enable windows-ci-reset.service windows-ci-report.timer
+
+    - name: Start the report
+      ansible.builtin.command: systemctl restart windows-ci-report.timer
+
+    # Not `release`: a hold that a probe left after Windows reached a target stays.
+    - name: Let the service run
+      ansible.builtin.command: python3 {{ install_dir }}/reset.py resume
+      environment:
+        WINDOWS_CI_RESET_CONFIG: "{{ config_dir }}/config.json"
+
+    # A report that cannot reach VictoriaMetrics fails the deploy.
+    - name: Report once
+      ansible.builtin.command: systemctl start windows-ci-report.service

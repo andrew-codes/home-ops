@@ -132,3 +132,19 @@ function Get-CimInstance { [CmdletBinding()] param($ClassName, $Filter)
 # Asking Windows to activate moves it to the status the test gives, if any.
 function cscript.exe { $s = Read-State; if ($null -ne $s.licenseAfterActivation) { $s.license = $s.licenseAfterActivation; Write-State $s }; Log 'slmgr /ato' }
 function shutdown.exe { Log "shutdown $($args -join ' ')"; $global:LASTEXITCODE = 0 }
+
+# A scheduled task, which runs at once on this computer. The password is only asked for.
+$env:COMPUTERNAME = 'WINDOWS-CI'
+function Set-LocalUser { param($Name, $Password) Log "Set-LocalUser $Name" }
+function New-ScheduledTaskAction { param($Execute, $Argument, $WorkingDirectory) [pscustomobject]@{ Execute = $Execute; Argument = $Argument; WorkingDirectory = $WorkingDirectory } }
+function New-ScheduledTaskSettingsSet { param($Priority, $ExecutionTimeLimit) [pscustomobject]@{ Priority = $Priority } }
+function Register-ScheduledTask { param($TaskName, $Action, $Settings, $User, $Password, $RunLevel, [switch]$Force)
+  if (-not $Password) { throw 'A task for another user needs its password.' }
+  $Action | ConvertTo-Json | Set-Content (Join-Path $Stub "task-$TaskName.json")
+  Log "Register-ScheduledTask $TaskName $User $RunLevel" }
+function Start-ScheduledTask { param($TaskName)
+  $action = Get-Content -Raw (Join-Path $Stub "task-$TaskName.json") | ConvertFrom-Json
+  $encoded = ($action.Argument -split ' ')[-1]
+  Push-Location $action.WorkingDirectory
+  try { $null = & pwsh -NoProfile -NonInteractive -EncodedCommand $encoded } finally { Pop-Location }
+  Log "Start-ScheduledTask $TaskName" }

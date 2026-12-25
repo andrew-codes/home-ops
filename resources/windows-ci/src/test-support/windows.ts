@@ -56,6 +56,18 @@ if os.environ.get("STUB_UPDATES_FAIL"):
 module.exit_json(changed=True)
 `
 
+// ansible.windows.win_user_right, which records who was given which right.
+const winUserRight = `#!/usr/bin/python
+import os
+from ansible.module_utils.basic import AnsibleModule
+
+module = AnsibleModule(argument_spec=dict(
+    name=dict(type="str"), users=dict(type="list"), action=dict(type="str")))
+with open(os.path.join(os.environ["STUB_ROOT"], "calls"), "a") as f:
+    f.write("win_user_right %(name)s %(action)s " % module.params + ",".join(module.params["users"]) + "\\n")
+module.exit_json(changed=True)
+`
+
 type Guest = {
   /** SoftwareLicensingProduct's LicenseStatus; null for no product key at all. */
   license?: number | null
@@ -179,6 +191,7 @@ const runOnWindows = (
   fs.mkdirSync(modules, { recursive: true })
   fs.writeFileSync(path.join(modules, "win_powershell.py"), winPowershell)
   fs.writeFileSync(path.join(modules, "win_updates.py"), winUpdates)
+  fs.writeFileSync(path.join(modules, "win_user_right.py"), winUserRight)
   const result = spawnSync(
     "ansible-playbook",
     [

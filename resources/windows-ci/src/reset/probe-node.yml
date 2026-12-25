@@ -1,0 +1,17 @@
+---
+# Requires the node filter before the probe: without it the probe proves nothing about it.
+- name: Require the node filter
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+
+  tasks:
+    - name: Require the filter's table
+      ansible.builtin.command: nft list table bridge windows_ci
+      changed_when: false

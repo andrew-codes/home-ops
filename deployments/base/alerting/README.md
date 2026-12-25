@@ -247,6 +247,10 @@ The backup server pushes its host and datastore usage through its InfluxDB metri
 - **The usage rules use the datastore's file system.** The `nas` datastore is an NFS mount, so its total, used and free are those of the NAS volume it sits on.
 - **Unit tests.** `resources/pbs/tests/pbs-rules.test.yaml` runs the rules through `vmalert-tool` (`resources/pbs/scripts/test-rules.sh`, or `yarn nx test pbs`; needs Docker and `yq`). It covers a healthy host that fires nothing, each failure (including a silent backup server while a Proxmox VE node still reports), a gap between pushes, recovery, and the exact push text. The script has its own tests in `resources/pbs/tests/test_pbs_health.py`.
 
+## Windows CI reset
+
+The `windows-ci` VMRule (`deployments/production/alerting/windows-ci-vmrules.yaml`) covers the service that gives the Windows CI VM its jobs: stopped, held too long, not reporting, a failed reset and an old clean snapshot. Each alert's description in that file says what it means and what to do, and [If it goes wrong](../../../resources/windows-ci/README.md#if-it-goes-wrong) in the windows-ci README covers the service.
+
 ## Gaming PC
 
 The gaming PC (`apps/gaming-pc`, see its [README](../../../apps/gaming-pc/README.md#metrics-and-sensors)) is scraped by vmagent as the `gaming-pc` job: `windows_exporter` for the RTX 5090's temperature, fan and power and the frame rate, and OhmGraphite for the Ryzen 9 9950X3D's temperature. The `Gaming PC` dashboard in Grafana shows both. The rules are the `gaming-pc` VMRule in `deployments/production/alerting/gaming-pc-vmrules.yaml`. A scheduled task on the PC also writes the NVMe drives' SMART health (when Windows exposes them), the disk array's health and the volumes' free space as a textfile that windows_exporter serves (`apps/gaming-pc`, see its [README](../../../apps/gaming-pc/README.md#drive-health)), for the `Hardware health` dashboard and the drive rules below.

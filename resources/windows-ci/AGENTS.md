@@ -2,15 +2,19 @@ This project defines the Windows CI VM `windows-ci`. Read [README.md](README.md)
 
 # Building And Running Are Separate Work
 
-To change this project, validate with `lint` and `test`, which reach no host. `provision`, `deploy`, `verify` and `refresh` reach live machines: run them only when your work is to bring up or operate this VM, only from the MacBook Pro, and follow the [README run order](README.md#run-order). `destroy` deletes the VM and its clean snapshot, so get the operator's approval first. `pve:deploy` stays with the operator ([apps/pve](../../apps/pve/AGENTS.md)).
+To change this project, validate with `lint` and `test`, which reach no host. `provision`, `deploy`, `deploy-reset`, `probe`, `verify` and `refresh` reach live machines: run them only when your work is to bring up or operate this VM, only from the MacBook Pro, and follow the [README run order](README.md#run-order). `destroy` deletes the VM and its clean snapshot, so get the operator's approval first. `pve:deploy` stays with the operator ([apps/pve](../../apps/pve/AGENTS.md)).
 
 # A Job Runs Here
 
 Code from a repository runs on this VM. Do not add Tailscale, remote desktop, crew tools or any credential to it. Do not add a firewall rule in Windows that blocks home addresses: it would hide a hole in the CI network's firewall from a check.
 
+# The Rollback Rule
+
+Windows gets a runner configuration only when the last thing done to its disk was the rollback to the clean snapshot. Never add a step to `src/reset/files/reset.py` that resumes a cycle; [`rule_test.py`](src/reset/__tests__/rule_test.py) checks the rule at every place the service can be interrupted.
+
 # Shared Values
 
-`network` in `scripts/vm.ts` must be on the CI network in `apps/unifi`. `vmId` must be in `backup_exclude_vmids` in `apps/pve/src/deploy/vars/pve-next.yml`; a test compares them. `resources/windows-dev` shares its install media tasks, answer file and Git task with this project, so test both after a change to them.
+`network` in `scripts/vm.ts` must be on the CI network in `apps/unifi`. `vmId` must be in `backup_exclude_vmids` in `apps/pve/src/deploy/vars/pve-next.yml`; a test compares them. `src/reset` sends `src/deployment/files/guest.ps1` into the VM too, and its probe turns into a verdict in `infrastructure/base/arc/probe.py`. `resources/windows-dev` shares its install media tasks, answer file and Git task with this project, so test both after a change to them.
 
 # Maintaining this file
 

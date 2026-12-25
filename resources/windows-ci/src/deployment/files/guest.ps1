@@ -1,6 +1,8 @@
 # What deploy.yml and verify.yml do inside the Windows CI VM. Both prepend this file, and
 # windows-dev's files/winget.ps1, to each task's script; it only defines functions.
 #
+# The reset service (../../reset) sends this file into the VM too, to start each job's runner.
+#
 # Jobs run as a limited local user, in Users and no other group. The clean snapshot is
 # taken before any job runs and the node rolls the VM back to it after each one, so a job
 # may write its own runner folder, and nothing here has to repair a folder a job touched.
@@ -315,4 +317,53 @@ function Get-MachineProblems {
     if (-not (Test-Path (Join-Path $Root 'run.cmd'))) { $problems += "the runner is not in $Root" }
   } catch { $problems += $_.Exception.Message }
   $problems
+}
+
+function Start-AsRunnerUser {
+  # Runs PowerShell text as the runner user through a scheduled task, which is how SYSTEM,
+  # the guest agent's account, can start a process as another local user. It sets a new
+  # password first: nobody else knows the old one, and nobody keeps this one.
+  param([string]$TaskName, [string]$Script, [string]$Root, [string]$User)
+  $password = New-RunnerPassword
+  Set-LocalUser -Name $User -Password (ConvertTo-SecureString $password -AsPlainText -Force)
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Script))
+  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -WorkingDirectory $Root `
+    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+  # Priority 4 is a normal process; a task's default of 7 is below normal. No time limit:
+  # the node ends a job that runs too long by rolling the VM back.
+  $settings = New-ScheduledTaskSettingsSet -Priority 4 -ExecutionTimeLimit ([TimeSpan]::Zero)
+  $null = Register-ScheduledTask -TaskName $TaskName -Action $action -Settings $settings `
+    -User "$env:COMPUTERNAME\$User" -Password $password -RunLevel Limited -Force
+  Start-ScheduledTask -TaskName $TaskName
+}
+
+function Start-Runner {
+  # Starts the runner for one job. The configuration goes to it in a file in its own folder,
+  # which the task reads into the environment and deletes, never on a command line.
+  param([string]$JitConfig, [string]$Root, [string]$User)
+  if (-not $JitConfig) { throw 'No runner configuration was given.' }
+  # A runner writes .runner when it takes a configuration, so this disk has run one already
+  # and is not the clean snapshot.
+  if (Test-Path (Join-Path $Root '.runner')) { throw 'This disk has run a runner already.' }
+  $file = Join-Path $Root '.jitconfig'
+  Set-Content -LiteralPath $file -Value $JitConfig -NoNewline
+  $quoted = $file -replace "'", "''"
+  $run = (Join-Path $Root 'run.cmd') -replace "'", "''"
+  Start-AsRunnerUser -TaskName 'windows-ci-job' -Root $Root -User $User -Script (
+    "`$env:ACTIONS_RUNNER_INPUT_JITCONFIG = Get-Content -Raw -LiteralPath '$quoted'; " +
+    "Remove-Item -Force -LiteralPath '$quoted'; & '$run'")
+}
+
+function Invoke-Handover {
+  # What the node runs in the VM. Its one line of output is all the node's log gets, so it
+  # names the stage and the kind of failure and never an exception's message.
+  param([string]$JitConfig, [string]$Root, [string]$User)
+  $ErrorActionPreference = 'Stop'
+  try {
+    Start-Runner -JitConfig $JitConfig -Root $Root -User $User
+    'started'
+  } catch {
+    "stage=start-runner; error=$($_.Exception.GetType().FullName); line=$($_.InvocationInfo.ScriptLineNumber)"
+    exit 1
+  }
 }

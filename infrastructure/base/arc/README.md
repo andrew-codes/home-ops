@@ -26,6 +26,9 @@ On the same allowed control computer, run `python3 probe.py control-after --inve
 
 The CI host must not have an outbound firewall that blocks these targets: that would make a host refusal unable to demonstrate the router. HOO-710's deployment code adds no such firewall, but the live machine still needs a check. Pod isolation comes from the init container's nftables rules, not a Flux NetworkPolicy. A successful disposable test is not a substitute for the live checks.
 
+The [Windows CI VM](../../../resources/windows-ci/README.md#network) is checked with the same
+inventory and controls, from inside Windows: `resource-windows-ci:probe` runs them.
+
 ## Monitoring and activation
 
 The listener serves Prometheus metrics on port 8080 through a TCP NodePort at 30080. The CI VM's node exporter listens on TCP 9100. The router must allow these ports from k8s-main only.

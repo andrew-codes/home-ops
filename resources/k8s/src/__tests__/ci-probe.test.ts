@@ -43,7 +43,7 @@ test("the runner and host probes exercise isolated TCP paths", () => {
     )
     expect({ status: result.status, stderr: result.stderr }).toEqual({
       status: 0,
-      stderr: expect.stringMatching(/Ran 4 tests in [\d.]+s\n\nOK\n$/),
+      stderr: expect.stringMatching(/Ran 5 tests in [\d.]+s\n\nOK\n$/),
     })
   } finally {
     spawnSync("docker", ["image", "rm", image], { encoding: "utf8" })

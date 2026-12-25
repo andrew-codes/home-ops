@@ -1,0 +1,72 @@
+---
+# PASS or FAIL for the reset service and the node filter. Changes nothing.
+- name: Check the reset service and the node filter
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
+
+  tasks:
+    - name: Read whether the units run
+      ansible.builtin.command: systemctl is-active {{ item }}
+      loop:
+        - windows-ci-filter.service
+        - windows-ci-reset.service
+        - windows-ci-report.timer
+      register: units
+      changed_when: false
+      failed_when: false
+
+    - name: Read the filter's table
+      ansible.builtin.command: nft list table bridge windows_ci
+      register: table_read
+      changed_when: false
+      failed_when: false
+
+    - name: Read the App key's permissions
+      ansible.builtin.stat:
+        path: "{{ config_dir }}/app-key.pem"
+      register: key_file
+
+    - name: Look for a hold
+      ansible.builtin.stat:
+        path: "{{ state_dir }}/{{ item }}"
+      loop: [hold, reached]
+      register: hold_files
+
+    - name: Name each check
+      ansible.builtin.set_fact:
+        checks:
+          - name: "windows-ci-filter.service is active"
+            ok: "{{ units.results[0].rc == 0 }}"
+          - name: "windows-ci-reset.service is active"
+            ok: "{{ units.results[1].rc == 0 }}"
+          - name: "windows-ci-report.timer is active"
+            ok: "{{ units.results[2].rc == 0 }}"
+          - name: "the node filter is loaded"
+            ok: "{{ table_read.rc == 0 }}"
+          - name: "the App key is root's alone"
+            ok: >-
+              {{ key_file.stat.exists and key_file.stat.mode == '0600'
+                 and key_file.stat.pw_name == file_owner }}
+          - name: "the service is not held"
+            ok: "{{ hold_files.results | selectattr('stat.exists') | list | length == 0 }}"
+
+    - name: Report each check
+      ansible.builtin.debug:
+        msg: "{{ 'PASS' if item.ok else 'FAIL' }} - {{ item.name }}"
+      loop: "{{ checks }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Fail when a check fails
+      ansible.builtin.assert:
+        that: checks | rejectattr('ok') | list | length == 0
+        fail_msg: "{{ checks | rejectattr('ok') | map(attribute='name') | list }} failed."
+        quiet: true

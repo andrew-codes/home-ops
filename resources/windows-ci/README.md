@@ -5,8 +5,9 @@ The Windows CI machine: one Windows 11 Pro VM on the second Proxmox node, for th
 [`resources/windows-dev`](../windows-dev/README.md), which is on Tailscale and can reach the home
 network.
 
-This project makes the VM and its clean snapshot. It does not yet give the VM jobs. The service on
-the node that rolls the VM back and starts the runner for each job is separate work.
+This project makes the VM and its clean snapshot, and installs two things on the node: a
+[service](#jobs) that gives each job a clean VM, and a [filter](#the-node-filter) that keeps the VM
+from its neighbours.
 
 ## The machine
 
@@ -35,32 +36,102 @@ oldest Go are in [`src/deployment/vars/main.yml`](src/deployment/vars/main.yml).
 - No Tailscale, remote desktop or crew tools. Windows has no rule of its own that blocks home
   addresses: the [CI network](../../apps/unifi/README.md#ci-network) does that.
 
-The runner is not registered with GitHub, and the VM holds no GitHub token. The password of
-`c4-runner` is random and nobody keeps it. Whatever starts a job sets a new one.
+The clean snapshot's runner is not registered with GitHub, and the VM holds no GitHub token. The
+password of `c4-runner` is random and nobody keeps it: the reset service sets a new one each time it
+starts something as that user. `c4-runner` has the batch logon right, which a scheduled task needs.
+
+## Jobs
+
+The service (`windows-ci-reset.service` on the node, [`src/reset/files/reset.py`](src/reset/files/reset.py))
+does this again and again:
+
+1. Loads the node filter.
+2. Stops the VM and rolls it back to the newest `clean-*` snapshot.
+3. Starts the VM and waits for the guest agent.
+4. Gets a single-use runner configuration from GitHub, with the labels `self-hosted`, `Windows`,
+   `X64` and `control4-drivers-windows`.
+5. Passes it to Windows over the guest agent's standard input, which starts the runner as `c4-runner`.
+6. Watches GitHub until the job ends or a time limit passes, then starts over.
+
+**Windows gets a configuration only when the last thing done to its disk was the rollback.** No step
+is resumed: after a failure, a restart or a power cut the service begins again with the rollback. It
+also gives none when the filter is not loaded, when the VM's bridge port learns addresses, or when the
+VM was stopped and started by anything else since the rollback.
+
+| Limit                                 | Time       |
+| ------------------------------------- | ---------- |
+| The guest agent answers               | 10 minutes |
+| The runner shows online               | 5 minutes  |
+| One job                               | 30 minutes |
+| A runner that went offline comes back | 5 minutes  |
+| A runner that no job came to          | 24 hours   |
+
+After a failed step the VM is shut down, and the service waits 30 seconds, doubling up to 10
+minutes, before it tries again.
+
+The runner App is the one the [Linux runners](../../infrastructure/base/arc/README.md) use. Its
+private key is on the node, readable by root only, and the service asks GitHub for a token limited to
+runner administration on `control4-drivers`. The journal holds no key, token or configuration.
+
+`deploy`, `refresh` and `probe` hold the service while they work, and resume it when they end. A
+hold waits for a running job. A `probe` that sees Windows reach a target keeps the service held, so
+no job runs: only a `probe` that passes, or `release` by hand, ends that hold. `deploy`, `refresh`,
+`deploy-reset` and a `probe` that fails for another reason leave it in place. To hold and release the
+service by hand, on the node:
+
+```sh
+sudo python3 /usr/local/lib/windows-ci-reset/reset.py hold
+sudo python3 /usr/local/lib/windows-ci-reset/reset.py release
+```
+
+Hold the service before you stop, start or change the VM by hand. The service cannot tell a VM that
+somebody else started between its rollback and its own start from one it may use.
+
+## The node filter
+
+The router does not see traffic that stays on the node or inside the CI network, so the node filters
+it ([`src/reset/files/windows-ci.nft`](src/reset/files/windows-ci.nft), nftables, bridge family).
+It touches only the VM's interface:
+
+- The VM's frames go out of the node's physical ports only, and only to the router's MAC address,
+  from the VM's own hardware and IP addresses. The one broadcast allowed is the lookup of the
+  router's address.
+- The VM cannot send to any address on the CI network, through the router or not. That includes
+  `k8s-ci` and the router's own address. The VM uses public DNS, so it needs neither.
+- The VM cannot reach the node or the node's other guests.
+- To the VM, only frames from the router's MAC address arrive, and none from another CI address or
+  for another machine.
+
+It loads at boot (`windows-ci-filter.service`) and before every start of the VM.
+
+A bridge learns where a hardware address is from the frames it receives, even from ones the filter
+drops. So after each start of the VM the service turns learning off on the VM's port and adds the
+VM's own address, and it gives Windows no configuration without that. A job therefore cannot take
+over another guest's address. `deploy-reset` reads the VM's hardware address from its config.
 
 ## Network
 
 The CI network lets the VM reach the internet and nothing at home. It allows SSH in from the
 MacBook Pro only.
 
-The router does not filter traffic inside one network. This VM and [`k8s-ci`](../k8s-ci/README.md)
-are on the same network, and neither machine has a firewall rule against the other. This table is
-read from the configuration. Nobody tested it on running machines.
+The router does not filter traffic inside one network, and this VM and [`k8s-ci`](../k8s-ci/README.md)
+are on the same one. The [node filter](#the-node-filter) closes that. Do not run a job on this VM
+without it.
 
-| From                       | Can open                                                                                                              |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| A Linux job (a runner pod) | Nothing here. [The pod's egress rules](../../infrastructure/base/arc/runner-egress.nft) refuse every private address. |
-| The `k8s-ci` node itself   | SSH (22) on this VM, with keys only. Windows Firewall keeps its defaults for the other ports.                         |
-| A Windows job, on `k8s-ci` | SSH (22, keys only), the Kubernetes API (6443) and the kubelet (10250), which both need a credential.                 |
-|                            | Node metrics (9100) and runner listener metrics (30080), which need none and are read-only.                           |
-|                            | The pod network's VXLAN port (UDP 8472), which checks no sender.                                                      |
+`probe` checks this from inside Windows, as `c4-runner`. Its target list is the private file that
+[`infrastructure/base/arc`](../../infrastructure/base/arc/README.md) describes. Include the CI network
+as a home range, with `k8s-ci`'s SSH port as its target, and the node's SSH port. Run it from the
+MacBook Pro, which reaches every target:
 
-The last row is the weak one. The node metrics show the hardware address of each interface. With
-that address, a Windows job can possibly send packets into the pod network of `k8s-ci`.
+```sh
+OP_VAULT=home-ops yarn nx run resource-windows-ci:probe --inventory=<path to targets.json>
+```
 
-This does not stay so. The service that gives this VM its jobs comes with a filter on the node,
-which lets the VM's frames go only to the router. Do not run a job on this VM before that filter
-is in place.
+It passes only when this computer reached every target before and after, Windows reached GitHub and
+the public address, and Windows was blocked from every target. Anything unproven fails. When Windows
+reaches a target, the output names its number in the file, and the reset service stays held: no job
+runs until a later `probe` passes or somebody releases it. Any other failure resumes the service, and
+ends no such hold.
 
 ## The clean snapshot
 
@@ -89,22 +160,29 @@ first: this project uses the same node keys and cluster certificate.
 4. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`. On the node,
    `pvesm status` lists the storages. There is no default.
 5. `OP_VAULT=home-ops yarn nx run resource-windows-ci:deploy`
-6. `OP_VAULT=home-ops yarn nx run resource-windows-ci:verify`
+6. `OP_VAULT=home-ops yarn nx run resource-windows-ci:deploy-reset --routerMac=<MAC>`, where
+   `<MAC>` is the router's hardware address on the CI network. On `k8s-ci`, run
+   `ping -c1 192.168.50.1` and then `ip neigh show 192.168.50.1`.
+7. `OP_VAULT=home-ops yarn nx run resource-windows-ci:verify`
+8. `probe`, as under [Network](#network), before any job is sent to this VM.
 
 `provision` reads the fields `windows-ci/product-key`, `pve-node-2/hostname`, `pve-node-2/host`,
-`pve-next/host`, `pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`. The install
+`pve-next/host`, `pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`. `deploy-reset`
+also reads `k8s/ip` and the three `arc-github-app` fields. The install
 needs the Windows 11 and virtio-win ISOs on `nas-iso`, as
 [`windows-dev`](../windows-dev/README.md#the-unattended-install) does.
 
 ## Targets
 
-| Target      | What it does                                                                                         |
-| ----------- | ---------------------------------------------------------------------------------------------------- |
-| `provision` | Makes the VM and installs Windows with nobody there                                                  |
-| `deploy`    | Sets up a new VM and saves its first clean snapshot                                                  |
-| `refresh`   | Rolls back to the clean snapshot, updates Windows, Git, Go and the runner, and replaces the snapshot |
-| `verify`    | PASS or FAIL for the VM's settings and snapshot, and for Windows if the VM runs. Changes nothing     |
-| `destroy`   | Removes the VM with its snapshots, a leftover answer disc and the VM's SSH host key on your computer |
+| Target         | What it does                                                                                                                        |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `provision`    | Makes the VM and installs Windows with nobody there                                                                                 |
+| `deploy`       | Sets up a new VM and saves its first clean snapshot                                                                                 |
+| `refresh`      | Rolls back to the clean snapshot, updates Windows, Git, Go and the runner, and replaces the snapshot                                |
+| `deploy-reset` | Installs or updates the reset service and the node filter. Run it again after a change to them                                      |
+| `probe`        | Proves from inside Windows that it reaches GitHub and no listed target                                                              |
+| `verify`       | PASS or FAIL for the VM's settings and snapshot, the reset service, the filter, and Windows if the VM runs. Changes nothing         |
+| `destroy`      | Removes the reset service, the filter, the VM with its snapshots, a leftover answer disc and the VM's SSH host key on your computer |
 
 `deploy`, `refresh` and `verify` install the `ansible.windows` collection when the computer does not have it.
 When winget cannot open its sources in Windows, Git and Go come from their own installers.
@@ -124,26 +202,40 @@ if its plan reaches any other guest.
 ## Refresh often
 
 GitHub stops giving jobs to a runner that falls about two months behind. `verify` fails when the
-clean snapshot is 45 days old or more. Run `refresh` when no job runs: it rolls the VM back.
+clean snapshot is 45 days old or more, and an alert fires after 45 days. `refresh` waits for a
+running job, then holds the reset service until it has a new snapshot.
+
+## Alerts
+
+The node pushes its readings to VictoriaMetrics every minute. The alerts are in
+[`windows-ci-vmrules.yaml`](../../deployments/production/alerting/windows-ci-vmrules.yaml): a stopped
+service, a hold older than 4 hours, a node that stopped reporting, a failed reset and a clean snapshot
+older than 45 days.
 
 ## If it goes wrong
 
-| What you see                                                                                          | What to do                                                                                |
-| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `Windows is not activated`                                                                            | Check the key in 1Password and activation in Settings, then run the target again          |
-| `provision` waits and Windows never installs: the console shows `Press any key` or no bootable option | The boot prompt was missed. On the node, run `qm stop 30400`, then run `provision` again  |
-| `provision` stops partway                                                                             | Run it again. It continues from the state                                                 |
-| `deploy` fails                                                                                        | Fix the cause and run it again. No snapshot was saved                                     |
-| `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first |
-| `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                   |
-| The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                  |
+| What you see                                                                                          | What to do                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Windows is not activated`                                                                            | Check the key in 1Password and activation in Settings, then run the target again                                                                                                 |
+| `provision` waits and Windows never installs: the console shows `Press any key` or no bootable option | The boot prompt was missed. On the node, run `qm stop 30400`, then run `provision` again                                                                                         |
+| `provision` stops partway                                                                             | Run it again. It continues from the state                                                                                                                                        |
+| `deploy` fails                                                                                        | Fix the cause and run it again. No snapshot was saved                                                                                                                            |
+| `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first                                                                                        |
+| No Windows job starts                                                                                 | On the node, `systemctl status windows-ci-reset` and `journalctl -u windows-ci-reset`. The log names the step                                                                    |
+| The log says `the node filter is not loaded`                                                          | `systemctl status windows-ci-filter`. Something else may have flushed the nftables rules                                                                                         |
+| The service is held and nothing is running                                                            | If the last `probe` saw Windows reach a target, close that hole and run `probe` again. Otherwise run `sudo python3 /usr/local/lib/windows-ci-reset/reset.py release` on the node |
+| `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                                                                                                          |
+| The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                                                                                                         |
 
 ## Tests
 
-| Target | What it does                                                                                                                   |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `lint` | Ansible syntax checks, Terraform format, validation and a mocked plan                                                          |
-| `test` | The scripts, a whole install on the planned VM, the node plays and the guest plays, each against stand-ins. It needs Terraform |
+| Target | What it does                                                                                                                               |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `lint` | Ansible syntax checks, Terraform format, validation and a mocked plan                                                                      |
+| `test` | The scripts, the plays, the reset service, the filter and the alert rules, each against stand-ins. It needs Terraform, Docker and Python 3 |
 
-The guest tests need PowerShell 7 (`pwsh`). Without it they are skipped. No test reaches a Proxmox
-node or a Windows machine, so the install, the real Windows commands and activation are not tested.
+The tests in [`src/reset/__tests__`](src/reset/__tests__) check the rule about the rollback at every
+place the service can be interrupted, and the filter in a container with its own network namespaces,
+with each rule removed once. The guest tests need PowerShell 7 (`pwsh`). Without it they are skipped.
+No test reaches a Proxmox node or a Windows machine, so the install, the real Windows commands,
+activation, Proxmox's rollback and the filter on the node's own bridge are not tested.

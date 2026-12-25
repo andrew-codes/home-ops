@@ -3,6 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
 import { deploymentDir } from "./paths"
+import { whileResetIsHeld } from "./reset"
 import { loadNode } from "./settings"
 import {
   adminUsername,
@@ -28,6 +29,9 @@ const guestConnection = {
  *     Windows down.
  *  3. snapshot.yml snapshots the stopped VM, then removes the older clean ones.
  *
+ * The node's reset service, once installed, is held for all of it: it rolls the VM back
+ * on its own, which must never happen during these steps.
+ *
  * A step that fails throws, so no snapshot is saved and the older one stays.
  */
 const saveCleanSnapshot = async (
@@ -43,21 +47,24 @@ const saveCleanSnapshot = async (
     snapshot_prefix: snapshotPrefix,
   }
 
-  await runPlaybook(path.join(deploymentDir, "start.yml"), [nodeHost], {
-    ...nodeVars,
-    from_clean: fromClean,
-    guest_ip: network.address,
+  return whileResetIsHeld(nodeHost, async () => {
+    await runPlaybook(path.join(deploymentDir, "start.yml"), [nodeHost], {
+      ...nodeVars,
+      from_clean: fromClean,
+      guest_ip: network.address,
+    })
+    await runPlaybook(
+      path.join(deploymentDir, "deploy.yml"),
+      [network.address],
+      { ...guestConnection, update_windows: fromClean },
+    )
+    const snapshot = cleanSnapshotName(new Date())
+    await runPlaybook(path.join(deploymentDir, "snapshot.yml"), [nodeHost], {
+      ...nodeVars,
+      snapshot_name: snapshot,
+    })
+    return snapshot
   })
-  await runPlaybook(path.join(deploymentDir, "deploy.yml"), [network.address], {
-    ...guestConnection,
-    update_windows: fromClean,
-  })
-  const snapshot = cleanSnapshotName(new Date())
-  await runPlaybook(path.join(deploymentDir, "snapshot.yml"), [nodeHost], {
-    ...nodeVars,
-    snapshot_name: snapshot,
-  })
-  return snapshot
 }
 
 export { guestConnection, saveCleanSnapshot }

@@ -1,0 +1,26 @@
+---
+# Tells the reset service `reset_command`: keep, resume or release, as reset.py says.
+# Does nothing on a node without the service.
+- name: Command the reset service
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
+
+  tasks:
+    - name: Look for the reset service
+      ansible.builtin.stat:
+        path: "{{ install_dir }}/reset.py"
+      register: reset_service
+
+    - name: Tell the reset service to {{ reset_command }}
+      ansible.builtin.command: python3 {{ install_dir }}/reset.py {{ reset_command }}
+      environment:
+        WINDOWS_CI_RESET_CONFIG: "{{ config_dir }}/config.json"
+      when: reset_service.stat.exists

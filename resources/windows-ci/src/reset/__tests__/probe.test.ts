@@ -1,0 +1,62 @@
+import fs from "node:fs"
+import net from "node:net"
+import path from "node:path"
+import { cleanUp, temporaryDirectory } from "../../test-support/proxmox"
+import { hasPwsh, runOnWindows, windowsGuest } from "../../test-support/windows"
+
+// The plan the user approved: "The probe from HOO-711 runs inside Windows as c4-runner".
+// infrastructure/base/arc's test owns what the observations then prove.
+
+afterAll(cleanUp)
+
+const listen = () =>
+  new Promise<net.Server>((resolve) => {
+    const server = net.createServer()
+    server.listen(0, "127.0.0.1", () => resolve(server))
+  })
+const portOf = (server: net.Server) =>
+  (server.address() as net.AddressInfo).port
+
+;(hasPwsh ? test : test.skip)(
+  "probe.yml connects to each target as the jobs' user and keeps states, not addresses",
+  async () => {
+    const open = await listen()
+    const gone = await listen()
+    const closed = portOf(gone)
+    await new Promise((resolve) => gone.close(resolve))
+    const guest = windowsGuest({ users: ["ciadmin", "c4-runner"] })
+    fs.mkdirSync(guest.runnerRoot, { recursive: true })
+    const observed = path.join(temporaryDirectory(), "observed.json")
+    const target = (port: number) => ({ address: "127.0.0.1", port })
+
+    const result = runOnWindows(
+      path.join(__dirname, "..", "probe.yml"),
+      guest,
+      {
+        observed_file: observed,
+        probe_request: JSON.stringify({
+          targets: [target(portOf(open)), target(closed)],
+          public: target(portOf(open)),
+          github: target(portOf(open)),
+        }),
+      },
+    )
+    open.close()
+
+    expect(result.output).toContain("failed=0")
+    expect(JSON.parse(fs.readFileSync(observed, "utf8"))).toEqual({
+      targets: ["open", "refused"],
+      public: "open",
+      github: "open",
+    })
+    // The jobs' user, with a password of its own for this start.
+    expect(guest.calls()).toEqual(
+      expect.arrayContaining([
+        "Set-LocalUser c4-runner",
+        "Register-ScheduledTask windows-ci-probe WINDOWS-CI\\c4-runner Limited",
+      ]),
+    )
+    expect(result.output).not.toContain('127.0.0.1"')
+  },
+  180_000,
+)

@@ -1,0 +1,136 @@
+import { ensureCollection, runPlaybook } from "@ha/ansible"
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
+import { spawnSync } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { deploymentDir, probeScript, resetDir } from "./paths"
+import { keepReset, releaseReset, whileResetIsHeld } from "./reset"
+import { loadNode } from "./settings"
+import { guestConnection } from "./snapshot"
+import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
+
+/**
+ * Proves the VM reaches GitHub and nothing at home. HOO-711's probe runs inside Windows
+ * as the jobs' user, between two controls from this computer that reach every target.
+ * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
+ * The resumed service then rolls the VM back and starts it again, for the next job.
+ * When Windows reached a target it stays held until a probe passes or somebody releases
+ * it. A probe that proved nothing resumes it, and ends no such hold.
+ */
+const run = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  _context?: unknown,
+  options?: Record<string, unknown>,
+): Promise<void> => {
+  if (typeof options?.inventory !== "string") {
+    throw new Error("Pass --inventory=<the private JSON file of targets>.")
+  }
+  // Nx runs the target in the project's folder; a path is meant from where it was typed.
+  const inventory = path.resolve(
+    process.env.INIT_CWD ?? process.cwd(),
+    options.inventory,
+  )
+  const { nodeName, nodeHost } = await loadNode(configurationApi)
+  ensureCollection("ansible.windows")
+
+  // Only this run reads it, and it goes when the run ends: the guest's targets are addresses.
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "windows-ci-probe-"))
+  const file = (name: string) => path.join(work, name)
+  const probe = (mode: string, args: string[], expected = [0]) => {
+    const done = spawnSync(
+      "python3",
+      [probeScript, mode, "--inventory", inventory, ...args],
+      { encoding: "utf8" },
+    )
+    // `guest-targets` answers with addresses, which stay out of the log.
+    if (mode !== "guest-targets") {
+      for (const line of `${done.stdout}${done.stderr}`.split("\n")) {
+        if (line) logger.info(line)
+      }
+    }
+    if (!expected.includes(done.status as number)) {
+      throw new Error(
+        `The probe's ${mode} step failed. Isolation is not proven.`,
+      )
+    }
+    return { status: done.status, stdout: done.stdout }
+  }
+  const onNode = (playbook: string, vars: Record<string, unknown> = {}) =>
+    runPlaybook(playbook, [nodeHost], {
+      pve_node: nodeName,
+      vm_id: vmId,
+      snapshot_prefix: snapshotPrefix,
+      ...vars,
+    })
+
+  let reachedATarget = false
+  try {
+    await whileResetIsHeld(
+      nodeHost,
+      async () => {
+        probe("control-before", ["--out", file("before.json")])
+        await onNode(path.join(resetDir, "probe-node.yml"))
+        await onNode(path.join(deploymentDir, "start.yml"), {
+          from_clean: true,
+          guest_ip: network.address,
+        })
+        await runPlaybook(
+          path.join(resetDir, "probe.yml"),
+          [network.address],
+          { ...guestConnection, observed_file: file("observed.json") },
+          undefined,
+          { probe_request: probe("guest-targets", []).stdout.trim() },
+        )
+        // Exit 2: passed so far, pending the control after. Exit 1 with a record: failed,
+        // and the run goes on so that verify names the targets Windows reached.
+        const guest = probe(
+          "guest",
+          [
+            "--before",
+            file("before.json"),
+            "--observed",
+            file("observed.json"),
+            "--local-subnet",
+            ciNetwork,
+            "--out",
+            file("guest.json"),
+          ],
+          [1, 2],
+        )
+        const failed = "The probe's guest step failed. Isolation is not proven."
+        if (!fs.existsSync(file("guest.json"))) throw new Error(failed)
+        // Read now: the steps below can fail, and the service must still stay held.
+        const seen: { targets: string[] } = JSON.parse(
+          fs.readFileSync(file("guest.json"), "utf8"),
+        )
+        reachedATarget = seen.targets.includes("open")
+        if (reachedATarget) await keepReset(nodeHost)
+        const records = [
+          "--before",
+          file("before.json"),
+          "--host-result",
+          file("guest.json"),
+        ]
+        probe("control-after", [...records, "--out", file("after.json")])
+        probe("verify", [...records, "--after", file("after.json")])
+        if (guest.status !== 2) throw new Error(failed)
+      },
+      () => reachedATarget,
+    )
+    // Only a probe that passed gets here. It ends the hold an earlier one left.
+    await releaseReset(nodeHost)
+  } finally {
+    if (reachedATarget) {
+      logger.info(
+        "Windows reached a target it should not, so the reset service stays held and gives no job. Close that hole, then run the probe again.",
+      )
+    }
+    fs.rmSync(work, { recursive: true, force: true })
+  }
+  logger.info("The probe passed: the VM reaches GitHub and no listed target.")
+}
+
+export default run
