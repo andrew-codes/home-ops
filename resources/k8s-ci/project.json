@@ -41,10 +41,15 @@
         "default",
         "{workspaceRoot}/packages/configure-jest/src/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
+        "^default",
+        "testShared",
         "{workspaceRoot}/apps/pve/src/deploy/vars/pve-next.yml"
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
-      "options": { "command": "jest", "cwd": "{projectRoot}" }
+      "options": {
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest'",
+        "cwd": "{projectRoot}"
+      }
     },
     "test/cluster": {
       "executor": "nx:run-commands",
