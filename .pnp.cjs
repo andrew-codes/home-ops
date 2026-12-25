@@ -43,8 +43,8 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:apps/grafana"\
     },\
     {\
-      "name": "@ha/mac-runner",\
-      "reference": "workspace:apps/mac-runner"\
+      "name": "@ha/mac-mini",\
+      "reference": "workspace:apps/mac-mini"\
     },\
     {\
       "name": "@ha/manual-deployment",\
@@ -276,7 +276,7 @@ const RAW_RUNTIME_STATE =
     ["@ha/jsonnet", ["workspace:packages/jsonnet"]],\
     ["@ha/kubectl", ["workspace:packages/kubectl"]],\
     ["@ha/logger", ["workspace:packages/logger"]],\
-    ["@ha/mac-runner", ["workspace:apps/mac-runner"]],\
+    ["@ha/mac-mini", ["workspace:apps/mac-mini"]],\
     ["@ha/manual-deployment", ["workspace:apps/manual-deployment"]],\
     ["@ha/mqtt-client", ["virtual:6f91e7b0bde71c6cb901ab70791e8fb603ca9d11b29a28717f53661d1ac75d552cf24389ad50b592d98ad4c71c07045310c0baa14b2e87b9ada5b45041f150b1#workspace:packages/mqtt-client", "workspace:packages/mqtt-client"]],\
     ["@ha/mqtt-heartbeat", ["workspace:packages/mqtt-heartbeat"]],\
@@ -4629,15 +4629,15 @@ const RAW_RUNTIME_STATE =
         "linkType": "SOFT"\
       }]\
     ]],\
-    ["@ha/mac-runner", [\
-      ["workspace:apps/mac-runner", {\
-        "packageLocation": "./apps/mac-runner/",\
+    ["@ha/mac-mini", [\
+      ["workspace:apps/mac-mini", {\
+        "packageLocation": "./apps/mac-mini/",\
         "packageDependencies": [\
           ["@ha/configuration-api", "workspace:packages/configuration-api"],\
           ["@ha/configuration-workspace", "workspace:packages/configuration-workspace"],\
           ["@ha/configure-jest", "virtual:49f38a7372be0ac8a1c5bcc44167bf748eeed16615268d9b06faec423ae875931c8ddec3dcdf5ed01fdf407b103da0e8a675d7b32146322fca7ea300ac61f368#workspace:packages/configure-jest"],\
           ["@ha/logger", "workspace:packages/logger"],\
-          ["@ha/mac-runner", "workspace:apps/mac-runner"],\
+          ["@ha/mac-mini", "workspace:apps/mac-mini"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@types/jest", "npm:29.5.14"],\

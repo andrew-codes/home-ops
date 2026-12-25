@@ -1,0 +1,144 @@
+---
+# Settings of the Mac that are not secrets and do not change per run. Connection settings and the
+# admin account come from scripts/host.ts.
+
+# The Mac's names. ComputerName is the label people read; HostName and LocalHostName are the DNS
+# names. They must differ from any backroom guest name (BACK-34).
+mac_computer_name: Mac mini
+mac_host_name: mac-mini
+
+# Power. `sleep 0` is never sleep, `autorestart 1` starts the Mac again after a power cut.
+# displaysleep 0 keeps the (virtual) display on, so a Screen Sharing connection finds a drawn desktop.
+mac_power_settings:
+  sleep: "0"
+  disksleep: "0"
+  displaysleep: "0"
+  autorestart: "1"
+
+# The one sudoers file. BACK-23 removes it when the launcher takes over. Its name before the rename, which
+# tasks/legacy-names.yml removes once this one exists.
+sudoers_file: /etc/sudoers.d/90-mac-mini-admin
+legacy_sudoers_file: /etc/sudoers.d/90-mac-runner-admin
+
+# sshd reads its drop-ins in file name order and the first value wins, so this name sorts before
+# Apple's own 100-macos.conf.
+sshd_dropin: /etc/ssh/sshd_config.d/050-mac-mini.conf
+legacy_sshd_dropin: /etc/ssh/sshd_config.d/050-mac-runner.conf
+
+# devtools' personal profile for the admin user (same repository the other computers use).
+devtools_enabled: true
+devtools_url: https://github.com/andrew-codes/devtools.git
+devtools_profile: personal
+devtools_repos_dir: "{{ admin_home }}/developer/repos"
+devtools_dir: "{{ devtools_repos_dir }}/devtools"
+devtools_log: "{{ admin_home }}/Library/Logs/mac-mini-devtools.log"
+# Seconds. A first run builds Nix packages and installs casks.
+devtools_timeout: 7200
+# Where devtools' personal profile puts each runtime for the admin: Volta's shim for Node.js, the
+# account's nix-darwin profile for Python and Go. verify requires the login shell to find each there.
+devtools_runtimes:
+  node: "{{ admin_home }}/.volta/bin/node"
+  python3: "/etc/profiles/per-user/{{ admin_username }}/bin/python3"
+  go: "/etc/profiles/per-user/{{ admin_username }}/bin/go"
+# What a finished devtools setup leaves on the path; Homebrew and Infinitary come with it.
+devtools_homebrew: /opt/homebrew/bin/brew
+infinitary_app: /Applications/Infinitary.app
+
+admin_home: "/Users/{{ admin_username }}"
+
+# The CI accounts this repository created and the cleanup deletes (tasks/cleanup.yml). Nothing else
+# is ever deleted: cleanup-account.yml refuses an administrator, the admin user and its number.
+ci_accounts:
+  - backroom-ci
+  - c4-ci
+users_root: /Users
+
+# Automatic login (tasks/auto-login.yml): the captain's answer to how the Mac returns after a restart.
+# Only the admin user may be named; the password is the admin password the deploy is given.
+auto_login: true
+auto_login_user: andrew
+ci_launch_dirs:
+  - /Library/LaunchDaemons
+  - /Library/LaunchAgents
+
+# Reading of `softwareupdate -l` (tasks/interpret-updates.yml): every "* Label:" line must come with
+# a Title line that names its version, or the listing is refused rather than read as "no update".
+softwareupdate_labels: '(?m)^\* Label: (.+)$'
+softwareupdate_entries: '(?m)^\* Label: (.+)\n\tTitle: [^\n]*?Version: ([^,\n]+),'
+macos_boot_probe: sysctl -n kern.boottime
+# Seconds between looks at whether the update has ended and the Mac is back.
+macos_poll_delay: 30
+# Seconds the Mac gets to finish starting after a restart before the play uses it again.
+macos_post_reboot_delay: 60
+# The install of a macOS update (tasks/macos-update.yml): the boot it started under, the
+# installer's wrapper and the installer's exit status. Its output is never kept, because it
+# consumes the password.
+macos_update_state: /var/log/mac-mini-softwareupdate.state
+# The name the installer's wrapper runs under ($0); with the state file after it, it tells the
+# wrapper from a later process that has the same pid.
+macos_update_wrapper: mac-mini-softwareupdate-wrapper
+macos_restart_command: shutdown -r now
+# Files in /etc/sudoers.d that devtools' nix-darwin writes itself; verify does not count them as a second
+# sudoers file of this deploy.
+sudoers_foreign_files:
+  - 10-nix-darwin-extra-config
+
+# Screen Sharing's permission to read the screen and take clicks. macOS grants both only when a
+# person switches Screen Sharing on in System Settings: a service started with launchctl signs a
+# viewer in and then shows it nothing. The grants live in the system privacy database (TCC), which
+# System Integrity Protection lets root read, over SSH only with Remote Login's full disk access
+# for remote users, and lets no script write. The command prints each service the database grants
+# Screen Sharing's agent, one per line; an auth_value of 2 is a grant and 0 a refusal.
+screen_permission_db: /Library/Application Support/com.apple.TCC/TCC.db
+screen_permission_command: >-
+  sqlite3 -readonly '{{ screen_permission_db }}'
+  "select service from access where client = 'com.apple.screensharing.agent' and auth_value = 2 order by service"
+# What macOS's sqlite3 prints when the privacy protection keeps that database from the reader, as
+# it does over SSH without Remote Login's full disk access. Any other failure, such as a moved
+# database or a changed table, prints its own error, which the deploy shows as it is.
+screen_permission_refused: authorization denied
+screen_permission_services:
+  - kTCCServicePostEvent
+  - kTCCServiceScreenCapture
+
+# The runner download's folder from before the cleanup, under its old name; root-owned, and removed by tasks/cleanup.yml.
+ci_staging_dir: /Library/Application Support/mac-runner
+
+# The check of an applied devtools, for deploy's tests and verify: the personalization in flake.nix
+# is this account's, the profile link exists, and the stamp names this revision and profile.
+devtools_applied_command: >-
+  test "$(readlink {{ admin_home | quote }}/.dotfiles)" = {{ devtools_dir | quote }} &&
+  grep -qE '^[[:space:]]*user = "{{ admin_username }}";' {{ devtools_dir | quote }}/flake.nix &&
+  grep -qE "^[[:space:]]*uid = $(id -u {{ admin_username | quote }});" {{ devtools_dir | quote }}/flake.nix &&
+  stamp="$(cat {{ devtools_stamp | quote }})" &&
+  head="$(git -C {{ devtools_dir | quote }} rev-parse HEAD) {{ devtools_profile }}" &&
+  { [ "$stamp" = "$head" ] || [ "$stamp" = "$head local-changes" ]; }
+
+# setup/macOS.sh's rewrite of flake.nix for this account, as a filter; the shell sets $user and $uid.
+devtools_personalize: >-
+  sed -E "s/^([[:space:]]*user = \")[^\"]+(\";.*)/\1$user\2/; s/^([[:space:]]*uid = )[0-9]+(;.*)/\1$uid\2/"
+
+# Written after a finished devtools setup: the devtools revision and profile it applied.
+devtools_stamp: "{{ admin_home }}/.local/state/mac-mini/devtools-applied"
+legacy_devtools_stamp: "{{ admin_home }}/.local/state/mac-runner/devtools-applied"
+legacy_brewfile_dir: "{{ admin_home }}/.config/mac-runner"
+
+# Tailscale (tasks/tailscale.yml, tasks/tailscale-update.yml). The formula's binaries are Homebrew's; the
+# daemon's plist name is Tailscale's own and verify checks it on the Mac.
+tailscale_host_name: mac-mini
+tailscale_binary: /opt/homebrew/bin/tailscale
+tailscaled_binary: /opt/homebrew/bin/tailscaled
+tailscale_daemon_plist: /Library/LaunchDaemons/com.tailscale.tailscaled.plist
+tailscale_state_dir: /var/db/mac-mini-tailscale
+tailscale_update_label: com.mac-mini.tailscale-update
+tailscale_update_script: /usr/local/libexec/mac-mini-tailscale-update
+tailscale_update_plist: /Library/LaunchDaemons/com.mac-mini.tailscale-update.plist
+tailscale_update_log: /var/log/mac-mini-tailscale-update.log
+# The update looks for connection this many times, this many seconds apart (a minute in all).
+tailscale_update_attempts: 12
+# verify reaches the Mac at its tailnet address from the computer that runs it; that computer must be on the tailnet.
+tailnet_check_from_here: true
+tailscale_update_poll_seconds: 5
+# The owner of the root-only files the deploy writes; a test runs them as the user that runs it.
+root_owner: root
+root_group: wheel

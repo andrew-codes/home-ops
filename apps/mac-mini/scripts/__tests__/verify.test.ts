@@ -1,0 +1,510 @@
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import healthy from "./fixtures/healthy-readings.json"
+import sshdPolicies from "./fixtures/sshd-policy-readings.json"
+import sudoPolicies from "./fixtures/sudo-policy-readings.json"
+
+type Reading = { out: string; rc?: number }
+
+const playbook = path.join(
+  __dirname,
+  "..",
+  "..",
+  "src",
+  "deployment",
+  "verify.yml",
+)
+const hasAnsible =
+  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
+
+// The play reads the Mac through shell commands. Here each command prints a recorded reading
+// instead, so the play's own PASS and FAIL logic runs on realistic output without a Mac.
+const operatorKey =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOPERATORKEYONEXXXXXXXXXXXXXXXXXXXXXXXXXXXX firstmate"
+const verify = (
+  readings: Record<string, Reading>,
+  expectedKeys: string[] = [operatorKey],
+) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mac-mini-verify-"))
+  try {
+    const probes = Object.fromEntries(
+      Object.entries(readings).map(([name, { out, rc = 0 }]) => [
+        name,
+        `printf '%s' '${out.replace(/'/g, `'\\''`)}'; exit ${rc}`,
+      ]),
+    )
+    const vars = path.join(directory, "vars.json")
+    writeFileSync(
+      vars,
+      JSON.stringify({
+        probes,
+        admin_username: "andrew",
+        admin_ssh_public_keys: expectedKeys,
+        // The tailnet address is reached only from a computer on the tailnet, which a test is not.
+        tailnet_check_from_here: false,
+      }),
+    )
+    const run = spawnSync(
+      "ansible-playbook",
+      [
+        "--connection",
+        "local",
+        "--inventory",
+        "localhost,",
+        "--extra-vars",
+        `@${vars}`,
+        playbook,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, ANSIBLE_NOCOLOR: "1", ANSIBLE_FORCE_COLOR: "0" },
+      },
+    )
+    const lines = [
+      ...run.stdout.matchAll(/"msg": "(PASS|FAIL) - ([^"]*)"/g),
+    ].map((match) => ({
+      verdict: match[1],
+      name: match[2].replace(/\\"/g, '"'),
+    }))
+    return { status: run.status, lines, output: run.stdout + run.stderr }
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+jest.setTimeout(180_000)
+
+const readings = healthy as Record<string, Reading>
+const failing = (lines: { verdict: string; name: string }[]) =>
+  lines.filter((line) => line.verdict === "FAIL").map((line) => line.name)
+
+const sudoersRow =
+  "one sudoers file of this deploy (90-mac-mini-admin), owned by root and read-only, and nothing else in the sudo policy lets andrew skip the password"
+
+// Typed from the captain's list of what the Mac must be, so a deleted check shows up here.
+const expectedItems = [
+  "andrew has passwordless sudo",
+  sudoersRow,
+  "SSH takes keys only (no password, no keyboard-interactive, no root)",
+  "Remote Login is on",
+  "authorized_keys holds the operator's keys, and no other",
+  "the names are Mac mini and mac-mini",
+  "the Mac never sleeps and restarts after a power cut",
+  "FileVault is off",
+  "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
+  "the Xcode command line tools are installed and compile",
+  "/Users/andrew is closed to other accounts (mode 700)",
+  "Homebrew is installed",
+  "devtools is applied",
+  "andrew runs devtools' Node.js",
+  "andrew runs devtools' Python",
+  "andrew runs devtools' Go",
+  "Infinitary is installed and its signature holds (not joined to a first mate)",
+  "the CI accounts backroom-ci and c4-ci are gone, with their homes",
+  "no start-up item, automatic login or staging folder is left from the CI accounts",
+  "nothing is left under the name from before the rename (mac-runner)",
+  "automatic login is andrew, and no other account signs in by itself",
+  "only andrew may use SSH",
+  "andrew runs Packer, QEMU, xz and swtpm",
+  "Homebrew's tools for backroom's builds are installed (Brewfile satisfied)",
+  "Tailscale is Homebrew's formula, started at boot by a root LaunchDaemon",
+  "the Mac is joined to the tailnet as mac-mini, untagged, with no key expiry",
+  "the daily Tailscale update is installed and loaded",
+  "Screen Sharing answers on port 5900",
+  "macOS lets Screen Sharing read the screen and take clicks",
+  "only andrew may share the screen",
+]
+
+// Intent: the captain's "Done when verify prints PASS for every item". The ansible suite is
+// skipped on a computer without ansible-playbook, which the project's CI image may be.
+const suite = hasAnsible ? describe : describe.skip
+suite("verify.yml", () => {
+  it("prints PASS for every item on a healthy Mac and exits 0", () => {
+    const { status, lines, output } = verify(readings)
+    expect({
+      status,
+      failing: failing(lines),
+      output: status === 0 ? "" : output,
+    }).toEqual({
+      status: 0,
+      failing: [],
+      output: "",
+    })
+    expect(lines.map((line) => line.name)).toEqual(expectedItems)
+  })
+
+  // Intent: every key already allowed stays, and the check for the operator's keys, and no other,
+  // expects exactly the old list plus the added key.
+  describe("authorized_keys", () => {
+    const keyItem = "authorized_keys holds the operator's keys, and no other"
+    const oldKey = operatorKey
+    const addedKey =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIADDEDKEYTWOXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX firstmate"
+    const withKeys = (...keys: string[]) => ({
+      ...readings,
+      authorized_keys: { out: keys.join("\n") + "\n" },
+    })
+
+    it("passes when the Mac holds the old list plus the added key", () => {
+      const { lines } = verify(withKeys(oldKey, addedKey), [oldKey, addedKey])
+      expect(failing(lines)).toEqual([])
+    })
+
+    it("fails when the Mac still holds only the old list", () => {
+      const { lines } = verify(withKeys(oldKey), [oldKey, addedKey])
+      expect(failing(lines)).toEqual([keyItem])
+    })
+
+    it("fails when the Mac holds a key outside the expected list", () => {
+      const { lines } = verify(withKeys(oldKey, addedKey), [oldKey])
+      expect(failing(lines)).toEqual([keyItem])
+    })
+  })
+
+  // Intent: "no sleep" and "restart after a power cut".
+  it("fails the sleep item when the Mac sleeps after ten minutes", () => {
+    const power = readings.power.out.replace(
+      / sleep {16}0 \(sleep prevented by powerd\)/,
+      " sleep                10",
+    )
+    const { status, lines } = verify({ ...readings, power: { out: power } })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual([
+      "the Mac never sleeps and restarts after a power cut",
+    ])
+  })
+
+  // Intent: "key-only SSH", for the connection the deploy itself makes: a Match block that lets the
+  // admin or root sign in another way fails, and so does a reading that has no connection to judge.
+  // Each reading is `sshd -T -C` from OpenSSH 10.6 with the deploy's settings and the Match block the
+  // reading is named for; the healthy reading is the same with no Match block.
+  it.each(Object.entries(sshdPolicies))(
+    "fails the SSH item when sshd for this connection reads as %s",
+    (_name, policy) => {
+      const { status, lines } = verify({ ...readings, password_ssh: policy })
+      expect(status).not.toBe(0)
+      expect(failing(lines)).toEqual([
+        "SSH takes keys only (no password, no keyboard-interactive, no root)",
+      ])
+    },
+  )
+
+  // Intent: devtools' nix-darwin writes its own sudoers file on the real Mac; it is not a second file of this deploy.
+  it("passes with the sudoers file nix-darwin adds", () => {
+    const { status, lines } = verify({
+      ...readings,
+      sudoers_files: {
+        out: "10-nix-darwin-extra-config\n90-mac-mini-admin\n",
+      },
+    })
+    expect({
+      status,
+      sudoers: lines.find((line) => line.name === sudoersRow)?.verdict,
+    }).toEqual({ status: 0, sudoers: "PASS" })
+  })
+
+  // Intent: "one sudoers file that BACK-23 removes later": removing it must end passwordless sudo, so no
+  // other part of the policy (/etc/sudoers, nix-darwin's file, a file any of them includes) may grant a
+  // rule without a password or switch authentication off, and a policy that cannot be read cannot be
+  // judged. Each reading is `sudo -n -l -U andrew` from sudo 1.9.17, the version macOS 27 ships, with macOS's own
+  // /etc/sudoers, nix-darwin's file and the deploy's file, plus the change the reading is named for.
+  it.each(Object.entries(sudoPolicies))(
+    "fails when the sudo policy reads as %s",
+    (_name, policy) => {
+      const { status, lines } = verify({ ...readings, sudo_policy: policy })
+      expect(status).not.toBe(0)
+      expect(failing(lines)).toEqual([sudoersRow])
+    },
+  )
+
+  // Intent: "one sudoers file that BACK-23 removes later": the deploy's file must be the one sudo reads, and
+  // the policy without it, judged in a copy, must leave no way past the password. Each reading is what
+  // files/sudo-policy-without.sh prints for it (sudo-policy.test.ts runs the script itself).
+  it.each([
+    [
+      "sudo does not read the deploy's file",
+      "deploy-file-read=no\nremaining-parses=yes\n",
+      0,
+    ],
+    [
+      "the copy does not reproduce the policy",
+      "deploy-file-read=yes\nremaining-parses=no\n",
+      0,
+    ],
+    [
+      "another file grants a rule without a password",
+      "deploy-file-read=yes\nremaining-parses=yes\nskip=/private/etc/sudoers.d/91-extra:1\n",
+      0,
+    ],
+    ["the script could not read the policy", "", 1],
+  ])("fails when %s", (_name, out, rc) => {
+    const { status, lines } = verify({
+      ...readings,
+      sudo_without_deploy: { out, rc },
+    })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual([sudoersRow])
+  })
+
+  // Intent: "one sudoers file that BACK-23 removes later".
+  it("fails when a second sudoers file exists", () => {
+    const { status, lines } = verify({
+      ...readings,
+      sudoers_files: { out: "90-mac-mini-admin\n91-extra\n" },
+    })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual([sudoersRow])
+  })
+
+  // Intent: "The installation of devtools, infinitary, runtimes, etc. need to be deployed": the admin's
+  // runtimes are devtools' own, and the command line tools build a program. Each reading is the probe's
+  // real output on a Mac where that runtime is missing, or answers from the system or another install
+  // (Homebrew's formula, the go.dev installer), or where the program does not build.
+  it.each([
+    ["andrew runs devtools' Node.js", "admin_node", { out: "", rc: 1 }],
+    [
+      "andrew runs devtools' Node.js",
+      "admin_node",
+      { out: "/opt/homebrew/bin/node\n2\n" },
+    ],
+    [
+      "andrew runs devtools' Python",
+      "admin_python",
+      { out: "/usr/bin/python3\n2\n" },
+    ],
+    [
+      "andrew runs devtools' Python",
+      "admin_python",
+      { out: "/opt/homebrew/bin/python3\n2\n" },
+    ],
+    ["andrew runs devtools' Go", "admin_go", { out: "", rc: 1 }],
+    [
+      "andrew runs devtools' Go",
+      "admin_go",
+      { out: "/usr/local/go/bin/go\ngo version go1.26.10 darwin/arm64\n" },
+    ],
+    [
+      "the Xcode command line tools are installed and compile",
+      "clt_works",
+      { out: "", rc: 1 },
+    ],
+    // What `clang --version` prints: the tools answer, but nothing was built and run.
+    [
+      "the Xcode command line tools are installed and compile",
+      "clt_works",
+      {
+        out: "Apple clang version 21.0.0 (clang-2100.0.123.102)\nTarget: arm64-apple-darwin27.3.1\n",
+      },
+    ],
+  ])("fails %s when %s reads %j", (row, probe, reading) => {
+    const { status, lines } = verify({ ...readings, [probe]: reading })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual([row])
+  })
+
+  // Intent: the captain's Screen Sharing request.
+  it("fails when nothing answers on the Screen Sharing port", () => {
+    const { status, lines } = verify({ ...readings, screen_port: { out: "" } })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual(["Screen Sharing answers on port 5900"])
+  })
+
+  // Intent: the live finding that Screen Sharing turned on from the command line answers on port
+  // 5900, signs a viewer in and shows nothing: verify must fail unless macOS grants it both the
+  // screen and clicks, and when it cannot read the privacy database. The readings are what the
+  // query prints with neither grant, as on the Mac mini before the switch, and with either alone.
+  it("fails while macOS withholds either grant from Screen Sharing, or its grants cannot be read", () => {
+    const row = "macOS lets Screen Sharing read the screen and take clicks"
+    for (const reading of [
+      { out: "" },
+      { out: "kTCCServiceScreenCapture\n" },
+      { out: "kTCCServicePostEvent\n" },
+      { out: "", rc: 1 },
+    ]) {
+      expect(
+        failing(verify({ ...readings, screen_permission: reading }).lines),
+      ).toEqual([row])
+    }
+  })
+
+  // Intent: "verify prints PASS for every item": a skipped devtools or an unreadable access list is no PASS.
+  it("fails when devtools is not applied", () => {
+    const { lines } = verify({
+      ...readings,
+      devtools: { out: "", rc: 1 },
+      infinitary: { out: "", rc: 1 },
+    })
+    expect(failing(lines)).toEqual([
+      "devtools is applied",
+      "Infinitary is installed and its signature holds (not joined to a first mate)",
+    ])
+  })
+
+  it("fails when the SSH access list does not exist, so every account may sign in", () => {
+    const { lines } = verify({ ...readings, ssh_group: { out: "", rc: 56 } })
+    expect(failing(lines)).toEqual(["only andrew may use SSH"])
+  })
+
+  it("fails when another account or a nested group is in the SSH access list", () => {
+    const another = verify({
+      ...readings,
+      ssh_group: {
+        out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59 UUID-OF-guest\nGroupMembership: andrew guest\n",
+      },
+    })
+    expect(failing(another.lines)).toEqual(["only andrew may use SSH"])
+    const nested = verify({
+      ...readings,
+      ssh_group: {
+        out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n",
+      },
+    })
+    expect(failing(nested.lines)).toEqual(["only andrew may use SSH"])
+  })
+
+  // Intent: both access lists restrict sign-in to the admin, also against a user kept only as a UUID,
+  // which the member names do not show, and a member on a wrapped line of a long list.
+  it("fails when an account is in the member UUID list only, or on a wrapped line", () => {
+    const admin = "6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59"
+    const hidden = verify({
+      ...readings,
+      ssh_group: {
+        out: `GroupMembers: ${admin} 11111111-2222-3333-4444-555555555555\nGroupMembership: andrew\n`,
+      },
+    })
+    expect(failing(hidden.lines)).toEqual(["only andrew may use SSH"])
+    const wrapped = verify({
+      ...readings,
+      screen_group: {
+        out: `GroupMembers: ${admin}\nGroupMembership: andrew\n guest\n`,
+      },
+    })
+    expect(failing(wrapped.lines)).toEqual(["only andrew may share the screen"])
+    const noUuid = verify({
+      ...readings,
+      ssh_group: { out: "GroupMembership: andrew\n" },
+    })
+    expect(failing(noUuid.lines)).toEqual(["only andrew may use SSH"])
+  })
+
+  it("fails when the Screen Sharing list cannot be read or holds a nested group", () => {
+    expect(
+      failing(verify({ ...readings, screen_group: { out: "", rc: 56 } }).lines),
+    ).toEqual(["only andrew may share the screen"])
+    const nested = verify({
+      ...readings,
+      screen_group: {
+        out: "GroupMembers: 6E4A0D21-7B13-4C5E-9A88-0F1D2C3B4A59\nGroupMembership: andrew\nNestedGroups: ABCDEF01-2345-6789-ABCD-EF0123456780\n",
+      },
+    })
+    expect(failing(nested.lines)).toEqual(["only andrew may share the screen"])
+  })
+
+  // Intent: the approved plan (HOO-981, spec item 2): verify fails while any CI account, its home or a
+  // start-up item that names it is still on the Mac.
+  it("fails while a CI account is still on the Mac", () => {
+    const { lines } = verify({ ...readings, ci_accounts: { out: "c4-ci\n" } })
+    expect(failing(lines)).toEqual([
+      "the CI accounts backroom-ci and c4-ci are gone, with their homes",
+    ])
+  })
+
+  it("fails while a start-up item names a CI account", () => {
+    const { lines } = verify({
+      ...readings,
+      ci_launch_items: {
+        out: "/Library/LaunchDaemons/com.backroom-ci.runner.plist\n",
+      },
+    })
+    expect(failing(lines)).toEqual([
+      "no start-up item, automatic login or staging folder is left from the CI accounts",
+    ])
+  })
+
+  // Intent: the approved plan (HOO-981, spec item 3): the Mac stays on the tailnet without a key
+  // expiry, so an expiry date or a daemon that is not root's fails verify.
+  it("fails when the tailnet device has a key expiry date", () => {
+    const { lines } = verify({
+      ...readings,
+      tailscale_status: {
+        out: JSON.stringify({
+          BackendState: "Running",
+          Self: {
+            HostName: "mac-mini",
+            Tags: null,
+            KeyExpiry: "2026-06-22T00:00:00Z",
+          },
+        }),
+      },
+    })
+    expect(failing(lines)).toEqual([
+      "the Mac is joined to the tailnet as mac-mini, untagged, with no key expiry",
+    ])
+  })
+
+  it("fails when tailscaled's plist is not owned by root", () => {
+    const { lines } = verify({
+      ...readings,
+      tailscale_plist_owner: { out: "andrew\n" },
+    })
+    expect(failing(lines)).toEqual([
+      "Tailscale is Homebrew's formula, started at boot by a root LaunchDaemon",
+    ])
+  })
+
+  // Intent: an unfinished update cannot count as ready.
+  it("fails while an install of this boot waits for its restart", () => {
+    const boot =
+      "{ sec = 1790000000, usec = 123456 } Mon Sep 21 10:13:20 2026\n"
+    const { lines } = verify({
+      ...readings,
+      update_state: { out: `boot=${boot}rc=0\n` },
+      macos_pending: {
+        out: "Software Update Tool\n\nFinding available software\nNo new software available.\n",
+      },
+    })
+    expect(failing(lines)).toEqual([
+      "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
+    ])
+  })
+
+  it("fails when the update state exists but cannot be read", () => {
+    const { lines } = verify({ ...readings, update_state: { out: "", rc: 1 } })
+    expect(failing(lines)).toEqual([
+      "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
+    ])
+  })
+
+  it("fails when the update list cannot be read, and when a macOS 27 update is pending", () => {
+    expect(
+      failing(verify({ ...readings, macos_pending: { out: "", rc: 1 } }).lines),
+    ).toEqual([
+      "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
+    ])
+    // A listing whose entry names no version is not read as "nothing pending".
+    const unreadable =
+      "Software Update found the following new or updated software:\n* Label: macOS Tahoe 27.4-27E100\n\tTitle: macOS\n"
+    expect(
+      failing(
+        verify({ ...readings, macos_pending: { out: unreadable } }).lines,
+      ),
+    ).toEqual([
+      "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
+    ])
+    const pending = [
+      "Software Update Tool",
+      "",
+      "Software Update found the following new or updated software:",
+      "* Label: macOS Tahoe 27.4-27E100",
+      "\tTitle: macOS Tahoe 27.4, Version: 27.4, Size: 5000000KiB, Recommended: YES, Action: restart,",
+      "",
+    ].join("\n")
+    expect(
+      failing(verify({ ...readings, macos_pending: { out: pending } }).lines),
+    ).toEqual([
+      "macOS is 27, no 27 update is waiting and no install is waiting for its restart",
+    ])
+  })
+})

@@ -177,7 +177,7 @@ enabling the runner.
 | Andrew's MacBook Pro | `andrew-mbp`  | `apps/andrew-mbp`        | Away from home it connects through the tailnet's subnet route, so `ssh-sources` must allow the router's address. |
 | firstmate            | `firstmate`   | `resources/firstmate-vm` | The key belongs to the account Infinitary runs as.                                                               |
 | windows-dev          | `windows-dev` | `resources/windows-dev`  | In PowerShell, pipe the request: `'{"op":"hello","protocol":"runner-job-approval-v1"}' \| ssh ops-runner`.       |
-| Mac mini             | `mac-mini`    | `apps/mac-runner`        | Only the agents' account, never the CI account, and only once the Mac mini has joined.                           |
+| Mac mini             | `mac-mini`    | `apps/mac-mini`          | Only the agents' account, never the CI account, and only once the Mac mini has joined.                           |
 
 1. The computer's project makes `~/.ssh/ops-runner`, an ed25519 key with no passphrase and the
    comment `<id>@ops-runner`, for the account that will ask. It adds to that account's `~/.ssh/config`:
