@@ -23,6 +23,8 @@ Everything is found by name or by switch MAC, never by position. Names that are 
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash
+OP_VAULT=<vault> yarn nx run unifi:probe          # first run: shows the router's fingerprint, sends no login
+export UNIFI_TLS_FINGERPRINT='<fingerprint read on the router>'
 OP_VAULT=<vault> yarn nx run unifi:probe          # read-only: switches, ports, free ports, link speeds, profiles
 OP_VAULT=<vault> yarn nx run unifi:storage-plan   # read-only: what would change, what is held
 OP_VAULT=<vault> UNIFI_STORAGE=apply yarn nx run unifi:storage-apply
@@ -31,11 +33,21 @@ OP_VAULT=<vault> yarn nx run unifi:storage-verify # read-only PASS/FAIL
 
 Without `UNIFI_STORAGE=apply`, `storage-apply` only prints the plan and says `HELD`. `UNIFI_STORAGE=remove` takes the setup out again (see [Rollback](#rollback)).
 
-Credentials come from the 1Password item `unifi` (`ip`, `username`, `password`), the same fields the other projects read. Use a local UniFi OS account with write rights on Network. Two optional variables: `UNIFI_PORT` (default 443) and `UNIFI_TLS_FINGERPRINT`.
+Credentials come from the 1Password item `unifi` (`ip`, `username`, `password`), the same fields the other projects read. Use a local UniFi OS account with write rights on Network. `UNIFI_TLS_FINGERPRINT` is required, and `UNIFI_PORT` is optional (default 443).
 
-### Pin the certificate
+### The fingerprint is required
 
-The UDM serves a self-signed certificate. The reservation commands (`node-address-apply` and the cluster check) trust it only by the SHA-256 fingerprint saved in 1Password, item `unifi`, field `tls-fingerprint`, copied from the certificate page of the controller itself; a fingerprint that the tool reads from the network is never a source. They refuse an empty or malformed field, and refuse a `UNIFI_TLS_FINGERPRINT` that differs from the saved one. The storage and runner commands accept `UNIFI_TLS_FINGERPRINT` alone: without it the connection is accepted as it is and each run logs a warning. Read the certificate's fingerprint without logging in, with `openssl s_client -connect <controller>:443 </dev/null | openssl x509 -noout -fingerprint -sha256`, and compare it with the certificate page of the controller itself before you save or export it: a changed certificate then stops the run. `yarn nx run unifi:probe` logs in with the controller's credentials, so run it only with the pin already set; it does not find the first pin. A pin that is not 64 hex characters is rejected at start-up, not ignored.
+The UDM serves a self-signed certificate, so the only check is its SHA-256 fingerprint. No storage, `runner-*` or `ci-*` command logs in until `UNIFI_TLS_FINGERPRINT` is set and the router's certificate matches it. Without it, `probe`, `runner-probe` and `ci-probe` only show the fingerprint and send no login, and the other commands stop, the rollbacks included. A value that is not 64 hex characters is refused, not ignored.
+
+Take the value from a source you already trust, not from a probe or a browser warning page: both see whatever answers on the router's address. Read it on the router, over SSH with a host key you trusted before (SSH is enabled under Control Plane, Console):
+
+```bash
+ssh root@<router> openssl x509 -noout -fingerprint -sha256 -in /data/unifi-core/config/unifi-core.crt
+```
+
+The path has not been checked against the live UDM. Compare the value with the one the probe shows, and set the variable only if the two match. A replaced certificate stops every command until you read the new value the same way and set it.
+
+The reservation commands (`node-address-apply` and the cluster check) trust the certificate only by the SHA-256 fingerprint saved in 1Password, item `unifi`, field `tls-fingerprint`, copied from the certificate page of the controller itself; a fingerprint that the tool reads from the network is never a source. They refuse an empty or malformed field, and refuse a `UNIFI_TLS_FINGERPRINT` that differs from the saved one.
 
 ## Two phases, and the cables
 
@@ -131,6 +143,8 @@ Run the lines one at a time, in the home-ops checkout. The order is the same whe
 yarn install --immutable               # after cloning, and again after a pull that changes dependencies
 export OP_VAULT='<vault>'
 export RUNNER_CAPTAIN_IPS='<ip>,<ip>'
+yarn nx run unifi:runner-probe         # first run: shows the router's fingerprint, sends no login
+export UNIFI_TLS_FINGERPRINT='<fingerprint read on the router>'
 yarn nx run unifi:runner-probe         # 1. read-only: the firewall's own field names and what is missing
 yarn nx run unifi:runner-plan          # 2. read-only: what would change
 UNIFI_RUNNER=apply yarn nx run unifi:runner-apply                               # 3. with the Mac unplugged
@@ -150,13 +164,13 @@ RUNNER_MAC_SSH='<user>@<mac address on the runner network>' yarn nx run unifi:ru
 
    That is expected. The CI network's policies hold the blocks between the two networks, and `ci-apply` can write them only after the `Runners` zone exists. If anything else fails, stop.
 
-4. Shut the CI VM down first if it is on: `ci-apply` adds blocks here, and it refuses to do that while a device is on the CI network. Set `CI_MACBOOK_IPS` and `UNIFI_TLS_FINGERPRINT` as in the [CI network's run order](#run-order-2), with the address the CI network already uses. Another address rewrites its SSH and API allows. If an earlier `ci-apply` stopped part way, this run also writes the rest of the CI network and switches it on; `ci-plan` shows that first. Start the VM again once the run ends on `Done.`.
+4. Shut the CI VM down first if it is on: `ci-apply` adds blocks here, and it refuses to do that while a device is on the CI network. Set `CI_MACBOOK_IPS` as in the [CI network's run order](#run-order-2), with the address the CI network already uses. Another address rewrites its SSH and API allows. If an earlier `ci-apply` stopped part way, this run also writes the rest of the CI network and switches it on; `ci-plan` shows that first. Start the VM again once the run ends on `Done.`.
 5. Plug the Mac into the port in `ports.json` first. The run changes no policy, assigns the port and ends on `Done.`. Running it again changes nothing.
 6. `RUNNER_MAC_SSH` must name the Mac by the address it has on the runner network, not by a name, so verify tests from the right machine. Find that address in the UniFi client list: it is an IP address from `192.168.40.100` to `.199`, not the hardware address. If you ran step 4, run `yarn nx run unifi:ci-verify` too.
 
 If the CI network is added after the runner network, its own `ci-apply` writes the blocks between the two and nothing here has to run again.
 
-Pass `UNIFI_PORT` and `UNIFI_TLS_FINGERPRINT` as for storage.
+`UNIFI_PORT` and [`UNIFI_TLS_FINGERPRINT`](#the-fingerprint-is-required) are as for storage.
 
 ### The names are checked before any write
 
@@ -250,26 +264,14 @@ yarn install --immutable               # after cloning, and again after a pull t
 export OP_VAULT='<vault>'
 export CI_MACBOOK_IPS='<address on the router network>'
 yarn nx run unifi:ci-probe             # first run: shows the router's fingerprint, sends no login
-export UNIFI_TLS_FINGERPRINT='<fingerprint>'
+export UNIFI_TLS_FINGERPRINT='<fingerprint read on the router>'
 yarn nx run unifi:ci-probe             # read-only: the field names, whether the VLAN is free, the node's port
 yarn nx run unifi:ci-plan              # read-only: what would change
 UNIFI_CI=apply yarn nx run unifi:ci-apply
 yarn nx run unifi:ci-verify            # read-only PASS/FAIL
 ```
 
-Without `UNIFI_CI=apply`, `ci-apply` prints the plan and says `HELD`. Credentials and `UNIFI_PORT` are as for storage.
-
-### The fingerprint is required
-
-No `ci-*` command logs in until `UNIFI_TLS_FINGERPRINT` is set and the router's certificate matches it. Without it, `ci-probe` only shows the fingerprint and the other commands stop.
-
-Take the value from a source you already trust, not from the probe or a browser warning page: both see whatever answers on the router's address. Read it on the router, over SSH with a host key you trusted before (SSH is enabled under Control Plane, Console):
-
-```bash
-ssh root@<router> openssl x509 -noout -fingerprint -sha256 -in /data/unifi-core/config/unifi-core.crt
-```
-
-The path has not been checked against the live UDM. The value must equal what `ci-probe` shows. A replaced certificate stops every command until you read the new value the same way and set it.
+Without `UNIFI_CI=apply`, `ci-apply` prints the plan and says `HELD`. Credentials, `UNIFI_PORT` and [`UNIFI_TLS_FINGERPRINT`](#the-fingerprint-is-required) are as for storage.
 
 ### The node's switch port
 
@@ -306,7 +308,7 @@ and does not follow a new DHCP lease. Each node keeps DHCP, so the router must h
 1Password item for the node's MAC.
 
 ```bash
-# Reads and prints the plan; writes only with UNIFI_NODE_ADDRESS=apply. The pin is required: see the controller certificate section above.
+# Reads and prints the plan; writes only with UNIFI_NODE_ADDRESS=apply. The pin is required: see "The fingerprint is required" above.
 UNIFI_NODE_ADDRESS=apply OP_VAULT=home-ops yarn nx run unifi:node-address-apply
 ```
 

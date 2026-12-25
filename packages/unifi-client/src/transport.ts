@@ -23,8 +23,8 @@ interface HttpsTransportOptions {
    * SHA-256 fingerprint of the controller certificate (hex, with or without
    * colons). The UDM serves a self-signed certificate that no CA can verify, so
    * the only meaningful check is pinning the one certificate the operator
-   * trusts. Without it the connection is accepted as it is and `onCertificate`
-   * reports what was seen, so the operator can pin it.
+   * trusts. Without it the connection is accepted as it is, so send no login on
+   * it: `onCertificate` reports what was seen, to compare with a trusted source.
    */
   fingerprint?: string | undefined
   onCertificate?: (fingerprint256: string) => void

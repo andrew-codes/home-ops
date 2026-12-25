@@ -379,7 +379,7 @@ iSCSI moves from the flat network to its own: VLAN 20, `192.168.20.0/29`, the NA
 
 Why the order is add, move, remove: a volume's session is made at attach time, to the portal the controller was started with, and a VolumeAttachment keeps its old portal even across a node reboot. A volume only moves when its attachment is recreated, which means its workload stops. So the old address stays up until every attachment has moved.
 
-The `nx` commands in the table read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
+The `nx` commands in the table read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first. The `unifi` commands also need `UNIFI_TLS_FINGERPRINT`, [read on the router](../../../apps/unifi/README.md#the-fingerprint-is-required).
 
 | Step | Needs the cable | What                                                                                       | How                                                                                                                                                                                                                                                                                 |
 | ---- | --------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

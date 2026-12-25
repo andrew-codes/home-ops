@@ -1,8 +1,8 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { logger } from "@ha/logger"
-import { createHttpsTransport, withUnifiSession } from "@ha/unifi-client"
+import { withUnifiSession } from "@ha/unifi-client"
 
+import { pinnedRouter } from "../src/pinnedRouter"
 import { loadPortTargets } from "../src/storage/config"
 import type { Mode } from "../src/storage/run"
 import { run as runStorage } from "../src/storage/run"
@@ -34,7 +34,8 @@ const requireValue = async (
  *                                STORAGE_LINKS_CABLED=confirmed and a link that is up
  *   nx run unifi:storage-verify  read-only PASS/FAIL
  *
- * UNIFI_PORT (default 443) and UNIFI_TLS_FINGERPRINT (pin) are optional.
+ * UNIFI_TLS_FINGERPRINT is required: without it the probe only shows the
+ * router's fingerprint, and nothing logs in. UNIFI_PORT is optional (default 443).
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -46,27 +47,18 @@ const run = async (
     throw new Error(`Unknown mode "${options.mode}"; use ${MODES.join(", ")}.`)
   }
   const host = await requireValue(configurationApi, "unifi/ip")
+  const router = await pinnedRouter(host, mode, {
+    command: `unifi:storage-${mode}`,
+    probe: "unifi:probe",
+  })
+  if (!router) {
+    return
+  }
   const username = await requireValue(configurationApi, "unifi/username")
   const password = await requireValue(configurationApi, "unifi/password")
 
-  let fingerprint: string | undefined
-  const fingerprintPin = process.env.UNIFI_TLS_FINGERPRINT
-  if (!fingerprintPin) {
-    logger.warn(
-      "UNIFI_TLS_FINGERPRINT is not set: the controller certificate is accepted without a pin. Read the controller certificate's SHA-256 fingerprint without logging in (`openssl s_client -connect <controller>:443 </dev/null | openssl x509 -noout -fingerprint -sha256`), compare it with the one the controller's own certificate page shows, then pin it. `yarn nx run unifi:probe` logs in, so it is not for finding the first pin.",
-    )
-  }
-  const transport = createHttpsTransport({
-    host,
-    port: process.env.UNIFI_PORT ? Number(process.env.UNIFI_PORT) : 443,
-    fingerprint: fingerprintPin,
-    onCertificate: (seen) => {
-      fingerprint = seen
-    },
-  })
-
   const ok = await withUnifiSession(
-    transport,
+    router.transport,
     { username, password },
     (session) =>
       runStorage(mode, {
@@ -74,7 +66,7 @@ const run = async (
         targets: loadPortTargets(),
         env: process.env,
         out: (line) => console.log(line),
-        fingerprint: () => fingerprint,
+        fingerprint: router.fingerprint,
       }),
   )
   if (!ok) {

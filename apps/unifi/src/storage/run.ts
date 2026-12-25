@@ -35,7 +35,7 @@ interface RunDeps {
   targets: PortTarget[]
   env: NodeJS.ProcessEnv
   out: (line: string) => void
-  /** Reported by the probe so the operator can pin it. */
+  /** The certificate the login was checked against, which the probe prints. */
   fingerprint?: (() => string | undefined) | undefined
 }
 
@@ -67,12 +67,11 @@ const printPlan = (plan: Plan, out: (line: string) => void): void => {
 
 const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   const { session, targets, env, out } = deps
-  // The login has already shown the certificate. Print it before any read so
-  // a failing read cannot hide the one thing the operator needs to pin.
+  // Before any read, so a failing read cannot hide which router answered.
   const fingerprint = deps.fingerprint?.()
   if (mode === "probe" && fingerprint) {
     out(
-      `Certificate SHA-256 fingerprint: ${fingerprint} (set UNIFI_TLS_FINGERPRINT to this to pin it)`,
+      `Certificate SHA-256 fingerprint: ${fingerprint} (matches UNIFI_TLS_FINGERPRINT)`,
     )
   }
   const info: SysInfo = await getSysInfo(session)

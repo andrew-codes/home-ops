@@ -1,8 +1,8 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { logger } from "@ha/logger"
-import { createHttpsTransport, withUnifiSession } from "@ha/unifi-client"
+import { withUnifiSession } from "@ha/unifi-client"
 
+import { pinnedRouter } from "../src/pinnedRouter"
 import { loadRunnerPorts, parseSshSources } from "../src/runner/config"
 import { reachTargets } from "../src/runner/reach"
 import { parseExtraTargets, sshRemote } from "../src/runner/remote"
@@ -61,6 +61,13 @@ const run = async (
     throw new Error(`Unknown mode "${options.mode}"; use ${MODES.join(", ")}.`)
   }
   const host = await requireValue(configurationApi, "unifi/ip")
+  const router = await pinnedRouter(host, mode, {
+    command: `unifi:runner-${mode}`,
+    probe: "unifi:runner-probe",
+  })
+  if (!router) {
+    return
+  }
   const username = await requireValue(configurationApi, "unifi/username")
   const password = await requireValue(configurationApi, "unifi/password")
   // The probe and the rollback only read or remove, so they need none of the
@@ -105,24 +112,8 @@ const run = async (
         ]
       : []
 
-  let fingerprint: string | undefined
-  const fingerprintPin = process.env.UNIFI_TLS_FINGERPRINT
-  if (!fingerprintPin) {
-    logger.warn(
-      "UNIFI_TLS_FINGERPRINT is not set: the controller certificate is accepted without a pin. Run `yarn nx run unifi:runner-probe` to see it, then pin it.",
-    )
-  }
-  const transport = createHttpsTransport({
-    host,
-    port: process.env.UNIFI_PORT ? Number(process.env.UNIFI_PORT) : 443,
-    fingerprint: fingerprintPin,
-    onCertificate: (seen) => {
-      fingerprint = seen
-    },
-  })
-
   const ok = await withUnifiSession(
-    transport,
+    router.transport,
     { username, password },
     (session) =>
       runRunner(mode, {
@@ -136,7 +127,7 @@ const run = async (
           : undefined,
         sshHost: process.env.RUNNER_MAC_SSH?.split("@")[1],
         reach: reachTargets({ private: privateTargets }),
-        fingerprint: () => fingerprint,
+        fingerprint: router.fingerprint,
       }),
   )
   if (!ok) {
