@@ -1,8 +1,8 @@
 """The three programs the join runs on a node, each as the play runs it: `python3 -c <text>` with its settings.
 
-files/pve-cluster-qdevice.py runs against real sshd processes, one address each for the PBS VM and the two
-nodes, so a machine under another key is refused by OpenSSH itself. pvecm is a stand-in that writes down what
-it was asked and what it met. Needs sshd, ssh and ssh-keygen (that part is skipped without them).
+files/pve-cluster-qdevice.py runs against real sshd processes, one on a port of its own for the PBS VM and for
+each of the two nodes, each reached by its own address, so a machine under another key is refused by OpenSSH
+itself. pvecm is a stand-in that writes down what it was asked and what it met. Needs sshd, ssh and ssh-keygen (that part is skipped without them).
 """
 
 import getpass
