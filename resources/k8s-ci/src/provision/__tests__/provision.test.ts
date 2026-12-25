@@ -12,7 +12,12 @@ let ssh: net.Server
 let sshPort: number
 
 beforeAll(async () => {
-  ssh = net.createServer((socket) => socket.end("SSH-2.0-stand-in\r\n"))
+  ssh = net.createServer((socket) => {
+    // Ansible's wait_for hangs up without reading the banner. On macOS that can
+    // reset the connection, and a socket error nobody handles fails the test.
+    socket.on("error", () => socket.destroy())
+    socket.end("SSH-2.0-stand-in\r\n")
+  })
   await new Promise<void>((resolve) => ssh.listen(0, "127.0.0.1", resolve))
   sshPort = (ssh.address() as net.AddressInfo).port
 })
