@@ -19,6 +19,7 @@ import tempfile
 import uuid
 import unittest
 
+import docker_platform
 import leftovers
 import ubuntu_image
 import walkthrough
@@ -31,12 +32,12 @@ FIXTURES = APP / "tests" / "fixtures"
 DOCKER = shutil.which("docker")
 IMAGE = "firstmate-vm-keyring-test:ubuntu-24.04-v3"
 TOKEN = "test-token-0123456789"
-# The cluster's Kubernetes version (resources/k8s pins 1.32.13).
-KUBECTL = "https://dl.k8s.io/release/v1.32.13/bin/linux/amd64/kubectl"
-IMAGE_STEPS = f"""RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
+# The cluster's Kubernetes version (resources/k8s pins 1.32.13), for the Docker server's architecture.
+KUBECTL = "https://dl.k8s.io/release/v1.32.13/bin/linux/{arch}/kubectl"
+IMAGE_STEPS = """RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
     dbus gnome-keyring jq libglib2.0-bin libsecret-tools bc xvfb procps python3 openssl curl ca-certificates \\
     && rm -rf /var/lib/apt/lists/*
-RUN curl -fsSLo /usr/local/bin/kubectl {KUBECTL} && curl -fsSLo /tmp/kubectl.sha256 {KUBECTL}.sha256 \\
+RUN curl -fsSLo /usr/local/bin/kubectl {kubectl} && curl -fsSLo /tmp/kubectl.sha256 {kubectl}.sha256 \\
     && echo "$(cat /tmp/kubectl.sha256)  /usr/local/bin/kubectl" | sha256sum --check && chmod +x /usr/local/bin/kubectl
 """
 # A locked keyring must not wait for a prompt; the helper bounds every call at 10 s, so
@@ -62,7 +63,7 @@ class KeyringCredentialTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        ubuntu_image.build(IMAGE, IMAGE_STEPS)
+        ubuntu_image.build(IMAGE, IMAGE_STEPS.format(kubectl=KUBECTL.format(arch=docker_platform.arch())))
 
     def run_scenario(self, state, target="helper"):
         scratch = tempfile.TemporaryDirectory()

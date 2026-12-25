@@ -16,6 +16,7 @@ import subprocess
 import unittest
 import uuid
 
+import docker_platform
 import leftovers
 import ubuntu_image
 
@@ -26,13 +27,17 @@ DEPLOYMENT = APP / "src" / "deployment"
 FIXTURES = APP / "tests" / "fixtures"
 DOCKER = shutil.which("docker")
 IMAGE = "firstmate-vm-gcx-test:ubuntu-24.04-v1"
-# The version devtools pins (goPackages in its home.nix), and the checksum its release publishes.
-GCX = "https://github.com/grafana/gcx/releases/download/v1.8.0/gcx_1.8.0_linux_amd64.tar.gz"
-GCX_SHA256 = "85e21eeecae4ed2f21a40934bb127f0ec3bc2461f024404a709bf6e448b0e975"
-IMAGE_STEPS = f"""RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
+# The version devtools pins (goPackages in its home.nix), and the checksums its release publishes
+# (gcx_1.8.0_checksums.txt) for each architecture the Docker server may have.
+GCX = "https://github.com/grafana/gcx/releases/download/v1.8.0/gcx_1.8.0_linux_{arch}.tar.gz"
+GCX_SHA256 = {
+    "amd64": "85e21eeecae4ed2f21a40934bb127f0ec3bc2461f024404a709bf6e448b0e975",
+    "arm64": "78d4d03a3b2fea6cfde5aceae0d464b5ac7cc3a2b59269437120e0708b56f438",
+}
+IMAGE_STEPS = """RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
     ansible-core ca-certificates curl dbus gnome-keyring libglib2.0-bin libsecret-tools procps \\
     python3 python3-gi gir1.2-glib-2.0 xvfb && rm -rf /var/lib/apt/lists/*
-RUN curl -fsSLo /tmp/gcx.tar.gz {GCX} && echo "{GCX_SHA256}  /tmp/gcx.tar.gz" | sha256sum --check \\
+RUN curl -fsSLo /tmp/gcx.tar.gz {url} && echo "{sha256}  /tmp/gcx.tar.gz" | sha256sum --check \\
     && mkdir /tmp/gcx && tar -xzf /tmp/gcx.tar.gz -C /tmp/gcx && install $(find /tmp/gcx -name gcx -type f) /opt/gcx
 """
 # The scenario's own tokens and servers.
@@ -51,7 +56,8 @@ def docker_usable():
 class GcxTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        ubuntu_image.build(IMAGE, IMAGE_STEPS)
+        arch = docker_platform.arch()
+        ubuntu_image.build(IMAGE, IMAGE_STEPS.format(url=GCX.format(arch=arch), sha256=GCX_SHA256[arch]))
         name = f"gcx-test-{uuid.uuid4().hex[:12]}"
         command = [
             # --init reaps the keyring daemon the scenario stops, which would otherwise stay as a zombie.

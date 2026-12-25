@@ -532,7 +532,8 @@ class OtelCollectorPackageGuestTests(TaskFileTests):
         super().setUp()
         subprocess.run(["dpkg", "--purge", "otelcol-contrib"], check=True, capture_output=True)
         shutil.rmtree(self.config.parent, ignore_errors=True)
-        self.extra = {"otelcol_deb_url": os.environ["FIRSTMATE_TEST_DEB"]}
+        # The task checks the download against this pin: the deployment's own for amd64, the same release's for another guest.
+        self.extra = {"otelcol_deb_url": os.environ["FIRSTMATE_TEST_DEB"], "otelcol_deb_sha256": os.environ["FIRSTMATE_TEST_DEB_SHA256"]}
 
     def variables(self):
         return {"observability_host": "192.0.2.20", "otelcol_config_file": str(self.config), **self.extra}
