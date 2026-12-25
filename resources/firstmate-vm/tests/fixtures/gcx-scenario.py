@@ -99,19 +99,44 @@ def done(command, data=b"", **options):
     return answer["stdout"]
 
 
-def secrets(path, method, *arguments):
-    return done(["gdbus", "call", "--session", "--dest", "org.freedesktop.secrets", "--object-path", path,
-                 "--method", method, *arguments])
+# gnome-keyring can serve a connection's first call before it has recorded the caller
+# (https://gitlab.gnome.org/GNOME/gnome-keyring/-/issues/206). It then answers SearchItems with an
+# error, and reading Locked ends the daemon. So a reader asks everything over one connection, whose
+# first answer is not used. A Secret Service session, too, ends with the connection that opened it.
+READER = r"""
+import json, sys
+from gi.repository import Gio, GLib
+ROOT, SERVICE = "/org/freedesktop/secrets", "org.freedesktop.Secret.Service"
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+def call(path, interface, method, arguments):
+    return bus.call_sync("org.freedesktop.secrets", path, interface, method, arguments, None,
+                         Gio.DBusCallFlags.NONE, 10000, None).unpack()
+def read(path, interface, name):
+    return call(path, "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (interface, name)))[0]
+call(ROOT, SERVICE, "ReadAlias", GLib.Variant("(s)", ("default",)))
+"""
+READ_KEYRINGS = READER + r"""
+print(json.dumps({path.rsplit("/", 1)[1]: read(path, "org.freedesktop.Secret.Collection", "Locked")
+                  for path in read(ROOT, SERVICE, "Collections") if not path.endswith("/session")}))
+"""
+# secret-tool names an item without its keyring, so this asks for the items and their secrets itself.
+READ_ITEMS = READER + r"""
+unlocked, locked = call(ROOT, SERVICE, "SearchItems", GLib.Variant("(a{ss})", (dict(zip(sys.argv[1::2], sys.argv[2::2])),)))
+session = call(ROOT, SERVICE, "OpenSession", GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))))[1]
+secrets = call(ROOT, SERVICE, "GetSecrets", GLib.Variant("(aoo)", (unlocked, session)))[0]
+print(json.dumps(sorted([[path.split("/")[-2], bytes(secrets[path][2]).decode()] for path in unlocked]
+                        + [[path.split("/")[-2], None] for path in locked])))
+"""
 
 
 def keyrings():
     """Each keyring by the end of its path, and whether it is locked."""
-    listed = secrets("/org/freedesktop/secrets", "org.freedesktop.DBus.Properties.Get",
-                     "org.freedesktop.Secret.Service", "Collections")
-    paths = [part for part in listed.split("'") if part.startswith("/org")]
-    return {path.rsplit("/", 1)[1]: "true" in secrets(
-        path, "org.freedesktop.DBus.Properties.Get", "org.freedesktop.Secret.Collection", "Locked")
-        for path in paths if not path.endswith("/session")}
+    return json.loads(done(["/usr/bin/python3", "-c", READ_KEYRINGS]))
+
+
+def stored():
+    """Every item with the token's attributes, as [keyring, secret], the secret None in a locked keyring."""
+    return json.loads(done(["/usr/bin/python3", "-c", READ_ITEMS, *ATTRIBUTES]))
 
 
 def stop_keyring():
@@ -202,28 +227,6 @@ def deploy(token=None):
     answer["changed"] = int(recap.split("changed=")[1].split()[0]) if "changed=" in recap else text[-2000:]
     answer["said_not_stored"] = "token was NOT stored" in text
     return answer
-
-
-# secret-tool names an item without its keyring, and a Secret Service session ends with the connection
-# that opened it, so this asks for the items and their secrets over one connection of its own.
-READ_ITEMS = r"""
-import json, sys
-from gi.repository import Gio, GLib
-bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-def call(method, arguments, reply):
-    return bus.call_sync("org.freedesktop.secrets", "/org/freedesktop/secrets", "org.freedesktop.Secret.Service",
-                         method, arguments, GLib.VariantType(reply), Gio.DBusCallFlags.NONE, 10000, None).unpack()
-unlocked, locked = call("SearchItems", GLib.Variant("(a{ss})", (dict(zip(sys.argv[1::2], sys.argv[2::2])),)), "(aoao)")
-_, session = call("OpenSession", GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))), "(vo)")
-secrets = call("GetSecrets", GLib.Variant("(aoo)", (unlocked, session)), "(a{o(oayays)})")[0]
-print(json.dumps(sorted([[path.split("/")[-2], bytes(secrets[path][2]).decode()] for path in unlocked]
-                        + [[path.split("/")[-2], None] for path in locked])))
-"""
-
-
-def stored():
-    """Every item with the token's attributes, as [keyring, secret], the secret None in a locked keyring."""
-    return json.loads(done(["/usr/bin/python3", "-c", READ_ITEMS, *ATTRIBUTES]))
 
 
 subprocess.Popen(["Xvfb", ":99"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

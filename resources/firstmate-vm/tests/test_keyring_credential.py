@@ -4,7 +4,8 @@ Each test starts gnome-keyring on a private D-Bus session inside an Ubuntu 24.04
 (the guest's release) and runs the helper, or kubectl itself, once. The intent is the brief's:
 unlocked prints only the ExecCredential JSON, locked (a fresh daemon over the stored keyring,
 as after a restart, with a display so an unlock prompt could appear) fails within seconds with
-no prompt, and missing fails with the way out. kubectl runs the README's own kubeconfig against
+no prompt, and missing fails with the way out. A search that gnome-keyring answers wrongly is asked
+again, and a service that is gone is still said to be. kubectl runs the README's own kubeconfig against
 a stand-in API server that accepts only the stored token. Needs docker; skipped without it.
 The first run builds the image (ubuntu_image.py and kubectl, needs the network). Run with
 `python3 -m unittest discover -s tests` from resources/firstmate-vm.
@@ -116,6 +117,19 @@ class KeyringCredentialTests(unittest.TestCase):
         self.assertEqual(stdout, "", self.raw)
         self.assertIn("no cluster token is stored", stderr, self.raw)
         self.assertIn("README", stderr, self.raw)
+
+    def test_a_first_search_that_the_daemon_answers_with_an_error_is_asked_again(self):
+        status, _, stdout, stderr = self.run_scenario("race")
+        self.assertEqual(status, 0, self.raw)
+        self.assertEqual(json.loads(stdout)["status"], {"token": TOKEN}, self.raw)
+        self.assertEqual(stderr, "", self.raw)
+
+    def test_a_secret_service_that_is_gone_is_said_at_once(self):
+        status, seconds, stdout, stderr = self.run_scenario("no-bus")
+        self.assertNotEqual(status, 0, self.raw)
+        self.assertLess(seconds, FAST_SECONDS, self.raw)
+        self.assertEqual(stdout, "", self.raw)
+        self.assertIn("the Secret Service (GNOME keyring) does not answer", stderr, self.raw)
 
     def test_kubectl_with_the_readme_kubeconfig_authenticates_with_the_keyring_token(self):
         status, _, stdout, stderr = self.run_scenario("unlocked", "kubectl")
