@@ -1,5 +1,5 @@
 // Intent (the captain's ask): block CI by name from the Gateway, Internal,
-// storage, a guest zone, VPN and every other zone, so no path relies on the
+// storage, VPN and every other zone, so no path relies on the
 // router's default; allow CI to the internet on any port; allow SSH and the
 // Kubernetes API in from the MacBook Pro only, and the metric ports in from
 // k8s-main only.

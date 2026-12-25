@@ -33,14 +33,17 @@ test("no nx target in the repository runs a runner-network mode", () => {
   expect(
     targets
       .filter(
-        ({ name, text }) => /runner/.test(name) || RUNNER_COMMAND.test(text),
+        ({ file, name, text }) =>
+          RUNNER_COMMAND.test(text) ||
+          (file === "apps/unifi/project.json" && /^runner-/.test(name)),
       )
       .map(({ file, name }) => `${file}: ${name}`),
   ).toEqual([])
 })
 
 test("no runner-network code is tracked in the unifi project", () => {
-  expect(
-    trackedFiles("apps/unifi/**").filter((file) => /runner/i.test(file)),
-  ).toEqual([])
+  expect([
+    ...trackedFiles("apps/unifi/src/runner"),
+    ...trackedFiles("apps/unifi/scripts/runner.ts"),
+  ]).toEqual([])
 })

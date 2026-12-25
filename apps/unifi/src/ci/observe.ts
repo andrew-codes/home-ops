@@ -12,8 +12,8 @@ import type { RunnerObserved } from "./firewall"
 
 /**
  * One read of the controller. `devices` and `states` come from the same
- * `stat/device` answer, so adoption, link, assignment and the override list
- * a port write replaces all describe one moment, not two.
+ * `stat/device` answer, so adoption, link and assignment describe one moment,
+ * not two.
  */
 const observeRunner = async (
   session: UnifiSession,

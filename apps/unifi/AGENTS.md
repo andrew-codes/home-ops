@@ -1,4 +1,4 @@
-This project creates the storage VLAN on the UDM and assigns the storage ports, and builds the CI network (VLAN 50), each with its zone and firewall policies, and reserves the DHCP addresses of the two Proxmox VE nodes. Read [README.md](README.md) before changing anything here.
+This project creates the storage VLAN on the UDM and assigns the storage ports, builds the CI network (VLAN 50) with its own zone and firewall policies, and reserves the DHCP addresses of the two Proxmox VE nodes. Read [README.md](README.md) before changing anything here.
 
 # Never Run `unifi:storage-apply`, `unifi:ci-apply` Or `unifi:node-address-apply` From An Agent Session
 

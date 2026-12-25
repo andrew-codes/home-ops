@@ -108,10 +108,7 @@ const vlanClashes = (observed: RunnerObserved): UnifiNetwork[] => {
 const ciShapeEvidence = (
   observed: RunnerObserved,
 ): { missing: string[]; notes: string[] } => ({
-  missing: shapeEvidence(observed, {
-    network: Object.keys(desiredNetwork),
-    profile: [],
-  }).missing,
+  missing: shapeEvidence(observed, Object.keys(desiredNetwork)),
   notes: [
     "Only confirmed by reading each rule back after it is written: the address match and port list on the allows. Every allow is written disabled and enabled after every rule reads back.",
   ],

@@ -91,6 +91,6 @@ test("every policy written for the CI network, new or repaired, is one the route
     }
   }
 
-  expect(cases).toBe(2 ** OPTIONAL.length * COMPUTERS.length)
+  expect(cases).toBe(32)
   expect(wrong.slice(0, 5)).toEqual([])
 })
