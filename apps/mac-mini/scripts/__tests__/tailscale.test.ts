@@ -41,7 +41,11 @@ echo "tailscaled $*" >> "$STATE/calls"
 echo "tailscale $*" >> "$STATE/calls"
 case "$1" in
   status) if [ -f "$STATE/joined" ]; then echo '{"BackendState": "Running"}'; else echo '{"BackendState": "NeedsLogin"}'; fi ;;
-  up) cat > "$STATE/stdin" && touch "$STATE/joined" ;;
+  up) if [ "$2" = "--help" ]; then
+        [ -f "$STATE/no-file-key" ] || echo '  --auth-key string   node key; if it begins with "file:", the key is read from that file'
+        exit 0
+      fi
+      cat > "$STATE/stdin" && touch "$STATE/joined" ;;
 esac
 `,
 }
@@ -125,7 +129,7 @@ suite("joining the Mac to the tailnet", () => {
       expect(second.output).toMatch(/changed=0/)
       expect(
         readFileSync(path.join(state, "calls"), "utf8").match(
-          /^tailscale up/gm,
+          /^tailscale up --hostname/gm,
         ),
       ).toHaveLength(1)
     })
@@ -138,6 +142,19 @@ suite("joining the Mac to the tailnet", () => {
       expect(readFileSync(path.join(state, "calls"), "utf8")).not.toMatch(
         /^tailscale up/m,
       )
+    })
+  })
+
+  // Intent: the captain's ask that a step not yet proven on the Mac, reading the one-use key from standard
+  // input, is tried first by a harmless check, and the deploy stops before it reads the key when the check fails.
+  it("stops before it reads the one-use key when tailscale up does not take a key from a file", () => {
+    withTailscale({ tailscale_auth_key: KEY }, false, (run, state) => {
+      writeFileSync(path.join(state, "no-file-key"), "")
+      const result = run()
+      expect(result.rc).not.toBe(0)
+      expect(result.output).toMatch(/does not show that --auth-key takes file:/)
+      expect(existsSync(path.join(state, "stdin"))).toBe(false)
+      expect(existsSync(path.join(state, "joined"))).toBe(false)
     })
   })
 

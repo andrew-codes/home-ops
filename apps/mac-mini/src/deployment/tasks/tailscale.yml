@@ -43,6 +43,23 @@
   ansible.builtin.set_fact:
     tailscale_joined: "{{ tailscale_status.rc == 0 and (tailscale_status.stdout | from_json).BackendState == 'Running' }}"
 
+# tailscale up takes a key from a file when --auth-key begins with file: (its help says so). The join reads
+# /dev/stdin that way, so the deploy stops before it reads the one-use key if this build does not offer it.
+- name: Read tailscale up's help for a key in a file
+  ansible.builtin.command: "{{ tailscale_binary }} up --help"
+  register: tailscale_up_help
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: not tailscale_joined
+
+- name: Stop when tailscale up does not take a key from a file
+  ansible.builtin.assert:
+    that: "'--auth-key' in (tailscale_up_help.stdout + tailscale_up_help.stderr) and 'file:' in (tailscale_up_help.stdout + tailscale_up_help.stderr)"
+    fail_msg: "This tailscale does not show that --auth-key takes file:, so the deploy stops before it reads the one-use key."
+    quiet: true
+  when: not tailscale_joined
+
 # The key is read from 1Password only while the Mac is not joined, so an already joined Mac needs none.
 - name: Require the Tailscale key for a Mac that is not joined
   ansible.builtin.assert:

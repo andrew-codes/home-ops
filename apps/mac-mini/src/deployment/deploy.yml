@@ -21,6 +21,9 @@
     ansible_pipelining: true
 
   tasks:
+    - name: Read-only checks before anything is deleted
+      ansible.builtin.import_tasks: tasks/preflight.yml
+
     - name: Sudoers file and Xcode command line tools
       ansible.builtin.import_tasks: tasks/bootstrap.yml
 
