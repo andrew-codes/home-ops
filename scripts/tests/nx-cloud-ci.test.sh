@@ -70,8 +70,9 @@ check() { # name, expected, jq filter, name of the document variable
 # Nx 24 ignores the old cacheableOperations list, so each target says whether it caches.
 check "nx.json sets no cacheableOperations" "none" \
   'if .tasksRunnerOptions != null then "found" else "none" end' nx_json
+# A targetDefaults entry is either one object or a list of objects, each with its own filter.
 check "only test targets are cacheable by default" "test,test/*" \
-  '[.targetDefaults | to_entries[] | select(.value.cache == true) | .key] | sort | join(",")' nx_json
+  '[.targetDefaults | to_entries[] | select([.value] | flatten | any(.cache == true)) | .key] | sort | join(",")' nx_json
 check "lint stays uncached, whatever the eslint plugin infers" "false" \
   '.targetDefaults.lint.cache | tostring' nx_json
 check "a project that sets cache on a target sets it on a test target" "" \
