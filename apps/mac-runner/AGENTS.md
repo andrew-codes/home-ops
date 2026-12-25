@@ -2,7 +2,7 @@ This project sets up the dedicated Mac mini that runs backroom's CI and, later, 
 
 # Never Run `deploy` Or `verify` Without The Captain's Say
 
-`nx run mac-runner:deploy` (and `scripts/deploy.sh`, which it runs) installs software and changes system settings, sudo and SSH on a real Mac that others reach. `verify` logs in to it. Validate with `nx run mac-runner:test` and `nx run mac-runner:lint`, which contact no Mac. A deploy of a Careful change runs once, after its review, as the task's proof.
+`yarn nx run mac-runner:deploy` (and `scripts/deploy.sh`, which it runs) installs software and changes system settings, sudo and SSH on a real Mac that others reach. `verify` logs in to it. Validate with `yarn nx run mac-runner:test` and `yarn nx run mac-runner:lint`, which contact no Mac. A deploy of a Careful change runs once, after its review, as the task's proof.
 
 # The Admin Password Stays Out Of Command Lines, Files And Output
 
