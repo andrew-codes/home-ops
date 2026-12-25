@@ -1,0 +1,24 @@
+---
+# Answers the Windows ISO's "Press any key to boot from CD or DVD" prompt with
+# windows-dev's script. Run by scripts/provision.ts right after Terraform has started
+# the VM with the install media.
+- name: Answer the boot-from-CD prompt of the Windows CI VM
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+
+  tasks:
+    - name: Press the key while the VM is booting
+      ansible.builtin.script:
+        cmd: >-
+          ../../../windows-dev/src/provision/files/boot-key.py --node {{ pve_node }} --vmid {{ vm_id }}
+          --key f12 --window 150 --interval 2
+        executable: python3
+      register: boot_key_result
+      changed_when: (boot_key_result.stdout | from_json).pressed > 0

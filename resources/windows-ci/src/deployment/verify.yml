@@ -1,0 +1,51 @@
+---
+# PASS or FAIL for Windows itself, when the VM is running. Read-only.
+- name: Check Windows in the CI VM
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
+
+  tasks:
+    - name: See whether the VM answers on SSH
+      ansible.builtin.wait_for:
+        host: "{{ inventory_hostname }}"
+        port: "{{ ansible_port | default(22) }}"
+        timeout: 15
+      delegate_to: localhost
+      register: ssh_port
+      failed_when: false
+
+    - name: Say that Windows was not checked
+      ansible.builtin.debug:
+        msg: >-
+          NOT CHECKED - the VM does not answer on SSH, so it is off or unreachable. Its clean snapshot was
+          checked when it was saved.
+      when: ssh_port.elapsed | default(0) >= 15
+
+    - name: End when the VM does not answer
+      ansible.builtin.meta: end_play
+      when: ssh_port.elapsed | default(0) >= 15
+
+    - name: Check Windows
+      ansible.windows.win_powershell:
+        script: |
+          param($Root, $User, $GoMinimum)
+          {{ lookup('ansible.builtin.file', 'files/guest.ps1') }}
+
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          $problems = @(Get-MachineProblems $Root $User $GoMinimum)
+          if ($problems) { throw "FAIL - $($problems -join '; ')." }
+          $Ansible.Result = 'PASS - activated, no Tailscale or remote desktop, updates off, Git, Go, runner and limited user in place.'
+        parameters:
+          Root: "{{ runner_root }}"
+          User: "{{ runner_user }}"
+          GoMinimum: "{{ go_minimum }}"
+        error_action: stop
+      register: windows_check
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ windows_check.result }}"

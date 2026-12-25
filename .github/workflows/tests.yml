@@ -89,6 +89,13 @@ jobs:
         run: corepack enable
       - name: Install deps
         run: yarn
+      # windows-ci's install test plans with the real Terraform. The wrapper would rewrite
+      # the output that the test reads.
+      - name: Use Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.15.3"
+          terraform_wrapper: false
       - name: Run all other tests
         # The Jest and rule tests of firstmate-vm overlap the other projects instead of waiting for
         # them. Both commands are waited for, so every failure shows in one run.

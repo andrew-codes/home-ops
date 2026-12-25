@@ -1,5 +1,6 @@
 import { logger } from "@ha/logger"
 import { throwIfError } from "@ha/shell-utils"
+import { spawnSync } from "node:child_process"
 import sh from "shelljs"
 
 // Pinned so Ansible does not warn on every run that a later-installed Python
@@ -67,9 +68,7 @@ const secretVarsJson = (secretVars: Record<string, any>): string =>
   )
 
 const shellPath = (value: string): string =>
-  /^[A-Za-z0-9_./-]+$/.test(value)
-    ? value
-    : `'${value.replace(/'/g, `'\\''`)}'`
+  /^[A-Za-z0-9_./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`
 
 const buildPlaybookCommand = (
   playbookPath: string,
@@ -123,4 +122,52 @@ const runPlaybook = async (
   )
 }
 
-export { buildPlaybookCommand, runPlaybook }
+const installedCollectionVersion = (name: string): string | undefined => {
+  const result = spawnSync(
+    "ansible-galaxy",
+    ["collection", "list", name, "--format", "json"],
+    { encoding: "utf8" },
+  )
+  if (result.status !== 0) {
+    return undefined
+  }
+  try {
+    const byPath = JSON.parse(result.stdout) as Record<
+      string,
+      Record<string, { version?: string }>
+    >
+    const found = Object.values(byPath)
+      .map((collections) => collections[name])
+      .find(Boolean)
+    return found?.version ?? undefined
+  } catch {
+    // A parse failure only costs the "already present" shortcut. The install
+    // below is itself idempotent, so falling through is safe.
+    return undefined
+  }
+}
+
+/**
+ * `ansible-galaxy collection install` without `--force`/`--upgrade` is a no-op
+ * on an already-installed collection, so an existing install is never
+ * silently upgraded even if the check above cannot see it.
+ */
+const ensureCollection = (name: string): string => {
+  const existing = installedCollectionVersion(name)
+  if (existing) {
+    return `already installed (${existing})`
+  }
+
+  logger.info(`Installing the Ansible collection ${name}`)
+  const install = spawnSync("ansible-galaxy", ["collection", "install", name], {
+    stdio: "inherit",
+  })
+  if (install.status !== 0) {
+    throw new Error(`\`ansible-galaxy collection install ${name}\` failed.`)
+  }
+
+  const installed = installedCollectionVersion(name)
+  return installed ? `installed (${installed})` : "installed"
+}
+
+export { buildPlaybookCommand, ensureCollection, runPlaybook }

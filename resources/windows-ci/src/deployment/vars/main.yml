@@ -1,0 +1,11 @@
+---
+# Seconds a background (async) step has to start: Ansible's default of 5 is too short
+# on a busy guest.
+ansible_win_async_startup_timeout: 60
+
+runner_user: c4-runner
+runner_root: C:\actions-runner\control4-drivers
+# control4-drivers' go.mod asks for this Go or newer.
+go_minimum: "1.25"
+go_winget_id: GoLang.Go
+git_winget_id: Git.Git

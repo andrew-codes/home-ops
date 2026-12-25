@@ -1016,9 +1016,9 @@ class PlaybookTaskTests(unittest.TestCase):
             "--mode": "snapshot",
             "--enabled": "1",
             "--notification-mode": "notification-system",
-            # The CI machine (resources/k8s-ci) holds nothing worth restoring.
-            "--exclude": "30200",
-            "--comment": "Every guest but the CI machine to PBS, managed by apps/pve",
+            # The CI machines (resources/k8s-ci and resources/windows-ci) are rebuilt, not restored.
+            "--exclude": "30200,30400",
+            "--comment": "Every guest but the CI machines to PBS, managed by apps/pve",
         }.items():
             self.assertEqual(job[job.index(flag) + 1], value, flag)
 
@@ -1054,8 +1054,8 @@ class PlaybookTaskTests(unittest.TestCase):
                         "mode": "snapshot",
                         "enabled": 1,
                         "notification-mode": "notification-system",
-                        "exclude": "30200",
-                        "comment": "Every guest but the CI machine to PBS, managed by apps/pve",
+                        "exclude": "30200,30400",
+                        "comment": "Every guest but the CI machines to PBS, managed by apps/pve",
                     }
                 ]
             ),
@@ -1102,7 +1102,7 @@ class PlaybookTaskTests(unittest.TestCase):
         (write,) = self.writes()
         self.assertEqual(write[1:3], ["set", "/cluster/backup/daily-pbs"])
         self.assertEqual(write[write.index("--all") + 1], "1")
-        self.assertEqual(write[write.index("--exclude") + 1], "30200")
+        self.assertEqual(write[write.index("--exclude") + 1], "30200,30400")
 
     def test_backup_job_that_still_says_every_guest_is_described_again(self):
         self.converged_answers()
@@ -1113,7 +1113,7 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         (write,) = self.writes()
         self.assertEqual(
-            write[write.index("--comment") + 1], "Every guest but the CI machine to PBS, managed by apps/pve"
+            write[write.index("--comment") + 1], "Every guest but the CI machines to PBS, managed by apps/pve"
         )
 
     # metrics-server.yml

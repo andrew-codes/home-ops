@@ -1,0 +1,54 @@
+---
+# Starts the VM for deploy or refresh. With from_clean it first rolls the VM back to
+# its newest clean snapshot; without it, it refuses when a clean snapshot exists,
+# because deploy would change the disk that snapshot stands for.
+- name: Start the Windows CI VM
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+
+  tasks:
+    - name: Read the VM's snapshots
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/snapshot --output-format json
+      register: snapshots_read
+      changed_when: false
+
+    - name: Find the clean snapshots, oldest first
+      ansible.builtin.set_fact:
+        clean_snapshots: >-
+          {{ snapshots_read.stdout | from_json | map(attribute='name')
+             | select('match', snapshot_prefix) | sort | list }}
+
+    - name: Refuse to deploy over a clean snapshot
+      ansible.builtin.fail:
+        msg: >-
+          The VM already has the clean snapshot {{ clean_snapshots | last }}. Nothing was changed. Update it
+          with `yarn nx run resource-windows-ci:refresh`.
+      when: not (from_clean | bool) and clean_snapshots | length > 0
+
+    - name: Require a clean snapshot to refresh
+      ansible.builtin.fail:
+        msg: The VM has no clean snapshot. Nothing was changed. Run `yarn nx run resource-windows-ci:deploy` first.
+      when: from_clean | bool and clean_snapshots | length == 0
+
+    - name: Roll back to the newest clean snapshot
+      ansible.builtin.command: qm rollback {{ vm_id }} {{ clean_snapshots | last }}
+      when: from_clean | bool
+
+    - name: Read whether the VM runs
+      ansible.builtin.command: qm status {{ vm_id }}
+      register: vm_status
+      changed_when: false
+
+    - name: Start the VM
+      ansible.builtin.command: qm start {{ vm_id }}
+      when: "'status: running' not in vm_status.stdout"
+
+    - name: Trust the VM's SSH host key and wait for SSH
+      ansible.builtin.import_tasks: ../provision/tasks/trust-guest.yml

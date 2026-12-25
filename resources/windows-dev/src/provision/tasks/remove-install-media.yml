@@ -1,0 +1,17 @@
+---
+# Windows is installed: takes the answer disc, which holds the account password, off the host.
+- name: Read the unattend storage
+  ansible.builtin.command:
+    argv: [pvesh, get, "/storage/{{ unattend_storage }}", --output-format, json]
+  register: unattend_storage_config
+  changed_when: false
+
+- name: Remove the autounattend ISO
+  ansible.builtin.file:
+    path: "{{ unattend_iso_path }}"
+    state: absent
+
+- name: Remove the staging directory
+  ansible.builtin.file:
+    path: "{{ unattend_staging_dir }}"
+    state: absent

@@ -1,0 +1,23 @@
+---
+# Refuses a VM that does not fit beside the node's other running guests. Shared with
+# resources/windows-ci. Runs after vm-id-gate.yml.
+- name: Read the node's memory
+  ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/status --output-format json
+  register: node_status
+  changed_when: false
+
+- name: Add up the other running guests of this node
+  ansible.builtin.set_fact:
+    total_mib: "{{ ((node_status.stdout | from_json).memory.total / 1048576) | int }}"
+    others_mib: >-
+      {{ (guests | selectattr('node', 'equalto', pve_node) | selectattr('status', 'equalto', 'running')
+          | rejectattr('vmid', 'equalto', vm_id | int) | map(attribute='maxmem') | map('int') | sum
+          / 1048576) | int }}
+
+- name: Stop when the VM does not fit in the node's memory
+  ansible.builtin.fail:
+    msg: >-
+      Not enough memory: the node's other running guests are configured with {{ others_mib }} MiB, this VM
+      needs {{ memory_mib }} MiB and the node keeps {{ host_reserve_mib }} MiB, of {{ total_mib }} MiB.
+      Nothing was changed.
+  when: (others_mib | int) + (memory_mib | int) + (host_reserve_mib | int) > (total_mib | int)

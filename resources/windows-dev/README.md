@@ -26,6 +26,12 @@ provider, same pinned version, state in the shared bucket) defines the VM, Ansib
 | 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                                                                   |
 | 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on, UAC off and [sudo](#sudo) on, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon, and the crew's commit signing. |
 
+[`resources/windows-ci`](../windows-ci/README.md) builds its VM with parts of this project:
+[`tasks/`](src/provision/tasks) (the install media), the templates in
+[`templates/`](src/provision/templates), `press-boot-key.yml`'s key script,
+[`tasks/git.yml`](src/deployment/tasks/git.yml) and `files/winget.ps1`. After a change to one of
+them, run that project's `test` too.
+
 The split follows what each tool can do:
 
 - **The autounattend ISO is built by Ansible, before Terraform.** Terraform attaches an ISO by
@@ -566,18 +572,18 @@ Over SSH, idempotently, with at most one reboot:
 
 ### Nx targets
 
-| Target              | What it does                                                                                                                                                                     |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Target              | What it does                                                                                                                                                                           |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test`              | Python unit tests (the card discovery, and the prepare playbook against stand-in `pvesh`, `qm`, `xorriso` and `apt-get` and a fake sysfs), then Jest for the scripts. No host contact. |
-| `lint`              | `ansible-playbook --syntax-check` of every playbook and `terraform fmt -check`. No host contact.                                                                                 |
-| `provision`         | Steps 1 and 2 above. Creates the VM.                                                                                                                                             |
-| `finish-install`    | `provision` with the install media detached; removes the autounattend ISO. Restarts nothing, see [Changing a setting of the VM](#changing-a-setting-of-the-vm).                  |
-| `enable-ssh`        | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent. `deploy` runs it by itself when SSH does not work.  |
-| `deploy`            | Step 3 above.                                                                                                                                                                    |
-| `deploy-infinitary` | Only the [Infinitary](#infinitary) steps of `deploy`, on a guest `deploy` has set up.                                                                                            |
-| `deploy-tailscale`  | Only the [Tailscale](#tailscale) step of `deploy`, over LAN SSH. No reboot; an upgrade can briefly interrupt tailnet access.                                                     |
-| `plan`              | Read-only: plans the finished VM against the shared state and prints each change. Create, delete or replace means the state does not hold this VM.                               |
-| `clean/provision`   | Removes the clone's Terraform working files and any leftover local state. Not before the bucket holds the VM's state.                                                            |
+| `lint`              | `ansible-playbook --syntax-check` of every playbook and `terraform fmt -check`. No host contact.                                                                                       |
+| `provision`         | Steps 1 and 2 above. Creates the VM.                                                                                                                                                   |
+| `finish-install`    | `provision` with the install media detached; removes the autounattend ISO. Restarts nothing, see [Changing a setting of the VM](#changing-a-setting-of-the-vm).                        |
+| `enable-ssh`        | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent. `deploy` runs it by itself when SSH does not work.        |
+| `deploy`            | Step 3 above.                                                                                                                                                                          |
+| `deploy-infinitary` | Only the [Infinitary](#infinitary) steps of `deploy`, on a guest `deploy` has set up.                                                                                                  |
+| `deploy-tailscale`  | Only the [Tailscale](#tailscale) step of `deploy`, over LAN SSH. No reboot; an upgrade can briefly interrupt tailnet access.                                                           |
+| `plan`              | Read-only: plans the finished VM against the shared state and prints each change. Create, delete or replace means the state does not hold this VM.                                     |
+| `clean/provision`   | Removes the clone's Terraform working files and any leftover local state. Not before the bucket holds the VM's state.                                                                  |
 
 `deploy` is excluded from `yarn deploy/all` (see the `--exclude` flag in the root
 [`package.json`](../../package.json) and [Deploy exclusions](../../README.md#deploy-exclusions)):

@@ -1,0 +1,19 @@
+---
+# Refuses a disk storage that does not hold VM disks or has no room for a new VM's disk.
+# Shared with resources/windows-ci. Runs after vm-id-gate.yml.
+- name: Read the disk storage
+  ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/storage/{{ disk_storage }}/status --output-format json
+  register: disk_status
+  failed_when: false
+  changed_when: false
+
+- name: Require a disk storage that holds VM disks
+  ansible.builtin.assert:
+    that:
+      - disk_status.rc == 0
+      - "'images' in (disk_status.stdout | from_json).content.split(',')"
+      - vm_guest | length > 0 or (disk_status.stdout | from_json).avail / 1073741824 >= disk_gib | int
+    fail_msg: >-
+      Storage {{ disk_storage }} is missing on this node, does not hold VM disks or has less than
+      {{ disk_gib }} GiB free. Nothing was changed. `pvesm status` on the node lists the storages.
+    quiet: true

@@ -1,0 +1,48 @@
+---
+# Records the running VM's SSH host key on this computer and waits for SSH. The key is
+# read through the guest agent from the node, whose own host key was checked, so it is
+# the VM's real key and not whatever answers on its address.
+- name: Read the guest's SSH host key
+  ansible.builtin.command:
+    argv:
+      - qm
+      - guest
+      - exec
+      - "{{ vm_id }}"
+      - --
+      - cmd.exe
+      - /c
+      - type
+      - 'C:\ProgramData\ssh\ssh_host_ed25519_key.pub'
+  register: guest_key_read
+  until: >-
+    guest_key_read.rc == 0 and ((guest_key_read.stdout | from_json)['out-data'] | default('')
+    is match('ssh-ed25519 [A-Za-z0-9+/=]+'))
+  retries: 90
+  delay: 10
+  changed_when: false
+
+- name: Create the folder for the known hosts
+  ansible.builtin.file:
+    path: "{{ known_hosts_file | dirname }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+
+# Replaces the key of an earlier VM on this address, so a rebuild needs no hand work.
+- name: Trust that key
+  ansible.builtin.known_hosts:
+    path: "{{ known_hosts_file }}"
+    name: "{{ guest_ip }}"
+    key: "{{ guest_ip }} {{ ((guest_key_read.stdout | from_json)['out-data'].split())[:2] | join(' ') }}"
+  delegate_to: localhost
+  become: false
+
+- name: Wait for SSH on the guest
+  ansible.builtin.wait_for:
+    host: "{{ guest_ip }}"
+    port: "{{ guest_port | default(22) }}"
+    timeout: 600
+  delegate_to: localhost
+  become: false

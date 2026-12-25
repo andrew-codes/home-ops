@@ -21,6 +21,9 @@ The fixed values are in [`scripts/vm.ts`](scripts/vm.ts). The k3s and Flux pins 
 [`src/deployment/vars/main.yml`](src/deployment/vars/main.yml). The VLAN and the addresses must
 match the network that [`apps/unifi`](../../apps/unifi/README.md) builds.
 
+The [`windows-ci`](../windows-ci/README.md) VM is on the same network, and nothing filters between
+the two. [Its README](../windows-ci/README.md#network) lists what each can reach on the other.
+
 The new node has 128 GB of memory and 16 cores, about 123 GiB of usable memory. The VM takes
 24 GiB and 12 vCPUs of that. CPU weight only matters when the node is busy, and then other guests
 win.
@@ -82,7 +85,7 @@ Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API from i
    before the join blocks the join.
 2. Before the first `provision`, make sure that the nightly PBS job leaves VM `30200` out. The
    operator runs `OP_VAULT=home-ops yarn nx run pve:deploy`. Then read the job back on pve-next:
-   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must show `"exclude":"30200"`.
+   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must show `30200` in `exclude`.
 3. Before the first `provision`, the operator applies the CI network (`unifi:ci-apply`), and
    `unifi:ci-verify` passes. Follow the [CI network run order](../../apps/unifi/README.md#ci-network).
    Without the network, the VM cannot install its guest agent, and `provision` times out after it made

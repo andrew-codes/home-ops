@@ -1,0 +1,105 @@
+---
+# Sets up the Windows CI VM and leaves it shut down, ready for the clean snapshot.
+# Run by scripts/snapshot.ts for both deploy and refresh; refresh also sets
+# update_windows. Any failed task ends the play, so nothing is snapshotted.
+#
+# It installs no Tailscale, remote desktop or development tools: a job runs here.
+- name: Set up the Windows CI VM
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
+  vars:
+    # tasks/git.yml reads files beside windows-dev's own playbook, not beside this one.
+    windows_dev_deployment: "{{ playbook_dir }}/../../../windows-dev/src/deployment"
+
+  tasks:
+    - name: Wait for the guest to answer over SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    - name: Install Windows updates
+      ansible.windows.win_updates:
+        category_names: "*"
+        reboot: true
+        reboot_timeout: 3600
+      when: update_windows | bool
+
+    - name: Install Git for Windows
+      ansible.builtin.import_tasks: ../../../windows-dev/src/deployment/tasks/git.yml
+
+    - name: Install Go and update Git
+      ansible.windows.win_powershell:
+        script: |
+          param($Minimum, $GoId, $GitId, [string]$Update)
+          {{ lookup('ansible.builtin.file', '../../../windows-dev/src/deployment/files/winget.ps1') }}
+          {{ lookup('ansible.builtin.file', 'files/guest.ps1') }}
+
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $refresh = $Update -eq 'yes'
+          if (Install-Go -Minimum $Minimum -WingetId $GoId -Update:$refresh) { $Ansible.Changed = $true }
+          if ($refresh -and -not (Update-WingetPackage -Id $GitId)) { Install-GitFromGitHub }
+          if (-not (Test-Path (Get-GitBash))) { throw "Git for Windows has no $(Get-GitBash), which the job's steps run in." }
+          $Ansible.Result = "go $(Get-GoVersion)"
+        parameters:
+          Minimum: "{{ go_minimum }}"
+          GoId: "{{ go_winget_id }}"
+          GitId: "{{ git_winget_id }}"
+          Update: "{{ 'yes' if update_windows | bool else 'no' }}"
+      async: 3600
+      poll: 15
+
+    - name: Set up the jobs' user and the runner
+      ansible.windows.win_powershell:
+        script: |
+          param($User, $Root)
+          {{ lookup('ansible.builtin.file', 'files/guest.ps1') }}
+
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $changes = @(Set-RunnerUser $User)
+          if (Grant-RunnerParentAccess (Split-Path $Root -Parent) $User) { $changes += 'parent-access' }
+          Install-RunnerFiles $Root $User
+          $changes += 'runner'
+          if (Disable-AutomaticUpdates) { $changes += 'automatic-updates' }
+          Clear-InstallLeftovers
+          $Ansible.Changed = $true
+          $Ansible.Result = $changes
+        parameters:
+          User: "{{ runner_user }}"
+          Root: "{{ runner_root }}"
+      async: 1800
+      poll: 15
+
+    # The last two tasks are the clean snapshot's conditions: an activated Windows with
+    # nothing wrong, then shut down.
+    - name: Require an activated Windows that is fit to run jobs
+      ansible.windows.win_powershell:
+        script: |
+          param($Root, $User, $GoMinimum)
+          {{ lookup('ansible.builtin.file', 'files/guest.ps1') }}
+
+          $Ansible.Changed = $false
+          $ErrorActionPreference = 'Stop'
+          Assert-Activated
+          $problems = @(Get-MachineProblems $Root $User $GoMinimum)
+          if ($problems) { throw "No clean snapshot is saved: $($problems -join '; ')." }
+        parameters:
+          Root: "{{ runner_root }}"
+          User: "{{ runner_user }}"
+          GoMinimum: "{{ go_minimum }}"
+        error_action: stop
+
+    # shutdown.exe /s is a full shut down; the Start menu's is a hibernation of the kernel.
+    - name: Shut Windows down
+      ansible.windows.win_powershell:
+        script: |
+          $null = & shutdown.exe /s /t 15
+          if ($LASTEXITCODE -ne 0) { throw "shutdown.exe failed (exit code $LASTEXITCODE)." }
+        error_action: stop

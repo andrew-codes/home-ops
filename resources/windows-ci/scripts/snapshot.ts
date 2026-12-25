@@ -1,0 +1,63 @@
+import { ensureCollection, runPlaybook } from "@ha/ansible"
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+import path from "path"
+import { deploymentDir } from "./paths"
+import { loadNode } from "./settings"
+import {
+  adminUsername,
+  cleanSnapshotName,
+  network,
+  snapshotPrefix,
+  vmId,
+} from "./vm"
+
+/** How Ansible reaches Windows. The host key settings are in src/ssh.yml. */
+const guestConnection = {
+  ansible_user: adminUsername,
+  ansible_connection: "ssh",
+  ansible_shell_type: "powershell",
+}
+
+/**
+ * Sets Windows up and saves it as the clean snapshot the node rolls back to:
+ *
+ *  1. start.yml starts the VM; with `fromClean` it first rolls back to the newest
+ *     clean snapshot, and without it refuses when one exists.
+ *  2. deploy.yml installs everything, stops unless Windows is activated, and shuts
+ *     Windows down.
+ *  3. snapshot.yml snapshots the stopped VM, then removes the older clean ones.
+ *
+ * A step that fails throws, so no snapshot is saved and the older one stays.
+ */
+const saveCleanSnapshot = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  { fromClean }: { fromClean: boolean },
+): Promise<string> => {
+  const { nodeName, nodeHost } = await loadNode(configurationApi)
+  // The guest plays use it, so its absence shows before the VM is touched.
+  ensureCollection("ansible.windows")
+  const nodeVars = {
+    pve_node: nodeName,
+    vm_id: vmId,
+    snapshot_prefix: snapshotPrefix,
+  }
+
+  await runPlaybook(path.join(deploymentDir, "start.yml"), [nodeHost], {
+    ...nodeVars,
+    from_clean: fromClean,
+    guest_ip: network.address,
+  })
+  await runPlaybook(path.join(deploymentDir, "deploy.yml"), [network.address], {
+    ...guestConnection,
+    update_windows: fromClean,
+  })
+  const snapshot = cleanSnapshotName(new Date())
+  await runPlaybook(path.join(deploymentDir, "snapshot.yml"), [nodeHost], {
+    ...nodeVars,
+    snapshot_name: snapshot,
+  })
+  return snapshot
+}
+
+export { guestConnection, saveCleanSnapshot }

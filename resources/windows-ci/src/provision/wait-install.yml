@@ -1,0 +1,41 @@
+---
+# Waits for the unattended install to finish its first logon: the guest agent answers
+# and the guest tools' log says they are in. The network and SSH scripts run before
+# the tools, so a failure in either ends here or in finish.yml. Read-only.
+- name: Wait for Windows to be installed
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+
+  vars:
+    # Ten seconds apart, so an hour.
+    install_retries: 360
+    install_delay: 10
+
+  tasks:
+    - name: Wait for the guest tools to be installed
+      ansible.builtin.command:
+        argv:
+          - qm
+          - guest
+          - exec
+          - "{{ vm_id }}"
+          - --
+          - cmd.exe
+          - /c
+          - findstr
+          - /b
+          - /r
+          - "/c:.* OK virtio guest tools"
+          - 'C:\Windows\Temp\windows-ci-firstlogon.log'
+      register: tools_log
+      until: tools_log.rc == 0 and (tools_log.stdout | from_json).exitcode | default(1) == 0
+      retries: "{{ install_retries }}"
+      delay: "{{ install_delay }}"
+      changed_when: false

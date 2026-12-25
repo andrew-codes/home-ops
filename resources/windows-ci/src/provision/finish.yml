@@ -1,0 +1,23 @@
+---
+# After the install media is taken out of the VM's settings: shuts Windows down and
+# starts it again so that applies, then records the VM's SSH host key.
+- name: Restart the Windows CI VM without its install media
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+
+  tasks:
+    - name: Shut Windows down
+      ansible.builtin.command: qm shutdown {{ vm_id }} --timeout 600
+
+    - name: Start the VM
+      ansible.builtin.command: qm start {{ vm_id }}
+
+    - name: Trust the VM's SSH host key and wait for SSH
+      ansible.builtin.import_tasks: tasks/trust-guest.yml

@@ -1,0 +1,81 @@
+---
+# Gets the second Proxmox node ready for Terraform to create the Windows CI VM. It
+# refuses before any write unless the node is in the cluster, the disk storage takes
+# snapshots and the VM id is free or this project's. Logs in as the admin user
+# `PVE_NODE=pve-node-2 yarn nx run pve:deploy` created, never starts, stops or reboots
+# anything, and is safe to run again.
+#
+# The install media steps are windows-dev's. With install_media false it removes the
+# answer disc, which holds the account password, from the node.
+- name: Prepare the CI node for the Windows CI VM
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/media.yml
+
+  vars:
+    # Storage types whose VM disks, EFI disk and TPM state can be snapshotted as raw
+    # volumes, which the reset to the clean state needs.
+    snapshot_storage_types: [zfspool, lvmthin, rbd, btrfs]
+
+  tasks:
+    - name: Refuse to touch a node that is not in the cluster
+      ansible.builtin.import_tasks: ../../../k8s-ci/src/provision/tasks/cluster-gate.yml
+
+    - name: Read the disk storage's type
+      ansible.builtin.command: pvesh get /storage/{{ disk_storage }} --output-format json
+      register: disk_storage_config
+      failed_when: false
+      changed_when: false
+
+    - name: Require a disk storage that takes snapshots
+      ansible.builtin.assert:
+        that:
+          - disk_storage_config.rc == 0
+          - (disk_storage_config.stdout | from_json).type in snapshot_storage_types
+        fail_msg: >-
+          Storage {{ disk_storage }} is missing or cannot take VM snapshots: it has to be one of
+          {{ snapshot_storage_types | join(', ') }}. Nothing was changed. `pvesm status` on the node
+          lists the storages.
+        quiet: true
+
+    - name: Require a free VM id, or this project's own VM with its state
+      ansible.builtin.import_tasks: ../../../k8s-ci/src/provision/tasks/vm-id-gate.yml
+
+    # An apply would start and change a VM whose disk the clean snapshot stands for.
+    - name: Read the VM's snapshots
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/snapshot --output-format json
+      register: snapshots_read
+      changed_when: false
+      when: vm_guest | length > 0
+
+    - name: Refuse to change a VM that has a clean snapshot
+      ansible.builtin.fail:
+        msg: >-
+          The {{ vm_name }} VM already has a clean snapshot, so it is set up. Nothing was changed. Update it
+          with `yarn nx run resource-windows-ci:refresh`, or destroy it first.
+      when:
+        - vm_guest | length > 0
+        - >-
+          snapshots_read.stdout | from_json | map(attribute='name')
+          | select('match', snapshot_prefix) | list | length > 0
+
+    - name: Require room for the VM's disk
+      ansible.builtin.import_tasks: ../../../k8s-ci/src/provision/tasks/disk-room.yml
+
+    - name: Require room in the node's memory
+      ansible.builtin.import_tasks: ../../../k8s-ci/src/provision/tasks/memory-fit.yml
+
+    - name: Prepare the install media
+      ansible.builtin.import_tasks: ../../../windows-dev/src/provision/tasks/install-media.yml
+      when: install_media | bool
+
+    - name: Remove the autounattend ISO and the files it was built from
+      ansible.builtin.import_tasks: ../../../windows-dev/src/provision/tasks/remove-install-media.yml
+      when: not (install_media | bool)

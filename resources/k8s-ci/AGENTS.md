@@ -6,7 +6,7 @@ To change this project, validate with `lint`, `test` and `test/cluster`, which r
 
 # Shared Values
 
-`network` in `scripts/vm.ts` must match the CI network in `apps/unifi`. `vmId` must match `backup_exclude_vmids` in `apps/pve/src/deploy/vars/pve-next.yml`; a test compares them.
+`network` in `scripts/vm.ts` must match the CI network in `apps/unifi`. `vmId` must be in the `backup_exclude_vmids` list of `apps/pve/src/deploy/vars/pve-next.yml`; a test compares them.
 
 # Maintaining this file
 

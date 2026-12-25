@@ -28,10 +28,11 @@ pbs_datastore: main
 # Daily backup to the PBS storage of every guest but backup_exclude_vmids.
 backup_job_id: daily-pbs
 backup_job_schedule: "21:00"
-backup_job_comment: "Every guest but the CI machine to PBS, managed by apps/pve"
-# Guests the daily job leaves out, as a comma-separated list of VM ids. 30200 is the CI
-# machine (resources/k8s-ci/scripts/vm.ts): it is rebuilt from the repo, not restored.
-backup_exclude_vmids: "30200"
+backup_job_comment: "Every guest but the CI machines to PBS, managed by apps/pve"
+# Guests the daily job leaves out, as a comma-separated list of VM ids. 30200 and 30400
+# are the CI machines (resources/k8s-ci and resources/windows-ci, scripts/vm.ts): they
+# are rebuilt from the repo, not restored.
+backup_exclude_vmids: "30200,30400"
 backup_notify_email: notify@smith-simms.family
 backup_notify_target: backup-failures-mail
 backup_notify_matcher: backup-failures

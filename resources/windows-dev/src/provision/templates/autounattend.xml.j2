@@ -156,16 +156,23 @@
         </Password>
       </AutoLogon>
       <FirstLogonCommands>
+{% if windows_network_script | default('') %}
+        <SynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Description>Give the network adapter its address from the unattend ISO</Description>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "foreach ($volume in Get-Volume) { if ($volume.FileSystemLabel -eq 'AUTOUNATTEND') { &amp; ($volume.DriveLetter + ':\{{ windows_network_script }}') } }"</CommandLine>
+        </SynchronousCommand>
+{% endif %}
         <!-- Separate commands, SSH first: the guest tools installer may restart the
              network or the session, and must not be able to keep the SSH server from
              being set up. Both scripts log to C:\Windows\Temp as they go. -->
         <SynchronousCommand wcm:action="add">
-          <Order>1</Order>
+          <Order>{{ 2 if windows_network_script | default('') else 1 }}</Order>
           <Description>Install and configure the OpenSSH server from the unattend ISO</Description>
           <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "foreach ($volume in Get-Volume) { if ($volume.FileSystemLabel -eq 'AUTOUNATTEND') { &amp; ($volume.DriveLetter + ':\enable-ssh.ps1') } }"</CommandLine>
         </SynchronousCommand>
         <SynchronousCommand wcm:action="add">
-          <Order>2</Order>
+          <Order>{{ 3 if windows_network_script | default('') else 2 }}</Order>
           <Description>Install the virtio guest tools from the unattend ISO</Description>
           <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "foreach ($volume in Get-Volume) { if ($volume.FileSystemLabel -eq 'AUTOUNATTEND') { &amp; ($volume.DriveLetter + ':\firstlogon.ps1') } }"</CommandLine>
         </SynchronousCommand>

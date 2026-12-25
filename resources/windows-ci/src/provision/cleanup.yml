@@ -1,0 +1,26 @@
+---
+# What destroy removes besides the VM: the answer disc a stopped provision may have
+# left on the node, and the VM's SSH host key on this computer.
+- name: Remove what the Windows CI VM left behind
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/media.yml
+
+  tasks:
+    - name: Remove the autounattend ISO and the files it was built from
+      ansible.builtin.import_tasks: ../../../windows-dev/src/provision/tasks/remove-install-media.yml
+
+    - name: Forget the VM's SSH host key
+      ansible.builtin.known_hosts:
+        path: "{{ known_hosts_file }}"
+        name: "{{ guest_ip }}"
+        state: absent
+      delegate_to: localhost
+      become: false

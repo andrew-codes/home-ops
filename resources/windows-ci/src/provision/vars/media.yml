@@ -1,0 +1,49 @@
+---
+# The settings of windows-dev's install media tasks and answer file for this VM.
+
+# ISOs on the nas-iso storage. The patterns pick the Windows 11 and virtio-win images
+# out of what is listed; set a volume id to choose one by hand.
+iso_storage: nas-iso
+windows_iso_pattern: '(?i)/win(dows)?[ _.-]*11.*\.iso$'
+windows_iso_volume: ""
+virtio_iso_pattern: '(?i)/virtio-win.*\.iso$'
+virtio_iso_volume: ""
+
+unattend_storage: local
+unattend_iso_name: windows-ci-autounattend.iso
+unattend_staging_dir: /var/lib/windows-ci-unattend
+# Overridable so the tests can run the play as an unprivileged user.
+unattend_owner: root
+unattend_group: root
+iso_builder: xorriso
+iso_builder_package: xorriso
+unattend_storage_path: "{{ (unattend_storage_config.stdout | from_json)['path'] | default('/var/lib/vz') }}"
+unattend_iso_path: "{{ unattend_storage_path }}/template/iso/{{ unattend_iso_name }}"
+unattend_iso_volume: "{{ unattend_storage }}:iso/{{ unattend_iso_name }}"
+
+# Written next to provision.tf, which Terraform reads by itself.
+tfvars_path: "{{ playbook_dir }}/windows-ci.auto.tfvars.json"
+
+windows_computer_name: windows-ci
+guest_log_prefix: windows-ci
+windows_image_name: Windows 11 Pro
+windows_locale: en-US
+windows_timezone: Eastern Standard Time
+# The key comes from 1Password through scripts/provision.ts. The generic key is what
+# the shared answer file falls back to, and this project never leaves the key empty.
+windows_product_key: ""
+windows_generic_install_key: VK7JG-NPHTM-C97JM-9MPGT-3V66T
+virtio_drive_letters: [D, E, F, G, H]
+virtio_driver_directories:
+  [vioscsi, NetKVM, Balloon, vioserial, viorng, vioinput]
+virtio_driver_windows: w11
+
+windows_dev_templates: "{{ playbook_dir }}/../../../windows-dev/src/provision/templates"
+windows_templates_dir: "{{ windows_dev_templates }}"
+# The CI network has no DHCP, so the first logon sets the address before SSH is set up,
+# which downloads from Windows Update.
+windows_network_script: network.ps1
+first_logon_templates:
+  - "{{ playbook_dir }}/templates/network.ps1.j2"
+  - "{{ windows_dev_templates }}/enable-ssh.ps1.j2"
+  - "{{ windows_dev_templates }}/firstlogon.ps1.j2"

@@ -1,0 +1,39 @@
+---
+# Shared by this project's deploy and resources/windows-ci's.
+# Git for Windows is what the devtools setup runs in (its bash), so it comes first.
+# winget is the mechanism devtools itself uses for Git.Git (setup/windows.sh step 1);
+# files/winget.ps1 holds the shared helpers (resolve winget.exe, repair and retry its
+# sources). On a fresh guest winget often cannot open its sources in this session
+# (exit code -1978335157), so Git falls back to the official Git for Windows installer
+# from the git-for-windows GitHub release, checked for the Git for Windows signature.
+- name: Make sure Git for Windows is installed
+  ansible.windows.win_powershell:
+    script: |
+      {{ lookup('ansible.builtin.file', windows_dev_deployment | default(playbook_dir) + '/files/winget.ps1') }}
+
+      $Ansible.Changed = $false
+      $ErrorActionPreference = 'Stop'
+      $ProgressPreference = 'SilentlyContinue'
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+      $git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
+      if (Test-Path $git) {
+        $Ansible.Result = (& $git --version)
+        return
+      }
+      $viaWinget = $false
+      try {
+        $viaWinget = Install-WingetPackage -Winget (Find-Winget) -Id Git.Git
+      } catch {
+        if ($_.Exception.Message -notlike 'winget.exe was not found*') { throw }
+        Write-Host "$($_.Exception.Message) Falling back to the Git for Windows installer."
+      }
+      if (-not $viaWinget) {
+        Write-Host 'winget cannot install Git here: using the Git for Windows installer from GitHub.'
+        Install-GitFromGitHub
+      }
+      if (-not (Test-Path $git)) {
+        throw "Git for Windows was installed but $git does not exist."
+      }
+      $Ansible.Changed = $true
+      $Ansible.Result = (& $git --version)
+  register: git_install

@@ -1,0 +1,28 @@
+---
+# Refuses a VM id that another guest holds, and a VM the Terraform state does not track.
+# Shared by this project's pve-prepare.yml and resources/windows-ci's. Takes vm_id,
+# vm_name (also the state's key), pve_node and vm_in_state. Leaves `guests` and `vm_guest`.
+- name: Read every guest of the cluster
+  ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+  register: guests_read
+  changed_when: false
+
+- name: Find the guest that holds the VM id
+  ansible.builtin.set_fact:
+    guests: "{{ guests_read.stdout | from_json }}"
+    vm_guest: "{{ guests_read.stdout | from_json | selectattr('vmid', 'equalto', vm_id | int) | list }}"
+
+- name: Refuse a VM id that belongs to something else
+  ansible.builtin.assert:
+    that: vm_guest[0].name == vm_name and vm_guest[0].node == pve_node
+    fail_msg: Guest {{ vm_id }} exists and is not the {{ vm_name }} VM on this node. Nothing was changed.
+    quiet: true
+  when: vm_guest | length > 0
+
+# Terraform gives no error for an empty or wrong place for the state: it only plans a new VM.
+- name: Refuse to run without the state of a VM that exists
+  ansible.builtin.fail:
+    msg: >-
+      Guest {{ vm_id }} is already the {{ vm_name }} VM, and the Terraform state in the shared state bucket
+      (key {{ vm_name }}/terraform.tfstate) does not hold it. Nothing was changed. See packages/terraform/README.md.
+  when: vm_guest | length > 0 and not (vm_in_state | bool)

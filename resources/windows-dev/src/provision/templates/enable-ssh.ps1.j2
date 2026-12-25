@@ -11,7 +11,7 @@
 # C:\Windows\Temp\windows-dev-enable-ssh.log.
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
-$log = 'C:\Windows\Temp\windows-dev-enable-ssh.log'
+$log = 'C:\Windows\Temp\{{ guest_log_prefix | default("windows-dev") }}-enable-ssh.log'
 
 function Write-Log([string]$Message) {
   Add-Content -Path $log -Value ('{0} {1}' -f (Get-Date -Format s), $Message)
