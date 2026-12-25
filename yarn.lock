@@ -49,7 +49,7 @@ __metadata:
     istanbul: "npm:^0.4.5"
     istanbul-merge: "npm:^1.1.1"
     jest: "npm:^29.7.0"
-    jest-environment-node: "npm:^29.7.0"
+    jest-environment-node: "npm:^30.5.2"
     jest-util: "npm:^29.7.0"
     jest-when: "npm:^3.7.0"
     jsonc-eslint-parser: "npm:^2.4.0"
@@ -9702,7 +9702,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"jest-environment-node@npm:30.5.2":
+"jest-environment-node@npm:30.5.2, jest-environment-node@npm:^30.5.2":
   version: 30.5.2
   resolution: "jest-environment-node@npm:30.5.2"
   dependencies:
