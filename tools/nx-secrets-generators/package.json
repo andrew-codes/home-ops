@@ -22,7 +22,7 @@
     "jest": "^29.7.0",
     "jest-when": "^3.7.0",
     "jsonc-eslint-parser": "^2.4.0",
-    "ts-jest": "^29.2.5",
+    "ts-jest": "^29.4.15",
     "typescript": "^5.7.3"
   },
   "generators": "./generators.json"
