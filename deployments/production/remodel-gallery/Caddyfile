@@ -73,7 +73,13 @@
 	# The browsing page (index.html, app.js, style.css).
 	handle /gallery/* {
 		uri strip_prefix /gallery
-		header Cache-Control "no-cache"
+		# Cloudflare raises any shorter browser lifetime of a .js or .css file to four hours,
+		# no-cache included, so after a deploy the new page would run with old files. It
+		# leaves no-store as it is.
+		@files path *.js *.css
+		header @files Cache-Control "no-store"
+		@page not path *.js *.css
+		header @page Cache-Control "no-cache"
 		file_server {
 			root /srv/site
 			index index.html

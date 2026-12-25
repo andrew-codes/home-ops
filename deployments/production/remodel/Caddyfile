@@ -28,8 +28,11 @@
 	}
 
 	# Shared navigation, served from here so any page can include it with one script tag.
+	# no-store, because Cloudflare raises any shorter browser lifetime of a .js or .css file to
+	# four hours. A versioned address would not do: the couch pages also name nav.js, their HTML
+	# is on a volume, and a browser can reuse that HTML for days.
 	handle /_site/* {
-		header Cache-Control "public, max-age=300"
+		header Cache-Control "no-store"
 		uri strip_prefix /_site
 		file_server {
 			hide .*
