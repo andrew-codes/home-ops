@@ -51,7 +51,7 @@
     "test/deploy": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "env -u NODE_OPTIONS node tests/deploy.journey.mts",
+        "command": "bash -c '. ../../packages/test-leftovers/leftovers.sh && env -u NODE_OPTIONS node tests/deploy.journey.mts'",
         "cwd": "{projectRoot}"
       }
     }
