@@ -1,0 +1,10 @@
+# Managed by Ansible (resources/ops-runner).
+listen-address=127.0.0.1
+bind-interfaces
+no-resolv
+server={{ ops_runner_upstream_dns }}
+# Every answer comes from upstream, so each lookup refills the firewall's sets.
+cache-size=0
+{% for domain in ops_runner_resolver_domains %}
+nftset=/{{ domain }}/4#inet#ops_runner#onepassword4,6#inet#ops_runner#onepassword6
+{% endfor %}

@@ -1,0 +1,64 @@
+---
+- name: Write the requesters' keys, each tied to its own id
+  ansible.builtin.template:
+    src: templates/authorized_keys.j2
+    dest: /etc/ops-runner/authorized_keys
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Configure sshd
+  ansible.builtin.template:
+    src: templates/sshd.conf.j2
+    dest: /etc/ssh/sshd_config.d/10-ops-runner.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload sshd
+
+- name: Write the firewall
+  ansible.builtin.template:
+    src: templates/nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nft -c -f %s
+  notify: Load the firewall
+
+- name: Configure the resolver that fills the firewall's 1Password addresses
+  ansible.builtin.template:
+    src: templates/dnsmasq.conf.j2
+    dest: /etc/dnsmasq.d/ops-runner.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the resolver
+
+- name: Stop the stub resolver, which would bypass the firewall's address list
+  ansible.builtin.systemd_service:
+    name: systemd-resolved
+    enabled: false
+    state: stopped
+  register: resolved
+  failed_when: resolved is failed and 'Could not find the requested service' not in resolved.msg
+
+- name: Look up names through that resolver only
+  ansible.builtin.copy:
+    content: "nameserver 127.0.0.1\n"
+    dest: /etc/resolv.conf
+    mode: "0644"
+    follow: false
+    # A container's resolv.conf is a mount that cannot be replaced by renaming.
+    unsafe_writes: true
+
+- name: Load the firewall before anything listens
+  ansible.builtin.meta: flush_handlers
+
+- name: Keep the firewall and the resolver running after a restart
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [nftables, dnsmasq]

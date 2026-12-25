@@ -1,0 +1,59 @@
+---
+- name: Install the isolated home-ops runner
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - vars/main.yml
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+    - name: Restart the runner
+      ansible.builtin.systemd_service:
+        name: ops-runner
+        state: restarted
+        daemon_reload: true
+      when: ops_runner_serving | bool
+    - name: Reload sshd
+      ansible.builtin.systemd_service:
+        name: ssh
+        state: reloaded
+    - name: Load the firewall
+      ansible.builtin.command: nft -f /etc/nftables.conf
+      changed_when: true
+    - name: Restart the resolver
+      ansible.builtin.systemd_service:
+        name: dnsmasq
+        state: restarted
+
+  tasks:
+    - name: Do nothing while the runner is disabled
+      ansible.builtin.meta: end_play
+      when: not (ops_runner_enabled | bool)
+
+    - name: Require the addresses the firewall is built from
+      ansible.builtin.assert:
+        that:
+          - ops_runner_ssh_sources | length > 0
+          - ops_runner_upstream_dns | length > 0
+          - ops_runner_requesters | map(attribute='id') | list | unique | length == ops_runner_requesters | length
+        quiet: true
+
+    - name: Require one well-formed public key for each requester
+      ansible.builtin.assert:
+        that:
+          - item.id is regex('^[a-z0-9][a-z0-9-]{0,63}$')
+          - item.key is regex('\A(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]+( [A-Za-z0-9@._-]+)?\Z')
+        quiet: true
+      loop: "{{ ops_runner_requesters }}"
+
+    - name: Install the programs
+      ansible.builtin.import_tasks: tasks/install.yml
+
+    - name: Configure access and the network
+      ansible.builtin.import_tasks: tasks/access.yml
+
+    - name: Run the service
+      ansible.builtin.import_tasks: tasks/service.yml

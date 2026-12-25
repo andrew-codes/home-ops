@@ -96,6 +96,13 @@ jobs:
         with:
           terraform_version: "1.15.3"
           terraform_wrapper: false
+      # The ops-runner tests seal with a real kubeseal and a throwaway key.
+      - name: Install kubeseal
+        run: |
+          curl -sSfL -o kubeseal.tar.gz https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.36.0/kubeseal-0.36.0-linux-amd64.tar.gz
+          echo "c0e6f37dae3b8c7538b4d46fe1fb624ca58d9d823bd5dfdd7c8c4d3d626bf5f7  kubeseal.tar.gz" | sha256sum --check
+          sudo tar -xzf kubeseal.tar.gz -C /usr/local/bin kubeseal
+          rm kubeseal.tar.gz
       - name: Run all other tests
         # The Jest and rule tests of firstmate-vm overlap the other projects instead of waiting for
         # them. Both commands are waited for, so every failure shows in one run.

@@ -1,0 +1,38 @@
+[Unit]
+Description=Isolated runner for reviewed home-ops jobs
+After=network-online.target nftables.service dnsmasq.service
+Wants=network-online.target
+# No firewall, no service that holds the token.
+Requires=nftables.service
+
+[Service]
+User=opsrunner
+Group=opsclient
+ExecStart=/opt/ops-runner/node/bin/node /opt/ops-runner/app/serve.mts /etc/ops-runner/config.json
+# Root-owned on disk; only this service's processes can read the copy.
+LoadCredential=op-token:/etc/ops-runner/op-token
+StateDirectory=ops-runner
+StateDirectoryMode=0700
+RuntimeDirectory=ops-runner
+RuntimeDirectoryMode=0750
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

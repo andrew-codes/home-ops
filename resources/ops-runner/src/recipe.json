@@ -1,0 +1,15 @@
+{
+  "id": "seal-mqtt-credentials",
+  "version": 1,
+  "secret": { "name": "mqtt-credentials", "namespace": "default" },
+  "references": {
+    "password": "op://home-ops/mqtt-credentials/password",
+    "username": "op://home-ops/mqtt-credentials/username"
+  },
+  "certificateSha256": "5ba4b9040a1cd8778100a8df090b52ea53669a8cd561b7a6ba9115dca59ca43c",
+  "artifactSha256": "471af9f638024ada649a0ef5131a9f468e19188fc3734e7fb2eca7f2d722f1c5",
+  "opSha256": "4e23e0344b4631fbccac1fa70afa133289b341cb3565bbc80d228f66e709a050",
+  "kubesealSha256": "a8ce577ac5a03e7afcab339d6bf99efbc43e1e91e2d1f7ccac441b419eb1e9a1",
+  "resultSchema": "sealed-manifest/1",
+  "destination": "requester"
+}

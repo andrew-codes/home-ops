@@ -1,0 +1,4 @@
+# Managed by Ansible (resources/ops-runner). One key per requesting computer.
+{% for requester in ops_runner_requesters %}
+restrict,command="/opt/ops-runner/node/bin/node /opt/ops-runner/app/gateway.mts /run/ops-runner/runner.sock {{ requester.id }}" {{ requester.key }}
+{% endfor %}

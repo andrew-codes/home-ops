@@ -215,6 +215,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:resources/k8s-ci"\
     },\
     {\
+      "name": "@ha/ops-runner",\
+      "reference": "workspace:resources/ops-runner"\
+    },\
+    {\
       "name": "@ha/pbs",\
       "reference": "workspace:resources/pbs"\
     },\
@@ -251,7 +255,7 @@ const RAW_RUNTIME_STATE =
     ["@ha/configuration-aggregate", ["workspace:packages/configuration-aggregate"]],\
     ["@ha/configuration-api", ["workspace:packages/configuration-api"]],\
     ["@ha/configuration-workspace", ["workspace:packages/configuration-workspace"]],\
-    ["@ha/configure-jest", ["virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest", "virtual:49f38a7372be0ac8a1c5bcc44167bf748eeed16615268d9b06faec423ae875931c8ddec3dcdf5ed01fdf407b103da0e8a675d7b32146322fca7ea300ac61f368#workspace:packages/configure-jest", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#workspace:packages/configure-jest", "workspace:packages/configure-jest"]],\
+    ["@ha/configure-jest", ["virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest", "virtual:49f38a7372be0ac8a1c5bcc44167bf748eeed16615268d9b06faec423ae875931c8ddec3dcdf5ed01fdf407b103da0e8a675d7b32146322fca7ea300ac61f368#workspace:packages/configure-jest", "virtual:d21bccb02b7e49440646cb39e86063d50555dfddd57cfb6669a56b1d022c85d566e36d00e004aa7afe68f928b78fa592070a740ac1c9f995b12b2adf5fbb2751#workspace:packages/configure-jest", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#workspace:packages/configure-jest", "workspace:packages/configure-jest"]],\
     ["@ha/delay", ["workspace:packages/delay"]],\
     ["@ha/deployment-utils", ["workspace:packages/deployment-utils"]],\
     ["@ha/docker", ["workspace:packages/docker"]],\
@@ -272,6 +276,7 @@ const RAW_RUNTIME_STATE =
     ["@ha/mqtt-client", ["virtual:6f91e7b0bde71c6cb901ab70791e8fb603ca9d11b29a28717f53661d1ac75d552cf24389ad50b592d98ad4c71c07045310c0baa14b2e87b9ada5b45041f150b1#workspace:packages/mqtt-client", "workspace:packages/mqtt-client"]],\
     ["@ha/mqtt-heartbeat", ["workspace:packages/mqtt-heartbeat"]],\
     ["@ha/nx-executors", ["workspace:packages/nx-executors"]],\
+    ["@ha/ops-runner", ["workspace:resources/ops-runner"]],\
     ["@ha/pbs", ["workspace:resources/pbs"]],\
     ["@ha/pihole", ["workspace:apps/pihole"]],\
     ["@ha/pihole-service", ["workspace:apps/pihole-service"]],\
@@ -4241,6 +4246,33 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
+      ["virtual:d21bccb02b7e49440646cb39e86063d50555dfddd57cfb6669a56b1d022c85d566e36d00e004aa7afe68f928b78fa592070a740ac1c9f995b12b2adf5fbb2751#workspace:packages/configure-jest", {\
+        "packageLocation": "./.yarn/__virtual__/@ha-configure-jest-virtual-b2dd1b0e1c/1/packages/configure-jest/",\
+        "packageDependencies": [\
+          ["@ha/configure-jest", "virtual:d21bccb02b7e49440646cb39e86063d50555dfddd57cfb6669a56b1d022c85d566e36d00e004aa7afe68f928b78fa592070a740ac1c9f995b12b2adf5fbb2751#workspace:packages/configure-jest"],\
+          ["@ha/nx-executors", "workspace:packages/nx-executors"],\
+          ["@types/jest", "npm:29.5.14"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/ts-jest", null],\
+          ["@types/typescript", null],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest-config", "virtual:95136e3b1b91cceec79dd9d53c92241cd08e7844c90d4e8a8371e410efe0e42925d8fc30798b9235b83943364b652ebb01eac4bca77d3b6d34c1e12cb4814f8a#npm:29.7.0"],\
+          ["lodash", "npm:4.18.1"],\
+          ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
+          ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.9"],\
+          ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
+        ],\
+        "packagePeers": [\
+          "@types/jest",\
+          "@types/node",\
+          "@types/ts-jest",\
+          "@types/typescript",\
+          "jest",\
+          "ts-jest",\
+          "typescript"\
+        ],\
+        "linkType": "SOFT"\
+      }],\
       ["virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#workspace:packages/configure-jest", {\
         "packageLocation": "./.yarn/__virtual__/@ha-configure-jest-virtual-382e06c744/1/packages/configure-jest/",\
         "packageDependencies": [\
@@ -4707,6 +4739,29 @@ const RAW_RUNTIME_STATE =
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"],\
           ["ts-jest", "virtual:49f38a7372be0ac8a1c5bcc44167bf748eeed16615268d9b06faec423ae875931c8ddec3dcdf5ed01fdf407b103da0e8a675d7b32146322fca7ea300ac61f368#npm:29.4.9"],\
+          ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@ha/ops-runner", [\
+      ["workspace:resources/ops-runner", {\
+        "packageLocation": "./resources/ops-runner/",\
+        "packageDependencies": [\
+          ["@ha/ansible", "workspace:packages/ansible"],\
+          ["@ha/configuration-1password", "workspace:packages/configuration-1password"],\
+          ["@ha/configuration-api", "workspace:packages/configuration-api"],\
+          ["@ha/configuration-workspace", "workspace:packages/configuration-workspace"],\
+          ["@ha/configure-jest", "virtual:d21bccb02b7e49440646cb39e86063d50555dfddd57cfb6669a56b1d022c85d566e36d00e004aa7afe68f928b78fa592070a740ac1c9f995b12b2adf5fbb2751#workspace:packages/configure-jest"],\
+          ["@ha/nx-executors", "workspace:packages/nx-executors"],\
+          ["@ha/ops-runner", "workspace:resources/ops-runner"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
+          ["@ha/terraform", "workspace:packages/terraform"],\
+          ["@types/jest", "npm:29.5.14"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
+          ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.9"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
         ],\
         "linkType": "SOFT"\
