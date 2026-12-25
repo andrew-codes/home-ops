@@ -75,10 +75,16 @@ const planOf = (...actions: string[]) =>
   }) as any
 
 // The reset service's playbooks carry their folder: two folders hold a verify.yml.
-const named = (playbook: string) =>
-  path.basename(path.dirname(playbook)) === "reset"
-    ? `reset/${path.basename(playbook)}`
-    : path.basename(playbook)
+// The reset service's command is what one run of command.yml differs from another by.
+const named = (playbook: string, vars?: unknown) => {
+  const command = (vars as { reset_command?: string } | undefined)
+    ?.reset_command
+  const name =
+    path.basename(path.dirname(playbook)) === "reset"
+      ? `reset/${path.basename(playbook)}`
+      : path.basename(playbook)
+  return command ? `${name} ${command}` : name
+}
 
 let steps: string[]
 beforeEach(() => {
@@ -94,7 +100,7 @@ beforeEach(() => {
     .mockImplementation(async (playbook, _hosts, vars) => {
       const media =
         vars?.install_media === undefined ? "" : ` media=${vars.install_media}`
-      steps.push(`${named(playbook)}${media}`)
+      steps.push(`${named(playbook, vars)}${media}`)
     })
   jest.mocked(terraform.plan).mockImplementation(async (vars) => {
     steps.push(`plan media=${vars.installMedia}`)
@@ -293,7 +299,7 @@ describe("deploy and refresh", () => {
         "start.yml",
         "deploy.yml",
         "snapshot.yml",
-        "reset/release.yml",
+        "reset/command.yml resume",
       ])
       const [, start, guest] = jest.mocked(runPlaybook).mock.calls
       expect(start[2]).toMatchObject({ from_clean: fromClean })
@@ -302,10 +308,12 @@ describe("deploy and refresh", () => {
   )
 
   it("changes nothing on the VM when the reset service cannot be held", async () => {
-    jest.mocked(runPlaybook).mockImplementation(async (playbook) => {
-      steps.push(named(playbook))
-      if (named(playbook) === "reset/hold.yml") throw new Error("still busy")
-    })
+    jest
+      .mocked(runPlaybook)
+      .mockImplementation(async (playbook, _hosts, vars) => {
+        steps.push(named(playbook, vars))
+        if (named(playbook) === "reset/hold.yml") throw new Error("still busy")
+      })
 
     await expect(refresh(configurationApi())).rejects.toThrow("still busy")
 
@@ -316,18 +324,20 @@ describe("deploy and refresh", () => {
   it.each(["start.yml", "deploy.yml"])(
     "saves no snapshot when %s fails",
     async (failing) => {
-      jest.mocked(runPlaybook).mockImplementation(async (playbook) => {
-        steps.push(named(playbook))
-        if (path.basename(playbook) === failing) throw new Error("failed")
-      })
+      jest
+        .mocked(runPlaybook)
+        .mockImplementation(async (playbook, _hosts, vars) => {
+          steps.push(named(playbook, vars))
+          if (path.basename(playbook) === failing) throw new Error("failed")
+        })
 
       await expect(deploy(configurationApi())).rejects.toThrow("failed")
       await expect(refresh(configurationApi())).rejects.toThrow("failed")
 
       expect(steps).not.toContain("snapshot.yml")
-      expect(steps.filter((step) => step === "reset/release.yml")).toHaveLength(
-        2,
-      )
+      expect(
+        steps.filter((step) => step === "reset/command.yml resume"),
+      ).toHaveLength(2)
     },
   )
 
@@ -445,7 +455,8 @@ describe("probe", () => {
       "probe.py guest",
       "probe.py control-after",
       "probe.py verify",
-      "reset/release.yml",
+      "reset/command.yml resume",
+      "reset/command.yml release",
     ])
     const start = jest
       .mocked(runPlaybook)
@@ -454,13 +465,14 @@ describe("probe", () => {
   })
 
   it.each(["control-before", "guest", "control-after", "verify"])(
-    "fails, and releases the service, when %s does",
+    "fails, and only resumes the service, when %s does",
     async (mode) => {
       answers(mode)
 
       await expect(run()).rejects.toThrow("Isolation is not proven")
 
-      expect(steps.at(-1)).toBe("reset/release.yml")
+      expect(steps.at(-1)).toBe("reset/command.yml resume")
+      expect(steps).not.toContain("reset/command.yml release")
     },
   )
 
@@ -483,30 +495,34 @@ describe("probe", () => {
 
       await expect(run()).rejects.toThrow("Isolation is not proven")
 
-      expect(steps).toContain("reset/hold.yml")
-      expect(steps).not.toContain("reset/release.yml")
+      expect(steps).toContain("reset/command.yml keep")
+      expect(steps).not.toContain("reset/command.yml resume")
+      expect(steps).not.toContain("reset/command.yml release")
     },
   )
 
-  it("releases the service when a failed probe saw no target reached", async () => {
+  it("resumes the service when a failed probe saw no target reached", async () => {
     answers("guest", ["timeout", "unproven"])
 
     await expect(run()).rejects.toThrow("Isolation is not proven")
 
-    expect(steps.at(-1)).toBe("reset/release.yml")
+    expect(steps.at(-1)).toBe("reset/command.yml resume")
+    expect(steps).not.toContain("reset/command.yml keep")
   })
 
   it("starts no VM without a filter on the node", async () => {
     answers()
-    jest.mocked(runPlaybook).mockImplementation(async (playbook) => {
-      steps.push(named(playbook))
-      if (named(playbook) === "reset/probe-node.yml") throw new Error("none")
-    })
+    jest
+      .mocked(runPlaybook)
+      .mockImplementation(async (playbook, _hosts, vars) => {
+        steps.push(named(playbook, vars))
+        if (named(playbook) === "reset/probe-node.yml") throw new Error("none")
+      })
 
     await expect(run()).rejects.toThrow("none")
 
     expect(steps).not.toContain("start.yml")
-    expect(steps.at(-1)).toBe("reset/release.yml")
+    expect(steps.at(-1)).toBe("reset/command.yml resume")
   })
 })
 

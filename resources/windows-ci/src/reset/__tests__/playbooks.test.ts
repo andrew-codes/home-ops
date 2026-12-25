@@ -140,6 +140,28 @@ describe("deploy.yml", () => {
     )
   })
 
+  // The user's choice for a failed probe: stop jobs when Windows reached something it
+  // should not. Later runs hold and resume the service, and must leave it held.
+  it("keeps a probe's hold through later runs, until a release", () => {
+    const tell = (command: string) =>
+      on.run("command.yml", {}, { reset_command: command })
+    const start = "systemctl start --no-block windows-ci-reset.service"
+
+    expect(tell("keep").status).toBe(0)
+    // A later probe that proves nothing, or a refresh.
+    expect(on.run("hold.yml", {}).status).toBe(0)
+    expect(tell("resume").writes).not.toContain(start)
+    // A deploy-reset.
+    const redeployed = on.deploy({ snapshots: [snapshot] })
+    expect(redeployed.output).toContain("failed=0")
+    expect(redeployed.writes).not.toContain(start)
+    expect(fs.existsSync(on.at("state/reached"))).toBe(true)
+
+    expect(tell("release").writes).toContain(start)
+    expect(fs.readdirSync(on.at("state"))).not.toContain("reached")
+    expect(fs.readdirSync(on.at("state"))).not.toContain("hold")
+  }, 300_000)
+
   it("is removed whole by remove.yml", () => {
     const removed = on.run("remove.yml", {})
 

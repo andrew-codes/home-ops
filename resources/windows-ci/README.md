@@ -73,10 +73,11 @@ The runner App is the one the [Linux runners](../../infrastructure/base/arc/READ
 private key is on the node, readable by root only, and the service asks GitHub for a token limited to
 runner administration on `control4-drivers`. The journal holds no key, token or configuration.
 
-`deploy`, `refresh` and `probe` hold the service while they work, and release it when they end. A
-hold waits for a running job. A `probe` that sees Windows reach a target leaves the service held, so
-no job runs. `deploy`, `refresh` and `deploy-reset` release the service when they end, also one that
-such a probe left held, so close the hole first and run `probe` again after them. To hold it by hand, on the node:
+`deploy`, `refresh` and `probe` hold the service while they work, and resume it when they end. A
+hold waits for a running job. A `probe` that sees Windows reach a target keeps the service held, so
+no job runs: only a `probe` that passes, or `release` by hand, ends that hold. `deploy`, `refresh`,
+`deploy-reset` and a `probe` that fails for another reason leave it in place. To hold and release the
+service by hand, on the node:
 
 ```sh
 sudo python3 /usr/local/lib/windows-ci-reset/reset.py hold
@@ -129,7 +130,8 @@ OP_VAULT=home-ops yarn nx run resource-windows-ci:probe --inventory=<path to tar
 It passes only when this computer reached every target before and after, Windows reached GitHub and
 the public address, and Windows was blocked from every target. Anything unproven fails. When Windows
 reaches a target, the output names its number in the file, and the reset service stays held: no job
-runs until a later `probe` passes or somebody releases it. Any other failure releases the service.
+runs until a later `probe` passes or somebody releases it. Any other failure resumes the service, and
+ends no such hold.
 
 ## The clean snapshot
 
@@ -212,18 +214,18 @@ older than 45 days.
 
 ## If it goes wrong
 
-| What you see                                                                                          | What to do                                                                                                    |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `Windows is not activated`                                                                            | Check the key in 1Password and activation in Settings, then run the target again                              |
-| `provision` waits and Windows never installs: the console shows `Press any key` or no bootable option | The boot prompt was missed. On the node, run `qm stop 30400`, then run `provision` again                      |
-| `provision` stops partway                                                                             | Run it again. It continues from the state                                                                     |
-| `deploy` fails                                                                                        | Fix the cause and run it again. No snapshot was saved                                                         |
-| `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first                     |
-| No Windows job starts                                                                                 | On the node, `systemctl status windows-ci-reset` and `journalctl -u windows-ci-reset`. The log names the step |
-| The log says `the node filter is not loaded`                                                          | `systemctl status windows-ci-filter`. Something else may have flushed the nftables rules                      |
-| The service is held and nothing is running                                                            | `sudo python3 /usr/local/lib/windows-ci-reset/reset.py release` on the node                                   |
-| `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                                       |
-| The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                                      |
+| What you see                                                                                          | What to do                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Windows is not activated`                                                                            | Check the key in 1Password and activation in Settings, then run the target again                                                                                                 |
+| `provision` waits and Windows never installs: the console shows `Press any key` or no bootable option | The boot prompt was missed. On the node, run `qm stop 30400`, then run `provision` again                                                                                         |
+| `provision` stops partway                                                                             | Run it again. It continues from the state                                                                                                                                        |
+| `deploy` fails                                                                                        | Fix the cause and run it again. No snapshot was saved                                                                                                                            |
+| `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first                                                                                        |
+| No Windows job starts                                                                                 | On the node, `systemctl status windows-ci-reset` and `journalctl -u windows-ci-reset`. The log names the step                                                                    |
+| The log says `the node filter is not loaded`                                                          | `systemctl status windows-ci-filter`. Something else may have flushed the nftables rules                                                                                         |
+| The service is held and nothing is running                                                            | If the last `probe` saw Windows reach a target, close that hole and run `probe` again. Otherwise run `sudo python3 /usr/local/lib/windows-ci-reset/reset.py release` on the node |
+| `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                                                                                                          |
+| The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                                                                                                         |
 
 ## Tests
 

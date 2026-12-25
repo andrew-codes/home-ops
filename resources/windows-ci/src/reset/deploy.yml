@@ -213,8 +213,9 @@
     - name: Start the report
       ansible.builtin.command: systemctl restart windows-ci-report.timer
 
+    # Not `release`: a hold that a probe left after Windows reached a target stays.
     - name: Let the service run
-      ansible.builtin.command: python3 {{ install_dir }}/reset.py release
+      ansible.builtin.command: python3 {{ install_dir }}/reset.py resume
       environment:
         WINDOWS_CI_RESET_CONFIG: "{{ config_dir }}/config.json"
 

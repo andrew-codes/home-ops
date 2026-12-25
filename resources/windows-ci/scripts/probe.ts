@@ -7,7 +7,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { deploymentDir, probeScript, resetDir } from "./paths"
-import { whileResetIsHeld } from "./reset"
+import { keepReset, releaseReset, whileResetIsHeld } from "./reset"
 import { loadNode } from "./settings"
 import { guestConnection } from "./snapshot"
 import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
@@ -16,8 +16,9 @@ import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
  * Proves the VM reaches GitHub and nothing at home. HOO-711's probe runs inside Windows
  * as the jobs' user, between two controls from this computer that reach every target.
  * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
- * The released service then rolls the VM back and starts it again, for the next job.
- * It stays held when Windows reached a target. A probe that proved nothing releases it.
+ * The resumed service then rolls the VM back and starts it again, for the next job.
+ * When Windows reached a target it stays held until a probe passes or somebody releases
+ * it. A probe that proved nothing resumes it, and ends no such hold.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -106,6 +107,7 @@ const run = async (
           fs.readFileSync(file("guest.json"), "utf8"),
         )
         reachedATarget = seen.targets.includes("open")
+        if (reachedATarget) await keepReset(nodeHost)
         const records = [
           "--before",
           file("before.json"),
@@ -118,6 +120,8 @@ const run = async (
       },
       () => reachedATarget,
     )
+    // Only a probe that passed gets here. It ends the hold an earlier one left.
+    await releaseReset(nodeHost)
   } finally {
     if (reachedATarget) {
       logger.info(

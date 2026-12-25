@@ -7,14 +7,29 @@ const holdReset = async (nodeHost: string): Promise<void> => {
   await runPlaybook(path.join(resetDir, "hold.yml"), [nodeHost])
 }
 
-/** Lets the service run again, from a rollback to the newest clean snapshot. */
-const releaseReset = async (nodeHost: string): Promise<void> => {
-  await runPlaybook(path.join(resetDir, "release.yml"), [nodeHost])
+const tellReset = async (
+  nodeHost: string,
+  command: "keep" | "resume" | "release",
+): Promise<void> => {
+  await runPlaybook(path.join(resetDir, "command.yml"), [nodeHost], {
+    reset_command: command,
+  })
 }
 
+/** Holds the service until `releaseReset`, whatever other runs hold and resume it meanwhile. */
+const keepReset = (nodeHost: string): Promise<void> =>
+  tellReset(nodeHost, "keep")
+
 /**
- * Runs `work` with the reset service held, and releases it however the work ends, unless
- * `keepHeld` then answers that no job may follow.
+ * Ends every hold, also one `keepReset` made. The service starts with a rollback to the
+ * newest clean snapshot.
+ */
+const releaseReset = (nodeHost: string): Promise<void> =>
+  tellReset(nodeHost, "release")
+
+/**
+ * Runs `work` with the reset service held, and resumes it however the work ends, unless
+ * `keepHeld` then answers that no job may follow. A `keepReset` hold outlasts the resume.
  */
 const whileResetIsHeld = async <T>(
   nodeHost: string,
@@ -25,8 +40,8 @@ const whileResetIsHeld = async <T>(
   try {
     return await work()
   } finally {
-    if (!keepHeld()) await releaseReset(nodeHost)
+    if (!keepHeld()) await tellReset(nodeHost, "resume")
   }
 }
 
-export { holdReset, releaseReset, whileResetIsHeld }
+export { holdReset, keepReset, releaseReset, whileResetIsHeld }

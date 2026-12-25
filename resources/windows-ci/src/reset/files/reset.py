@@ -7,7 +7,9 @@ deploys it, with a config file, the GitHub App's private key and the node filter
     reset.py run             the service: roll back, start, hand over one runner
                              configuration, watch the job, and again
     reset.py hold            wait for the job, stop the service and keep it stopped
-    reset.py release         let the service run again
+    reset.py keep            hold the service until a release, after a probe reached a target
+    reset.py resume          let the service run again, unless `keep` holds it
+    reset.py release         let the service run again, whatever held it
     reset.py report <url>    POST the readings to VictoriaMetrics
 
 The rule every change here keeps: Windows gets a runner configuration only when
@@ -366,7 +368,7 @@ class Service:
         return os.path.join(self.config["state_dir"], name)
 
     def held(self) -> bool:
-        return os.path.exists(self.state_path("hold"))
+        return held(self.config["state_dir"])
 
     def read_state(self) -> dict:
         try:
@@ -557,6 +559,11 @@ def lock(path: str, timeout: float | None, clock=time.monotonic, sleep=time.slee
             sleep(1)
 
 
+def held(state_dir: str) -> bool:
+    """`hold` is a run's own. `reached` says a probe saw Windows reach a target it should not."""
+    return any(os.path.exists(os.path.join(state_dir, name)) for name in ("hold", "reached"))
+
+
 def hold(config: dict) -> int:
     """Returns once the service has let go of the VM. A running job finishes first."""
     path = os.path.join(config["state_dir"], "hold")
@@ -573,11 +580,28 @@ def hold(config: dict) -> int:
     return 0
 
 
+def keep(config: dict) -> int:
+    """Holds the service until `release`: a `resume` leaves it held."""
+    with open(os.path.join(config["state_dir"], "reached"), "w") as handle:
+        handle.write(f"{int(time.time())}\n")
+    return 0
+
+
+def resume(config: dict) -> int:
+    """What a run that held the service does when it ends."""
+    if os.path.exists(os.path.join(config["state_dir"], "reached")):
+        log("The service stays held: a probe saw Windows reach a target. A probe that passes releases it.")
+        return 0
+    return release(config)
+
+
 def release(config: dict) -> int:
-    try:
-        os.remove(os.path.join(config["state_dir"], "hold"))
-    except FileNotFoundError:
-        pass
+    """Ends every hold: by hand, or after a probe that passed."""
+    for name in ("reached", "hold"):
+        try:
+            os.remove(os.path.join(config["state_dir"], name))
+        except FileNotFoundError:
+            pass
     done = subprocess.run(["systemctl", "start", "--no-block", UNIT])
     return done.returncode
 
@@ -588,7 +612,7 @@ def readings(config: dict, node: Node, host: str, now: float, run=subprocess.run
     active = run(["systemctl", "is-active", "--quiet", UNIT]).returncode == 0
     values = {
         "windows_ci_reset_service_active": int(active),
-        "windows_ci_reset_held": int(os.path.exists(os.path.join(config["state_dir"], "hold"))),
+        "windows_ci_reset_held": int(held(config["state_dir"])),
         "windows_ci_reset_consecutive_failures": state.get("failures", 0),
     }
     if state.get("last_failure"):
@@ -606,14 +630,14 @@ def readings(config: dict, node: Node, host: str, now: float, run=subprocess.run
 
 def main(argv: list[str]) -> int:
     command = argv[0] if argv else ""
-    if command not in ("run", "hold", "release", "report") or len(argv) != (2 if command == "report" else 1):
+    if command not in ("run", "hold", "keep", "resume", "release", "report") or len(argv) != (2 if command == "report" else 1):
         print(__doc__, file=sys.stderr)
         return 2
     config = load_config()
     if command == "hold":
         return hold(config)
-    if command == "release":
-        return release(config)
+    if command in ("keep", "resume", "release"):
+        return {"keep": keep, "resume": resume, "release": release}[command](config)
     node = Node(config)
     if command == "report":
         body = readings(config, node, socket.gethostname(), time.time())

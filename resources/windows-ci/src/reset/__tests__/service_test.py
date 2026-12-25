@@ -183,6 +183,8 @@ class ServiceTest(unittest.TestCase):
             (root / "bin" / tool).write_text(NODE_STAND_IN)
             (root / "bin" / tool).chmod(0o755)
         (root / "state").mkdir()
+        # Run from the test's folder, so that the next run finds a service a killed one left.
+        (root / "reset.py").symlink_to(RESET)
         runner = root / "runner"
         runner.mkdir()
         # The runner: it keeps what it was started with, where the test can read it.
@@ -240,7 +242,7 @@ class ServiceTest(unittest.TestCase):
         return json.loads((self.root / "vm.json").read_text())
 
     def reset(self, *args, timeout=60) -> int:
-        done = subprocess.run([sys.executable, "-B", RESET, *args], env=self.env, capture_output=True,
+        done = subprocess.run([sys.executable, "-B", self.root / "reset.py", *args], env=self.env, capture_output=True,
                               text=True, timeout=timeout)
         self.printed.append(done.stdout + done.stderr)
         return done.returncode
@@ -248,7 +250,7 @@ class ServiceTest(unittest.TestCase):
     def start(self):
         self.log = open(self.root / "journal", "a")
         self.addCleanup(self.log.close)
-        self.service = subprocess.Popen([sys.executable, "-B", RESET, "run"], env=self.env,
+        self.service = subprocess.Popen([sys.executable, "-B", self.root / "reset.py", "run"], env=self.env,
                                         stdout=self.log, stderr=subprocess.STDOUT)
 
     def journal(self) -> str:
@@ -313,7 +315,7 @@ class ServiceTest(unittest.TestCase):
         self.github.job_ends.clear()
         self.start()
         self.until(lambda: "took a job" in self.journal(), "a job")
-        holding = subprocess.Popen([sys.executable, "-B", RESET, "hold"], env=self.env,
+        holding = subprocess.Popen([sys.executable, "-B", self.root / "reset.py", "hold"], env=self.env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         time.sleep(0.5)
         self.assertIsNone(holding.poll(), "the hold did not wait for the job")
@@ -331,6 +333,23 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.commands(), before)
         self.assertEqual(self.reset("release"), 0)
         self.assertEqual(self.commands()[-1], "systemctl start --no-block windows-ci-reset.service")
+        self.assert_no_secrets()
+
+    # The user's choice for a failed probe: stop jobs when Windows reached something it
+    # should not. No run's end may give such a machine a job.
+    def test_a_probes_hold_outlasts_a_resume_and_ends_with_a_release(self):
+        self.assertEqual(self.reset("keep"), 0)
+        self.assertEqual(self.reset("resume"), 0)
+        self.assertEqual(self.reset("run"), 0)
+        self.assertFalse((self.root / "commands").exists(), "the held service touched the node")
+        self.assertEqual(self.reset("report", f"{self.url}/write"), 0)
+        self.assertRegex(self.github.pushed[0], r"windows_ci_reset_held\{[^}]*\} 1\n")
+
+        self.assertEqual(self.reset("release"), 0)
+        self.assertEqual(self.commands()[-1], "systemctl start --no-block windows-ci-reset.service")
+        self.start()
+        self.until(lambda: "finished its job" in self.journal(), "a job")
+        self.stop()
         self.assert_no_secrets()
 
     def test_a_disk_that_has_run_a_runner_gets_none(self):

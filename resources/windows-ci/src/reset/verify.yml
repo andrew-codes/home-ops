@@ -36,8 +36,9 @@
 
     - name: Look for a hold
       ansible.builtin.stat:
-        path: "{{ state_dir }}/hold"
-      register: hold_file
+        path: "{{ state_dir }}/{{ item }}"
+      loop: [hold, reached]
+      register: hold_files
 
     - name: Name each check
       ansible.builtin.set_fact:
@@ -55,7 +56,7 @@
               {{ key_file.stat.exists and key_file.stat.mode == '0600'
                  and key_file.stat.pw_name == file_owner }}
           - name: "the service is not held"
-            ok: "{{ not hold_file.stat.exists }}"
+            ok: "{{ hold_files.results | selectattr('stat.exists') | list | length == 0 }}"
 
     - name: Report each check
       ansible.builtin.debug:

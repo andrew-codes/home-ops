@@ -15,7 +15,7 @@ import { hasPwsh } from "../../test-support/windows"
 
     expect({ status: result.status, output: result.stderr }).toEqual({
       status: 0,
-      output: expect.stringMatching(/Ran 5 tests[\s\S]*\nOK\n$/),
+      output: expect.stringMatching(/Ran 6 tests[\s\S]*\nOK\n$/),
     })
   },
   250_000,

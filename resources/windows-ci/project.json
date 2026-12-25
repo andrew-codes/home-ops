@@ -69,7 +69,7 @@
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/deploy.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/hold.yml </dev/null",
-          "ansible-playbook --syntax-check --inventory localhost, src/reset/release.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/command.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/remove.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/verify.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/probe-node.yml </dev/null",

@@ -360,9 +360,8 @@ def simulate(directory: str, interruptions: dict[int, str]) -> World:
 
 def check(cases: list[dict]) -> tuple[int, str | None]:
     """The handovers checked, and the first case the rule does not hold in."""
-    parent = "/dev/shm" if os.path.isdir("/dev/shm") else None
     handovers = 0
-    with tempfile.TemporaryDirectory(dir=parent) as directory, contextlib.redirect_stdout(io.StringIO()):
+    with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
         for case in cases:
             try:
                 handovers += simulate(directory, case).handovers
@@ -373,8 +372,7 @@ def check(cases: list[dict]) -> tuple[int, str | None]:
 
 class RuleTest(unittest.TestCase):
     def test_a_configuration_follows_only_a_rollback(self):
-        parent = "/dev/shm" if os.path.isdir("/dev/shm") else None
-        with tempfile.TemporaryDirectory(dir=parent) as directory, contextlib.redirect_stdout(io.StringIO()):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
             undisturbed = simulate(directory, {})
         self.assertEqual(undisturbed.handovers, 1)
         # Two whole jobs' worth of places, so an interruption can also fall between jobs.
