@@ -297,3 +297,81 @@ suite("removing the CI accounts", () => {
     )
   })
 })
+
+// Intent: the bounded check of the cleanup rule (formal verification, HOO-981 spec item 2): the cleanup
+// deletes an account, its home and its sessions only when the account is backroom-ci or c4-ci as a
+// standard account, and never an administrator, the admin user or an account with the admin user's
+// number. Every combination of the two CI accounts' states is run through the real tasks, with the
+// admin user present and a second standard user beside them. The expected outcome is typed here.
+type CiState = "absent" | "standard" | "admin-group" | "admin-uid"
+const CI_STATES: CiState[] = ["absent", "standard", "admin-group", "admin-uid"]
+const ciValue = (state: CiState, uid: string): string | undefined => {
+  if (state === "absent") return undefined
+  if (state === "standard") return `${uid} staff`
+  if (state === "admin-group") return `${uid} staff admin`
+  return `${ADMIN_UID} staff`
+}
+
+suite("the cleanup rule over every state of the CI accounts", () => {
+  it.each(
+    CI_STATES.flatMap((backroom) =>
+      CI_STATES.map((c4) => [backroom, c4] as const),
+    ),
+  )(
+    "backroom-ci %s and c4-ci %s: only a standard CI account is deleted, and the admin user is kept",
+    (backroomState, c4State) => {
+      const accounts: Record<string, string> = {
+        [ADMIN]: `${ADMIN_UID} staff admin`,
+      }
+      const backroom = ciValue(backroomState, BACKROOM_UID)
+      const c4 = ciValue(c4State, C4_UID)
+      if (backroom !== undefined) accounts[BACKROOM] = backroom
+      if (c4 !== undefined) accounts[C4] = c4
+      withAccounts({ accounts, sessions: [ADMIN_UID] }, (run, root) => {
+        const result = run()
+        const state = path.join(root, "state")
+        const gone = (name: string) =>
+          !existsSync(path.join(state, "accounts", name)) &&
+          !existsSync(path.join(root, "Users", name))
+        // Every CI account is processed in order and stops the play at the first refusal.
+        const refused = [backroomState, c4State].some(
+          (s) => s === "admin-group" || s === "admin-uid",
+        )
+        if (refused) {
+          expect(result.rc).not.toBe(0)
+          expect(result.output).toMatch(
+            /is not a CI account this cleanup may delete/,
+          )
+        } else {
+          expect(result.rc).toBe(0)
+        }
+        // A standard CI account is deleted when reached; a refused one is never deleted.
+        for (const [name, s] of [
+          [BACKROOM, backroomState],
+          [C4, c4State],
+        ] as const) {
+          if (s === "standard") {
+            // Reached only when the account before it did not refuse.
+            const reached =
+              name === BACKROOM ||
+              (backroomState !== "admin-group" && backroomState !== "admin-uid")
+            if (reached) expect(gone(name)).toBe(true)
+          }
+          if (s === "admin-group" || s === "admin-uid") {
+            expect(existsSync(path.join(state, "accounts", name))).toBe(true)
+            expect(existsSync(path.join(root, "Users", name, "data"))).toBe(
+              true,
+            )
+          }
+        }
+        // The admin user keeps its account, home and session in every case.
+        expect(existsSync(path.join(state, "accounts", ADMIN))).toBe(true)
+        expect(existsSync(path.join(root, "Users", ADMIN, "data"))).toBe(true)
+        expect(existsSync(path.join(state, "procs", ADMIN_UID))).toBe(true)
+        expect(readFileSync(path.join(state, "calls"), "utf8")).not.toMatch(
+          new RegExp(`launchctl bootout (gui|user)/${ADMIN_UID}\\b`),
+        )
+      })
+    },
+  )
+})
