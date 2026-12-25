@@ -41,8 +41,22 @@ The runner is not registered with GitHub, and the VM holds no GitHub token. The 
 ## Network
 
 The CI network lets the VM reach the internet and nothing at home. It allows SSH in from the
-MacBook Pro only. The router does not filter traffic inside one network, so this VM and
-[`k8s-ci`](../k8s-ci/README.md) can reach each other. SSH on this VM takes keys only.
+MacBook Pro only.
+
+The router does not filter traffic inside one network. This VM and [`k8s-ci`](../k8s-ci/README.md)
+are on the same network, and neither machine has a firewall rule against the other. This table is
+read from the configuration. Nobody tested it on running machines.
+
+| From                       | Can open                                                                                                              |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| A Linux job (a runner pod) | Nothing here. [The pod's egress rules](../../infrastructure/base/arc/runner-egress.nft) refuse every private address. |
+| The `k8s-ci` node itself   | SSH (22) on this VM, with keys only. Windows Firewall keeps its defaults for the other ports.                         |
+| A Windows job, on `k8s-ci` | SSH (22, keys only), the Kubernetes API (6443) and the kubelet (10250), which both need a credential.                 |
+|                            | Node metrics (9100) and runner listener metrics (30080), which need none and are read-only.                           |
+|                            | The pod network's VXLAN port (UDP 8472), which checks no sender.                                                      |
+
+The last row is the weak one. The node metrics show the hardware address of each interface. With
+that address, a Windows job can possibly send packets into the pod network of `k8s-ci`.
 
 ## The clean snapshot
 
