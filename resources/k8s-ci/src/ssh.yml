@@ -3,8 +3,13 @@
 # environment says (runPlaybook sets ANSIBLE_HOST_KEY_CHECKING=False): these runs
 # act as root and carry the cluster's admin key.
 ansible_host_key_checking: true
-# A shared connection that another run left open would be reused without a check.
-ansible_ssh_args: -C -o ControlPath=none
+# A connection is reused only inside the run that made it: scripts/ssh-session.ts gives
+# each run its own control directory, so a connection another run left open is never
+# reused. The run's master is made under the host key check below.
+ansible_ssh_args: -C -o ControlMaster=auto -o ControlPersist=60s -o "ControlPath={{ ssh_control_path }}"
+# Pipelining runs most module code without a copy to the host, so fewer secrets reach its disk.
+# Copy and template tasks still write files, and no_log still hides their values.
+ansible_pipelining: true
 # "yes", so an unknown host fails instead of asking. Only ED25519 keys, the type that
 # gets compared: an entry of another type may have been recorded without a check.
 # The path is quoted twice, for Ansible, which splits these options at blanks, and for ssh,
