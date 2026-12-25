@@ -1362,7 +1362,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (project, computer) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "expr": "label_replace(sum by (project, computer) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m])))))), \"project\", \"__none__\", \"project\", \"^$\")",
           "refId": "A",
           "instant": true,
           "range": false,
@@ -1391,7 +1391,7 @@
                 "config": {
                   "id": "regex",
                   "options": {
-                    "value": "^$"
+                    "value": "^__none__$"
                   }
                 }
               }
@@ -1434,7 +1434,61 @@
             "align": "auto"
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(?!Project$|Total$).*/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "transparent",
+                      "value": null
+                    },
+                    {
+                      "color": "rgba(87,148,242,0.2)",
+                      "value": 1
+                    },
+                    {
+                      "color": "rgba(87,148,242,0.3)",
+                      "value": 3
+                    },
+                    {
+                      "color": "rgba(87,148,242,0.4)",
+                      "value": 5
+                    },
+                    {
+                      "color": "rgba(87,148,242,0.55)",
+                      "value": 9
+                    },
+                    {
+                      "color": "rgba(87,148,242,0.66)",
+                      "value": 13
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "showHeader": true,

@@ -491,14 +491,22 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(working, {"firstmate": 1, "studio-laptop": 1, "travel-laptop": 0, "games-box": 0, "new-box": 0})
         self.assertEqual(waiting, {"firstmate": 2, "studio-laptop": 1, "travel-laptop": 0, "games-box": 1, "new-box": 0})
 
+    def project_cells(self, **options):
+        [series] = self.run_panel("Tasks by project and computer", **options)
+        return {(labels.get("project"), labels["computer"]): values[-1] for labels, values in series}
+
     def test_the_project_table_moves_with_the_tasks(self):
-        [series] = self.run_panel("Tasks by project and computer")
-        counts = {(labels.get("project", ""), labels["computer"]): values[-1] for labels, values in series}
         # One cell of the drawn grid each, working and waiting together. A computer with no task
-        # still answers, with no project, so that it keeps its column.
-        self.assertEqual(counts, {("home-ops", "firstmate"): 2, ("Scratch", "firstmate"): 1,
-                                  ("Scratch", "studio-laptop"): 2, ("Scratch", "games-box"): 1,
-                                  ("", "travel-laptop"): 0, ("", "new-box"): 0})
+        # still answers, so that it keeps its column, under the name the panel's filter drops.
+        self.assertEqual(self.project_cells(), {("home-ops", "firstmate"): 2, ("Scratch", "firstmate"): 1,
+                                                ("Scratch", "studio-laptop"): 2, ("Scratch", "games-box"): 1,
+                                                ("__none__", "travel-laptop"): 0, ("__none__", "new-box"): 0})
+
+    def test_the_project_table_keeps_its_rows_when_only_idle_computers_are_picked(self):
+        # Review finding on the drawn grid: Grafana builds it only when a series names a row, and
+        # shows the raw answer otherwise.
+        self.assertEqual(self.project_cells(computer="(travel-laptop|new-box)"),
+                         {("__none__", "travel-laptop"): 0, ("__none__", "new-box"): 0})
 
     def test_over_time_a_line_stops_and_no_task_counts_twice(self):
         [by_computer] = self.run_panel("Tasks by computer")
