@@ -458,6 +458,28 @@ describe("cluster join", () => {
     },
   )
 
+  // Node reports a line it could not write as an error on the stream, and ends when nothing listens.
+  it("takes the setup key away when the terminal is closed and no output can be written", async () => {
+    const survived: string[] = []
+    const writeToNobody = (during: string): void => {
+      for (const output of [process.stdout, process.stderr]) {
+        output.emit("error", new Error("write EPIPE"))
+      }
+      survived.push(during)
+    }
+    run.mockImplementationOnce(
+      async (_playbook, _hosts, _vars, _key, _secrets, options) => {
+        deliver("SIGHUP")
+        writeToNobody("the join")
+        options?.signal?.throwIfAborted()
+      },
+    )
+    run.mockImplementationOnce(async () => writeToNobody("the removal"))
+
+    await expect(join()).rejects.toThrow("The join was interrupted")
+    expect(survived).toEqual(["the join", "the removal"])
+  })
+
   // As nx stops a task: every program below it gets the signal, then the task itself.
   it("takes the setup key away to the end when the interrupt comes while it does", async () => {
     const folder = mkdtempSync(path.join(tmpdir(), "revoke-interrupted-"))

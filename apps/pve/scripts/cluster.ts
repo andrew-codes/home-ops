@@ -27,7 +27,8 @@ const interrupted =
  * Runs `form`, and however it ends runs `revoke` after it. An interrupt (Ctrl-C, or the signal nx
  * passes on) aborts the signal `form` was given and does not end this process, so `revoke` starts only
  * once the play has stopped. `revoke` has to be uninterruptible: nx kills this process five seconds
- * after a Ctrl-C.
+ * after a Ctrl-C. A closed terminal is an interrupt whose first line of output cannot be written any
+ * more, which ends a Node process that does not listen for that error.
  */
 const formThenRevoke = async (
   form: (signal: AbortSignal) => Promise<void>,
@@ -44,7 +45,10 @@ const formThenRevoke = async (
     )
     stopped.abort(new Error(`The join was interrupted. ${interrupted}`))
   }
+  const outputs = [process.stdout, process.stderr]
+  const lostOutput = (): void => {}
   for (const name of names) process.on(name, stop)
+  for (const output of outputs) output.on("error", lostOutput)
   try {
     const failures: string[] = []
     await form(stopped.signal).catch((error: unknown) => {
@@ -58,6 +62,7 @@ const formThenRevoke = async (
     if (failures.length > 0) throw new Error(failures.join("\n"))
   } finally {
     for (const name of names) process.off(name, stop)
+    for (const output of outputs) output.off("error", lostOutput)
   }
 }
 

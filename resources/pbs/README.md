@@ -107,7 +107,13 @@ OP_VAULT=<vault-name> yarn nx run pbs:deploy-qdevice --output-style=stream
 
 The join lets the root key of `pve-next` in to this VM while it sets the vote up. The line it adds to `/root/.ssh/authorized_keys` ends in `home-ops-cluster-setup`, works from the address of `pve-next` only and stops working after at most 15 minutes. The join takes the line away itself. If a join could not, run `deploy-qdevice` again: it removes the line and reads that it is gone.
 
-While this VM is away, the cluster runs on the votes of its two nodes. Before you replace the VM, run `pvecm qdevice remove` on `pve-next`. Then save the new host key, run `deploy-qdevice` and run `pve:cluster-join` again, which sets the vote up on the new VM.
+While this VM is away, the cluster runs on the votes of its two nodes. To replace the VM with a new one at the same address:
+
+1. Run `pvecm qdevice remove` on `pve-next`. Both nodes must be running.
+2. Install the new VM with its datastore `main` ([Prerequisites](#prerequisites---not-automated)) and run [`pbs:deploy`](#deploying).
+3. Save what is new about the VM in the `pbs` 1Password item, read at its console: the line of `cat /etc/ssh/ssh_host_ed25519_key.pub` in `ssh-host-key`, and the fingerprint of `proxmox-backup-manager cert info` in `fingerprint`.
+4. Run [`pve:deploy`](../../apps/pve/README.md#deploying), which gives the new fingerprint to the storage `pbs-nas`. On `pve-next`, `pvesm status --storage pbs-nas` must then say `active`: the join stops while the nodes cannot use that storage.
+5. Run `pbs:deploy-qdevice`, then [`pve:cluster-join`](../../apps/pve/README.md#joining-the-cluster), which sets the vote up on the new VM.
 
 ## Observability
 

@@ -410,12 +410,10 @@ exit "$ENDING"
       await new Promise((resolve) => setTimeout(resolve, 20))
     }
   }
-  const start = (ending: string) => {
+  const start = (ending: string, play = talkingPlay) => {
     const directory = mkdtempSync(join(tmpdir(), "run-playbook-to-its-end-"))
     const record = join(directory, "record")
-    writeFileSync(join(directory, "ansible-playbook"), talkingPlay, {
-      mode: 0o755,
-    })
+    writeFileSync(join(directory, "ansible-playbook"), play, { mode: 0o755 })
     const task = spawn(process.execPath, ["-e", deployScript], {
       cwd: join(__dirname, ".."),
       stdio: ["ignore", "pipe", "inherit"],
@@ -440,6 +438,31 @@ exit "$ENDING"
         const output = await text(task.stdout)
         expect(output).toContain("step 5")
         expect(output).toContain(said)
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    },
+    30_000,
+  )
+
+  // The signal that ends the shell around a play leaves no status, whatever the play itself did.
+  test.each([
+    ["once, and runs the play again", 1, "play ended well"],
+    ["each time, and gives up", 3, "ansible-playbook ended with no status"],
+  ])(
+    "meets a signal that ends the play's shell %s",
+    async (_what, cutOff, said) => {
+      const { directory, record, task } = start(
+        "0",
+        `#!/bin/sh
+echo run >> "$RECORD"
+[ "$(wc -l < "$RECORD")" -gt ${cutOff} ] || kill -KILL $PPID
+`,
+      )
+      try {
+        expect(await text(task.stdout)).toContain(said)
+        const runs = readFileSync(record, "utf8").trim().split("\n")
+        expect(runs).toHaveLength(Math.min(cutOff + 1, 3))
       } finally {
         rmSync(directory, { recursive: true, force: true })
       }
