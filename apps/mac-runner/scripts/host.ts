@@ -1,11 +1,12 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
-  parseSshPublicKeys,
+  parseSshPublicKeyFields,
   probeSshLogin,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
 import { readFile } from "node:fs/promises"
+import path from "node:path"
 import { requireValue } from "./config"
 import {
   earlierKnownHostsFile,
@@ -47,17 +48,37 @@ const assertIpv4 = (value: string): string => {
   return value
 }
 
-/** Where the Mac's SSH keys come from: a file of public keys, else the list firstmate already uses. */
+/** Keys that belong to this Mac alone, kept in the repository; the other computers' list never holds them. */
+const macOnlyKeysFile = path.join(
+  __dirname,
+  "..",
+  "authorized-keys",
+  "firstmate.pub",
+)
+
+/**
+ * The keys the Mac's authorized_keys holds: a file of public keys, else the list firstmate-vm
+ * already uses, then the keys of macOnlyKeysFile after them. The Mac-only key goes last so the
+ * deploy's sign-in tries every key already allowed first; a key the list repeats stays once.
+ */
 const readKeys = async (
   configurationApi: ConfigurationApi<Configuration>,
   keysFile: string | undefined,
+  extraKeysFile: string = macOnlyKeysFile,
 ) =>
-  keysFile
-    ? parseSshPublicKeys(keysFile, await readFile(keysFile, "utf8"))
-    : parseSshPublicKeys(
-        "firstmate-vm/public",
-        await requireValue(configurationApi, "firstmate-vm/public", undefined),
-      )
+  parseSshPublicKeyFields([
+    keysFile
+      ? { field: keysFile, value: await readFile(keysFile, "utf8") }
+      : {
+          field: "firstmate-vm/public",
+          value: await requireValue(
+            configurationApi,
+            "firstmate-vm/public",
+            undefined,
+          ),
+        },
+    { field: extraKeysFile, value: await readFile(extraKeysFile, "utf8") },
+  ])
 
 /**
  * The deploy's connection to a Mac at `ip` and `port` as `username`. The Mac's host key is
@@ -172,5 +193,13 @@ const devtoolsGate = (
   return {}
 }
 
-export { assertAccountName, assertIpv4, connectHost, devtoolsGate, withHost }
+export {
+  assertAccountName,
+  assertIpv4,
+  connectHost,
+  devtoolsGate,
+  macOnlyKeysFile,
+  readKeys,
+  withHost,
+}
 export type { Host }

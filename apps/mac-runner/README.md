@@ -30,14 +30,15 @@ apps/mac-runner/scripts/deploy.sh --host=<ipv4> --user=<name> --sshPublicKeysFil
 yarn nx run mac-runner:verify
 ```
 
-All three read the Mac's address, the admin account and the operator keys the way the other computers do:
+All three read the Mac's address, the admin account and the operator keys the way the other computers do. The Mac's `authorized_keys` holds the operator keys and then the Mac-only key (a key the list repeats stays once), and `verify` expects exactly those keys:
 
-| Value         | Option                               | 1Password fallback                             |
-| ------------- | ------------------------------------ | ---------------------------------------------- |
-| Address       | `--host=<ipv4>`                      | `mac-runner/ip`                                |
-| Admin account | `--user=<name>`                      | `mac-runner/username`                          |
-| Operator keys | `--sshPublicKeysFile=<file of keys>` | `firstmate-vm/public`, the list firstmate uses |
-| Password      | environment `MAC_RUNNER_PASSWORD`    | none: only the app's Secrets hands it over     |
+| Value         | Option                               | 1Password fallback                                                                    |
+| ------------- | ------------------------------------ | ------------------------------------------------------------------------------------- |
+| Address       | `--host=<ipv4>`                      | `mac-runner/ip`                                                                       |
+| Admin account | `--user=<name>`                      | `mac-runner/username`                                                                 |
+| Operator keys | `--sshPublicKeysFile=<file of keys>` | `firstmate-vm/public`, the list firstmate uses                                        |
+| Mac-only key  | none: always added                   | [`authorized-keys/firstmate.pub`](authorized-keys/firstmate.pub), firstmate's own key |
+| Password      | environment `MAC_RUNNER_PASSWORD`    | none: only the app's Secrets hands it over                                            |
 
 You may keep the password in your own vault (by-hand step 3), but no deploy reads it from there. The password is never an option and is never written to a file or a command line. It is sudo's password until the sudoers file exists (the first deploy), and `softwareupdate`'s when a macOS update is pending. A deploy that needs it is started by the app's Secrets as `apps/mac-runner/scripts/deploy.sh` (the program the `deploy` target runs), in the checkout's top folder, with the same options and the password in `MAC_RUNNER_PASSWORD`. Secrets runs a private copy of the script from outside the checkout, so the script finds the checkout from the folder it starts in, never from its own location. It hands the password to the deploy on standard input and keeps it out of every other program's environment, even when a variable of the script's own name came in exported. Started through Nx, the script refuses a password, because Nx keeps it in its own environment and every task's. [`scripts/__tests__/canary.test.ts`](scripts/__tests__/canary.test.ts) runs that whole path with a fake password, through a local sshd to a stand-in sudo that refuses it, so nothing changes: sudo must receive it as its password, and no program's arguments, environment or output on the way may hold it. `--devtools=false` skips the long devtools step.
 

@@ -21,7 +21,12 @@ const hasAnsible =
 
 // The play reads the Mac through shell commands. Here each command prints a recorded reading
 // instead, so the play's own PASS and FAIL logic runs on realistic output without a Mac.
-const verify = (readings: Record<string, Reading>) => {
+const operatorKey =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOPERATORKEYONEXXXXXXXXXXXXXXXXXXXXXXXXXXXX firstmate"
+const verify = (
+  readings: Record<string, Reading>,
+  expectedKeys: string[] = [operatorKey],
+) => {
   const directory = mkdtempSync(path.join(tmpdir(), "mac-runner-verify-"))
   try {
     const probes = Object.fromEntries(
@@ -36,9 +41,7 @@ const verify = (readings: Record<string, Reading>) => {
       JSON.stringify({
         probes,
         admin_username: "andrew",
-        admin_ssh_public_keys: [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOPERATORKEYONEXXXXXXXXXXXXXXXXXXXXXXXXXXXX firstmate",
-        ],
+        admin_ssh_public_keys: expectedKeys,
       }),
     )
     const run = spawnSync(
@@ -131,6 +134,34 @@ suite("verify.yml", () => {
       output: "",
     })
     expect(lines.map((line) => line.name)).toEqual(expectedItems)
+  })
+
+  // Intent: the captain's "every key already allowed must stay, and verify's check for the
+  // operator's keys, and no other, must expect exactly the old list plus this key".
+  describe("authorized_keys", () => {
+    const keyItem = "authorized_keys holds the operator's keys, and no other"
+    const oldKey = operatorKey
+    const addedKey =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIADDEDKEYTWOXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX firstmate"
+    const withKeys = (...keys: string[]) => ({
+      ...readings,
+      authorized_keys: { out: keys.join("\n") + "\n" },
+    })
+
+    it("passes when the Mac holds the old list plus the added key", () => {
+      const { lines } = verify(withKeys(oldKey, addedKey), [oldKey, addedKey])
+      expect(failing(lines)).toEqual([])
+    })
+
+    it("fails when the Mac still holds only the old list", () => {
+      const { lines } = verify(withKeys(oldKey), [oldKey, addedKey])
+      expect(failing(lines)).toEqual([keyItem])
+    })
+
+    it("fails when the Mac holds a key outside the expected list", () => {
+      const { lines } = verify(withKeys(oldKey, addedKey), [oldKey])
+      expect(failing(lines)).toEqual([keyItem])
+    })
   })
 
   // Intent: "no sleep" and "restart after a power cut".
