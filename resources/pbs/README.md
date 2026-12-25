@@ -110,7 +110,7 @@ The join lets the root key of `pve-next` in to this VM while it sets the vote up
 While this VM is away, the cluster runs on the votes of its two nodes. To replace the VM with a new one at the same address:
 
 1. Run `pvecm qdevice remove` on `pve-next`. Both nodes must be running.
-2. Install the new VM with its datastore `main` ([Prerequisites](#prerequisites---not-automated)) and run [`pbs:deploy`](#deploying).
+2. Install the new VM with its datastore `main` ([Prerequisites](#prerequisites---not-automated)). On the computer that deploys, run `ssh-keygen -R <address>` with the address in `pbs/ip`, because `ssh` refuses a password login while the old VM's host key is saved there. Then run [`pbs:deploy`](#deploying). If the old VM ran the [UPS monitor](#nut-ups-monitoring), set `PBS_ENABLE_NUT=1` for it: without it the new VM has none.
 3. Save what is new about the VM in the `pbs` 1Password item, read at its console: the line of `cat /etc/ssh/ssh_host_ed25519_key.pub` in `ssh-host-key`, and the fingerprint of `proxmox-backup-manager cert info` in `fingerprint`.
 4. Run [`pve:deploy`](../../apps/pve/README.md#deploying), which gives the new fingerprint to the storage `pbs-nas`. On `pve-next`, `pvesm status --storage pbs-nas` must then say `active`: the join stops while the nodes cannot use that storage.
 5. Run `pbs:deploy-qdevice`, then [`pve:cluster-join`](../../apps/pve/README.md#joining-the-cluster), which sets the vote up on the new VM.

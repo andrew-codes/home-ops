@@ -336,6 +336,11 @@ until it is undone, so its `/etc/pve` is read-only, and its running guests keep 
 If the new node cannot start any more, `pvecm qdevice remove` refuses, because it needs both nodes. On `pve-next`,
 do step 3 first and step 1 after it.
 
+To put another machine in its place at the same address, first run `ssh-keygen -R <host>` on the computer that
+deploys, with the `host` of the node's 1Password item. The first deploy logs in with a password, which `ssh`
+refuses while the old node's host key is saved there. Then set the machine up as in
+[Adding another node](#adding-another-node), save its `ssh-host-key` and run `cluster-join`.
+
 ### Cluster and HA
 
 HA stays off. No `ha-manager` resource or group is created and none should be added. The cluster has no
