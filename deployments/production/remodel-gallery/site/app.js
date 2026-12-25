@@ -35,6 +35,15 @@
   var navSeq = 0;       // bumped per showAlbum; older async work checks it and bails
   var rootList = null; // <ul> holding the top-level album nodes
 
+  // The shared bar (/_site/nav.js, the script before this one) has no fixed height: its links wrap
+  // to more rows on narrow screens. Without the bar, style.css keeps its height at 0.
+  var siteBar = $("site-nav");
+  if (siteBar) {
+    new ResizeObserver(function () {
+      document.documentElement.style.setProperty("--site-bar", siteBar.getBoundingClientRect().height + "px");
+    }).observe(siteBar);
+  }
+
   function encodePath(p) {
     return p.split("/").map(encodeURIComponent).join("/");
   }

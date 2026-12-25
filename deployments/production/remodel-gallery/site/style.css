@@ -5,15 +5,18 @@
   --text: #e6e9ef;
   --muted: #8b93a1;
   --accent: #6cb6ff;
+  --head: 45px;
+  /* Height of the shared site bar, which stays pinned above everything here. app.js measures it. */
+  --site-bar: 0px;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
-body { font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; min-height: 100vh; }
+body { font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; min-height: 100vh; display: flex; flex-direction: column; }
 [hidden] { display: none !important; }
 a { color: var(--accent); }
 
-.bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
+.bar { display: flex; align-items: center; gap: 12px; min-height: var(--head); padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: var(--site-bar); z-index: 5; }
 .bar h1 { font-size: 17px; margin: 0; font-weight: 600; }
 #crumbs { color: var(--muted); font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
 #crumbs a { color: var(--muted); text-decoration: none; }
@@ -29,8 +32,8 @@ button { font: inherit; color: inherit; }
 .btn:hover { filter: brightness(1.1); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: calc(100vh - 53px); }
-#tree { border-right: 1px solid var(--line); padding: 12px 8px; overflow: auto; position: sticky; top: 53px; height: calc(100vh - 53px); }
+.layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); flex: 1 0 auto; }
+#tree { border-right: 1px solid var(--line); padding: 12px 8px; overflow: auto; position: sticky; top: calc(var(--site-bar) + var(--head)); height: calc(100vh - var(--site-bar) - var(--head)); }
 #tree ul { list-style: none; margin: 0; padding: 0 0 0 14px; }
 #tree > ul { padding-left: 0; }
 #tree .row { display: flex; align-items: center; border-radius: 6px; }
@@ -59,7 +62,7 @@ main { padding: 16px; min-width: 0; }
 .folder svg { flex: none; color: var(--accent); }
 .folder span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-#lightbox { position: fixed; inset: 0; z-index: 20; background: #05070a; display: grid; grid-template-columns: 56px minmax(0, 1fr) 56px; grid-template-rows: auto minmax(0, 1fr) auto; }
+#lightbox { position: fixed; inset: var(--site-bar) 0 0; z-index: 20; background: #05070a; display: grid; grid-template-columns: 56px minmax(0, 1fr) 56px; grid-template-rows: auto minmax(0, 1fr) auto; }
 .lb-top { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; }
 #lb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--muted); }
 .lb-actions { display: flex; align-items: center; gap: 8px; flex: none; }
@@ -78,6 +81,8 @@ main { padding: 16px; min-width: 0; }
 #lb-count { grid-column: 1 / -1; text-align: center; color: var(--muted); font-size: 13px; padding: 8px; }
 
 @media (max-width: 720px) {
+  /* The site bar wraps to several rows here; a second pinned row would take too much of the screen. */
+  .bar { position: static; }
   #menu { display: inline-flex; }
   .layout { grid-template-columns: minmax(0, 1fr); align-content: start; }
   #tree { display: none; position: static; height: auto; max-height: 50vh; border-right: 0; border-bottom: 1px solid var(--line); }

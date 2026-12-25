@@ -11,10 +11,19 @@
         "{workspaceRoot}/.github/workflows/pull-request-master.yml",
         "{workspaceRoot}/.github/workflows/tests.yml",
         "{workspaceRoot}/.github/workflows/commit-main.yml",
-        "{workspaceRoot}/.github/workflows/deploy-all.yml"
+        "{workspaceRoot}/.github/workflows/deploy-all.yml",
+        "{workspaceRoot}/deployments/production/remodel/**/*",
+        "{workspaceRoot}/deployments/production/remodel-gallery/**/*",
+        "{workspaceRoot}/deployments/production/control4-licenses/deployment.yaml",
+        "{workspaceRoot}/infrastructure/production/secrets/control4-licenses-sealed.yaml",
+        "{workspaceRoot}/infrastructure/production/secrets/kustomization.yaml",
+        "{workspaceRoot}/tools/nx-secrets-generators/**/*",
+        "{workspaceRoot}/packages/configuration-1password/**/*",
+        "{workspaceRoot}/apps/andrew-mbp/src/setup.sh",
+        "{workspaceRoot}/apps/dorri-mbp/src/setup.sh"
       ],
       "options": {
-        "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh",
+        "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/remodel-gallery-layout.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh",
         "cwd": "{projectRoot}"
       }
     }
