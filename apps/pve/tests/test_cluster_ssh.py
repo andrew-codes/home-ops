@@ -74,8 +74,8 @@ class ClusterSshTests(unittest.TestCase):
         port = free_port()
         config = directory / "sshd"
         config.write_text(
-            f"Port {port}\nListenAddress 127.0.0.1\nHostKey {host_key}\nAuthorizedKeysFile {directory / 'auth'}\n"
-            f"PasswordAuthentication no\nUsePAM no\nStrictModes no\nPidFile {directory / 'pid'}\n"
+            f"Port {port}\nListenAddress 127.0.0.1\nHostKey \"{host_key}\"\nAuthorizedKeysFile \"{directory / 'auth'}\"\n"
+            f"PasswordAuthentication no\nUsePAM no\nStrictModes no\nPidFile \"{directory / 'pid'}\"\n"
         )
         process = subprocess.Popen([SSHD, "-D", "-e", "-f", str(config), "-E", str(directory / "log")])
         self.addCleanup(process.wait)
@@ -100,7 +100,7 @@ class ClusterSshTests(unittest.TestCase):
             "ansible_port": str(self.nodes[name]["port"]),
             "ansible_user": self.user,
             "ansible_ssh_private_key_file": str(self.client_key),
-            "ansible_ssh_common_args": f"-o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={known} -o GlobalKnownHostsFile=/dev/null -o IdentityAgent=none",
+            "ansible_ssh_common_args": f"-o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o 'UserKnownHostsFile=\"{known}\"' -o GlobalKnownHostsFile=/dev/null -o IdentityAgent=none",
         }
 
     def run_play(self, pin_new_to=None):

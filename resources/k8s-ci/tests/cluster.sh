@@ -28,7 +28,7 @@ machine() {
   ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")"
   docker exec -i "$name" sh -c 'mkdir -m 700 -p /root/.ssh && cat >/root/.ssh/authorized_keys' <"$work/key.pub"
   # Host variables, not extra variables: those would also reach the tasks delegated to localhost.
-  echo "$name ansible_host=$ip ansible_ssh_private_key_file=$work/key ansible_python_interpreter=/usr/bin/python3" >"$work/inventory"
+  echo "$name ansible_host=$ip ansible_ssh_private_key_file='$work/key' ansible_python_interpreter=/usr/bin/python3" >"$work/inventory"
   # Returns when boot is complete, so sshd listens. A container reports "degraded". Before systemd opens its bus,
   # on a busy computer, --wait does not wait but fails.
   local state asked=0
@@ -46,7 +46,7 @@ play() {
   [[ $playbook == */* ]] || playbook="deployment/$playbook"
   shift
   ansible-playbook --inventory "$work/inventory" "src/$playbook" \
-    --extra-vars "node_ip=$ip kubeconfig_path=$kubeconfig known_hosts_file=$work/known_hosts" \
+    --extra-vars "node_ip=$ip kubeconfig_path='$kubeconfig' known_hosts_file='$work/known_hosts'" \
     "$@" </dev/null 2>&1 | tee "$work/last.log"
 }
 fail() {

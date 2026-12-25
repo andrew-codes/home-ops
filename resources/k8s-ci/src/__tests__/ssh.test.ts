@@ -1,0 +1,134 @@
+import { spawn, spawnSync, type ChildProcess } from "node:child_process"
+import fs from "node:fs"
+import net from "node:net"
+import os from "node:os"
+import path from "node:path"
+
+// Every playbook of the CI clusters logs in with the settings of ssh.yml, as root on a node or a VM,
+// so the key it checks must come from the known hosts file it names. Both Ansible and ssh split an
+// unquoted path at a blank, such as the one in macOS's "Application Support". Real ansible-playbook
+// and ssh against one unprivileged sshd.
+const SSHD = "/usr/sbin/sshd"
+const available =
+  spawnSync(SSHD, ["-V"]).error === undefined &&
+  spawnSync("ssh-keygen", ["-?"]).error === undefined &&
+  spawnSync("ansible-playbook", ["--version"]).error === undefined
+
+const freePort = (): Promise<number> =>
+  new Promise((resolve) => {
+    const server = net.createServer()
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as net.AddressInfo
+      server.close(() => resolve(port))
+    })
+  })
+
+const answers = (port: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const probe = net.connect(port, "127.0.0.1")
+    probe.on("connect", () => (probe.destroy(), resolve(true)))
+    probe.on("error", () => resolve(false))
+  })
+
+;(available ? describe : describe.skip)("ssh.yml", () => {
+  let dir: string
+  let port: number
+  let sshd: ChildProcess
+
+  const publicKey = (name: string) =>
+    fs.readFileSync(path.join(dir, `${name}.pub`), "utf8").trim()
+
+  beforeAll(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-ci-ssh-"))
+    for (const name of ["host", "other", "operator"]) {
+      spawnSync("ssh-keygen", [
+        ...["-q", "-t", "ed25519", "-N", "", "-C", name],
+        ...["-f", path.join(dir, name)],
+      ])
+    }
+    port = await freePort()
+    const config = path.join(dir, "sshd")
+    fs.writeFileSync(
+      config,
+      [
+        `Port ${port}`,
+        "ListenAddress 127.0.0.1",
+        `HostKey "${path.join(dir, "host")}"`,
+        `AuthorizedKeysFile "${path.join(dir, "operator.pub")}"`,
+        "PasswordAuthentication no",
+        "UsePAM no",
+        "StrictModes no",
+        "PidFile none",
+        "",
+      ].join("\n"),
+    )
+    sshd = spawn(SSHD, ["-D", "-e", "-f", config], { stdio: "ignore" })
+    for (let wait = 0; !(await answers(port)); wait++) {
+      if (wait > 100) throw new Error("sshd did not start")
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    fs.writeFileSync(
+      path.join(dir, "play.yml"),
+      JSON.stringify([
+        {
+          hosts: "all",
+          gather_facts: false,
+          vars_files: [path.join(__dirname, "..", "ssh.yml")],
+          tasks: [{ "ansible.builtin.raw": "true" }],
+        },
+      ]),
+    )
+  })
+
+  afterAll(() => {
+    sshd?.kill()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  const play = (knownHosts: string) =>
+    spawnSync(
+      "ansible-playbook",
+      [
+        ...["--inventory", "127.0.0.1,", path.join(dir, "play.yml")],
+        "--extra-vars",
+        JSON.stringify({
+          known_hosts_file: knownHosts,
+          ansible_port: port,
+          ansible_ssh_private_key_file: path.join(dir, "operator"),
+          // The settings of whoever runs the test: their ssh configuration and agent.
+          ansible_ssh_extra_args: "-F /dev/null -o IdentityAgent=none",
+        }),
+      ],
+      {
+        encoding: "utf8",
+        // As runPlaybook sets it for every project.
+        env: { ...process.env, ANSIBLE_HOST_KEY_CHECKING: "False" },
+      },
+    )
+
+  it.each(["ssh", "Application Support"])(
+    "holds a login to the known hosts file it names, in a folder named %s",
+    (folder) => {
+      const knownHosts = path.join(dir, folder, "known_hosts")
+      const cut = path.join(dir, "Application")
+      const record = (name: string) =>
+        `[127.0.0.1]:${port} ${publicKey(name)}\n`
+      fs.mkdirSync(path.dirname(knownHosts))
+
+      fs.writeFileSync(knownHosts, record("host"))
+      fs.writeFileSync(cut, record("other"))
+      // Not "failed=0" in the recap, which Ansible prints for a refused login too.
+      expect(play(knownHosts)).toMatchObject({ status: 0 })
+
+      fs.writeFileSync(knownHosts, record("other"))
+      fs.writeFileSync(cut, record("host"))
+      const refused = play(knownHosts)
+      expect(refused.status).not.toBe(0)
+      expect(refused.stdout + refused.stderr).toContain(
+        "Host key verification failed",
+      )
+      expect(fs.readFileSync(cut, "utf8")).toBe(record("host"))
+    },
+    60_000,
+  )
+})

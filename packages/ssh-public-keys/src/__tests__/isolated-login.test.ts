@@ -182,7 +182,7 @@ const freePort = (): Promise<number> =>
           `  Port ${ports.hj}`,
           `  User ${user}`,
           "  StrictHostKeyChecking yes",
-          `  UserKnownHostsFile ${knownHosts}`,
+          `  UserKnownHostsFile "${knownHosts}"`,
           "  LogLevel ERROR",
           "Host *",
           `  IdentityAgent ${socket}`,

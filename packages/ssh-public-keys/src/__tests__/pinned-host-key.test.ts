@@ -14,13 +14,16 @@ import {
   writeFileSync,
 } from "node:fs"
 import net from "node:net"
-import { tmpdir, userInfo } from "node:os"
+import os, { userInfo } from "node:os"
 import { join } from "node:path"
 
 // Intent: the captain's choice on HOO-612 "Pin three verified keys; recheck a key when it
 // changes". A deploy connection to a node with a pinned host key logs in to that key only;
 // the same node under another key, a rebuilt machine, is refused until the new key is
 // verified. Real ssh against one unprivileged sshd.
+//
+// The deploy's temp folder may hold a blank, as macOS's "Application Support" does: the pin must
+// still be what ssh checks, not a file at the part of the path before the blank.
 const SSHD = "/usr/sbin/sshd"
 const available =
   spawnSync(SSHD, ["-V"]).error === undefined &&
@@ -35,10 +38,10 @@ const freePort = (): Promise<number> =>
     })
   })
 
-;(available ? test : test.skip)(
-  "a pinned host key is the only one the deploy's connection accepts",
-  async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pinned-host-key-"))
+;(available ? test : test.skip).each(["temp", "Application Support"])(
+  "a pinned host key is the only one the deploy's connection accepts, with the temp folder named %s",
+  async (tempName) => {
+    const dir = mkdtempSync(join(os.tmpdir(), "pinned-host-key-"))
     const stops: Array<() => void> = [
       () => rmSync(dir, { recursive: true, force: true }),
     ]
@@ -68,12 +71,12 @@ const freePort = (): Promise<number> =>
         [
           `Port ${port}`,
           "ListenAddress 127.0.0.1",
-          `HostKey ${join(dir, "host")}`,
-          `AuthorizedKeysFile ${join(dir, "auth")}`,
+          `HostKey "${join(dir, "host")}"`,
+          `AuthorizedKeysFile "${join(dir, "auth")}"`,
           "PasswordAuthentication no",
           "UsePAM no",
           "StrictModes no",
-          `PidFile ${join(dir, "pid")}`,
+          `PidFile "${join(dir, "pid")}"`,
           "",
         ].join("\n"),
       )
@@ -106,7 +109,7 @@ const freePort = (): Promise<number> =>
       })
       writeFileSync(
         config,
-        `${readFileSync(config, "utf8")}Host *\n  KnownHostsCommand ${vouch}\n`,
+        `${readFileSync(config, "utf8")}Host *\n  KnownHostsCommand "${vouch}"\n`,
       )
       const socket = join(dir, "agent.sock")
       const agent = spawn("ssh-agent", ["-D", "-a", socket], {
@@ -123,13 +126,21 @@ const freePort = (): Promise<number> =>
       })
       writeFileSync(
         config,
-        `${readFileSync(config, "utf8")}Host *\n  IdentityAgent ${socket}\n`,
+        `${readFileSync(config, "utf8")}Host *\n  IdentityAgent "${socket}"\n`,
       )
       const wrapper = join(dir, "ssh-wrapper")
-      writeFileSync(wrapper, `#!/bin/sh\nexec ssh -F ${config} "$@"\n`, {
+      writeFileSync(wrapper, `#!/bin/sh\nexec ssh -F "${config}" "$@"\n`, {
         mode: 0o755,
       })
       await new Promise((resolve) => setTimeout(resolve, 1500))
+
+      const tempFolder = join(dir, tempName)
+      mkdirSync(tempFolder)
+      const temp = jest.spyOn(os, "tmpdir").mockReturnValue(tempFolder)
+      stops.push(() => temp.mockRestore())
+      // Where "Application Support" is cut at its blank: it vouches for the key the node really has.
+      const cut = join(dir, "Application")
+      writeFileSync(cut, `node ${hostKey}\n`)
 
       const attempt = (pinned: string) =>
         withSshPublicKeyIdentities(
@@ -168,6 +179,10 @@ const freePort = (): Promise<number> =>
       expect(right.identity.found).toBe(true)
       expect(right.identity.ansibleVars.ansible_host_key_checking).toBe("true")
       expect(right.output).toBe("reached")
+      // Only a temp folder the options cannot carry is left for another.
+      expect(right.identity.sshCommonArgs.includes(`=${tempFolder}/`)).toBe(
+        !/\s/.test(tempFolder),
+      )
 
       // The same node under another key: not logged in, and the deploy's options refuse it, even
       // though a configured KnownHostsCommand vouches for the key the node really has.
@@ -220,6 +235,7 @@ const freePort = (): Promise<number> =>
       const elsewhere = await passwordLogin(otherHostKey)
       expect(elsewhere.log).toContain("Host key verification failed")
       expect(elsewhere.log).not.toContain("Permission denied")
+      expect(readFileSync(cut, "utf8")).toBe(`node ${hostKey}\n`)
     } finally {
       for (const stop of stops.reverse()) {
         try {

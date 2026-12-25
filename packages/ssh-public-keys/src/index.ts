@@ -641,6 +641,29 @@ type Isolation = {
 }
 
 /**
+ * A new private folder for files the ssh options name. The options are split at blanks: by
+ * Ansible, by probeSshLogin and, for UserKnownHostsFile, by ssh itself, which then checks host
+ * keys against the file at the first part of the path. So a temp directory that holds a blank, or
+ * is longer than `maxLength`, gives way to /tmp.
+ */
+const optionFolder = async (
+  prefix: string,
+  maxLength = Infinity,
+): Promise<string> => {
+  const usual = tmpdir()
+  const parent =
+    (/\s/.test(usual) || usual.length > maxLength) && existsSync("/tmp")
+      ? "/tmp"
+      : usual
+  if (/\s/.test(parent)) {
+    throw new Error(
+      `The temporary folder ${parent} has a blank in its path, which the ssh options cannot carry. Set TMPDIR to one without.`,
+    )
+  }
+  return mkdtemp(join(parent, prefix))
+}
+
+/**
  * Hands `use` a way to pick the operator key to deploy with.
  *
  * A long list can use up the server's MaxAuthTries on keys the host does not know
@@ -684,16 +707,11 @@ const withSshPublicKeyIdentities = async <T>(
       "A host key option holds a blank, which the ssh options cannot carry.",
     )
   }
-  const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
+  const directory = await optionFolder("operator-keys-")
   // A unix socket path is limited to 104 characters on macOS, and this folder, the
   // socket's name and the suffix ssh adds to it take 33. macOS's own temp directory
   // leaves room for them; under a longer one the sockets go to /tmp.
-  const controlDirectory = await mkdtemp(
-    join(
-      tmpdir().length > 70 && existsSync("/tmp") ? "/tmp" : tmpdir(),
-      "ssh-cp-",
-    ),
-  )
+  const controlDirectory = await optionFolder("ssh-cp-", 70)
   const controlPath = join(controlDirectory, "m")
   const agentSocket = join(controlDirectory, "a")
   let connection: Connection | undefined
