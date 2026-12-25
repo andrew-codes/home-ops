@@ -641,7 +641,7 @@ class PackageInstallInGuestTests(unittest.TestCase):
         # The pinned package is amd64, which dpkg refuses in an arm64 guest, the default on Apple silicon.
         if docker("image", "inspect", GUEST_IMAGE, check=False).returncode != 0:
             docker(
-                "build", "--platform", "linux/amd64", "--tag", GUEST_IMAGE, "-",
+                "build", "--platform", "linux/amd64", "--label", leftovers.KEPT, "--tag", GUEST_IMAGE, "-",
                 timeout=900,
                 stdin=f"FROM {UBUNTU}\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "
                 "ansible-core python3-apt ca-certificates && rm -rf /var/lib/apt/lists/*\n",

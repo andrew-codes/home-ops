@@ -10,7 +10,8 @@ export ANSIBLE_HOST_KEY_CHECKING=False
 name="k8s-ci-test-$$"
 work="$(mktemp -d)"
 
-docker build -q -t k8s-ci-test-guest - <tests/Dockerfile >/dev/null
+# Kept, because every run uses the same tag: a run that ended would take the image from another one still going.
+docker build -q --label home-ops.test-run=kept -t k8s-ci-test-guest - <tests/Dockerfile >/dev/null
 kubeconfig="$work/kube/config"
 ssh-keygen -q -t ed25519 -N '' -C test -f "$work/key"
 

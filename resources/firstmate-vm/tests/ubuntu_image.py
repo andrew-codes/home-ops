@@ -11,6 +11,8 @@ import re
 import subprocess
 import sys
 
+import leftovers
+
 # Move these two together, and keep the snapshot no older than the image: apt cannot install a
 # package that needs an exact version of one the image already holds in a newer version.
 UBUNTU = "ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18"  # 2026-12-14
@@ -45,7 +47,8 @@ def unfinished_steps(progress):
 
 def docker_build(tag, dockerfile, *options):
     """Returns None when the image is built, and why not with the end of docker's output otherwise."""
-    command = ["docker", "build", "--progress=plain", "--tag", tag, *options, "-"]
+    # Kept, because every run uses the same tag: a run that ended would take the image from another one still going.
+    command = ["docker", "build", "--progress=plain", "--label", leftovers.KEPT, "--tag", tag, *options, "-"]
     try:
         # Stopping the docker client is enough: docker then cancels the build and its running step.
         result = subprocess.run(

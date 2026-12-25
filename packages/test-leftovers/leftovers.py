@@ -1,6 +1,6 @@
 """Removes what a killed test run left behind, and nothing of a run still in progress.
 
-A run that is killed never reaches its own cleanup: its containers and servers keep running, and its networks,
+A run that is killed never reaches its own cleanup: its containers and servers keep running, and its images, networks,
 volumes and temporary folders stay. So a run that begins gets an owner, the process it runs in, and
 everything it makes carries that owner:
 
@@ -10,10 +10,12 @@ everything it makes carries that owner:
   or an agent's socket. That holds for any process of the same user, so a `tail` of a log in the folder is stopped
   with the run too, but never a process that a run still going was started from. A server that names no such path
   is not found: give it one.
-- The first `docker` on PATH labels each container, network and volume it makes. It also removes a container's
-  anonymous volumes with the container, since nothing links those to the run afterwards. A volume that
-  `docker run --volume name:/path` makes has a name but no label, so nothing removes it: leave the name out, or
-  make the volume with `docker volume create` first.
+- The first `docker` on PATH labels each container, network and volume it makes and each image it builds. It also
+  removes a container's anonymous volumes with the container, since nothing links those to the run afterwards. A
+  volume that `docker run --volume name:/path` makes has a name but no label, so nothing removes it: leave the name
+  out, or make the volume with `docker volume create` first. An image that is pulled or loaded has no label and stays.
+- An image that later runs use again is built with `--label home-ops.test-run=kept`, KEPT below, and stays. Without it
+  the image goes when the run ends, also from under another run that uses the same name.
 
 A beginning run first removes whatever belongs to a process that has ended. A run that ends removes
 its own. Begin a run before anything makes a temporary folder or looks docker up:
@@ -41,6 +43,8 @@ import tempfile
 import time
 
 LABEL = "home-ops.test-run"
+# Docker takes the last of two labels with one name, so this one wins over the run's own.
+KEPT = f"{LABEL}=kept"
 # The run's owner and its folder, for the processes the run starts.
 OWNER, FOLDER = "HOME_OPS_TEST_RUN", "HOME_OPS_TEST_FOLDER"
 # Short, because some tests bind a unix socket in their temporary folder: macOS allows a socket path 104
@@ -48,16 +52,18 @@ OWNER, FOLDER = "HOME_OPS_TEST_RUN", "HOME_OPS_TEST_FOLDER"
 PREFIX = "ho-test-"
 DAY = 24 * 60 * 60
 DOCKER_SECONDS = 60
-# Containers first: Docker refuses to remove a network or volume that a container still uses.
-KINDS = {"container": (["--all"], ["--force", "--volumes"]), "network": ([], []), "volume": ([], [])}
+# Containers first: Docker refuses to remove an image, network or volume that a container still uses. An image is
+# forced, because Docker otherwise refuses to remove one with two names by its id.
+KINDS = {"container": (["--all"], ["--force", "--volumes"]), "image": (["--all"], ["--force"]), "network": ([], []),
+         "volume": ([], [])}
 SHIM = """#!/bin/sh
 case "$1 $2" in
-"container run" | "container create" | "network create" | "volume create")
+"container run" | "container create" | "network create" | "volume create" | "image build" | "buildx build" | "builder build")
   group=$1 verb=$2
   shift 2
   exec {docker} "$group" "$verb" --label {label} "$@"
   ;;
-"run "* | "create "*)
+"run "* | "create "* | "build "*)
   verb=$1
   shift
   exec {docker} "$verb" --label {label} "$@"
@@ -131,25 +137,37 @@ def real_docker():
     return shutil.which("docker", path=os.pathsep.join(f for f in folders if not pathlib.Path(f).parent.name.startswith(PREFIX)))
 
 
+def labelled(docker, kind, listing):
+    """The id and owner of each container, image, network or volume that carries the label."""
+    ls = [docker, kind, "ls", *listing, "--filter", f"label={LABEL}"]
+    if kind == "image":
+        # `docker image ls` can filter by a label but not print it.
+        images = set(output(*ls, "--no-trunc", "--quiet", timeout=DOCKER_SECONDS).stdout.split())
+        if not images:
+            return []
+        listed = output(docker, "image", "inspect", "--format", f'{{{{.Id}}}} {{{{index .Config.Labels "{LABEL}"}}}}', *images,
+                        timeout=DOCKER_SECONDS)
+    else:
+        name = ".Name" if kind == "volume" else ".ID"
+        listed = output(*ls, "--format", f'{{{{{name}}}}} {{{{.Label "{LABEL}"}}}}', timeout=DOCKER_SECONDS)
+    return [line.split(" ", 1) for line in listed.stdout.splitlines()]
+
+
 def remove_from_docker(chosen):
     docker = real_docker()
     if not docker:
         return
     try:
         for kind, (listing, removing) in KINDS.items():
-            name = ".Name" if kind == "volume" else ".ID"
             # Again, because removing a container started with --rm can return while Docker still removes it.
             for attempt in range(10):
-                listed = output(docker, kind, "ls", *listing, "--filter", f"label={LABEL}", "--format",
-                                f'{{{{{name}}}}} {{{{.Label "{LABEL}"}}}}', timeout=DOCKER_SECONDS)
-                rows = (line.split(" ", 1) for line in listed.stdout.splitlines())
-                found = [item for item, owner in rows if chosen(owner)]
+                found = [item for item, owner in labelled(docker, kind, listing) if chosen(owner)]
                 if not found:
                     break
                 time.sleep(0.5 if attempt else 0)
                 removed = output(docker, kind, "rm", *removing, *found, timeout=DOCKER_SECONDS)
             else:
-                print(f"leftovers: a {kind} is still there: {removed.stderr.strip()}", file=sys.stderr)
+                print(f"leftovers: one {kind} is still there: {removed.stderr.strip()}", file=sys.stderr)
     except subprocess.TimeoutExpired as error:
         print(f"leftovers: docker did not answer, so its leftovers stay: {error}", file=sys.stderr)
 

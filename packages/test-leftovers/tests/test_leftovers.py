@@ -1,8 +1,8 @@
 """Checks leftovers.py with real processes and the real Docker daemon.
 
-The rule: a test run that is killed leaves no containers, networks, volumes, processes or temporary folders once
-the next run has begun, and that next run touches nothing of a run still in progress. Needs docker, bash
-and node; the tests that use docker are skipped without it.
+The rule: a test run that is killed leaves no containers, images it built, networks, volumes, processes or temporary
+folders once the next run has begun, and that next run touches nothing of a run still in progress and no image that
+tests keep for later runs. Needs docker, bash and node; the tests that use docker are skipped without it.
 Run with `python3 -m unittest discover -s tests` from packages/test-leftovers.
 """
 
@@ -35,7 +35,13 @@ work=$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")
 mkdir "$work/read-only" && touch "$work/read-only/file" && chmod 500 "$work/read-only"
 network=$(docker network create "leftovers-$$")
 volume=$(docker volume create)
-run=$(docker run -d --rm --network "$network" -v "$volume:/named" {IMAGE})
+# Each image differs, because Docker gives two builds of the same content one id.
+build() {{ printf 'FROM {IMAGE}\nENV BUILT_WITH="%s"\n' "$*" | docker "$@" --quiet -; }}
+build=$(build build --tag "leftovers-$$" --tag "leftovers-$$:again")
+image_build=$(build image build)
+buildx_build=$(build buildx build --load)
+builder_build=$(build builder build)
+run=$(docker run -d --rm --network "$network" -v "$volume:/named" "$build")
 create=$(docker create {IMAGE})
 container_run=$(docker container run -d {IMAGE})
 container_create=$(docker container create --network "$network" {IMAGE})
@@ -43,6 +49,7 @@ tail -f "$work/read-only/file" </dev/null >/dev/null 2>&1 &
 process=$!
 anonymous=$(docker inspect -f '{{{{range .Mounts}}}}{{{{.Name}}}} {{{{end}}}}' "$run" "$create" "$container_run" "$container_create")
 echo "containers $run $create $container_run $container_create"
+echo "images $build $image_build $buildx_build $builder_build"
 echo "networks $network"
 echo "volumes $volume" $anonymous
 echo "processes $process"
@@ -135,7 +142,7 @@ class RunCase(unittest.TestCase):
             kind, *names = line.split()
             made[kind] = names
         self.assertEqual({kind: len(names) for kind, names in made.items()},
-                         {"containers": 4, "networks": 1, "volumes": 6, "processes": 1, "folders": 2})
+                         {"containers": 4, "images": 4, "networks": 1, "volumes": 6, "processes": 1, "folders": 2})
         return made
 
     def left(self, made):
@@ -144,7 +151,7 @@ class RunCase(unittest.TestCase):
 
 @unittest.skipUnless(docker_usable(), "docker is not available")
 class LeftoversTests(RunCase):
-    nothing = {"containers": [], "networks": [], "volumes": [], "processes": [], "folders": []}
+    nothing = {"containers": [], "images": [], "networks": [], "volumes": [], "processes": [], "folders": []}
 
     def test_the_next_run_removes_what_a_killed_run_left_and_leaves_a_run_in_progress_alone(self):
         for killed_kind, next_kind in zip(RUNS, [*RUNS][1:] + [*RUNS][:1]):
@@ -201,6 +208,23 @@ done
         volumes = done.stdout.split()
         self.assertEqual(len(volumes), 2)
         self.assertEqual([volume for volume in volumes if exists("volumes", volume)], [])
+
+    def test_an_image_kept_for_later_runs_and_one_built_outside_a_run_stay(self):
+        for end in ("exit", "kill -KILL $$"):
+            with self.subTest(end=end):
+                done = subprocess.run(["bash", "-c", f"""
+set -eu
+build() {{ echo 'FROM {IMAGE}' | docker build --quiet "$@" -; }}
+build --label built=outside
+. {SOURCE}
+build
+build --label {leftovers.KEPT}
+{end}
+"""], env=self.environment, capture_output=True, text=True)
+                outside, own, kept = images = done.stdout.split()
+                self.addCleanup(subprocess.run, ["docker", "image", "rm", "--force", *images], capture_output=True)
+                subprocess.run(["bash", "-c", f". {SOURCE}"], env=self.environment, check=True)
+                self.assertEqual({image: exists("images", image) for image in images}, {outside: True, own: False, kept: True})
 
     def test_a_run_inside_another_belongs_to_the_outer_one(self):
         inner = f"{leftovers.shlex.join(RUNS['Python'])} </dev/null"

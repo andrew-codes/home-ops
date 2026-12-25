@@ -874,17 +874,20 @@ cat /etc/sysctl.d/90-inotify.conf         # fs.inotify.max_user_instances=8192
 ```
 
 A home-ops test run that begins removes the containers, networks, volumes and temporary folders of every run that has
-ended, stops the processes it left, and touches nothing of a run still in progress
+ended and the images it built, stops the processes it left, and touches nothing of a run still in progress
 ([`packages/test-leftovers/leftovers.py`](../../packages/test-leftovers/leftovers.py) says how). It finds what Docker
 holds by the label `home-ops.test-run`, and a process by the run's temporary folder, `ho-test-...`, in its command line:
 
 ```sh
 docker ps --all --filter label=home-ops.test-run --format '{{.Names}} {{.Label "home-ops.test-run"}} {{.Status}}'
+docker image ls --all --filter label=home-ops.test-run
 ps -ww -U "$USER" -o pid,lstart,args | grep '/ho-test-'
 ```
 
-A container without the label is not removed, such as one another project made. Remove one by hand only when your own run
-made it, by the ID that run recorded. Otherwise leave it alone and report it.
+An image labelled `home-ops.test-run=kept` stays, because later runs use it again.
+
+A container or image without the label is not removed, such as one another project made. Remove one by hand only when your
+own run made it, by the ID that run recorded. Otherwise leave it alone and report it.
 
 ## Cluster access and Grafana
 
