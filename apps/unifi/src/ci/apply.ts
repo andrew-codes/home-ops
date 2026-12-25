@@ -16,14 +16,14 @@ import {
   updateNetwork,
 } from "@ha/unifi-client"
 
-import { StopError, observeRunner as observe } from "../runner/apply"
+import { StopError, observeRunner as observe } from "./observe"
 import {
   conflictingAllows,
   diffPolicies,
   orderProblem,
   samePolicy,
   type RunnerObserved,
-} from "../runner/plan"
+} from "./firewall"
 import type { CiSources, NodeRef } from "./config"
 import { checkNodePort } from "./nodePort"
 import { holdsOnly, isOurNetwork } from "./ownership"

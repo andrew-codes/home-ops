@@ -2,9 +2,6 @@ import type { FirewallZone, UnifiNetwork } from "@ha/unifi-client"
 
 import { CI } from "./settings"
 
-// Apart from plan.ts so that the runner network, which plan.ts imports, can ask
-// which zone is the CI network's.
-
 const isOurNetwork = (network: UnifiNetwork): boolean =>
   network.purpose === "corporate" &&
   Number(network.vlan) === CI.vlan &&

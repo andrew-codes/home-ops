@@ -4,7 +4,7 @@ import {
   orderProblem,
   samePolicy,
   type RunnerObserved,
-} from "../runner/plan"
+} from "./firewall"
 import type { CiSources, NodeRef } from "./config"
 import { checkNodePort } from "./nodePort"
 import {

@@ -41,13 +41,27 @@ const MACBOOK_ENV = "CI_MACBOOK_IPS"
 /** `<switch mac>/<port>`, for when the controller does not list the node as a client. */
 const NODE_PORT_ENV = "CI_NODE_PORT"
 
+/** Addresses no CI VM may reach: RFC 1918, carrier-grade NAT and link-local. */
+const PRIVATE_RANGES = [
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "100.64.0.0/10",
+  "169.254.0.0/16",
+]
+
+/** A write on any other version is refused until someone has probed it and added it here. */
+const KNOWN_MAJOR_VERSIONS = ["11."]
+
 export {
   APPLY_ENV,
   CI,
   CI_METRIC_PORTS,
+  KNOWN_MAJOR_VERSIONS,
   KUBERNETES_API_PORT,
   MACBOOK_ENV,
   NODE_PORT_ENV,
+  PRIVATE_RANGES,
   SSH_PORT,
   STORAGE_RANGE,
 }

@@ -17,14 +17,15 @@ import {
   withPrefix,
   zoneByKey,
   type RunnerObserved,
-} from "../runner/plan"
-import { KNOWN_MAJOR_VERSIONS, PRIVATE_RANGES } from "../runner/settings"
+} from "./firewall"
 import type { CiSources } from "./config"
 import { holdsOnly, isOurNetwork } from "./ownership"
 import {
   CI,
   CI_METRIC_PORTS,
+  KNOWN_MAJOR_VERSIONS,
   KUBERNETES_API_PORT,
+  PRIVATE_RANGES,
   SSH_PORT,
   STORAGE_RANGE,
 } from "./settings"
@@ -100,8 +101,9 @@ const vlanClashes = (observed: RunnerObserved): UnifiNetwork[] => {
 }
 
 /**
- * The preflight for what CI writes: the runner's, bar the DHCP pool and port
- * profile fields, which nothing here sets.
+ * The preflight for what CI writes: the shared checks of the controller's
+ * network and firewall fields, bar the DHCP pool and port profile fields, which
+ * nothing here sets.
  */
 const ciShapeEvidence = (
   observed: RunnerObserved,

@@ -1,9 +1,8 @@
 import type { UnifiNetwork, UnifiPortProfile } from "@ha/unifi-client"
 
 import type { Check } from "../ports"
-import { normalizeMac } from "../runner/config"
-import type { RunnerObserved } from "../runner/plan"
-import type { NodeRef } from "./config"
+import { normalizeMac, type NodeRef } from "./config"
+import type { RunnerObserved } from "./firewall"
 import { CI, NODE_PORT_ENV } from "./settings"
 
 interface NodePortCheck extends Check {

@@ -1,5 +1,5 @@
 // Intent (the captain's ask): block CI by name from the Gateway, Internal,
-// storage, Mac runner, VPN and every other zone, so no path relies on the
+// storage, a guest zone, VPN and every other zone, so no path relies on the
 // router's default; allow CI to the internet on any port; allow SSH and the
 // Kubernetes API in from the MacBook Pro only, and the metric ports in from
 // k8s-main only.
@@ -13,7 +13,7 @@ import { NODE, fakeController } from "../test-support/controller"
 /** Zones beside the in-memory controller's own, one of them unheard of. */
 const MORE_ZONES = [
   { _id: "z-hot", name: "Hotspot", zone_key: "hotspot", network_ids: [] },
-  { _id: "z-run", name: "Runners", network_ids: [] },
+  { _id: "z-guest", name: "Guest", network_ids: [] },
   { _id: "z-cam", name: "Cameras", network_ids: [] },
 ]
 

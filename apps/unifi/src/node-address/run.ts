@@ -15,7 +15,7 @@ const APPLY_ENV = "UNIFI_NODE_ADDRESS"
 
 /**
  * The Network versions the reservation fields were written against; a write on any other is
- * refused until someone has checked them, like the storage and runner setups.
+ * refused until someone has checked them, like the storage and CI setups.
  */
 const KNOWN_MAJOR_VERSIONS = ["11."]
 
