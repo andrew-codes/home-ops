@@ -28,6 +28,8 @@ A new Python or shell test begins a test run before it starts a server or makes 
 Each server's command line names a path in the run's temporary folder, or nothing finds it.
 The header of [packages/test-leftovers/leftovers.py](packages/test-leftovers/leftovers.py) says how. Jest does it for every project that uses `@ha/configure-jest`.
 
+On a shared computer, stop or remove only the processes, containers, networks and folders your own run started, by the id it recorded. Never match command text, image or name (`pkill -f`, removing containers by image), and never quit or restart Docker Desktop while others may use it.
+
 # Troubleshooting with gcx
 
 `gcx` (Grafana CLI) is installed and already logged in to the production Grafana with a read-only token.
