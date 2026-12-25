@@ -45,7 +45,7 @@ The policy matches only `system:serviceaccount:default:firstmate`, denies, and h
 1. Runs `kubectl auth can-i` for `get`, `list`, `watch`, `create`, `update`, `patch`, `delete` and `deletecollection` on every resource the API server lists, in `default` and `velero`, and checks it against the rule: readable except Secrets, writable only as granted above. Every installed CRD must be on that list, so a kind cannot go unchecked. It also checks the never-grants.
 2. Dry-runs (server side) each change the policy must allow and each it must deny, for all six Flux kinds, the three workload kinds and Backups, and checks that an admin is not affected. It also runs the real `velero backup create --from-schedule velero-offsite` as firstmate.
 
-The CRD sets are those of the versions this repository installs: Flux, Velero, external-snapshotter, the Traefik chart and the tailscale-operator. It needs docker, kind, kubectl, curl, tar and jq, and takes a few minutes. `FM_BREAK=<name>` breaks the manifests first (for example `read-secrets` or `policy-no-flux`); the run must then fail. Run it when you change this directory or add CRDs.
+The CRD sets are those of the versions this repository installs: Flux, Velero, external-snapshotter, the Traefik chart and the tailscale-operator. It needs docker, kind, kubectl, curl, tar, jq and python3, and takes a few minutes. `FM_BREAK=<name>` breaks the manifests first (for example `read-secrets` or `policy-no-flux`); the run must then fail. Run it when you change this directory or add CRDs.
 
 # After the PR merges
 

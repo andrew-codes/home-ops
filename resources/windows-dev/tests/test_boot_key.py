@@ -10,6 +10,10 @@ import sys
 import tempfile
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = APP / "src" / "provision" / "files" / "boot-key.py"
 PLAYBOOK = APP / "src" / "provision" / "press-boot-key.yml"

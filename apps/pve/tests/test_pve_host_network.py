@@ -14,6 +14,10 @@ import sys
 import tempfile
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 SCRIPT = (
     pathlib.Path(__file__).resolve().parent.parent
     / "src"

@@ -16,6 +16,10 @@ import sys
 import tempfile
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLAYBOOK = ROOT / "scripts" / "deploy.yml"
 CONNECTION_PLUGINS = ROOT.parent.parent / "packages" / "ansible" / "testing" / "connection_plugins"

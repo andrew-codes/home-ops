@@ -10,8 +10,8 @@ set -uo pipefail
 TESTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MIG="$(cd "$TESTS/.." && pwd)"
 export REPO_ROOT="${REPO_ROOT:-$(cd "$MIG/../../../.." && pwd)}"
+. "$TESTS/../../../../../packages/test-leftovers/leftovers.sh"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
 bad=0
 t() { # description command...
   local d="$1"

@@ -25,6 +25,9 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import fake_proxmox
+import leftovers
+
+leftovers.begin()
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 PLAYBOOK = APP / "src" / "provision" / "enable-ssh.yml"

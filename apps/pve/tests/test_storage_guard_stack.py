@@ -25,6 +25,9 @@ import uuid
 from unittest import mock
 
 from fake_storage_sysfs import FakeHost, guard_module
+import leftovers
+
+leftovers.begin()
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 VMRULE = ROOT.parent.parent / "deployments" / "production" / "alerting" / "pve-vmrules.yaml"

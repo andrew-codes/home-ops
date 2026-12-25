@@ -22,9 +22,12 @@ import tempfile
 import textwrap
 import unittest
 
+import leftovers
 from test_background_steps import sent_manifest
 from test_deploy import ANSIBLE, PWSH
 from test_infinitary import plays_of
+
+leftovers.begin()
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOYMENT = APP / "src" / "deployment"

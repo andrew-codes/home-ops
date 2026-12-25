@@ -19,6 +19,10 @@ import sys
 import tempfile
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 TASKS = APP / "src" / "deployment" / "tasks" / "tailscale.yml"
 ANSIBLE = shutil.which("ansible-playbook")

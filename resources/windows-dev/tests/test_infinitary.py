@@ -14,7 +14,10 @@ import subprocess
 import tempfile
 import unittest
 
+import leftovers
 from test_deploy import ANSIBLE, plays_of
+
+leftovers.begin()
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOYMENT = APP / "src" / "deployment"

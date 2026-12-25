@@ -13,6 +13,10 @@ import subprocess
 import tempfile
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 SCRIPT = Path(__file__).resolve().parent.parent / "src/deployment/files/tailscale.ps1"
 PWSH = shutil.which("pwsh")
 

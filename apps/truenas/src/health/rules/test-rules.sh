@@ -1,15 +1,15 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Unit-tests deployments/production/alerting/truenas-health-vmrules.yaml with
 # vmalert-tool: it feeds the series in truenas-health.test.yaml to the rules and
 # checks which alerts fire, with their labels and text. Needs docker and yq.
 #
-#   sh apps/truenas/src/health/rules/test-rules.sh
+#   bash apps/truenas/src/health/rules/test-rules.sh
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../../.." && pwd)
+. "$here/../../../../../packages/test-leftovers/leftovers.sh"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 
 # vmalert-tool reads plain rule groups, not the VMRule object that wraps them.
 rules="$repo/deployments/production/alerting/truenas-health-vmrules.yaml"

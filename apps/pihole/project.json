@@ -43,6 +43,8 @@
       "executor": "nx:run-commands",
       "inputs": [
         "default",
+        "{workspaceRoot}/packages/configure-jest/src/**/*",
+        "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/deployments/production/alerting/pihole-vmrules.yaml",
         "{workspaceRoot}/deployments/production/metrics/pihole-scrape.yaml"
       ],

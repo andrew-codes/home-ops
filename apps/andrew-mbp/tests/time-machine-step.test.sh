@@ -29,8 +29,8 @@ fi
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "$TESTS_DIR/../src" && pwd)"
+. "$TESTS_DIR/../../../packages/test-leftovers/leftovers.sh"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
 
 # A password that would be unmistakable if it ever leaked into output.
 SENTINEL="S3nt1nel-PaSSw0rd-do-not-log"

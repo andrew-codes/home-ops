@@ -13,6 +13,10 @@ import subprocess
 import tempfile
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = APP / "src" / "deployment" / "files" / "crew-signing.ps1"
 PWSH = shutil.which("pwsh")

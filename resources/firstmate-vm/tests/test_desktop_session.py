@@ -27,6 +27,10 @@ import sys
 import tempfile
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOYMENT = APP / "src" / "deployment"
 HOOK_NAME = "19firstmate-private-session-bus"

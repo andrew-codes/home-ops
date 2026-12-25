@@ -11,14 +11,9 @@ helm_release="$root/../../deployments/base/metrics/helm-release.yaml"
 version="v1.156.0"
 yq_image="mikefarah/yq:4.54.3"
 
+. "$root/../../packages/test-leftovers/leftovers.sh"
 work="$(mktemp -d)"
 run="self-scrape-$$"
-cleanup() {
-  docker rm -fv "$run-store" "$run-old" "$run-new" >/dev/null 2>&1 || true
-  docker network rm "$run" >/dev/null 2>&1 || true
-  rm -rf "$work"
-}
-trap cleanup EXIT
 # mktemp -d is mode 0700; the container user must be able to read the mount.
 chmod 755 "$work"
 

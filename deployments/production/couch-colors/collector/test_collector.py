@@ -3,11 +3,18 @@
 import http.client
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
 
 import collector
+
+# Not a link beside this file, as other tests have: Flux packs what is under deployments/.
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), *[".."] * 4, "packages", "test-leftovers"))
+import leftovers  # noqa: E402
+
+leftovers.begin()
 
 TOKEN = "t" * 32
 BALLOT = "3f2b8c1e-9d4a-4e6f-8a1b-0c2d3e4f5a6b"

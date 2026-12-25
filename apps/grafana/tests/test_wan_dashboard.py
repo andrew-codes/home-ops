@@ -8,7 +8,10 @@ import unittest
 import urllib.request
 from pathlib import Path
 
+import leftovers
 from victoria_metrics import VictoriaMetrics
+
+leftovers.begin()
 
 ROOT = Path(__file__).resolve().parents[3]
 DASHBOARD = ROOT / "deployments/base/grafana/dashboards/wan.json"

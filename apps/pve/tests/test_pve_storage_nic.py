@@ -20,6 +20,10 @@ import tempfile
 import threading
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = APP / "src" / "deploy"
 HELPER = DEPLOY / "files" / "pve-storage-nic.py"

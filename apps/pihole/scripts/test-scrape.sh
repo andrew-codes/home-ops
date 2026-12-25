@@ -13,21 +13,8 @@ scrape="$root/../../deployments/production/metrics/pihole-scrape.yaml"
 image="victoriametrics/vmagent:v1.156.0"
 yq_image="mikefarah/yq:4.54.3"
 
+. "$root/../../packages/test-leftovers/leftovers.sh"
 work="$(mktemp -d)"
-# Marks this run's vmagent containers with the random name of its temporary
-# folder, so cleanup removes only them. It also finds a container whose ID docker
-# create never printed because the run was stopped.
-run_label="pihole-scrape-test=$(basename "$work")"
-cleanup() {
-  # A second signal, such as the one timeout sends to the whole process group,
-  # must not stop cleanup halfway.
-  trap '' INT TERM
-  docker ps -aq --filter "label=$run_label" | while read -r id; do
-    docker rm -fv "$id" >/dev/null 2>&1
-  done || true
-  rm -rf "$work"
-}
-trap cleanup EXIT
 # mktemp -d is mode 0700; the container user must be able to read the mount.
 chmod 755 "$work"
 
@@ -65,7 +52,7 @@ check() {
   local case="pihole-1 ${1:-empty}, pihole-2 ${2:-empty}"
   [ "$1" = unset ] || env+=(-e "PIHOLE_1_IP=$1")
   [ "$2" = unset ] || env+=(-e "PIHOLE_2_IP=$2")
-  cid="$(docker create --label "$run_label" "${env[@]}" -v "$work:/config:ro" "$image" \
+  cid="$(docker create "${env[@]}" -v "$work:/config:ro" "$image" \
     --promscrape.config=/config/scrape.yml \
     --remoteWrite.url=http://127.0.0.1:1/api/v1/write)"
   docker start "$cid" >/dev/null

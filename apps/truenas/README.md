@@ -343,5 +343,5 @@ For the health job, the `pool.query`, `boot.get_state` and `disk.query` output a
 The `truenas-health` alert rules have their own unit tests, [`src/health/rules/truenas-health.test.yaml`](src/health/rules/truenas-health.test.yaml), which `test` runs through `vmalert-tool`. To run only those:
 
 ```bash
-sh apps/truenas/src/health/rules/test-rules.sh
+bash apps/truenas/src/health/rules/test-rules.sh
 ```

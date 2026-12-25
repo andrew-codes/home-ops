@@ -22,6 +22,9 @@ import unittest
 from xml.etree import ElementTree
 
 from fake_sysfs import FakeSysfs
+import leftovers
+
+leftovers.begin()
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 PLAYBOOK = APP / "src" / "provision" / "pve-prepare.yml"

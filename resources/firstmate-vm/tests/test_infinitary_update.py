@@ -32,6 +32,10 @@ import threading
 import unittest
 import zoneinfo
 
+import leftovers
+
+leftovers.begin()
+
 FILES = pathlib.Path(__file__).resolve().parent.parent / "src" / "deployment" / "files"
 SCRIPT = FILES / "infinitary-update"
 TIMER = FILES / "infinitary-update.timer"

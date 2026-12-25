@@ -16,10 +16,13 @@ import sys
 import tempfile
 import unittest
 
+import leftovers
 # The module, because importing its test classes by name would run them here again.
 import test_deploy
 from test_deploy import ANSIBLE, PLAYBOOK, PWSH, plays_of
 from test_tailscale import MODULE
+
+leftovers.begin()
 
 FIRST_TASK = "Clone or update the devtools repo"
 LAST_TASK = "Set up Infinitary"

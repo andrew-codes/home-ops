@@ -27,7 +27,10 @@ import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import leftovers  # noqa: E402
 from reach_order_spec import order_violations  # noqa: E402
+
+leftovers.begin()
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = APP / "src" / "deploy"

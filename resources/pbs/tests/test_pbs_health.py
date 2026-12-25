@@ -15,6 +15,10 @@ import time
 import unittest
 from unittest import mock
 
+import leftovers
+
+leftovers.begin()
+
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "files" / "pbs-health.py"
 spec = importlib.util.spec_from_file_location("pbs_health", SCRIPT)
 pbs_health = importlib.util.module_from_spec(spec)

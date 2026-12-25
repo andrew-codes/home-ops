@@ -22,6 +22,9 @@ import unittest
 from unittest import mock
 
 from fake_storage_sysfs import HEALTHY, LOST, FakeHost, guard_module
+import leftovers
+
+leftovers.begin()
 
 CHIP_REMOVE = "bus/pci/devices/0000:04:00.0/remove"
 BUS_RESCAN = "class/pci_bus/0000:04/rescan"
