@@ -1084,6 +1084,7 @@ describe("the new node's switch port", () => {
     expect(probe.ok).toBe(true)
     expect(probe.text).toContain("cannot be told")
     expect(applied.ok).toBe(false)
+    expect(applied.text).toContain("then run yarn nx run unifi:ci-verify.")
     expect(enabledAllows(controller.state)).toHaveLength(ALLOWS.length)
   })
 

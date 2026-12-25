@@ -40,7 +40,7 @@ spec:
             severity: warning
           annotations:
             summary: "Proxmox node {{ $labels.host }} is not reporting metrics"
-            description: "No host metrics have arrived from the Proxmox metric stream for {{ $labels.host }}, a node named in the sealed secret pve-expected-nodes, for 10 minutes. It may never have been set up (run `deploy-metrics` with its PVE_NODE), be down, or have lost the InfluxDB metric server entry of its cluster."
+            description: "No host metrics have arrived from the Proxmox metric stream for {{ $labels.host }}, a node named in the sealed secret pve-expected-nodes, for 10 minutes. It may never have been set up (run `PVE_NODE=<its 1Password item> OP_VAULT=home-ops yarn nx run pve:deploy-metrics`), be down, or have lost the InfluxDB metric server entry of its cluster."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
         # The NVMe health timer that deploy-observability installs on each node (apps/pve,
         # src/deploy/files/nvme-health.py) pushes a heartbeat under the node's host name every 5
@@ -55,5 +55,5 @@ spec:
             severity: warning
           annotations:
             summary: "Proxmox host {{ $labels.host }} is not reporting its NVMe drive health"
-            description: "The NVMe health timer on {{ $labels.host }}, a node named in the sealed secret pve-expected-nodes, has not pushed for 25 minutes, or never has, so a failing drive on that host would go unnoticed. Its timer may never have been set up, or it stopped: on the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `deploy-observability` with its PVE_NODE to set it up or put it back."
+            description: "The NVMe health timer on {{ $labels.host }}, a node named in the sealed secret pve-expected-nodes, has not pushed for 25 minutes, or never has, so a failing drive on that host would go unnoticed. Its timer may never have been set up, or it stopped: on the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `PVE_NODE=<its 1Password item> OP_VAULT=home-ops yarn nx run pve:deploy-observability` to set it up or put it back."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
