@@ -9,8 +9,34 @@ spec:
     - name: trivy-security
       rules:
         - alert: CriticalImageFinding
+          # Reviewed findings are paused per image and CVE, not per image alone, so a new CVE on a
+          # paused image still alerts. Each group ends by itself: vector(time()) < date is false from
+          # that local midnight (1806465600 is 2027-03-31 00:00 America/New_York, 1801371600 is
+          # 2027-01-31 00:00 America/New_York). The lists are the CVEs seen at review: the live metric
+          # for the listed images, and the December 24 scans for the four newer findings.
           expr: |
-            count by (image_registry, image_repository, image_tag) (max by (image_registry, image_repository, image_tag, vuln_id) (trivy_vulnerability_id{severity="Critical", fixed_version!=""})) > 0
+            count by (image_registry, image_repository, image_tag) (
+              max by (image_registry, image_repository, image_tag, vuln_id) (trivy_vulnerability_id{severity="Critical", fixed_version!=""})
+              unless on (image_repository, vuln_id) (
+                (
+                  trivy_vulnerability_id{image_repository="kube-apiserver", vuln_id=~"CVE-2026-33186|CVE-2026-37236"}
+                  or trivy_vulnerability_id{image_repository="kube-controller-manager", vuln_id=~"CVE-2026-33186|CVE-2026-37236"}
+                  or trivy_vulnerability_id{image_repository="kube-scheduler", vuln_id=~"CVE-2026-33186|CVE-2026-37236"}
+                  or trivy_vulnerability_id{image_repository="kube-proxy", vuln_id=~"CVE-2026-31789|CVE-2026-33186|CVE-2026-37236"}
+                  or trivy_vulnerability_id{image_repository="etcd", vuln_id=~"CVE-2025-68121|CVE-2026-33186|CVE-2026-37236"}
+                  or trivy_vulnerability_id{image_repository="coredns/coredns", vuln_id=~"CVE-2025-68121|CVE-2026-33186"}
+                  or trivy_vulnerability_id{image_repository="flannel-io/flannel", vuln_id=~"CVE-2025-68121|CVE-2026-31789|CVE-2026-33186|CVE-2026-111497"}
+                  or trivy_vulnerability_id{image_repository="flannel-io/flannel-cni-plugin", vuln_id=~"CVE-2025-68121|CVE-2026-31789"}
+                  or trivy_vulnerability_id{image_repository="fluxcd/kustomize-controller", vuln_id=~"CVE-2026-111497|CVE-2026-60002|CVE-2026-123158"}
+                  or trivy_vulnerability_id{image_repository="library/postgres", vuln_id=~"CVE-2025-68121|CVE-2026-8376|CVE-2026-13221|CVE-2026-33845|CVE-2026-42010|CVE-2026-42496"}
+                ) and on () (vector(time()) < 1806465600)
+                or (
+                  trivy_vulnerability_id{image_repository="homeassistant/home-assistant", vuln_id=~"CVE-2026-135736|CVE-2026-58016|CVE-2026-115490|CVE-2026-116375|CVE-2026-123158"}
+                  or trivy_vulnerability_id{image_repository="zwavejs/zwave-js-ui", vuln_id=~"CVE-2026-137199|CVE-2026-90711"}
+                  or trivy_vulnerability_id{image_repository="sig-storage/nfs-subdir-external-provisioner", vuln_id=~"CVE-2022-23806|CVE-2023-24538|CVE-2023-24540|CVE-2024-24790|CVE-2025-68121"}
+                ) and on () (vector(time()) < 1801371600)
+              )
+            ) > 0
             or max by (image_registry, image_repository, image_tag) (trivy_image_exposedsecrets{severity="Critical"}) > 0
             or max by (image_registry, image_repository, image_tag) (trivy_exposedsecrets_info{severity="High", secret_rule_id="private-key"}) > 0
           for: 5m
