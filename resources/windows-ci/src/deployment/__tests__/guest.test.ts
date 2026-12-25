@@ -91,6 +91,20 @@ describeWithPwsh("deploy.yml for a refresh", () => {
     expect(shutdowns(guest.calls())).toEqual(["shutdown /s /t 15"])
   }, 120_000)
 
+  // Intent: a refresh must not stop for good because winget cannot open its sources.
+  test("updates Go and Git from their own installers when winget cannot open its sources", () => {
+    const guest = windowsGuest({ wingetSources: false })
+
+    const { status, output } = refresh(guest)
+
+    expect(output).toContain("failed=0")
+    expect(status).toBe(0)
+    const calls = guest.calls().join("\n")
+    expect(calls).toMatch(/msiexec\.exe \/i .*go1\.26\.1\.windows-amd64\.msi/)
+    expect(calls).toMatch(/Git-2\.52\.0-64-bit\.exe \/VERYSILENT/)
+    expect(shutdowns(guest.calls())).toEqual(["shutdown /s /t 15"])
+  }, 120_000)
+
   test.each([
     ["Windows Update fails", { updatesFail: true }, "Windows Update failed"],
     [
@@ -205,6 +219,21 @@ describeWithPwsh("guest.ps1", () => {
 
     expect(output).toContain("is not the published file")
     expect(guest.calls().join("\n")).not.toContain("msiexec")
+  }, 120_000)
+
+  // A shell stand-in cannot exit with winget's 32-bit code, so the function that runs it
+  // is replaced here.
+  test("leaves the package to its installer when the upgrade itself loses the sources", () => {
+    const guest = windowsGuest()
+
+    const { output } = runFunctions(
+      guest,
+      `function Invoke-Winget { param($Winget, [string[]]$Arguments)
+         [pscustomobject]@{ ExitCode = $(if ($Arguments[0] -eq 'upgrade') { -1978335157 } else { 0 }); Output = '' } }
+       "handled $(Update-WingetPackage -Id 'GoLang.Go')"`,
+    )
+
+    expect(output).toContain("handled False")
   }, 120_000)
 
   test("unpacks no runner whose hash is not the published one", () => {

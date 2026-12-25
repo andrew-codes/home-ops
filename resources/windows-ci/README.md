@@ -58,6 +58,10 @@ read from the configuration. Nobody tested it on running machines.
 The last row is the weak one. The node metrics show the hardware address of each interface. With
 that address, a Windows job can possibly send packets into the pod network of `k8s-ci`.
 
+This does not stay so. The service that gives this VM its jobs comes with a filter on the node,
+which lets the VM's frames go only to the router. Do not run a job on this VM before that filter
+is in place.
+
 ## The clean snapshot
 
 The clean snapshot is the state each job starts from. It is named `clean-<UTC time>`. `deploy` and

@@ -29,22 +29,7 @@
       }
       if (-not $viaWinget) {
         Write-Host 'winget cannot install Git here: using the Git for Windows installer from GitHub.'
-        $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/git-for-windows/git/releases/latest' -UseBasicParsing -Headers @{ 'User-Agent' = 'windows-dev-deploy' }
-        $asset = $release.assets | Where-Object { $_.name -match '^Git-[0-9.]+(\.windows\.[0-9]+)?-64-bit\.exe$' } | Select-Object -First 1
-        if (-not $asset) { throw "No 64-bit Git for Windows installer in release $($release.tag_name)." }
-        if ($asset.browser_download_url -notmatch '^https://github\.com/git-for-windows/git/releases/download/') {
-          throw "Unexpected Git for Windows download URL: $($asset.browser_download_url)"
-        }
-        $file = Join-Path $env:TEMP $asset.name
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $file -UseBasicParsing
-        $sig = Get-AuthenticodeSignature -FilePath $file
-        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=(Johannes Schindelin|Git for Windows)') {
-          Remove-Item $file -Force
-          throw "The downloaded Git for Windows installer is not validly signed by the Git for Windows signer (status $($sig.Status), subject $($sig.SignerCertificate.Subject))."
-        }
-        $p = Start-Process -FilePath $file -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES' -Wait -PassThru
-        Remove-Item $file -Force -ErrorAction SilentlyContinue
-        if ($p.ExitCode -ne 0) { throw "The Git for Windows installer failed (exit code $($p.ExitCode))." }
+        Install-GitFromGitHub
       }
       if (-not (Test-Path $git)) {
         throw "Git for Windows was installed but $git does not exist."

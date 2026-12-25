@@ -42,7 +42,7 @@
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           $refresh = $Update -eq 'yes'
           if (Install-Go -Minimum $Minimum -WingetId $GoId -Update:$refresh) { $Ansible.Changed = $true }
-          if ($refresh) { Update-WingetPackage -Winget (Find-Winget) -Id $GitId }
+          if ($refresh -and -not (Update-WingetPackage -Id $GitId)) { Install-GitFromGitHub }
           if (-not (Test-Path (Get-GitBash))) { throw "Git for Windows has no $(Get-GitBash), which the job's steps run in." }
           $Ansible.Result = "go $(Get-GoVersion)"
         parameters:

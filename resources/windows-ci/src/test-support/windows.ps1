@@ -88,20 +88,27 @@ function Remove-ItemProperty { [CmdletBinding()] param($Path, $Name)
   $s = Read-State; if ($s.registry[$Path]) { $s.registry[$Path].Remove($Name) }; Write-State $s }
 
 function Start-Sleep { param($Seconds) }
-# The Go installer: msiexec puts the release go.dev listed in Program Files.
+# The installers. msiexec puts the Go release go.dev listed in Program Files.
 function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
   Log "$FilePath $($ArgumentList -join ' ')"
+  if ($FilePath -ne 'msiexec.exe') { return [pscustomobject]@{ ExitCode = 0 } }
   $bin = Join-Path $env:ProgramFiles 'Go/bin'
   $null = [IO.Directory]::CreateDirectory($bin)
   Set-Content (Join-Path $bin 'go.exe') "#!/bin/sh`necho go version go1.26.1 windows/amd64"
   chmod +x (Join-Path $bin 'go.exe')
   [pscustomobject]@{ ExitCode = 0 } }
 
-# Go's download list, GitHub's runner release, and their downloads.
+function Get-AuthenticodeSignature { param($FilePath)
+  [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = 'CN=Johannes Schindelin, O=Johannes Schindelin, C=DE' } } }
+
+# The download lists of Go, Git for Windows and GitHub's runner, and their downloads.
 function Invoke-RestMethod { param($Uri, [switch]$UseBasicParsing, $Headers)
   if ($Uri -like 'https://go.dev/*') {
     return [pscustomobject]@{ version = 'go1.26.1'; stable = $true; files = @(
         [pscustomobject]@{ filename = 'go1.26.1.windows-amd64.msi'; os = 'windows'; arch = 'amd64'; kind = 'installer'; sha256 = $env:STUB_GO_SHA }) } }
+  if ($Uri -like '*git-for-windows*') {
+    return [pscustomobject]@{ tag_name = 'v2.52.0.windows.1'; assets = @([pscustomobject]@{ name = 'Git-2.52.0-64-bit.exe'
+          browser_download_url = 'https://github.com/git-for-windows/git/releases/download/v2.52.0.windows.1/Git-2.52.0-64-bit.exe' }) } }
   [pscustomobject]@{ tag_name = 'v2.330.0'
     body = "<!-- BEGIN SHA win-x64 -->$($env:STUB_SHA)<!-- END SHA win-x64 -->"
     assets = @([pscustomobject]@{ name = 'actions-runner-win-x64-2.330.0.zip'

@@ -24,11 +24,20 @@ function Get-GoVersion {
 }
 
 function Update-WingetPackage {
-  param([string]$Winget, [string]$Id)
-  if (-not (Initialize-WingetSources -Winget $Winget)) { throw "winget cannot open its sources, so $Id was not updated." }
-  $r = Invoke-Winget $Winget @('upgrade', '--id', $Id, '--exact', '--silent', '--source', 'winget',
+  # Upgrades through winget. Returns $false when winget is not there or cannot open its
+  # sources, so the caller installs the newest release from the publisher instead.
+  param([string]$Id)
+  try { $winget = Find-Winget } catch {
+    if ($_.Exception.Message -notlike 'winget.exe was not found*') { throw }
+    Write-Host $_.Exception.Message
+    return $false
+  }
+  if (-not (Initialize-WingetSources -Winget $winget)) { return $false }
+  $r = Invoke-Winget $winget @('upgrade', '--id', $Id, '--exact', '--silent', '--source', 'winget',
     '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity')
+  if ($r.ExitCode -eq $script:WingetSourcesFailed) { return $false }
   if ($r.ExitCode -notin 0, $WingetNoUpgrade) { throw "winget upgrade $Id failed (exit code $($r.ExitCode)): $($r.Output)" }
+  $true
 }
 
 function Install-GoFromGoDev {
@@ -56,7 +65,7 @@ function Install-Go {
   $have = Get-GoVersion
   if ($have -and $have -ge [version]$Minimum) {
     if (-not $Update) { return $false }
-    Update-WingetPackage -Winget (Find-Winget) -Id $WingetId
+    if (-not (Update-WingetPackage -Id $WingetId)) { Install-GoFromGoDev }
     return (Get-GoVersion) -ne $have
   }
   $viaWinget = $false
