@@ -41,6 +41,7 @@ const closeConnections = (dir: string): void => {
       ["-S", path.join(dir, entry), "-O", "exit", "ci-control"],
       {
         stdio: "ignore",
+        timeout: 10_000,
       },
     )
   }

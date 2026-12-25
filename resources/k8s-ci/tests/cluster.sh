@@ -17,6 +17,14 @@ export ANSIBLE_HOST_KEY_CHECKING=False
 . ../../packages/test-leftovers/leftovers.sh
 name="k8s-ci-test-$$"
 work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
+# Control sockets live under /tmp: a socket path is limited to 104 characters, and the temporary folder is longer.
+# One root per run, removed with the run's own exit trap.
+socket_root="$(mktemp -d /tmp/ci-XXXXXX)"
+end_test_run() {
+  trap '' INT TERM
+  rm -rf "$socket_root"
+  python3 -I "$leftovers" end "$$"
+}
 
 # Kept, so later runs reuse the built image instead of building it again.
 # Guests boot by this run's image ID: another checkout's build can move the tag to a guest without the binfmt masks.
@@ -56,13 +64,13 @@ play() {
   shift
   # One control directory per play, as scripts/ssh-session.ts gives each run: the connection is closed when the play ends.
   local ctl status s
-  ctl="$(mktemp -d /tmp/ci-XXXXXX)"
+  ctl="$(mktemp -d "$socket_root/p-XXXXXX")"
   ansible-playbook --inventory "$work/inventory" "src/$playbook" \
     --extra-vars "node_ip=$ip kubeconfig_path='$kubeconfig' known_hosts_file='$work/known_hosts' ssh_control_path='$ctl/%C'" \
     "$@" </dev/null 2>&1 | tee "$work/last.log"
   status=${PIPESTATUS[0]}
   for s in "$ctl"/*; do
-    [[ -S $s ]] && ssh -S "$s" -O exit ci-control 2>/dev/null
+    [[ -S $s ]] && timeout 10 ssh -S "$s" -O exit ci-control 2>/dev/null || true
   done
   rm -rf "$ctl"
   return "$status"

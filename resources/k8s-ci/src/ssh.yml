@@ -6,9 +6,10 @@ ansible_host_key_checking: true
 # A connection is reused only inside the run that made it: scripts/ssh-session.ts gives
 # each run its own control directory, so a connection another run left open is never
 # reused. The run's master is made under the host key check below.
-ansible_ssh_args: -C -o ControlMaster=auto -o ControlPersist=60s -o "ControlPath={{ ssh_control_path }}"
-# Pipelining runs most module code without a copy to the host, so fewer secrets reach its disk.
-# Copy and template tasks still write files, and no_log still hides their values.
+# ServerAlive ends a master whose path has stopped answering, so a run fails within about a minute.
+ansible_ssh_args: -C -o ControlMaster=auto -o ControlPersist=60s -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o "ControlPath={{ ssh_control_path }}"
+# Pipelining sends most module code over the connection rather than copying it to the host, so
+# fewer secrets reach its disk. Copy and template tasks still write files, and no_log still hides values.
 ansible_pipelining: true
 # "yes", so an unknown host fails instead of asking. Only ED25519 keys, the type that
 # gets compared: an entry of another type may have been recorded without a check.
