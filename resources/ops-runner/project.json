@@ -42,7 +42,9 @@
         "default",
         "^default",
         "testShared",
-        "{workspaceRoot}/packages/test-leftovers/leftovers.*"
+        "{workspaceRoot}/packages/test-leftovers/leftovers.*",
+        "{workspaceRoot}/infrastructure/production/secrets/mqtt-credentials-sealed.yaml",
+        "{workspaceRoot}/resources/sealed-secrets/keys/production.pub"
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {

@@ -10,6 +10,7 @@
         "default",
         "^default",
         "testShared",
+        "{workspaceRoot}/packages/configure-jest/package.json",
         "{workspaceRoot}/packages/configure-jest/src/**/*"
       ],
       "options": {
