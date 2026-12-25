@@ -32,6 +32,12 @@
   },
   "$schema": "./node_modules/nx/schemas/nx-schema.json",
   "targetDefaults": {
+    "**": [
+      {
+        "filter": { "executor": "@ha/nx-executors:invoke" },
+        "dependsOn": ["^prepare"]
+      }
+    ],
     "clean/deploy": {
       "dependsOn": [
         "^prepare",
