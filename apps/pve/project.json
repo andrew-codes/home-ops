@@ -85,6 +85,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "verify-node-ready": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/verify-node-ready.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "deploy-metrics": {
       "executor": "@ha/nx-executors:invoke",
       "dependsOn": ["^prepare", "prepare"],

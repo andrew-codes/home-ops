@@ -94,7 +94,6 @@ const nodeTargets = [
 const pveNextOnlyTargets = [
   ["deploy-gpu", deployGpu],
   ["verify-gpu", verifyGpu],
-  ["deploy-storage-guard", deployStorageGuard],
 ] as const
 
 // The storage bridge targets act on pve-next or on a node of its own (pve-node-2), so the
@@ -206,6 +205,33 @@ describe.each(pveNextOnlyTargets)("%s", (_name, target) => {
       expect(run).not.toHaveBeenCalled()
     },
   )
+})
+
+// Intent: the guard follows the node like the other storage steps, but pve-next's install keeps
+// its own login and no host key is pinned for it. A node of its own logs in with the operator key
+// and its pinned host key, as deploy-storage does.
+describe("deploy-storage-guard on a node of its own", () => {
+  it("installs on pve-next without PVE_NODE with its login as before, and no host key pinned", async () => {
+    await deployStorageGuard(configuration())
+    expect(hostsPlayed()).toEqual([["192.0.2.5"]])
+    expect(identity).not.toHaveBeenCalled()
+  })
+
+  it("installs on pve-node-2 at its address, with the node's host key pinned and the NIC passed", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    await deployStorageGuard(configuration())
+    const [, hosts, vars] = run.mock.calls[0]
+    expect(hosts).toEqual(["192.0.2.6"])
+    expect(vars).toMatchObject({
+      pve_node_item: "pve-node-2",
+      pve_storage_nic: "nic1",
+      observability_host: expect.any(String),
+    })
+    expect(identity.mock.calls[0][3]).toEqual({
+      destination: "root@192.0.2.6",
+      hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPNODETWOHOSTKEYVALUE node-b",
+    })
+  })
 })
 
 describe.each(storageTargets)("%s on a node of its own", (_name, target) => {

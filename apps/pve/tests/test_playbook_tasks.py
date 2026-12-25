@@ -335,7 +335,8 @@ class PlaybookTaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("STILL ON for 1 setting(s)", result.stdout)
 
-    def guard_install(self, enabled="disabled", active="inactive", fails_at=None, disable_fails=False):
+    def guard_install(self, enabled="disabled", active="inactive", fails_at=None, disable_fails=False,
+                      chip_id=("0x8086", "0x125c")):
         """Runs storage-guard.yml against a systemctl stand-in that changes its answers when the play changes the timer.
 
         fails_at is "first file" (the scratch root cannot hold the install), "service start"
@@ -344,7 +345,7 @@ class PlaybookTaskTests(unittest.TestCase):
         """
         self.installs = getattr(self, "installs", 0) + 1
         run = "install%d" % self.installs
-        host = FakeHost(self.root / run / "guard")
+        host = FakeHost(self.root / run / "guard", chip_id=chip_id)
         state_dir = str(self.root / run / "guard-state")
         guard = guard_module.Guard(host, "nic1", "vmbr1", state_dir)
         guard.say = lambda message: None
@@ -401,6 +402,14 @@ class PlaybookTaskTests(unittest.TestCase):
                 self.assertIn("The deploy FAILED before it finished", output)
                 self.assertIn("Storage guard:", output)
                 self.assertNotIn(self.DISARM, self.calls())
+
+    def test_storage_guard_refuses_a_port_that_is_not_the_intel_i226v_before_anything_is_written(self):
+        result = self.guard_install(chip_id=("0x10ec", "0x8125"))
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("is not the Intel I226-V (0x8086:0x125c)", output)
+        self.assertFalse(any(call[:2] == ["systemctl", "enable"] or call[:2] == ["systemctl", "start"] for call in self.calls()), output)
+        self.assertFalse((self.root / ("install%d" % self.installs) / "scratch" / "usr").exists())
 
     def test_storage_guard_first_install_that_fails_after_arming_disarms_the_timer_and_the_note_shows_it_stopped(self):
         result = self.guard_install(fails_at="service start")
@@ -1509,6 +1518,8 @@ class PlaybookModelTests(unittest.TestCase):
         for destination in destinations:
             self.assertRegex(destination, r"^/(usr/local/lib/storage-guard|etc/systemd/system/storage-guard\.(service|timer))(/|$)")
         self.assertEqual(self.commands_in(text), [
+            ("cat", "{{ storage_guard_sys_root }}/class/net/{{ pve_storage_nic }}/device/vendor",
+             "{{ storage_guard_sys_root }}/class/net/{{ pve_storage_nic }}/device/device"),
             ("systemctl", "is-enabled", "storage-guard.timer"),
             ("systemctl", "is-active", "storage-guard.timer"),
             ("systemctl", "show", "--property=LoadState", "--value", "storage-guard.timer"),
