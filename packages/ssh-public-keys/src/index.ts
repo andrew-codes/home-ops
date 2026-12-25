@@ -338,10 +338,12 @@ const acceptedFingerprint = (log: string): string | undefined => {
 
 /**
  * Whether one fresh, non-interactive connection to `destination` (user@host) logs
- * in with the one identity in `sshCommonArgs`. Trusts no host key, writes no
- * known_hosts entry and never shares a connection; a rejected key, no route or a
- * locked agent read as "no". The login counts only when the key the server
- * accepted is the selected one, as ssh's own log shows by fingerprint.
+ * in with the one identity in `sshCommonArgs`. It never shares a connection; a
+ * rejected key, no route or a locked agent read as "no". The login counts only
+ * when the key the server accepted is the selected one, as ssh's own log shows by
+ * fingerprint. It trusts every host key and writes no known_hosts entry, unless
+ * host key options lead `sshCommonArgs`, as withSshPublicKeyIdentities puts them
+ * for `hostKey` or `hostKeyArgs`: ssh keeps the first value of an option.
  */
 const probeSshLogin = async (
   destination: string,
@@ -630,6 +632,12 @@ type Isolation = {
    * other key, and a node whose key changed is refused until the new key is verified.
    */
   hostKey?: string
+  /**
+   * Instead of `hostKey`, the ssh `-o` options that decide host key trust, for a deploy
+   * that keeps its own store of host keys. They take the place of the pin's options:
+   * they lead every option list, the probe's, the shared master's and Ansible's own.
+   */
+  hostKeyArgs?: ReadonlyArray<string>
 }
 
 /**
@@ -643,7 +651,8 @@ type Isolation = {
  * (so the user's other agent keys are not offered), certificate algorithms off,
  * and, when the user's configuration names that key's private file, that file by
  * its name. The rest of the ssh configuration (route, jump hosts and their logins,
- * host verification) is left alone, so a key file it names for the target may
+ * and host verification unless `hostKey` or `hostKeyArgs` decide it) is left
+ * alone, so a key file it names for the target may
  * still be tried after the selected key; such a login never counts, because the
  * probe and the first connection check the accepted key's fingerprint. A later
  * reconnect is not checked, but it tries the selected key first. For the first
@@ -664,8 +673,17 @@ const withSshPublicKeyIdentities = async <T>(
       login: (sshCommonArgs: string) => Promise<boolean>,
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
-  { destination, sshCommand = "ssh", hostKey }: Isolation,
+  { destination, sshCommand = "ssh", hostKey, hostKeyArgs }: Isolation,
 ): Promise<T> => {
+  if (hostKey !== undefined && hostKeyArgs !== undefined) {
+    throw new Error("Give the host key or the host key options, not both.")
+  }
+  // sshCommonArgs travel as one string that Ansible and the probe split at blanks.
+  if (hostKeyArgs?.some((arg) => /\s/.test(arg))) {
+    throw new Error(
+      "A host key option holds a blank, which the ssh options cannot carry.",
+    )
+  }
   const directory = await mkdtemp(join(tmpdir(), "operator-keys-"))
   // A unix socket path is limited to 104 characters on macOS, and this folder, the
   // socket's name and the suffix ssh adds to it take 33. macOS's own temp directory
@@ -696,7 +714,7 @@ const withSshPublicKeyIdentities = async <T>(
     }
     // ssh keeps the first value of an option, so these lead every option list below and
     // outrank the "no" that the probe, the master and Ansible add after them.
-    let pinArgs: string[] = []
+    let pinArgs: string[] = [...(hostKeyArgs ?? [])]
     if (hostKey !== undefined) {
       const key = parseHostKey(hostKey)
       const knownHosts = join(directory, "known_hosts")
@@ -723,7 +741,7 @@ const withSshPublicKeyIdentities = async <T>(
       .split(",")
       .filter((method) => method !== "publickey")
     const varsFor = (sshCommonArgs: string): Record<string, string> => ({
-      ...(hostKey !== undefined ? { ansible_host_key_checking: "true" } : {}),
+      ...(pinArgs.length > 0 ? { ansible_host_key_checking: "true" } : {}),
       ansible_ssh_common_args: sshCommonArgs,
       ansible_ssh_executable: sshCommand,
       ansible_ssh_args: "-C -o ControlMaster=auto -o ControlPersist=60s",

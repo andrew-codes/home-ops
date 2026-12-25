@@ -1,0 +1,174 @@
+---
+# devtools' personal profile for the admin user: clone the repository, then `./setup.sh --profile
+# personal`, which on macOS installs Determinate Nix, nix-darwin and, through nix-homebrew,
+# Homebrew and the casks it lists, Infinitary among them. Nothing here joins Infinitary to a
+# first mate. Skipped with `--devtools=false`.
+- name: Say that devtools is skipped
+  ansible.builtin.debug:
+    msg: "devtools is NOT applied (devtools_enabled is false, --devtools=false). Run deploy again without it."
+  when: not (devtools_enabled | bool)
+
+- name: Apply devtools
+  when: devtools_enabled | bool
+  become: false
+  block:
+    - name: Create the repos directory
+      ansible.builtin.file:
+        path: "{{ devtools_repos_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Clone devtools
+      ansible.builtin.command: git clone {{ devtools_url }} {{ devtools_dir }}
+      args:
+        creates: "{{ devtools_dir }}/.git"
+
+    # setup rewrites the `user = "..."` and `uid = ...` lines of flake.nix for this account, in the
+    # worktree only. Anything staged is the operator's, and so is a worktree flake.nix that is neither
+    # the staged text nor exactly setup's rewrite of it; then every changed line is shown. The index
+    # and the worktree are read apart so that one cannot cancel the other. The rewrite is the one
+    # setup/macOS.sh makes, so a change to it upstream shows up as local work, never as lost work.
+    - name: Check whether the devtools checkout has local work
+      ansible.builtin.shell: |
+        cd {{ devtools_dir | quote }}
+        git status --porcelain -- . ':(exclude)flake.nix'
+        git diff --cached --name-only -- flake.nix
+        user={{ admin_username | quote }}
+        uid=$(id -u "$user")
+        if ! git diff --quiet -- flake.nix &&
+          ! git show :flake.nix | {{ devtools_personalize }} | cmp -s - flake.nix; then
+          git diff -U0 -- flake.nix | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) ' || echo "flake.nix differs from the staged text"
+        fi
+      register: devtools_status
+      changed_when: false
+      check_mode: false
+
+    - name: Look for a newer devtools revision
+      ansible.builtin.shell: |
+        git -C {{ devtools_dir | quote }} fetch --quiet
+        git -C {{ devtools_dir | quote }} rev-list --count HEAD..@{u}
+      register: devtools_behind
+      changed_when: false
+      check_mode: false
+
+    # flake.nix goes back to the upstream text only to let the pull in, and setup then writes this
+    # account's user and uid again. A run with nothing to pull leaves it as setup wrote it.
+    - name: Put flake.nix back before updating
+      ansible.builtin.command: git -C {{ devtools_dir }} checkout -- flake.nix
+      changed_when: false
+      when: devtools_status.stdout | trim | length == 0 and devtools_behind.stdout | trim != '0'
+
+    - name: Fast-forward devtools
+      ansible.builtin.command: git -C {{ devtools_dir }} pull --ff-only
+      changed_when: true
+      when: devtools_status.stdout | trim | length == 0 and devtools_behind.stdout | trim != '0'
+
+    - name: Say that devtools was not pulled
+      ansible.builtin.debug:
+        msg: "{{ devtools_dir }} has local changes, so deploy left it as it was and the setup runs from them."
+      when: devtools_status.stdout | trim | length > 0
+
+    - name: Read the devtools revision
+      ansible.builtin.command: git -C {{ devtools_dir }} rev-parse HEAD
+      register: devtools_head
+      changed_when: false
+      check_mode: false
+
+    - name: Look for what devtools installs
+      ansible.builtin.stat:
+        path: "{{ devtools_homebrew }}"
+      register: devtools_brew
+
+    - name: Look for Infinitary
+      ansible.builtin.stat:
+        path: "{{ infinitary_app }}"
+      register: devtools_infinitary
+
+    # The same check verify runs decides, so deploy repairs what verify would report: a missing link,
+    # a stamp of another revision or personalization that is not this account's. A checkout with
+    # local work always runs again, and its stamp says so.
+    - name: Check the applied state
+      ansible.builtin.shell: "{{ devtools_applied_command }}"
+      register: devtools_applied
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    - name: Work out what the setup would apply
+      ansible.builtin.set_fact:
+        devtools_wanted: "{{ devtools_head.stdout | trim ~ ' ' ~ devtools_profile ~ (' local-changes' if devtools_status.stdout | trim | length > 0 else '') }}"
+    - name: Work out whether the setup must run
+      ansible.builtin.set_fact:
+        devtools_run: >-
+          {{ devtools_status.stdout | trim | length > 0 or
+             not (devtools_brew.stat.exists and devtools_infinitary.stat.exists) or
+             devtools_applied.rc != 0 }}
+
+    - name: Create the log and state directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ devtools_log | dirname }}"
+        - "{{ devtools_stamp | dirname }}"
+
+    # setup rewrites the user and uid lines of flake.nix for this account. A line the operator has
+    # changed from the committed text to a value setup would rewrite again would be lost, so the
+    # deploy stops before setup instead and shows each such line.
+    - name: Look for an edit of flake.nix that setup would rewrite
+      ansible.builtin.shell: |
+        cd {{ devtools_dir | quote }}
+        user={{ admin_username | quote }}
+        uid=$(id -u "$user")
+        for key in user uid; do
+          worktree=$(grep -E "^[[:space:]]*$key = " flake.nix || true)
+          committed=$(git show HEAD:flake.nix | grep -E "^[[:space:]]*$key = " || true)
+          rewritten=$(printf '%s\n' "$worktree" | {{ devtools_personalize }})
+          if [ "$worktree" != "$committed" ] && [ "$rewritten" != "$worktree" ]; then
+            printf '%s\n' "$worktree"
+          fi
+        done
+      register: devtools_conflict
+      changed_when: false
+      check_mode: false
+      when: devtools_run | bool
+
+    - name: Stop before setup rewrites the operator's edit
+      ansible.builtin.assert:
+        that: devtools_conflict.stdout | trim | length == 0
+        fail_msg: >-
+          {{ devtools_dir }}/flake.nix has a local edit that setup would rewrite for
+          {{ admin_username }}: {{ devtools_conflict.stdout_lines | map('trim') | join('; ') }}.
+          Deploy stopped before setup and kept the edit. Commit it to devtools or put the line
+          back, then deploy again.
+        quiet: true
+      when: devtools_run | bool
+
+    # setup/macOS.sh asks before it rewrites flake.nix for an account other than the one named in it
+    # (answered y here) and then asks the App Store for the profile's apps, which needs an Apple
+    # Account this Mac does not use and waits minutes on each. The copy that runs drops that step;
+    # the script stops when it cannot find the step to drop, so a change upstream shows up as a failure.
+    - name: "Install and configure devtools (watch it: tail -f {{ devtools_log }})"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        cd {{ devtools_dir }}
+        # An earlier stamp says nothing about this apply, so it goes before the apply starts.
+        rm -f {{ devtools_stamp | quote }}
+        script="$(mktemp)"
+        trap 'rm -f "$script"' EXIT
+        sed -e 's#^SCRIPT_DIR=.*#SCRIPT_DIR={{ devtools_dir | quote }}#' \
+            -e '/^echo "==> Step 5:/,/^echo "==> Step 6:/{/^echo "==> Step 6:/!d;}' setup/macOS.sh > "$script"
+        grep -q '^echo "==> Step 6:' "$script"
+        if grep -q 'mas get' "$script"; then exit 1; fi
+        printf 'y\n' | bash "$script" --profile {{ devtools_profile }} 2>&1 | tee {{ devtools_log | quote }}
+        printf '%s\n' {{ devtools_wanted | quote }} > {{ devtools_stamp | quote }}
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: "{{ admin_home }}"
+        PATH: /usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/nix/var/nix/profiles/default/bin
+      async: "{{ devtools_timeout }}"
+      poll: 30
+      changed_when: true
+      when: devtools_run | bool

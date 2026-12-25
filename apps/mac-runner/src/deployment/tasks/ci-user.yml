@@ -1,0 +1,65 @@
+---
+# A standard user for backroom's CI runner. Not in the admin group, hidden from the login window,
+# and the home of the admin user is closed to it. The account's password is random and kept
+# nowhere: the runner is started by the launcher (BACK-23) with sudo, never by a sign-in.
+- name: Look for the CI user
+  ansible.builtin.command: dscl . -read /Users/{{ ci_username }} UniqueID
+  register: ci_user_state
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+# sysadminctl asks for the password on its command line; the value is random, lives for the one
+# call and signs in nowhere (SSH takes keys only and the account is not in the SSH group).
+- name: Create the CI user
+  ansible.builtin.shell: |
+    set -e
+    pw="$(openssl rand -base64 24)"
+    sysadminctl -addUser {{ ci_username }} -fullName "{{ ci_full_name }}" -password "$pw" -home {{ ci_home }} -shell /bin/zsh
+  when: ci_user_state.rc != 0
+  no_log: true
+
+- name: Read the groups of the CI user
+  ansible.builtin.command: id -Gn {{ ci_username }}
+  register: ci_groups
+  changed_when: false
+  check_mode: false
+
+- name: Refuse a CI user that is an administrator
+  ansible.builtin.assert:
+    that: "'admin' not in ci_groups.stdout.split()"
+    fail_msg: "{{ ci_username }} is in the admin group. Remove it with `dseditgroup -o edit -d {{ ci_username }} -t user admin`."
+    quiet: true
+
+- ansible.builtin.import_tasks: ci-hidden.yml
+
+- name: Close the admin user's home to other accounts
+  ansible.builtin.file:
+    path: "{{ admin_home }}"
+    mode: "0700"
+
+- name: Close the CI user's home to other accounts
+  ansible.builtin.file:
+    path: "{{ ci_home }}"
+    state: directory
+    owner: "{{ ci_username }}"
+    mode: "0700"
+
+# Written as the CI user, so a link in its home cannot aim this write elsewhere as root.
+- name: Give the CI user Homebrew's tools on its PATH
+  ansible.builtin.command:
+    argv:
+      - sudo
+      - -n
+      - -u
+      - "{{ ci_username }}"
+      - -H
+      - /bin/zsh
+      - -c
+      - |
+        want='export PATH="{{ ci_path }}"'
+        if [ "$(cat ~/.zprofile 2>/dev/null)" != "$want" ]; then
+          print -r -- "$want" > ~/.zprofile.new && mv -f ~/.zprofile.new ~/.zprofile && echo changed
+        fi
+  register: ci_profile
+  changed_when: "'changed' in ci_profile.stdout"

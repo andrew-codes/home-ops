@@ -1,0 +1,46 @@
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
+import path from "node:path"
+import { devtoolsGate, withHost } from "./host"
+import { runPlaybook } from "./playbook"
+
+/**
+ * Sets up the Mac mini over SSH as its admin account: the temporary sudoers file, settings, the
+ * CI user, Xcode command line tools, devtools (which brings Homebrew and Infinitary), the CI tools
+ * and Screen Sharing. Every task is safe to re-run. scripts/deploy.sh starts it.
+ *
+ * The admin password goes to the play among runPlaybook's secrets, and is sudo's password until
+ * the sudoers file exists, and softwareupdate's. Skip devtools with `--devtools=false`.
+ */
+const deploy = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  options: Record<string, unknown>,
+  password: string | undefined,
+): Promise<void> => {
+  if (!password) {
+    logger.info(
+      "No admin password was given (MAC_RUNNER_PASSWORD), so the play relies on the passwordless sudo an earlier deploy set up.",
+    )
+  }
+
+  await withHost(configurationApi, options, (host) =>
+    runPlaybook(
+      path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
+      host.ip,
+      { ...host.hostVars, ...devtoolsGate(options) },
+      {
+        ...host.secretVars,
+        ...(password
+          ? { ansible_become_password: password, admin_password: password }
+          : {}),
+      },
+    ),
+  )
+
+  logger.info(
+    "Deploy finished. Run `yarn nx run mac-runner:verify` for PASS/FAIL. Add the Mac to Infinitary from Settings once verify passes; deploy never joins it.",
+  )
+}
+
+export default deploy

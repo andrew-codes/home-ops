@@ -1,0 +1,112 @@
+import { assertAccountName, assertIpv4, devtoolsGate } from "../host"
+import { runPlaybook } from "../playbook"
+
+jest.mock("../playbook", () => ({ runPlaybook: jest.fn() }))
+jest.mock("../host", () => ({
+  ...jest.requireActual("../host"),
+  withHost: async (_api: unknown, _options: unknown, use: any) =>
+    use({
+      ip: "192.0.2.10",
+      username: "admin",
+      hostVars: { ansible_user: "admin", admin_username: "admin" },
+      secretVars: {
+        admin_ssh_public_keys: [
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl laptop",
+        ],
+      },
+    }),
+}))
+
+const api = {
+  get: jest.fn().mockRejectedValue(new Error("no 1Password")),
+} as any
+
+describe("deploy and verify", () => {
+  beforeEach(() => {
+    jest.mocked(runPlaybook).mockClear()
+  })
+
+  // Intent: the captain's brief, "Ask the captain for andrew's password through the app's
+  // Secrets and never see it": it reaches the play only among runPlaybook's secrets, as sudo's
+  // password and the update's.
+  it("hands the admin password to the play as a secret variable and never as a plain one", async () => {
+    const { default: deploy } = await import("../deploy")
+    await deploy(api, {}, "correct horse battery staple")
+    const [, ip, vars, secrets] = jest.mocked(runPlaybook).mock.calls[0]
+    expect(ip).toBe("192.0.2.10")
+    expect(JSON.stringify(vars)).not.toContain("correct horse")
+    expect(secrets).toMatchObject({
+      ansible_become_password: "correct horse battery staple",
+      admin_password: "correct horse battery staple",
+    })
+  })
+
+  // Intent: "safe to run again": after the first deploy there is no password, and deploy still runs.
+  it("runs the deploy with no password at all", async () => {
+    const { default: deploy } = await import("../deploy")
+    await deploy(api, {}, undefined)
+    const [playbook, , , secrets] = jest.mocked(runPlaybook).mock.calls[0]
+    expect(playbook).toMatch(/deploy\.yml$/)
+    expect(Object.keys(secrets)).toEqual(["admin_ssh_public_keys"])
+  })
+
+  // Intent: "verify prints PASS for every item": devtools is read from the Mac even after a deploy with --devtools=false.
+  it("does not let verify skip devtools", async () => {
+    const { default: verify } = await import("../verify")
+    await verify(api, undefined, { devtools: false })
+    expect(jest.mocked(runPlaybook).mock.calls[0][2]).not.toHaveProperty(
+      "devtools_enabled",
+    )
+  })
+
+  // Intent: verify "uses no password", and one in its environment would reach every program it starts.
+  it("refuses to run verify with a password in its environment", async () => {
+    process.env.MAC_RUNNER_PASSWORD = "never used by verify"
+    try {
+      const { default: verify } = await import("../verify")
+      await expect(verify(api, undefined, {})).rejects.toThrow(
+        /uses no password/,
+      )
+    } finally {
+      delete process.env.MAC_RUNNER_PASSWORD
+    }
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+})
+
+describe("what may reach a command line or a file name", () => {
+  // Intent: the account name goes into a home folder path and a sudoers line, so one that is not
+  // a plain macOS account name must stop the run before it changes anything.
+  it.each(["andrew", "backroom-ci", "_svc"])(
+    "accepts the account name %s",
+    (name) => {
+      expect(assertAccountName(name, "account")).toBe(name)
+    },
+  )
+  it.each([
+    "",
+    "Andrew",
+    "a b",
+    "a;rm -rf /",
+    "a\nb ALL=(ALL) NOPASSWD:ALL",
+    "a$(id)",
+    "../x",
+  ])("refuses the account name %j", (name) => {
+    expect(() => assertAccountName(name, "account")).toThrow()
+  })
+  it.each(["192.0.2.10", "192.0.2.1"])("accepts the address %s", (ip) => {
+    expect(assertIpv4(ip)).toBe(ip)
+  })
+  it.each(["", "mac.local", "192.0.2", "192.0.2.256", "192.0.2.1; id", "::1"])(
+    "refuses the address %j",
+    (ip) => {
+      expect(() => assertIpv4(ip)).toThrow()
+    },
+  )
+  it("turns --devtools=false into the play's switch", () => {
+    expect(devtoolsGate({ devtools: false })).toEqual({
+      devtools_enabled: false,
+    })
+    expect(devtoolsGate({})).toEqual({})
+  })
+})

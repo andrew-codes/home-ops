@@ -1,0 +1,53 @@
+---
+# Whether Screen Sharing is on and may show the screen. A person switches it on in System Settings
+# (README, by-hand step 5), because macOS lets it read the screen and take clicks only then, so the
+# deploy never turns it on: it stops with the clicks instead. Split from screen-sharing.yml so a
+# test can run it alone.
+
+# A port that is open is not enough: the service must answer with its protocol banner.
+- name: Check that the screen answers
+  ansible.builtin.shell: "sleep 1 | nc -w 3 127.0.0.1 5900 | head -c 3"
+  register: screen_banner
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read Screen Sharing's permission
+  ansible.builtin.shell: "{{ screen_permission_command }}"
+  register: screen_permission
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Judge Screen Sharing's permission
+  ansible.builtin.include_tasks: interpret-screen.yml
+  vars:
+    permission_out: "{{ screen_permission.stdout }}"
+    permission_rc: "{{ screen_permission.rc }}"
+
+- name: Say what to click when macOS keeps the privacy database from remote users
+  ansible.builtin.fail:
+    msg: >-
+      macOS keeps its privacy database from this SSH session, so the deploy cannot tell whether
+      Screen Sharing may show the screen ({{ screen_permission.stderr | trim }}). In System Settings,
+      General, Sharing, click the info button beside Remote Login and turn on "Allow full disk access
+      for remote users". Then run deploy again.
+  when: screen_permission.rc != 0 and screen_permission_refused in screen_permission.stderr
+
+- name: Say why the privacy database cannot be read
+  ansible.builtin.fail:
+    msg: >-
+      The deploy cannot read Screen Sharing's grants from macOS's privacy database at
+      {{ screen_permission_db }}, so it cannot tell whether Screen Sharing may show the screen.
+      sqlite3 exited {{ screen_permission.rc }}: {{ screen_permission.stderr | trim }}
+  when: screen_permission.rc != 0
+
+- name: Say what to click when Screen Sharing is off or may not show the screen
+  ansible.builtin.fail:
+    msg: >-
+      Screen Sharing is off, or macOS does not let it read the screen and take clicks. macOS allows
+      that only when a person switches Screen Sharing on in System Settings. At the Mac, with a
+      display, keyboard and mouse, sign in as {{ admin_username }} and open System Settings, General,
+      Sharing. Switch Screen Sharing off if it is on, then on again. Click its info button, and under
+      "Allow access for" keep "Only these users" with {{ admin_username }} alone. Then run deploy again.
+  when: screen_banner.stdout | trim != 'RFB' or not (screen_permitted | bool)

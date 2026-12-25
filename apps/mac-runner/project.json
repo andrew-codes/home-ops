@@ -1,0 +1,43 @@
+{
+  "name": "mac-runner",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "{projectRoot}/src",
+  "projectType": "application",
+  "targets": {
+    "deploy": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "./scripts/deploy.sh",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "verify": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/verify.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml"
+        ],
+        "parallel": false,
+        "cwd": "{projectRoot}"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "outputs": ["{projectRoot}/.test-runs/unit"],
+      "options": {
+        "command": "jest",
+        "cwd": "{projectRoot}"
+      }
+    }
+  },
+  "tags": [],
+  "implicitDependencies": []
+}

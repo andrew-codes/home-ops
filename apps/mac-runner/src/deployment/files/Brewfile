@@ -1,0 +1,8 @@
+# What backroom's CI needs on the Mac (BACK-22's plan and backroom's workflows). git and make come
+# with the Xcode command line tools, and Go with the runner's setup-go step.
+tap "hashicorp/tap"
+brew "go"
+brew "hashicorp/tap/packer"
+brew "qemu"
+brew "xz"
+brew "swtpm"

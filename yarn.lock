@@ -2659,6 +2659,27 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@ha/mac-runner@workspace:apps/mac-runner":
+  version: 0.0.0-use.local
+  resolution: "@ha/mac-runner@workspace:apps/mac-runner"
+  dependencies:
+    "@ha/configuration-api": "workspace:^0.0.1"
+    "@ha/configuration-workspace": "workspace:^0.0.1"
+    "@ha/configure-jest": "workspace:^0.0.1"
+    "@ha/logger": "workspace:^0.0.1"
+    "@ha/nx-executors": "workspace:^0.1.0"
+    "@ha/ssh-public-keys": "workspace:^0.0.1"
+    "@types/jest": "npm:^29.5.14"
+    "@types/node": "npm:^18.19.76"
+    esbuild: "npm:^0.25.0"
+    esbuild-register: "npm:^3.6.0"
+    jest: "npm:^29.7.0"
+    nx: "npm:^24.1.1"
+    ts-jest: "npm:^29.2.5"
+    typescript: "npm:^5.7.3"
+  languageName: unknown
+  linkType: soft
+
 "@ha/manual-deployment@workspace:apps/manual-deployment":
   version: 0.0.0-use.local
   resolution: "@ha/manual-deployment@workspace:apps/manual-deployment"

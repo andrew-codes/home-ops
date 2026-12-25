@@ -1,0 +1,54 @@
+---
+# The Brewfile's tools, installed by the admin user. Split from ci-tools.yml so a test can run it alone.
+- name: Create the Brewfile's folder
+  ansible.builtin.file:
+    path: "{{ admin_home }}/.config/mac-runner"
+    state: directory
+    mode: "0755"
+  become: false
+
+- name: Copy the Brewfile
+  ansible.builtin.copy:
+    src: Brewfile
+    dest: "{{ admin_home }}/.config/mac-runner/Brewfile"
+    mode: "0644"
+  become: false
+
+- name: Check the tools
+  ansible.builtin.command: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-runner/Brewfile"
+  register: brew_check
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+
+# Homebrew refuses a formula from a tap it was not told to trust, which stops `brew bundle` before it
+# installs anything. Trusting only the Packer formula keeps the rest of the tap out. Both commands run
+# only while the bundle is incomplete, so a second deploy changes nothing.
+- name: Tap HashiCorp's formulae
+  ansible.builtin.command: "{{ devtools_homebrew }} tap hashicorp/tap"
+  when: brew_check.rc != 0
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+    HOMEBREW_NO_ANALYTICS: "1"
+
+- name: Trust the Packer formula
+  ansible.builtin.command: "{{ devtools_homebrew }} trust --formula hashicorp/tap/packer"
+  when: brew_check.rc != 0
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+    HOMEBREW_NO_ANALYTICS: "1"
+
+- name: Install the tools
+  ansible.builtin.command: "{{ devtools_homebrew }} bundle install --file {{ admin_home }}/.config/mac-runner/Brewfile"
+  when: brew_check.rc != 0
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+    HOMEBREW_NO_ANALYTICS: "1"
+  async: 7200
+  poll: 30

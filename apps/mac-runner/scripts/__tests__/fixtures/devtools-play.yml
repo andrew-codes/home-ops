@@ -1,0 +1,19 @@
+---
+# Runs only the devtools tasks and then the applied check verify uses, for devtools.test.ts.
+- name: devtools
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/main.yml
+  tasks:
+    - ansible.builtin.import_tasks: tasks/devtools.yml
+      tags: apply
+    - name: The applied check
+      tags: [apply, check]
+      ansible.builtin.shell: "{{ devtools_applied_command }}"
+      register: applied
+      failed_when: false
+      changed_when: false
+    - ansible.builtin.debug:
+        msg: "applied-check-rc={{ applied.rc }}"
+      tags: [apply, check]

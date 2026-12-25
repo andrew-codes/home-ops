@@ -1,0 +1,9 @@
+---
+# Runs only the CI user's hidden-from-login-window tasks, for hidden-user.test.ts.
+- name: hidden user
+  hosts: localhost
+  gather_facts: false
+  vars:
+    ci_username: backroom-ci
+  tasks:
+    - ansible.builtin.import_tasks: tasks/ci-hidden.yml

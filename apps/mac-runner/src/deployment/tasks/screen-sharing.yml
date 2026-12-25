@@ -1,0 +1,12 @@
+---
+# Screen Sharing (VNC) for the admin user, for the day a screen is needed and none is attached. The
+# group com.apple.access_screensharing is macOS's "only these users" list: it holds the admin user
+# and nobody else, so the CI user cannot connect. Without a monitor an Apple silicon Mac mini
+# makes a virtual display for the connection; README, "Screen Sharing" says what that gives.
+- name: Limit Screen Sharing to the admin user
+  ansible.builtin.include_tasks: access-group.yml
+  vars:
+    access_group: com.apple.access_screensharing
+
+- name: Check Screen Sharing
+  ansible.builtin.import_tasks: screen-check.yml

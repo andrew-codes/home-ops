@@ -261,6 +261,11 @@ const secretNames = [
   "firstmate-vm/username",
   "firstmate-vm/password",
   "firstmate-vm/public",
+  // The dedicated Mac mini (apps/mac-runner). The address and the admin account are what
+  // BACK-26's by-hand step produced. The admin password is not kept here: the app's Secrets
+  // hands it to the deploy.
+  "mac-runner/ip",
+  "mac-runner/username",
   // A Tailscale auth key for joining the VM to the tailnet. Optional: only read
   // while the node is not connected yet, never by verify, and never passed to
   // Terraform or a command line (resources/firstmate-vm).

@@ -1,0 +1,56 @@
+---
+- name: Read the computer name
+  ansible.builtin.command: scutil --get ComputerName
+  register: computer_name
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Set the computer name
+  ansible.builtin.command: scutil --set ComputerName "{{ mac_computer_name }}"
+  when: computer_name.stdout != mac_computer_name
+
+- name: Read the DNS names
+  ansible.builtin.command: scutil --get {{ item }}
+  loop: [HostName, LocalHostName]
+  register: dns_names
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Set the DNS names
+  ansible.builtin.command: scutil --set {{ item.item }} {{ mac_host_name }}
+  loop: "{{ dns_names.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stdout != mac_host_name
+
+- name: Read the power settings
+  ansible.builtin.shell: pmset -g | awk '$1 == "{{ item.key }}" { print $2 }'
+  loop: "{{ mac_power_settings | dict2items }}"
+  register: power_now
+  changed_when: false
+  check_mode: false
+
+- name: Set the power settings
+  ansible.builtin.command: pmset -a {{ item.item.key }} {{ item.item.value }}
+  loop: "{{ power_now.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+  when: item.stdout != item.item.value
+
+- name: Read FileVault
+  ansible.builtin.command: fdesetup status
+  register: filevault
+  changed_when: false
+  check_mode: false
+
+# Turning it off needs a user that holds a secure token and a password prompt; deploy leaves a Mac
+# whose FileVault is on alone and says so, since an encrypted disk cannot restart unattended.
+- name: Require FileVault to be off
+  ansible.builtin.assert:
+    that: "'FileVault is Off' in filevault.stdout"
+    fail_msg: >-
+      FileVault is on. The Mac cannot restart without a person while it is on. Turn it off
+      in System Settings, Privacy & Security, FileVault, and run deploy again.
+    quiet: true

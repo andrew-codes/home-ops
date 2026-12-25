@@ -1,0 +1,11 @@
+---
+# Makes the admin user the only account in the access group `access_group` (com.apple.access_ssh or
+# com.apple.access_screensharing), nested groups included. files/restrict-access-group.sh says why
+# its order keeps the admin's access unbroken; the task fails, with the existing access left as it
+# was, when the group cannot be read.
+- name: "Make {{ admin_username }} the only member of {{ access_group }}"
+  ansible.builtin.script: "restrict-access-group.sh {{ access_group | quote }} {{ admin_username | quote }}"
+  args:
+    executable: /bin/bash
+  register: access_group_result
+  changed_when: access_group_result.stdout_lines | last == 'yes'

@@ -1,0 +1,12 @@
+{
+  "match_user_allows_admin_password": {
+    "out": "andrew PermitRootLogin no\nandrew PasswordAuthentication yes\nandrew KbdInteractiveAuthentication no\nroot PermitRootLogin no\nroot PasswordAuthentication no\nroot KbdInteractiveAuthentication no\n"
+  },
+  "match_address_allows_keyboard_interactive": {
+    "out": "andrew PermitRootLogin no\nandrew PasswordAuthentication no\nandrew KbdInteractiveAuthentication yes\nroot PermitRootLogin no\nroot PasswordAuthentication no\nroot KbdInteractiveAuthentication yes\n"
+  },
+  "match_user_allows_root": {
+    "out": "andrew PermitRootLogin no\nandrew PasswordAuthentication no\nandrew KbdInteractiveAuthentication no\nroot PermitRootLogin yes\nroot PasswordAuthentication no\nroot KbdInteractiveAuthentication no\n"
+  },
+  "without_connection": { "out": "" }
+}
