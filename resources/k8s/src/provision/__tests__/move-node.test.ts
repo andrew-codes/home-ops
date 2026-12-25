@@ -259,10 +259,11 @@ describe("move-node plan", () => {
     expect(changed(result.calls)).toEqual([])
     expect(result.state.vm_node).toBe("pve-next")
     expect(result.state.vm_status).toBe("running")
-    // 10% of 320 GiB is 32 GiB used, so the copy at 100 MiB/s is about 5 min; the whole disk about 55 min.
+    // Intent: HOO-544 item 2, both routes' outage is printed before anything runs. 10% of 320 GiB
+    // is 32 GiB used; at 100 MiB/s the used part takes 327 s (5 min) and the whole 320 GiB 3276 s (54 min).
     expect(result.output).toContain("32 GiB used")
-    expect(result.output).toContain("min for the used part")
-    expect(result.output).toContain("if the whole virtual size is copied")
+    expect(result.output).toContain("Move (offline copy of the whole virtual disk, nothing lost): 54 min")
+    expect(result.output).toContain("Backup and restore (restore writes the used part, drops every write since the newest backup): 5 min")
   })
 
   it("refuses when the target has no bridge the VM's network cards use, before anything stops", () => {

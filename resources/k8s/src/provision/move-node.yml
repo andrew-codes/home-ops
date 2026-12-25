@@ -294,8 +294,10 @@
         msg: >-
           Mode {{ move_mode }}. The VM {{ vm_name }} ({{ vm_id }}) is on {{ from_node }} and goes to {{ to_node }}.
           Disk {{ (disk_virtual_bytes | int) // 1073741824 }} GiB virtual, {{ (disk_used_bytes | int) // 1073741824 }} GiB used.
-          Copy at {{ link_mib_per_s }} MiB/s: {{ ((disk_used_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min
-          for the used part, {{ ((disk_virtual_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min if the whole virtual size is copied.
+          Both routes at an assumed {{ link_mib_per_s }} MiB/s, not measured:
+          Move (offline copy of the whole virtual disk, nothing lost): {{ ((disk_virtual_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min of outage.
+          Backup and restore (restore writes the used part, drops every write since the newest backup): {{ ((disk_used_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min of outage, plus the restore's own checks.
+          Move is the route built here; the restore route is the last resort.
           Cloud-init snippet {{ 'to copy' if snippet_copy_needed else 'already on the target' }}.
           Newest backup {{ (backup_list | last).volid | default('none') }}.
       when: move_mode != 'backup'
