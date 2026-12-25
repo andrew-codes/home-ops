@@ -69,7 +69,7 @@ check "Verify PR - Tests fails unless the tests job succeeded" "success" \
   '.jobs.run_tests.steps[0] | select(.run == "[ \"$TESTS\" = success ]") | .env.TESTS | select(. == "${{ needs.tests.result }}") | "success"'
 check "the only job in tests.yml with an if is the last one, and its if is always()" "verify always()" \
   '[.jobs | to_entries[] | select(.value | has("if")) | "\(.key) \(.value.if)"] | join(",")' tests_json
-check "the last job in tests.yml waits for every other job" "firstmate_vm other pve_windows_dev" \
+check "the last job in tests.yml waits for every test job" "firstmate_vm other pve_windows_dev" \
   '[.jobs.verify.needs[]] | sort | join(" ")' tests_json
 check "the test jobs run on hosted runners" "0" \
   '[.jobs | to_entries[] | select(.value."runs-on" != "ubuntu-latest")] | length' tests_json
@@ -111,8 +111,8 @@ uses='[.. | strings | scan("\\$\\{\\{.*?\\}\\}"; "s")
       | gsub("secrets\\.CODE_COV_TOKEN(?![A-Za-z0-9_-])"; "CODECOV_REF")
       | gsub("secrets\\.NX_CLOUD_ACCESS_TOKEN \\|\\| secrets\\.NX_CLOUD_READ_ONLY_TOKEN"; "NX_CLOUD_REF")
       | scan("secrets|CODECOV_REF|NX_CLOUD_REF"; "i")] | join(",")'
-check "the only Actions secrets in tests.yml are the Coverage step's Codecov token and the Nx Cloud token of the three test steps" \
-  "NX_CLOUD_REF,NX_CLOUD_REF,NX_CLOUD_REF,CODECOV_REF CODECOV_TOKEN" \
+check "the only Actions secrets in tests.yml are the Coverage step's Codecov token and the Nx Cloud token of the record and the three test steps" \
+  "NX_CLOUD_REF,NX_CLOUD_REF,NX_CLOUD_REF,NX_CLOUD_REF,CODECOV_REF CODECOV_TOKEN" \
   "[($uses), ([.jobs.other.steps[] | select(.name == \"Coverage\") | .env | to_entries[]
       | select(.value == \"\${{ secrets.CODE_COV_TOKEN }}\") | .key] | .[0] // \"missing\")] | join(\" \")" tests_json
 check "the pull request workflow names no secret and passes them to tests.yml" " inherit" \

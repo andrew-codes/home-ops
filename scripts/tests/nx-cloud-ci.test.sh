@@ -101,16 +101,38 @@ check "the pull request workflow does not name a write environment" "none" \
   '.jobs.tests.with.cache_environment // "none"' pr_json
 check "deploy-all does not name a write environment" "none" \
   '.jobs.test.with.cache_environment // "none"' all_json
-check "every test job takes its environment from the caller" "3" \
-  '[.jobs[] | select(.environment == "${{ inputs.cache_environment }}")] | length' tests_json
+check "every job that holds the Nx Cloud token takes its environment from the caller" "4 true" \
+  '[.jobs[] | select(any(.steps[]?; .env.NX_CLOUD_ACCESS_TOKEN != null)) | .environment == "${{ inputs.cache_environment }}"] | "\(length) \(all)"' tests_json
 check "no workflow but tests.yml reads a Nx Cloud token secret" "0" \
   '[.. | strings | select(test("NX_CLOUD_(ACCESS|READ)"))] | length' main_json
 check "the pull request workflow reads no Nx Cloud token secret" "0" \
   '[.. | strings | select(test("NX_CLOUD_(ACCESS|READ)"))] | length' pr_json
 check "the read-write secret is read only where the token is set" "NX_CLOUD_ACCESS_TOKEN" \
   '[.jobs[].steps[]? | select(.env != null) | .env | to_entries[] | select(.value | tostring | test("secrets.NX_CLOUD_ACCESS_TOKEN")) | .key] | unique | join(",")' tests_json
-check "the token goes only to steps that run test targets" "firstmate-vm Python tests,pve and windows-dev tests,all other tests" \
+check "the token goes only to the pipeline's record and to steps that run test targets" "Record the pipeline's first Nx Cloud run,firstmate-vm Python tests,pve and windows-dev tests,all other tests" \
   '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .name | sub("^Run "; "")] | join(",")' tests_json
+# Intent: every test task, the first one too, replays or stores its pass. Nx Cloud gives the first
+# request of a pipeline none of the pull request's cache, so a record that runs no task sends it
+# before any test job starts, and a failed or unanswered record never holds the tests back.
+check "every job that runs tests with the token waits for the pipeline's record" "3 true" \
+  '[.jobs[] | select(any(.steps[]?; .env.NX_CLOUD_ACCESS_TOKEN != null and (.name | test("^Run .* tests$")))) | (.needs // []) | (if type == "array" then . else [.] end) | index("cloud_pipeline") != null] | "\(length) \(all)"' tests_json
+check "the record may fail, and times out before its job does" "true" \
+  '.jobs.cloud_pipeline as $j | [$j.steps[] | select(.name == "Record the pipeline'"'"'s first Nx Cloud run") | (."continue-on-error" == true) and (."timeout-minutes" < $j."timeout-minutes")] | first' tests_json
+# The record step's own script runs with and without a token; a stand-in yarn, ahead on PATH,
+# records each call. An empty token, as Dependabot's and forks' runs have, makes no cloud call.
+record_run="$(jq -r '[.jobs.cloud_pipeline.steps[] | select(.name == "Record the pipeline'"'"'s first Nx Cloud run") | .run] | .[0] // ""' <<<"$tests_json")"
+mkdir -p "$scratch/bin"
+printf '#!/bin/sh\necho "$*" >>"%s/yarn-calls"\n' "$scratch" >"$scratch/bin/yarn"
+chmod +x "$scratch/bin/yarn"
+record_case() { # token
+  rm -f "$scratch/yarn-calls"
+  PATH="$scratch/bin:$PATH" NX_CLOUD_ACCESS_TOKEN="$1" bash -eo pipefail -c "$record_run" >/dev/null 2>&1
+  echo "exit $? calls $(cat "$scratch/yarn-calls" 2>/dev/null || echo none)"
+}
+record_cases="$(record_case "")|$(record_case "an-nx-cloud-token")"
+export record_cases
+check "the record calls Nx Cloud only with a token, and runs no task" \
+  "exit 0 calls none|exit 0 calls nx record -- true" 'env.record_cases' tests_json
 # Intent: only tests whose reads the trace check can see completely are cached. scripts:test reads
 # the whole repository through a scratch clone, and windows-dev's tests and pve's bounded
 # storage-guard check take too long under the trace.
@@ -125,16 +147,16 @@ check "scripts:test, windows-dev:test and pve:test/bounded resolve to uncached" 
 # Intent: a run with an empty token (Dependabot, forks) runs every test with no cache of either kind.
 # Every cacheable call keeps the skip flag and its task dependencies' normal run (excluded only
 # because the cloud-free prepare step ran them), so the audit lives in the task, not in the workflow.
-check "each token step skips the cache when the token is empty and every cacheable call carries the flag" "true" \
-  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *env -u NX_CLOUD_ACCESS_TOKEN ") | not))] | length) >= 1) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *env -u NX_CLOUD_ACCESS_TOKEN ") | not) and (test("--excludeTaskDependencies [$]skip") | not))] | length) == 0)] | all' tests_json
-check "every token step audits only when it has a token, and the audit mode is part of the cache key" "true" \
-  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | (.env.AUDIT_TEST_INPUTS == null) and (.run | contains("[ -z \"$NX_CLOUD_ACCESS_TOKEN\" ] || export AUDIT_TEST_INPUTS=1"))] | all' tests_json
+check "each test step skips the cache when the token is empty and every cacheable call carries the flag" "3 true" \
+  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null and (.name | test("^Run .* tests$"))) | .run as $r | ($r | contains("[ -n \"$NX_CLOUD_ACCESS_TOKEN\" ] || skip=\"--skip-nx-cache\"")) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *env -u NX_CLOUD_ACCESS_TOKEN ") | not))] | length) >= 1) and (([$r | split("\n")[] | select(test("yarn nx run") and (test("^ *env -u NX_CLOUD_ACCESS_TOKEN ") | not) and (test("--excludeTaskDependencies [$]skip") | not))] | length) == 0)] | "\(length) \(all)"' tests_json
+check "every test step audits only when it has a token, and the audit mode is part of the cache key" "3 true" \
+  '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null and (.name | test("^Run .* tests$"))) | (.env.AUDIT_TEST_INPUTS == null) and (.run | contains("[ -z \"$NX_CLOUD_ACCESS_TOKEN\" ] || export AUDIT_TEST_INPUTS=1"))] | "\(length) \(all)"' tests_json
 check "windows-dev's tests and pve's bounded check run cloud-free beside pve's tests and every result counts" "true" \
   '[.jobs.pve_windows_dev.steps[] | select(.name == "Run pve and windows-dev tests") | .run | (contains("env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run windows-dev:test")) and contains("wait \"$windows_dev\" || status=1") and contains("env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run pve:test/bounded") and contains("wait \"$pve_bounded\" || status=1") and contains("pve:test --excludeTaskDependencies $skip || status=1")] | first' tests_json
-# Intent: an empty token runs every test again, even where a cache holds its pass. The token steps'
+# Intent: an empty token runs every test again, even where a cache holds its pass. The test steps'
 # own skip line runs here against a cache that an ordinary run has just filled; the run between
 # them shows the cache would otherwise replay the pass.
-skip_line="$(jq -r '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .run | split("\n")[] | select(contains("skip=\"--skip-nx-cache\""))] | unique | if length == 1 then .[0] elif length == 0 then error("no token step has a skip line") else error("the token steps differ in their skip line") end' <<<"$tests_json")" || skip_line=""
+skip_line="$(jq -r '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null and (.name | test("^Run .* tests$"))) | .run | split("\n")[] | select(contains("skip=\"--skip-nx-cache\""))] | unique | if length == 1 then .[0] elif length == 0 then error("no test step has a skip line") else error("the test steps differ in their skip line") end' <<<"$tests_json")" || skip_line=""
 run_cached() { # label, then the script to run; prints hit, ran or failed
   if ! (cd "$ROOT" && NX_DAEMON=false NX_NO_CLOUD=true NX_CACHE_DIRECTORY="$scratch/cache" NX_CLOUD_ACCESS_TOKEN="" AUDIT_TEST_INPUTS="" \
     bash -c "$2" >"$scratch/$1.txt" 2>&1); then
@@ -143,7 +165,7 @@ run_cached() { # label, then the script to run; prints hit, ran or failed
   elif grep -q "1/1 hit\|read the output from the cache" "$scratch/$1.txt"; then echo hit; else echo ran; fi
 }
 if [ -z "$skip_line" ]; then
-  echo "FAIL  the token steps hold no single skip line to run"
+  echo "FAIL  the test steps hold no single skip line to run"
   failures=$((failures + 1))
 else
   one="yarn nx run string-utils:test --excludeTaskDependencies --output-style=static"
