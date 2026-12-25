@@ -27,36 +27,45 @@ if [ -z "$dump" ] || [ ! -f "$dump" ]; then
 fi
 dump="$(cd "$(dirname "$dump")" && pwd -P)/$(basename "$dump")"
 
-name="ha-restore-check-$$"
-cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; }
-trap cleanup EXIT
-
 echo "Restoring $dump into a scratch $IMAGE"
-docker run -d --name "$name" -e POSTGRES_PASSWORD=restore-check \
-  -e POSTGRES_DB=homeassistant -v "$dump:/restore.dump:ro" "$IMAGE" >/dev/null
+# The whole check runs inside the container, so Docker removes the container and the restored database in it (--rm)
+# once the check is over, however this script ended. A signal such as Ctrl-C has to reach every process in there
+# (--init and TINI_KILL_PROCESS_GROUP), or the check runs on until pg_restore finishes. kill -9 reaches only the
+# docker client: the container then finishes its check first.
+# The image declares a volume for its database, and Docker keeps a volume when Docker itself is killed. So the
+# database goes elsewhere in the container (PGDATA), and an empty tmpfs takes the volume's place.
+# shellcheck disable=SC2016  # the container's shell expands this
+exec docker run --rm --init -e TINI_KILL_PROCESS_GROUP=1 --name "ha-restore-check-$$" \
+  --mount type=tmpfs,dst=/var/lib/postgresql -e PGDATA=/restored \
+  -e POSTGRES_PASSWORD=restore-check -e POSTGRES_DB=homeassistant \
+  -e DUMP="$dump" -e MIN_STATES_ROWS="$MIN_STATES_ROWS" \
+  -v "$dump:/restore.dump:ro" "$IMAGE" sh -euc '
+  docker-entrypoint.sh postgres >/dev/null 2>&1 &
 
-# The image restarts the server once after its init, so wait for a query to work.
-ready=""
-for _ in $(seq 1 60); do
-  if docker exec "$name" psql -U postgres -d homeassistant -Atc 'select 1' >/dev/null 2>&1; then
-    ready=1
-    break
+  # The image restarts the server once after its init, and until then the server answers on its socket only. So
+  # wait for a query over TCP to work.
+  export PGHOST=127.0.0.1 PGUSER=postgres PGDATABASE=homeassistant
+  query() { psql -Atc "$1"; }
+  ready=""
+  for _ in $(seq 1 60); do
+    if query "select 1" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  [ -n "$ready" ] || { echo "FAIL: scratch PostgreSQL did not start" >&2; exit 1; }
+
+  pg_restore -d homeassistant --no-owner --exit-on-error /restore.dump
+
+  tables="$(query "select count(*) from information_schema.tables where table_schema = current_schema()")"
+  states="$(query "select count(*) from states")"
+  events="$(query "select count(*) from events")"
+  echo "public tables: $tables, states rows: $states, events rows: $events"
+
+  if [ "$tables" -lt 1 ] || [ "$states" -lt "$MIN_STATES_ROWS" ]; then
+    echo "FAIL: the restored database looks empty" >&2
+    exit 1
   fi
-  sleep 2
-done
-[ -n "$ready" ] || { echo "FAIL: scratch PostgreSQL did not start" >&2; exit 1; }
-
-docker exec "$name" pg_restore -U postgres -d homeassistant --no-owner --exit-on-error /restore.dump
-
-query() { docker exec "$name" psql -U postgres -d homeassistant -Atc "$1"; }
-
-tables="$(query "select count(*) from information_schema.tables where table_schema = 'public'")"
-states="$(query 'select count(*) from states')"
-events="$(query 'select count(*) from events')"
-echo "public tables: $tables, states rows: $states, events rows: $events"
-
-if [ "$tables" -lt 1 ] || [ "$states" -lt "$MIN_STATES_ROWS" ]; then
-  echo "FAIL: the restored database looks empty" >&2
-  exit 1
-fi
-echo "PASS: $dump restores and holds recorder data"
+  echo "PASS: $DUMP restores and holds recorder data"
+'
