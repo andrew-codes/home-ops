@@ -117,7 +117,7 @@ const run = async (
     )
     if (destructive.length > 0) {
       throw new Error(
-        `The plan would delete or replace ${destructive.map(({ address }) => address).join(", ")}. Nothing was applied. To rebuild the VM, run resource-windows-ci:destroy first.`,
+        `The plan would delete or replace ${destructive.map(({ address }) => address).join(", ")}. Nothing was applied. To rebuild the VM, run \`yarn nx run resource-windows-ci:destroy\` first.`,
       )
     }
     await terraform.applyPlan(plan, vars, provisionDir, terraformDataDir)
