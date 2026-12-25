@@ -69,7 +69,7 @@ const withGuest = async <T>(
           ip,
           22,
           sshWaitMs,
-          `${vmName} (${ip}) does not answer on port 22 ${sshWaitMs / 1000}s after the run started. Run \`nx run firstmate-vm:provision\` first, or check the VM in the Proxmox console.`,
+          `${vmName} (${ip}) does not answer on port 22 ${sshWaitMs / 1000}s after the run started. Run \`yarn nx run firstmate-vm:provision\` first, or check the VM in the Proxmox console.`,
         )
         identity = await select(login)
         if (!identity.found) {

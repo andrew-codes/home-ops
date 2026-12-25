@@ -79,7 +79,7 @@ need_cmd "$KUBECTL"
 cable_gate() {
   if [ "${STORAGE_LINKS_CABLED:-}" != confirmed ]; then
     printf 'PAUSED: the storage cables are not confirmed. Plug the NAS NIC 2 and the pve-next spare port in,\n' >&2
-    printf 'check the link (nx run truenas:storage-verify, nx run pve:verify-storage), then run this with\n' >&2
+    printf 'check the link (yarn nx run truenas:storage-verify, yarn nx run pve:verify-storage), then run this with\n' >&2
     printf 'STORAGE_LINKS_CABLED=confirmed. Nothing was changed.\n' >&2
     exit 2
   fi
@@ -165,7 +165,7 @@ phase_verify() {
   bad="$(k get pods -A --field-selector 'status.phase!=Running,status.phase!=Succeeded' --no-headers 2>/dev/null | grep -c .)"
   [ "${bad:-0}" = 0 ] && pass "no pod is stuck outside Running or Succeeded" || fail "$bad pod(s) are not Running or Succeeded"
   if [ "$FAILED" = 0 ]; then
-    echo "PASS: every iSCSI attachment uses $STORAGE_PORTAL. Next: TRUENAS_ISCSI_PATH=storage ... nx run truenas:deploy, then nx run truenas:storage-verify"
+    echo "PASS: every iSCSI attachment uses $STORAGE_PORTAL. Next: TRUENAS_ISCSI_PATH=storage ... yarn nx run truenas:deploy, then yarn nx run truenas:storage-verify"
   else
     echo "FAIL: some attachments still use the old portal. Do not remove it from TrueNAS yet." >&2
     exit 1
@@ -190,7 +190,7 @@ phase_preflight() {
   total="$(k -n "$CSI_NS" get pods --no-headers 2>/dev/null | wc -l | tr -d ' ')"
   [ "${total:-0}" -gt 0 ] && [ "${bad:-1}" = 0 ] && pass "all $total truenas-csi pods are ready" || fail "truenas-csi pods are missing or not ready"
 
-  node_reaches "$STORAGE_PORTAL" && pass "$NODE reaches $STORAGE_PORTAL" || fail "$NODE does not reach $STORAGE_PORTAL (cable, VLAN, NAS address: nx run truenas:storage-verify)"
+  node_reaches "$STORAGE_PORTAL" && pass "$NODE reaches $STORAGE_PORTAL" || fail "$NODE does not reach $STORAGE_PORTAL (cable, VLAN, NAS address: yarn nx run truenas:storage-verify)"
   node_reaches "$OLD_PORTAL" && pass "$NODE still reaches $OLD_PORTAL (the old path stays up until the end)" || fail "$NODE does not reach $OLD_PORTAL: running volumes would lose their session"
 
   if [ -n "${TRUENAS_SSH:-}" ]; then
@@ -198,9 +198,9 @@ phase_preflight() {
     ips="$(ssh "$TRUENAS_SSH" "midclt call iscsi.portal.query" 2>/dev/null)"
     printf '%s' "$ips" | grep -q "${STORAGE_PORTAL%:*}" && printf '%s' "$ips" | grep -q "${OLD_PORTAL%:*}" &&
       pass "the TrueNAS portal listens on both addresses" ||
-      fail "the TrueNAS portal does not listen on both addresses (TRUENAS_ISCSI_PATH=both ... nx run truenas:deploy)"
+      fail "the TrueNAS portal does not listen on both addresses (TRUENAS_ISCSI_PATH=both ... yarn nx run truenas:deploy)"
   else
-    skip "TRUENAS_SSH is not set: the portal's listen list on TrueNAS is not checked here (nx run truenas:storage-verify checks it)"
+    skip "TRUENAS_SSH is not set: the portal's listen list on TrueNAS is not checked here (yarn nx run truenas:storage-verify checks it)"
   fi
 
   local u

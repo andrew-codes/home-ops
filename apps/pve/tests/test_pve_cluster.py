@@ -399,7 +399,7 @@ class ClusterProblemTests(unittest.TestCase):
     def test_a_dhcp_address_without_a_reservation_is_refused(self):
         (problem,) = self.problems(reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}})
         self.assertIn("no DHCP reservation", problem)
-        self.assertIn("unifi:node-address-apply", problem)
+        self.assertIn("Run yarn nx run unifi:node-address-apply.", problem)
 
     def test_a_reservation_for_another_mac_is_refused(self):
         (problem,) = self.problems(reservations={"192.0.2.5": {"macs": ["aa:bb:cc:00:00:01"]}, "192.0.2.6": {"macs": ["aa:bb:cc:00:00:99"]}})

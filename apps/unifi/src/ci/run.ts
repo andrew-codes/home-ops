@@ -168,7 +168,9 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   const failures = verifyCi(written, sources, node).filter((check) => !check.ok)
   if (failures.length > 0) {
     printChecks(failures, out)
-    out("The run did not pass. Fix what failed, then run ci-verify.")
+    out(
+      "The run did not pass. Fix what failed, then run yarn nx run unifi:ci-verify.",
+    )
     return false
   }
   out("Done. Check it with: yarn nx run unifi:ci-verify.")

@@ -30,7 +30,7 @@ tests:
               host: second-node
             exp_annotations:
               summary: "Proxmox host second-node is not reporting its NVMe drive health"
-              description: "The NVMe health timer on second-node, a node named in the sealed secret pve-expected-nodes, has not pushed for 25 minutes, or never has, so a failing drive on that host would go unnoticed. Its timer may never have been set up, or it stopped: on the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `deploy-observability` with its PVE_NODE to set it up or put it back."
+              description: "The NVMe health timer on second-node, a node named in the sealed secret pve-expected-nodes, has not pushed for 25 minutes, or never has, so a failing drive on that host would go unnoticed. Its timer may never have been set up, or it stopped: on the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `PVE_NODE=<its 1Password item> OP_VAULT=home-ops yarn nx run pve:deploy-observability` to set it up or put it back."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
       - eval_time: 20m
         alertname: PVEExpectedNodeMetricsMissing
@@ -40,7 +40,7 @@ tests:
               host: second-node
             exp_annotations:
               summary: "Proxmox node second-node is not reporting metrics"
-              description: "No host metrics have arrived from the Proxmox metric stream for second-node, a node named in the sealed secret pve-expected-nodes, for 10 minutes. It may never have been set up (run `deploy-metrics` with its PVE_NODE), be down, or have lost the InfluxDB metric server entry of its cluster."
+              description: "No host metrics have arrived from the Proxmox metric stream for second-node, a node named in the sealed secret pve-expected-nodes, for 10 minutes. It may never have been set up (run `PVE_NODE=<its 1Password item> OP_VAULT=home-ops yarn nx run pve:deploy-metrics`), be down, or have lost the InfluxDB metric server entry of its cluster."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
 
   - name: a named node whose NVMe timer stopped fires while it still reports and pve-next keeps pushing
@@ -65,7 +65,7 @@ tests:
               host: second-node
             exp_annotations:
               summary: "Proxmox host second-node is not reporting its NVMe drive health"
-              description: "The NVMe health timer on second-node, a node named in the sealed secret pve-expected-nodes, has not pushed for 25 minutes, or never has, so a failing drive on that host would go unnoticed. Its timer may never have been set up, or it stopped: on the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `deploy-observability` with its PVE_NODE to set it up or put it back."
+              description: "The NVMe health timer on second-node, a node named in the sealed secret pve-expected-nodes, has not pushed for 25 minutes, or never has, so a failing drive on that host would go unnoticed. Its timer may never have been set up, or it stopped: on the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `PVE_NODE=<its 1Password item> OP_VAULT=home-ops yarn nx run pve:deploy-observability` to set it up or put it back."
               dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
       - eval_time: 35m
         alertname: PVEExpectedNodeMetricsMissing

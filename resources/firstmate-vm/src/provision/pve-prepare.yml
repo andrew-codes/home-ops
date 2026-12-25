@@ -66,7 +66,7 @@
           - admin_username | length > 0
           - ssh_public_keys is defined
           - ssh_public_keys | length > 0
-        fail_msg: template_id, admin_username and ssh_public_keys are required (nx run firstmate-vm:provision passes them).
+        fail_msg: template_id, admin_username and ssh_public_keys are required (yarn nx run firstmate-vm:provision passes them).
         quiet: true
 
     - name: Require the keyring password
@@ -74,7 +74,7 @@
         that:
           - keyring_password_base64 is defined
           - keyring_password_base64 | length > 0
-        fail_msg: keyring_password_base64 is required (nx run firstmate-vm:provision passes it).
+        fail_msg: keyring_password_base64 is required (yarn nx run firstmate-vm:provision passes it).
         quiet: true
       no_log: true
 

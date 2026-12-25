@@ -166,7 +166,9 @@ describe("provision", () => {
     async (actions) => {
       jest.mocked(terraform.plan).mockResolvedValue(planOf(...actions))
 
-      await expect(create()).rejects.toThrow("Nothing was applied")
+      await expect(create()).rejects.toThrow(
+        "Nothing was applied. To rebuild the VM, run `yarn nx run resource-windows-ci:destroy` first.",
+      )
 
       expect(terraform.applyPlan).not.toHaveBeenCalled()
     },

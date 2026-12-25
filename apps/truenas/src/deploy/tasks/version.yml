@@ -24,6 +24,6 @@
     fail_msg: >-
       This play needs TrueNAS {{ truenas_deploy_min_version }} or later and the
       host reports "{{ truenas_deploy_version_raw.stdout | trim }}". Upgrade it
-      with `nx run truenas:upgrade`, or reinstall 27.0 and restore the
+      with `yarn nx run truenas:upgrade`, or reinstall 27.0 and restore the
       configuration (README, Reinstalling TrueNAS on 27.0).
     success_msg: "TrueNAS {{ truenas_deploy_version }}"

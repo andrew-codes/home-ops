@@ -89,7 +89,7 @@ const run = async (
     async (firstLogin) => {
       if (Object.keys(firstLogin.secretVars).length > 0) {
         throw new Error(
-          "pve-next does not accept an operator key yet. Deploy it first (nx run pve:deploy).",
+          "pve-next does not accept an operator key yet. Deploy it first (yarn nx run pve:deploy).",
         )
       }
       await checkCluster(first, second, secondHostKey, firstLogin, rootPassword)
@@ -119,7 +119,7 @@ const run = async (
         // password has not been deployed, and a deploy comes first.
         if (Object.keys(secondLogin.secretVars).length > 0) {
           throw new Error(
-            `${item} does not accept an operator key yet. Deploy it first (nx run pve:deploy).`,
+            `${item} does not accept an operator key yet. Deploy it first (yarn nx run pve:deploy).`,
           )
         }
         // The playbook's first task sets each node's login on that node (add_host), so a task

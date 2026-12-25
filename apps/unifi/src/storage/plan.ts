@@ -165,7 +165,7 @@ const buildPlan = (
 
   if (targets.length === 0) {
     portsHeld.push(
-      "No ports are listed in apps/unifi/src/storage/ports.json. Port assignment is skipped. Run `nx run unifi:probe`, pick the free ports, then fill the file in.",
+      "No ports are listed in apps/unifi/src/storage/ports.json. Port assignment is skipped. Run `yarn nx run unifi:probe`, pick the free ports, then fill the file in.",
     )
   } else if (!options.cabled) {
     portsHeld.push(

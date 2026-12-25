@@ -123,7 +123,7 @@ const run = async (
   })
 
   logger.info(
-    "Deploy finished. Run `nx run firstmate-vm:verify` for PASS/FAIL, then see the README for what is left to do by hand (secrets in ~/.env, twg login, Infinitary sign-in).",
+    "Deploy finished. Run `yarn nx run firstmate-vm:verify` for PASS/FAIL, then see the README for what is left to do by hand (secrets in ~/.env, twg login, Infinitary sign-in).",
   )
   if (!phoneKeyField) {
     logger.warn(

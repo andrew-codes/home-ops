@@ -168,7 +168,7 @@ def _address_problems(label, bridge, host, reservations):
             problems.append("%s has the address %s from DHCP, not the address in its 1Password item." % (label, bridge["address"]))
         macs = (reservations.get(host) or {}).get("macs") or []
         if not macs:
-            problems.append("The router has no DHCP reservation of the address in %s's 1Password item. Run unifi:node-address-apply." % label)
+            problems.append("The router has no DHCP reservation of the address in %s's 1Password item. Run yarn nx run unifi:node-address-apply." % label)
         elif len(macs) != 1:
             problems.append("The router holds the address in %s's 1Password item for %d machines, so the reservation is ambiguous." % (label, len(macs)))
         elif not bridge["mac"]:

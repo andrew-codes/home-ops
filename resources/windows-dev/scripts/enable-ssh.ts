@@ -41,7 +41,9 @@ const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   await ensureSshServer(configurationApi)
-  logger.info("sshd listens in windows-dev. Run `nx run windows-dev:deploy`.")
+  logger.info(
+    "sshd listens in windows-dev. Run `yarn nx run windows-dev:deploy`.",
+  )
 }
 
 export { ensureSshServer }

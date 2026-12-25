@@ -38,7 +38,7 @@ spec:
             severity: warning
           annotations:
             summary: "TrueNAS pool and disk health is not being reported"
-            description: "TrueNAS is reporting performance metrics, but its health cron job has not pushed for 15 minutes. A degraded pool or a failing disk would go unnoticed. Check that the 'Report ZFS pool and SMART health' cron job exists and is enabled in the TrueNAS UI (System, Advanced Settings, Cron Jobs), run it by hand, and run `nx run truenas:deploy` to put it back."
+            description: "TrueNAS is reporting performance metrics, but its health cron job has not pushed for 15 minutes. A degraded pool or a failing disk would go unnoticed. Check that the 'Report ZFS pool and SMART health' cron job exists and is enabled in the TrueNAS UI (System, Advanced Settings, Cron Jobs), run it by hand, and run `yarn nx run truenas:deploy` to put it back."
             dashboard_url: https://grafana.smith-simms.family/dashboards?query=TrueNAS
         # source is disks (disk.query), pool (pool.query), boot_pool
         # (boot.get_state), tasks_cloudsync, tasks_replication, tasks_snapshot,

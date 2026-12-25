@@ -863,7 +863,7 @@ const buildPlan = (
   const portsHeld: string[] = []
   if (ports.length === 0) {
     portsHeld.push(
-      "No port is listed in apps/unifi/src/runner/ports.json. Port assignment is skipped. Run `nx run unifi:runner-probe`, pick the Mac's port, then fill the file in.",
+      "No port is listed in apps/unifi/src/runner/ports.json. Port assignment is skipped. Run `yarn nx run unifi:runner-probe`, pick the Mac's port, then fill the file in.",
     )
   } else if (!options.cabled) {
     portsHeld.push(

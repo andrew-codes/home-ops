@@ -85,7 +85,7 @@
       {{ 'STORAGE_LINKS_CABLED is not confirmed' if not (truenas_links_cabled | bool)
          else truenas_storage_nic ~ ' has no link' }}.
       With the cables in, set STORAGE_LINKS_CABLED=confirmed, and check the link with
-      `nx run truenas:storage-verify`.
+      `yarn nx run truenas:storage-verify`.
   when:
     - truenas_iscsi_path != 'mgmt'
     - truenas_iscsi_targets_open | length + truenas_iscsi_portals_open | length > 0

@@ -82,7 +82,7 @@ const knownVersion = (info: SysInfo): boolean =>
 const assertKnownVersion = (info: SysInfo): void => {
   if (!knownVersion(info)) {
     throw new Error(
-      `Network application ${info.version} is not one this was written for (${KNOWN_MAJOR_VERSIONS.join(", ")}x). Run nx run unifi:probe and check the payloads before writing.`,
+      `Network application ${info.version} is not one this was written for (${KNOWN_MAJOR_VERSIONS.join(", ")}x). Run yarn nx run unifi:probe and check the payloads before writing.`,
     )
   }
 }
@@ -240,7 +240,7 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     return false
   }
   out(
-    `Done. Check it with: nx run unifi:runner-verify (${CABLE_ENV} is ${linkCabled(env) ? "confirmed" : "not confirmed"}).`,
+    `Done. Check it with: yarn nx run unifi:runner-verify (${CABLE_ENV} is ${linkCabled(env) ? "confirmed" : "not confirmed"}).`,
   )
   return true
 }

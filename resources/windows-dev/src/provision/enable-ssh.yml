@@ -209,4 +209,4 @@
 
     - name: Say what to do next
       ansible.builtin.debug:
-        msg: Run `nx run windows-dev:deploy`.
+        msg: Run `yarn nx run windows-dev:deploy`.
