@@ -248,12 +248,18 @@
       become: false
       check_mode: false
 
+    # After an update systemd waits 10 seconds before it starts the app again, and the service is
+    # not active in that time, so is-active is asked again for a minute. Waiting does not change
+    # whether the service is enabled.
     - name: Ask the admin's user manager about Infinitary's boot service
       ansible.builtin.command: "systemctl --user {{ item }} {{ infinitary_service }}"
       loop:
         - is-enabled
         - is-active
       register: infinitary_service_checks
+      until: item == 'is-enabled' or infinitary_service_checks.rc | default(1) == 0
+      retries: 6
+      delay: "{{ infinitary_status_delay | default(10) }}"
       become: false
       changed_when: false
       failed_when: false
