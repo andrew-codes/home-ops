@@ -29,7 +29,7 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
           "terraform -chdir=src/provision fmt -check"
         ],
         "parallel": false,

@@ -8,17 +8,17 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "ansible-playbook --syntax-check src/deploy/index.yml",
-          "ansible-playbook --syntax-check src/deploy/gpu-passthrough.yml",
-          "ansible-playbook --syntax-check src/deploy/gpu-verify.yml",
-          "ansible-playbook --syntax-check src/deploy/storage-bridge.yml",
-          "ansible-playbook --syntax-check src/deploy/storage-verify.yml",
-          "ansible-playbook --syntax-check src/deploy/storage-probe.yml",
-          "ansible-playbook --syntax-check src/deploy/storage-guard.yml",
-          "ansible-playbook --syntax-check src/deploy/metrics.yml",
-          "ansible-playbook --syntax-check src/deploy/observability.yml",
-          "ansible-playbook --syntax-check src/deploy/guest-observability.yml",
-          "ansible-playbook --syntax-check src/deploy/cluster.yml -i a,b, -e cluster_first_host=a -e cluster_new_host=b"
+          "ansible-playbook --syntax-check src/deploy/index.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/gpu-passthrough.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/gpu-verify.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/storage-bridge.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/storage-verify.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/storage-probe.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/storage-guard.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/metrics.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/observability.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/guest-observability.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/cluster.yml -i a,b, -e cluster_first_host=a -e cluster_new_host=b </dev/null"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"

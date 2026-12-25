@@ -62,12 +62,12 @@
       ],
       "options": {
         "commands": [
-          "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/provision/provision.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale-update.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/kernel-limits.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/provision.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale-update.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/kernel-limits.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null",
           "terraform -chdir=src/provision fmt -check"
         ],
         "parallel": false,
