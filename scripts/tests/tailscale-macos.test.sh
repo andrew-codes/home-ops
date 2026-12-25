@@ -224,12 +224,19 @@ printf '%s\n' 1.104.7 > "$work/app-version"
 export CLI=current CASK=yes RECEIPT=1.104.7
 unset CLI_ERROR
 rm -rf "$work/Tailscale.app/Contents/_MASReceipt"
+# A healthy status keeps the daemon read from failing every run, so a cask failure is the only reason to stop.
+export STATUS_JSON='{"Version":"1.104.7","BackendState":"Running"}'
 for bad_cask in 'not json' '{"casks":[{"token":"tailscale-app","installed":"1.104.7"}]}'; do
   : > "$work/actions"
   if CASK_JSON="$bad_cask" bash "$work/update.sh" > "$work/cask-error" 2>&1; then exit 1; fi
   grep -Fq "Homebrew's Tailscale cask answer has no version" "$work/cask-error"
   [ ! -s "$work/actions" ]
 done
+: > "$work/actions"
+if CASK_JSON='{"casks":[{"token":"tailscale-app","version":"1.106.7"}]}' bash "$work/update.sh" > "$work/cask-error" 2>&1; then exit 1; fi
+grep -Fq "Homebrew's Tailscale cask answer has no installed receipt" "$work/cask-error"
+[ ! -s "$work/actions" ]
+unset STATUS_JSON
 # With no jq on the PATH the updater must say so and stop before Homebrew runs. The stand-ins
 # need a bash beside them, or the brew stub never runs and an unguarded call would go unseen.
 nojq="$work/nojq"
@@ -266,4 +273,26 @@ SECONDS=0
 TAILSCALE_STATUS_TIMEOUT=1 bash "$work/update.sh" > "$work/hang-out" 2>&1 || { cat "$work/hang-out"; exit 1; }
 [ "$SECONDS" -lt 15 ]
 grep -Fq 'Unable to read the running Tailscale daemon.' "$work/hang-out"
+# The second Mac's setup step hands jq to the updater through nix_tool. This runs that step's own
+# line, with a nix_tool that answers as the real one does: jq as two store paths, jq.bin as one.
+handoff="$work/handoff"
+mkdir -p "$handoff/apps/dorri-mbp/src" "$handoff/scripts/macos" "$handoff/nix/jq-bin/bin"
+printf '#!/usr/bin/env bash\ncommand -v jq > "%s/found-jq"\n' "$handoff" > "$handoff/scripts/macos/tailscale-update.sh"
+chmod +x "$handoff/scripts/macos/tailscale-update.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$handoff/nix/jq-bin/bin/jq"
+chmod +x "$handoff/nix/jq-bin/bin/jq"
+awk '/^jq_bin_dir=/{f=1} f{print} f&&/^PATH=/{exit}' "$root/apps/dorri-mbp/src/setup.sh" > "$handoff/step.sh"
+(
+  # shellcheck disable=SC2329 # the sourced step calls it; shellcheck cannot follow that call
+  nix_tool() {
+    case "$1" in
+      jq) printf '%s\n' "$handoff/nix/jq-store" "$handoff/nix/jq-man-store" ;;
+      jq.bin) printf '%s\n' "$handoff/nix/jq-bin" ;;
+    esac
+  }
+  export SCRIPT_DIR="$handoff/apps/dorri-mbp/src"
+  # shellcheck source=/dev/null
+  . "$handoff/step.sh"
+)
+[ "$(cat "$handoff/found-jq")" = "$handoff/nix/jq-bin/bin/jq" ]
 echo 'Tailscale channel checks passed (nine version combinations, Store update and rerun, bad JSON, missing jq, and error paths).'
