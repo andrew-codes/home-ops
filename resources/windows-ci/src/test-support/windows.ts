@@ -42,7 +42,7 @@ const standIns = path.join(__dirname, "windows.ps1")
 const hasPwsh =
   spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"]).status === 0
 
-// ansible.windows.win_updates, which only records that updates were asked for.
+// ansible.windows.win_updates, which records that updates were asked for.
 const winUpdates = `#!/usr/bin/python
 import os
 from ansible.module_utils.basic import AnsibleModule
@@ -51,6 +51,8 @@ module = AnsibleModule(argument_spec=dict(
     category_names=dict(type="list"), reboot=dict(type="bool"), reboot_timeout=dict(type="int")))
 with open(os.path.join(os.environ["STUB_ROOT"], "calls"), "a") as f:
     f.write("win_updates %s reboot=%s\\n" % (",".join(module.params["category_names"]), module.params["reboot"]))
+if os.environ.get("STUB_UPDATES_FAIL"):
+    module.fail_json(msg="stand-in: Windows Update failed")
 module.exit_json(changed=True)
 `
 
@@ -64,7 +66,17 @@ type Guest = {
   rdpDenied?: number
   goVersion?: string | null
   runnerHash?: string
+  /** The SHA-256 go.dev lists for its installer. */
+  goHash?: string
+  /** false when winget cannot open its sources. */
+  wingetSources?: boolean
+  /** The exit code of `winget upgrade`. */
+  wingetUpgradeExit?: number
+  updatesFail?: boolean
 }
+
+/** The SHA-256 of what the stand-in Invoke-WebRequest downloads. */
+const downloadHash = createHash("sha256").update("zip").digest("hex")
 
 const tool = (file: string, script: string) => {
   fs.mkdirSync(path.dirname(file), { recursive: true })
@@ -80,7 +92,11 @@ const windowsGuest = ({
   services = [],
   rdpDenied = 1,
   goVersion = "1.25.5",
-  runnerHash = createHash("sha256").update("zip").digest("hex"),
+  runnerHash = downloadHash,
+  goHash = downloadHash,
+  wingetSources = true,
+  wingetUpgradeExit = 0,
+  updatesFail = false,
 }: Guest = {}) => {
   const root = temporaryDirectory()
   const programFiles = path.join(root, "Program Files")
@@ -96,7 +112,14 @@ const windowsGuest = ({
       `echo go version go${goVersion} windows/amd64`,
     )
   }
-  tool(path.join(root, "winget"), `echo "$@" >> '${root}/calls'`)
+  tool(
+    path.join(root, "winget"),
+    `echo "$@" >> '${root}/calls'
+case "$1" in
+  source) exit ${wingetSources ? 0 : 1} ;;
+  upgrade) exit ${wingetUpgradeExit} ;;
+esac`,
+  )
   const unattend = path.join(root, "Windows/Panther/unattend.xml")
   fs.mkdirSync(path.dirname(unattend), { recursive: true })
   fs.writeFileSync(unattend, "<Password/>")
@@ -124,7 +147,13 @@ const windowsGuest = ({
     root,
     unattend,
     runnerRoot: path.join(root, "actions-runner/control4-drivers"),
-    env: { STUB_ROOT: root, STAND_INS: standIns, STUB_SHA: runnerHash },
+    env: {
+      STUB_ROOT: root,
+      STAND_INS: standIns,
+      STUB_SHA: runnerHash,
+      STUB_GO_SHA: goHash,
+      STUB_UPDATES_FAIL: updatesFail ? "yes" : "",
+    },
     state: () => JSON.parse(fs.readFileSync(stateFile, "utf8")),
     calls: () => {
       const file = path.join(root, "calls")

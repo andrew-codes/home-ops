@@ -9,4 +9,4 @@ export TF_DATA_DIR
 trap 'rm -rf "$TF_DATA_DIR"' EXIT
 terraform init -backend=false -input=false >/dev/null
 terraform validate
-terraform test
+terraform test "$@"

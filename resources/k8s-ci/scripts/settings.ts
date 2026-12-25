@@ -21,38 +21,48 @@ import {
 
 const hostnamePattern = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
 
-/** What `provision` and `destroy` need from 1Password. */
-const loadSettings = async (
-  configurationApi: ConfigurationApi<Configuration>,
-) => {
+/** The second node: its Proxmox name and the address Ansible connects to. */
+const loadNode = async (configurationApi: ConfigurationApi<Configuration>) => {
   const nodeName = await requireConfig(configurationApi, "pve-node-2/hostname")
   if (
     !hostnamePattern.test(nodeName) ||
     nodeName.toLowerCase() === clusterNodeName
   ) {
     throw new Error(
-      `The hostname field of the pve-node-2 item must be the new node's own host name, not ${clusterNodeName}'s.`,
+      `The hostname field of the pve-node-2 item must be the second node's own host name, not ${clusterNodeName}'s.`,
     )
   }
   return {
     nodeName,
     nodeHost: await requireConfig(configurationApi, "pve-node-2/host"),
-    pveHost: await requireConfig(configurationApi, "pve-next/host"),
-    pmPassword: await requireConfig(configurationApi, "pve-next/password", {
-      verbatim: true,
-    }),
-    sshPublicKeys: parseSshPublicKeyFields([
-      {
-        field: "proxmox/ssh-key/public",
-        value: await requireConfig(configurationApi, "proxmox/ssh-key/public"),
-      },
-      {
-        field: "dev/ssh-key/public",
-        value: await requireConfig(configurationApi, "dev/ssh-key/public"),
-      },
-    ]),
   }
 }
+
+/** The Proxmox API, which Terraform reaches on pve-next. */
+const loadApi = async (configurationApi: ConfigurationApi<Configuration>) => ({
+  pveHost: await requireConfig(configurationApi, "pve-next/host"),
+  pmPassword: await requireConfig(configurationApi, "pve-next/password", {
+    verbatim: true,
+  }),
+})
+
+/** What `provision` and `destroy` need from 1Password. */
+const loadSettings = async (
+  configurationApi: ConfigurationApi<Configuration>,
+) => ({
+  ...(await loadNode(configurationApi)),
+  ...(await loadApi(configurationApi)),
+  sshPublicKeys: parseSshPublicKeyFields([
+    {
+      field: "proxmox/ssh-key/public",
+      value: await requireConfig(configurationApi, "proxmox/ssh-key/public"),
+    },
+    {
+      field: "dev/ssh-key/public",
+      value: await requireConfig(configurationApi, "dev/ssh-key/public"),
+    },
+  ]),
+})
 
 type Settings = Awaited<ReturnType<typeof loadSettings>>
 
@@ -84,5 +94,5 @@ const terraformVars = (
   startupOrder,
 })
 
-export { loadSettings, terraformVars }
+export { loadApi, loadNode, loadSettings, terraformVars }
 export type { Settings }

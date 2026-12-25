@@ -41,6 +41,10 @@ elif tool == "qm":
     elif verb in ("shutdown", "rollback"):
         state["status"] = "stopped"
     elif args[:2] == ["guest", "exec"]:
+        # Proxmox refuses the call for a VM whose guest agent is off.
+        if not state.get("agent", True):
+            sys.stderr.write("No QEMU guest agent configured")
+            sys.exit(255)
         print(json.dumps({"exitcode": 0, "out-data": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGuest windows-ci\\r\\n"}))
 elif tool == "xorriso":
     open(args[args.index("-o") + 1], "w").write("iso")
@@ -51,6 +55,8 @@ with open(os.environ["STANDIN_STATE"], "w") as f:
 type State = {
   status?: string
   snapshots?: string[]
+  /** false for a VM whose guest agent setting is off. */
+  agent?: boolean
   answers?: Record<string, unknown>
   /** Command lines starting with one of these exit 1. */
   fail?: string[]

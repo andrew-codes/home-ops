@@ -1,7 +1,7 @@
 /**
- * The network of the CI cluster's one VM on the new Proxmox node. A routed
- * VLAN with its own zone: CI reaches the internet and nothing at home. The VM
- * has a static address and uses public DNS, so there is no DHCP and nothing on
+ * The network of the CI VMs on the new Proxmox node (resources/k8s-ci and
+ * resources/windows-ci). A routed VLAN with its own zone: CI reaches the internet
+ * and nothing at home. The VMs have static addresses and use public DNS, so there is no DHCP and nothing on
  * the router is open to it.
  */
 const CI = {

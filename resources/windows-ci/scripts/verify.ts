@@ -1,4 +1,4 @@
-import { runPlaybook } from "@ha/ansible"
+import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
@@ -24,6 +24,7 @@ const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   const { nodeName, nodeHost } = await loadNode(configurationApi)
+  ensureCollection("ansible.windows")
   await runPlaybook(path.join(deploymentDir, "verify-node.yml"), [nodeHost], {
     pve_node: nodeName,
     vm_id: vmId,

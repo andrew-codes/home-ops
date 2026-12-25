@@ -39,6 +39,7 @@
           $Ansible.Changed = $false
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           $refresh = $Update -eq 'yes'
           if (Install-Go -Minimum $Minimum -WingetId $GoId -Update:$refresh) { $Ansible.Changed = $true }
           if ($refresh) { Update-WingetPackage -Winget (Find-Winget) -Id $GitId }

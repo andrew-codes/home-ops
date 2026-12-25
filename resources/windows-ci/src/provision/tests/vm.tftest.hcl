@@ -69,8 +69,8 @@ run "installing_vm" {
     error_message = "The three install media must be attached."
   }
   assert {
-    condition     = proxmox_vm_qemu.windows_ci.agent == 0
-    error_message = "provision tells an unfinished install from the agent setting."
+    condition     = proxmox_vm_qemu.windows_ci.agent == 1 && proxmox_vm_qemu.windows_ci.boot == "order=scsi0;sata0"
+    error_message = "The install is waited for through the guest agent, and the boot order marks it unfinished."
   }
 }
 

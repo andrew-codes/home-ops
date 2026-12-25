@@ -36,8 +36,8 @@ import {
  *  3. Terraform takes the media out; finish.yml restarts the VM so that applies and
  *     records its SSH host key; pve-prepare.yml deletes the answer disc.
  *
- * A run stopped partway is run again: the state's guest agent setting says whether
- * step 3 had begun.
+ * A run stopped partway is run again: the state's boot order says whether step 3
+ * had begun.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -71,8 +71,8 @@ const run = async (
     terraformDataDir,
     ownVm,
   )
-  // Terraform turns the guest agent on in the same apply that takes the media out.
-  const installed = Number(attributes?.agent) === 1
+  // The apply that takes the media out also drops it from the boot order.
+  const installed = attributes?.boot === "order=scsi0"
 
   const prepare = (installMedia: boolean) =>
     runPlaybook(

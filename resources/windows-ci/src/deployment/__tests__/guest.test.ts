@@ -71,6 +71,48 @@ describeWithPwsh("deploy.yml", () => {
   )
 })
 
+// Intent: refresh updates Windows, Git, Go and the runner, and a failed update saves nothing.
+describeWithPwsh("deploy.yml for a refresh", () => {
+  const refresh = (guest: ReturnType<typeof windowsGuest>) =>
+    runOnWindows(deploy, guest, { update_windows: true })
+
+  test("updates Windows, Go, Git and the runner, then shuts down", () => {
+    const guest = windowsGuest()
+
+    const { status, output } = refresh(guest)
+
+    expect(output).toContain("failed=0")
+    expect(status).toBe(0)
+    const calls = guest.calls().join("\n")
+    expect(calls).toContain("win_updates * reboot=True")
+    expect(calls).toContain("upgrade --id GoLang.Go")
+    expect(calls).toContain("upgrade --id Git.Git")
+    expect(calls).toContain("Expand-Archive")
+    expect(shutdowns(guest.calls())).toEqual(["shutdown /s /t 15"])
+  }, 120_000)
+
+  test.each([
+    ["Windows Update fails", { updatesFail: true }, "Windows Update failed"],
+    [
+      "a winget upgrade fails",
+      { wingetUpgradeExit: 1 },
+      "winget upgrade GoLang.Go failed",
+    ],
+  ])(
+    "stops without shutting down when %s",
+    (_name, setup, reason) => {
+      const guest = windowsGuest(setup)
+
+      const { status, output } = refresh(guest)
+
+      expect(output).toContain(reason)
+      expect(status).not.toBe(0)
+      expect(shutdowns(guest.calls())).toEqual([])
+    },
+    120_000,
+  )
+})
+
 describeWithPwsh("guest.ps1", () => {
   // Every LicenseStatus Windows reports, and no key at all, before and after it is asked
   // to activate. Only 1 is licensed.
@@ -133,6 +175,37 @@ describeWithPwsh("guest.ps1", () => {
     },
     120_000,
   )
+
+  // Intent: a first deploy must not stop at Go because winget cannot open its sources.
+  test("installs Go from go.dev when winget cannot open its sources", () => {
+    const guest = windowsGuest({ goVersion: null, wingetSources: false })
+
+    const { output } = runFunctions(
+      guest,
+      `"changed $(Install-Go -Minimum '1.25' -WingetId 'GoLang.Go')"`,
+    )
+
+    expect(output).toContain("changed True")
+    expect(guest.calls().join("\n")).toMatch(
+      /msiexec\.exe \/i .*go1\.26\.1\.windows-amd64\.msi.* \/qn/,
+    )
+  }, 120_000)
+
+  test("runs no Go installer whose hash is not the published one", () => {
+    const guest = windowsGuest({
+      goVersion: null,
+      wingetSources: false,
+      goHash: "0".repeat(64),
+    })
+
+    const { output } = runFunctions(
+      guest,
+      `try { Install-Go -Minimum '1.25' -WingetId 'GoLang.Go' } catch { $_.Exception.Message }`,
+    )
+
+    expect(output).toContain("is not the published file")
+    expect(guest.calls().join("\n")).not.toContain("msiexec")
+  }, 120_000)
 
   test("unpacks no runner whose hash is not the published one", () => {
     const guest = windowsGuest({

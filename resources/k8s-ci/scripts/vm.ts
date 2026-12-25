@@ -54,10 +54,13 @@ const storagePattern = /^[A-Za-z][A-Za-z0-9._-]*$/
  * The disk storage differs from node to node and has no default: a guess would put
  * the VM on whatever storage happens to carry that name.
  */
-const assertDiskStorage = (value: unknown): string => {
+const assertDiskStorage = (
+  value: unknown,
+  project: string = "resource-k8s-ci",
+): string => {
   if (typeof value !== "string" || !storagePattern.test(value)) {
     throw new Error(
-      "Name the Proxmox storage for the VM's disk: nx run resource-k8s-ci:provision --diskStorage=<storage>. `pvesm status` on the node lists them.",
+      `Name the Proxmox storage for the VM's disk: yarn nx run ${project}:provision --diskStorage=<storage>. \`pvesm status\` on the node lists them.`,
     )
   }
   return value

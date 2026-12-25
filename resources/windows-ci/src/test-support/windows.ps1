@@ -87,8 +87,21 @@ function New-ItemProperty { [CmdletBinding()] param($Path, $Name, $Value, $Prope
 function Remove-ItemProperty { [CmdletBinding()] param($Path, $Name)
   $s = Read-State; if ($s.registry[$Path]) { $s.registry[$Path].Remove($Name) }; Write-State $s }
 
-# GitHub's runner release and its download.
+function Start-Sleep { param($Seconds) }
+# The Go installer: msiexec puts the release go.dev listed in Program Files.
+function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru)
+  Log "$FilePath $($ArgumentList -join ' ')"
+  $bin = Join-Path $env:ProgramFiles 'Go/bin'
+  $null = [IO.Directory]::CreateDirectory($bin)
+  Set-Content (Join-Path $bin 'go.exe') "#!/bin/sh`necho go version go1.26.1 windows/amd64"
+  chmod +x (Join-Path $bin 'go.exe')
+  [pscustomobject]@{ ExitCode = 0 } }
+
+# Go's download list, GitHub's runner release, and their downloads.
 function Invoke-RestMethod { param($Uri, [switch]$UseBasicParsing, $Headers)
+  if ($Uri -like 'https://go.dev/*') {
+    return [pscustomobject]@{ version = 'go1.26.1'; stable = $true; files = @(
+        [pscustomobject]@{ filename = 'go1.26.1.windows-amd64.msi'; os = 'windows'; arch = 'amd64'; kind = 'installer'; sha256 = $env:STUB_GO_SHA }) } }
   [pscustomobject]@{ tag_name = 'v2.330.0'
     body = "<!-- BEGIN SHA win-x64 -->$($env:STUB_SHA)<!-- END SHA win-x64 -->"
     assets = @([pscustomobject]@{ name = 'actions-runner-win-x64-2.330.0.zip'
@@ -102,7 +115,7 @@ function Expand-Archive { param($Path, $DestinationPath, [switch]$Force)
   $s.acl[(Join-Path $DestinationPath 'run.cmd')] = @{ protected = $false; owner = 'S-1-5-21-1-2-3-1000'; rules = $folder.rules }
   Write-State $s; Log 'Expand-Archive' }
 
-# winget installs what $env:STUB_WINGET_GO names, or nothing.
+# Find-Winget resolves winget to the stand-in program, which installs nothing.
 function Get-Command { [CmdletBinding()] param($Name) [pscustomobject]@{ Source = (Join-Path $Stub 'winget') } }
 
 function Get-Service { [CmdletBinding()] param($Name) if ((Read-State).services -contains $Name) { [pscustomobject]@{ Name = $Name } } }

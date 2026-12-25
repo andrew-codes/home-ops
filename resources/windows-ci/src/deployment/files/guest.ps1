@@ -31,6 +31,25 @@ function Update-WingetPackage {
   if ($r.ExitCode -notin 0, $WingetNoUpgrade) { throw "winget upgrade $Id failed (exit code $($r.ExitCode)): $($r.Output)" }
 }
 
+function Install-GoFromGoDev {
+  # The official installer, for a guest where winget cannot open its sources, which
+  # windows-dev's tasks/git.yml records as common on a fresh Windows.
+  $releases = Invoke-RestMethod -Uri 'https://go.dev/dl/?mode=json' -UseBasicParsing
+  $release = $releases | Where-Object { $_.stable } | Select-Object -First 1
+  $file = $release.files | Where-Object { $_.os -eq 'windows' -and $_.arch -eq 'amd64' -and $_.kind -eq 'installer' } | Select-Object -First 1
+  if ($file.filename -notmatch '^go[0-9.]+\.windows-amd64\.msi$') { throw "go.dev lists no Windows installer for $($release.version)." }
+  $msi = Join-Path $env:TEMP $file.filename
+  try {
+    Invoke-WebRequest -Uri "https://go.dev/dl/$($file.filename)" -OutFile $msi -UseBasicParsing
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $msi).Hash -ne $file.sha256) { throw "$($file.filename) is not the published file." }
+    $p = Start-Process -FilePath msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+    # 3010: installed, and Windows wants a restart, which the shut down after deploy gives it.
+    if ($p.ExitCode -notin 0, 3010) { throw "The Go installer failed (exit code $($p.ExitCode))." }
+  } finally {
+    Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue
+  }
+}
+
 function Install-Go {
   # Go of at least $Minimum, which the job builds with. Returns whether it changed anything.
   param([string]$Minimum, [string]$WingetId, [switch]$Update)
@@ -40,12 +59,20 @@ function Install-Go {
     Update-WingetPackage -Winget (Find-Winget) -Id $WingetId
     return (Get-GoVersion) -ne $have
   }
-  if (-not (Install-WingetPackage -Winget (Find-Winget) -Id $WingetId)) {
-    throw "winget cannot open its sources, so $WingetId was not installed. Run it again."
+  $viaWinget = $false
+  try {
+    $viaWinget = Install-WingetPackage -Winget (Find-Winget) -Id $WingetId
+  } catch {
+    if ($_.Exception.Message -notlike 'winget.exe was not found*') { throw }
+    Write-Host $_.Exception.Message
+  }
+  if (-not $viaWinget) {
+    Write-Host 'winget cannot install Go here: using the installer from go.dev.'
+    Install-GoFromGoDev
   }
   $have = Get-GoVersion
   if (-not $have -or $have -lt [version]$Minimum) {
-    throw "winget installed $WingetId but Go $Minimum or newer is not there (found: $have)."
+    throw "Go was installed but Go $Minimum or newer is not there (found: $have)."
   }
   $true
 }

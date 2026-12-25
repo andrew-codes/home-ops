@@ -1,11 +1,14 @@
+import {
+  apiUsername,
+  assertDiskStorage as assertStorageName,
+  clusterNodeName,
+  hostReserveMiB,
+} from "../../k8s-ci/scripts/vm"
+
 /** The one VM this project owns, on the second Proxmox node. */
 const vmName = "windows-ci"
 const vmId = "30400"
 const ownVm = { project: "windows-ci", vmId, vmName }
-
-// The node whose cluster the second node must be in; its API manages every node.
-const clusterNodeName = "pve-next"
-const apiUsername = "root@pam"
 
 // The CI network (apps/unifi): no DHCP, and nothing on the router answers it, so
 // the address is static and the resolvers are public.
@@ -22,8 +25,6 @@ const cores = 4
 const cpuUnits = 50
 const memoryMiB = 8192
 const diskGiB = 80
-// Memory the node keeps for Proxmox itself, which the fit check adds to the guests'.
-const hostReserveMiB = 8192
 
 /** The administrator deploy logs in as, with SSH keys only. Jobs never run as this account. */
 const adminUsername = "ciadmin"
@@ -35,14 +36,8 @@ const cleanSnapshotName = (now: Date): string =>
   `${snapshotPrefix}${now.toISOString().replace(/\D/g, "").slice(0, 14)}`
 
 /** The `--diskStorage` option: the second node's storage that holds the VM's disks. */
-const assertDiskStorage = (value: unknown): string => {
-  if (typeof value !== "string" || !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(value)) {
-    throw new Error(
-      "Name the node's disk storage with --diskStorage=<storage>. `pvesm status` on the node lists the storages.",
-    )
-  }
-  return value
-}
+const assertDiskStorage = (value: unknown): string =>
+  assertStorageName(value, "resource-windows-ci")
 
 export {
   adminUsername,

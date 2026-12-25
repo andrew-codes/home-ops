@@ -1,4 +1,4 @@
-import { runPlaybook } from "@ha/ansible"
+import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
@@ -13,7 +13,10 @@ import { terraformVars } from "../settings"
 import verify from "../verify"
 import { cleanSnapshotName, vmId } from "../vm"
 
-jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
+jest.mock("@ha/ansible", () => ({
+  ensureCollection: jest.fn(),
+  runPlaybook: jest.fn(),
+}))
 jest.mock("@ha/terraform", () => ({
   plan: jest.fn(),
   applyPlan: jest.fn(),
@@ -57,8 +60,8 @@ const state = (...guests: Record<string, unknown>[]) =>
     })),
     check_results: null,
   })
-const ciVm = { vmid: 30400, name: "windows-ci", agent: 0 }
-const installedVm = { ...ciVm, agent: 1 }
+const ciVm = { vmid: 30400, name: "windows-ci", boot: "order=scsi0;sata0" }
+const installedVm = { ...ciVm, boot: "order=scsi0" }
 
 const planOf = (...actions: string[]) =>
   ({
@@ -72,6 +75,10 @@ beforeEach(() => {
   jest.resetAllMocks()
   steps = []
   jest.mocked(terraform.statePull).mockResolvedValue(state())
+  jest.mocked(ensureCollection).mockImplementation((name) => {
+    steps.push(`collection ${name}`)
+    return name
+  })
   jest
     .mocked(runPlaybook)
     .mockImplementation(async (playbook, _hosts, vars) => {
@@ -251,7 +258,12 @@ describe("deploy and refresh", () => {
     async (_name, command, fromClean) => {
       await command(configurationApi())
 
-      expect(steps).toEqual(["start.yml", "deploy.yml", "snapshot.yml"])
+      expect(steps).toEqual([
+        "collection ansible.windows",
+        "start.yml",
+        "deploy.yml",
+        "snapshot.yml",
+      ])
       const [start, guest] = jest.mocked(runPlaybook).mock.calls
       expect(start[2]).toMatchObject({ from_clean: fromClean })
       expect(guest[2]).toMatchObject({ update_windows: fromClean })
@@ -285,7 +297,11 @@ describe("verify", () => {
   it("checks the node and then Windows, and changes nothing", async () => {
     await verify(configurationApi(), undefined, {})
 
-    expect(steps).toEqual(["verify-node.yml", "verify.yml"])
+    expect(steps).toEqual([
+      "collection ansible.windows",
+      "verify-node.yml",
+      "verify.yml",
+    ])
     expect(jest.mocked(runPlaybook).mock.calls[0][2]).toMatchObject({
       vm_id: "30400",
       cores: 4,

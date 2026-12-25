@@ -128,10 +128,10 @@ resource "proxmox_vm_qemu" "windows_ci" {
   power_state = "running"
 
   qemu_os = "win11"
-  # The agent answers only once the guest tools are in, so it stays off while the
-  # install media is attached. scripts/provision.ts reads this setting from the state
-  # to tell whether Windows is installed.
-  agent = var.installMedia ? 0 : 1
+  # On from the first start: wait-install.yml asks the agent whether the install is done,
+  # and Proxmox refuses that call for a VM whose agent is off. define_connection_info
+  # above keeps the apply from waiting for an agent that is not installed yet.
+  agent = 1
 
   machine = "q35"
   bios    = "ovmf"
@@ -159,7 +159,8 @@ resource "proxmox_vm_qemu" "windows_ci" {
   balloon = 0
 
   scsihw = "virtio-scsi-single"
-  boot   = var.installMedia ? "order=scsi0;sata0" : "order=scsi0"
+  # scripts/provision.ts reads this from the state to tell whether Windows is installed.
+  boot = var.installMedia ? "order=scsi0;sata0" : "order=scsi0"
 
   disks {
     scsi {

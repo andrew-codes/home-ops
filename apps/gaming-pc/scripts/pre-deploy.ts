@@ -1,5 +1,6 @@
 import { spawnSync } from "child_process"
 import type { SpawnSyncReturns } from "child_process"
+import { ensureCollection } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
@@ -101,51 +102,6 @@ const ensureAnsible = (): string => {
     )
   }
   return `installed (${installed})`
-}
-
-const installedCollectionVersion = (name: string): string | undefined => {
-  const result = capture("ansible-galaxy", [
-    "collection",
-    "list",
-    name,
-    "--format",
-    "json",
-  ])
-  if (!succeeded(result)) {
-    return undefined
-  }
-  try {
-    const byPath = JSON.parse(result.stdout) as Record<
-      string,
-      Record<string, { version?: string }>
-    >
-    const found = Object.values(byPath)
-      .map((collections) => collections[name])
-      .find(Boolean)
-    return found?.version ?? undefined
-  } catch {
-    // A parse failure only costs the "already present" shortcut. The install
-    // below is itself idempotent, so falling through is safe.
-    return undefined
-  }
-}
-
-/**
- * `ansible-galaxy collection install` without `--force`/`--upgrade` is a no-op
- * on an already-installed collection, so an existing install is never
- * silently upgraded even if the check above cannot see it.
- */
-const ensureCollection = (name: string): string => {
-  const existing = installedCollectionVersion(name)
-  if (existing) {
-    return `already installed (${existing})`
-  }
-
-  console.log(`  installing ${name}...`)
-  runInteractively("ansible-galaxy", ["collection", "install", name])
-
-  const installed = installedCollectionVersion(name)
-  return installed ? `installed (${installed})` : "installed"
 }
 
 export const windowsPrerequisiteBlock = (

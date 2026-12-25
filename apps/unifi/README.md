@@ -2,7 +2,7 @@
 
 Creates the storage VLAN on the UDM and puts the two ports of the storage link into it. The storage link is the 10G NAS NIC 2 and the spare pve-next port, which carry iSCSI between TrueNAS and the `k8s-main` VM so that nothing else shares that network. The whole design is in [the storage network plan](#where-this-fits); this project is only the UniFi part.
 
-It also builds the [runner network](#runner-network) for the Mac that runs CI and the captain's own macOS tests, and the [CI network](#ci-network) for the VM that runs the Linux CI runner cluster.
+It also builds the [runner network](#runner-network) for the Mac that runs CI and the captain's own macOS tests, and the [CI network](#ci-network) for the two CI VMs.
 
 It runs on the captain's machine with his own UniFi login. No agent runs it.
 
@@ -215,16 +215,16 @@ Only the UniFi commands and the physical cabling are the captain's. The crew can
 
 ## CI network
 
-A routed VLAN for the VM that runs the Linux CI runner cluster, on the Proxmox node `pve-node-2`, with its own gateway, its own zone and firewall policies. Jobs from a public repository run there, so nothing at home is reachable from it, but it reaches the internet on any port. The code is in `src/ci`, the commands are `ci-probe`, `ci-plan`, `ci-apply` and `ci-verify`. It reuses the runner network's policy code and changes none of the Mac's policies.
+A routed VLAN for the two CI VMs on the Proxmox node `pve-node-2`: the Linux CI runner cluster ([resources/k8s-ci](../../resources/k8s-ci/README.md)) and the Windows CI machine ([resources/windows-ci](../../resources/windows-ci/README.md)). The router does not filter between the two, because they are on one network. The VLAN has its own gateway, its own zone and firewall policies. Jobs from a public repository run there, so nothing at home is reachable from it, but it reaches the internet on any port. The code is in `src/ci`, the commands are `ci-probe`, `ci-plan`, `ci-apply` and `ci-verify`. It reuses the runner network's policy code and changes none of the Mac's policies.
 
-| Object                      | Setting                                                                                             |
-| --------------------------- | --------------------------------------------------------------------------------------------------- |
-| Network `CI`                | VLAN 50, gateway on the UDM, no DHCP (the VM has a static address), IPv6 off                        |
-| Firewall zone `CI`          | Holds only that network                                                                             |
-| Policies `CI network - ...` | See below, in this order                                                                            |
-| Switch port                 | None of its own: the VM's NIC is tagged on the node's bridge, so the node's port must pass the VLAN |
+| Object                      | Setting                                                                                               |
+| --------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Network `CI`                | VLAN 50, gateway on the UDM, no DHCP (the VMs have static addresses), IPv6 off                        |
+| Firewall zone `CI`          | Holds only that network                                                                               |
+| Policies `CI network - ...` | See below, in this order                                                                              |
+| Switch port                 | None of its own: the VMs' NICs are tagged on the node's bridge, so the node's port must pass the VLAN |
 
-The subnet is in `src/ci/settings.ts`. The VM uses public DNS resolvers, so nothing on the router is open to CI: no DNS, DHCP or management.
+The subnet is in `src/ci/settings.ts`. The VMs use public DNS resolvers, so nothing on the router is open to CI: no DNS, DHCP or management.
 
 The policies, in the order the firewall evaluates them:
 

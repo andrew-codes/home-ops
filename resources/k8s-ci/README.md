@@ -82,7 +82,7 @@ Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API from i
    before the join blocks the join.
 2. Before the first `provision`, make sure that the nightly PBS job leaves VM `30200` out. The
    operator runs `OP_VAULT=home-ops yarn nx run pve:deploy`. Then read the job back on pve-next:
-   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must show `"exclude":"30200"`.
+   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must show `30200` in `exclude`.
 3. Before the first `provision`, the operator applies the CI network (`unifi:ci-apply`), and
    `unifi:ci-verify` passes. Follow the [CI network run order](../../apps/unifi/README.md#ci-network).
    Without the network, the VM cannot install its guest agent, and `provision` times out after it made

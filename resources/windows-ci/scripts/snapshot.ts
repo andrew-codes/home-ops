@@ -1,4 +1,4 @@
-import { runPlaybook } from "@ha/ansible"
+import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
@@ -35,6 +35,8 @@ const saveCleanSnapshot = async (
   { fromClean }: { fromClean: boolean },
 ): Promise<string> => {
   const { nodeName, nodeHost } = await loadNode(configurationApi)
+  // The guest plays use it, so its absence shows before the VM is touched.
+  ensureCollection("ansible.windows")
   const nodeVars = {
     pve_node: nodeName,
     vm_id: vmId,

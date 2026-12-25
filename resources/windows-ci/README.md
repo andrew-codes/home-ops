@@ -88,6 +88,9 @@ needs the Windows 11 and virtio-win ISOs on `nas-iso`, as
 | `verify`    | PASS or FAIL for the VM's settings and snapshot, and for Windows if the VM runs. Changes nothing     |
 | `destroy`   | Removes the VM with its snapshots, a leftover answer disc and the VM's SSH host key on your computer |
 
+`deploy`, `refresh` and `verify` install the `ansible.windows` collection when the computer does not have it.
+When winget cannot open its sources in Windows, Git and Go come from their own installers.
+
 `provision` refuses before any write when:
 
 - `windows-ci/product-key` is missing from 1Password.
@@ -107,21 +110,22 @@ clean snapshot is 45 days old or more. Run `refresh` when no job runs: it rolls 
 
 ## If it goes wrong
 
-| What you see                            | What to do                                                                                |
-| --------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `Windows is not activated`              | Check the key in 1Password and activation in Settings, then run the target again          |
-| `provision` stops partway               | Run it again. It continues from the state                                                 |
-| `deploy` fails                          | Fix the cause and run it again. No snapshot was saved                                     |
-| `refresh` fails                         | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first |
-| `already has a clean snapshot`          | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                   |
-| The product key in 1Password is changed | `destroy`, then `provision` and `deploy`                                                  |
+| What you see                                                                                          | What to do                                                                                |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `Windows is not activated`                                                                            | Check the key in 1Password and activation in Settings, then run the target again          |
+| `provision` waits and Windows never installs: the console shows `Press any key` or no bootable option | The boot prompt was missed. On the node, run `qm stop 30400`, then run `provision` again  |
+| `provision` stops partway                                                                             | Run it again. It continues from the state                                                 |
+| `deploy` fails                                                                                        | Fix the cause and run it again. No snapshot was saved                                     |
+| `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first |
+| `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                   |
+| The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                  |
 
 ## Tests
 
-| Target | What it does                                                                                                |
-| ------ | ----------------------------------------------------------------------------------------------------------- |
-| `lint` | Ansible syntax checks, Terraform format, validation and a mocked plan                                       |
-| `test` | The scripts, the node plays against stand-in Proxmox commands, and the guest plays against stand-in Windows |
+| Target | What it does                                                                                                                   |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `lint` | Ansible syntax checks, Terraform format, validation and a mocked plan                                                          |
+| `test` | The scripts, a whole install on the planned VM, the node plays and the guest plays, each against stand-ins. It needs Terraform |
 
 The guest tests need PowerShell 7 (`pwsh`). Without it they are skipped. No test reaches a Proxmox
 node or a Windows machine, so the install, the real Windows commands and activation are not tested.
