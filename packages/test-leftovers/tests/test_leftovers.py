@@ -233,6 +233,24 @@ print(os.path.isdir(os.environ["TMPDIR"]))
         leftovers.remove(leftovers.ended, self.environment["TMPDIR"])
         self.assertEqual({argument: process.poll() is None for argument, process in processes.items()}, arguments)
 
+    def test_a_run_that_ends_or_begins_stops_no_process_of_a_run_still_going(self):
+        run = [sys.executable, "-c", f"""
+import os, subprocess, sys
+sys.path.insert(0, {str(PACKAGE)!r})
+import leftovers
+leftovers.begin()
+silent = {{"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}}
+print(subprocess.Popen(["tail", "-f", os.environ["TMPDIR"] + "/owner"], **silent).pid, flush=True)
+sys.stdin.read()
+"""]
+        going, ending = self.start(run), self.start(run)
+        used, own = (int(process.stdout.readline()) for process in (going, ending))
+        ending.stdin.close()
+        self.assertEqual(ending.wait(), 0)
+        self.assertIsNone(leftovers.started(own))
+        self.start(run).stdout.readline()
+        self.assertIsNotNone(leftovers.started(used))
+
     def test_a_folder_whose_run_was_killed_before_it_wrote_its_owner_goes_after_a_day(self):
         for days, stays in ((0.9, True), (1.1, False)):
             folder = pathlib.Path(tempfile.mkdtemp(prefix=leftovers.PREFIX, dir=self.environment["TMPDIR"]))
