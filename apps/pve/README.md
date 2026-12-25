@@ -296,8 +296,8 @@ remove it, or move it to `pve-next`, first.
 
    ```bash
    new=NAME bash -e <<'EOF'
-   grep -q '"quorate": 1' /etc/pve/.members || pvecm expected 1
-   until grep -q '"quorate": 1' /etc/pve/.members; do sleep 1; done
+   # pvecm reads from the mode of this link whether /etc/pve takes writes. /etc/pve/.members says so a second too early.
+   until stat -c %A /etc/pve/local | grep -q w; do pvecm expected 1; sleep 1; done
    pvecm delnode "$new"
    rm -rf "/etc/pve/nodes/$new"
    sed -i "/ root@$new\$/d" /etc/pve/priv/authorized_keys
