@@ -145,9 +145,15 @@ class ClusterSshTests(unittest.TestCase):
         inventory.write_text("first\nnew\n")
         env = {**os.environ, "ANSIBLE_HOST_KEY_CHECKING": "True", "ANSIBLE_SSH_RETRIES": "0", "ANSIBLE_TIMEOUT": "10",
                # A multiplexing master outlives the play and holds the output pipe open until it expires.
-               "ANSIBLE_SSH_ARGS": "-o ControlMaster=auto -o ControlPersist=2s", "ANSIBLE_SSH_CONTROL_PATH_DIR": str(self.root / "cp")}
+               "ANSIBLE_SSH_ARGS": "-o ControlMaster=auto -o ControlPersist=2s",
+               # macOS refuses a unix socket path of 104 characters or more. Under the run's temporary folder
+               # (leftovers.begin) this test's folder alone takes up to 85, and ssh adds 17 to the socket's name
+               # while it binds. Ansible makes every control folder absolute, so the path is relative to the
+               # play's working folder instead: the sockets stay in "cp" here at any temporary folder's length.
+               # Ansible still creates the control folder, so it is named too, or it would make ~/.ansible/cp.
+               "ANSIBLE_SSH_CONTROL_PATH_DIR": str(self.root / "cp"), "ANSIBLE_SSH_CONTROL_PATH": "cp/%%C"}
         return subprocess.run([ANSIBLE_PLAYBOOK, "-i", str(inventory), str(playbook)], capture_output=True, text=True, env=env, timeout=240,
-                              stdin=subprocess.DEVNULL)
+                              stdin=subprocess.DEVNULL, cwd=self.root)
 
     # Review finding ssh-two-destinations: the delegate answers on its own connection, and so does each
     # host after the connection is reset.
