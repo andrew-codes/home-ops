@@ -35,7 +35,8 @@
         "default",
         "^default",
         "testShared",
-        "{workspaceRoot}/**/package.json"
+        "{workspaceRoot}/**/package.json",
+        { "runtime": "sqlite3 --version 2>&1 || echo missing" }
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
