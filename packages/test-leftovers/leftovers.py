@@ -7,7 +7,8 @@ everything it makes carries that owner:
 - TMPDIR is a folder of the run's own, which holds what tempfile, os.tmpdir() and mktemp make.
 - A process belongs to the run when its command line names a path in that folder, such as a server's config file
   or an agent's socket. That holds for any process of the same user, so a `tail` of a log in the folder is stopped
-  with the run too. A server that names no such path is not found: give it one.
+  with the run too, but never a process that a run still going was started from. A server that names no such path
+  is not found: give it one.
 - The first `docker` on PATH labels each container, network and volume it makes. It also removes a container's
   anonymous volumes with the container, since nothing links those to the run afterwards. A volume that
   `docker run --volume name:/path` makes has a name but no label, so nothing removes it: leave the name out, or
@@ -152,16 +153,23 @@ def remove_from_docker(chosen):
         print(f"leftovers: docker did not answer, so its leftovers stay: {error}", file=sys.stderr)
 
 
-def stop_processes(folders):
-    """Stops each process whose command line names one of the folders or a path in it."""
+def stop_processes(folders, spared):
+    """Stops each process whose command line names one of the folders or a path in it, except the spared and what started them."""
     # By name, because a path can reach the folder through a link: on macOS /tmp is one.
     names = {folder.name for folder in folders}
     # Again, because a process can start another one before it is stopped.
     for attempt in range(10):
         # A server can hide or overwrite its environment, so its command line is what tells its run.
-        listed = output("ps", "-ww", "-U", str(os.getuid()), "-o", "pid=,args=", errors="replace")
-        found = [int(line.split()[0]) for line in listed.stdout.splitlines()
-                 if names.intersection(re.findall(rf"/({PREFIX}\w+)", line))]
+        listed = output("ps", "-A", "-ww", "-o", "pid=,ppid=,ruid=,args=", errors="replace")
+        rows = re.findall(r"^ *(\d+) +(\d+) +(\d+)(.*)$", listed.stdout, re.MULTILINE)
+        parents = {int(pid): int(parent) for pid, parent, _, _ in rows}
+        kept = set()
+        for pid in spared:
+            while pid in parents and pid not in kept:
+                kept.add(pid)
+                pid = parents[pid]
+        found = [int(pid) for pid, _, user, arguments in rows if int(user) == os.getuid() and int(pid) not in kept
+                 and names.intersection(re.findall(rf"/({PREFIX}\w+)", arguments))]
         if not found:
             return
         for pid in found:
@@ -199,6 +207,8 @@ def remove_folder(folder):
 def remove(chosen, temporary):
     """Removes what belongs to each owner that `chosen` accepts."""
     folders = []
+    # A shell can name an ended run's folder and then start a run: stopping it would stop that run's work.
+    going = [os.getpid()]
     for folder in pathlib.Path(temporary).glob(f"{PREFIX}*"):
         try:
             about = folder.stat()
@@ -209,10 +219,12 @@ def remove(chosen, temporary):
             continue  # Another run removed it first.
         if chosen(owner) if owner else time.time() - about.st_mtime > DAY:
             folders.append(folder)
+        elif owner and not ended(owner):
+            going += map(int, re.findall(rf"^{here()}\.(\d+)\.", owner))
     # First, because a script the run left can still make containers and files. The folders go last: they are what
     # the next run finds the processes by, should this one be killed on the way.
     if folders:
-        stop_processes(folders)
+        stop_processes(folders, going)
     remove_from_docker(chosen)
     for folder in folders:
         remove_folder(folder)

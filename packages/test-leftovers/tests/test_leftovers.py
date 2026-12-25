@@ -179,6 +179,24 @@ done
 
 
 class ProcessTests(RunCase):
+    # Begins a run, starts a process of it, says that process's id and waits.
+    run_with_a_process = [sys.executable, "-c", f"""
+import os, subprocess, sys
+sys.path.insert(0, {str(PACKAGE)!r})
+import leftovers
+leftovers.begin()
+silent = {{"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}}
+print(subprocess.Popen(["tail", "-f", os.environ["TMPDIR"] + "/owner"], **silent).pid, flush=True)
+sys.stdin.read()
+"""]
+
+    def folder_of_a_run(self):
+        return pathlib.Path(tempfile.mkdtemp(prefix=leftovers.PREFIX, dir=self.environment["TMPDIR"]))
+
+    @staticmethod
+    def write_owner(folder, start):
+        (folder / "owner").write_text(f"{leftovers.here()}.{os.getpid()}.{start}.{int(time.time())}")
+
     def test_a_child_that_a_test_forks_does_not_end_its_parents_run(self):
         done = subprocess.run([sys.executable, "-c", f"""
 import os, sys
@@ -223,37 +241,43 @@ print(os.path.isdir(os.environ["TMPDIR"]))
         return subprocess.run(["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1]
 
     def test_only_a_process_that_names_a_path_in_the_folder_of_an_ended_run_is_stopped(self):
-        ended = pathlib.Path(tempfile.mkdtemp(prefix=leftovers.PREFIX, dir=self.environment["TMPDIR"]))
+        ended = self.folder_of_a_run()
         going = ended.with_name(f"{ended.name}2")
         going.mkdir()
-        for folder, start in ((ended, "1"), (going, leftovers.started(os.getpid()))):
-            (folder / "owner").write_text(f"{leftovers.here()}.{os.getpid()}.{start}.{int(time.time())}")
+        self.write_owner(ended, "1")
+        self.write_owner(going, leftovers.started(os.getpid()))
         arguments = {f"{ended}/config": False, f"--socket={ended}": False, f"{going}/config": True, ended.name: True}
         processes = {argument: self.start([sys.executable, "-c", "import sys; sys.stdin.read()", argument]) for argument in arguments}
         leftovers.remove(leftovers.ended, self.environment["TMPDIR"])
         self.assertEqual({argument: process.poll() is None for argument, process in processes.items()}, arguments)
 
     def test_a_run_that_ends_or_begins_stops_no_process_of_a_run_still_going(self):
-        run = [sys.executable, "-c", f"""
-import os, subprocess, sys
-sys.path.insert(0, {str(PACKAGE)!r})
-import leftovers
-leftovers.begin()
-silent = {{"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}}
-print(subprocess.Popen(["tail", "-f", os.environ["TMPDIR"] + "/owner"], **silent).pid, flush=True)
-sys.stdin.read()
-"""]
-        going, ending = self.start(run), self.start(run)
+        going, ending = self.start(self.run_with_a_process), self.start(self.run_with_a_process)
         used, own = (int(process.stdout.readline()) for process in (going, ending))
         ending.stdin.close()
         self.assertEqual(ending.wait(), 0)
         self.assertIsNone(leftovers.started(own))
-        self.start(run).stdout.readline()
+        self.start(self.run_with_a_process).stdout.readline()
         self.assertIsNotNone(leftovers.started(used))
+
+    def test_a_shell_that_names_the_folder_of_an_ended_run_is_not_stopped_under_a_run_started_from_it(self):
+        ended = self.folder_of_a_run()
+        # The shell waits for the run rather than becoming it, because it has another command after it.
+        from_a_shell = ["sh", "-c", '"$@"; exit $?', f"{ended}/notes", *self.run_with_a_process]
+        going = self.start(from_a_shell)
+        going.stdout.readline()
+        # Only now, or the first run would have removed the folder already and the second would look for nothing.
+        self.write_owner(ended, "1")
+        beginning = self.start(from_a_shell)
+        beginning.stdout.readline()
+        self.assertFalse(ended.exists())
+        for shell in (going, beginning):
+            shell.stdin.close()
+            self.assertEqual(shell.wait(), 0)
 
     def test_a_folder_whose_run_was_killed_before_it_wrote_its_owner_goes_after_a_day(self):
         for days, stays in ((0.9, True), (1.1, False)):
-            folder = pathlib.Path(tempfile.mkdtemp(prefix=leftovers.PREFIX, dir=self.environment["TMPDIR"]))
+            folder = self.folder_of_a_run()
             os.utime(folder, (time.time() - days * leftovers.DAY,) * 2)
             leftovers.remove(leftovers.ended, self.environment["TMPDIR"])
             self.assertEqual(folder.exists(), stays)
