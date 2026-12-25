@@ -872,8 +872,8 @@ docker ps --all --filter label=home-ops.test-run --format '{{.Names}} {{.Label "
 ps -ww -U "$USER" -o pid,lstart,args | grep '/ho-test-'
 ```
 
-A container without the label is not removed, such as one another project made. Remove one by hand only when the run that
-made it has ended: no test process on the guest is older than the container.
+A container without the label is not removed, such as one another project made. Remove one by hand only when your own run
+made it, by the ID that run recorded. Otherwise leave it alone and report it.
 
 ## Cluster access and Grafana
 
