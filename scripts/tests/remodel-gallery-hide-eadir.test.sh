@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
 # Runs the remodel-gallery Caddyfile in Docker against a scratch captures folder
-# and checks that the Synology @eaDir metadata folders are never listed or served,
-# while ordinary albums and images still are. A copy from a Synology share can bring
-# these folders along, and the gallery is public, so they must never leave it.
+# and checks that the Synology @eaDir metadata folders and the volume's lost+found are
+# never listed or served, while ordinary albums and images still are. A copy from a
+# Synology share can bring @eaDir folders along, and ext4 makes lost+found in the root of
+# the captures volume. The gallery is public, so neither must ever leave it.
 # Nothing outside a temp directory is touched; the real captures volume is never
 # involved.
 #
@@ -31,10 +32,13 @@ fail=0
 ok() { pass=$((pass + 1)); echo "ok    $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL  $1"; [ -z "${2:-}" ] || echo "      $2"; }
 
-# Scratch captures: an @eaDir at the top level and inside an album, each with a file in it.
+# Scratch captures: an @eaDir at the top level and inside an album, and a lost+found at the
+# top level, each with a file in it. On the real volume only root can open lost+found; here
+# Caddy can read it, so a 404 comes from the hide list and not from the permissions.
 CAP="$WORK/captures"
-mkdir -p "$CAP/@eaDir" "$CAP/Game room/@eaDir/photo.jpg" "$CAP/Game room/Wide"
+mkdir -p "$CAP/@eaDir" "$CAP/lost+found" "$CAP/Game room/@eaDir/photo.jpg" "$CAP/Game room/Wide"
 printf 'x' >"$CAP/@eaDir/note.jpg"
+printf 'x' >"$CAP/lost+found/note.jpg"
 printf 'x' >"$CAP/Game room/photo.jpg"
 printf 'x' >"$CAP/Game room/@eaDir/photo.jpg/SYNOPHOTO_THUMB_M.jpg"
 chmod -R a+rX "$CAP"
@@ -53,11 +57,14 @@ for p in "" "Game%20room/"; do
   code="$(get "/gallery/api/albums/$p")"
   [ "$code" = 200 ] && ! grep -q '@eaDir' "$WORK/body" && ok "listing of '/$p' omits @eaDir" || bad "listing of '/$p' omits @eaDir" "HTTP $code: $(cat "$WORK/body")"
 done
+code="$(get "/gallery/api/albums/")"
+[ "$code" = 200 ] && ! grep -qF 'lost+found' "$WORK/body" && ok "listing of '/' omits lost+found" || bad "listing of '/' omits lost+found" "HTTP $code: $(cat "$WORK/body")"
 grep -q 'Game room' <(curl -s -H 'Accept: application/json' "http://127.0.0.1:$PORT/gallery/api/albums/") && ok "top-level listing still shows Game room" || bad "top-level listing still shows Game room"
 grep -q 'photo.jpg' <(curl -s -H 'Accept: application/json' "http://127.0.0.1:$PORT/gallery/api/albums/Game%20room/") && ok "album listing still shows photo.jpg" || bad "album listing still shows photo.jpg"
 grep -q 'Wide' <(curl -s -H 'Accept: application/json' "http://127.0.0.1:$PORT/gallery/api/albums/Game%20room/") && ok "album listing still shows subfolder" || bad "album listing still shows subfolder"
 
-for p in "/gallery/api/albums/@eaDir/" "/gallery/api/albums/Game%20room/@eaDir/" "/gallery/api/albums/Game%20room/@eaDir/photo.jpg/" "/gallery/originals/@eaDir/note.jpg" "/gallery/originals/Game%20room/@eaDir/photo.jpg/SYNOPHOTO_THUMB_M.jpg"; do
+for p in "/gallery/api/albums/@eaDir/" "/gallery/api/albums/Game%20room/@eaDir/" "/gallery/api/albums/Game%20room/@eaDir/photo.jpg/" "/gallery/originals/@eaDir/note.jpg" "/gallery/originals/Game%20room/@eaDir/photo.jpg/SYNOPHOTO_THUMB_M.jpg" \
+  "/gallery/api/albums/lost+found/" "/gallery/api/albums/lost%2Bfound/" "/gallery/originals/lost+found/note.jpg" "/gallery/originals/lost%2Bfound/note.jpg"; do
   code="$(get "$p")"
   [ "$code" = 404 ] && ok "direct request $p is 404" || bad "direct request $p is 404" "got HTTP $code"
 done
