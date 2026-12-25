@@ -68,7 +68,9 @@ const run = async (
     undefined,
     secrets,
   )
-  logger.info("The reset service runs. It gives each job a clean VM.")
+  logger.info(
+    "The reset service is installed. It gives each job a clean VM, unless a probe that reached a target holds it until a probe passes.",
+  )
 }
 
 export default run
