@@ -41,7 +41,7 @@
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "commands": [
-          "env -u NODE_OPTIONS node --test tests/*.test.mts",
+          "bash -c '. ../../packages/test-leftovers/leftovers.sh && env -u NODE_OPTIONS node --test tests/*.test.mts'",
           "jest"
         ],
         "parallel": false,
