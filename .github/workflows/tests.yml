@@ -17,6 +17,9 @@ name: "Run all tests"
 # available for reuse has passed its audit, and a hit needs no audit. Only the steps that run
 # cacheable test targets get the token, and with it AUDIT_TEST_INPUTS=1, which is an Nx input, so an
 # audited result is keyed apart from an ordinary local one; a run with no token is not audited.
+# The one other step with the token is cloud_pipeline's record, which runs no task: Nx Cloud
+# answers a pipeline's first request without the pull request's cache, so the test jobs wait for
+# that record to send it.
 # The prepare step and the uncached targets (scripts, windows-dev and pve's bounded storage-guard
 # check) set NX_NO_CLOUD, and so do the coverage uploads, which hold the Codecov token.
 on:
@@ -32,8 +35,49 @@ on:
         default: ""
 
 jobs:
+  cloud_pipeline:
+    name: Open the Nx Cloud pipeline
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.cache_environment }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Extract node version from package.json
+        id: node_version
+        run: |
+          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "${{ steps.node_version.outputs.value }}"
+      - name: Use Yarn
+        run: corepack enable
+      - name: Install deps
+        run: yarn
+      - name: Record the pipeline's first Nx Cloud run
+        # Nx Cloud answers the first request of a pipeline it has not seen without this pull
+        # request's cache, so the task that sends it neither replays a pass nor stores one. This
+        # throwaway record sends that request before any test job starts. nx record runs no task
+        # and sends no environment variables; Nx Cloud's own command for opening a pipeline sends
+        # every NX_ variable, the token included. A failed or unanswered record costs one uncached
+        # task, never the tests, so the step may fail and has its own short timeout.
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          if [ -z "$NX_CLOUD_ACCESS_TOKEN" ]; then
+            echo "No Nx Cloud token, as in a Dependabot or fork run, so the tests use no Nx Cloud"
+            exit 0
+          fi
+          yarn nx record -- true
+        env:
+          NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
+
   firstmate_vm:
     name: Tests - firstmate-vm (part ${{ matrix.part }} of 4)
+    needs: cloud_pipeline
     runs-on: ubuntu-latest
     environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
@@ -86,6 +130,7 @@ jobs:
 
   pve_windows_dev:
     name: Tests - pve and windows-dev
+    needs: cloud_pipeline
     runs-on: ubuntu-latest
     environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
@@ -141,6 +186,7 @@ jobs:
 
   other:
     name: Tests - everything else
+    needs: cloud_pipeline
     runs-on: ubuntu-latest
     environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
