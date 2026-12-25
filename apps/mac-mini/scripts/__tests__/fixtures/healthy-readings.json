@@ -79,8 +79,9 @@
     "out": "system/com.tailscale.tailscaled = {\n\tstate = running\n}\n"
   },
   "tailscale_status": {
-    "out": "{\"BackendState\": \"Running\", \"Self\": {\"HostName\": \"mac-mini\", \"Tags\": null, \"KeyExpiry\": null, \"TailscaleIPs\": [\"100.64.0.9\"]}}"
+    "out": "{\"BackendState\": \"Running\", \"Version\": \"1.90.0-t0abc-g1\", \"Self\": {\"HostName\": \"mac-mini\", \"DNSName\": \"mac-mini.tail1234.ts.net.\", \"Tags\": null, \"KeyExpiry\": null, \"TailscaleIPs\": [\"100.64.0.9\"]}}"
   },
+  "tailscale_outdated": { "out": "" },
   "tailscale_ip": { "out": "100.64.0.9\n" },
   "tailscale_update_job": {
     "out": "system/com.mac-mini.tailscale-update = {\n\tstate = not running\n}\n"

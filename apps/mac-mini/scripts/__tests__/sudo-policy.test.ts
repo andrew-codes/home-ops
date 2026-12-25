@@ -12,7 +12,7 @@ import {
 } from "node:fs"
 import path from "node:path"
 
-// Intent: "The setup writes it, and BACK-23 still removes it at the end" (the approved plan's one
+// Intent: "The setup writes it, and the deploy keeps it" (the approved plan's one
 // sudoers file): removing the deploy's file must end passwordless sudo, and verify checks that
 // without removing any rule on the Mac. The script judges a disposable copy of the policy without
 // that file; here it runs, with the real visudo, on policies built from macOS's own /etc/sudoers.

@@ -7,7 +7,7 @@ import { devtoolsGate, tailnetJoined, withHost } from "./host"
 import { runPlaybook } from "./playbook"
 
 /**
- * Sets up the Mac mini over SSH as its admin account: the temporary sudoers file, settings, Xcode
+ * Sets up the Mac mini over SSH as its admin account: the sudoers file, settings, Xcode
  * command line tools, devtools (which brings Homebrew and Infinitary), Homebrew's tools for the
  * admin account's builds, Screen Sharing, Tailscale and automatic login. Every task is safe to re-run. scripts/deploy.sh starts it.
  *

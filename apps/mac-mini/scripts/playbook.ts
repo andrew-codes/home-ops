@@ -99,7 +99,9 @@ const runPlaybook = (
     )
     const pipe = child.stdio[3] as NodeJS.WritableStream
     // A play that stops before it reads the pipe closes it; the stop is reported by the exit status.
-    pipe.on("error", () => {})
+    pipe.on("error", () => {
+      // The error is the closed pipe itself, which the exit status already reports.
+    })
     pipe.end(yaml)
   })
 }

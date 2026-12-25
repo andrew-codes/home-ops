@@ -186,7 +186,6 @@ const withHost = async <T>(
   )
 }
 
-/** `--devtools=false` on the Nx target skips devtools (the long step). */
 /**
  * Whether the Mac is on the tailnet already, read over the deploy's own connection: `tailscale status
  * --json` as the admin user, with the connection's ssh options. The auth key is read only when this
@@ -229,6 +228,7 @@ const tailnetJoined = (host: Host, sshCommand = "ssh"): Promise<boolean> =>
     )
   })
 
+/** `--devtools=false` on the Nx target skips devtools (the long step). */
 const devtoolsGate = (
   options?: Record<string, unknown>,
 ): Record<string, boolean> => {

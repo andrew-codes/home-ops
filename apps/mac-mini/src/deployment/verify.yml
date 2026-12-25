@@ -61,6 +61,7 @@
       tailscale_ip: "{{ tailscale_binary }} ip -4 2>/dev/null; true"
       tailscale_update_job: "sudo -n launchctl print system/{{ tailscale_update_label }}"
       tailscale_update_file: "stat -f '%Su %Lp' {{ tailscale_update_script | quote }}"
+      tailscale_outdated: "HOMEBREW_NO_AUTO_UPDATE=1 {{ devtools_homebrew }} outdated --formula --quiet tailscale; true"
       ci_accounts: "for a in {{ ci_accounts | join(' ') }}; do dscl . -read /Users/$a UniqueID >/dev/null 2>&1 && echo $a; done; true"
       ci_homes: "for a in {{ ci_accounts | join(' ') }}; do test -e {{ users_root }}/$a && echo $a; done; true"
       ci_launch_items: 'for a in {{ ci_accounts | join('' '') }}; do grep -l -F -- "<string>$a</string>" {{ ci_launch_dirs | join(''/*.plist '') }}/*.plist 2>/dev/null; done; true'
@@ -244,13 +245,19 @@
               {{ r.tailscale_formula.rc == 0 and 'tailscale' in r.tailscale_formula.stdout and
                  r.tailscale_plist_owner.stdout | trim == 'root' and
                  r.tailscale_daemon.rc == 0 and 'state = running' in r.tailscale_daemon.stdout }}
+          - name: "Tailscale is current: Homebrew has no newer formula, and the daemon runs that version"
+            ok: >-
+              {{ r.tailscale_outdated.stdout | trim == '' and
+                 (r.tailscale_status.stdout | from_json).Version | default('', true) is string and
+                 (r.tailscale_status.stdout | from_json).Version.startswith(r.tailscale_formula.stdout.split()[-1]) }}
           - name: "the Mac is joined to the tailnet as {{ tailscale_host_name }}, untagged, with no key expiry"
             ok: >-
               {{ r.tailscale_status.rc == 0 and
                  (r.tailscale_status.stdout | from_json).BackendState == 'Running' and
                  (r.tailscale_status.stdout | from_json).Self.HostName == tailscale_host_name and
                  ((r.tailscale_status.stdout | from_json).Self.Tags | default([], true) | length) == 0 and
-                 ((r.tailscale_status.stdout | from_json).Self.KeyExpiry | default('', true)) == '' }}
+                 ((r.tailscale_status.stdout | from_json).Self.KeyExpiry | default('', true)) == '' and
+                 ((r.tailscale_status.stdout | from_json).Self.DNSName | default('', true)).startswith(tailscale_host_name ~ '.') }}
           - name: the daily Tailscale update is installed and loaded
             ok: "{{ r.tailscale_update_job.rc == 0 and r.tailscale_update_file.stdout | trim == 'root 755' }}"
           - name: Screen Sharing answers on port 5900

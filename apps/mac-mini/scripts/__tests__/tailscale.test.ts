@@ -145,9 +145,9 @@ suite("joining the Mac to the tailnet", () => {
     })
   })
 
-  // Intent: the captain's ask that a step not yet proven on the Mac, reading the one-use key from standard
+  // Intent: the captain's ask that a step not yet proven on the Mac, using the one-use key on standard
   // input, is tried first by a harmless check, and the deploy stops before it reads the key when the check fails.
-  it("stops before it reads the one-use key when tailscale up does not take a key from a file", () => {
+  it("stops before the one-use key is used when tailscale up does not take a key from a file", () => {
     withTailscale({ tailscale_auth_key: KEY }, false, (run, state) => {
       writeFileSync(path.join(state, "no-file-key"), "")
       const result = run()

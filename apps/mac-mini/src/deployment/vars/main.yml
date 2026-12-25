@@ -15,7 +15,7 @@ mac_power_settings:
   displaysleep: "0"
   autorestart: "1"
 
-# The one sudoers file. BACK-23 removes it when the launcher takes over. Its name before the rename, which
+# The one sudoers file. It stays: no CI code runs on this Mac. Its name before the rename, which
 # tasks/legacy-names.yml removes once this one exists.
 sudoers_file: /etc/sudoers.d/90-mac-mini-admin
 legacy_sudoers_file: /etc/sudoers.d/90-mac-runner-admin
@@ -128,6 +128,8 @@ legacy_brewfile_dir: "{{ admin_home }}/.config/mac-runner"
 tailscale_host_name: mac-mini
 tailscale_binary: /opt/homebrew/bin/tailscale
 tailscaled_binary: /opt/homebrew/bin/tailscaled
+# The copy the root daemon runs: install-system-daemon copies Homebrew's copy here.
+tailscale_daemon_copy: /usr/local/bin/tailscaled
 tailscale_daemon_plist: /Library/LaunchDaemons/com.tailscale.tailscaled.plist
 tailscale_state_dir: /var/db/mac-mini-tailscale
 tailscale_update_label: com.mac-mini.tailscale-update

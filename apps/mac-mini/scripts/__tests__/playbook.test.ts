@@ -31,7 +31,7 @@ const sha256 = (text: string) =>
     try {
       const marker = `canary-${randomBytes(8).toString("hex")}`
       // Each character YAML or Jinja would change if the value were not handed over as data.
-      const password = `${marker} {{ 7 * 6 }} {% if x %} "q" 'a' \\ é\ttab\nline   \u{1F600} \${HOME} %{x}`
+      const password = `${marker} {{ 7 * 6 }} {% if x %} "q" 'a' \\ \u00e9\ttab\nline \u2028 \u{1F600} \${HOME} %{x}`
       const keys = [
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl laptop {{ lookup('env', 'HOME') }}",
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHjzZ3Wb4v0fK3H5C8CwFz3oH1X2k8GgQyC0C8FJ8G9L phone",

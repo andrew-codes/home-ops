@@ -132,6 +132,18 @@ suite("automatic login for andrew", () => {
     })
   })
 
+  // Intent: the review finding on HOO-984 (4ef4e6d): the README's passwordless deploy must still run on a
+  // Mac that already signs andrew in, so the password is required only when automatic login must change.
+  it("runs without the admin password on a Mac that already signs andrew in", () => {
+    withLogin({ auto_login: true }, "andrew", (run, state) => {
+      const result = run()
+      expect(result.rc).toBe(0)
+      expect(readFileSync(path.join(state, "calls"), "utf8")).not.toMatch(
+        /sysadminctl/,
+      )
+    })
+  })
+
   it("turns automatic login off when the captain's answer is to sign in", () => {
     withLogin({ auto_login: false }, "andrew", (run, state) => {
       const result = run()

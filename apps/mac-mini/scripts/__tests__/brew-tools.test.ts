@@ -95,7 +95,9 @@ const withBrew = (
         calls = readFileSync(path.join(state, "calls"), "utf8")
           .trim()
           .split("\n")
-      } catch {}
+      } catch {
+        // No calls file means no stand-in ran: the expectations on calls below fail with that.
+      }
       return {
         rc: result.status ?? -1,
         output: `${result.stdout}${result.stderr}`,

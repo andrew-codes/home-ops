@@ -110,6 +110,7 @@ const expectedItems = [
   "andrew runs Packer, QEMU, xz and swtpm",
   "Homebrew's tools for backroom's builds are installed (Brewfile satisfied)",
   "Tailscale is Homebrew's formula, started at boot by a root LaunchDaemon",
+  "Tailscale is current: Homebrew has no newer formula, and the daemon runs that version",
   "the Mac is joined to the tailnet as mac-mini, untagged, with no key expiry",
   "the daily Tailscale update is installed and loaded",
   "Screen Sharing answers on port 5900",
@@ -205,7 +206,7 @@ suite("verify.yml", () => {
     }).toEqual({ status: 0, sudoers: "PASS" })
   })
 
-  // Intent: "one sudoers file that BACK-23 removes later": removing it must end passwordless sudo, so no
+  // Intent: "one sudoers file": removing it must end passwordless sudo, so no
   // other part of the policy (/etc/sudoers, nix-darwin's file, a file any of them includes) may grant a
   // rule without a password or switch authentication off, and a policy that cannot be read cannot be
   // judged. Each reading is `sudo -n -l -U andrew` from sudo 1.9.17, the version macOS 27 ships, with macOS's own
@@ -219,7 +220,7 @@ suite("verify.yml", () => {
     },
   )
 
-  // Intent: "one sudoers file that BACK-23 removes later": the deploy's file must be the one sudo reads, and
+  // Intent: "one sudoers file": the deploy's file must be the one sudo reads, and
   // the policy without it, judged in a copy, must leave no way past the password. Each reading is what
   // files/sudo-policy-without.sh prints for it (sudo-policy.test.ts runs the script itself).
   it.each([
@@ -248,7 +249,7 @@ suite("verify.yml", () => {
     expect(failing(lines)).toEqual([sudoersRow])
   })
 
-  // Intent: "one sudoers file that BACK-23 removes later".
+  // Intent: "one sudoers file".
   it("fails when a second sudoers file exists", () => {
     const { status, lines } = verify({
       ...readings,
@@ -431,8 +432,10 @@ suite("verify.yml", () => {
       tailscale_status: {
         out: JSON.stringify({
           BackendState: "Running",
+          Version: "1.90.0-t0abc-g1",
           Self: {
             HostName: "mac-mini",
+            DNSName: "mac-mini.tail1234.ts.net.",
             Tags: null,
             KeyExpiry: "2026-06-22T00:00:00Z",
           },
@@ -441,6 +444,39 @@ suite("verify.yml", () => {
     })
     expect(failing(lines)).toEqual([
       "the Mac is joined to the tailnet as mac-mini, untagged, with no key expiry",
+    ])
+  })
+
+  // Intent: the approved plan (HOO-981, spec item 3): verify passes only when the Mac is joined under the
+  // exact name mac-mini and Tailscale is current. A name the tailnet gave as mac-mini-1 is not that name.
+  it("fails when the tailnet names the Mac something other than mac-mini", () => {
+    const { lines } = verify({
+      ...readings,
+      tailscale_status: {
+        out: JSON.stringify({
+          BackendState: "Running",
+          Version: "1.90.0-t0abc-g1",
+          Self: {
+            HostName: "mac-mini",
+            DNSName: "mac-mini-1.tail1234.ts.net.",
+            Tags: null,
+            KeyExpiry: null,
+          },
+        }),
+      },
+    })
+    expect(failing(lines)).toEqual([
+      "the Mac is joined to the tailnet as mac-mini, untagged, with no key expiry",
+    ])
+  })
+
+  it("fails when Homebrew has a newer Tailscale formula", () => {
+    const { lines } = verify({
+      ...readings,
+      tailscale_outdated: { out: "tailscale\n" },
+    })
+    expect(failing(lines)).toEqual([
+      "Tailscale is current: Homebrew has no newer formula, and the daemon runs that version",
     ])
   })
 

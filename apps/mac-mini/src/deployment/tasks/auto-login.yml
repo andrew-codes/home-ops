@@ -8,13 +8,6 @@
     fail_msg: "Automatic login may name only {{ admin_username }}."
     quiet: true
 
-- name: Require the admin password for automatic login
-  ansible.builtin.assert:
-    that: admin_password is defined and admin_password | length > 0
-    fail_msg: "Automatic login needs the admin password (the app's Secrets). Run the deploy with it."
-    quiet: true
-  when: auto_login | bool
-
 - name: Read automatic login
   ansible.builtin.command: defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser
   register: autologin_now
@@ -22,7 +15,18 @@
   changed_when: false
   check_mode: false
 
-# sysadminctl takes the password on its command line for this one call. no_log keeps it out of the output.
+# Only a deploy that has to change automatic login needs the password, so a passwordless deploy of a Mac
+# that already signs andrew in still runs.
+- name: Require the admin password to change automatic login
+  ansible.builtin.assert:
+    that: admin_password is defined and admin_password | length > 0
+    fail_msg: "Automatic login needs the admin password (the app's Secrets). Run the deploy with it."
+    quiet: true
+  when: auto_login | bool and (autologin_now.stdout | default('') | trim) != auto_login_user
+
+# sysadminctl takes the password as an argument for this one call, so any process running as andrew can read
+# it in ps while the call runs. The captain chose that over the alternatives (Review of HOO-984); no_log keeps
+# it out of the output.
 - name: Turn on automatic login for {{ auto_login_user }}
   ansible.builtin.command:
     argv:
