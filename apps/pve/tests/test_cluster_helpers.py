@@ -19,6 +19,10 @@ import tempfile
 import time
 import unittest
 
+import leftovers
+
+leftovers.begin()
+
 FILES = pathlib.Path(__file__).resolve().parent.parent / "src" / "deploy" / "files"
 SSHD = "/usr/sbin/sshd"
 SSH = shutil.which("ssh")

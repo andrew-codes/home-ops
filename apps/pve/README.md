@@ -204,8 +204,7 @@ It reinstalls nothing, reboots nothing and stops no guest. Run it yourself, neve
 
 **What the Mac must have.** Either Mac can run it, with this repository at the merged version and:
 
-- the code that reads 1Password rebuilt: run `yarn install` and `yarn nx run nx-executors:prepare` after every
-  `git pull`. An old copy does not know the newer 1Password fields.
+- the dependencies installed: run `yarn install --immutable` after cloning, and again after a pull that changes them.
 - `sshpass` (`brew install sshpass`), for the PBS VM's password login.
 - the operator key in the SSH agent. `ssh-add -L` must list the key saved as `proxmox-ssh-key/public`.
 - the 1Password command line tool `op`, signed in.

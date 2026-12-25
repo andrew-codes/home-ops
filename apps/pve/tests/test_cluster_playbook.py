@@ -26,6 +26,7 @@ from reach_order_spec import order_violations  # noqa: E402
 
 leftovers.begin()
 
+
 @unittest.skipUnless(ANSIBLE and OPENSSL, "ansible-playbook and openssl are required")
 class ClusterPlaybookTests(unittest.TestCase):
     def setUp(self):

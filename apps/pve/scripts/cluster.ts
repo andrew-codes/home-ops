@@ -143,7 +143,7 @@ const run = async (
     // `pvecm add` takes no key either, for as long as its cluster file system restarts.
     if (Object.keys(login.secretVars).length > 0) {
       throw new Error(
-        `${name} does not accept an operator key. If a join was interrupted in the last minutes, wait five minutes and run the join again. Otherwise deploy the node first (nx run pve:deploy).`,
+        `${name} does not accept an operator key. If a join was interrupted in the last minutes, wait five minutes and run the join again. Otherwise deploy the node first (yarn nx run pve:deploy).`,
       )
     }
     return login

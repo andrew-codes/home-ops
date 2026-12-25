@@ -202,7 +202,7 @@ def _witness_problems(witness):
     if not witness["keys_agree"]:
         return ["A node could not complete an SSH key exchange with the PBS VM under the host key verified for it (pbs/ssh-host-key): it is unreachable or answers with another key, so it is not talking to the PBS VM."]
     problems = []
-    prepare = "Prepare it with pbs:deploy-qdevice."
+    prepare = "Prepare it with yarn nx run pbs:deploy-qdevice."
     for host in witness["closed_from"]:
         problems.append("The PBS VM's vote port (TCP %s) does not answer %s. %s" % (witness["endpoint"].rsplit(":", 1)[1], host, prepare))
     if not witness["login"]:

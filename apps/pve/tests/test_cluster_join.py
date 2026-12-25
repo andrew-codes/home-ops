@@ -14,6 +14,9 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from fake_proxmox import ANSIBLE, KEYS, OPENSSL, OPERATOR_KEY, PASSWORD, PBS, PBS_PASSWORD, World, host_key  # noqa: E402
+import leftovers  # noqa: E402
+
+leftovers.begin()
 
 SCRATCH = {"storage": "scratch", "type": "dir", "path": "/srv/scratch", "content": "images", "prune-backups": "keep-last=3", "shared": 0}
 
@@ -79,7 +82,7 @@ class ClusterJoinTests(unittest.TestCase):
         world = self.world()
         world.change(qnetd="inactive", pbs_root_login="no")
         world.run()
-        self.assert_refused(world, "corosync-qnetd is not running on the PBS VM. Prepare it with pbs:deploy-qdevice.")
+        self.assert_refused(world, "corosync-qnetd is not running on the PBS VM. Prepare it with yarn nx run pbs:deploy-qdevice.")
         self.assertIn("does not let root log in with a key", world.runs[-1]["output"])
         world.change(qnetd="active", pbs_root_login="prohibit-password")
         world.run(cluster_qdevice_port=1)

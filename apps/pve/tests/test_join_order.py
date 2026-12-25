@@ -24,6 +24,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from fake_proxmox import ANSIBLE, DEPLOY, OPENSSL, World  # noqa: E402
 from join_order_spec import order_violations  # noqa: E402
+import leftovers  # noqa: E402
+
+leftovers.begin()
 
 FORM = "tasks/cluster-form.yml"
 VOTE = "tasks/cluster-vote.yml"

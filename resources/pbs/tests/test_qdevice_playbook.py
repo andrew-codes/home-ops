@@ -16,7 +16,10 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import leftovers  # noqa: E402
 from test_deploy_playbook import ANSIBLE, ANSIBLE_PLAYBOOK, ROOT, plays_of  # noqa: E402
+
+leftovers.begin()
 
 JOIN_SETTINGS = ROOT.parent.parent / "apps" / "pve" / "src" / "deploy" / "vars" / "cluster.yml"
 OWN_KEY = "ssh-ed25519 AAAAown admin@laptop"
