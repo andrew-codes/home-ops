@@ -1,0 +1,25 @@
+# Runs first at the first logon: the CI network has no DHCP, so the adapter gets its
+# fixed address and public DNS here. It holds no secret, and it logs to
+# C:\Windows\Temp\{{ guest_log_prefix }}-network.log.
+$ErrorActionPreference = 'Stop'
+$log = 'C:\Windows\Temp\{{ guest_log_prefix }}-network.log'
+try {
+  # The virtio network driver is injected during setup, but the adapter can take a moment.
+  $adapter = $null
+  for ($i = 0; $i -lt 60 -and -not $adapter; $i++) {
+    $adapter = Get-NetAdapter -Physical | Select-Object -First 1
+    if (-not $adapter) { Start-Sleep -Seconds 2 }
+  }
+  if (-not $adapter) { throw 'No network adapter appeared.' }
+  if (-not (Get-NetIPAddress -IPAddress '{{ guest_address }}' -ErrorAction SilentlyContinue)) {
+    $null = New-NetIPAddress -InterfaceIndex $adapter.ifIndex -IPAddress '{{ guest_address }}' `
+      -PrefixLength {{ guest_prefix_length }} -DefaultGateway '{{ guest_gateway }}'
+  }
+  Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses @('{{ guest_nameservers | join("', '") }}')
+  # The address is usable a few seconds after it is set.
+  for ($i = 0; $i -lt 60 -and -not (Resolve-DnsName -Name 'github.com' -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 2 }
+  Add-Content -Path $log -Value 'DONE: the adapter has its address.'
+} catch {
+  Add-Content -Path $log -Value ($_ | Out-String)
+  exit 1
+}

@@ -1,0 +1,182 @@
+import path from "node:path"
+import fs from "node:fs"
+import { cleanUp } from "../../test-support/proxmox"
+import {
+  hasPwsh,
+  runFunctions,
+  runOnWindows,
+  windowsGuest,
+} from "../../test-support/windows"
+
+const deploy = path.join(__dirname, "..", "deploy.yml")
+
+afterAll(cleanUp)
+
+// The guest steps run in PowerShell 7 here; a computer without it skips them.
+const describeWithPwsh = hasPwsh ? describe : describe.skip
+
+const shutdowns = (calls: string[]) =>
+  calls.filter((call) => call.startsWith("shutdown "))
+
+describeWithPwsh("deploy.yml", () => {
+  test("sets up a limited user and the runner, turns updates off and shuts down", () => {
+    const guest = windowsGuest({
+      groups: { Users: [], Administrators: ["ciadmin", "c4-runner"] },
+    })
+
+    const { status, output } = runOnWindows(deploy, guest)
+
+    expect(output).toContain("failed=0")
+    expect(status).toBe(0)
+    const state = guest.state()
+    expect(state.users).toContain("c4-runner")
+    expect(state.groups).toEqual({
+      Users: ["c4-runner"],
+      Administrators: ["ciadmin"],
+    })
+    expect(fs.existsSync(path.join(guest.runnerRoot, "run.cmd"))).toBe(true)
+    expect(guest.calls()).toContain("registry NoAutoUpdate=1")
+    // The install's copy of the administrator password is gone.
+    expect(fs.existsSync(guest.unattend)).toBe(false)
+    expect(JSON.stringify(state.registry)).not.toContain("left by the install")
+    expect(shutdowns(guest.calls())).toEqual(["shutdown /s /t 15"])
+  }, 120_000)
+
+  // The snapshot follows a successful play alone, so each of these saves none.
+  test.each([
+    ["Windows is not activated", { license: 5 }, "not activated"],
+    [
+      "Tailscale is installed",
+      { services: ["Tailscale"] },
+      "Tailscale is installed",
+    ],
+    ["remote desktop is on", { rdpDenied: 0 }, "remote desktop is on"],
+    [
+      "the runner's hash differs",
+      { runnerHash: "0".repeat(64) },
+      "not the published",
+    ],
+  ])(
+    "fails and does not shut down when %s",
+    (_name, setup, reason) => {
+      const guest = windowsGuest(setup)
+
+      const { status, output } = runOnWindows(deploy, guest)
+
+      expect(output).toContain(reason)
+      expect(status).not.toBe(0)
+      expect(shutdowns(guest.calls())).toEqual([])
+    },
+    120_000,
+  )
+})
+
+describeWithPwsh("guest.ps1", () => {
+  // Every LicenseStatus Windows reports, and no key at all, before and after it is asked
+  // to activate. Only 1 is licensed.
+  test("lets a snapshot through only for an activated Windows, over every status", () => {
+    const statuses = ["$null", "0", "1", "2", "3", "4", "5", "6"]
+    const guest = windowsGuest()
+
+    const { output } = runFunctions(
+      guest,
+      `foreach ($before in ${statuses.join(",")}) {
+        foreach ($after in ${statuses.join(",")}) {
+          $s = Read-State; $s.license = $before; $s.licenseAfterActivation = $after; Write-State $s
+          $passed = $true
+          try { Assert-Activated } catch { $passed = $false }
+          "case $before/$after $passed"
+        }
+      }`,
+    )
+
+    const cases = output.split("\n").filter((line) => line.startsWith("case "))
+    expect(cases).toHaveLength(64)
+    expect(cases.filter((line) => line.endsWith("True"))).toEqual(
+      cases.filter((line) => {
+        const [before, after] = line.split(" ")[1].split("/")
+        // A status of nothing leaves what the stand-in had.
+        return before === "1" || after === "1"
+      }),
+    )
+  }, 120_000)
+
+  test.each(["1.24.9", "1.9", null])(
+    "installs Go when the guest has %s",
+    (goVersion) => {
+      const guest = windowsGuest({ goVersion })
+
+      const { output } = runFunctions(
+        guest,
+        `try { Install-Go -Minimum '1.25' -WingetId 'GoLang.Go' } catch { $_.Exception.Message }`,
+      )
+
+      // The stand-in winget installs nothing, so the version check after it refuses.
+      expect(guest.calls().join("\n")).toContain("install --id GoLang.Go")
+      expect(output).toContain("Go 1.25 or newer is not there")
+    },
+    120_000,
+  )
+
+  test.each(["1.25.0", "1.26.1"])(
+    "keeps Go %s",
+    (goVersion) => {
+      const guest = windowsGuest({ goVersion })
+
+      const { output } = runFunctions(
+        guest,
+        `"changed $(Install-Go -Minimum '1.25' -WingetId 'GoLang.Go')"`,
+      )
+
+      expect(output).toContain("changed False")
+      expect(guest.calls()).toEqual([])
+    },
+    120_000,
+  )
+
+  test("unpacks no runner whose hash is not the published one", () => {
+    const guest = windowsGuest({
+      users: ["ciadmin", "c4-runner"],
+      runnerHash: "0".repeat(64),
+    })
+
+    const { output } = runFunctions(
+      guest,
+      `try { Install-RunnerFiles '${guest.runnerRoot}' 'c4-runner' } catch { $_.Exception.Message }`,
+    )
+
+    expect(output).toContain("not the published")
+    expect(guest.calls()).not.toContain("Expand-Archive")
+    expect(fs.existsSync(guest.runnerRoot)).toBe(false)
+  }, 120_000)
+
+  test("refuses a runner parent folder somebody else made", () => {
+    const guest = windowsGuest({ users: ["ciadmin", "c4-runner"] })
+    fs.mkdirSync(path.dirname(guest.runnerRoot))
+
+    const { output } = runFunctions(
+      guest,
+      `try { Install-RunnerFiles '${guest.runnerRoot}' 'c4-runner' } catch { $_.Exception.Message }`,
+    )
+
+    expect(output).toContain("not the administrators")
+    expect(guest.calls()).not.toContain("Expand-Archive")
+  }, 120_000)
+
+  test("lets the jobs' user change the runner folder but not its permissions", () => {
+    const guest = windowsGuest({ users: ["ciadmin", "c4-runner"] })
+
+    const { output } = runFunctions(
+      guest,
+      `Install-RunnerFiles '${guest.runnerRoot}' 'c4-runner'
+       $s = Read-State
+       $rule = $s.acl['${guest.runnerRoot}'].rules | Where-Object { $_.sid -eq 'S-1-5-21-1-2-3-1001' }
+       "granted $($rule.rights)"
+       $rule.rights = 'F'; Write-State $s
+       try { Assert-TrustedFolder '${guest.runnerRoot}' 'c4-runner' -UserMayWrite; 'trusted' } catch { 'refused' }`,
+    )
+
+    expect(output).toContain("granted M")
+    expect(output).toContain("refused")
+  }, 120_000)
+})

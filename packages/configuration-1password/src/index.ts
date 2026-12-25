@@ -236,6 +236,9 @@ const secretNames = [
   "pve-node-2/host",
   "pve-node-2/password",
   "pve-node-2/ssh-host-key",
+  // The Windows CI VM (resources/windows-ci): a Windows 11 Pro key of its own. Required,
+  // because an unactivated Windows gets no clean snapshot.
+  "windows-ci/product-key",
   // The windows-dev VM (resources/windows-dev). The address is the DHCP
   // reservation of the VM. The account is the local administrator the
   // unattended install creates. `public` is the operator's SSH public key

@@ -1,11 +1,11 @@
-# Runs at the first logon after the unattended install of windows-dev, after
+# Runs at the first logon after the unattended install of {{ guest_log_prefix | default("windows-dev") }}, after
 # enable-ssh.ps1 (the OpenSSH server, which comes first so that nothing here can keep
 # it from being set up). It installs the virtio guest tools (the guest agent and the
 # remaining drivers) from the virtio-win ISO. It holds no password. The installer may
 # restart services or the network, so progress is appended to the log after each step:
-# C:\Windows\Temp\windows-dev-firstlogon.log.
+# C:\Windows\Temp\{{ guest_log_prefix | default("windows-dev") }}-firstlogon.log.
 $ErrorActionPreference = 'Continue'
-$log = 'C:\Windows\Temp\windows-dev-firstlogon.log'
+$log = 'C:\Windows\Temp\{{ guest_log_prefix | default("windows-dev") }}-firstlogon.log'
 
 function Write-Log([string]$Message) {
   Add-Content -Path $log -Value ('{0} {1}' -f (Get-Date -Format s), $Message)

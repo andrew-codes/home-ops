@@ -360,6 +360,7 @@ class AuthorizeKeysStepTests(unittest.TestCase):
         text = (TEMPLATES / "enable-ssh.ps1.j2").read_text()
         payload = base64.b64encode("\n".join(keys).encode()).decode()
         text = text.replace("""{{ authorized_ssh_keys | join("\\n") | b64encode }}""", payload)
+        text = text.replace("""{{ guest_log_prefix | default("windows-dev") }}""", "windows-dev")
         self.assertNotIn("{{", text)
         invoke_step = text[text.index("function Invoke-Step") : text.index("function Test-Sshd")]
         step = text[text.index("$keysOk = Invoke-Step") : text.index("Invoke-Step 'Run sshd")]

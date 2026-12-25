@@ -1,0 +1,48 @@
+---
+# Saves the clean snapshot of the shut down VM and removes the older clean ones.
+# Run by scripts/snapshot.ts only after deploy.yml succeeded, whose last steps require
+# an activated Windows and shut it down.
+- name: Save the clean snapshot of the Windows CI VM
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+
+  vars:
+    shutdown_retries: 120
+    shutdown_delay: 5
+
+  tasks:
+    # A snapshot of a running VM holds a disk in the middle of its writes.
+    - name: Wait for Windows to shut down
+      ansible.builtin.command: qm status {{ vm_id }}
+      register: vm_status
+      until: "vm_status.stdout | trim == 'status: stopped'"
+      retries: "{{ shutdown_retries }}"
+      delay: "{{ shutdown_delay }}"
+      changed_when: false
+
+    - name: Snapshot the VM
+      ansible.builtin.command: qm snapshot {{ vm_id }} {{ snapshot_name }}
+
+    - name: Read the VM's snapshots
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/snapshot --output-format json
+      register: snapshots_read
+      changed_when: false
+
+    - name: Require the new snapshot before removing any
+      ansible.builtin.assert:
+        that: snapshot_name in (snapshots_read.stdout | from_json | map(attribute='name'))
+        fail_msg: The snapshot {{ snapshot_name }} is not listed, so no older one was removed.
+        quiet: true
+
+    - name: Remove the older clean snapshots
+      ansible.builtin.command: qm delsnapshot {{ vm_id }} {{ item }}
+      loop: >-
+        {{ snapshots_read.stdout | from_json | map(attribute='name') | select('match', snapshot_prefix)
+           | reject('equalto', snapshot_name) | list }}

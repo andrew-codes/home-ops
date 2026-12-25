@@ -1,0 +1,20 @@
+This project defines the Windows CI VM `windows-ci`. Read [README.md](README.md) before changing anything here.
+
+# Building And Running Are Separate Work
+
+To change this project, validate with `lint` and `test`, which reach no host. `provision`, `deploy`, `verify` and `refresh` reach live machines: run them only when your work is to bring up or operate this VM, only from the MacBook Pro, and follow the [README run order](README.md#run-order). `destroy` deletes the VM and its clean snapshot, so get the operator's approval first. `pve:deploy` stays with the operator ([apps/pve](../../apps/pve/AGENTS.md)).
+
+# A Job Runs Here
+
+Code from a repository runs on this VM. Do not add Tailscale, remote desktop, crew tools or any credential to it. Do not add a firewall rule in Windows that blocks home addresses: it would hide a hole in the CI network's firewall from a check.
+
+# Shared Values
+
+`network` in `scripts/vm.ts` must be on the CI network in `apps/unifi`. `vmId` must be in `backup_exclude_vmids` in `apps/pve/src/deploy/vars/pve-next.yml`; a test compares them. `resources/windows-dev` shares its install media tasks, answer file and Git task with this project, so test both after a change to them.
+
+# Maintaining this file
+
+Keep this file for knowledge useful to almost every future agent session in this project.
+Do not repeat what the codebase already shows; point to the authoritative file or command instead.
+Prefer rewriting or pruning existing entries over appending new ones.
+When updating this file, preserve this bar for all agents and keep entries concise.

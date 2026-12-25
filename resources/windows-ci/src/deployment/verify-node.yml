@@ -1,0 +1,74 @@
+---
+# PASS or FAIL for the VM's settings and its clean snapshot, read on the node.
+- name: Check the Windows CI VM's settings
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+
+  vars:
+    # GitHub stops giving jobs to a runner that falls about two months behind.
+    snapshot_max_age_days: 45
+
+  tasks:
+    - name: Read the VM's configuration
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/config --output-format json
+      register: config_read
+      changed_when: false
+
+    - name: Read the VM's snapshots
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/snapshot --output-format json
+      register: snapshots_read
+      changed_when: false
+
+    - name: Read the node's time
+      ansible.builtin.command: date +%s
+      register: now_read
+      changed_when: false
+
+    - name: Judge the settings
+      ansible.builtin.set_fact:
+        checks:
+          - name: "name {{ vm_name }}"
+            ok: "{{ config.name == vm_name }}"
+          - name: "{{ cores }} vCPUs"
+            ok: "{{ config.cores | int == cores | int and config.sockets | default(1) | int == 1 }}"
+          - name: "CPU weight {{ cpu_units }}"
+            ok: "{{ config.cpuunits | default(100) | int == cpu_units | int }}"
+          - name: "{{ memory_mib }} MiB of fixed memory"
+            ok: "{{ config.memory | int == memory_mib | int and config.balloon | default(1) | int == 0 }}"
+          - name: "{{ disk_gib }} GiB disk"
+            ok: "{{ config.scsi0 | default('') is search('size=' ~ disk_gib ~ 'G(,|$)') }}"
+          - name: "network card on VLAN {{ vlan_tag }}"
+            ok: "{{ config.net0 | default('') is search('tag=' ~ vlan_tag ~ '(,|$)') and config.net1 is not defined }}"
+          - name: "does not start with the node"
+            ok: "{{ config.onboot | default(0) | int == 0 }}"
+          - name: "no install media attached"
+            ok: "{{ config.sata0 is not defined and config.sata1 is not defined and config.sata2 is not defined }}"
+          - name: "one clean snapshot, under {{ snapshot_max_age_days }} days old"
+            ok: >-
+              {{ clean | length == 1 and
+                 (now_read.stdout | int - clean[0].snaptime | int) < snapshot_max_age_days * 86400 }}
+      vars:
+        config: "{{ config_read.stdout | from_json }}"
+        clean: >-
+          {{ snapshots_read.stdout | from_json | selectattr('name', 'match', snapshot_prefix) | list }}
+
+    - name: Report each setting
+      ansible.builtin.debug:
+        msg: "{{ 'PASS' if item.ok else 'FAIL' }} - {{ item.name }}"
+      loop: "{{ checks }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Fail when a setting is wrong
+      ansible.builtin.assert:
+        that: checks | rejectattr('ok') | list | length == 0
+        fail_msg: >-
+          {{ checks | rejectattr('ok') | map(attribute='name') | list }} failed.
+        quiet: true
