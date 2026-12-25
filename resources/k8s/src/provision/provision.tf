@@ -135,8 +135,9 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   tags               = "k8s"
 
   cpu {
-    # x86-64-v3 is a CPU model both nodes have (pve-next's Zen 5 and pve-node-2's Zen 1 both do AVX2 and BMI2).
-    # `host` would block the live move, and the move's restart sets this value. move-node.yml does it.
+    # x86-64-v3 is a CPU model both nodes have, so the live move can run. The running VM gets it
+    # only from move-node.yml's restart mode. Until that has run, a plan changes it on the running
+    # VM, and provision refuses such a plan (scripts/provision.ts) before it writes anything.
     type    = "x86-64-v3"
     sockets = 1
     cores   = 16

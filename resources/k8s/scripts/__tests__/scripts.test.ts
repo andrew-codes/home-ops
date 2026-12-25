@@ -15,7 +15,12 @@ import { vmSettings } from "../vm"
 import { runningNode } from "../vm-node"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
-jest.mock("@ha/terraform", () => ({ apply: jest.fn(), statePull: jest.fn() }))
+jest.mock("@ha/terraform", () => ({
+  plan: jest.fn(),
+  applyPlan: jest.fn(),
+  apply: jest.fn(),
+  statePull: jest.fn(),
+}))
 jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))
@@ -89,6 +94,8 @@ beforeEach(() => {
   ;(fs.mkdir as jest.Mock).mockResolvedValue(undefined)
   ;(fs.access as jest.Mock).mockResolvedValue(undefined)
   ;(fs.unlink as jest.Mock).mockResolvedValue(undefined)
+  // The VM already exists with the CPU type provision.tf names: nothing to change.
+  ;(terraform.plan as jest.Mock).mockResolvedValue({ resource_changes: [] })
 })
 
 describe("k8s scripts read configuration values as strings", () => {
@@ -140,7 +147,7 @@ describe("k8s scripts read configuration values as strings", () => {
   it("provision passes every configuration value to Terraform", async () => {
     await provision(createApi(), {}, {})
 
-    expect((terraform.apply as jest.Mock).mock.calls[0][0]).toEqual({
+    expect((terraform.applyPlan as jest.Mock).mock.calls[0][1]).toEqual({
       ip: "10.2.0.144/8",
       gateway: "10.0.0.1",
       pmApiUrl: "https://pve.local/api2/json",
@@ -169,7 +176,28 @@ describe("k8s scripts read configuration values as strings", () => {
       "k8s-main runs on pve-next, and provision targets pve-node-2",
     )
     expect(runPlaybook).not.toHaveBeenCalled()
-    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
+  })
+
+  it("provision refuses a plan that changes the running VM's CPU type, before any write", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValueOnce({
+      resource_changes: [
+        {
+          address: "proxmox_vm_qemu.k8s-main-node",
+          change: {
+            actions: ["update"],
+            before: { cpu: [{ type: "host", sockets: 1, cores: 16 }] },
+            after: { cpu: [{ type: "x86-64-v3", sockets: 1, cores: 16 }] },
+          },
+        },
+      ],
+    })
+
+    await expect(provision(createApi(), {}, {})).rejects.toThrow(
+      "Run move-node restart first, at a time you choose. Nothing was changed.",
+    )
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 
   it("provision stops before any write when a key line is not a public key", async () => {
@@ -181,7 +209,7 @@ describe("k8s scripts read configuration values as strings", () => {
       ),
     ).rejects.toThrow("dev/ssh-key/public, line 2")
     expect(runPlaybook).not.toHaveBeenCalled()
-    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 })
 
@@ -201,7 +229,7 @@ describe("provision with the state of the old LXC container", () => {
       "still tracks an LXC container",
     )
     expect(runPlaybook).not.toHaveBeenCalled()
-    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 })
 
@@ -287,6 +315,6 @@ describe("k8s scripts fail fast on a missing configuration value", () => {
     }
 
     expect(runPlaybook).not.toHaveBeenCalled()
-    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 })

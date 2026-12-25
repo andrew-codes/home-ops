@@ -108,6 +108,13 @@
         "module": "scripts/move-node-backup.ts"
       }
     },
+    "move-node/offline": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/move-node-offline.ts"
+      }
+    },
     "move-node/restart": {
       "executor": "@ha/nx-executors:invoke",
       "options": {

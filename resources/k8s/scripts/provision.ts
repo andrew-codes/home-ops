@@ -8,6 +8,7 @@ import deploy from "./deploy"
 import { nodeHostname } from "./node"
 import { runningNode } from "./vm-node"
 import { holdsVm } from "./state"
+import { cpuTypeChanges } from "./plan-check"
 import { provisionDir, vmGuestId, vmSettings } from "./vm"
 
 const dataDir = path.join(__dirname, "..", ".terraform")
@@ -55,6 +56,16 @@ const run = async (
     )
   }
 
+  // The VM's CPU type changes only in move-node's restart mode, which the captain times. A plan
+  // that changes it would leave the change pending on the running VM, so refuse before anything
+  // is written.
+  const plan = await terraform.plan(terraformVars, provisionDir, dataDir)
+  if (cpuTypeChanges(plan)) {
+    throw new Error(
+      "k8s-main's CPU type differs from provision.tf, so the plan would change the running VM. Run move-node restart first, at a time you choose. Nothing was changed.",
+    )
+  }
+
   // Puts the cloud-init user-data snippet and the Ubuntu cloud-image template
   // on the VM's node, so the clone below has something to boot from.
   await runPlaybook(
@@ -72,7 +83,7 @@ const run = async (
     { ssh_public_keys: ansibleKeyList(sshPublicKeys) },
   )
 
-  await terraform.apply(terraformVars, provisionDir, dataDir)
+  await terraform.applyPlan(plan, terraformVars, provisionDir, dataDir)
 
   await runPlaybook(path.join(provisionDir, "provision.yml"), [ip], {})
 

@@ -2,31 +2,33 @@
 # Moves the k8s-main VM (guest 120144) from pve-next to pve-node-2, offline, with its disk.
 # It runs on pve-next as root, the way pve-prepare.yml does (`ssh` as the admin user, then sudo).
 #
-# Four modes, one run each (scripts/move-node.ts):
-#   plan    reads everything and changes nothing. It prints each precondition with its
-#           numbers, the route the move would take, and the outage of both routes at link_mib_per_s.
-#   backup  takes a protected snapshot backup of the running VM to the PBS storage, then
-#           reads it back: the backup's configuration must be readable and name k8s-main.
-#   restart sets the VM's CPU type to x86-64-v3, which both nodes have, then restarts the VM
-#           on pve-next once. It is the one planned outage before an online move, and the
-#           captain picks its time.
-#   move    refuses unless the newest backup of the VM is verified and at most
-#           backup_max_age_seconds old. When the VM has the shared CPU type and runs, it moves
-#           the running VM and its disk to pve-node-2 online, with seconds of outage. Otherwise
-#           it, or the online move after it fails, stops the VM, copies it offline, starts it
-#           there and waits until it runs.
+# Five modes, one run each (scripts/move-node.ts):
+#   plan     reads everything and changes nothing. It prints each precondition with its numbers,
+#            the route the move takes, and the outage of the offline copy at link_mib_per_s.
+#   backup   takes a protected snapshot backup of the running VM to the PBS storage, then reads
+#            it back: the backup's configuration must be readable and name k8s-main.
+#   restart  sets the VM's CPU type to x86-64-v3, then restarts the VM on pve-next once. It is the
+#            one planned outage before an online move, and the captain picks its time.
+#   move     moves the running VM and its disk to pve-node-2 online, with seconds of outage. It
+#            refuses unless the newest backup is verified and at most backup_max_age_seconds old,
+#            the VM runs with the CPU type x86-64-v3, and both nodes run that CPU type. If Proxmox
+#            aborts the online move, the VM stays running on pve-next and the play stops with the
+#            reason. It never falls back to the offline copy.
+#   offline  the separate, explicit route: stops the VM, copies it offline (about an hour or
+#            more, see plan), starts it on pve-node-2 and waits. It runs only when asked for by
+#            its own mode, never from move.
 #
 # Every task that changes something is in its own mode, and every step stops the play on
-# failure: nothing after a failed step runs. A failed offline copy leaves the VM on pve-next,
-# stopped; a failed online move leaves it running on pve-next (Proxmox aborts the move).
+# failure: nothing after a failed step runs. Every mode first checks that both nodes run the
+# shared CPU type, before it stops or changes anything.
 #
 # Rollback (in the order they can be needed):
-#   - the copy failed: the VM is still on pve-next, stopped (offline) or running (online).
-#     `qm start 120144` on pve-next if it is stopped.
-#   - the VM does not start on pve-node-2, or runs badly there: move it back first. Stop it on
-#     pve-node-2 with `qm stop 120144`, then run `qm migrate 120144 pve-next --with-local-disks
-#     --targetstorage local-lvm` on pve-node-2, then start it on pve-next. This keeps every write
-#     made on pve-node-2 since the move.
+#   - the online move aborted: the VM is still running on pve-next. Nothing else changed.
+#   - the offline copy failed: the VM is still on pve-next, stopped. `qm start 120144` on pve-next.
+#   - the VM does not start on pve-node-2, or runs badly there: move it back first. While it
+#     runs on pve-node-2, `qm migrate 120144 pve-next --online --with-local-disks --targetstorage
+#     local-lvm` on pve-node-2 (or stop it there with `qm stop 120144` and run the same without
+#     --online), then start it on pve-next. This keeps every write made on pve-node-2.
 #   - the restart changed the CPU type and the VM does not start: set `qm set 120144 --cpu host`
 #     on pve-next and start it again, as it ran before.
 #   - only if that fails: restore the backup the backup mode took, as resources/k8s/README.md's
@@ -63,6 +65,8 @@
     backup_max_age_seconds: 7200
     # Only for the printed estimate. The copy's real speed is not measured here.
     link_mib_per_s: 100
+    # The CPU flags of x86-64-v3 (what QEMU's x86-64-v3 model needs), as /proc/cpuinfo names them.
+    shared_cpu_flags: [avx, avx2, bmi1, bmi2, f16c, fma, abm, movbe, xsave]
     shutdown_timeout_seconds: 900
     start_retries: 30
     start_delay_seconds: 10
@@ -70,8 +74,8 @@
   tasks:
     - name: Require a known mode
       ansible.builtin.assert:
-        that: move_mode in ['plan', 'backup', 'restart', 'move']
-        fail_msg: move_mode must be plan, backup, restart or move. Nothing was changed.
+        that: move_mode in ['plan', 'backup', 'restart', 'move', 'offline']
+        fail_msg: move_mode must be plan, backup, restart, move or offline. Nothing was changed.
         quiet: true
 
     - name: Require a quorate cluster
@@ -99,6 +103,25 @@
           - cluster_items | selectattr('type', 'equalto', 'node') | selectattr('node', 'equalto', to_node) | selectattr('status', 'equalto', 'online') | list | length == 1
         fail_msg: "{{ to_node }} is not online in the cluster. Nothing was changed."
         quiet: true
+
+    - name: Read the CPU flags of both nodes
+      ansible.builtin.command: pvesh get /nodes/{{ item }}/status --output-format json
+      loop: ["{{ from_node }}", "{{ to_node }}"]
+      loop_control:
+        label: "{{ item }}"
+      register: node_status
+      changed_when: false
+
+    - name: Require both nodes to run the shared CPU type, before anything changes
+      ansible.builtin.assert:
+        that:
+          - shared_cpu_flags | difference((item.stdout | from_json).cpuinfo.flags.split()) | length == 0
+        fail_msg: >-
+          {{ item.item }} does not run the shared CPU type x86-64-v3: its CPU lacks {{ shared_cpu_flags | difference((item.stdout | from_json).cpuinfo.flags.split()) | join(', ') }}. Nothing was changed.
+        quiet: true
+      loop: "{{ node_status.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     - name: Find the VM by its ID
       ansible.builtin.set_fact:
@@ -235,9 +258,17 @@
       failed_when: false
       changed_when: false
 
-    - name: Work out whether the snippet is on the target node and the same
+    - name: Work out whether the snippet on the target node is the same as on the source
       ansible.builtin.set_fact:
-        snippet_copy_needed: "{{ snippet_target.rc != 0 or (snippet_target.stdout.split()[0] | default('')) != snippet_source.stat.checksum }}"
+        snippet_matches: "{{ snippet_target.rc == 0 and (snippet_target.stdout.split() | first | default('')) == snippet_source.stat.checksum }}"
+
+    - name: Require the same snippet on the target node (plan, move and offline modes)
+      ansible.builtin.assert:
+        that: snippet_matches | bool
+        fail_msg: >-
+          The cloud-init snippet {{ snippet_path }} on {{ to_node }} is missing or differs from {{ from_node }}'s. Install it there with the snippet-node target (resource-k8s:snippet-node) and run again. Nothing was changed.
+        quiet: true
+      when: move_mode in ['plan', 'move', 'offline']
 
     - name: Read the newest backup of the VM
       ansible.builtin.command: pvesm list {{ backup_storage }} --vmid {{ vm_id }} --output-format json
@@ -275,7 +306,7 @@
         now_epoch: "{{ clock.stdout | int }}"
       when: move_mode == 'backup'
 
-    - name: Require a readable backup that is recent (backup and move modes)
+    - name: Require a readable backup that is recent (backup, move and offline modes)
       ansible.builtin.assert:
         that:
           - backup_list | length > 0
@@ -285,21 +316,21 @@
           {{ (backup_list | last).volid | default('none') }}. Run move-node with move_mode=backup first.
           Nothing was changed.
         quiet: true
-      when: move_mode in ['backup', 'move']
+      when: move_mode in ['backup', 'move', 'offline']
 
-    - name: Read the newest backup's configuration (backup and move modes)
+    - name: Read the newest backup's configuration (backup, move and offline modes)
       ansible.builtin.command: pvesm extractconfig {{ (backup_list | last).volid }}
       register: backup_config
       failed_when: false
       changed_when: false
-      when: move_mode in ['backup', 'move']
+      when: move_mode in ['backup', 'move', 'offline']
 
-    - name: Require the backup's configuration to name the VM (backup and move modes)
+    - name: Require the backup's configuration to name the VM (backup, move and offline modes)
       ansible.builtin.assert:
         that: backup_config.stdout is search('(?m)^name:[ ]' ~ vm_name ~ '$')
         fail_msg: The newest backup is not readable as {{ vm_name }}. Nothing was changed.
         quiet: true
-      when: move_mode in ['backup', 'move']
+      when: move_mode in ['backup', 'move', 'offline']
 
     - name: Print the plan with the outage it implies
       ansible.builtin.debug:
@@ -307,24 +338,23 @@
           Mode {{ move_mode }}. The VM {{ vm_name }} ({{ vm_id }}) is on {{ from_node }} and goes to {{ to_node }}.
           Disk {{ (disk_virtual_bytes | int) // 1073741824 }} GiB virtual, {{ (disk_used_bytes | int) // 1073741824 }} GiB used.
           Both routes at an assumed {{ link_mib_per_s }} MiB/s, not measured:
-          Move (offline copy of the whole virtual disk, nothing lost): {{ ((disk_virtual_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min of outage.
+          Offline copy (move_mode offline, the VM stopped; copies the whole virtual disk, nothing lost): {{ ((disk_virtual_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min of outage.
           Backup and restore (restore writes the used part, drops every write since the newest backup): {{ ((disk_used_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min of outage, plus the restore's own checks.
           Move is the route built here; the restore route is the last resort.
-          Cloud-init snippet {{ 'to copy' if snippet_copy_needed else 'already on the target' }}.
-          Route: {{ 'online, the VM keeps running' if use_online else 'offline, the VM is stopped for the copy' }}{{ '' if use_online or vm_items[0].status != 'running' else ' (the CPU type is not shared yet: run restart first)' }}.
+          Cloud-init snippet: {{ 'the same on both nodes' if snippet_matches | bool else 'missing or different on ' ~ to_node ~ ' (plan, move and offline refuse)' }}.
+          Route: {{ 'online, the VM keeps running' if use_online else 'not yet: the VM does not run with the shared CPU type x86-64-v3, so run restart first' }}. The offline copy runs only as its own mode, offline.
           Newest backup {{ (backup_list | last).volid | default('none') }}.
       when: move_mode != 'backup'
 
-    # Copied while the VM still runs: a failure here leaves the VM running on pve-next.
-    - name: Make the snippet folder on the target node (move mode)
-      ansible.builtin.command: ssh -o BatchMode=yes root@{{ to_node }} mkdir -p {{ snippet_path | dirname }}
-      when: move_mode == 'move' and snippet_copy_needed
-      changed_when: true
-
-    - name: Copy the cloud-init snippet to the target node (move mode)
-      ansible.builtin.command: scp -o BatchMode=yes {{ snippet_path }} root@{{ to_node }}:{{ snippet_path }}
-      when: move_mode == 'move' and snippet_copy_needed
-      changed_when: true
+    - name: Require the shared CPU type and a running VM before an online move (move mode)
+      ansible.builtin.assert:
+        that:
+          - vm_config.stdout is search('(?m)^cpu:[ ]x86-64-v3$')
+          - vm_items[0].status == 'running'
+        fail_msg: >-
+          The online move needs {{ vm_name }} to run with the CPU type x86-64-v3. Run move-node restart first, at a time you choose, or start the VM if it stopped. Nothing was changed.
+        quiet: true
+      when: move_mode == 'move'
 
     - name: Set the shared CPU type (restart mode)
       ansible.builtin.command: qm set {{ vm_id }} --cpu x86-64-v3
@@ -357,20 +387,17 @@
       failed_when: vm_config_after.stdout is not search('(?m)^cpu:[ ]x86-64-v3$')
       when: move_mode == 'restart'
 
-    # Online: the running VM and its disk move together. When Proxmox refuses or aborts the
-    # online move, the VM stays on the source and the rescue moves it offline instead.
+    # Online: the running VM and its disk move together, with seconds of outage. When Proxmox
+    # aborts the move, the VM stays running on the source and the play stops with the reason. The
+    # offline copy never starts from here: it is its own mode, which runs only when asked for.
     - name: Move the running VM and its disk to the target node online (move mode)
-      when: move_mode == 'move' and use_online
+      when: move_mode == 'move'
       block:
         - name: Move the running VM online with its local disks
           ansible.builtin.command: qm migrate {{ vm_id }} {{ to_node }} --online --with-local-disks --targetstorage {{ disk_storage }}
           changed_when: true
       rescue:
-        - name: Say the online move failed (move mode)
-          ansible.builtin.debug:
-            msg: "The online move failed. The VM stays on {{ from_node }}, and the move now stops it and copies it offline."
-
-        - name: Read where the VM is after the failed online move (move mode)
+        - name: Read where the VM is after the aborted online move (move mode)
           ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
           register: after_online
           changed_when: false
@@ -379,59 +406,45 @@
           ansible.builtin.assert:
             that:
               - (after_online.stdout | from_json) | selectattr('type', 'equalto', 'qemu') | selectattr('vmid', 'equalto', vm_id | int) | selectattr('node', 'equalto', from_node) | list | length == 1
-            fail_msg: "The VM is not on {{ from_node }} after the failed online move. Nothing more was changed; check it by hand."
-            quiet: true
+            fail_msg: "The online move aborted and {{ vm_name }} is not on {{ from_node }} any more. Check it by hand before anything else; nothing more was changed."
 
-        - name: Stop the VM for the offline copy (move mode)
-          ansible.builtin.command: qm shutdown {{ vm_id }} --timeout {{ shutdown_timeout_seconds }}
-          changed_when: true
+        - name: Stop with the reason, the VM still running on the source node (move mode)
+          ansible.builtin.fail:
+            msg: >-
+              The online move aborted, so {{ vm_name }} stays running on {{ from_node }}. Nothing was copied and the VM was not stopped. Read the migration error above. The offline copy stops the VM for about an hour; run it only as the offline mode, when you choose it.
 
-        - name: Require the VM to be stopped before the copy (move mode)
-          ansible.builtin.command: qm status {{ vm_id }}
-          register: vm_status_rescue
-          changed_when: false
-          failed_when: "'status: stopped' not in vm_status_rescue.stdout"
-
-        - name: Move the stopped VM and its disk to the target node (move mode)
-          ansible.builtin.command: qm migrate {{ vm_id }} {{ to_node }} --with-local-disks --targetstorage {{ disk_storage }}
-          changed_when: true
-
-        - name: Start the VM on the target node (move mode)
-          ansible.builtin.command: pvesh create /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/start
-          changed_when: true
-
-    - name: Stop the VM before the copy (move mode)
+    - name: Stop the VM before the copy (offline mode)
       ansible.builtin.command: qm shutdown {{ vm_id }} --timeout {{ shutdown_timeout_seconds }}
-      when: move_mode == 'move' and not use_online
+      when: move_mode == 'offline'
       changed_when: true
 
-    - name: Require the VM to be stopped before the copy (move mode)
+    - name: Require the VM to be stopped before the copy (offline mode)
       ansible.builtin.command: qm status {{ vm_id }}
       register: vm_status
       changed_when: false
       failed_when: "'status: stopped' not in vm_status.stdout"
-      when: move_mode == 'move' and not use_online
+      when: move_mode == 'offline'
 
-    - name: Move the VM and its disk to the target node (move mode)
+    - name: Move the VM and its disk to the target node (offline mode)
       ansible.builtin.command: qm migrate {{ vm_id }} {{ to_node }} --with-local-disks --targetstorage {{ disk_storage }}
-      when: move_mode == 'move' and not use_online
+      when: move_mode == 'offline'
       changed_when: true
 
-    - name: Start the VM on the target node (move mode)
+    - name: Start the VM on the target node (offline mode)
       ansible.builtin.command: pvesh create /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/start
-      when: move_mode == 'move' and not use_online
+      when: move_mode == 'offline'
       changed_when: true
 
-    - name: Wait for the VM to run on the target node (move mode)
+    - name: Wait for the VM to run on the target node (move and offline modes)
       ansible.builtin.command: pvesh get /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/current --output-format json
       register: running
       until: (running.stdout | from_json).status == 'running'
       retries: "{{ start_retries | int }}"
       delay: "{{ start_delay_seconds | int }}"
       changed_when: false
-      when: move_mode == 'move'
+      when: move_mode in ['move', 'offline']
 
-    - name: Say the VM runs on the target node (move mode)
+    - name: Say the VM runs on the target node (move and offline modes)
       ansible.builtin.debug:
         msg: "The VM {{ vm_name }} runs on {{ to_node }}. The command waits for the Kubernetes node next."
-      when: move_mode == 'move'
+      when: move_mode in ['move', 'offline']

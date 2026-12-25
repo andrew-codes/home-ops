@@ -146,5 +146,20 @@ const checkPlan = (plan: TerraformPlan): Verdict => {
   return { ok: problems.length === 0, changesVm, summary, problems }
 }
 
-export { checkPlan, STORAGE_NIC, VM_ADDRESS }
+/**
+ * True when the plan changes the VM's CPU type. The provider would send it to Proxmox, where it
+ * waits for a restart that is not picked: the restart is move-node's restart mode, which the
+ * captain times. `provision` refuses such a plan.
+ */
+const cpuTypeChanges = (plan: TerraformPlan): boolean => {
+  const vm = (plan.resource_changes ?? []).find(
+    ({ address }) => address === VM_ADDRESS,
+  )
+  if (!vm || vm.change.actions.join("+") === "no-op") return false
+  const cpuType = (value: unknown) =>
+    (value as { cpu?: { type?: unknown }[] } | null)?.cpu?.[0]?.type
+  return cpuType(vm.change.before) !== cpuType(vm.change.after)
+}
+
+export { checkPlan, cpuTypeChanges, STORAGE_NIC, VM_ADDRESS }
 export type { Verdict }
