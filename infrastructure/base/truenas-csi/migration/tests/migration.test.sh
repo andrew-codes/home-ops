@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for the volume migration scripts. Nothing here touches a cluster:
-# kubectl is a stub, and every phase that changes something runs with --dry-run.
+# Tests for the volume migration scripts and the NFS canary. Nothing here touches a
+# cluster or the NAS: kubectl, ssh and op are stubs, and every migration phase that
+# changes something runs with --dry-run.
 #
 #   infrastructure/base/truenas-csi/migration/tests/migration.test.sh
 #
@@ -282,6 +283,64 @@ t "truenas-nfs datasets live under fast/nfs, outside fast/k8s" eq "$(nfsq '.para
 "$CSI/nfs-canary.sh" --dry-run >"$WORK/canary.yaml" 2>&1
 t "the canary PVC is ReadWriteMany on truenas-nfs" eq "$(yq -r 'select(.kind == "PersistentVolumeClaim") | .spec.accessModes[0] + " " + .spec.storageClassName' "$WORK/canary.yaml")" "ReadWriteMany truenas-nfs"
 t "the canary has a non-root writer with fsGroup and a root reader on one PVC" eq "$(yq -r 'select(.kind == "Pod") | .metadata.name + ":" + .spec.volumes[0].persistentVolumeClaim.claimName' "$WORK/canary.yaml" | tr '\n' ' ')" "writer:shared reader:shared "
+
+# The canary and the preflight against stand-ins for kubectl, ssh, op and sleep. The ssh stand-in accepts only
+# the login that the op stand-in hands out, and logs each login it was given.
+mkdir "$WORK/nas-bin"
+cat >"$WORK/nas-bin/kubectl" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"$NAS_LOG.kubectl"
+case "$*" in
+  *volumeName*) echo pvc-canary ;;
+  *"cat /data/from-writer"*) echo hello ;;
+  *"stat -c"*) echo 0 ;;
+  *"/proc/mounts"*) echo "nas:/x /data nfs4 rw,vers=4.1,hard 0 0" ;;
+  *capacity*) echo 2Gi ;;
+  *is-default-class*) echo true ;;
+  *"get nodes"*) echo "k8s-main True" ;;
+  *"get kustomization"*) echo True ;;
+  *"get pods"*) echo "truenas-csi-x true" ;;
+esac
+STUB
+cat >"$WORK/nas-bin/ssh" <<'STUB'
+#!/usr/bin/env bash
+echo "$1" >>"$NAS_LOG.ssh"
+[ "$1" = nas-login@10.5.90.74 ] || { echo "$1: Permission denied (publickey)." >&2; exit 255; }
+case "$2" in
+  *snapshottask*) echo '[{"dataset": "fast/nfs/pvc-canary"}]' ;;
+  *"zfs get"*) echo 1099511627776 ;;
+esac
+STUB
+cat >"$WORK/nas-bin/op" <<'STUB'
+#!/usr/bin/env bash
+[ "$*" = "read op://home-ops/truenas/username" ] && echo nas-login
+STUB
+printf '#!/bin/sh\n' >"$WORK/nas-bin/sleep"
+chmod +x "$WORK"/nas-bin/*
+export NAS_LOG="$WORK/nas"
+# Runs one command line from the repository root, as a reader would paste it.
+paste() {
+  : >"$NAS_LOG.kubectl"
+  : >"$NAS_LOG.ssh"
+  (cd "$REPO_ROOT" && KUBECTL="$WORK/nas-bin/kubectl" PATH="$WORK/nas-bin:$CSI:$MIG:$PATH" bash -c "$1") >"$WORK/nas.out" 2>&1
+}
+changes() { grep -cE '(^| )(create|apply|patch|delete) ' "$NAS_LOG.kubectl"; }
+
+paste "TRUENAS_SSH=refused@10.5.90.74 nfs-canary.sh"
+t "the canary stops at a refused TrueNAS login and changes nothing" eq "$?|$(grep -c 'FAIL: could not log in to TrueNAS' "$WORK/nas.out")|$(changes)" "1|1|0"
+paste nfs-canary.sh
+t "the canary runs without TRUENAS_SSH and never calls ssh" eq "$?|$(tail -n 1 "$WORK/nas.out")|$(wc -l <"$NAS_LOG.ssh" | tr -d ' ')" "0|PASS: truenas-nfs canary|0"
+
+"$CSI/nfs-canary.sh" --help >"$WORK/canary.help"
+"$MIG/preflight.sh" --help >"$WORK/preflight.help"
+documented() { # where file
+  paste "$(sed -nE 's/^[# ]*(TRUENAS_SSH=.*\.sh)$/\1/p' "$2")"
+  t "the TRUENAS_SSH command in $1 passes as written" eq "$?|$(sort -u "$NAS_LOG.ssh")|$(tail -n 1 "$WORK/nas.out" | cut -c1-5)" "0|nas-login@10.5.90.74|PASS:"
+}
+documented "the driver README" "$CSI/README.md"
+documented "nfs-canary.sh --help" "$WORK/canary.help"
+documented "the migration README" "$MIG/README.md"
+documented "preflight.sh --help" "$WORK/preflight.help"
 
 # --- the portal cutover ---------------------------------------------------------
 

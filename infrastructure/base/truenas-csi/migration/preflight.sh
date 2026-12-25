@@ -8,7 +8,8 @@
 # Changes nothing. Re-run as often as you like. Needs measure.sh to have run
 # for the unit (it reads $STATE_DIR/measure.tsv).
 #
-# Optional: TRUENAS_SSH=admin@10.5.90.74 also checks free space on fast/k8s.
+# Optional, also checks free space on fast/k8s:
+#   TRUENAS_SSH="$(op read op://home-ops/truenas/username)@10.5.90.74" preflight.sh
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
@@ -20,7 +21,7 @@ unit=""
 for a in "$@"; do
   case "$a" in
     -h | --help)
-      sed -n '2,11p' "${BASH_SOURCE[0]}"
+      sed -n '3,12p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     --dry-run) ;;
@@ -58,7 +59,7 @@ if [ -n "${TRUENAS_SSH:-}" ]; then
     AVAIL_BYTES="$avail"
   else fail "could not read free space of fast/k8s over ssh"; fi
 else
-  skip "free space on fast/k8s (set TRUENAS_SSH=user@10.5.90.74 to check it)"
+  skip "free space on fast/k8s (set TRUENAS_SSH to check it, see --help)"
 fi
 
 # --- unit ------------------------------------------------------------------
@@ -140,7 +141,7 @@ if [ -n "$unit" ]; then
           if [ "${n:-0}" -ge 1 ]; then pass "TrueNAS $kind share for $pv_path exists"; else fail "no $kind share for $pv_path on TrueNAS: run the apps/truenas play"; fi
         done
       else
-        skip "dataset and shares on TrueNAS (set TRUENAS_SSH=user@10.5.90.74; the swap phase also mounts the export and fails if it is missing)"
+        skip "dataset and shares on TrueNAS (set TRUENAS_SSH, see --help; the swap phase also mounts the export and fails if it is missing)"
       fi
     fi
   fi
