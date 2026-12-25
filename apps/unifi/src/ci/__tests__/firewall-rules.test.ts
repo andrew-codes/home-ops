@@ -1,8 +1,7 @@
-// Intent (the review of HOO-989, which asked for these cases when the runner
-// network's suites were removed): the CI network's policies are refused when a
-// block is missing behind the allow it must precede or sits after it, and
-// apply, verify and remove accept a router whether or not it marks the return
-// rules it lists beside each allow.
+// Intent: the CI network's policies are refused when a block is missing behind
+// the allow it must precede or sits after it, and apply, verify and remove
+// accept a router whether or not it marks the return rules it lists beside each
+// allow.
 import type { Options, Row, State } from "../test-support/controller"
 import { NODE, fakeController } from "../test-support/controller"
 import { parseCiSources } from "../config"
