@@ -3,7 +3,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 import path from "path"
 import { requireConfig } from "./config"
-import { nodeHostname, vmIdFromIp } from "./node"
+import { nodeHostname, vmIdFromIp, vmNode } from "./node"
 
 const provisionDir = path.join(__dirname, "..", "src", "provision")
 
@@ -63,7 +63,7 @@ const vmSettings = async (
       sshKey,
       nameserver,
       vmId: vmIdFromIp(ip),
-      targetNode: "pve-next",
+      targetNode: vmNode,
       sourceTemplateId,
     },
   }

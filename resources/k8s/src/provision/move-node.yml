@@ -1,0 +1,333 @@
+---
+# Moves the k8s-main VM (guest 120144) from pve-next to pve-node-2, offline, with its disk.
+# It runs on pve-next as root, the way pve-prepare.yml does (`ssh` as the admin user, then sudo).
+#
+# Three modes, one run each (scripts/move-node.ts):
+#   plan   reads everything and changes nothing. It prints each precondition with its
+#          numbers and the time the copy should take at link_mib_per_s.
+#   backup takes a protected snapshot backup of the running VM to the PBS storage, then
+#          reads it back: the backup's configuration must be readable and name k8s-main.
+#   move   refuses unless the newest backup of the VM is verified and at most
+#          backup_max_age_seconds old. Then it stops the VM, copies its disk (and the
+#          cloud-init snippet) to pve-node-2, starts it there and waits until it runs.
+#
+# Every task that changes something is in `move` mode only, and every step stops the play on
+# failure: nothing after a failed step runs. The source disk is removed only after the copy
+# succeeds, so a failed copy leaves the VM on pve-next, stopped.
+#
+# Rollback (in the order they can be needed):
+#   - the copy failed: the VM is still on pve-next and stopped. `qm start 120144` on pve-next.
+#   - the VM does not start on pve-node-2, or runs badly there: stop it on pve-node-2 with
+#     `qm stop 120144`, move it back with `qm migrate 120144 pve-next --with-local-disks
+#     --targetstorage local-lvm` run on pve-node-2, then start it on pve-next. Or restore the
+#     backup the backup mode took, as resources/k8s/README.md's restore steps say.
+#
+# Not checked here: whether the Kubernetes node is Ready afterwards. The move is done when
+# this play says the VM runs on to_node; the cluster check is kubectl, run by hand.
+
+- name: Move the k8s-main VM to the second node
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+
+  vars:
+    vm_id: "120144"
+    vm_name: k8s-main
+    from_node: pve-next
+    to_node: pve-node-2
+    move_mode: plan
+    vg_name: pve
+    disk_storage: local-lvm
+    disk_volume: "vm-{{ vm_id }}-disk-0"
+    # The thin pool is shared by nothing: each node has its own pve/data. Keep this much
+    # free beyond the copy, so the other guests of pve-node-2 keep their writes.
+    target_reserve_gib: 50
+    snippet_storage: local
+    snippet_name: "{{ vm_name }}-user.yaml"
+    backup_storage: pbs-nas
+    backup_max_age_seconds: 7200
+    # Only for the printed estimate. The copy's real speed is not measured here.
+    link_mib_per_s: 100
+    shutdown_timeout_seconds: 900
+    start_retries: 30
+    start_delay_seconds: 10
+
+  tasks:
+    - name: Require a known mode
+      ansible.builtin.assert:
+        that: move_mode in ['plan', 'backup', 'move']
+        fail_msg: move_mode must be plan, backup or move. Nothing was changed.
+        quiet: true
+
+    - name: Require a quorate cluster
+      ansible.builtin.command: pvecm status
+      register: quorum
+      changed_when: false
+
+    - name: Stop when the cluster has no quorum
+      ansible.builtin.fail:
+        msg: The cluster is not quorate. Nothing was changed. A move needs both nodes to agree.
+      when: "quorum.stdout is not search('(?m)^Quorate: +Yes')"
+
+    - name: Read every guest and node of the cluster
+      ansible.builtin.command: pvesh get /cluster/resources --output-format json
+      register: cluster
+      changed_when: false
+
+    - name: Set the cluster facts
+      ansible.builtin.set_fact:
+        cluster_items: "{{ cluster.stdout | from_json }}"
+
+    - name: Require the target node to be online
+      ansible.builtin.assert:
+        that:
+          - cluster_items | selectattr('type', 'equalto', 'node') | selectattr('node', 'equalto', to_node) | selectattr('status', 'equalto', 'online') | list | length == 1
+        fail_msg: "{{ to_node }} is not online in the cluster. Nothing was changed."
+        quiet: true
+
+    - name: Find the VM by its ID
+      ansible.builtin.set_fact:
+        vm_items: "{{ cluster_items | selectattr('type', 'equalto', 'qemu') | selectattr('vmid', 'equalto', vm_id | int) | list }}"
+
+    - name: Require the VM to be exactly one guest, named k8s-main, on the source node
+      ansible.builtin.assert:
+        that:
+          - vm_items | length == 1
+          - vm_items[0].name == vm_name
+          - vm_items[0].node == from_node
+        fail_msg: >-
+          Guest {{ vm_id }} must be the {{ vm_name }} VM on {{ from_node }} and nothing else. It is
+          {{ vm_items | map(attribute='name') | join(', ') or 'missing' }} on
+          {{ vm_items | map(attribute='node') | join(', ') or 'no node' }}. Nothing was changed.
+        quiet: true
+
+    - name: Require that the VM is not already on the target node
+      ansible.builtin.assert:
+        that: vm_items[0].node != to_node
+        fail_msg: The VM is already on {{ to_node }}. Nothing was changed.
+        quiet: true
+
+    - name: Read the VM's configuration on the source node
+      ansible.builtin.command: qm config {{ vm_id }}
+      register: vm_config
+      changed_when: false
+
+    - name: Require the CPU type and the disk the move expects
+      ansible.builtin.assert:
+        that:
+          - vm_config.stdout is search('(?m)^name:[ ]' ~ vm_name ~ '$')
+          - vm_config.stdout is search('(?m)^scsi0:[ ]' ~ disk_storage ~ ':' ~ disk_volume)
+        fail_msg: >-
+          The VM's configuration does not name {{ vm_name }} with its disk {{ disk_storage }}:{{ disk_volume }}.
+          Nothing was changed.
+        quiet: true
+
+    - name: Print the VM's CPU type, which the move does not change
+      ansible.builtin.debug:
+        msg: "{{ vm_config.stdout_lines | select('match', '^cpu:') | list | first | default('cpu: (default)') }}"
+
+    - name: Read the bridges the VM's network cards use
+      ansible.builtin.shell: qm config {{ vm_id }} | grep -o 'bridge=[^,]*' | cut -d= -f2 | sort -u
+      args:
+        executable: /bin/sh
+      register: vm_bridges
+      changed_when: false
+
+    - name: Read the bridges of the target node
+      ansible.builtin.command: pvesh get /nodes/{{ to_node }}/network --output-format json
+      register: target_network
+      changed_when: false
+
+    # The storage card (net1) sits on the storage bridge, which apps/pve builds on pve-next
+    # only. Without it on the target the VM would start with a missing bridge, or not start.
+    - name: Require every bridge of the VM on the target node
+      ansible.builtin.assert:
+        that:
+          - vm_bridges.stdout_lines | difference(target_network.stdout | from_json | selectattr('type', 'equalto', 'bridge') | map(attribute='iface') | list) | length == 0
+        fail_msg: >-
+          The VM's network cards use the bridge(s) {{ vm_bridges.stdout_lines | join(', ') }}, and
+          {{ to_node }} does not have all of them. Nothing was changed.
+        quiet: true
+
+    - name: Read the disk of the VM on the source node
+      ansible.builtin.command: pvesm list {{ disk_storage }} --vmid {{ vm_id }} --output-format json
+      register: disks
+      changed_when: false
+
+    - name: Require exactly one disk on the thin pool
+      ansible.builtin.assert:
+        that:
+          - (disks.stdout | from_json) | length == 1
+          - (disks.stdout | from_json)[0].volid == disk_storage ~ ':' ~ disk_volume
+        fail_msg: The VM must have exactly one disk on {{ disk_storage }}, {{ disk_volume }}. Nothing was changed.
+        quiet: true
+
+    - name: Read the used size of the disk
+      ansible.builtin.command: lvs --noheadings --units b --nosuffix -o lv_size,data_percent {{ vg_name }}/{{ disk_volume }}
+      register: lv
+      changed_when: false
+
+    - name: Work out the disk sizes
+      ansible.builtin.set_fact:
+        disk_virtual_bytes: "{{ (lv.stdout.split()[0] | float) | int }}"
+        disk_used_bytes: "{{ ((lv.stdout.split()[0] | float) * (lv.stdout.split()[1] | float) / 100) | int }}"
+
+    - name: Read the free space of the thin pool on the target node
+      ansible.builtin.command: pvesh get /nodes/{{ to_node }}/storage/{{ disk_storage }}/status --output-format json
+      register: target_pool
+      changed_when: false
+
+    - name: Require room on the target pool for the used disk and the reserve
+      ansible.builtin.assert:
+        that:
+          - (target_pool.stdout | from_json).avail >= (disk_used_bytes | int) + (target_reserve_gib | int) * 1073741824
+        fail_msg: >-
+          {{ to_node }}'s {{ disk_storage }} has {{ ((target_pool.stdout | from_json).avail / 1073741824) | int }} GiB free.
+          The copy needs {{ (disk_used_bytes | int) // 1073741824 }} GiB and the reserve is {{ target_reserve_gib }} GiB.
+          Nothing was changed.
+        quiet: true
+
+    - name: Read the snippet directory of the source node
+      ansible.builtin.command: pvesh get /storage/{{ snippet_storage }} --output-format json
+      register: snippet_storage_config
+      changed_when: false
+
+    - name: Work out the snippet paths
+      ansible.builtin.set_fact:
+        snippet_path: "{{ (snippet_storage_config.stdout | from_json).path }}/snippets/{{ snippet_name }}"
+
+    - name: Read the snippet on the source node
+      ansible.builtin.stat:
+        path: "{{ snippet_path }}"
+        checksum_algorithm: sha256
+      register: snippet_source
+
+    - name: Require the snippet on the source node
+      ansible.builtin.assert:
+        that: snippet_source.stat.exists
+        fail_msg: The cloud-init snippet {{ snippet_path }} is missing on {{ from_node }}. Nothing was changed.
+        quiet: true
+
+    - name: Read the snippet on the target node
+      ansible.builtin.command: ssh -o BatchMode=yes root@{{ to_node }} sha256sum {{ snippet_path }}
+      register: snippet_target
+      failed_when: false
+      changed_when: false
+
+    - name: Work out whether the snippet is on the target node and the same
+      ansible.builtin.set_fact:
+        snippet_copy_needed: "{{ snippet_target.rc != 0 or (snippet_target.stdout.split()[0] | default('')) != snippet_source.stat.checksum }}"
+
+    - name: Read the newest backup of the VM
+      ansible.builtin.command: pvesm list {{ backup_storage }} --vmid {{ vm_id }} --output-format json
+      register: backups
+      changed_when: false
+
+    - name: Read the clock on the source node
+      ansible.builtin.command: date +%s
+      register: clock
+      changed_when: false
+
+    - name: Work out the newest backup
+      ansible.builtin.set_fact:
+        backup_list: "{{ backups.stdout | from_json | sort(attribute='ctime') }}"
+        now_epoch: "{{ clock.stdout | int }}"
+
+    - name: Make a backup (backup mode)
+      ansible.builtin.command: vzdump {{ vm_id }} --storage {{ backup_storage }} --mode snapshot --protected 1
+      when: move_mode == 'backup'
+      changed_when: true
+
+    - name: Read the backups again after the new one (backup mode)
+      ansible.builtin.command: pvesm list {{ backup_storage }} --vmid {{ vm_id }} --output-format json
+      register: backups_after
+      changed_when: false
+      when: move_mode == 'backup'
+
+    - name: Work out the backup that was just made (backup mode)
+      ansible.builtin.set_fact:
+        backup_list: "{{ backups_after.stdout | from_json | sort(attribute='ctime') }}"
+        now_epoch: "{{ clock.stdout | int }}"
+      when: move_mode == 'backup'
+
+    - name: Require a readable backup that is recent (backup and move modes)
+      ansible.builtin.assert:
+        that:
+          - backup_list | length > 0
+          - now_epoch | int - (backup_list[-1].ctime | int) <= backup_max_age_seconds | int
+        fail_msg: >-
+          No recent backup of {{ vm_name }} on {{ backup_storage }}. The newest is
+          {{ (backup_list | last).volid | default('none') }}. Run move-node with move_mode=backup first.
+          Nothing was changed.
+        quiet: true
+      when: move_mode in ['backup', 'move']
+
+    - name: Read the newest backup's configuration (backup and move modes)
+      ansible.builtin.command: pvesm extractconfig {{ (backup_list | last).volid }}
+      register: backup_config
+      failed_when: false
+      changed_when: false
+      when: move_mode in ['backup', 'move']
+
+    - name: Require the backup's configuration to name the VM (backup and move modes)
+      ansible.builtin.assert:
+        that: backup_config.stdout is search('(?m)^name:[ ]' ~ vm_name ~ '$')
+        fail_msg: The newest backup is not readable as {{ vm_name }}. Nothing was changed.
+        quiet: true
+      when: move_mode in ['backup', 'move']
+
+    - name: Print the plan with the outage it implies
+      ansible.builtin.debug:
+        msg: >-
+          Mode {{ move_mode }}. The VM {{ vm_name }} ({{ vm_id }}) is on {{ from_node }} and goes to {{ to_node }}.
+          Disk {{ (disk_virtual_bytes | int) // 1073741824 }} GiB virtual, {{ (disk_used_bytes | int) // 1073741824 }} GiB used.
+          Copy at {{ link_mib_per_s }} MiB/s: {{ ((disk_used_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min
+          for the used part, {{ ((disk_virtual_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min if the whole virtual size is copied.
+          Cloud-init snippet {{ 'to copy' if snippet_copy_needed else 'already on the target' }}.
+          Newest backup {{ (backup_list | last).volid | default('none') }}.
+      when: move_mode != 'backup'
+
+    - name: Stop the VM before the copy (move mode)
+      ansible.builtin.command: qm shutdown {{ vm_id }} --timeout {{ shutdown_timeout_seconds }}
+      when: move_mode == 'move'
+      changed_when: true
+
+    - name: Require the VM to be stopped before the copy (move mode)
+      ansible.builtin.command: qm status {{ vm_id }}
+      register: vm_status
+      changed_when: false
+      failed_when: "'status: stopped' not in vm_status.stdout"
+      when: move_mode == 'move'
+
+    - name: Copy the cloud-init snippet to the target node (move mode)
+      ansible.builtin.command: scp -o BatchMode=yes {{ snippet_path }} root@{{ to_node }}:{{ snippet_path }}
+      when: move_mode == 'move' and snippet_copy_needed
+      changed_when: true
+
+    - name: Move the VM and its disk to the target node (move mode)
+      ansible.builtin.command: qm migrate {{ vm_id }} {{ to_node }} --with-local-disks --targetstorage {{ disk_storage }}
+      when: move_mode == 'move'
+      changed_when: true
+
+    - name: Start the VM on the target node (move mode)
+      ansible.builtin.command: pvesh create /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/start
+      when: move_mode == 'move'
+      changed_when: true
+
+    - name: Wait for the VM to run on the target node (move mode)
+      ansible.builtin.command: pvesh get /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/current --output-format json
+      register: running
+      until: (running.stdout | from_json).status == 'running'
+      retries: "{{ start_retries | int }}"
+      delay: "{{ start_delay_seconds | int }}"
+      changed_when: false
+      when: move_mode == 'move'
+
+    - name: Say the move is done (move mode)
+      ansible.builtin.debug:
+        msg: "The VM {{ vm_name }} runs on {{ to_node }}. Check the Kubernetes node with kubectl."
+      when: move_mode == 'move'

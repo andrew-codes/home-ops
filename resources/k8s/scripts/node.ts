@@ -13,4 +13,12 @@ const nodeHostname = "k8s-main"
  */
 const vmIdFromIp = (ip: string): string => `1${ip.split(".").slice(1).join("")}`
 
-export { nodeHostname, vmIdFromIp }
+/**
+ * The Proxmox node the k8s-main VM runs on. Terraform's target_node must name where the
+ * VM runs: the provider reads the node back from Proxmox, so a different target plans an
+ * in-place update that re-points the VM at a node that does not hold it. It moved from
+ * pve-next to pve-node-2 with `move-node` (src/provision/move-node.yml).
+ */
+const vmNode = "pve-node-2"
+
+export { nodeHostname, vmIdFromIp, vmNode }

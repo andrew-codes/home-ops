@@ -131,7 +131,7 @@ describe.each([
     holdsState(state)
 
     await expect(run(api())).rejects.toThrow(
-      `The Terraform state does not hold the running VM pve-next/qemu/120144: it holds ${holds}.`,
+      `The Terraform state does not hold the running VM pve-node-2/qemu/120144: it holds ${holds}.`,
     )
     expect(terraform.plan).not.toHaveBeenCalled()
     expect(terraform.applyPlan).not.toHaveBeenCalled()

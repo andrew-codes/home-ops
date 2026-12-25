@@ -143,7 +143,7 @@ describe("k8s scripts read configuration values as strings", () => {
       sshKey: `${PROXMOX_KEY}\n${DEV_KEY}\n${DEV_KEY_2}`,
       nameserver: "10.0.0.2",
       vmId: "120144",
-      targetNode: "pve-next",
+      targetNode: "pve-node-2",
       sourceTemplateId: "9000",
     })
     const [, hosts, , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
@@ -193,6 +193,7 @@ describe("provision with the state of the old LXC container", () => {
 describe("provision and the state of the running VM", () => {
   it.each([
     ["holds the VM", "pve-next/qemu/120144", true],
+    ["holds the VM after its move to pve-node-2", "pve-node-2/qemu/120144", true],
     ["holds another guest", "pve-next/qemu/100", false],
   ])(
     "tells the prepare playbook when the state %s",

@@ -94,6 +94,27 @@
         "module": "scripts/vm-apply.ts"
       }
     },
+    "move-node/plan": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/move-node-plan.ts"
+      }
+    },
+    "move-node/backup": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/move-node-backup.ts"
+      }
+    },
+    "move-node": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/move-node-run.ts"
+      }
+    },
     "storage-network": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -113,6 +134,7 @@
       "options": {
         "commands": [
           "ansible-playbook --syntax-check src/provision/pve-prepare.yml </dev/null",
+          "ansible-playbook --syntax-check src/provision/move-node.yml </dev/null",
           "ansible-playbook --syntax-check src/provision/provision.yml </dev/null",
           "ansible-playbook --syntax-check src/provision/snippet-node.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/deploy.yml </dev/null",
