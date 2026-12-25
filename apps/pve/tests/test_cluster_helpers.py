@@ -1,8 +1,8 @@
 """The three programs the join runs on a node, each as the play runs it: `python3 -c <text>` with its settings.
 
-files/pve-cluster-qdevice.py runs against real sshd processes, one address each for the PBS VM and the two
-nodes, so a machine under another key is refused by OpenSSH itself. pvecm is a stand-in that writes down what
-it was asked and what it met. Needs sshd, ssh and ssh-keygen (that part is skipped without them).
+files/pve-cluster-qdevice.py runs against real sshd processes, one on a port of its own for the PBS VM and for
+each of the two nodes, each reached by its own address, so a machine under another key is refused by OpenSSH
+itself. pvecm is a stand-in that writes down what it was asked and what it met. Needs sshd, ssh and ssh-keygen (that part is skipped without them).
 """
 
 import getpass
@@ -136,6 +136,8 @@ class JoinHelperTests(HelperTests):
 
 @unittest.skipUnless(os.path.exists(SSHD) and SSH and KEYGEN, "needs sshd, ssh and ssh-keygen")
 class VoteHelperTests(HelperTests):
+    # The helper knows each machine by its address alone. macOS gives loopback only 127.0.0.1, so each sshd
+    # listens there on a port of its own, and the test's ssh_config sends each address to its machine's port.
     MACHINES = {"pbs": "127.0.0.4", "node-a": "127.0.0.2", "node-b": "127.0.0.3"}
 
     def setUp(self):
@@ -143,20 +145,21 @@ class VoteHelperTests(HelperTests):
         for name in [*self.MACHINES, "other", "login"]:
             subprocess.run([KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(self.root / name)], check=True)
         self.keys = {name: " ".join((self.root / (name + ".pub")).read_text().split()[:2]) for name in [*self.MACHINES, "other"]}
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        for name, address in self.MACHINES.items():
+        probes = [socket.create_server(("127.0.0.1", 0)) for _ in self.MACHINES]
+        self.ports = {name: probe.getsockname()[1] for name, probe in zip(self.MACHINES, probes)}
+        for probe in probes:
+            probe.close()
+        for name, port in self.ports.items():
             (self.root / (name + ".conf")).write_text(
-                "Port %d\nListenAddress %s\nHostKey %s\nAuthorizedKeysFile %s\nPasswordAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\n"
-                % (port, address, self.root / name, self.root / "login.pub")
+                "Port %d\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s\nPasswordAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\n"
+                % (port, self.root / name, self.root / "login.pub")
             )
             server = subprocess.Popen([SSHD, "-D", "-f", str(self.root / (name + ".conf")), "-E", str(self.root / (name + ".log"))])
             self.addCleanup(server.wait)
             self.addCleanup(server.terminate)
             for _ in range(100):
                 try:
-                    socket.create_connection((address, port), timeout=0.2).close()
+                    socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
                     break
                 except OSError:
                     time.sleep(0.05)
@@ -166,15 +169,16 @@ class VoteHelperTests(HelperTests):
         # this ssh reads a configuration of the test's own and logs in as the user who runs it.
         self.ssh = self.program(
             "ssh",
-            "#!%s\nimport os, sys\nuser = %r\nargv = [word.replace('-lroot', '-l' + user).replace('root@', user + '@') for word in sys.argv[1:]]\nos.execv(%r, ['ssh', '-F', %r, '-p', '%d'] + argv)\n"
-            % (sys.executable, getpass.getuser(), SSH, str(self.root / "ssh_config"), port),
+            "#!%s\nimport os, sys\nuser = %r\nargv = [word.replace('-lroot', '-l' + user).replace('root@', user + '@') for word in sys.argv[1:]]\nos.execv(%r, ['ssh', '-F', %r] + argv)\n"
+            % (sys.executable, getpass.getuser(), SSH, str(self.root / "ssh_config")),
         )
         self.program("pvecm", "#!/bin/sh\necho \"$*\" >> %s/pvecm-ran\ncat %s/ssh_config.d/*.conf > %s/drop-in\n[ -x %s/pvecm-does ] && exec %s/pvecm-does\nexit 0\n" % ((self.root,) * 5))
         for name in ("node-a", "node-b"):
             self.record(name, self.keys[name])
 
     def write_config(self, first):
-        (self.root / "ssh_config").write_text("%sInclude %s/ssh_config.d/*.conf\nIdentityFile %s\nIdentityAgent none\n" % (first, self.root, self.root / "login"))
+        routes = "".join("Host %s\n    HostName 127.0.0.1\n    Port %d\n" % (self.MACHINES[name], port) for name, port in self.ports.items())
+        (self.root / "ssh_config").write_text("%sInclude %s/ssh_config.d/*.conf\n%sHost *\nIdentityFile %s\nIdentityAgent none\n" % (first, self.root, routes, self.root / "login"))
 
     def record(self, name, *keys):
         (self.root / "nodes" / name).mkdir(parents=True, exist_ok=True)
