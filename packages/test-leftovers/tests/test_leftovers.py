@@ -22,6 +22,7 @@ from unittest import mock
 import leftovers
 
 PACKAGE = pathlib.Path(leftovers.__file__).resolve().parent
+SOURCE = leftovers.shlex.quote(str(PACKAGE / "leftovers.sh"))
 CONFIGURE_JEST = PACKAGE.parent / "configure-jest" / "src"
 # Its Dockerfile declares a volume, so every container of it brings an anonymous one.
 IMAGE = "prom/alertmanager:v0.34.1"
@@ -29,7 +30,8 @@ IMAGE = "prom/alertmanager:v0.34.1"
 # then waits for its standard input to close, and ends as a finished run does.
 MAKE = f"""
 set -eu
-work=$(mktemp -d)
+# macOS mktemp -d ignores TMPDIR, so it would make this folder outside the run's own.
+work=$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")
 mkdir "$work/read-only" && touch "$work/read-only/file" && chmod 500 "$work/read-only"
 network=$(docker network create "leftovers-$$")
 volume=$(docker volume create)
@@ -57,7 +59,7 @@ leftovers.begin()
 subprocess.run(["sh", "-c", {MAKE!r}], check=True)
 sys.stdin.read()
 """],
-    "bash": ["bash", "-c", f". {PACKAGE}/leftovers.sh\nsh -c {leftovers.shlex.quote(MAKE)} || exit\ncat"],
+    "bash": ["bash", "-c", f". {SOURCE}\nsh -c {leftovers.shlex.quote(MAKE)} || exit\ncat"],
     "jest": ["node", "-e", f"""
 const at = {json.dumps(str(CONFIGURE_JEST))}
 require(at + "/begin-test-run")()
@@ -153,7 +155,7 @@ class LeftoversTests(RunCase):
                 owner = (pathlib.Path(left["folders"][0]) / "owner").read_text()
                 os.kill(int(owner.split(".")[1]), signal.SIGKILL)
                 killed.wait()
-                subprocess.run(["bash", "-c", f". {PACKAGE}/leftovers.sh"], env=self.others, check=True)
+                subprocess.run(["bash", "-c", f". {SOURCE}"], env=self.others, check=True)
                 self.assertEqual(self.left(left), left)
 
                 following = self.start(RUNS[next_kind])
@@ -189,7 +191,7 @@ class LeftoversTests(RunCase):
     def test_a_container_that_a_test_removes_itself_takes_its_anonymous_volume_with_it(self):
         done = subprocess.run(["bash", "-c", f"""
 set -eu
-. {PACKAGE}/leftovers.sh
+. {SOURCE}
 for remove in "rm --force" "container rm --force"; do
   container=$(docker create {IMAGE})
   docker inspect -f '{{{{range .Mounts}}}}{{{{.Name}}}}{{{{end}}}}' "$container"
@@ -202,7 +204,7 @@ done
 
     def test_a_run_inside_another_belongs_to_the_outer_one(self):
         inner = f"{leftovers.shlex.join(RUNS['Python'])} </dev/null"
-        outer = self.start(["bash", "-c", f". {PACKAGE}/leftovers.sh\n{inner} || exit\necho ended\ncat"])
+        outer = self.start(["bash", "-c", f". {SOURCE}\n{inner} || exit\necho ended\ncat"])
         made = self.made_by(outer)
         self.assertEqual(outer.stdout.readline(), "ended\n")
         self.assertEqual(self.left(made), made)
