@@ -401,7 +401,8 @@ it).
 `verify` checks the drop-in (the resolved `[Seat:*]` values name the admin, timeout 0 and `xfce`), linger,
 the service (a working enabling link, enabled and active) and the hook, and prints an `INFO` line with the
 console seat's sessions. A `lightdm-autologin` session there means the boot login worked; another service
-after a manual login is not a fault. Service health is not desktop acceptance: after the first restart,
+after a manual login is not a fault. While Infinitary restarts, its service is not active, so `verify` asks for
+that again, for about a minute, before the check fails. Service health is not desktop acceptance: after the first restart,
 check that a real XFCE window opens on the display below (the RDP session is a second `xfce4-session`, so pick the one by session id, not the oldest).
 
 **Testing native desktop applications.** Do not assume the console is `:0`: once linger starts at boot,

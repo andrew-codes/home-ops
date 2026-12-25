@@ -193,6 +193,7 @@ HEALTHY = {
     "unlock-keyring": {"stdout": "The keyring is already open.\n"},
 }
 PHONE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEr5Ql1m6S0D0n4c0mYc2Ck1l3Yk6hXo0m3bqv1xQnD"
+SERVICE_ACTIVE = "systemctl --user is-active com.getinfinitary.infinitary.run.service"
 UPDATE_STATUS = "infinitary-axi api inf:home-update:status --json"
 # What infinitary-axi 0.8.21 prints while the app is closed, which it is for a while as it restarts.
 APP_CLOSED = {
@@ -865,9 +866,8 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(any("user service" in line for line in failing), failing)
 
     def test_reports_infinitarys_user_service_not_running(self):
-        self.answers["systemctl --user is-active com.getinfinitary.infinitary.run.service"] = {"stdout": "inactive\n", "rc": 3}
-        failing = self.failing(self.run_play())
-        self.assertTrue(any("user service" in line for line in failing), failing)
+        self.answers[SERVICE_ACTIVE] = {"stdout": "inactive\n", "rc": 3}
+        self.only_failure("user service")
 
     # The nightly Infinitary update has to be shown broken here, or a night that never
     # updates would pass verify ("Make a failed or missed update visible").
@@ -949,8 +949,11 @@ class VerifyTests(unittest.TestCase):
                 self.only_failure("can install one with nobody there")
 
     def test_an_infinitary_that_restarts_during_verify_passes(self):
-        # Intent: a verify run failed this check alone, most likely because the app restarted during it.
+        # Intent: a verify run failed the update status check alone, most likely because the app
+        # restarted during it. Such a restart must not fail the check of the app's service either.
         self.profile.write_text("personal\n")
+        # What systemd 255 says in the 10 seconds before it starts the app again.
+        self.answers[SERVICE_ACTIVE] = [{"stdout": "activating\n", "rc": 3}, HEALTHY[SERVICE_ACTIVE]]
         healthy = HEALTHY[UPDATE_STATUS]
         # The closing app can leave a request hanging. This one's late answer fails the check, so a
         # pass also shows that verify did not wait for it.
