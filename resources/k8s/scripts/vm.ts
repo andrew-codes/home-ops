@@ -25,6 +25,7 @@ const vmSettings = async (
   const gateway = await requireConfig(configurationApi, "unifi/ip")
   const pveHost = await requireConfig(configurationApi, "proxmox/host/pve")
   const pveNextHost = await requireConfig(configurationApi, "pve-next/host")
+  const vmNodeHost = await requireConfig(configurationApi, `${vmNode}/host`)
   const pmUsername = await requireConfig(configurationApi, "proxmox/username")
   const pmPassword = await requireConfig(configurationApi, "proxmox/password")
   const proxmoxSshKey = await requireConfig(
@@ -51,6 +52,8 @@ const vmSettings = async (
   return {
     ip,
     pveNextHost,
+    vmNode,
+    vmNodeHost,
     sshPublicKeys,
     sourceTemplateId,
     terraformVars: {

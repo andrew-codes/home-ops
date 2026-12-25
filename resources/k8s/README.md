@@ -1,7 +1,7 @@
 # k8s-main
 
 `k8s-main` is the cluster's only node: control plane and worker, without a GPU. It runs as a
-**QEMU VM** on `pve-next` (not an LXC container), so the kernel is its own and the iSCSI initiator needed for
+**QEMU VM** on `pve-next` until it is moved to `pve-node-2` (see [Moving the VM](#moving-the-vm-to-pve-node-2)); it is not an LXC container, so the kernel is its own and the iSCSI initiator needed for
 TrueNAS block storage works. Kubernetes is kubeadm on Ubuntu 24.04; see [AGENTS.md](AGENTS.md) for the version pin and
 the deploy paths.
 
@@ -41,8 +41,43 @@ file is there.
 
 The VM accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before any write, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); each lands as one quoted line in the cloud-init user-data. Cloud-init seeds the keys when the VM is created and does not backfill a running k8s-main: a key added later reaches it only by adding the line to `~/.ssh/authorized_keys` there. Do not run `yarn nx run resource-k8s:provision` or `yarn nx run resource-k8s:deploy` to add a key: both reset kubeadm. Terraform ignores changes to `sshkeys`, so editing the 1Password fields never shows up as a change that `vm-plan` or `vm-apply` (the NIC-only workflow) would refuse.
 
-This is how the running VM was created. The VM (guest ID `120144`) runs on `pve-next` after the cut-over described
-[below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is gone.
+This is how the running VM was created. The VM (guest ID `120144`) was created on `pve-next` after the cut-over described
+[below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is gone. The Terraform node is `pve-node-2`
+(`scripts/node.ts`), so `provision` refuses while Proxmox still runs the VM on `pve-next`.
+
+## Moving the VM to pve-node-2
+
+The move is one planned, offline move with a backup taken first. Run each step from Andrew's MacBook Pro, in this order. The
+play is `src/provision/move-node.yml`, and each mode is an nx target:
+
+1. `OP_VAULT=home-ops yarn nx run resource-k8s:move-node/plan`: changes nothing. It checks the cluster quorum, both nodes, the VM's
+   name and disk, that the VM's bridges (`vmbr0`, `vmbr1`) exist on `pve-node-2` with one port each, that the thin pool has room for
+   the used disk plus 50 GiB, that the snippet is on both nodes, and that the newest backup is recent. It prints the used size and the
+   copy time at 100 MiB/s, both for the used part and for the whole virtual disk.
+2. `... resource-k8s:move-node/backup`: takes a protected backup to `pbs-nas` and reads its settings back. The move refuses without one
+   under two hours old.
+3. `... resource-k8s:move-node`: stops the VM on `pve-next`, copies the snippet, moves the VM and its disk to `pve-node-2` (offline,
+   with `qm migrate --with-local-disks`), starts it there, and waits for the Kubernetes node `k8s-main` to be Ready. Each step stops the
+   run on failure.
+
+**Outage.** The VM is down from step 3's shutdown until its Kubernetes node is Ready again. An offline LVM-thin move copies the whole
+virtual size (320 GiB) rather than the used part, because Proxmox's export reads the whole block device. The disk stays thin on
+arrival. At 100 MB/s that is about 57 minutes, and at 50 MB/s about 1 hour 54 minutes. The real link speed is not measured yet, so
+plan mode's printed time is the number to use. Replication does not apply: Proxmox supports it only on ZFS.
+
+**What stops at home while the VM is down:** Home Assistant and its database (`home-assistant-db` is pinned to this node by a local
+volume), and the workloads in `deployments/production` and `deployments/base`: alexa, voice-agent, zwavejs, mqtt, ps5, homebox, golinks,
+remodel, asset-catalog, couch-colors, control4-licenses, pihole-monitoring, the exporters, alerting, cloudflared, the nightly pg_dump
+(03:30 UTC) and Velero (04:30 UTC) jobs, and the etcd backup job. The backup server (Proxmox Backup Server) runs on the NAS, not on this
+VM, and nothing the move needs runs on the VM.
+
+**Going back.** Move it back first, so every write made on `pve-node-2` is kept: stop the VM there with `qm stop 120144`, then run
+`qm migrate 120144 pve-next --with-local-disks --targetstorage local-lvm` on `pve-node-2`, then start it on `pve-next`. Restoring the
+backup is the last resort: a restore drops everything written since that backup was taken, including the data of every workload
+above. [The rollback steps](#rollback) describe that restore.
+
+**Memory on pve-node-2** (125.7 GiB): this VM 24 GiB, the HOO-707 CI machine (`k8s-ci`) 24 GiB, and the Windows CI machine 8 GiB. The
+configured maxima, 56 GiB, with `k8s-ci`'s 8 GiB host reserve, make 64 GiB, which leaves about 61 GiB free.
 
 ## Terraform state
 
@@ -460,8 +495,9 @@ TrueNAS from its ZFS snapshots, or from the nightly copy in `tank/replicas/fast-
 
 ### Rollback
 
-There is no old container to go back to: CT 20144 was destroyed on 2026-12-15. To go back, restore the VM from its own
-nightly backup. The [`daily-pbs` job](../../apps/pve/README.md#6-backup-job-tasksbackup-jobyml) saves it at 21:00 to the
+There is no old container to go back to: CT 20144 was destroyed on 2026-12-15. To go back to `pve-next` after the move, use the
+[move back first](#moving-the-vm-to-pve-node-2) steps, which keep the writes made since the move. The restore below is the last
+resort: it restores the VM from its own nightly backup and drops everything written since that backup. The [`daily-pbs` job](../../apps/pve/README.md#6-backup-job-tasksbackup-jobyml) saves it at 21:00 to the
 `pbs-nas` storage.
 
 The restore brings back the node's disk and the VM's settings as they were at the backup: etcd with every Kubernetes

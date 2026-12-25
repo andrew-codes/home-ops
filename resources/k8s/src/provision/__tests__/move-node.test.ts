@@ -80,7 +80,7 @@ if name == "pvesh":
     if verb == "get" and path == "/nodes/pve-node-2/storage/local-lvm/status":
         out(json.dumps({"avail": state["target_pool_avail"]}))
     if verb == "get" and path == "/nodes/pve-node-2/network":
-        out(json.dumps([{"iface": bridge, "type": "bridge"} for bridge in state["target_bridges"]]))
+        out(json.dumps([{"iface": bridge, "type": "bridge", "bridge_ports": state["target_bridge_ports"]} for bridge in state["target_bridges"]]))
     if verb == "get" and path == "/nodes/pve-node-2/qemu/120144/status/current":
         out(json.dumps({"status": state["vm_node"] == "pve-node-2" and state["vm_status"] or "stopped"}))
     if verb == "create" and path == "/nodes/pve-node-2/qemu/120144/status/start":
@@ -92,7 +92,7 @@ if name == "pvesh":
 
 if name == "pvesm":
     if args[0] == "list" and args[1] == "local-lvm":
-        out(json.dumps([{"volid": "local-lvm:vm-120144-disk-0", "vmid": 120144}]))
+        out(json.dumps([{"volid": "local-lvm:" + volume, "vmid": 120144} for volume in state["pool_volumes"]]))
     if args[0] == "list" and args[1] == "pbs-nas":
         out(json.dumps(state["backups"]))
     if args[0] == "extractconfig":
@@ -106,6 +106,9 @@ if name == "lvs":
     out("%d %s\\n" % (state["disk_virtual_bytes"], state["disk_data_percent"]))
 
 if name == "ssh":
+    # ssh -o BatchMode=yes root@pve-node-2 mkdir -p <folder>
+    if "mkdir" in args:
+        sys.exit(0)
     # ssh -o BatchMode=yes root@pve-node-2 sha256sum <path>
     if args[-2] == "sha256sum" or args[-1].startswith("/"):
         if state["target_snippet"] is None:
@@ -137,6 +140,8 @@ type Cluster = {
   vm_status: string
   vm_bridges: string[]
   target_bridges: string[]
+  target_bridge_ports: string
+  pool_volumes: string[]
   target_online: boolean
   target_snippet: string | null
   target_pool_avail: number
@@ -159,6 +164,9 @@ const healthy = (now: number): Cluster => ({
   vm_status: "running",
   vm_bridges: ["vmbr0", "vmbr1"],
   target_bridges: ["vmbr0", "vmbr1"],
+  target_bridge_ports: "enp5s0.20",
+  // The VM's disk and its cloud-init drive, both on the thin pool: the real VM's layout.
+  pool_volumes: ["vm-120144-disk-0", "vm-120144-cloudinit"],
   target_online: true,
   target_snippet: null,
   target_pool_avail: 3000 * GIB,
@@ -240,6 +248,7 @@ const changed = (calls: string[][]) =>
     (name === "qm" && ["shutdown", "migrate"].includes(args[0])) ||
     name === "vzdump" ||
     name === "scp" ||
+    (name === "ssh" && args.includes("mkdir")) ||
     (name === "pvesh" && args[0] === "create"),
   )
 
@@ -262,6 +271,24 @@ describe("move-node plan", () => {
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("does not have all of them")
+    expect(changed(result.calls)).toEqual([])
+  })
+
+  it("refuses when a bridge the VM uses has no single port on the target node", () => {
+    const result = run("plan", (state) => {
+      state.target_bridge_ports = "enp5s0.20 enp6s0"
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("does not have all of them, each on exactly one port")
+    expect(changed(result.calls)).toEqual([])
+  })
+
+  it("refuses when the VM has a disk on the pool besides its own and its cloud-init drive", () => {
+    const result = run("plan", (state) => {
+      state.pool_volumes = ["vm-120144-disk-0", "vm-120144-disk-1"]
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("and no other disk there but its cloud-init drive")
     expect(changed(result.calls)).toEqual([])
   })
 
@@ -342,13 +369,14 @@ describe("move-node move", () => {
     expect(changed(result.calls)).toEqual([])
   })
 
-  it("stops, copies the snippet, moves and starts the VM on pve-node-2, in that order", () => {
+  it("copies the snippet while the VM still runs, then stops, moves and starts it on pve-node-2", () => {
     const result = run("move")
     expect(result.status).toBe(0)
     const order = changed(result.calls).map(([name, ...args]) => `${name} ${args.join(" ")}`.trim())
     expect(order).toEqual([
-      "qm shutdown 120144 --timeout 900",
+      expect.stringMatching(/^ssh .* mkdir -p /),
       expect.stringMatching(/^scp /),
+      "qm shutdown 120144 --timeout 900",
       "qm migrate 120144 pve-node-2 --with-local-disks --targetstorage local-lvm",
       "pvesh create /nodes/pve-node-2/qemu/120144/status/start",
     ])

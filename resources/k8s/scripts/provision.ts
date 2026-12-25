@@ -6,6 +6,7 @@ import { ansibleKeyList } from "@ha/ssh-public-keys"
 import path from "path"
 import deploy from "./deploy"
 import { nodeHostname } from "./node"
+import { runningNode } from "./vm-node"
 import { holdsVm } from "./state"
 import { provisionDir, vmGuestId, vmSettings } from "./vm"
 
@@ -34,15 +35,31 @@ const run = async (
 ): Promise<void> => {
   const state = await readState()
 
-  const { ip, pveNextHost, sshPublicKeys, sourceTemplateId, terraformVars } =
-    await vmSettings(configurationApi)
+  const {
+    ip,
+    pveNextHost,
+    vmNode,
+    vmNodeHost,
+    sshPublicKeys,
+    sourceTemplateId,
+    terraformVars,
+  } = await vmSettings(configurationApi)
   const guestId = vmGuestId(terraformVars)
 
+  // Terraform would plan to move the running VM to vmNode, and the provider does that as a live
+  // migration. Refuse until move-node has moved the VM there, so the apply never does it.
+  const runningOn = await runningNode(pveNextHost, terraformVars.vmId)
+  if (runningOn !== vmNode) {
+    throw new Error(
+      `k8s-main runs on ${runningOn}, and provision targets ${vmNode}. Run move-node first; provision would otherwise live-migrate the running VM. Nothing was changed.`,
+    )
+  }
+
   // Puts the cloud-init user-data snippet and the Ubuntu cloud-image template
-  // on pve-next, so the clone below has something to boot from.
+  // on the VM's node, so the clone below has something to boot from.
   await runPlaybook(
     path.join(provisionDir, "pve-prepare.yml"),
-    [pveNextHost],
+    [vmNodeHost],
     {
       hostname: nodeHostname,
       template_id: sourceTemplateId,

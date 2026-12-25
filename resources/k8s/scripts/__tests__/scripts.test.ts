@@ -12,6 +12,7 @@ import kernelLimitsVerify from "../kernel-limits-verify"
 import provision from "../provision"
 import reset from "../reset"
 import { vmSettings } from "../vm"
+import { runningNode } from "../vm-node"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
 jest.mock("@ha/terraform", () => ({ apply: jest.fn(), statePull: jest.fn() }))
@@ -29,6 +30,11 @@ jest.mock("@ha/kubectl", () => ({
   }),
 }))
 jest.mock("fs/promises")
+jest.mock("../vm-node", () => ({ runningNode: jest.fn() }))
+
+beforeEach(() => {
+  ;(runningNode as jest.Mock).mockResolvedValue("pve-node-2")
+})
 
 // Disposable keys made with ssh-keygen; the private halves were discarded.
 const PROXMOX_KEY =
@@ -46,6 +52,7 @@ const values: Record<string, string> = {
   "unifi/ip": "10.0.0.1",
   "proxmox/host/pve": "pve.local",
   "pve-next/host": "pve-next.local",
+  "pve-node-2/host": "pve-node-2.local",
   "proxmox/username": "root@pam",
   "proxmox/password": "pw",
   "proxmox/ssh-key/public": PROXMOX_KEY,
@@ -147,12 +154,22 @@ describe("k8s scripts read configuration values as strings", () => {
       sourceTemplateId: "9000",
     })
     const [, hosts, , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
-    expect(hosts).toEqual(["pve-next.local"])
+    expect(hosts).toEqual(["pve-node-2.local"])
     expect(secretVars).toEqual({
       ssh_public_keys: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2].map((key) => ({
         __ansible_unsafe: key,
       })),
     })
+  })
+
+  it("provision refuses while the VM runs on pve-next, before any write", async () => {
+    ;(runningNode as jest.Mock).mockResolvedValueOnce("pve-next")
+
+    await expect(provision(createApi(), {}, {})).rejects.toThrow(
+      "k8s-main runs on pve-next, and provision targets pve-node-2",
+    )
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(terraform.apply).not.toHaveBeenCalled()
   })
 
   it("provision stops before any write when a key line is not a public key", async () => {

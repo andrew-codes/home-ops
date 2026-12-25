@@ -20,6 +20,7 @@ const api = () => {
     "unifi/ip": "10.0.0.1",
     "proxmox/host/pve": "pve.local",
     "pve-next/host": "pve-next.local",
+    "pve-node-2/host": "pve-node-2.local",
     "proxmox/username": "root@pam",
     "proxmox/password": "pw",
     "proxmox/ssh-key/public": KEY,
