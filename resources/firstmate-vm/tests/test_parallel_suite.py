@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -148,11 +149,21 @@ class ParallelSuiteTests(unittest.TestCase):
         self.assertEqual((result.testsRun, result.errors, most[0]), (9, [], 3))
 
     def test_stops_at_the_first_failure_when_asked(self):
+        started = []
+
+        def body():
+            started.append(1)
+            if len(started) > 1:
+                time.sleep(0.1)  # Time for the run to hear of the first failure before the next test starts.
+            self.fail("broken on purpose")
+
         result = unittest.TestResult()
         result.failfast = True
         with jobs(1):
-            suite_of(50, lambda: 1 / 0).run(result)
-        self.assertEqual((result.testsRun, len(result.errors)), (1, 1))
+            suite_of(50, body).run(result)
+        self.assertEqual((result.testsRun, len(result.failures)), (1, 1))
+        # Reporting one failure is not enough: the tests still waiting must not run on unseen.
+        self.assertLess(len(started), 25)
 
 
 if __name__ == "__main__":

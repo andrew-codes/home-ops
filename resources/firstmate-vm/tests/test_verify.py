@@ -390,7 +390,6 @@ class VerifyTests(unittest.TestCase):
                     "infinitary_user_unit": str(self.unit),
                     "infinitary_user_unit_link": str(self.unit_link),
                     "infinitary_status_delay": 0,
-                    "infinitary_status_timeout": 2,
                     "observability_host": "192.0.2.20",
                     "otelcol_config_file": str(self.collector_config),
                     "otelcol_binary": str(self.root / "bin" / "otelcol-contrib"),
@@ -973,7 +972,11 @@ class VerifyTests(unittest.TestCase):
         # pass also shows that verify did not wait for it.
         hanging = {"seconds": 120, "stdout": healthy["stdout"].replace('"current"', '"elsewhere"')}
         self.answers[UPDATE_STATUS] = [hanging, APP_CLOSED, healthy]
-        result = self.run_play()
+        # Only this play gives up sooner than verify does. verify's own limit, which every other test's play
+        # runs with, must end this request too.
+        limit = re.search(r"infinitary_status_timeout \| default\((\d+)\)", PLAYBOOK.read_text()).group(1)
+        self.assertLess(int(limit), hanging["seconds"])
+        result = self.run_play({"infinitary_status_timeout": 2})
         self.assertEqual(self.failing(result), [], result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

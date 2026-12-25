@@ -1,10 +1,11 @@
 """Runs every test in this folder, several at a time, and fails when any of them fails.
 
-`python3 -m unittest discover -s tests` runs the same tests one after another, which takes about an
-hour: most of them run a whole Ansible play, and Ansible spends about half a second of processor time
-on each task. Each test here runs in a Python process of its own, except that the tests of a class or
-module with a shared fixture (setUpClass, setUpModule and their teardowns), or one skipped as a whole,
-run together in one process, so the fixture is set up once. A line is printed as each of them ends.
+Most of the tests run a whole Ansible play, and Ansible spends about half a second of processor time on
+each task, so one after another they take about an hour. `python3 -m unittest discover -s tests` runs the
+same tests, but only those of test_verify several at a time. Each test here runs in a Python process of
+its own, except that the tests of a class or module with a shared fixture (setUpClass, setUpModule and
+their teardowns), or one skipped as a whole, run together in one process, so the fixture is set up once.
+A line is printed as each of them ends.
 
 From resources/firstmate-vm:
 
