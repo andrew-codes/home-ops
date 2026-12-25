@@ -58,10 +58,10 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "ansible-playbook --syntax-check --inventory localhost, src/dns-records/index.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/dns-records-list/index.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/index.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/observability/index.yml"
+          "ansible-playbook --syntax-check --inventory localhost, src/dns-records/index.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/dns-records-list/index.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/index.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/observability/index.yml </dev/null"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"

@@ -24,10 +24,10 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/provision/provision.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/provision.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null",
           "terraform -chdir=src/provision fmt -check -recursive",
           "bash scripts/test-terraform.sh"
         ],

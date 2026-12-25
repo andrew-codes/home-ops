@@ -67,12 +67,12 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/provision/press-boot-key.yml",
-          "ansible-playbook --syntax-check --inventory localhost, --extra-vars authorized_ssh_keys=[x] src/provision/enable-ssh.yml",
-          "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/deploy.yml",
-          "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/infinitary.yml",
-          "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale.yml",
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/press-boot-key.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, --extra-vars authorized_ssh_keys=[x] src/provision/enable-ssh.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/deploy.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/infinitary.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale.yml </dev/null",
           "terraform -chdir=src/provision fmt -check"
         ],
         "parallel": false,
