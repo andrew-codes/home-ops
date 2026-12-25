@@ -42,11 +42,20 @@ jobs:
           CREDS: ${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}
         run: |
           SHA="$(git rev-parse HEAD)"
-          flux push artifact "oci://${ARTIFACT}:${SHA::7}" \
+          PUSHED="$(flux push artifact "oci://${ARTIFACT}:${SHA::7}" \
             --path="$RUNNER_TEMP/flux-artifact" \
             --source="$(git config --get remote.origin.url)" \
             --revision="main@sha1:${SHA}" \
-            --creds="$CREDS"
-          flux tag artifact "oci://${ARTIFACT}:${SHA::7}" \
-            --tag latest \
-            --creds="$CREDS"
+            --creds="$CREDS" \
+            --output=json)"
+          # Tag by digest, so latest can only name what this run pushed.
+          DIGEST_URL="$(jq -er .url <<<"$PUSHED")"
+          echo "Pushed $DIGEST_URL"
+          # ghcr.io can answer MANIFEST_UNKNOWN just after accepting a push.
+          for delay in 2 4 8 16 0; do
+            flux tag artifact "$DIGEST_URL" \
+              --tag latest \
+              --creds="$CREDS" && exit 0
+            sleep "$delay"
+          done
+          exit 1
