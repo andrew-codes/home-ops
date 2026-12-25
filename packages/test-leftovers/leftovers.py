@@ -150,7 +150,8 @@ def labelled(docker, kind, listing):
     else:
         name = ".Name" if kind == "volume" else ".ID"
         listed = output(*ls, "--format", f'{{{{{name}}}}} {{{{.Label "{LABEL}"}}}}', timeout=DOCKER_SECONDS)
-    return [line.split(" ", 1) for line in listed.stdout.splitlines()]
+    # `docker image inspect` prints an empty line when another run has removed every one of the images since.
+    return [line.split(" ", 1) for line in listed.stdout.splitlines() if line]
 
 
 def remove_from_docker(chosen):

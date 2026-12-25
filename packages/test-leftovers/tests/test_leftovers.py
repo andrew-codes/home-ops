@@ -226,6 +226,27 @@ build --label {leftovers.KEPT}
                 subprocess.run(["bash", "-c", f". {SOURCE}"], env=self.environment, check=True)
                 self.assertEqual({image: exists("images", image) for image in images}, {outside: True, own: False, kept: True})
 
+    def test_images_that_another_run_removes_during_a_cleanup_do_not_stop_it(self):
+        ended = f"{leftovers.LABEL}={leftovers.here()}.{os.getpid()}.1.{int(time.time())}"
+        run_docker = leftovers.output
+
+        def docker(*arguments, **options):
+            return subprocess.run(["docker", *arguments], check=True, capture_output=True, text=True, **options).stdout.strip()
+
+        for removed_by_another in (1, 2):
+            with self.subTest(removed_by_another=removed_by_another):
+                images = [docker("build", "--quiet", "--label", ended, "-", input=f"FROM {IMAGE}\nENV BUILT={name}\n") for name in "ab"]
+                network = docker("network", "create", "--label", ended, f"leftovers-{os.getpid()}-{removed_by_another}")
+
+                def after_another_run(*command, **options):
+                    if command[1:3] == ("image", "inspect"):
+                        subprocess.run(["docker", "image", "rm", "--force", *images[:removed_by_another]], capture_output=True)
+                    return run_docker(*command, **options)
+
+                with mock.patch.object(leftovers, "output", after_another_run):
+                    leftovers.remove(leftovers.ended, self.environment["TMPDIR"])
+                self.assertEqual(self.left({"images": images, "networks": [network]}), {"images": [], "networks": []})
+
     def test_a_run_inside_another_belongs_to_the_outer_one(self):
         inner = f"{leftovers.shlex.join(RUNS['Python'])} </dev/null"
         outer = self.start(["bash", "-c", f". {SOURCE}\n{inner} || exit\necho ended\ncat"])
