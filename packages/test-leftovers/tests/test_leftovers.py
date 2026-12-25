@@ -1,6 +1,6 @@
 """Checks leftovers.py with real processes and the real Docker daemon.
 
-The rule: a test run that is killed leaves no containers, networks, volumes or temporary folders once
+The rule: a test run that is killed leaves no containers, networks, volumes, processes or temporary folders once
 the next run has begun, and that next run touches nothing of a run still in progress. Needs docker, bash
 and node; the tests that use docker are skipped without it.
 Run with `python3 -m unittest discover -s tests` from packages/test-leftovers.
@@ -37,10 +37,13 @@ run=$(docker run -d --rm --network "$network" -v "$volume:/named" {IMAGE})
 create=$(docker create {IMAGE})
 container_run=$(docker container run -d {IMAGE})
 container_create=$(docker container create --network "$network" {IMAGE})
+tail -f "$work/read-only/file" </dev/null >/dev/null 2>&1 &
+process=$!
 anonymous=$(docker inspect -f '{{{{range .Mounts}}}}{{{{.Name}}}} {{{{end}}}}' "$run" "$create" "$container_run" "$container_create")
 echo "containers $run $create $container_run $container_create"
 echo "networks $network"
 echo "volumes $volume" $anonymous
+echo "processes $process"
 echo "folders $HOME_OPS_TEST_FOLDER $work"
 echo made
 """
@@ -71,6 +74,8 @@ def docker_usable():
 def exists(kind, name):
     if kind == "folders":
         return os.path.exists(name)
+    if kind == "processes":
+        return leftovers.started(int(name)) is not None
     return subprocess.run(["docker", kind.rstrip("s"), "inspect", name], capture_output=True).returncode == 0
 
 
@@ -96,7 +101,7 @@ class RunCase(unittest.TestCase):
             kind, *names = line.split()
             made[kind] = names
         self.assertEqual({kind: len(names) for kind, names in made.items()},
-                         {"containers": 4, "networks": 1, "volumes": 6, "folders": 2})
+                         {"containers": 4, "networks": 1, "volumes": 6, "processes": 1, "folders": 2})
         return made
 
     def left(self, made):
@@ -105,7 +110,7 @@ class RunCase(unittest.TestCase):
 
 @unittest.skipUnless(docker_usable(), "docker is not available")
 class LeftoversTests(RunCase):
-    nothing = {"containers": [], "networks": [], "volumes": [], "folders": []}
+    nothing = {"containers": [], "networks": [], "volumes": [], "processes": [], "folders": []}
 
     def test_the_next_run_removes_what_a_killed_run_left_and_leaves_a_run_in_progress_alone(self):
         for killed_kind, next_kind in zip(RUNS, [*RUNS][1:] + [*RUNS][:1]):
@@ -119,13 +124,16 @@ class LeftoversTests(RunCase):
                 self.assertEqual(self.left(left), left)
 
                 following = self.start(RUNS[next_kind])
-                self.made_by(following)
+                made = self.made_by(following)
                 self.assertEqual(self.left(left), self.nothing)
                 self.assertEqual(self.left(used), used)
 
-                for process in (going, following):
-                    process.stdin.close()
-                    self.assertEqual(process.wait(), 0)
+                going.stdin.close()
+                self.assertEqual(going.wait(), 0)
+                self.assertEqual(self.left(used), self.nothing)
+                self.assertEqual(self.left(made), made)
+                following.stdin.close()
+                self.assertEqual(following.wait(), 0)
 
     def test_a_run_that_finishes_leaves_nothing(self):
         for kind, command in RUNS.items():
@@ -213,6 +221,17 @@ print(os.path.isdir(os.environ["TMPDIR"]))
     @staticmethod
     def state(pid):
         return subprocess.run(["ps", "-o", "state=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1]
+
+    def test_only_a_process_that_names_a_path_in_the_folder_of_an_ended_run_is_stopped(self):
+        ended = pathlib.Path(tempfile.mkdtemp(prefix=leftovers.PREFIX, dir=self.environment["TMPDIR"]))
+        going = ended.with_name(f"{ended.name}2")
+        going.mkdir()
+        for folder, start in ((ended, "1"), (going, leftovers.started(os.getpid()))):
+            (folder / "owner").write_text(f"{leftovers.here()}.{os.getpid()}.{start}.{int(time.time())}")
+        arguments = {f"{ended}/config": False, f"--socket={ended}": False, f"{going}/config": True, ended.name: True}
+        processes = {argument: self.start([sys.executable, "-c", "import sys; sys.stdin.read()", argument]) for argument in arguments}
+        leftovers.remove(leftovers.ended, self.environment["TMPDIR"])
+        self.assertEqual({argument: process.poll() is None for argument, process in processes.items()}, arguments)
 
     def test_a_folder_whose_run_was_killed_before_it_wrote_its_owner_goes_after_a_day(self):
         for days, stays in ((0.9, True), (1.1, False)):
