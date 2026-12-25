@@ -1,12 +1,12 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import type { Transport } from "@ha/unifi-client"
-import { createHttpsTransport, withUnifiSession } from "@ha/unifi-client"
+import { withUnifiSession } from "@ha/unifi-client"
 
 import { parseCiSources, parseNodePort } from "../src/ci/config"
 import type { Mode } from "../src/ci/run"
 import { run as runCi } from "../src/ci/run"
 import { APPLY_ENV, MACBOOK_ENV, NODE_PORT_ENV } from "../src/ci/settings"
+import { pinnedRouter } from "../src/pinnedRouter"
 
 type CiOptions = { mode?: string }
 
@@ -58,32 +58,13 @@ const run = async (
     throw new Error(`Unknown mode "${options.mode}"; use ${MODES.join(", ")}.`)
   }
   const host = await requireValue(configurationApi, "unifi/ip")
-  let fingerprint: string | undefined
-  const transportFor = (pin: string | undefined): Transport =>
-    createHttpsTransport({
-      host,
-      port: process.env.UNIFI_PORT ? Number(process.env.UNIFI_PORT) : 443,
-      fingerprint: pin,
-      onCertificate: (seen) => {
-        fingerprint = seen
-      },
-    })
-  const pin = process.env.UNIFI_TLS_FINGERPRINT
-  if (!pin) {
-    if (mode !== "probe") {
-      throw new Error(
-        `UNIFI_TLS_FINGERPRINT is not set, and unifi:ci-${mode} does not send the login to a router it cannot recognise. Run yarn nx run unifi:ci-probe to see the router's fingerprint, check it, then set it.`,
-      )
-    }
-    // Only to see the certificate: the request carries no credential.
-    await transportFor(undefined)({ method: "GET", path: "/", headers: {} })
-    console.log(
-      `Certificate SHA-256 fingerprint: ${fingerprint}\nNo login was sent. Check that this is the router's certificate, set UNIFI_TLS_FINGERPRINT to it and run the probe again.`,
-    )
+  const router = await pinnedRouter(host, mode, {
+    command: `unifi:ci-${mode}`,
+    probe: "unifi:ci-probe",
+  })
+  if (!router) {
     return
   }
-  // Built before the password is read, so a malformed pin stops here.
-  const transport = transportFor(pin)
   const username = await requireValue(configurationApi, "unifi/username")
   const password = await requireValue(configurationApi, "unifi/password")
   const removing = mode === "apply" && process.env[APPLY_ENV] === "remove"
@@ -105,7 +86,7 @@ const run = async (
       }
 
   const ok = await withUnifiSession(
-    transport,
+    router.transport,
     { username, password },
     (session) =>
       runCi(mode, {
@@ -114,7 +95,7 @@ const run = async (
         node,
         env: process.env,
         out: (line) => console.log(line),
-        fingerprint: () => fingerprint,
+        fingerprint: router.fingerprint,
       }),
   )
   if (!ok) {

@@ -3169,7 +3169,6 @@ __metadata:
     "@ha/configuration-api": "workspace:^0.0.1"
     "@ha/configuration-workspace": "workspace:^0.0.1"
     "@ha/configure-jest": "workspace:^0.0.1"
-    "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/unifi-client": "workspace:^0.1.0"
     "@types/jest": "npm:^29.5.14"

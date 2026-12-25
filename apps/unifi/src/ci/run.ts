@@ -64,7 +64,7 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   const fingerprint = deps.fingerprint?.()
   if (mode === "probe" && fingerprint) {
     out(
-      `Certificate SHA-256 fingerprint: ${fingerprint} (set UNIFI_TLS_FINGERPRINT to this to pin it)`,
+      `Certificate SHA-256 fingerprint: ${fingerprint} (matches UNIFI_TLS_FINGERPRINT)`,
     )
   }
   const info = await getSysInfo(session)

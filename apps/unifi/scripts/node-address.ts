@@ -32,8 +32,9 @@ const requireValue = async (
  *   nx run unifi:node-address-apply   reads and prints the plan; writes only with
  *                                     UNIFI_NODE_ADDRESS=apply
  *
- * PVE_NODE names the second node's 1Password item (default pve-node-2). UNIFI_PORT and
- * UNIFI_TLS_FINGERPRINT are optional, as for the other targets.
+ * PVE_NODE names the second node's 1Password item (default pve-node-2). UNIFI_PORT is
+ * optional. The router is trusted by the fingerprint saved in 1Password (unifi/tls-fingerprint);
+ * UNIFI_TLS_FINGERPRINT is optional here and only checked against it.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
