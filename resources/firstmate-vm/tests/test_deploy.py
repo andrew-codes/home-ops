@@ -82,7 +82,6 @@ class DeployTaskTests(unittest.TestCase):
             "Clone devtools",
             "Check that the tools devtools installs are on the PATH",
             "Set a default Yarn",
-            "Install Ruby",
             "Fetch the Microsoft signing key",
             "Take only PowerShell from the Microsoft apt repository",
             "Add the Microsoft apt repository",
