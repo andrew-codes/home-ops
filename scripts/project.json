@@ -15,6 +15,7 @@
         "{workspaceRoot}/.github/workflows/deploy-all.yml",
         "{workspaceRoot}/deployments/production/remodel/**/*",
         "{workspaceRoot}/deployments/production/remodel-gallery/**/*",
+        "{workspaceRoot}/deployments/base/home-assistant-db/restore-check.sh",
         "{workspaceRoot}/deployments/production/control4-licenses/deployment.yaml",
         "{workspaceRoot}/infrastructure/production/secrets/control4-licenses-sealed.yaml",
         "{workspaceRoot}/infrastructure/production/secrets/kustomization.yaml",
@@ -26,7 +27,7 @@
         "{workspaceRoot}/**/package.json"
       ],
       "options": {
-        "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/remodel-gallery-layout.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh && ./tests/invoke-builds-executors-first.test.mjs",
+        "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/remodel-gallery-layout.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh && ./tests/invoke-builds-executors-first.test.mjs && ./tests/home-assistant-restore-check.test.sh",
         "cwd": "{projectRoot}"
       }
     }

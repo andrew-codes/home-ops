@@ -203,7 +203,7 @@ The script restores the backup into the scratch namespace `velero-restore-check`
 deployments/base/home-assistant-db/restore-check.sh /path/to/homeassistant-<time>.dump
 ```
 
-The script restores the dump into a throwaway `postgres:18.3` container with Docker, checks that the recorder tables hold rows, and removes the container. It touches no cluster. Mount the NFS share, or download the dump from the Backblaze copy of the share, to test the real offsite file.
+The script restores the dump into a throwaway `postgres:18.3` container with Docker and checks that the recorder tables hold rows. Docker removes the container and its copy of the database when the check ends, also when you stop it. After a `kill -9` the container finishes the check first. If you stop the script while Docker still creates the container, an empty container stays, without a copy of the database. Docker removes it when Docker itself next starts. It touches no cluster. Mount the NFS share, or download the dump from the Backblaze copy of the share, to test the real offsite file.
 
 ## etcd backup
 
