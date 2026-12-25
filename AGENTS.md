@@ -24,7 +24,7 @@ A long target therefore looks stuck before it starts. Pass `--output-style=strea
 
 # Tests that use Docker, servers or temporary folders
 
-A new Python or shell test begins a test run before it starts a server or makes a container, network, volume or temporary folder, so that the next run removes what a killed one leaves.
+A new Python or shell test begins a test run before it starts a server, builds an image or makes a container, network, volume or temporary folder, so that the next run removes what a killed one leaves.
 Each server's command line names a path in the run's temporary folder, or nothing finds it.
 The header of [packages/test-leftovers/leftovers.py](packages/test-leftovers/leftovers.py) says how. Jest does it for every project that uses `@ha/configure-jest`.
 
