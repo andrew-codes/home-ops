@@ -27,6 +27,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -493,7 +494,8 @@ class World:
         (folder / "bin").mkdir(parents=True)
         for command in COMMANDS.get(role, COMMANDS["node"]):
             stub = folder / "bin" / command
-            stub.write_text('#!/bin/sh\nexec %s -S -E %s %s %s "${0##*/}" "$@"\n' % (sys.executable, pathlib.Path(__file__).resolve(), self.root, role))
+            words = (sys.executable, "-S", "-E", pathlib.Path(__file__).resolve(), self.root, role)
+            stub.write_text('#!/bin/sh\nexec %s "${0##*/}" "$@"\n' % " ".join(shlex.quote(str(word)) for word in words))
             stub.chmod(0o755)
         if role == "pbs":
             return
