@@ -27,7 +27,6 @@ const api = () => {
     // A bad line in a key field: the NIC-only workflow does not install keys.
     "dev/ssh-key/public": "not a key",
     "proxmox/nameserver": "10.0.0.2",
-    "proxmox/vm-template-id": "9000",
   }
   return { get: async (name: string) => all[name] } as any
 }

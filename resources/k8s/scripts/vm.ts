@@ -3,7 +3,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 import path from "path"
 import { requireConfig } from "./config"
-import { nodeHostname, vmIdFromIp, vmNode } from "./node"
+import { nodeHostname, vmIdFromIp, vmNode, vmTemplateId } from "./node"
 
 const provisionDir = path.join(__dirname, "..", "src", "provision")
 
@@ -44,18 +44,13 @@ const vmSettings = async (
     ? joinSshPublicKeys(sshPublicKeys)
     : [proxmoxSshKey, devSshKey].join("\n")
   const nameserver = await requireConfig(configurationApi, "proxmox/nameserver")
-  const sourceTemplateId = await requireConfig(
-    configurationApi,
-    "proxmox/vm-template-id",
-  )
-
   return {
     ip,
     pveNextHost,
     vmNode,
     vmNodeHost,
     sshPublicKeys,
-    sourceTemplateId,
+    sourceTemplateId: vmTemplateId,
     terraformVars: {
       ip: `${ip}/8`,
       gateway,
@@ -67,7 +62,7 @@ const vmSettings = async (
       nameserver,
       vmId: vmIdFromIp(ip),
       targetNode: vmNode,
-      sourceTemplateId,
+      sourceTemplateId: vmTemplateId,
     },
   }
 }

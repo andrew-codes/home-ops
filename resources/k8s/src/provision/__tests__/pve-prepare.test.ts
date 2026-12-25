@@ -15,7 +15,10 @@ afterAll(() => {
 // Stand-ins for the Proxmox tools. Like a fresh pve-next, the storage's
 // snippets directory does not exist even once the content type is enabled.
 const pvesh = `#!/usr/bin/env python3
-import json, os
+import json, os, sys
+if "/cluster/resources" in sys.argv:
+    print(os.environ["STANDIN_CLUSTER_VMS"])
+    sys.exit(0)
 print(json.dumps({"storage": "local", "type": "dir", "path": os.environ["STANDIN_STORAGE_PATH"], "content": os.environ["STANDIN_CONTENT"]}))
 `
 const pvesm = `#!/usr/bin/env python3
@@ -61,11 +64,13 @@ const KEYS = [
   "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= {{ 7 * 7 }} café 😀",
 ]
 
+// The cluster's VMs as `pvesh get /cluster/resources` lists them. Every node sees all of them.
 const run = (
   setup: (dir: string, vmState: string) => void = () => undefined,
   vars: Record<string, unknown> = {},
   guestExists = false,
   file = playbook,
+  clusterVms = "[]",
 ): Run => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-pve-prepare-"))
   tmpDirs.push(dir)
@@ -112,6 +117,7 @@ const run = (
         STANDIN_LOG: log,
         STANDIN_VM_STATE: vmState,
         STANDIN_GUEST: guestExists ? log : path.join(dir, "no-guest"),
+        STANDIN_CLUSTER_VMS: clusterVms,
       },
     },
   )
@@ -208,6 +214,24 @@ describe("pve-prepare.yml", () => {
     ])
   })
 
+  // HOO-990: pve-node-2's template must sit under an ID no other node holds, or `qm create` fails
+  // after the play has rewritten the snippet.
+  it("refuses to build a template under an ID another node holds, before any create", () => {
+    const result = run(
+      undefined,
+      {},
+      false,
+      playbook,
+      JSON.stringify([{ vmid: 9000, node: "pve-next", type: "qemu" }]),
+    )
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("held by another node of the cluster")
+    expect(result.calls.filter((call) => call.startsWith("qm create"))).toEqual(
+      [],
+    )
+  })
+
   it("is a no-op for an existing template and an existing snippets directory", () => {
     const result = run((dir, vmState) => {
       fs.writeFileSync(vmState, "name: ubuntu-2404-cloud\ntemplate: 1\n")
@@ -227,13 +251,18 @@ describe("pve-prepare.yml", () => {
 // The play's own login, read from the file: the run overrides the connection, so no other test sees it. A node
 // of its own has only root (as storage-bridge.yml, storage-verify.yml and storage-probe.yml connect).
 const playLogin = (file: string): unknown => {
-  const [play] = parse(fs.readFileSync(file, "utf8")) as Array<Record<string, unknown>>
+  const [play] = parse(fs.readFileSync(file, "utf8")) as Array<
+    Record<string, unknown>
+  >
   return { remote_user: play?.remote_user, become: play?.become }
 }
 
 describe("snippet-node.yml login", () => {
   it("connects to pve-node-2 as root, without sudo", () => {
-    expect(playLogin(snippetNodePlaybook)).toEqual({ remote_user: "root", become: false })
+    expect(playLogin(snippetNodePlaybook)).toEqual({
+      remote_user: "root",
+      become: false,
+    })
   })
 })
 
@@ -251,4 +280,3 @@ describe("snippet-node.yml", () => {
     expect(result.calls.filter((call) => call.startsWith("qm "))).toEqual([])
   })
 })
-

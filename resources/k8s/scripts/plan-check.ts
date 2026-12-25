@@ -147,15 +147,16 @@ const checkPlan = (plan: TerraformPlan): Verdict => {
 }
 
 /**
- * True when the plan changes the VM's CPU type. The provider would send it to Proxmox, where it
- * waits for a restart that is not picked: the restart is move-node's restart mode, which the
- * captain times. `provision` refuses such a plan.
+ * True when the plan changes the VM's CPU type on the running VM. The provider would send it to
+ * Proxmox, where it waits for a restart that is not picked: the restart is move-node's restart
+ * mode, which the captain times. `provision` refuses such a plan. A create has no running VM to
+ * change, so it is not a CPU change.
  */
 const cpuTypeChanges = (plan: TerraformPlan): boolean => {
   const vm = (plan.resource_changes ?? []).find(
     ({ address }) => address === VM_ADDRESS,
   )
-  if (!vm || vm.change.actions.join("+") === "no-op") return false
+  if (!vm || vm.change.actions.join("+") !== "update") return false
   const cpuType = (value: unknown) =>
     (value as { cpu?: { type?: unknown }[] } | null)?.cpu?.[0]?.type
   return cpuType(vm.change.before) !== cpuType(vm.change.after)

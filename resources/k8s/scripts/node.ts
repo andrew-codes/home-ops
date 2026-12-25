@@ -21,4 +21,12 @@ const vmIdFromIp = (ip: string): string => `1${ip.split(".").slice(1).join("")}`
  */
 const vmNode = "pve-node-2"
 
-export { nodeHostname, vmIdFromIp, vmNode }
+/**
+ * The ID of the Ubuntu cloud-image template on vmNode, which pve-prepare builds there. A clone
+ * needs its template on the node it runs on, and a template's disk sits on that node's local
+ * storage, so pve-next's template cannot serve vmNode. The ID must be free in the cluster;
+ * pve-prepare refuses it when another guest holds it.
+ */
+const vmTemplateId = "9001"
+
+export { nodeHostname, vmIdFromIp, vmNode, vmTemplateId }

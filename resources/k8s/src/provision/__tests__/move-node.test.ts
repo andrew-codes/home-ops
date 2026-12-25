@@ -128,6 +128,11 @@ if name == "ssh":
     # ssh -o BatchMode=yes root@pve-node-2 mkdir -p <folder>
     if "mkdir" in args:
         sys.exit(0)
+    # ssh -o BatchMode=yes root@pve-node-2 cat /sys/class/net/<port>/carrier
+    if args[-2] == "cat" and args[-1].endswith("/carrier"):
+        if state["target_carrier"] is None:
+            fail("cat: No such device", 1)
+        out("%s\\n" % state["target_carrier"])
     # ssh -o BatchMode=yes root@pve-node-2 sha256sum <path>
     if args[-2] == "sha256sum" or args[-1].startswith("/"):
         if state["target_snippet"] is None:
@@ -160,6 +165,8 @@ type Cluster = {
   vm_bridges: string[]
   target_bridges: string[]
   target_bridge_ports: string
+  // The link of the target's ports as /sys/class/net/<port>/carrier reads it: "1" up, null when unreadable.
+  target_carrier: string | null
   pool_volumes: string[]
   target_online: boolean
   // The snippet on pve-node-2: null when missing, "same" for the copy of pve-next's, else another hash.
@@ -192,6 +199,7 @@ const healthy = (now: number): Cluster => ({
   vm_bridges: ["vmbr0", "vmbr1"],
   target_bridges: ["vmbr0", "vmbr1"],
   target_bridge_ports: "enp5s0.20",
+  target_carrier: "1",
   // The VM's disk and its cloud-init drive, both on the thin pool: the real VM's layout.
   pool_volumes: ["vm-120144-disk-0", "vm-120144-cloudinit"],
   target_online: true,
@@ -311,6 +319,25 @@ describe("move-node plan", () => {
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("does not have all of them, each on exactly one port")
+    expect(changed(result.calls)).toEqual([])
+  })
+
+  // The bridge check counts ports; this one reads the link, so a port with no cable is refused too.
+  it.each(["plan", "move", "offline"] as const)("refuses in %s mode when the target's port has no link, before anything stops", (mode) => {
+    const result = run(mode, (state) => {
+      state.target_carrier = "0"
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("has no link on pve-node-2")
+    expect(changed(result.calls)).toEqual([])
+  })
+
+  it("refuses when the target's port link cannot be read", () => {
+    const result = run("move", (state) => {
+      state.target_carrier = null
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("has no link on pve-node-2")
     expect(changed(result.calls)).toEqual([])
   })
 

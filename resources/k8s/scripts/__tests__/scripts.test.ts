@@ -63,7 +63,6 @@ const values: Record<string, string> = {
   "proxmox/ssh-key/public": PROXMOX_KEY,
   "dev/ssh-key/public": `${DEV_KEY}\r\n${DEV_KEY_2}\n`,
   "proxmox/nameserver": "10.0.0.2",
-  "proxmox/vm-template-id": "9000",
 }
 
 // Returns plain strings, like the 1Password and workspace readers do.
@@ -158,7 +157,7 @@ describe("k8s scripts read configuration values as strings", () => {
       nameserver: "10.0.0.2",
       vmId: "120144",
       targetNode: "pve-node-2",
-      sourceTemplateId: "9000",
+      sourceTemplateId: "9001",
     })
     const [, hosts, , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
     expect(hosts).toEqual(["pve-node-2.local"])
@@ -177,6 +176,18 @@ describe("k8s scripts read configuration values as strings", () => {
     )
     expect(runPlaybook).not.toHaveBeenCalled()
     expect(terraform.applyPlan).not.toHaveBeenCalled()
+  })
+
+  // A rebuild: no guest holds the ID, so the plan creates the VM on the target node, whose template
+  // pve-prepare builds there first.
+  it("provision creates the VM on pve-node-2 when no guest holds its ID", async () => {
+    ;(runningNode as jest.Mock).mockResolvedValueOnce(undefined)
+
+    await provision(createApi(), {}, {})
+
+    const [, hosts] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(hosts).toEqual(["pve-node-2.local"])
+    expect(terraform.applyPlan).toHaveBeenCalledTimes(1)
   })
 
   it("provision refuses a plan that changes the running VM's CPU type, before any write", async () => {
@@ -304,7 +315,6 @@ describe("k8s scripts fail fast on a missing configuration value", () => {
     ["kernel-limits", kernelLimits, "k8s/ip"],
     ["kernel-limits-verify", kernelLimitsVerify, "k8s/ip"],
     ["provision", provision, "proxmox/nameserver"],
-    ["provision", provision, "proxmox/vm-template-id"],
     ["provision", provision, "dev/ssh-key/public"],
     ["provision", provision, "unifi/ip"],
   ])("%s names %s when it is empty", async (_name, script, key) => {

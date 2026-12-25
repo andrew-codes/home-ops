@@ -11,7 +11,7 @@ the deploy paths.
 | Address         | `k8s/ip` (10.2.0.144), the same as the old container                                                                                                                                                     |
 | Guest ID        | `1` + the address digits (`120144`). The old container was CT `20144`, destroyed on 2026-12-15; see [Rollback](#rollback)                                                                                |
 | Size            | 16 cores (CPU type `x86-64-v3` since the move's restart; `host` before it), 24 GiB RAM, 320 GiB disk on `local-lvm`. Starts at boot, order 3. The memory was 64 GiB, the old container's limit; see [Memory](#memory)                                      |
-| Boot            | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage                                                                           |
+| Boot            | Clone of the Ubuntu 24.04 cloud-image template on the VM's node (`vmTemplateId` in `scripts/node.ts`), cloud-init user-data from the `local` snippet storage                                                                           |
 | Storage network | A second NIC on `vmbr1` (fixed MAC `storage_nic_mac` in [`vars/storage-network.yml`](src/deployment/vars/storage-network.yml)) at `192.168.20.2/29`, no gateway; see [Storage network](#storage-network) |
 | iSCSI           | `open-iscsi` (`iscsid`) with a fixed initiator name, and `multipath-tools` (`multipathd`, `find_multipaths yes`), `iscsi_tcp` and `dm_multipath` loaded at boot; see [iSCSI initiator](#iscsi-initiator) |
 
@@ -22,10 +22,11 @@ The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERV
 
 `yarn nx run resource-k8s:provision` does, in order:
 
-1. `src/provision/pve-prepare.yml` on pve-next (as the admin user `pve:deploy` created, with your SSH key): enables
-   `snippets` on the `local` storage, creates the storage's `snippets` directory (Proxmox does not), writes
-   `k8s-main-user.yaml` into it (hostname, SSH keys, root login, `qemu-guest-agent`), and builds the template from the
-   Ubuntu cloud image if the template ID does not exist yet.
+1. `src/provision/pve-prepare.yml` on the VM's node (pve-next until the move, pve-node-2 after it; as the admin user
+   `pve:deploy` created, with your SSH key): enables `snippets` on the `local` storage, creates the storage's `snippets`
+   directory (Proxmox does not), writes `k8s-main-user.yaml` into it (hostname, SSH keys, root login,
+   `qemu-guest-agent`), and builds the template from the Ubuntu cloud image if the template ID does not exist yet. A
+   template ID another node of the cluster holds is refused, since a clone needs its template on the VM's node.
 2. Terraform (`src/provision/provision.tf`): clones the template into the VM.
 3. `src/provision/provision.yml`: waits for SSH.
 
@@ -49,7 +50,7 @@ This is how the running VM was created. The VM (guest ID `120144`) was created o
 
 The move has one planned restart, then a live move. The restart gives the VM a CPU type both nodes have (`x86-64-v3`), because a live move needs the same CPU type on both sides. The live move keeps the VM running while its disk copies. Run each step from Andrew's MacBook Pro, in this order. The play is `src/provision/move-node.yml`, and each mode is an nx target:
 
-1. `OP_VAULT=home-ops yarn nx run resource-k8s:move-node/plan`: changes nothing. It checks the cluster quorum, both nodes, that both nodes run the CPU type x86-64-v3, the VM's name and disk, that the VM's bridges (`vmbr0`, `vmbr1`) exist on `pve-node-2` with one port each, that the thin pool has room for the used disk plus 50 GiB, that the cloud-init snippet on `pve-node-2` is the same as on `pve-next`, and that the newest backup is recent. It prints the used size, the route (online once the CPU type is shared, otherwise after the restart), and the copy time of the offline route at 100 MiB/s.
+1. `OP_VAULT=home-ops yarn nx run resource-k8s:move-node/plan`: changes nothing. It checks the cluster quorum, both nodes, that both nodes run the CPU type x86-64-v3, the VM's name and disk, that the VM's bridges (`vmbr0`, `vmbr1`) exist on `pve-node-2` with one port each and that each port has link, that the thin pool has room for the used disk plus 50 GiB, that the cloud-init snippet on `pve-node-2` is the same as on `pve-next`, and that the newest backup is recent. It prints the used size, the route (online once the CPU type is shared, otherwise after the restart), and the copy time of the offline route at 100 MiB/s.
 2. `... resource-k8s:move-node/backup`: takes a protected backup to `pbs-nas` and reads its settings back. The move refuses without one under two hours old.
 3. `... resource-k8s:move-node/restart`: sets the CPU type to `x86-64-v3`, stops the VM once, starts it on `pve-next` and checks the new type. This is the one planned outage before the move. Run it at a time you choose. It refuses before it stops anything when either node lacks a CPU flag of x86-64-v3.
 4. `... resource-k8s:move-node`: moves the running VM and its disk to `pve-node-2` online (`qm migrate --online --with-local-disks`), then waits for the Kubernetes node `k8s-main` to be Ready. If Proxmox aborts the online move, the VM stays running on `pve-next` and the command stops with the reason. It never falls back to the offline copy.
@@ -202,7 +203,7 @@ The VM's minimum memory (`balloon`) is 16 GiB: when the host runs short, Proxmox
 
 An apply that changes the VM in place never restarts or shuts it down: `provision.tf` sets `automatic_reboot = false`
 (the provider defaults it to on) and `vm_state = "running"`. Nor does an apply replace it: `prevent_destroy` makes a
-plan that would destroy the VM fail, such as after a changed `k8s/ip` or `proxmox/vm-template-id`. To rebuild the VM,
+plan that would destroy the VM fail, such as after a changed `k8s/ip` or `vmTemplateId`. To rebuild the VM,
 remove that line by hand.
 
 An apply of a change that needs a restart fails instead:
@@ -248,8 +249,8 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
    `rsync -a root@<k8s/ip>:/mnt/data/home-assistant-postgres/ <destination>/`. Run `pct config 20144` on the old host
    first: if `/mnt/data` is a bind mount from the Proxmox host, the data is already off the container.
 3. Confirm nothing else is on the node's disk: `kubectl get pv` should show only `nfs` volumes plus that local PV.
-4. Confirm the Proxmox settings: `proxmox/vm-template-id` is a free
-   ID or an existing template, `proxmox/*` entries point at pve-next, and `pve-next/host` is set.
+4. Confirm the Proxmox settings: `vmTemplateId` in `scripts/node.ts` is a free ID in the cluster, `proxmox/*` entries
+   point at pve-next, and `pve-next/host` is set.
 
 ### Cut over
 

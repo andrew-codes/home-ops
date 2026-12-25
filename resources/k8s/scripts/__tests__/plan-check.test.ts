@@ -204,6 +204,10 @@ describe("cpuTypeChanges", () => {
     expect(cpuTypeChanges(vm(["no-op"], withCpu("host"), withCpu("x86-64-v3")))).toBe(false)
   })
 
+  it("does not report a plan that creates the VM, since there is no running VM to change", () => {
+    expect(cpuTypeChanges(vm(["create"], null, withCpu("x86-64-v3")))).toBe(false)
+  })
+
   it("does not report a plan that only adds the storage NIC", () => {
     expect(
       cpuTypeChanges(vm(["update"], withCpu("host"), { ...withCpu("host"), network: [management, storage] })),

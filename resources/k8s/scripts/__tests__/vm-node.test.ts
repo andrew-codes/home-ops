@@ -41,17 +41,15 @@ describe("where Proxmox runs the k8s-main VM", () => {
     await expect(runningNode("pve-next.local", "120144", env)).resolves.toBe("pve-next")
   })
 
-  it("refuses when no VM has the ID, so provision never guesses", async () => {
+  it("resolves to no node when no guest has the ID, so a rebuild creates the VM on the target", async () => {
     clusterWith([{ vmid: 100, node: "pve-next" }])
-    await expect(runningNode("pve-next.local", "120144", env)).rejects.toThrow(
-      "found 0",
-    )
+    await expect(runningNode("pve-next.local", "120144", env)).resolves.toBeUndefined()
   })
 
-  it("does not count a container with the same number as the VM", async () => {
+  it("refuses when a container holds the ID, since the VM cannot take it", async () => {
     clusterWith([{ vmid: 120144, node: "pve-next", type: "lxc" }])
     await expect(runningNode("pve-next.local", "120144", env)).rejects.toThrow(
-      "found 0",
+      "found 0 (and 1 other guest with that ID)",
     )
   })
 })
