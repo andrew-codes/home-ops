@@ -75,6 +75,7 @@
       }
     },
     "test": {
+      "cache": false,
       "executor": "nx:run-commands",
       "inputs": [
         "default",
@@ -91,12 +92,45 @@
         "cwd": "{projectRoot}"
       }
     },
-    "test/not-python": {
+    "test/ci-part": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/base/grafana/**/*",
+        "{workspaceRoot}/deployments/base/metrics/vmsingle.yaml",
+        "{workspaceRoot}/resources/k8s/src/deployment/tasks/kernel-limits.yml"
+      ],
       "executor": "nx:run-commands",
       "options": {
-        "commands": [
-          "bash scripts/test-not-python.sh"
-        ],
+        "cwd": "{projectRoot}",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 tests/ci_parts.py --list --parts 4 --processes 4'"
+      },
+      "configurations": {
+        "part-1": {
+          "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 tests/ci_parts.py --part 0 --parts 4 --processes 4'"
+        },
+        "part-2": {
+          "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 tests/ci_parts.py --part 1 --parts 4 --processes 4'"
+        },
+        "part-3": {
+          "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 tests/ci_parts.py --part 2 --parts 4 --processes 4'"
+        },
+        "part-4": {
+          "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 tests/ci_parts.py --part 3 --parts 4 --processes 4'"
+        }
+      }
+    },
+    "test/not-python": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/production/alerting/infinitary-update-vmrules.yaml"
+      ],
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": ["python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'bash scripts/test-not-python.sh'"],
         "parallel": false,
         "cwd": "{projectRoot}"
       }

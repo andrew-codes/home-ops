@@ -12,10 +12,17 @@
       }
     },
     "test": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/production/alerting/truenas-health-vmrules.yaml",
+        "{workspaceRoot}/deployments/production/alerting/truenas-vmrules.yaml"
+      ],
       "executor": "nx:run-commands",
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "command": "jest && scripts/test-rules.sh && src/health/rules/test-rules.sh",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest && scripts/test-rules.sh && src/health/rules/test-rules.sh'",
         "cwd": "apps/truenas"
       }
     },

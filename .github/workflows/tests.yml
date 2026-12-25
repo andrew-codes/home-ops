@@ -3,6 +3,25 @@ name: "Run all tests"
 # The tests, split over parallel jobs. The Python tests of firstmate-vm are most of the work, so
 # they run in four parts (resources/firstmate-vm/tests/ci_parts.py). Every test runs in exactly one
 # job; the last job fails unless every job succeeded, and publishing waits for the call.
+#
+# Test tasks reuse earlier passes from the Nx Cloud cache, with no Nx Cloud machines. Which token a
+# run gets decides what it may do:
+#   - main names the nx-cloud-main environment, which only main's ref may use, and its
+#     NX_CLOUD_ACCESS_TOKEN secret reads and writes the cache;
+#   - every other run falls back to the repository secret NX_CLOUD_READ_ONLY_TOKEN, which only reads;
+#   - Dependabot and fork pull requests get neither secret, so Nx finds no token, makes no cloud
+#     call and runs every test.
+# A run with a token audits every cache miss inside the test task: each cacheable test command is
+# wrapped in scripts/bin/check-test-inputs.py, which runs it under strace and fails the task on a
+# file or tool its Nx inputs do not declare. Nx stores only a task that succeeded, so a pass
+# available for reuse has passed its audit, and a hit needs no audit. Only the steps that run
+# cacheable test targets get the token, and with it AUDIT_TEST_INPUTS=1, which is an Nx input, so an
+# audited result is keyed apart from an ordinary local one; a run with no token is not audited.
+# The one other step with the token is cloud_pipeline's record, which runs no task: Nx Cloud
+# answers a pipeline's first request without the pull request's cache, so the test jobs wait for
+# that record to send it.
+# The prepare step and the uncached targets (scripts, windows-dev and pve's bounded storage-guard
+# check) set NX_NO_CLOUD, and so do the coverage uploads, which hold the Codecov token.
 on:
   workflow_call:
     inputs:
@@ -10,11 +29,59 @@ on:
         description: "The commit to test. Empty tests what the calling event checks out."
         type: string
         default: ""
+      cache_environment:
+        description: "The environment whose Nx Cloud token may write to the cache. Only main's workflow names one."
+        type: string
+        default: ""
 
 jobs:
+  cloud_pipeline:
+    name: Open the Nx Cloud pipeline
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.cache_environment }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Extract node version from package.json
+        id: node_version
+        run: |
+          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "${{ steps.node_version.outputs.value }}"
+      - name: Use Yarn
+        run: corepack enable
+      - name: Install deps
+        run: yarn
+      - name: Record the pipeline's first Nx Cloud run
+        # Nx Cloud answers the first request of a pipeline it has not seen without this pull
+        # request's cache, so the task that sends it neither replays a pass nor stores one. This
+        # throwaway record sends that request before any test job starts. nx record runs no task
+        # and sends no environment variables; Nx Cloud's own command for opening a pipeline sends
+        # every NX_ variable, the token included. A failed or unanswered record costs one uncached
+        # task, never the tests, so the step may fail and has its own short timeout.
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          if [ -z "$NX_CLOUD_ACCESS_TOKEN" ]; then
+            echo "No Nx Cloud token, as in a Dependabot or fork run, so the tests use no Nx Cloud"
+            exit 0
+          fi
+          yarn nx record -- true
+        env:
+          NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
+
   firstmate_vm:
     name: Tests - firstmate-vm (part ${{ matrix.part }} of 4)
+    needs: cloud_pipeline
+    # cloud_pipeline only orders Nx Cloud's first request, so its failure must not skip the tests.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
     # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
     timeout-minutes: 120
@@ -22,7 +89,6 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
-    # The Python tests use neither Node nor Yarn, so these jobs skip installing them.
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,13 +96,47 @@ jobs:
           ref: ${{ inputs.ref }}
       - name: Use the Docker Hub cache
         uses: ./.github/actions/docker-hub-cache
+      - name: Extract node version from package.json
+        id: node_version
+        run: |
+          version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "${{ steps.node_version.outputs.value }}"
+      - name: Use Yarn
+        run: corepack enable
+      - name: Install deps
+        run: yarn
+      - name: Install strace
+        run: sudo apt-get install --yes strace
+      - name: Prepare the projects
+        # Preparation is not cached, so it runs with no Nx Cloud, before the test steps that
+        # exclude task dependencies.
+        run: yarn nx run-many --target=prepare --all
+        env:
+          NX_NO_CLOUD: "true"
       - name: Run firstmate-vm Python tests
-        run: python3 tests/ci_parts.py --part $((${{ matrix.part }} - 1)) --parts ${{ strategy.job-total }} --processes 4
-        working-directory: resources/firstmate-vm
+        # The part's number is in the target's configuration name; ci_parts.py splits the tests.
+        run: |
+          # Without a token (Dependabot and fork runs) the tests run with no cache of either kind.
+          # With one, each cache miss runs under strace and fails on an undeclared read, so only
+          # audited passes reach the cache.
+          skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
+          # Only a run that can use the cache is audited; the tokenless fallback just runs the tests.
+          [ -z "$NX_CLOUD_ACCESS_TOKEN" ] || export AUDIT_TEST_INPUTS=1
+          yarn nx run firstmate-vm:test/ci-part:part-${{ matrix.part }} --excludeTaskDependencies $skip
+        env:
+          NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
 
   pve_windows_dev:
     name: Tests - pve and windows-dev
+    needs: cloud_pipeline
+    # cloud_pipeline only orders Nx Cloud's first request, so its failure must not skip the tests.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
     # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
     timeout-minutes: 120
@@ -60,12 +160,41 @@ jobs:
         run: corepack enable
       - name: Install deps
         run: yarn
+      - name: Install strace
+        run: sudo apt-get install --yes strace
+      - name: Prepare the projects
+        # Preparation is not cached, so it runs with no Nx Cloud, before the test steps that
+        # exclude task dependencies.
+        run: yarn nx run-many --target=prepare --all
+        env:
+          NX_NO_CLOUD: "true"
       - name: Run pve and windows-dev tests
-        run: yarn nx run-many --target=test --parallel --projects=pve,windows-dev
+        # All three run together and every result counts. windows-dev's tests and pve's bounded
+        # storage-guard check take too long under strace, so they are not cached or audited and
+        # use no Nx Cloud, and their processes do not get the token.
+        run: |
+          skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
+          # Only a run that can use the cache is audited; the tokenless fallback just runs the tests.
+          [ -z "$NX_CLOUD_ACCESS_TOKEN" ] || export AUDIT_TEST_INPUTS=1
+          status=0
+          env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run windows-dev:test --excludeTaskDependencies &
+          windows_dev=$!
+          env -u NX_CLOUD_ACCESS_TOKEN -u AUDIT_TEST_INPUTS NX_NO_CLOUD=true yarn nx run pve:test/bounded --excludeTaskDependencies &
+          pve_bounded=$!
+          yarn nx run pve:test --excludeTaskDependencies $skip || status=1
+          wait "$windows_dev" || status=1
+          wait "$pve_bounded" || status=1
+          exit "$status"
+        env:
+          NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
 
   other:
     name: Tests - everything else
+    needs: cloud_pipeline
+    # cloud_pipeline only orders Nx Cloud's first request, so its failure must not skip the tests.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
     # each with two 10-minute archive builds), so a hang stops here, not at GitHub's default.
     timeout-minutes: 120
@@ -96,6 +225,16 @@ jobs:
         with:
           terraform_version: "1.15.3"
           terraform_wrapper: false
+      - name: Install strace
+        run: sudo apt-get install --yes strace
+      - name: Prepare the projects
+        # Preparation is not cached, so it runs with no Nx Cloud, before the test steps that
+        # exclude task dependencies.
+        run: yarn nx run-many --target=prepare --all
+        env:
+          NX_NO_CLOUD: "true"
+      - name: Check the parser of the audit
+        run: python3 -m unittest scripts/tests/test_check_test_inputs.py
       # The ops-runner tests seal with a real kubeseal and a throwaway key.
       - name: Install kubeseal
         run: |
@@ -104,23 +243,41 @@ jobs:
           sudo tar -xzf kubeseal.tar.gz -C /usr/local/bin kubeseal
           rm kubeseal.tar.gz
       - name: Run all other tests
-        # The Jest and rule tests of firstmate-vm overlap the other projects instead of waiting for
-        # them. Both commands are waited for, so every failure shows in one run.
+        # The Jest and rule tests of firstmate-vm run beside the other projects' tests.
         run: |
+          skip=""; [ -n "$NX_CLOUD_ACCESS_TOKEN" ] || skip="--skip-nx-cache"
+          # Only a run that can use the cache is audited; the tokenless fallback just runs the tests.
+          [ -z "$NX_CLOUD_ACCESS_TOKEN" ] || export AUDIT_TEST_INPUTS=1
           status=0
-          yarn nx run firstmate-vm:test/not-python &
+          yarn nx run firstmate-vm:test/not-python --excludeTaskDependencies $skip &
           not_python=$!
-          yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev || status=1
+          yarn nx run-many --target=test --parallel --all --exclude=firstmate-vm,pve,windows-dev,scripts --excludeTaskDependencies $skip || status=1
           wait "$not_python" || status=1
           exit "$status"
+        env:
+          NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN || secrets.NX_CLOUD_READ_ONLY_TOKEN }}
+      - name: Run the scripts tests
+        if: always()
+        # They read the whole repository, so they are not cached or audited and use no Nx Cloud.
+        run: yarn nx run scripts:test --excludeTaskDependencies
+        env:
+          NX_NO_CLOUD: "true"
       - name: Coverage
         # Dependabot's runs get no Actions secrets, so they have no Codecov token, and
         # Codecov rate limits uploads without one. Its runs skip the upload and so have
-        # no Codecov statuses; the tests above still run and fail the job.
+        # no Codecov statuses; the tests above still run and fail the job. A fork's pull
+        # request gets no secrets either, so the step uploads only with a token.
         if: always() && github.actor != 'dependabot[bot]'
-        run: yarn run test/coverage/all
+        run: |
+          if [ -z "$CODECOV_TOKEN" ]; then
+            echo "No Codecov token, as in a fork's pull request, so no coverage is uploaded"
+            exit 0
+          fi
+          yarn run test/coverage/all
         env:
           CODECOV_TOKEN: ${{ secrets.CODE_COV_TOKEN }}
+          # This step holds a secret, so Nx sends nothing to the cloud and caches nothing here.
+          NX_NO_CLOUD: "true"
 
   verify:
     name: All test jobs succeeded

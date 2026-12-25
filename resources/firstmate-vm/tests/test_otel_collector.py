@@ -43,6 +43,7 @@ DEPLOYMENT = APP / "src" / "deployment"
 DASHBOARD = ROOT / "deployments" / "base" / "grafana" / "dashboards" / "infinitary-spend.json"
 GRAFANA_RELEASE = ROOT / "deployments" / "base" / "grafana" / "helm-release.yaml"
 VMSINGLE = ROOT / "deployments" / "base" / "metrics" / "vmsingle.yaml"
+LEFTOVERS = ROOT / "packages" / "test-leftovers" / "leftovers.py"
 DOCKER = shutil.which("docker")
 ANSIBLE = shutil.which("ansible-playbook")
 PYTHON_IMAGE = "python:3.13-alpine"
@@ -649,8 +650,13 @@ class PackageInstallInGuestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="otelcol-guest-") as folder:
             package = pathlib.Path(folder) / f"otelcol-contrib_{VARS['otelcol_version']}_linux_amd64.deb"
             shutil.copyfile(collector_package(), package)
+            # Only this project and the leftovers helper that its tests/leftovers.py links to are mounted:
+            # the guest test reads nothing else, and the cache audit (scripts/bin/check-test-inputs.py)
+            # counts every tracked file under a mount as an input. Without the helper the link dangles in
+            # the guest and test_deploy fails to import.
             done = docker(
-                "run", "--rm", "--platform", "linux/amd64", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{folder}:/pkg:ro",
+                "run", "--rm", "--platform", "linux/amd64", "--volume", f"{APP}:/repo/resources/firstmate-vm:ro",
+                "--volume", f"{LEFTOVERS}:/repo/packages/test-leftovers/leftovers.py:ro", "--volume", f"{folder}:/pkg:ro",
                 "--env", "FIRSTMATE_TEST_GUEST=1", "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", f"FIRSTMATE_TEST_DEB=file:///pkg/{package.name}",
                 "--workdir", "/repo/resources/firstmate-vm/tests", GUEST_IMAGE,
                 "python3", "-m", "unittest", "test_deploy.OtelCollectorPackageGuestTests", "-v",

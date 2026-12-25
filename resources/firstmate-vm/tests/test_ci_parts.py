@@ -5,7 +5,10 @@ discovery rather than by a list. Run with `python3 -m unittest discover -s tests
 resources/firstmate-vm.
 """
 
+import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -112,6 +115,74 @@ class CiPartsTests(unittest.TestCase):
                 expected = sorted(i for i in standard_discovery_ids_with(self.fresh.name) if i.startswith(cls + "."))
                 together = [ids for units in every for unit, ids in units if unit == cls]
                 self.assertEqual(together, [expected])
+
+
+# The real decorators' shapes: a class that needs the Docker daemon, and the class that runs only in
+# the guest test_otel_collector.py starts.
+NEEDS_DOCKER = textwrap.dedent('''
+    import shutil
+    import unittest
+
+    @unittest.skipUnless(shutil.which("docker-this-runner-lacks"), "docker is not available")
+    class NeedsDocker(unittest.TestCase):
+        def test_starts_a_container(self):
+            pass
+
+    class Plain(unittest.TestCase):
+        def test_runs(self):
+            pass
+''')
+GUEST_ONLY = textwrap.dedent('''
+    import os
+    import unittest
+
+    @unittest.skipUnless(os.environ.get("FIRSTMATE_TEST_GUEST") == "1", "runs inside the disposable Ubuntu guest")
+    class OtelCollectorPackageGuestTests(unittest.TestCase):
+        def test_installs(self):
+            pass
+
+        def test_refuses(self):
+            pass
+
+    class Plain(unittest.TestCase):
+        def test_runs(self):
+            pass
+''')
+
+
+class SkipsFailThePartTests(unittest.TestCase):
+    """Review finding: Nx stores a passing part for reuse, so a part passes only when every test ran.
+
+    Each case runs a copy of ci_parts.py as CI does, beside a folder of tests in place of the real ones."""
+
+    def run_part(self, files, env=None):
+        with tempfile.TemporaryDirectory() as folder:
+            tests = pathlib.Path(folder, "tests")
+            tests.mkdir()
+            shutil.copy(TESTS / "ci_parts.py", tests)
+            for name, source in files.items():
+                (tests / name).write_text(source)
+            return subprocess.run([sys.executable, str(tests / "ci_parts.py"), "--part", "0", "--parts", "1", "--processes", "1"],
+                                  text=True, capture_output=True, env={**os.environ, **(env or {})})
+
+    def test_a_test_that_skips_for_a_missing_tool_fails_the_part(self):
+        done = self.run_part({"test_needs_docker.py": NEEDS_DOCKER})
+        self.assertEqual(1, done.returncode, done.stdout + done.stderr)
+        self.assertIn("1 tests that do not run only in the guest skipped", done.stdout)
+        self.assertIn("  test_needs_docker.NeedsDocker.test_starts_a_container\n", done.stdout)
+
+    def test_a_skip_outside_the_guest_fails_the_part_even_when_the_guest_tests_ran(self):
+        # Review finding: counting skips let this one stand in for the guest tests that did not skip.
+        done = self.run_part({"test_deploy.py": GUEST_ONLY, "test_needs_docker.py": NEEDS_DOCKER}, {"FIRSTMATE_TEST_GUEST": "1"})
+        self.assertEqual(1, done.returncode, done.stdout + done.stderr)
+        self.assertIn("ran 5 tests, skipped 1", done.stdout)
+        self.assertIn("  test_needs_docker.NeedsDocker.test_starts_a_container\n", done.stdout)
+
+    def test_the_tests_that_run_only_in_the_guest_may_skip(self):
+        done = self.run_part({"test_deploy.py": GUEST_ONLY})
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        self.assertIn("ran 3 tests, skipped 2", done.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,17 +87,23 @@
         "default",
         "{workspaceRoot}/packages/configure-jest/src/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
+        "^default",
+        "testShared",
         "{workspaceRoot}/apps/pve/src/deploy/vars/pve-next.yml",
         "{workspaceRoot}/infrastructure/base/arc/probe.py",
         "{workspaceRoot}/deployments/production/alerting/windows-ci-vmrules.yaml",
         "{projectRoot}/tests/**/*",
         "{workspaceRoot}/resources/windows-dev/src/**/*",
         "{workspaceRoot}/resources/k8s-ci/src/**/*",
-        "{workspaceRoot}/resources/k8s-ci/scripts/*"
+        "{workspaceRoot}/resources/k8s-ci/scripts/*",
+        { "runtime": "terraform version -json 2>&1 || echo missing" }
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "commands": ["jest", "bash scripts/test-alerts.sh"],
+        "commands": [
+          "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest'",
+          "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'bash scripts/test-alerts.sh'"
+        ],
         "parallel": false,
         "cwd": "{projectRoot}"
       }

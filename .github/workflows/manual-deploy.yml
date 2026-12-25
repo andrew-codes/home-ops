@@ -10,6 +10,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      NX_NO_CLOUD: "true"
     # The main build reads what is published before it publishes, so nothing
     # else can publish in between.
     concurrency:

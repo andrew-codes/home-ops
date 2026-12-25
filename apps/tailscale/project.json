@@ -33,14 +33,16 @@
       }
     },
     "test": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/production/alerting/exitnode-vmrules.yaml"
+      ],
       "executor": "nx:run-commands",
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "commands": [
-          "python3 -I -m unittest discover -s tests -p 'test_*.py'",
-          "jest",
-          "scripts/test-rules.sh"
-        ],
+        "commands": ["python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 -I -m unittest discover -s tests -p '\\''test_*.py'\\'''", "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest'", "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'scripts/test-rules.sh'"],
         "parallel": false,
         "cwd": "{projectRoot}"
       }

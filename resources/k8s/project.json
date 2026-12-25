@@ -125,6 +125,8 @@
     "test": {
       "executor": "nx:run-commands",
       "inputs": [
+        "^default",
+        "testShared",
         "default",
         "{workspaceRoot}/packages/configure-jest/src/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
@@ -134,7 +136,7 @@
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "command": "jest",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest'",
         "cwd": "{projectRoot}"
       }
     }

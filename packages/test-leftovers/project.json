@@ -6,9 +6,15 @@
   "targets": {
     "test": {
       "executor": "nx:run-commands",
-      "inputs": ["default", "{workspaceRoot}/packages/configure-jest/src/**/*"],
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/packages/configure-jest/package.json",
+        "{workspaceRoot}/packages/configure-jest/src/**/*"
+      ],
       "options": {
-        "command": "python3 -m unittest discover -s tests",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 -m unittest discover -s tests'",
         "cwd": "{projectRoot}"
       }
     }

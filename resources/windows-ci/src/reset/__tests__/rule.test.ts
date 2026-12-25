@@ -9,7 +9,9 @@ const env = { ...process.env, PYTHON_COLORS: "0" }
 // power cuts included". rule_test.py holds the cases.
 // A hang guard, not a speed limit: the cases take about six CPU-minutes, so a runner that
 // shares its cores with other test projects needs several times an idle computer's run.
-const hang = 900_000
+// Under the input audit one strace process handles every file call of the four workers, and a
+// hosted runner then needed more than these 15 minutes, so an audited run gets an hour.
+const hang = process.env.AUDIT_TEST_INPUTS === "1" ? 3_600_000 : 900_000
 
 test(
   "a runner configuration follows only a rollback, wherever the service is interrupted",

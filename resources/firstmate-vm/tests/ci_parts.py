@@ -8,6 +8,10 @@ test lands in a part without anyone listing it. A part holds whole units: a clas
 setUpClass is one unit, because it builds a Docker image once for all its tests and two
 processes would build it twice; every other test is a unit of its own. Units go to
 parts * processes buckets by weight, heaviest first, and bucket b belongs to part b % parts.
+
+A part fails when a test skips, other than those that run only inside the disposable guest. A
+test here skips when a tool or the Docker daemon it needs is missing, and Nx stores a passing part
+for reuse, so a pass must mean every test ran.
 """
 
 import argparse
@@ -38,6 +42,19 @@ WEIGHTS = {
 }
 PREFIX_WEIGHTS = {"test_verify.": 20}
 DEFAULT_WEIGHT = 1
+# These run only inside the Ubuntu guest that test_otel_collector.PackageInstallInGuestTests
+# starts, which fails when one of them skips there; everywhere else they skip.
+GUEST_ONLY = ("test_deploy.OtelCollectorPackageGuestTests.",)
+SKIPPED = "ci_parts skipped: "
+# python3 -m unittest with each skipped test named after its summary; unittest itself names none.
+RUN_TESTS = f"""
+import sys, unittest
+program = unittest.main(module=None, argv=["unittest", *sys.argv[1:]], exit=False,
+                        testRunner=unittest.TextTestRunner(durations=0))
+for test, _ in program.result.skipped:
+    print("{SKIPPED}" + test.id())
+sys.exit(not program.result.wasSuccessful())
+"""
 
 
 def weight(unit, ids):
@@ -107,8 +124,8 @@ def run_units(units):
     code, output, timed = 0, "", []
     for name, ids in invocations:
         started = time.monotonic()
-        # Not discover: it would run everything. -m unittest takes test ids and runs them in order.
-        done = subprocess.run([sys.executable, "-m", "unittest", "--durations", "0", *ids], cwd=TESTS,
+        # Not discover: it would run everything. unittest takes test ids and runs them in order.
+        done = subprocess.run([sys.executable, "-c", RUN_TESTS, *ids], cwd=TESTS,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         code = code or done.returncode
         output += f"--- {name}\n{done.stdout}\n"
@@ -118,11 +135,12 @@ def run_units(units):
 
 
 def summarize(outputs):
-    ran = skipped = 0
+    ran = 0
+    skipped = []
     slowest = []
     for text in outputs:
         ran += sum(int(n) for n in re.findall(r"^Ran (\d+) tests? in", text, re.M))
-        skipped += sum(int(n) for n in re.findall(r"skipped=(\d+)", text))
+        skipped += re.findall(f"^{SKIPPED}(.+)$", text, re.M)
         for section in text.split("Slowest test durations")[1:]:
             slowest += re.findall(r"^([\d.]+)s (.+)$", section.split("\n\n")[0], re.M)
     return ran, skipped, sorted(((float(s), n) for s, n in slowest), reverse=True)
@@ -157,13 +175,20 @@ def main():
         print(output)
         print("::endgroup::", flush=True)
     ran, skipped, slowest = summarize([output for _, output, _ in results])
-    print(f"{label}: ran {ran} tests, skipped {skipped}")
+    print(f"{label}: ran {ran} tests, skipped {len(skipped)}")
     print(f"slowest tests in {label}, setUpClass not counted:")
     for seconds, name in slowest[: args.slowest]:
         print(f"  {seconds:8.2f}s {name}")
     print(f"classes with a fixture in {label}, fixture and tests together:")
     for seconds, name in sorted((t for _, _, timed in results for t in timed), reverse=True):
         print(f"  {seconds:8.2f}s {name}")
+    outside = [i for i in skipped if not i.startswith(GUEST_ONLY)]
+    if outside:
+        print(f"{label} fails: {len(outside)} tests that do not run only in the guest skipped, "
+              "so a tool or the Docker daemon they need is missing:")
+        for test_id in outside:
+            print(f"  {test_id}")
+        return 1
     return 1 if any(code for code, _, _ in results) else 0
 
 

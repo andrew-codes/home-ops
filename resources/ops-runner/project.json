@@ -38,11 +38,19 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/packages/test-leftovers/leftovers.*",
+        "{workspaceRoot}/infrastructure/production/secrets/mqtt-credentials-sealed.yaml",
+        "{workspaceRoot}/resources/sealed-secrets/keys/production.pub"
+      ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "commands": [
-          "bash -c '. ../../packages/test-leftovers/leftovers.sh && env -u NODE_OPTIONS node --test tests/*.test.mts'",
-          "jest"
+          "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'bash -c '\\''. ../../packages/test-leftovers/leftovers.sh && env -u NODE_OPTIONS node --test tests/*.test.mts'\\'''",
+          "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest'"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"
@@ -50,6 +58,7 @@
     },
     "test/deploy": {
       "executor": "nx:run-commands",
+      "cache": false,
       "options": {
         "command": "bash -c '. ../../packages/test-leftovers/leftovers.sh && env -u NODE_OPTIONS node tests/deploy.journey.mts'",
         "cwd": "{projectRoot}"

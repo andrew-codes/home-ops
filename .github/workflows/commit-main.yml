@@ -12,6 +12,9 @@ jobs:
     with:
       # Not main: another merge can land before the tests start.
       ref: ${{ github.sha }}
+      # Only main may write to the Nx Cloud cache: the environment's branch rule keeps every other
+      # ref out, whatever a pull request's workflow says.
+      cache_environment: nx-cloud-main
 
   publish:
     name: Package and publish affected apps
@@ -21,6 +24,9 @@ jobs:
       packages: write
     needs:
       - test
+    env:
+      # Publishing holds the registry and release tokens, so Nx neither caches nor reports it.
+      NX_NO_CLOUD: "true"
     # One publish job at a time across the workflows in this group, so each one
     # sees what the others published. Without queue: max, a job that starts
     # waiting cancels the one already waiting.

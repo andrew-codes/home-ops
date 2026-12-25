@@ -28,9 +28,16 @@
       }
     },
     "test": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/**/package.json",
+        "{workspaceRoot}/deployments/production/alerting/gaming-pc-vmrules.yaml"
+      ],
       "executor": "nx:run-commands",
       "options": {
-        "commands": ["scripts/test.sh", "jest"],
+        "commands": ["python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'scripts/test.sh'", "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest'"],
         "parallel": false,
         "cwd": "{projectRoot}"
       }

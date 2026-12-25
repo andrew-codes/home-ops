@@ -42,6 +42,8 @@
     "test": {
       "executor": "nx:run-commands",
       "inputs": [
+        "^default",
+        "testShared",
         "default",
         "{workspaceRoot}/packages/configure-jest/src/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
@@ -50,7 +52,7 @@
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "command": "jest && scripts/test-rules.sh && scripts/test-scrape.sh",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest && scripts/test-rules.sh && scripts/test-scrape.sh'",
         "cwd": "{projectRoot}"
       }
     },

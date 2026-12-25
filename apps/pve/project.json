@@ -26,14 +26,33 @@
       }
     },
     "test": {
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/deployments/production/alerting/pve-vmrules.yaml",
+        "{workspaceRoot}/deployments/base/alerting/vmalertmanager.yaml",
+        "{workspaceRoot}/deployments/base/grafana/dashboards/pve.json",
+        "{workspaceRoot}/deployments/production/pve-expected-nodes/**/*",
+        "{workspaceRoot}/clusters/production/apps.yaml"
+      ],
+      "dependsOn": ["^prepare", "prepare", "test/bounded"],
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "python3 -m unittest discover -s tests",
-          "jest",
-          "bash scripts/test-rules.sh"
+          "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 -m unittest discover -s tests'",
+          "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest'",
+          "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'bash scripts/test-rules.sh'"
         ],
         "parallel": false,
+        "cwd": "{projectRoot}"
+      }
+    },
+    "test/bounded": {
+      "cache": false,
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "python3 -m unittest discover -s tests -p bounded_storage_guard.py",
         "cwd": "{projectRoot}"
       }
     },

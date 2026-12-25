@@ -7,6 +7,8 @@
     "test": {
       "executor": "nx:run-commands",
       "inputs": [
+        "^default",
+        "testShared",
         "{projectRoot}/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/deployments/base/grafana/dashboards/hardware-health.json",
@@ -17,7 +19,7 @@
         "{workspaceRoot}/deployments/base/metrics/helm-release.yaml"
       ],
       "options": {
-        "command": "python3 -I -m unittest discover -s tests -p 'test_*.py'",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'python3 -I -m unittest discover -s tests -p '\\''test_*.py'\\'''",
         "cwd": "{projectRoot}"
       }
     }

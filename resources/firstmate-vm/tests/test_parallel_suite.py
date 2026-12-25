@@ -109,9 +109,12 @@ class ParallelSuiteTests(unittest.TestCase):
         """What `python3 -m unittest -v discover` says about a module: its exit code, each test's line and the totals."""
         with tempfile.TemporaryDirectory() as folder:
             (pathlib.Path(folder) / "test_sample.py").write_text(text)
+            # Nx gives its tasks FORCE_COLOR, and Python 3.14 then colours the totals these tests read as plain
+            # text, so the run says for itself that it wants none.
             done = subprocess.run(
                 [sys.executable, "-m", "unittest", "discover", "-v", "-s", folder], capture_output=True, text=True,
-                stdin=subprocess.DEVNULL, env=dict(os.environ, PYTHONPATH=str(TESTS), FIRSTMATE_VM_TEST_JOBS="4"))
+                stdin=subprocess.DEVNULL,
+                env=dict(os.environ, PYTHONPATH=str(TESTS), FIRSTMATE_VM_TEST_JOBS="4", PYTHON_COLORS="0"))
         lines = collections.Counter(re.findall(r"^(?:test_\w+ \(.*|  test_\w+ \(.*|(?:FAIL|ERROR): .*)$", done.stderr, re.M))
         totals = re.search(r"^Ran (\d+) tests? in .*\n\n(.*)$", done.stderr, re.M)
         self.assertTrue(totals, done.stderr)
