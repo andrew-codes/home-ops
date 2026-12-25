@@ -20,11 +20,7 @@ work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 # Control sockets live under /tmp: a socket path is limited to 104 characters, and the temporary folder is longer.
 # One root per run, removed with the run's own exit trap.
 socket_root="$(mktemp -d /tmp/ci-XXXXXX)"
-end_test_run() {
-  trap '' INT TERM
-  rm -rf "$socket_root"
-  python3 -I "$leftovers" end "$$"
-}
+trap 'rm -rf "$socket_root"; end_test_run' EXIT
 
 # Kept, so later runs reuse the built image instead of building it again.
 # Guests boot by this run's image ID: another checkout's build can move the tag to a guest without the binfmt masks.
