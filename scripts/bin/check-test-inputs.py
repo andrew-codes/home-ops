@@ -9,9 +9,9 @@ runs no command and needs no audit, because the pass it replays was audited when
   file  a git-tracked file the command opened or looked up, outside the target's resolved inputs.
         Files the run creates, files git ignores and node_modules are left out: the first two are
         produced by a dependency task or by the test itself, and yarn.lock stands for the third.
-  tool  a program the command started that the target's resolved runtime inputs (the testTools in
-        nx.json, one runtime input per tool so its version is part of the hash) and ALLOWED_TOOLS
-        do not cover.
+  tool  a program the command started that the target's resolved runtime inputs (one runtime input
+        per tool, in nx.json's testTools or in the target's own inputs, so its version is part of the
+        hash) and ALLOWED_TOOLS do not cover.
   mount a git-tracked file under a folder or file the command bind-mounts into a container
         (docker run or create, -v, --volume or --mount), outside the target's resolved inputs. The
         container's processes belong to the Docker daemon, not to the traced command, so what they
@@ -69,7 +69,7 @@ import tempfile
 ROOT = pathlib.Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
 
 # Programs whose version cannot change what a test proves: the shell's own helpers and file tools.
-# Everything else a test starts needs a runtime input in testTools.
+# Everything else a test starts needs a runtime input in testTools or in the target's own inputs.
 ALLOWED_TOOLS = {
     "sh", "dash", "env", "cat", "dd", "ls", "mkdir", "rm", "rmdir", "cp", "mv", "ln", "chmod", "touch", "mktemp", "dirname",
     "basename", "readlink", "realpath", "pwd", "true", "false", "test", "[", "echo", "printf", "sleep", "head", "tail",
