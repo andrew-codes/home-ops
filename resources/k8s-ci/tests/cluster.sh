@@ -28,8 +28,16 @@ machine() {
   docker exec -i "$name" sh -c 'mkdir -m 700 -p /root/.ssh && cat >/root/.ssh/authorized_keys' <"$work/key.pub"
   # Host variables, not extra variables: those would also reach the tasks delegated to localhost.
   echo "$name ansible_host=$ip ansible_ssh_private_key_file=$work/key ansible_python_interpreter=/usr/bin/python3" >"$work/inventory"
-  # Returns when boot is complete, so sshd listens. A container reports "degraded".
-  docker exec "$name" systemctl is-system-running --wait >/dev/null || true
+  # Returns when boot is complete, so sshd listens. A container reports "degraded". Before systemd opens its bus,
+  # on a busy computer, --wait does not wait but fails.
+  local state asked=0
+  until
+    state="$(docker exec "$name" systemctl is-system-running --wait 2>/dev/null)"
+    [[ $state == running || $state == degraded ]]
+  do
+    ((++asked < 60)) || fail "the container does not finish its boot: ${state:-no answer}"
+    sleep 1
+  done
 }
 
 play() {
