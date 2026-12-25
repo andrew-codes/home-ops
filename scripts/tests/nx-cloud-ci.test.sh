@@ -113,9 +113,12 @@ check "the token goes only to the pipeline's record and to steps that run test t
   '[.jobs[].steps[]? | select(.env.NX_CLOUD_ACCESS_TOKEN != null) | .name | sub("^Run "; "")] | join(",")' tests_json
 # Intent: every test task, the first one too, replays or stores its pass. Nx Cloud gives the first
 # request of a pipeline none of the pull request's cache, so a record that runs no task sends it
-# before any test job starts, and a failed or unanswered record never holds the tests back.
+# before any test job starts, and a failed or unanswered record, or a failed job around it, never
+# holds the tests back.
 check "every job that runs tests with the token waits for the pipeline's record" "3 true" \
   '[.jobs[] | select(any(.steps[]?; .env.NX_CLOUD_ACCESS_TOKEN != null and (.name | test("^Run .* tests$")))) | (.needs // []) | (if type == "array" then . else [.] end) | index("cloud_pipeline") != null] | "\(length) \(all)"' tests_json
+check "every job that runs tests with the token runs even when the pipeline's job failed" "3 true" \
+  '[.jobs[] | select(any(.steps[]?; .env.NX_CLOUD_ACCESS_TOKEN != null and (.name | test("^Run .* tests$")))) | .if == "${{ !cancelled() }}"] | "\(length) \(all)"' tests_json
 check "the record may fail, and times out before its job does" "true" \
   '.jobs.cloud_pipeline as $j | [$j.steps[] | select(.name == "Record the pipeline'"'"'s first Nx Cloud run") | (."continue-on-error" == true) and (."timeout-minutes" < $j."timeout-minutes")] | first' tests_json
 # The record step's own script runs with and without a token; a stand-in yarn, ahead on PATH,
