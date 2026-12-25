@@ -1,5 +1,5 @@
 ---
-# Gives pve-next the storage bridge: vmbr1 with the spare physical port in it, no address,
+# Gives the selected Proxmox node the storage bridge: vmbr1 with the spare physical port in it, no address,
 # no VLAN tag. k8s-main gets its second NIC on this bridge (resources/k8s), and UniFi puts
 # the port into VLAN 20 (apps/unifi), so the guest sees the untagged storage network. The
 # management bridge (vmbr0) is not touched, and `ifreload --all` is never run: only
@@ -20,7 +20,7 @@
       - pve_storage_nic is match('^[A-Za-z0-9_.-]+$')
     fail_msg: >-
       pve_storage_nic is not set. It has no default: run `yarn nx run pve:probe-storage` to read the
-      ports of pve-next, then pass the spare one as PVE_STORAGE_NIC. Nothing changed.
+      ports of this node, then pass the spare one as PVE_STORAGE_NIC. Nothing changed.
     quiet: true
 
 # A missing file is normal (first run); anything else at the path that is not a regular file is

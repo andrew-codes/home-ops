@@ -29,7 +29,7 @@ const run = async (
   if (node.item !== defaultNode) {
     await runStoragePlaybook(configurationApi, process.env, "storage-guard.yml", {
       needNic: true,
-      extraVars: { observability_host: observabilityHost },
+      extraVars: { observability_host: observabilityHost, storage_guard_login: "root" },
     })
     return
   }

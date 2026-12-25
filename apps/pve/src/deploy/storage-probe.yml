@@ -1,7 +1,8 @@
 ---
-# Prints every physical port of pve-next with its link, speed, address and bridge, so the
-# captain can choose the spare port. Read-only. See tasks/storage-probe.yml and README.md.
-- name: Probe the ports of pve-next
+# Prints every physical port of the selected Proxmox node (pve-next, or the node PVE_NODE names)
+# with its link, speed, address and bridge, so the captain can choose the spare port. Read-only.
+# See tasks/storage-probe.yml and README.md.
+- name: Probe the ports of the selected Proxmox node
   hosts: all
   become: no
   gather_facts: no

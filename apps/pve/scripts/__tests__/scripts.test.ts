@@ -214,6 +214,7 @@ describe("deploy-storage-guard on a node of its own", () => {
   it("installs on pve-next without PVE_NODE with its login as before, and no host key pinned", async () => {
     await deployStorageGuard(configuration())
     expect(hostsPlayed()).toEqual([["192.0.2.5"]])
+    expect(run.mock.calls[0][2]).not.toHaveProperty("storage_guard_login")
     expect(identity).not.toHaveBeenCalled()
   })
 
@@ -226,6 +227,7 @@ describe("deploy-storage-guard on a node of its own", () => {
       pve_node_item: "pve-node-2",
       pve_storage_nic: "nic1",
       observability_host: expect.any(String),
+      storage_guard_login: "root",
     })
     expect(identity.mock.calls[0][3]).toEqual({
       destination: "root@192.0.2.6",

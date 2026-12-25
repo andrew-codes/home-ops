@@ -40,9 +40,9 @@ const selectedNode = (env: NodeJS.ProcessEnv): string | undefined => {
 }
 
 /**
- * For the targets that only make sense on pve-next (GPU passthrough, the storage bridge and
- * its port guard): they always act on the pve-next item, so a PVE_NODE naming another node
- * would be ignored and the change would land on pve-next instead.
+ * For the targets that only make sense on pve-next (GPU passthrough): they always act on the
+ * pve-next item, so a PVE_NODE naming another node would be ignored and the change would land
+ * on pve-next instead. The storage targets follow PVE_NODE and do not use this.
  */
 const requirePveNext = (env: NodeJS.ProcessEnv, target: string): void => {
   const requested = selectedNode(env)

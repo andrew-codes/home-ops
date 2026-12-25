@@ -1,8 +1,9 @@
 ---
-# Checks, read-only, that the storage bridge is live on pve-next: PASS or FAIL per check,
-# and the link check once STORAGE_LINKS_CABLED=confirmed. Changes nothing.
+# Checks, read-only, that the storage bridge is live on the selected Proxmox node (pve-next, or the
+# node PVE_NODE names): PASS or FAIL per check, and the link check once STORAGE_LINKS_CABLED=confirmed.
+# Changes nothing.
 # See tasks/storage-verify.yml and README.md.
-- name: Verify the storage bridge on pve-next
+- name: Verify the storage bridge on the selected Proxmox node
   hosts: all
   become: no
   gather_facts: no
@@ -12,6 +13,6 @@
     - vars/pve-next.yml
 
   tasks:
-    - name: Verify the storage bridge on pve-next
+    - name: Verify the storage bridge on the selected Proxmox node
       ansible.builtin.import_tasks: tasks/storage-verify.yml
       tags: [storage]

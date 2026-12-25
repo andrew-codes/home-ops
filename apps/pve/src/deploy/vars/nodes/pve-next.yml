@@ -10,5 +10,5 @@ pve_node_gpu: true
 # failure mail target and matcher. A join replaces the joining node's copies with the
 # cluster's, so pve-next, the cluster's first node, is the one that owns them. It also owns the cluster's metric server
 # entry (tasks/metrics-server.yml). The storage bridge and its port guard have no switch: their
-# own targets refuse a PVE_NODE other than pve-next (scripts/node.ts requirePveNext).
+# targets act on the node PVE_NODE names, and the GPU targets refuse any other node (scripts/node.ts requirePveNext).
 pve_node_cluster_objects: true

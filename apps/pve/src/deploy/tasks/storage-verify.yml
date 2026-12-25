@@ -1,5 +1,5 @@
 ---
-# Checks, read-only, that the storage bridge is live on pve-next. Prints PASS or FAIL per
+# Checks, read-only, that the storage bridge is live on the selected node. Prints PASS or FAIL per
 # check and fails when any check fails. Changes nothing. The link check needs the cable, so
 # it runs only with STORAGE_LINKS_CABLED=confirmed (pve_links_cabled) and is reported as
 # PAUSED otherwise; the rest is checked either way. See README.md.

@@ -719,6 +719,26 @@ class StorageTaskTests(unittest.TestCase):
         self.assertIn("INFO - enp5s0: link up, negotiated 1000 Mbit/s (the storage port)", result.stdout)
         self.assertIn("INFO - enp2s0: link up, negotiated 1000 Mbit/s", result.stdout)
 
+    def test_the_ready_check_prints_a_down_port_with_no_speed_as_unknown_not_as_a_speed(self):
+        # The spare port has no carrier and no speed file reading: the line must say so, never a speed.
+        self.verified_host(link=False, speed=None)
+        snippets = self.root / "snippets"
+        snippets.mkdir()
+        (snippets / "k8s-main-user.yaml").write_text("#cloud-config\n")
+
+        result = self.run_tasks(
+            "storage-verify.yml",
+            {
+                "pve_storage_nic": SPARE,
+                "pve_ready_snippet": "k8s-main-user.yaml",
+                "pve_snippet_dir": str(snippets),
+            },
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("INFO - enp5s0: link down, negotiated speed unknown (the storage port)", result.stdout)
+        self.assertNotRegex(result.stdout, r"enp5s0: link (up|down), negotiated \d+ Mbit/s")
+
     def test_the_ready_check_fails_when_the_snippet_is_missing(self):
         self.verified_host(link=True, speed=1000)
         snippets = self.root / "snippets"
