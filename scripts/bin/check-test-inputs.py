@@ -75,7 +75,7 @@ ALLOWED_TOOLS = {
     "basename", "readlink", "realpath", "pwd", "true", "false", "test", "[", "echo", "printf", "sleep", "head", "tail",
     "sort", "uniq", "wc", "tr", "cut", "tee", "sed", "grep", "egrep", "awk", "find", "xargs", "diff", "cmp", "date",
     "uname", "id", "whoami", "hostname", "stat", "tar", "gzip", "gunzip", "which", "yarn", "corepack", "npx", "nx",
-    "kill", "timeout", "nohup", "seq", "sha256sum", "md5sum", "base64", "install", "ps", "getent", "locale",
+    "kill", "timeout", "nohup", "seq", "sha256sum", "md5sum", "base64", "install", "ps", "pgrep", "getent", "locale",
     # The runner image's own system tools and C toolchain; ImageVersion in testTools stands for them.
     "df", "file", "findmnt", "ip", "ss", "nproc", "lsattr", "passwd", "run-parts", "dpkg", "dpkg-query", "loginctl",
     "systemctl", "systemd-escape", "sudo", "visudo", "gcc", "ld", "collect2", "objdump", "dbus-launch", "dbus-send",
