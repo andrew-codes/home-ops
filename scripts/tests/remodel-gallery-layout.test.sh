@@ -5,6 +5,8 @@
 # the viewer's Close and Download original buttons work, the album area fills the space
 # beside the sidebar, and a scrolled album keeps its title row and album list in view.
 # The page alone looks right without the bar, so it is always tested behind it.
+# It also changes the served files between two visits, as a deploy does, and checks that the
+# second visit uses the new ones.
 # Nothing outside a temp directory is touched; the real captures volume is never involved.
 #
 #   scripts/tests/remodel-gallery-layout.test.sh
@@ -47,13 +49,14 @@ for i in $(seq 1 60); do printf 'x' >"$CAP/Long/$i.jpg"; done
 # The front Caddy serves its whole root, so it gets the published files only, as in the cluster.
 mkdir "$WORK/front"
 cp "$DEPLOYMENTS/remodel/index.html" "$DEPLOYMENTS/remodel/nav.js" "$DEPLOYMENTS/remodel/nav.css" "$WORK/front/"
+cp -R "$SITE" "$WORK/gallery"
 chmod -R a+rX "$WORK"
 
 # The front Caddyfile reaches the gallery by its Service name, remodel-gallery.
 serve() {
   docker network create "$NAME" >/dev/null &&
     docker run -d --rm --name "$NAME-gallery" --network "$NAME" --network-alias remodel-gallery \
-      -v "$DEPLOYMENTS/remodel-gallery/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$SITE:/srv/site:ro" -v "$CAP:/captures:ro" \
+      -v "$DEPLOYMENTS/remodel-gallery/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$WORK/gallery:/srv/site:ro" -v "$CAP:/captures:ro" \
       "$IMAGE" >/dev/null &&
     docker run -d --rm --name "$NAME-front" --network "$NAME" -p 127.0.0.1::80 \
       -v "$DEPLOYMENTS/remodel/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$WORK/front:/srv:ro" \
@@ -61,7 +64,7 @@ serve() {
 }
 serve || { echo "could not start caddy"; exit 1; }
 PORT="$(docker port "$NAME-front" 80/tcp | sed 's/.*://')"
-URL="http://127.0.0.1:$PORT/gallery/"
-for _ in $(seq 1 50); do curl -fs "$URL" >/dev/null 2>&1 && break; sleep 0.2; done
+URL="http://127.0.0.1:$PORT/"
+for _ in $(seq 1 50); do curl -fs "${URL}gallery/" >/dev/null 2>&1 && break; sleep 0.2; done
 
-node "$TESTS_DIR/remodel-gallery-layout.mjs" "$CHROME" "$URL"
+node "$TESTS_DIR/remodel-gallery-layout.mjs" "$CHROME" "$URL" "$WORK/front" "$WORK/gallery"

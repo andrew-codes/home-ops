@@ -1,17 +1,39 @@
 // Opens the remodel gallery in headless Chrome and checks its layout below the shared site
-// bar. Started by remodel-gallery-layout.test.sh, which serves the page:
+// bar, and that a visitor who comes back after a deploy gets the new files. Started by
+// remodel-gallery-layout.test.sh, which serves the site from two folders this may write to:
 //
-//   node remodel-gallery-layout.mjs <chrome> <gallery url>
+//   node remodel-gallery-layout.mjs <chrome> <site url> <front folder> <gallery folder>
 //
 // The served captures need an album "Game room" holding "photo.jpg" and "tour.stream.json",
 // and an album "Long" with enough photos to scroll at 1280x800.
 
 import { spawn } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { once } from "node:events"
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs"
+import { createServer, request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pipeline } from "node:stream"
 
-const [chromePath, base] = process.argv.slice(2)
+const [chromePath, site, frontFiles, galleryFiles] = process.argv.slice(2)
+
+// Visitors reach the site through Cloudflare, which tells browsers to keep every .js and .css
+// file for four hours, whatever shorter time the site asks for. It leaves no-store as it is.
+const edge = createServer(({ url, method, headers }, response) => {
+  request(new URL(url, site), { method, headers }, (answer) => {
+    const { pathname } = new URL(url, site)
+    const kept = !/no-store/.test(answer.headers["cache-control"])
+    if (kept && /\.(js|css)$/.test(pathname))
+      answer.headers["cache-control"] = "max-age=14400"
+    response.writeHead(answer.statusCode, answer.headers)
+    pipeline(answer, response, () => {})
+  })
+    .on("error", () => response.destroy())
+    .end()
+})
+await once(edge.listen(0, "127.0.0.1"), "listening")
+const base = `http://127.0.0.1:${edge.address().port}/gallery/`
+
 const profile = mkdtempSync(join(tmpdir(), "gallery-layout-"))
 const chrome = spawn(
   chromePath,
@@ -90,18 +112,18 @@ const resize = (width, height) =>
     deviceScaleFactor: 1,
     mobile: width <= 720,
   })
-const open = async (hash, ready) => {
+const open = async (address, ready) => {
   for (let attempt = 0; attempt < 20; attempt++) {
     await send("Page.navigate", { url: "about:blank" })
     dropped = false
-    await send("Page.navigate", { url: base + hash })
+    await send("Page.navigate", { url: new URL(address, base).href })
     const complete = await loaded(
-      `the shared bar and ${hash}`,
+      `the shared bar and ${address}`,
       `!!document.getElementById("site-nav") && ${ready}`,
     )
     if (complete) return
   }
-  throw new Error(`the network kept changing while loading ${hash}`)
+  throw new Error(`the network kept changing while loading ${address}`)
 }
 const VIEWER_OPEN = `!document.getElementById("lightbox").hidden`
 const tiles = (count) =>
@@ -168,11 +190,48 @@ const checkViewer = async (size, kind, hash) => {
   )
 }
 
+// Changes every file a browser can keep, so that a page shows which version of each it used.
+const deploy = (version) => {
+  const mark = (name) =>
+    `\ndocument.documentElement.style.setProperty("--${name}", "${version}")\n`
+  appendFileSync(join(frontFiles, "nav.js"), mark("bar"))
+  appendFileSync(join(frontFiles, "nav.css"), `\n:root{--styles:${version}}\n`)
+  appendFileSync(join(galleryFiles, "app.js"), mark("script"))
+  appendFileSync(
+    join(galleryFiles, "style.css"),
+    `\n:root{--styles:${version}}\n`,
+  )
+}
+const checkReturningVisitor = async () => {
+  const pages = [
+    ["the landing page", "/", ["bar", "styles"]],
+    ["the gallery", "#/", ["bar", "styles", "script"]],
+  ]
+  const visit = async (address, files) => {
+    await open(address, `document.readyState === "complete"`)
+    return evaluate(`${JSON.stringify(files)}.map((file) => file + " " +
+      getComputedStyle(document.documentElement).getPropertyValue("--" + file))`)
+  }
+  deploy("old")
+  for (const [, address, files] of pages) await visit(address, files)
+  deploy("new")
+  for (const [page, address, files] of pages) {
+    const used = await visit(address, files)
+    check(
+      `a visitor who returns to ${page} after a deploy gets its new files`,
+      used.every((file) => file.endsWith(" new")),
+      used,
+    )
+  }
+}
+
 const run = async () => {
   const { targetId } = await send("Target.createTarget", { url: "about:blank" })
   session = (await send("Target.attachToTarget", { targetId, flatten: true }))
     .sessionId
   await send("Network.enable")
+
+  await checkReturningVisitor()
 
   for (const [width, height] of [
     [1280, 800],
@@ -237,6 +296,7 @@ try {
 }
 chrome.kill()
 await exited
+edge.close()
 // Chrome's helper processes can still be writing here for a moment after it exits.
 rmSync(profile, { recursive: true, force: true, maxRetries: 10 })
 console.log(`${passed} passed, ${failed} failed`)
