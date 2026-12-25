@@ -4,7 +4,8 @@ A run that is killed never reaches its own cleanup: its containers and servers k
 volumes and temporary folders stay. So a run that begins gets an owner, the process it runs in, and
 everything it makes carries that owner:
 
-- TMPDIR is a folder of the run's own, which holds what tempfile, os.tmpdir() and mktemp make.
+- TMPDIR is a folder of the run's own, which holds what tempfile and os.tmpdir() make.
+  A shell test passes mktemp a template under "$TMPDIR", because macOS mktemp -d ignores TMPDIR.
 - A process belongs to the run when its command line names a path in that folder, such as a server's config file
   or an agent's socket. That holds for any process of the same user, so a `tail` of a log in the folder is stopped
   with the run too, but never a process that a run still going was started from. A server that names no such path
