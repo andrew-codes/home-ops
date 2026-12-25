@@ -94,8 +94,8 @@ administered by an AI agent: no agent key, agent forwarding, shared mount or CI 
 2. In a reviewed change, turn on `runnerEnabled` and set `ops_runner_home_id` in
    [`src/deployment/vars/main.yml`](src/deployment/vars/main.yml) to the id the approving app reports
    for this home. It is `unpaired` until then. Production use needs its own approval.
-3. Fill in the `ops-runner` fields in 1Password, then run `nx run ops-runner:provision` and
-   `nx run ops-runner:deploy`.
+3. Fill in the `ops-runner` fields in 1Password, then run `yarn nx run ops-runner:provision` and
+   `yarn nx run ops-runner:deploy`.
 4. On the runner, its administrator creates `/etc/ops-runner/op-token` (owner root, mode 0600) with a
    read-only service account for the `home-ops` vault. Then set `ops_runner_serving` and deploy again.
 5. Enroll the phone. The runner's service account must be able to read every file you give
@@ -159,7 +159,8 @@ A grant is `{"grant":{...},"signature":"..."}` in canonical JSON, with `grantId`
 `null` for until revoked).
 
 Raise `ops_runner_policy_revision` when you change who may ask for what. Grants signed for the old
-revision stop working.
+revision stop working. A runner config with a lower revision than the runner has already seen
+refuses every job (`policy-unavailable`), and the runner keeps the higher revision it stored.
 
 The policy store is `/var/lib/ops-runner`. If it is lost, damaged or older than its own write count,
 the runner refuses everything. Do not copy an old one back. To start again, remove the folder, run
@@ -191,7 +192,7 @@ enabling the runner.
    ```
 
 2. Put the public half into the 1Password field `ops-runner/<id>-key`.
-3. From Andrew's MacBook Pro, `nx run ops-runner:deploy`.
+3. From Andrew's MacBook Pro, `yarn nx run ops-runner:deploy`.
 4. On the computer, run the `hello` request above. The answer names its `requester` id.
 
 A key lets anything running as that account ask for jobs. It approves nothing by itself, but a
@@ -202,7 +203,7 @@ standing grant that lists the computer lets it run the reviewed recipe without a
 To remove a computer:
 
 1. `ops-runner-admin grant-revoke` every grant that lists it. This stops queued runs at once.
-2. Empty its `ops-runner/<id>-key` field and run `nx run ops-runner:deploy`. Raise
+2. Empty its `ops-runner/<id>-key` field and run `yarn nx run ops-runner:deploy`. Raise
    `ops_runner_policy_revision` if you are keeping a grant for the other computers, and sign a new one.
 3. Have the computer's Ansible project remove `~/.ssh/ops-runner` and the `Host ops-runner` entry.
 
@@ -215,9 +216,9 @@ could read; the runner cannot recall them.
 ## Testing
 
 ```sh
-nx run ops-runner:test          # the real service with disposable keys and a stand-in `op`
-nx run ops-runner:test/deploy   # the play against a disposable container (needs Docker 28 or newer)
-nx run ops-runner:lint
+yarn nx run ops-runner:test          # the real service with disposable keys and a stand-in `op`
+yarn nx run ops-runner:test/deploy   # the play against a disposable container (needs Docker 28 or newer)
+yarn nx run ops-runner:lint
 ```
 
 `test` needs `kubeseal` and `openssl` on the PATH. Neither target reaches 1Password, Proxmox or a
