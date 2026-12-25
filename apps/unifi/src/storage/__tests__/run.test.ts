@@ -352,8 +352,10 @@ describe("verify", () => {
   })
 })
 
+// Intent of the certificate line: it names the certificate the login was checked
+// against, and never tells the operator to trust the value the probe saw.
 describe("probe", () => {
-  test("lists switches, ports and the free ones, and prints the certificate to pin", async () => {
+  test("lists switches, ports and the free ones, and prints the router's certificate", async () => {
     const controller = fakeController()
     const lines: string[] = []
 
@@ -374,7 +376,7 @@ describe("probe", () => {
     expect(controller.state.writes).toEqual([])
   })
 
-  test("prints the certificate to pin even when a later read fails", async () => {
+  test("prints that the router's certificate matched even when a later read fails", async () => {
     const controller = fakeController()
     const failing = {
       ...controller.session,
@@ -397,7 +399,9 @@ describe("probe", () => {
       }),
     ).rejects.toThrow("HTTP 500")
 
-    expect(lines.join("\n")).toContain("fingerprint: AA:BB")
+    expect(lines).toEqual([
+      "Certificate SHA-256 fingerprint: AA:BB (matches UNIFI_TLS_FINGERPRINT)",
+    ])
   })
 })
 
@@ -428,7 +432,7 @@ describe("verify, the network-wide host check", () => {
 
     const { ok, text } = await go(controller, "verify", {}, true, listedNasOnly)
 
-    expect(text).not.toContain('only the expected hosts')
+    expect(text).not.toContain("only the expected hosts")
     expect(ok).toBe(true)
   })
 
@@ -442,7 +446,12 @@ describe("verify, the network-wide host check", () => {
     controller.state.clients = [
       { mac: NAS_NIC2_MAC, network: "Storage", sw_mac: SWITCH, sw_port: 6 },
       { mac: NODE_STORAGE_MAC, network: "Storage", sw_mac: SWITCH, sw_port: 7 },
-      { mac: "00:11:22:33:44:55", network: "Storage", sw_mac: SWITCH, sw_port: 7 },
+      {
+        mac: "00:11:22:33:44:55",
+        network: "Storage",
+        sw_mac: SWITCH,
+        sw_port: 7,
+      },
     ]
     const listedBoth: PortTarget[] = [
       {

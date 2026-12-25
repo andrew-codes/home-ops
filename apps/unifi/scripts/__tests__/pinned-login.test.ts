@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
+import ci from "../ci"
 import runner from "../runner"
 import storage from "../storage"
 
@@ -45,6 +46,7 @@ const ROUTERS_OWN = execFileSync(
 const ONE_DIGIT_OFF =
   ROUTERS_OWN.slice(0, -1) + (ROUTERS_OWN.endsWith("0") ? "1" : "0")
 
+// Takes the login and refuses every read, so a run that logs in ends at its first read.
 const received: string[] = []
 const router = https.createServer(
   { key: readFileSync(key), cert: readFileSync(cert) },
@@ -53,7 +55,7 @@ const router = https.createServer(
     request.on("data", (chunk) => (body += chunk))
     request.on("end", () => {
       received.push(`${request.method} ${request.url} ${body}`.trim())
-      response.writeHead(401).end()
+      response.writeHead(request.url === "/api/auth/login" ? 200 : 401).end()
     })
   },
 )
@@ -166,16 +168,36 @@ describe.each(COMMANDS)("$command", ({ mode, go }) => {
     async (pin) => {
       process.env.UNIFI_TLS_FINGERPRINT = pin.value
 
-      await expect(go()).rejects.toThrow("login failed")
+      await expect(go()).rejects.toThrow(/UniFi GET .* failed \(HTTP 401\)/)
 
-      expect(received).toEqual([LOGIN])
+      expect(received[0]).toBe(LOGIN)
     },
   )
 })
 
+// src/storage/__tests__/run.test.ts checks the storage probe's line.
+test.each([
+  ["runner", runner],
+  ["ci", ci],
+])(
+  "after its login, the %s probe says that the router's fingerprint matched",
+  async (_name, script) => {
+    process.env.UNIFI_TLS_FINGERPRINT = ROUTERS_OWN
+
+    await expect(
+      script(configurationApi, undefined, { mode: "probe" }),
+    ).rejects.toThrow(/UniFi GET .* failed \(HTTP 401\)/)
+
+    expect(printed).toEqual([
+      `Certificate SHA-256 fingerprint: ${ROUTERS_OWN} (matches UNIFI_TLS_FINGERPRINT)`,
+    ])
+  },
+)
+
 test.each([
   ["storage", storage],
   ["runner", runner],
+  ["ci", ci],
 ])(
   "the %s probe points to the router over SSH, not to the value it shows",
   async (_name, script) => {
