@@ -31,9 +31,15 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "^default",
+        "testShared",
+        "{workspaceRoot}/**/package.json"
+      ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
-        "command": "jest",
+        "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/bin/check-test-inputs.py\" --exec 'jest'",
         "cwd": "{projectRoot}"
       }
     }
