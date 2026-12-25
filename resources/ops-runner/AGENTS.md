@@ -2,7 +2,7 @@ The isolated runner for reviewed home-ops jobs. It is the one place outside Andr
 
 # Never Run `provision`, `deploy` Or Any Administrator Command From An Agent Session
 
-`nx run ops-runner:provision` and `nx run ops-runner:deploy` create and configure the machine that holds the token. The token file, approvers and grants are for the runner's administrator only. Never add an agent key, agent forwarding, shared mount or CI job that reaches the VM. Validate with `nx run ops-runner:test`, `test/deploy` and `lint`, which make no host contact.
+`yarn nx run ops-runner:provision` and `yarn nx run ops-runner:deploy` create and configure the machine that holds the token. The token file, approvers and grants are for the runner's administrator only. Never add an agent key, agent forwarding, shared mount or CI job that reaches the VM. Validate with `yarn nx run ops-runner:test`, `test/deploy` and `lint`, which make no host contact.
 
 # A Change To The Service Needs A New Recipe Digest
 
@@ -10,4 +10,4 @@ The isolated runner for reviewed home-ops jobs. It is the one place outside Andr
 
 # Run The Tests Through Nx Before Pushing
 
-CI runs `nx run ops-runner:test`. Yarn puts its module hooks in `NODE_OPTIONS`, and they stop Node from loading the `.mts` tests, so both test targets clear it. The service uses no packages, so it runs on the VM without them too. A direct `node --test` does not show what CI does.
+CI runs `yarn nx run ops-runner:test`. Yarn puts its module hooks in `NODE_OPTIONS`, and they stop Node from loading the `.mts` tests, so both test targets clear it. The service uses no packages, so it runs on the VM without them too. A direct `node --test` does not show what CI does.

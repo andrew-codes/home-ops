@@ -68,7 +68,9 @@ export type Reply = {
 }
 
 export const disposableRunner = async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "ops-runner-test-"))
+  // Short, because macOS allows a socket path 103 characters. The test run's
+  // folder takes 65 of them there, and the service's socket is in this one.
+  const root = mkdtempSync(path.join(tmpdir(), "runner-"))
   const at = (name: string) => path.join(root, name)
   for (const directory of ["state", "runtime", "credentials"])
     mkdirSync(at(directory), { mode: 0o700 })
