@@ -326,7 +326,7 @@ const RAW_RUNTIME_STATE =
           ["@nx/js", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
           ["@nx/plugin", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
           ["@nx/workspace", "npm:24.1.1"],\
-          ["@swc-node/register", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.9.2"],\
+          ["@swc-node/register", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.12.1"],\
           ["@swc/cli", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:0.3.14"],\
           ["@swc/core", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.5.29"],\
           ["@swc/helpers", "npm:0.5.17"],\
@@ -392,7 +392,7 @@ const RAW_RUNTIME_STATE =
           ["@nx/js", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
           ["@nx/plugin", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
           ["@nx/workspace", "npm:24.1.1"],\
-          ["@swc-node/register", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.9.2"],\
+          ["@swc-node/register", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.12.1"],\
           ["@swc/cli", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:0.3.14"],\
           ["@swc/core", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.5.29"],\
           ["@swc/helpers", "npm:0.5.17"],\
@@ -3223,6 +3223,15 @@ const RAW_RUNTIME_STATE =
           ["tslib", "npm:2.9.1"]\
         ],\
         "linkType": "HARD"\
+      }],\
+      ["npm:2.0.0-beta.3", {\
+        "packageLocation": "./.yarn/cache/@emnapi-core-npm-2.0.0-beta.3-e70ba04e16-cd135dd1f7.zip/node_modules/@emnapi/core/",\
+        "packageDependencies": [\
+          ["@emnapi/core", "npm:2.0.0-beta.3"],\
+          ["@emnapi/wasi-threads", "npm:2.2.0"],\
+          ["tslib", "npm:2.9.1"]\
+        ],\
+        "linkType": "HARD"\
       }]\
     ]],\
     ["@emnapi/runtime", [\
@@ -3241,6 +3250,14 @@ const RAW_RUNTIME_STATE =
           ["tslib", "npm:2.9.1"]\
         ],\
         "linkType": "HARD"\
+      }],\
+      ["npm:2.0.0-beta.3", {\
+        "packageLocation": "./.yarn/cache/@emnapi-runtime-npm-2.0.0-beta.3-c2baf0f649-abc441829d.zip/node_modules/@emnapi/runtime/",\
+        "packageDependencies": [\
+          ["@emnapi/runtime", "npm:2.0.0-beta.3"],\
+          ["tslib", "npm:2.9.1"]\
+        ],\
+        "linkType": "HARD"\
       }]\
     ]],\
     ["@emnapi/wasi-threads", [\
@@ -3256,6 +3273,14 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/@emnapi-wasi-threads-npm-1.2.2-474f2ca9de-297fb6b1d8.zip/node_modules/@emnapi/wasi-threads/",\
         "packageDependencies": [\
           ["@emnapi/wasi-threads", "npm:1.2.2"],\
+          ["tslib", "npm:2.9.1"]\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["npm:2.2.0", {\
+        "packageLocation": "./.yarn/cache/@emnapi-wasi-threads-npm-2.2.0-6f3dce3920-07fc59a4ae.zip/node_modules/@emnapi/wasi-threads/",\
+        "packageDependencies": [\
+          ["@emnapi/wasi-threads", "npm:2.2.0"],\
           ["tslib", "npm:2.9.1"]\
         ],\
         "linkType": "HARD"\
@@ -6458,6 +6483,31 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
+      ["npm:1.2.7", {\
+        "packageLocation": "./.yarn/cache/@napi-rs-wasm-runtime-npm-1.2.7-00dd8248be-e95ccbdeaa.zip/node_modules/@napi-rs/wasm-runtime/",\
+        "packageDependencies": [\
+          ["@napi-rs/wasm-runtime", "npm:1.2.7"]\
+        ],\
+        "linkType": "SOFT"\
+      }],\
+      ["virtual:255d3cd32c291374831d7d5f896756aa0586f858787fc8f09fcdf882c9b75b79cdf315ffd22105400a6d2803ab6bf116128a0bc24f6ef3132ad764bd98e20795#npm:1.2.7", {\
+        "packageLocation": "./.yarn/__virtual__/@napi-rs-wasm-runtime-virtual-3388b81c5a/0/cache/@napi-rs-wasm-runtime-npm-1.2.7-00dd8248be-e95ccbdeaa.zip/node_modules/@napi-rs/wasm-runtime/",\
+        "packageDependencies": [\
+          ["@emnapi/core", "npm:2.0.0-beta.3"],\
+          ["@emnapi/runtime", "npm:2.0.0-beta.3"],\
+          ["@napi-rs/wasm-runtime", "virtual:255d3cd32c291374831d7d5f896756aa0586f858787fc8f09fcdf882c9b75b79cdf315ffd22105400a6d2803ab6bf116128a0bc24f6ef3132ad764bd98e20795#npm:1.2.7"],\
+          ["@tybys/wasm-util", "npm:0.10.5"],\
+          ["@types/emnapi__core", null],\
+          ["@types/emnapi__runtime", null]\
+        ],\
+        "packagePeers": [\
+          "@emnapi/core",\
+          "@emnapi/runtime",\
+          "@types/emnapi__core",\
+          "@types/emnapi__runtime"\
+        ],\
+        "linkType": "HARD"\
+      }],\
       ["virtual:42dcef386e70f274c73e7ab49172cb142744f117387eb099354d53f79d8f73172954c353919648545c9c233a2ddb171780d211bf92525a9192fe833520a4538e#npm:1.1.5", {\
         "packageLocation": "./.yarn/__virtual__/@napi-rs-wasm-runtime-virtual-6eaded26c4/0/cache/@napi-rs-wasm-runtime-npm-1.1.5-001295d921-57a4b68f05.zip/node_modules/@napi-rs/wasm-runtime/",\
         "packageDependencies": [\
@@ -6473,6 +6523,145 @@ const RAW_RUNTIME_STATE =
           "@emnapi/runtime",\
           "@types/emnapi__core",\
           "@types/emnapi__runtime"\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/cache/@node-rs-xxhash-npm-1.7.8-4fc8fe3f50-c1075693d7.zip/node_modules/@node-rs/xxhash/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash", "npm:1.7.8"],\
+          ["@node-rs/xxhash-android-arm-eabi", "npm:1.7.8"],\
+          ["@node-rs/xxhash-android-arm64", "npm:1.7.8"],\
+          ["@node-rs/xxhash-darwin-arm64", "npm:1.7.8"],\
+          ["@node-rs/xxhash-darwin-x64", "npm:1.7.8"],\
+          ["@node-rs/xxhash-freebsd-x64", "npm:1.7.8"],\
+          ["@node-rs/xxhash-linux-arm-gnueabihf", "npm:1.7.8"],\
+          ["@node-rs/xxhash-linux-arm64-gnu", "npm:1.7.8"],\
+          ["@node-rs/xxhash-linux-arm64-musl", "npm:1.7.8"],\
+          ["@node-rs/xxhash-linux-x64-gnu", "npm:1.7.8"],\
+          ["@node-rs/xxhash-linux-x64-musl", "npm:1.7.8"],\
+          ["@node-rs/xxhash-win32-arm64-msvc", "npm:1.7.8"],\
+          ["@node-rs/xxhash-win32-ia32-msvc", "npm:1.7.8"],\
+          ["@node-rs/xxhash-win32-x64-msvc", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-android-arm-eabi", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-android-arm-eabi-npm-1.7.8-44e3d7613e/node_modules/@node-rs/xxhash-android-arm-eabi/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-android-arm-eabi", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-android-arm64", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-android-arm64-npm-1.7.8-e5b22c81ec/node_modules/@node-rs/xxhash-android-arm64/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-android-arm64", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-darwin-arm64", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-darwin-arm64-npm-1.7.8-ae339e1db5/node_modules/@node-rs/xxhash-darwin-arm64/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-darwin-arm64", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-darwin-x64", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-darwin-x64-npm-1.7.8-e054cdcc1e/node_modules/@node-rs/xxhash-darwin-x64/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-darwin-x64", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-freebsd-x64", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-freebsd-x64-npm-1.7.8-a20b03baac/node_modules/@node-rs/xxhash-freebsd-x64/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-freebsd-x64", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-linux-arm-gnueabihf", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-linux-arm-gnueabihf-npm-1.7.8-f0ba19b462/node_modules/@node-rs/xxhash-linux-arm-gnueabihf/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-linux-arm-gnueabihf", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-linux-arm64-gnu", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-linux-arm64-gnu-npm-1.7.8-637a4bdc86/node_modules/@node-rs/xxhash-linux-arm64-gnu/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-linux-arm64-gnu", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-linux-arm64-musl", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-linux-arm64-musl-npm-1.7.8-f49b912f67/node_modules/@node-rs/xxhash-linux-arm64-musl/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-linux-arm64-musl", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-linux-x64-gnu", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-linux-x64-gnu-npm-1.7.8-bd459951e4/node_modules/@node-rs/xxhash-linux-x64-gnu/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-linux-x64-gnu", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-linux-x64-musl", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-linux-x64-musl-npm-1.7.8-9072e0194e/node_modules/@node-rs/xxhash-linux-x64-musl/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-linux-x64-musl", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-win32-arm64-msvc", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-win32-arm64-msvc-npm-1.7.8-126ccce520/node_modules/@node-rs/xxhash-win32-arm64-msvc/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-win32-arm64-msvc", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-win32-ia32-msvc", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-win32-ia32-msvc-npm-1.7.8-8caf94a6e8/node_modules/@node-rs/xxhash-win32-ia32-msvc/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-win32-ia32-msvc", "npm:1.7.8"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@node-rs/xxhash-win32-x64-msvc", [\
+      ["npm:1.7.8", {\
+        "packageLocation": "./.yarn/unplugged/@node-rs-xxhash-win32-x64-msvc-npm-1.7.8-b682146ea2/node_modules/@node-rs/xxhash-win32-x64-msvc/",\
+        "packageDependencies": [\
+          ["@node-rs/xxhash-win32-x64-msvc", "npm:1.7.8"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -7310,6 +7499,180 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
+    ["@oxc-resolver/binding-android-arm-eabi", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-android-arm-eabi-npm-11.25.0-fb175abd06/node_modules/@oxc-resolver/binding-android-arm-eabi/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-android-arm-eabi", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-android-arm64", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-android-arm64-npm-11.25.0-b691cf60b4/node_modules/@oxc-resolver/binding-android-arm64/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-android-arm64", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-darwin-arm64", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-darwin-arm64-npm-11.25.0-4214e9882f/node_modules/@oxc-resolver/binding-darwin-arm64/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-darwin-arm64", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-darwin-x64", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-darwin-x64-npm-11.25.0-3205589c8a/node_modules/@oxc-resolver/binding-darwin-x64/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-darwin-x64", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-freebsd-x64", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-freebsd-x64-npm-11.25.0-e29d15c6ad/node_modules/@oxc-resolver/binding-freebsd-x64/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-freebsd-x64", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-linux-arm-gnueabihf", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-linux-arm-gnueabihf-npm-11.25.0-8dc43b3149/node_modules/@oxc-resolver/binding-linux-arm-gnueabihf/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-linux-arm-gnueabihf", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-linux-arm-musleabihf", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-linux-arm-musleabihf-npm-11.25.0-495582dffa/node_modules/@oxc-resolver/binding-linux-arm-musleabihf/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-linux-arm-musleabihf", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-linux-arm64-gnu", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-linux-arm64-gnu-npm-11.25.0-53e2e6317b/node_modules/@oxc-resolver/binding-linux-arm64-gnu/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-linux-arm64-gnu", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-linux-arm64-musl", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-linux-arm64-musl-npm-11.25.0-442b309f12/node_modules/@oxc-resolver/binding-linux-arm64-musl/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-linux-arm64-musl", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-linux-ppc64-gnu", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-linux-ppc64-gnu-npm-11.25.0-9a28004249/node_modules/@oxc-resolver/binding-linux-ppc64-gnu/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-linux-ppc64-gnu", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-linux-riscv64-gnu", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-linux-riscv64-gnu-npm-11.25.0-6c0cb4dd59/node_modules/@oxc-resolver/binding-linux-riscv64-gnu/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-linux-riscv64-gnu", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-linux-riscv64-musl", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-linux-riscv64-musl-npm-11.25.0-7f8c3d29e2/node_modules/@oxc-resolver/binding-linux-riscv64-musl/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-linux-riscv64-musl", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-linux-s390x-gnu", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-linux-s390x-gnu-npm-11.25.0-a457b6618b/node_modules/@oxc-resolver/binding-linux-s390x-gnu/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-linux-s390x-gnu", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-linux-x64-gnu", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-linux-x64-gnu-npm-11.25.0-c32ad26232/node_modules/@oxc-resolver/binding-linux-x64-gnu/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-linux-x64-gnu", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-linux-x64-musl", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-linux-x64-musl-npm-11.25.0-c066ec94d5/node_modules/@oxc-resolver/binding-linux-x64-musl/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-linux-x64-musl", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-openharmony-arm64", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-openharmony-arm64-npm-11.25.0-b3f08f5cec/node_modules/@oxc-resolver/binding-openharmony-arm64/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-openharmony-arm64", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-wasm32-wasi", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-wasm32-wasi-npm-11.25.0-255d3cd32c/node_modules/@oxc-resolver/binding-wasm32-wasi/",\
+        "packageDependencies": [\
+          ["@emnapi/core", "npm:2.0.0-beta.3"],\
+          ["@emnapi/runtime", "npm:2.0.0-beta.3"],\
+          ["@napi-rs/wasm-runtime", "virtual:255d3cd32c291374831d7d5f896756aa0586f858787fc8f09fcdf882c9b75b79cdf315ffd22105400a6d2803ab6bf116128a0bc24f6ef3132ad764bd98e20795#npm:1.2.7"],\
+          ["@oxc-resolver/binding-wasm32-wasi", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-win32-arm64-msvc", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-win32-arm64-msvc-npm-11.25.0-c410bdad4a/node_modules/@oxc-resolver/binding-win32-arm64-msvc/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-win32-arm64-msvc", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@oxc-resolver/binding-win32-x64-msvc", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/unplugged/@oxc-resolver-binding-win32-x64-msvc-npm-11.25.0-4f92cc6032/node_modules/@oxc-resolver/binding-win32-x64-msvc/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-win32-x64-msvc", "npm:11.25.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
     ["@parcel/watcher", [\
       ["npm:2.6.0", {\
         "packageLocation": "./.yarn/unplugged/@parcel-watcher-npm-2.6.0-d7ed4997a9/node_modules/@parcel/watcher/",\
@@ -7646,17 +8009,17 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@swc-node/core", [\
-      ["npm:1.13.3", {\
-        "packageLocation": "./.yarn/cache/@swc-node-core-npm-1.13.3-ada3185b96-4fcc180f04.zip/node_modules/@swc-node/core/",\
+      ["npm:1.15.0", {\
+        "packageLocation": "./.yarn/cache/@swc-node-core-npm-1.15.0-d0ddd8725f-c68172306e.zip/node_modules/@swc-node/core/",\
         "packageDependencies": [\
-          ["@swc-node/core", "npm:1.13.3"]\
+          ["@swc-node/core", "npm:1.15.0"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:6688c4909dd7ea4dd140932ee7f83e610aa2d6760fa0b3031a8540ecd62d44f4eab2688c65319c6e6524052547beda0cb8b0d58c06ca845cbd393837c4e23034#npm:1.13.3", {\
-        "packageLocation": "./.yarn/__virtual__/@swc-node-core-virtual-f330a8d9ab/0/cache/@swc-node-core-npm-1.13.3-ada3185b96-4fcc180f04.zip/node_modules/@swc-node/core/",\
+      ["virtual:76b3ade94657a049f9aae4d13f9b3573080b79c8cfddaa09c47e4e9ec7b0927fbcf3b5255ca07503bc093ec5d97679404bc1c62338485664cd706b4a6febbdd8#npm:1.15.0", {\
+        "packageLocation": "./.yarn/__virtual__/@swc-node-core-virtual-ccb1ad70b0/0/cache/@swc-node-core-npm-1.15.0-d0ddd8725f-c68172306e.zip/node_modules/@swc-node/core/",\
         "packageDependencies": [\
-          ["@swc-node/core", "virtual:6688c4909dd7ea4dd140932ee7f83e610aa2d6760fa0b3031a8540ecd62d44f4eab2688c65319c6e6524052547beda0cb8b0d58c06ca845cbd393837c4e23034#npm:1.13.3"],\
+          ["@swc-node/core", "virtual:76b3ade94657a049f9aae4d13f9b3573080b79c8cfddaa09c47e4e9ec7b0927fbcf3b5255ca07503bc093ec5d97679404bc1c62338485664cd706b4a6febbdd8#npm:1.15.0"],\
           ["@swc/core", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.5.29"],\
           ["@swc/types", null],\
           ["@types/swc__core", null],\
@@ -7672,24 +8035,27 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@swc-node/register", [\
-      ["npm:1.9.2", {\
-        "packageLocation": "./.yarn/cache/@swc-node-register-npm-1.9.2-365a3de13b-1454c2dd0d.zip/node_modules/@swc-node/register/",\
+      ["npm:1.12.1", {\
+        "packageLocation": "./.yarn/cache/@swc-node-register-npm-1.12.1-00d72d912b-382e255dfa.zip/node_modules/@swc-node/register/",\
         "packageDependencies": [\
-          ["@swc-node/register", "npm:1.9.2"]\
+          ["@swc-node/register", "npm:1.12.1"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.9.2", {\
-        "packageLocation": "./.yarn/__virtual__/@swc-node-register-virtual-6688c4909d/0/cache/@swc-node-register-npm-1.9.2-365a3de13b-1454c2dd0d.zip/node_modules/@swc-node/register/",\
+      ["virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.12.1", {\
+        "packageLocation": "./.yarn/__virtual__/@swc-node-register-virtual-76b3ade946/0/cache/@swc-node-register-npm-1.12.1-00d72d912b-382e255dfa.zip/node_modules/@swc-node/register/",\
         "packageDependencies": [\
-          ["@swc-node/core", "virtual:6688c4909dd7ea4dd140932ee7f83e610aa2d6760fa0b3031a8540ecd62d44f4eab2688c65319c6e6524052547beda0cb8b0d58c06ca845cbd393837c4e23034#npm:1.13.3"],\
-          ["@swc-node/register", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.9.2"],\
-          ["@swc-node/sourcemap-support", "npm:0.5.1"],\
+          ["@node-rs/xxhash", "npm:1.7.8"],\
+          ["@swc-node/core", "virtual:76b3ade94657a049f9aae4d13f9b3573080b79c8cfddaa09c47e4e9ec7b0927fbcf3b5255ca07503bc093ec5d97679404bc1c62338485664cd706b4a6febbdd8#npm:1.15.0"],\
+          ["@swc-node/register", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.12.1"],\
+          ["@swc-node/sourcemap-support", "npm:0.6.1"],\
           ["@swc/core", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.5.29"],\
           ["@types/swc__core", null],\
           ["@types/typescript", null],\
           ["colorette", "npm:2.0.20"],\
           ["debug", "virtual:9d2806c3fbfdfb582a1a09da0aaba409dfbd01ca4382903bfa1dd0fe14f7bc5154e6627f682e746f97fd9f7164464ca8e131a7b6f9c508e4c83092e487bd5160#npm:4.4.3"],\
+          ["fast-json-stable-stringify", "npm:2.1.0"],\
+          ["oxc-resolver", "npm:11.25.0"],\
           ["pirates", "npm:4.0.7"],\
           ["tslib", "npm:2.9.1"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -7704,10 +8070,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@swc-node/sourcemap-support", [\
-      ["npm:0.5.1", {\
-        "packageLocation": "./.yarn/cache/@swc-node-sourcemap-support-npm-0.5.1-6ad2538111-d347be3a3f.zip/node_modules/@swc-node/sourcemap-support/",\
+      ["npm:0.6.1", {\
+        "packageLocation": "./.yarn/cache/@swc-node-sourcemap-support-npm-0.6.1-aa3278659c-643de72bb0.zip/node_modules/@swc-node/sourcemap-support/",\
         "packageDependencies": [\
-          ["@swc-node/sourcemap-support", "npm:0.5.1"],\
+          ["@swc-node/sourcemap-support", "npm:0.6.1"],\
           ["source-map-support", "npm:0.5.21"],\
           ["tslib", "npm:2.9.1"]\
         ],\
@@ -8138,6 +8504,14 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/@tybys-wasm-util-npm-0.10.2-18d4347432-d12f1dafe1.zip/node_modules/@tybys/wasm-util/",\
         "packageDependencies": [\
           ["@tybys/wasm-util", "npm:0.10.2"],\
+          ["tslib", "npm:2.9.1"]\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["npm:0.10.5", {\
+        "packageLocation": "./.yarn/cache/@tybys-wasm-util-npm-0.10.5-06fb949e8d-4dc0780653.zip/node_modules/@tybys/wasm-util/",\
+        "packageDependencies": [\
+          ["@tybys/wasm-util", "npm:0.10.5"],\
           ["tslib", "npm:2.9.1"]\
         ],\
         "linkType": "HARD"\
@@ -15807,7 +16181,7 @@ const RAW_RUNTIME_STATE =
           ["@nx/nx-linux-x64-musl", "npm:24.1.1"],\
           ["@nx/nx-win32-arm64-msvc", "npm:24.1.1"],\
           ["@nx/nx-win32-x64-msvc", "npm:24.1.1"],\
-          ["@swc-node/register", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.9.2"],\
+          ["@swc-node/register", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.12.1"],\
           ["@swc/core", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.5.29"],\
           ["@tybys/wasm-util", "npm:0.9.0"],\
           ["@types/swc-node__register", null],\
@@ -16036,6 +16410,34 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["lcid", "npm:1.0.0"],\
           ["os-locale", "npm:1.4.0"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["oxc-resolver", [\
+      ["npm:11.25.0", {\
+        "packageLocation": "./.yarn/cache/oxc-resolver-npm-11.25.0-8afb1e454b-87708b42b3.zip/node_modules/oxc-resolver/",\
+        "packageDependencies": [\
+          ["@oxc-resolver/binding-android-arm-eabi", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-android-arm64", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-darwin-arm64", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-darwin-x64", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-freebsd-x64", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-linux-arm-gnueabihf", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-linux-arm-musleabihf", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-linux-arm64-gnu", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-linux-arm64-musl", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-linux-ppc64-gnu", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-linux-riscv64-gnu", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-linux-riscv64-musl", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-linux-s390x-gnu", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-linux-x64-gnu", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-linux-x64-musl", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-openharmony-arm64", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-wasm32-wasi", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-win32-arm64-msvc", "npm:11.25.0"],\
+          ["@oxc-resolver/binding-win32-x64-msvc", "npm:11.25.0"],\
+          ["oxc-resolver", "npm:11.25.0"]\
         ],\
         "linkType": "HARD"\
       }]\
