@@ -1,0 +1,88 @@
+---
+# One of ci_accounts (cleanup.yml): refused when it is an administrator, is the admin user or has
+# the admin user's number; its session ended and its processes gone; then the account, its home and
+# any start-up item that names it. Included once per account. The admin user's session is never
+# touched: every command below takes the CI account's own number.
+- name: Look for {{ account }}
+  ansible.builtin.command: dscl . -read /Users/{{ account }} UniqueID
+  register: account_state
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Read the number of {{ account }}
+  ansible.builtin.set_fact:
+    # dscl prints "UniqueID: 502"; the number is its last field.
+    account_uid: "{{ account_state.stdout.split()[-1] }}"
+  when: account_state.rc == 0
+
+- name: Read the groups of {{ account }}
+  ansible.builtin.command: id -Gn {{ account }}
+  register: account_groups
+  changed_when: false
+  check_mode: false
+  when: account_state.rc == 0
+
+- name: Read the admin user's number
+  ansible.builtin.command: id -u {{ admin_username }}
+  register: admin_uid
+  changed_when: false
+  check_mode: false
+  when: account_state.rc == 0
+
+- name: Refuse to delete {{ account }} unless it is a standard account of this cleanup
+  ansible.builtin.assert:
+    that:
+      - account in ci_accounts
+      - account != admin_username
+      - "'admin' not in account_groups.stdout.split()"
+      - account_uid != admin_uid.stdout | trim
+    fail_msg: "{{ account }} is not a CI account this cleanup may delete: it is an administrator, the admin user or has the admin user's number."
+    quiet: true
+  when: account_state.rc == 0
+
+# bootout ends the account's own launchd domains; the admin user's domain has another number and is untouched.
+- name: End the session of {{ account }}
+  ansible.builtin.command: "launchctl bootout {{ item }}/{{ account_uid }}"
+  loop:
+    - gui
+    - user
+  register: session_end
+  failed_when: false
+  changed_when: session_end.rc == 0
+  when: account_state.rc == 0
+
+# A process the session end did not stop holds the home folder open; the deploy waits for it to go.
+- name: Wait for the processes of {{ account }} to end
+  ansible.builtin.command: pgrep -u {{ account_uid }}
+  register: account_procs
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  until: account_procs.rc != 0
+  retries: 30
+  delay: 2
+  when: account_state.rc == 0
+
+- name: Delete the account {{ account }}
+  ansible.builtin.command: dscl . -delete /Users/{{ account }}
+  when: account_state.rc == 0
+
+- name: Delete the home folder of {{ account }}
+  ansible.builtin.file:
+    path: "{{ users_root }}/{{ account }}"
+    state: absent
+
+# A start-up item (a launch agent or daemon) that names the account would start it again after a restart.
+- name: Remove the start-up items that name {{ account }}
+  ansible.builtin.shell: |
+    for dir in {{ ci_launch_dirs | join(' ') }}; do
+      for file in "$dir"/*.plist; do
+        [ -e "$file" ] || continue
+        if grep -q -- {{ account | quote }} "$file"; then
+          rm -f -- "$file" && echo "removed $file"
+        fi
+      done
+    done
+  register: launch_items
+  changed_when: "'removed' in launch_items.stdout"

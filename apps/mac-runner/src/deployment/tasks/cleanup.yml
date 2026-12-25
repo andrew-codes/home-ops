@@ -1,0 +1,31 @@
+---
+# Removes the CI accounts this repository used to create (ci_accounts), their homes, the runner's
+# staging folder, and automatic login when it names one of them. Every step names only ci_accounts,
+# so a second deploy finds nothing and changes nothing. It never restarts the Mac.
+- name: Remove each CI account
+  ansible.builtin.include_tasks: cleanup-account.yml
+  loop: "{{ ci_accounts }}"
+  loop_control:
+    loop_var: account
+
+- name: Read automatic login
+  ansible.builtin.command: defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser
+  register: autologin_user
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Turn off automatic login for a CI account
+  ansible.builtin.command: defaults delete /Library/Preferences/com.apple.loginwindow autoLoginUser
+  when: (autologin_user.stdout | trim) in ci_accounts
+
+- name: Remove the password automatic login kept
+  ansible.builtin.file:
+    path: /etc/kcpassword
+    state: absent
+  when: (autologin_user.stdout | trim) in ci_accounts
+
+- name: Remove the runner's staging folder
+  ansible.builtin.file:
+    path: "{{ ci_staging_dir }}"
+    state: absent

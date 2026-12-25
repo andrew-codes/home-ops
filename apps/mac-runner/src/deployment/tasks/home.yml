@@ -1,0 +1,7 @@
+---
+# The admin user's home is closed to every other account. Moved here from ci-user.yml, which the
+# cleanup replaces; it runs on every deploy.
+- name: Close the admin user's home to other accounts
+  ansible.builtin.file:
+    path: "{{ admin_home }}"
+    mode: "0700"

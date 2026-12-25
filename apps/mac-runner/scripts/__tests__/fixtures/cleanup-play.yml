@@ -1,0 +1,11 @@
+---
+# The cleanup's tasks alone, run against a stand-in account database (cleanup.test.ts).
+- name: Remove the CI accounts
+  hosts: all
+  gather_facts: false
+  become: false
+  vars_files:
+    - vars/main.yml
+  tasks:
+    - name: Remove the CI accounts
+      ansible.builtin.import_tasks: tasks/cleanup.yml

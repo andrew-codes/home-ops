@@ -33,14 +33,17 @@
     - name: macOS updates
       ansible.builtin.import_tasks: tasks/macos-update.yml
 
-    - name: The CI user
-      ansible.builtin.import_tasks: tasks/ci-user.yml
+    - name: Remove the CI accounts
+      ansible.builtin.import_tasks: tasks/cleanup.yml
+
+    - name: The admin user's home
+      ansible.builtin.import_tasks: tasks/home.yml
 
     - name: devtools, Homebrew and Infinitary
       ansible.builtin.import_tasks: tasks/devtools.yml
 
-    - name: CI tools
-      ansible.builtin.import_tasks: tasks/ci-tools.yml
+    - name: Homebrew tools for backroom's builds
+      ansible.builtin.import_tasks: tasks/ci-brew.yml
 
     - name: Screen Sharing
       ansible.builtin.import_tasks: tasks/screen-sharing.yml

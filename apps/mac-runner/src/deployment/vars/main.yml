@@ -43,6 +43,16 @@ infinitary_app: /Applications/Infinitary.app
 
 admin_home: "/Users/{{ admin_username }}"
 
+# The CI accounts this repository created and the cleanup deletes (tasks/cleanup.yml). Nothing else
+# is ever deleted: cleanup-account.yml refuses an administrator, the admin user and its number.
+ci_accounts:
+  - backroom-ci
+  - c4-ci
+users_root: /Users
+ci_launch_dirs:
+  - /Library/LaunchDaemons
+  - /Library/LaunchAgents
+
 # The user backroom's CI runner runs as: a standard account, not in the admin group, with no
 # password anyone knows (the deploy sets a random one it never keeps). Its home is closed to
 # every other account.
