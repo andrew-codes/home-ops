@@ -6,7 +6,8 @@
 
 It makes three reads of the running app with `infinitary-axi api` and no other request:
 computers' load, the device list and the task board. It never starts or changes anything.
-Only numbers and the names of computers and projects leave this script. A figure the app
+Only numbers, the names of computers and projects, and the id the app gives each paired
+computer leave this script. A figure the app
 does not give is not sent, so an empty panel is never read as 0.
 
 infinitary-computers.timer starts it every minute, see tasks/infinitary-computers.yml.
@@ -20,8 +21,7 @@ import sys
 import time
 import urllib.request
 
-# `task-use` asks the app to sample at its slower rate.
-RESOURCES = ("inf:computers:resources", "task-use")
+RESOURCES = ("inf:computers:resources",)
 DEVICES = ("inf:devices:list",)
 BOARD = ("inf:tasks:board", '{"closed":false}')
 

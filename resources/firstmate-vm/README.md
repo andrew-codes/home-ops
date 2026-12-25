@@ -600,8 +600,10 @@ as the admin user, with no root rights. It asks the running app, through `infini
 that it only reads: the computers' resources (twice, a few seconds apart, because a CPU figure needs two
 moments), the device list and the open task board. It then pushes numbers to VictoriaMetrics.
 
-- **What is sent.** Computer and project names, and numbers. No task title or key, no person's activity, no
-  process name and no address.
+- **What is sent.** Computer and project names, the id the app gives each paired computer, and numbers. No task
+  title or key, no person's activity, no process name and no address.
+- **Sampling rate.** It asks for the resources with no argument, so the app samples at its normal rate, every
+  2 seconds. Infinitary 0.8.21 refuses the argument that asks for the slower rate.
 - **A missing figure is not sent**, so it is never shown as 0. A computer that is asleep and one that is off
   the network both show as out of reach, with when they were last seen.
 - **Tasks.** Each started, unfinished task counts once, on the computer that runs it. A task is working while a
@@ -1186,6 +1188,9 @@ start-at-boot` over SSH finding the user manager (it needs `XDG_RUNTIME_DIR`, wh
   Collector itself with the rendered config runs only in Docker (`tests/test_otel_collector.py`). Not seen: `deploy`
   installing the package on the VM, `verify` passing for it, and a real Infinitary batch arriving in the shared
   store. The first of those is after the first `deploy` that carries it, and the last after Usage reporting is saved.
+- **The computers sender on the VM.** It has not run there. It ran under systemd in a container and against
+  stand-in commands. The running app's device list and task board answers have not been seen: the tests build
+  them from the app's source.
 - **Two cases of `deploy`:** unlocking an admin password that cloud-init
   [locked](#resizing-rebuilding-removing), because the password was not locked when `deploy` last ran, and the
   message that names a [devtools](#devtools) checkout it left unpulled.

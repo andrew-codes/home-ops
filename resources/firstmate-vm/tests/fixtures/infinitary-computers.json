@@ -7,6 +7,8 @@
         "reading": {
           "status": "fresh",
           "observation": {
+            "epoch": "44444444-4444-4444-8444-444444444444",
+            "sequence": 1,
             "status": "sampled",
             "sampleMs": 2447.609100997448,
             "cpu": {
@@ -44,6 +46,8 @@
         "reading": {
           "status": "fresh",
           "observation": {
+            "epoch": "44444444-4444-4444-8444-444444444444",
+            "sequence": 2,
             "status": "sampled",
             "sampleMs": 2456.4110000133514,
             "cpu": {
@@ -109,6 +113,8 @@
         "reading": {
           "status": "fresh",
           "observation": {
+            "epoch": "44444444-4444-4444-8444-444444444444",
+            "sequence": 3,
             "status": "sampled",
             "sampleMs": 1991.2355000078678,
             "cpu": {
@@ -150,6 +156,8 @@
         "reading": {
           "status": "fresh",
           "observation": {
+            "epoch": "44444444-4444-4444-8444-444444444444",
+            "sequence": 4,
             "status": "sampled",
             "sampleMs": 2455.5379999876022,
             "cpu": {
@@ -234,12 +242,34 @@
       {
         "id": "p-home",
         "key": "HA",
-        "name": "home-ops"
+        "name": "home-ops",
+        "repo": {
+          "name": "home-ops",
+          "delivery": "direct-pr",
+          "autonomy": true
+        },
+        "archived": false,
+        "counts": {
+          "needsYou": 0,
+          "waitingOnYou": 0,
+          "open": 1,
+          "active": 4,
+          "doneRecent": 1
+        }
       },
       {
         "id": "p-scratch",
         "key": "SCR",
-        "name": "Scratch"
+        "name": "Scratch",
+        "repo": null,
+        "archived": false,
+        "counts": {
+          "needsYou": 0,
+          "waitingOnYou": 0,
+          "open": 0,
+          "active": 2,
+          "doneRecent": 0
+        }
       }
     ],
     "tasks": [
@@ -255,7 +285,31 @@
         "goal": null,
         "outcomeSummary": "sentinel summary 1",
         "assignee": "crewmate 1",
-        "executionDeviceId": null
+        "executionDeviceId": null,
+        "priority": 2,
+        "closedReason": null,
+        "startPolicy": "when-ready",
+        "blockedBy": [],
+        "blocks": [],
+        "children": {
+          "total": 0,
+          "closed": 0
+        },
+        "model": null,
+        "tier": null,
+        "repo": null,
+        "delivery": null,
+        "waitingCardId": null,
+        "createdAt": 1798202843517,
+        "updatedAt": 1798206443517,
+        "startedAt": 1798202843517,
+        "closedAt": null,
+        "flags": {
+          "blocked": false,
+          "held": false,
+          "needsYou": false,
+          "ready": false
+        }
       },
       {
         "id": "task-2",
@@ -269,7 +323,31 @@
         "goal": null,
         "outcomeSummary": "sentinel summary 2",
         "assignee": "crewmate 2",
-        "executionDeviceId": null
+        "executionDeviceId": null,
+        "priority": 2,
+        "closedReason": null,
+        "startPolicy": "when-ready",
+        "blockedBy": [],
+        "blocks": [],
+        "children": {
+          "total": 0,
+          "closed": 0
+        },
+        "model": null,
+        "tier": null,
+        "repo": null,
+        "delivery": null,
+        "waitingCardId": null,
+        "createdAt": 1798202843517,
+        "updatedAt": 1798206443517,
+        "startedAt": 1798202843517,
+        "closedAt": null,
+        "flags": {
+          "blocked": false,
+          "held": false,
+          "needsYou": false,
+          "ready": false
+        }
       },
       {
         "id": "task-3",
@@ -287,6 +365,30 @@
         "place": {
           "name": "studio-laptop",
           "where": "sentinel-where.invalid"
+        },
+        "priority": 2,
+        "closedReason": null,
+        "startPolicy": "when-ready",
+        "blockedBy": [],
+        "blocks": [],
+        "children": {
+          "total": 0,
+          "closed": 0
+        },
+        "model": null,
+        "tier": null,
+        "repo": null,
+        "delivery": null,
+        "waitingCardId": null,
+        "createdAt": 1798202843517,
+        "updatedAt": 1798206443517,
+        "startedAt": 1798202843517,
+        "closedAt": null,
+        "flags": {
+          "blocked": false,
+          "held": false,
+          "needsYou": false,
+          "ready": false
         }
       },
       {
@@ -305,6 +407,30 @@
         "place": {
           "name": "studio-laptop",
           "where": "sentinel-where.invalid"
+        },
+        "priority": 2,
+        "closedReason": null,
+        "startPolicy": "when-ready",
+        "blockedBy": [],
+        "blocks": [],
+        "children": {
+          "total": 0,
+          "closed": 0
+        },
+        "model": null,
+        "tier": null,
+        "repo": null,
+        "delivery": null,
+        "waitingCardId": null,
+        "createdAt": 1798202843517,
+        "updatedAt": 1798206443517,
+        "startedAt": 1798202843517,
+        "closedAt": null,
+        "flags": {
+          "blocked": false,
+          "held": false,
+          "needsYou": false,
+          "ready": false
         }
       },
       {
@@ -323,6 +449,30 @@
         "place": {
           "name": "windows-box",
           "where": "sentinel-where.invalid"
+        },
+        "priority": 2,
+        "closedReason": null,
+        "startPolicy": "when-ready",
+        "blockedBy": [],
+        "blocks": [],
+        "children": {
+          "total": 0,
+          "closed": 0
+        },
+        "model": null,
+        "tier": null,
+        "repo": null,
+        "delivery": null,
+        "waitingCardId": null,
+        "createdAt": 1798202843517,
+        "updatedAt": 1798206443517,
+        "startedAt": 1798202843517,
+        "closedAt": null,
+        "flags": {
+          "blocked": false,
+          "held": false,
+          "needsYou": false,
+          "ready": false
         }
       },
       {
@@ -337,7 +487,31 @@
         "goal": null,
         "outcomeSummary": "sentinel summary 6",
         "assignee": "crewmate 6",
-        "executionDeviceId": null
+        "executionDeviceId": null,
+        "priority": 2,
+        "closedReason": "merged",
+        "startPolicy": "when-ready",
+        "blockedBy": [],
+        "blocks": [],
+        "children": {
+          "total": 0,
+          "closed": 0
+        },
+        "model": null,
+        "tier": null,
+        "repo": null,
+        "delivery": null,
+        "waitingCardId": null,
+        "createdAt": 1798202843517,
+        "updatedAt": 1798206443517,
+        "startedAt": 1798202843517,
+        "closedAt": 1798206443517,
+        "flags": {
+          "blocked": false,
+          "held": false,
+          "needsYou": false,
+          "ready": false
+        }
       },
       {
         "id": "task-7",
@@ -351,7 +525,31 @@
         "goal": null,
         "outcomeSummary": "sentinel summary 7",
         "assignee": "crewmate 7",
-        "executionDeviceId": null
+        "executionDeviceId": null,
+        "priority": 2,
+        "closedReason": null,
+        "startPolicy": "when-ready",
+        "blockedBy": [],
+        "blocks": [],
+        "children": {
+          "total": 0,
+          "closed": 0
+        },
+        "model": null,
+        "tier": null,
+        "repo": null,
+        "delivery": null,
+        "waitingCardId": null,
+        "createdAt": 1798202843517,
+        "updatedAt": 1798206443517,
+        "startedAt": null,
+        "closedAt": null,
+        "flags": {
+          "blocked": false,
+          "held": false,
+          "needsYou": false,
+          "ready": false
+        }
       },
       {
         "id": "task-8",
@@ -364,7 +562,31 @@
         "title": "sentinel title 8",
         "goal": null,
         "outcomeSummary": "sentinel summary 8",
-        "assignee": "crewmate 8"
+        "assignee": "crewmate 8",
+        "priority": 2,
+        "closedReason": null,
+        "startPolicy": "when-ready",
+        "blockedBy": [],
+        "blocks": [],
+        "children": {
+          "total": 0,
+          "closed": 0
+        },
+        "model": null,
+        "tier": null,
+        "repo": null,
+        "delivery": null,
+        "waitingCardId": null,
+        "createdAt": 1798202843517,
+        "updatedAt": 1798206443517,
+        "startedAt": 1798202843517,
+        "closedAt": null,
+        "flags": {
+          "blocked": false,
+          "held": false,
+          "needsYou": false,
+          "ready": false
+        }
       }
     ],
     "links": []

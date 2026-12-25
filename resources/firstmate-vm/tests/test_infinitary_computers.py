@@ -48,13 +48,24 @@ DASHBOARD = APP.parent.parent / "deployments" / "base" / "grafana" / "dashboards
 SAVED = json.loads((APP / "tests" / "fixtures" / "infinitary-computers.json").read_text())
 STUDIO, WINDOWS, TRAVEL = (f"{n * 8}-{n * 4}-4{n * 3}-8{n * 3}-{n * 12}" for n in "123")
 RESOURCES, DEVICES, BOARD = "inf:computers:resources", "inf:devices:list", "inf:tasks:board"
-READS = [f"api {RESOURCES} task-use --json", f"api {RESOURCES} task-use --json",
+READS = [f"api {RESOURCES} --json", f"api {RESOURCES} --json",
          f"api {DEVICES} --json", f'api {BOARD} {{"closed":false}} --json']
 
-# A stand-in for infinitary-axi: logs the call, then answers it from a file named after the
-# channel, or fails as the app does when that file says so.
+# A stand-in for infinitary-axi: logs the call, refuses the arguments Infinitary 0.8.21 refuses
+# (argumentsOf in its src/core/axi/commandDoor.ts counts none for a request whose contract is a
+# union, as computers' load is), then answers from a file named after the channel.
 AXI = """#!/bin/sh
 echo "$*" >> "$STANDIN/calls"
+case "$2 $#" in
+    "inf:computers:resources 3" | "inf:devices:list 3") ;;
+    "inf:tasks:board 3") ;;
+    "inf:tasks:board 4")
+        case "$3" in
+            '{"closed":false}' | '{"closed":true}') ;;
+            *) echo "error: $2: argument 1: not {closed: boolean}" ; exit 1 ;;
+        esac ;;
+    *) echo "error: $2 takes 0 arguments, $(($# - 3)) given" ; exit 1 ;;
+esac
 [ -f "$STANDIN/$2" ] || { echo "error: Infinitary is not open" ; exit 1 ; }
 cat "$STANDIN/$2"
 """
@@ -361,7 +372,7 @@ class RuleTests(unittest.TestCase):
 
     def test_only_the_three_reads_are_made_whatever_they_answer(self):
         """Every way the four calls can go: answered, failed, or answered with another shape."""
-        allowed = {(RESOURCES, "task-use"), (DEVICES,), (BOARD, '{"closed":false}')}
+        allowed = {(RESOURCES,), (DEVICES,), (BOARD, '{"closed":false}')}
         given = answers()
         choices = [(given[channel], None, {"other": "shape"}) for channel in (RESOURCES, RESOURCES, DEVICES, BOARD)]
         count = 0
@@ -481,12 +492,13 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(waiting, {"firstmate": 2, "studio-laptop": 1, "travel-laptop": 0, "games-box": 1, "new-box": 0})
 
     def test_the_project_table_moves_with_the_tasks(self):
-        working, waiting = self.run_panel("Tasks by project and computer")
-        rows = lambda series: {(labels["project"], labels["computer"]): values[-1] for labels, values in series}
-        self.assertEqual(rows(waiting), {("home-ops", "firstmate"): 1, ("Scratch", "firstmate"): 1,
-                                         ("Scratch", "studio-laptop"): 1, ("Scratch", "games-box"): 1})
-        self.assertEqual(rows(working), {("home-ops", "firstmate"): 1, ("Scratch", "firstmate"): 0,
-                                         ("Scratch", "studio-laptop"): 1, ("Scratch", "games-box"): 0})
+        [series] = self.run_panel("Tasks by project and computer")
+        counts = {(labels.get("project", ""), labels["computer"]): values[-1] for labels, values in series}
+        # One cell of the drawn grid each, working and waiting together. A computer with no task
+        # still answers, with no project, so that it keeps its column.
+        self.assertEqual(counts, {("home-ops", "firstmate"): 2, ("Scratch", "firstmate"): 1,
+                                  ("Scratch", "studio-laptop"): 2, ("Scratch", "games-box"): 1,
+                                  ("", "travel-laptop"): 0, ("", "new-box"): 0})
 
     def test_over_time_a_line_stops_and_no_task_counts_twice(self):
         [by_computer] = self.run_panel("Tasks by computer")

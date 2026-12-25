@@ -1354,7 +1354,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Each started, unfinished task counts once, on the computer it runs on.",
+      "description": "Started, unfinished tasks, working and waiting together. Each counts once, on the computer it runs on.",
       "targets": [
         {
           "datasource": {
@@ -1362,21 +1362,8 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum by (project, computer) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\",project!=\"\",state=\"working\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\",project!=\"\",state=\"working\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "expr": "sum by (project, computer) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
           "refId": "A",
-          "instant": true,
-          "range": false,
-          "legendFormat": "",
-          "format": "table"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "expr": "sum by (project, computer) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\",project!=\"\",state=\"waiting\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\",project!=\"\",state=\"waiting\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
-          "refId": "B",
           "instant": true,
           "range": false,
           "legendFormat": "",
@@ -1385,26 +1372,47 @@
       ],
       "transformations": [
         {
-          "id": "merge",
-          "options": {}
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "computer",
+            "rowField": "project",
+            "valueField": "Value",
+            "emptyValue": "null"
+          }
+        },
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "exclude",
+            "match": "any",
+            "filters": [
+              {
+                "fieldName": "project\\computer",
+                "config": {
+                  "id": "regex",
+                  "options": {
+                    "value": "^$"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "reduceRow",
+            "reduce": {
+              "reducer": "sum"
+            },
+            "alias": "Total"
+          }
         },
         {
           "id": "organize",
           "options": {
-            "excludeByName": {
-              "Time": true
-            },
-            "indexByName": {
-              "project": 0,
-              "computer": 1,
-              "Value #A": 2,
-              "Value #B": 3
-            },
             "renameByName": {
-              "project": "Project",
-              "computer": "Computer",
-              "Value #A": "Working",
-              "Value #B": "Waiting"
+              "project\\computer": "Project"
             }
           }
         },
@@ -1413,7 +1421,8 @@
           "options": {
             "sort": [
               {
-                "field": "Project"
+                "field": "Total",
+                "desc": true
               }
             ]
           }
