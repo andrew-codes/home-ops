@@ -37,6 +37,7 @@ ANSIBLE = shutil.which("ansible-playbook")
 PVE_NEXT_VARS = {
     "pve_minimum_series": "9.3",
     "pve_admin_user": "andrew",
+    "pve_snippet_dir": "/var/lib/vz/snippets",
     "dns_servers": ["1.1.1.1", "8.8.8.8"],
     "search_domain": "smith-simms.family",
     "nas_iso_storage_id": "nas-iso",
