@@ -73,13 +73,14 @@
     path: "{{ users_root }}/{{ account }}"
     state: absent
 
-# A start-up item (a launch agent or daemon) that names the account would start it again after a restart.
+# A start-up item (a launch agent or daemon) that names the account as a whole argument would start it
+# again after a restart. The match is the whole element, so an app that only mentions the name is left alone.
 - name: Remove the start-up items that name {{ account }}
   ansible.builtin.shell: |
     for dir in {{ ci_launch_dirs | join(' ') }}; do
       for file in "$dir"/*.plist; do
         [ -e "$file" ] || continue
-        if grep -q -- {{ account | quote }} "$file"; then
+        if grep -q -F -- {{ ('<string>' ~ account ~ '</string>') | quote }} "$file"; then
           rm -f -- "$file" && echo "removed $file"
         fi
       done

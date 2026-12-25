@@ -113,6 +113,10 @@ const withAccounts = (
       `<plist><string>${BACKROOM}</string></plist>\n`,
     )
     writeFileSync(
+      path.join(launch, "com.example.app.plist"),
+      `<plist><string>/Applications/Infinitary.app/${C4}-notes</string></plist>\n`,
+    )
+    writeFileSync(
       path.join(launch, `com.${ADMIN}.helper.plist`),
       `<plist><string>${ADMIN}</string></plist>\n`,
     )
@@ -198,6 +202,7 @@ suite("removing the CI accounts", () => {
         expect(existsSync(path.join(users, ADMIN, "data"))).toBe(true)
         expect(existsSync(path.join(state, "procs", ADMIN_UID))).toBe(true)
         expect(existsSync(path.join(root, "LaunchDaemons", `com.${ADMIN}.helper.plist`))).toBe(true)
+        expect(existsSync(path.join(root, "LaunchDaemons", "com.example.app.plist"))).toBe(true)
         const calls = readFileSync(path.join(state, "calls"), "utf8")
         expect(calls).not.toMatch(new RegExp(`/${ADMIN_UID}\\b`))
         expect(calls).toMatch(new RegExp(`launchctl bootout gui/${C4_UID}`))
