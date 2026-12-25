@@ -78,6 +78,8 @@ jobs:
   firstmate_vm:
     name: Tests - firstmate-vm (part ${{ matrix.part }} of 4)
     needs: cloud_pipeline
+    # cloud_pipeline only orders Nx Cloud's first request, so its failure must not skip the tests.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
@@ -131,6 +133,8 @@ jobs:
   pve_windows_dev:
     name: Tests - pve and windows-dev
     needs: cloud_pipeline
+    # cloud_pipeline only orders Nx Cloud's first request, so its failure must not skip the tests.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
@@ -187,6 +191,8 @@ jobs:
   other:
     name: Tests - everything else
     needs: cloud_pipeline
+    # cloud_pipeline only orders Nx Cloud's first request, so its failure must not skip the tests.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.cache_environment }}
     # Above the longest normal run and the test image builds' own limits (two images,
