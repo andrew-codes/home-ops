@@ -71,7 +71,7 @@ ROOT = pathlib.Path(subprocess.check_output(["git", "rev-parse", "--show-topleve
 # Programs whose version cannot change what a test proves: the shell's own helpers and file tools.
 # Everything else a test starts needs a runtime input in testTools.
 ALLOWED_TOOLS = {
-    "sh", "dash", "env", "cat", "ls", "mkdir", "rm", "rmdir", "cp", "mv", "ln", "chmod", "touch", "mktemp", "dirname",
+    "sh", "dash", "env", "cat", "dd", "ls", "mkdir", "rm", "rmdir", "cp", "mv", "ln", "chmod", "touch", "mktemp", "dirname",
     "basename", "readlink", "realpath", "pwd", "true", "false", "test", "[", "echo", "printf", "sleep", "head", "tail",
     "sort", "uniq", "wc", "tr", "cut", "tee", "sed", "grep", "egrep", "awk", "find", "xargs", "diff", "cmp", "date",
     "uname", "id", "whoami", "hostname", "stat", "tar", "gzip", "gunzip", "which", "yarn", "corepack", "npx", "nx",
@@ -79,7 +79,7 @@ ALLOWED_TOOLS = {
     # The runner image's own system tools and C toolchain; ImageVersion in testTools stands for them.
     "df", "file", "findmnt", "ip", "ss", "nproc", "lsattr", "passwd", "run-parts", "dpkg", "dpkg-query", "loginctl",
     "systemctl", "systemd-escape", "sudo", "visudo", "gcc", "ld", "collect2", "objdump", "dbus-launch", "dbus-send",
-    "unzip", "sftp", "capsh", "dmidecode", "ethtool", "getopt", "lsb_release", "lsblk", "lspci", "sg_inq", "udevadm",
+    "unzip", "sftp", "scp", "capsh", "dmidecode", "ethtool", "getopt", "lsb_release", "lsblk", "lspci", "sg_inq", "udevadm",
     "ping", "sysctl", "apt-get", "mount", "umount", "chroot", "cksum", "shasum", "systemd-analyze", "locale-check",
     "ldconfig", "rpm", "ifconfig",
 }
