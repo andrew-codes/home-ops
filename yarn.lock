@@ -2978,7 +2978,7 @@ __metadata:
     "@nx/jest": "npm:^24.1.1"
     "@types/jest": "npm:^29.5.14"
     "@types/node": "npm:^18.19.76"
-    dotenv: "npm:^16.5.0"
+    dotenv: "npm:^18.0.10"
     jest: "npm:^29.7.0"
     jest-when: "npm:^3.7.0"
     jsonc-eslint-parser: "npm:^2.4.0"
@@ -7453,10 +7453,19 @@ __metadata:
   languageName: node
   linkType: hard
 
-"dotenv@npm:^16.4.5, dotenv@npm:^16.4.7, dotenv@npm:^16.5.0":
+"dotenv@npm:^16.4.5, dotenv@npm:^16.4.7":
   version: 16.6.1
   resolution: "dotenv@npm:16.6.1"
   checksum: 10/1d1897144344447ffe62aa1a6d664f4cd2e0784e0aff787eeeec1940ded32f8e4b5b506d665134fc87157baa086fce07ec6383970a2b6d2e7985beaed6a4cc14
+  languageName: node
+  linkType: hard
+
+"dotenv@npm:^18.0.10":
+  version: 18.0.10
+  resolution: "dotenv@npm:18.0.10"
+  bin:
+    dotenv: dist/cli.cjs
+  checksum: 10/8db13d5c35b3d0635aa461f88029371d9b0d5adebe5d77abc4f81a87a1c1c69cd589dfd16eaac5cea3f868cff93cdef290f936acdacaab6151b307ca73f73633
   languageName: node
   linkType: hard
 

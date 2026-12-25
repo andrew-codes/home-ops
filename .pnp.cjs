@@ -4994,7 +4994,7 @@ const RAW_RUNTIME_STATE =
           ["@nx/jest", "virtual:1be72f037a4446ce3fab15aeeedf5a251474db363b80dfdaeb32f088c867a44298931904ff4fb39a6b998a5310610b86f896809260c67fb3aa545845b05d9bbd#npm:24.1.1"],\
           ["@types/jest", "npm:29.5.14"],\
           ["@types/node", "npm:18.19.76"],\
-          ["dotenv", "npm:16.6.1"],\
+          ["dotenv", "npm:18.0.10"],\
           ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["jsonc-eslint-parser", "npm:2.4.0"],\
@@ -10885,6 +10885,13 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/dotenv-npm-16.6.1-01334288ea-1d18971443.zip/node_modules/dotenv/",\
         "packageDependencies": [\
           ["dotenv", "npm:16.6.1"]\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["npm:18.0.10", {\
+        "packageLocation": "./.yarn/cache/dotenv-npm-18.0.10-5ac920bb3e-8db13d5c35.zip/node_modules/dotenv/",\
+        "packageDependencies": [\
+          ["dotenv", "npm:18.0.10"]\
         ],\
         "linkType": "HARD"\
       }]\
