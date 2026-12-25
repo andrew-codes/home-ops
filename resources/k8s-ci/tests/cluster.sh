@@ -46,7 +46,7 @@ play() {
   shift
   ansible-playbook --inventory "$work/inventory" "src/$playbook" \
     --extra-vars "node_ip=$ip kubeconfig_path=$kubeconfig known_hosts_file=$work/known_hosts" \
-    "$@" 2>&1 | tee "$work/last.log"
+    "$@" </dev/null 2>&1 | tee "$work/last.log"
 }
 fail() {
   # Many plays run silently, so the reason for a failure is only in here.

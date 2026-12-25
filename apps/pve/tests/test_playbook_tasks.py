@@ -164,6 +164,7 @@ class PlaybookTaskTests(unittest.TestCase):
             capture_output=True,
             text=True,
             cwd=str(self.root),
+            stdin=subprocess.DEVNULL,
         )
 
     # version.yml
@@ -1369,7 +1370,7 @@ class PlaybookModelTests(unittest.TestCase):
                          ANSIBLE_LOCALHOST_WARNING="False",
                          ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
                          ANSIBLE_PYTHON_INTERPRETER=sys.executable),
-                capture_output=True, text=True, cwd=tmp,
+                capture_output=True, text=True, cwd=tmp, stdin=subprocess.DEVNULL,
             )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)
@@ -1384,7 +1385,7 @@ class PlaybookModelTests(unittest.TestCase):
                 [ANSIBLE, "-i", "localhost,", "--list-tasks", str(DEPLOY / playbook)],
                 env=dict(os.environ, ANSIBLE_HOME=tmp, ANSIBLE_LOCAL_TEMP=tmp,
                          ANSIBLE_NOCOLOR="1"),
-                capture_output=True, text=True, cwd=tmp,
+                capture_output=True, text=True, cwd=tmp, stdin=subprocess.DEVNULL,
             )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout

@@ -95,7 +95,7 @@ class PbsHandshakeTests(unittest.TestCase):
             [ANSIBLE_PLAYBOOK, "--inventory", str(self.root / "inventory.ini"), "--extra-vars", f"@{self.root / 'vars.json'}", str(self.root / "play.yml")],
             env=dict(os.environ, ANSIBLE_HOME=str(self.root / "home"), ANSIBLE_LOCAL_TEMP=str(self.root / "tmp"),
                      ANSIBLE_FILTER_PLUGINS=str(FILTERS), ANSIBLE_NOCOLOR="1", ANSIBLE_HOST_PATTERN_MISMATCH="ignore"),
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL,
         )
         return json.loads(out.read_text())
 

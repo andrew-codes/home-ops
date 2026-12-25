@@ -110,7 +110,7 @@ def load(path):
                 env=dict(os.environ, ANSIBLE_HOME=tmp, ANSIBLE_LOCAL_TEMP=tmp, ANSIBLE_NOCOLOR="1",
                          ANSIBLE_STDOUT_CALLBACK="json", ANSIBLE_LOCALHOST_WARNING="False",
                          ANSIBLE_INVENTORY_UNPARSED_WARNING="False", ANSIBLE_PYTHON_INTERPRETER=sys.executable),
-                capture_output=True, text=True, cwd=tmp,
+                capture_output=True, text=True, cwd=tmp, stdin=subprocess.DEVNULL,
             )
         report = json.loads(result.stdout[result.stdout.index("{"):])
         for item in report["plays"][0]["tasks"][0]["hosts"]["localhost"]["results"]:
@@ -159,7 +159,7 @@ class PveNextKeepsItsSettingsTests(unittest.TestCase):
                     env=dict(os.environ, ANSIBLE_HOME=tmp, ANSIBLE_LOCAL_TEMP=tmp, ANSIBLE_NOCOLOR="1",
                              ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_UNPARSED_WARNING="False",
                              ANSIBLE_PYTHON_INTERPRETER=sys.executable),
-                    capture_output=True, text=True, cwd=tmp,
+                    capture_output=True, text=True, cwd=tmp, stdin=subprocess.DEVNULL,
                 )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn(json.dumps(expected).replace(" ", ""), result.stdout.replace(" ", ""))
@@ -171,7 +171,7 @@ class PveNextKeepsItsSettingsTests(unittest.TestCase):
                 result = subprocess.run(
                     [ANSIBLE, "-i", "localhost,", "--list-tasks", str(DEPLOY / playbook)],
                     env=dict(os.environ, ANSIBLE_HOME=tmp, ANSIBLE_LOCAL_TEMP=tmp, ANSIBLE_NOCOLOR="1"),
-                    capture_output=True, text=True, cwd=tmp,
+                    capture_output=True, text=True, cwd=tmp, stdin=subprocess.DEVNULL,
                 )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             listed = [line.strip() for line in result.stdout.splitlines() if line.startswith("      ") and "TAGS:" in line]
@@ -234,7 +234,7 @@ class MemberNodeSkipsWhatOnlyPveNextHasTests(unittest.TestCase):
             self.calls_file.unlink()
         result = subprocess.run(
             [ANSIBLE, "-i", "localhost,", "-e", f"@{self.root / 'vars.json'}", str(self.root / "play.yml")],
-            env=self.env, capture_output=True, text=True, cwd=str(self.root),
+            env=self.env, capture_output=True, text=True, cwd=str(self.root), stdin=subprocess.DEVNULL,
         )
         report = json.loads(result.stdout[result.stdout.index("{"):])
         statuses = [
@@ -308,7 +308,7 @@ class SelectedNodeIsTheMachineReachedTests(unittest.TestCase):
                          ANSIBLE_STDOUT_CALLBACK="json", ANSIBLE_FILTER_PLUGINS=str(DEPLOY / "filter_plugins"),
                          ANSIBLE_LIBRARY=str(DEPLOY / "library"), ANSIBLE_LOCALHOST_WARNING="False",
                          ANSIBLE_INVENTORY_UNPARSED_WARNING="False", ANSIBLE_ROLES_PATH=str(DEPLOY)),
-                capture_output=True, text=True, cwd=str(DEPLOY),
+                capture_output=True, text=True, cwd=str(DEPLOY), stdin=subprocess.DEVNULL,
             )
         report = json.loads(result.stdout[result.stdout.index("{"):])
         return [
