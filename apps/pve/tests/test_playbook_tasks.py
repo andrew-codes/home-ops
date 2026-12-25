@@ -272,6 +272,7 @@ class PlaybookTaskTests(unittest.TestCase):
         result = self.run_tasks("storage-probe.yml", variables)
 
         self.assertIn("vmbr1: physical ports nic2, other ports (guests, not counted) tap120144i1", result.stdout)
+        self.assertRegex(result.stdout, r"nic2: [^,\"]+, chip 0x8086:0x125c")
 
     # storage-guard-report.yml, the last step of storage-guard.yml
 
