@@ -116,10 +116,17 @@ esac
 `,
   )
   chmodSync(path.join(bin, "softwareupdate"), 0o755)
-  // An installer another process started. pgrep finds a process by the name it was started under,
-  // which a link gives sleep; a shell script runs under its interpreter's name.
+  // An installer another process started. pgrep finds a process by the name it was started under.
+  // On macOS a link gives sleep that name, and a script runs under its interpreter's name. On Linux a
+  // script runs under its own name, and a link to sleep does not run where sleep is the Rust coreutils
+  // of Ubuntu 26.04, which refuse a name that is not their own.
   mkdirSync(path.join(directory, "other"))
-  symlinkSync("/bin/sleep", path.join(directory, "other", "softwareupdate"))
+  const otherInstaller = path.join(directory, "other", "softwareupdate")
+  if (process.platform === "darwin") symlinkSync("/bin/sleep", otherInstaller)
+  else
+    writeFileSync(otherInstaller, "#!/usr/bin/perl\nsleep $ARGV[0];\n", {
+      mode: 0o755,
+    })
   return bin
 }
 
