@@ -37,7 +37,7 @@ const run = async (
   }
   await terraform.applyPlan(plan, terraformVars, provisionDir, dataDir)
   logger.info(
-    "The VM has its storage NIC. Next: nx run resource-k8s:storage-network",
+    "The VM has its storage NIC. Next: yarn nx run resource-k8s:storage-network",
   )
 }
 

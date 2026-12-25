@@ -30,5 +30,5 @@
   ansible.builtin.debug:
     msg: >-
       The spare port is the one that is in no bridge, has no address and is not configured
-      as a port of any bridge. Pass it as PVE_STORAGE_NIC to `nx run pve:deploy-storage`.
+      as a port of any bridge. Pass it as PVE_STORAGE_NIC to `yarn nx run pve:deploy-storage`.
       A port with no link ("down") is normal until the cable is in.

@@ -109,7 +109,7 @@ const run = async (
   const fingerprintPin = process.env.UNIFI_TLS_FINGERPRINT
   if (!fingerprintPin) {
     logger.warn(
-      "UNIFI_TLS_FINGERPRINT is not set: the controller certificate is accepted without a pin. Run `nx run unifi:runner-probe` to see it, then pin it.",
+      "UNIFI_TLS_FINGERPRINT is not set: the controller certificate is accepted without a pin. Run `yarn nx run unifi:runner-probe` to see it, then pin it.",
     )
   }
   const transport = createHttpsTransport({

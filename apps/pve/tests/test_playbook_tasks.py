@@ -1245,7 +1245,7 @@ class PlaybookTaskTests(unittest.TestCase):
             "FAIL the kernel command line has vfio-pci.disable_idle_d3=1",
             "FAIL 0000:01:00.0 is bound to vfio-pci (driver in use: nouveau)",
             "GPU checks failed",
-            "nx run pve:deploy-gpu",
+            "yarn nx run pve:deploy-gpu",
             "update-grub",
             "REBOOT",
         ):

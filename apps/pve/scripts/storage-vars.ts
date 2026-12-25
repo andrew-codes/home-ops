@@ -14,7 +14,7 @@ const storageVars = (
   const nic = env.PVE_STORAGE_NIC?.trim()
   if (options.needNic && !nic) {
     throw new Error(
-      "PVE_STORAGE_NIC is not set. It has no default: run `nx run pve:probe-storage` and pass the spare port it shows.",
+      "PVE_STORAGE_NIC is not set. It has no default: run `yarn nx run pve:probe-storage` and pass the spare port it shows.",
     )
   }
   if (nic && !NIC_NAME.test(nic)) {

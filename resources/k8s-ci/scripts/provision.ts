@@ -76,7 +76,7 @@ const run = async (
   )
   if (destructive.length > 0) {
     throw new Error(
-      `The plan would delete or replace ${destructive.map(({ address }) => address).join(", ")}. Nothing was applied. To rebuild the VM, run resource-k8s-ci:destroy first.`,
+      `The plan would delete or replace ${destructive.map(({ address }) => address).join(", ")}. Nothing was applied. To rebuild the VM, run \`yarn nx run resource-k8s-ci:destroy\` first.`,
     )
   }
   await terraform.applyPlan(plan, vars, provisionDir, terraformDataDir)
@@ -88,7 +88,7 @@ const run = async (
   )
 
   logger.info(
-    "The CI VM answers on SSH. Next: `nx run resource-k8s-ci:deploy`, then `nx run resource-k8s-ci:verify`.",
+    "The CI VM answers on SSH. Next: `yarn nx run resource-k8s-ci:deploy`, then `yarn nx run resource-k8s-ci:verify`.",
   )
 }
 

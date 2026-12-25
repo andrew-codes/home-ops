@@ -19,7 +19,7 @@
       - pve_storage_nic | string | length > 0
       - pve_storage_nic is match('^[A-Za-z0-9_.-]+$')
     fail_msg: >-
-      pve_storage_nic is not set. It has no default: run `nx run pve:probe-storage` to read the
+      pve_storage_nic is not set. It has no default: run `yarn nx run pve:probe-storage` to read the
       ports of pve-next, then pass the spare one as PVE_STORAGE_NIC. Nothing changed.
     quiet: true
 
@@ -65,7 +65,7 @@
       or configured as one of '{{ (storage_nic_found | first | default({})).configured_in | default([]) | join(', ') }}',
       or it holds an address ({{ (storage_nic_found | first | default({})).addresses | default([]) | join(', ') }}),
       or {{ pve_storage_bridge }} already has another physical port (guest ports do not count). Nothing changed. Run
-      `nx run pve:probe-storage` and check PVE_STORAGE_NIC.
+      `yarn nx run pve:probe-storage` and check PVE_STORAGE_NIC.
     quiet: true
 
 - name: Read the storage interfaces file

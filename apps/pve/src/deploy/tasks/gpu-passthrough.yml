@@ -152,7 +152,7 @@
     msg:
       - "Nothing changed: the host configuration was already correct."
       - "No reboot needed: the running kernel already has the IOMMU on, the idle-D3 flag and the card bound to vfio-pci."
-      - "Check it again with `OP_VAULT=home-ops nx run pve:verify-gpu`."
+      - "Check it again with `OP_VAULT=home-ops yarn nx run pve:verify-gpu`."
   when: not (gpu_changed_files | bool) and (gpu_live | bool)
 
 - name: Report that the host needs a reboot
@@ -164,5 +164,5 @@
            else 'Nothing changed: the files are already correct, but the running kernel has not picked them up yet.' }}
       - "REBOOT REQUIRED: the binding only takes effect after a reboot, and this playbook never reboots the host."
       - "The reboot takes down every guest on pve-next: k8s-main (the whole cluster and monitoring), Pi-hole 1 and Tailscale. Pick a quiet time and reboot from the console."
-      - "After the reboot run `OP_VAULT=home-ops nx run pve:verify-gpu` to check the binding."
+      - "After the reboot run `OP_VAULT=home-ops yarn nx run pve:verify-gpu` to check the binding."
   when: gpu_changed_files | bool or not (gpu_live | bool)

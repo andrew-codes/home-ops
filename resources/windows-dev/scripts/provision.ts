@@ -116,7 +116,7 @@ const run = async (
     await applyVm()
     await pressBootKey()
     logger.info(
-      "windows-dev is created and Windows installs by itself. Watch it in the Proxmox console. When the desktop is up, run `nx run windows-dev:finish-install`, press Reboot on the VM in Proxmox, then run `nx run windows-dev:deploy`.",
+      "windows-dev is created and Windows installs by itself. Watch it in the Proxmox console. When the desktop is up, run `yarn nx run windows-dev:finish-install`, press Reboot on the VM in Proxmox, then run `yarn nx run windows-dev:deploy`.",
     )
     return
   }
@@ -131,7 +131,7 @@ const run = async (
   await applyVm()
   await prepare()
   logger.info(
-    "The autounattend ISO is gone from pve-next. The running VM was not restarted, so any change that needs a restart is still pending. Save open work and press Reboot on the VM in Proxmox to apply it. After an install, do this before `nx run windows-dev:deploy`: until then Windows can still read the install media, and the guest agent is off.",
+    "The autounattend ISO is gone from pve-next. The running VM was not restarted, so any change that needs a restart is still pending. Save open work and press Reboot on the VM in Proxmox to apply it. After an install, do this before `yarn nx run windows-dev:deploy`: until then Windows can still read the install media, and the guest agent is off.",
   )
 }
 

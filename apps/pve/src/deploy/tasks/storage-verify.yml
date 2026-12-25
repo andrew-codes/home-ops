@@ -8,7 +8,7 @@
     that:
       - pve_storage_nic is defined
       - pve_storage_nic | string | length > 0
-    fail_msg: "pve_storage_nic is not set. Pass PVE_STORAGE_NIC (see `nx run pve:probe-storage`)."
+    fail_msg: "pve_storage_nic is not set. Pass PVE_STORAGE_NIC (see `yarn nx run pve:probe-storage`)."
     quiet: true
 
 - name: Read the physical ports, the bridges and the default route

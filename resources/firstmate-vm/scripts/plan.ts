@@ -30,12 +30,12 @@ const run = async (
   const dropped = droppedPlanReason(result)
   if (dropped) {
     logger.warn(
-      `Nothing was changed, and \`nx run firstmate-vm:provision\` would stop and send nothing to Proxmox. ${dropped}`,
+      `Nothing was changed, and \`yarn nx run firstmate-vm:provision\` would stop and send nothing to Proxmox. ${dropped}`,
     )
     return
   }
   logger.info(
-    "Nothing was changed. `nx run firstmate-vm:provision` prepares the host and applies this plan.",
+    "Nothing was changed. `yarn nx run firstmate-vm:provision` prepares the host and applies this plan.",
   )
 }
 

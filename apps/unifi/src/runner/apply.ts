@@ -82,13 +82,13 @@ const BY_NAME_QUESTION =
   "STOP: this controller cannot match HTTPS by name, so the runner network was not given any way to the internet. Ask the captain whether general HTTPS (port 443 to any public address) is acceptable. Nothing opens it until they say so."
 
 const UNKNOWN_OUTCOME =
-  "STOP: the result of writing the HTTPS rule could not be confirmed. Run nx run unifi:runner-plan to see where it stands, then apply again."
+  "STOP: the result of writing the HTTPS rule could not be confirmed. Run yarn nx run unifi:runner-plan to see where it stands, then apply again."
 
 const REJECTED =
   "STOP: the controller rejected the HTTPS rule. That does not show it cannot match by name, so general HTTPS was not proposed. The policies after it were not written and the Mac was not put on the network. Read the message above, fix the cause and apply again."
 
 const MISMATCH =
-  "STOP: the HTTPS rule did not read back as written, though its domain list is there. The Mac was not put on the network. Run nx run unifi:runner-plan to see where it stands."
+  "STOP: the HTTPS rule did not read back as written, though its domain list is there. The Mac was not put on the network. Run yarn nx run unifi:runner-plan to see where it stands."
 
 const ATTACHED =
   "REFUSED: the Mac is on the runner port, and this run would change the runner network. Repairs are made with the Mac off the network: stop the Mac, take it off the port with UNIFI_RUNNER=remove (RUNNER_MAC_STOPPED=confirmed), then apply again. Nothing was written."
@@ -315,7 +315,7 @@ const ensurePolicies = async (
           ? `another policy allows traffic into or out of the runner zone: ${extra.map((p) => p.name).join(", ")}`
           : undefined))
   if (unsafe) {
-    return stopWith(lines, `STOP: ${unsafe}. Run nx run unifi:runner-plan.`)
+    return stopWith(lines, `STOP: ${unsafe}. Run yarn nx run unifi:runner-plan.`)
   }
 
   if (staged.enabled === true) {

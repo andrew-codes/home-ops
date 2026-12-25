@@ -66,6 +66,6 @@
       - storage_guard_power_off | bool
     fail_msg: >-
       The storage guard is not fully in place (see the lines above). `journalctl -u storage-guard`
-      on the host says why; `nx run pve:deploy-storage-guard` is safe to run again.
+      on the host says why; `yarn nx run pve:deploy-storage-guard` is safe to run again.
     quiet: true
   when: storage_guard_report_assert | default(true) | bool

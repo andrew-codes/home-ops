@@ -47,4 +47,4 @@
       Now on {{ truenas_upgrade_post_version_raw.stdout | trim | regex_replace('^"|"$', '') }}. Boot environments:
       {{ truenas_upgrade_post_be_raw.stdout | from_json | map(attribute='id') | list }}.
       Do not upgrade the pool feature flags yet (irreversible). Rerun
-      nx run truenas:deploy to confirm the health job and exporters still work.
+      yarn nx run truenas:deploy to confirm the health job and exporters still work.

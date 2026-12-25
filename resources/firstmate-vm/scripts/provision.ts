@@ -124,7 +124,7 @@ const run = async (
   )
 
   logger.info(
-    'firstmate is answering on SSH. Next: `nx run firstmate-vm:deploy`; if this run changed the settings of a running VM, press Reboot on it in Proxmox; then `nx run firstmate-vm:verify`. If verify fails at "the admin user has a password set", that Reboot locked the admin password: run `nx run firstmate-vm:deploy` again.',
+    'firstmate is answering on SSH. Next: `yarn nx run firstmate-vm:deploy`; if this run changed the settings of a running VM, press Reboot on it in Proxmox; then `yarn nx run firstmate-vm:verify`. If verify fails at "the admin user has a password set", that Reboot locked the admin password: run `yarn nx run firstmate-vm:deploy` again.',
   )
 }
 

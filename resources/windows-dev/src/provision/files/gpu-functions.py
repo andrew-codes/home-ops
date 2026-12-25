@@ -100,7 +100,7 @@ def problems_of(functions):
         if function["driver"] != "vfio-pci":
             problems.append(
                 f"{function['bdf']} ({function['kind']}) is held by "
-                f"{function['driver'] or 'no driver'}, not vfio-pci. Run `nx run pve:deploy-gpu` "
+                f"{function['driver'] or 'no driver'}, not vfio-pci. Run `yarn nx run pve:deploy-gpu` "
                 "and reboot the host from its console, see apps/pve/README.md."
             )
         if not function["iommu_group"]:

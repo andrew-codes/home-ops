@@ -16,7 +16,7 @@
       - observability_host | string | length > 0
     fail_msg: >-
       pve_storage_nic is not set. It has no default: pass PVE_STORAGE_NIC (see
-      `nx run pve:probe-storage`). Nothing changed.
+      `yarn nx run pve:probe-storage`). Nothing changed.
     quiet: true
 
 # Read before anything is installed: a failed first install disarms the timer it started,
@@ -174,4 +174,4 @@
       ansible.builtin.fail:
         msg: >-
           The storage guard is not fully in place (see the lines above). {{ storage_guard_failure_note }}
-          `journalctl -u storage-guard` on the host says why; `nx run pve:deploy-storage-guard` is safe to run again.
+          `journalctl -u storage-guard` on the host says why; `yarn nx run pve:deploy-storage-guard` is safe to run again.
