@@ -4,9 +4,9 @@
 # resources/k8s-ci's check, of the same provider and setting.
 set -euo pipefail
 cd "$(dirname "$0")/../src/provision"
+. ../../../../packages/test-leftovers/leftovers.sh
 TF_DATA_DIR="$(mktemp -d)"
 export TF_DATA_DIR
-trap 'rm -rf "$TF_DATA_DIR"' EXIT
 terraform init -backend=false -input=false >/dev/null
 terraform validate
 terraform test "$@"

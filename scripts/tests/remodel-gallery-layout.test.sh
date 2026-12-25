@@ -11,7 +11,8 @@
 #
 #   scripts/tests/remodel-gallery-layout.test.sh
 #
-# Requires docker, curl, node and Chrome (skips when one is missing or the daemon is down).
+# Requires python3, docker, curl, node and Chrome (skips when one of the last four is missing or
+# the daemon is down).
 # GALLERY_SITE names another copy of the page to test, such as an older version.
 
 set -uo pipefail
@@ -20,14 +21,9 @@ TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOYMENTS="$(cd "$TESTS_DIR/../../deployments/production" && pwd)"
 SITE="${GALLERY_SITE:-$DEPLOYMENTS/remodel-gallery/site}"
 IMAGE="${CADDY_IMAGE:-caddy:2.11.9-alpine}"
+. "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
 WORK="$(mktemp -d)"
 NAME="gallery-layout-test-$$"
-cleanup() {
-  docker rm -f "$NAME-front" "$NAME-gallery" >/dev/null 2>&1
-  docker network rm "$NAME" >/dev/null 2>&1
-  rm -rf "$WORK"
-}
-trap cleanup EXIT
 
 skip() { echo "SKIP  remodel-gallery-layout tests: $1"; exit 0; }
 for t in docker curl node; do

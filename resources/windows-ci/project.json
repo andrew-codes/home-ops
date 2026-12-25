@@ -64,6 +64,8 @@
       "executor": "nx:run-commands",
       "inputs": [
         "default",
+        "{workspaceRoot}/packages/configure-jest/src/**/*",
+        "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/apps/pve/src/deploy/vars/pve-next.yml",
         "{workspaceRoot}/resources/windows-dev/src/**/*",
         "{workspaceRoot}/resources/k8s-ci/src/**/*",
