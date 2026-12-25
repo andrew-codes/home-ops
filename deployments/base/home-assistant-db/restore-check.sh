@@ -29,9 +29,10 @@ dump="$(cd "$(dirname "$dump")" && pwd -P)/$(basename "$dump")"
 
 echo "Restoring $dump into a scratch $IMAGE"
 # The whole check runs inside the container, so Docker removes the container and the restored database in it (--rm)
-# once the check is over, however this script ended. A signal such as Ctrl-C has to reach every process in there
+# once the check is over, even when this script is gone. A signal such as Ctrl-C has to reach every process in there
 # (--init and TINI_KILL_PROCESS_GROUP), or the check runs on until pg_restore finishes. kill -9 reaches only the
-# docker client: the container then finishes its check first.
+# docker client: the container then finishes its check first. A kill -9 between the container's creation and its
+# start leaves an empty container, which Docker removes when Docker itself next starts.
 # The image declares a volume for its database, and Docker keeps a volume when Docker itself is killed. So the
 # database goes elsewhere in the container (PGDATA), and an empty tmpfs takes the volume's place.
 # shellcheck disable=SC2016  # the container's shell expands this

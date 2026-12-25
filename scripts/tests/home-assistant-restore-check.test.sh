@@ -45,11 +45,10 @@ if ! { make_dump good 10 5 && make_dump empty 0 0 && make_dump long 10 300; }; t
   exit 1
 fi
 
-# Runs the check on a dump, sends it the signal once it restores, and writes how it ended and what is left. It gets
-# the real docker, as an operator has it: this run's own changes what docker rm removes.
+# Runs the check on a dump, sends it the signal once it restores, and writes how it ended and what is left.
 run() { # <case> <dump> [signal]
   local container mounts="" volume left="" pid
-  PATH="${PATH//"$HOME_OPS_TEST_FOLDER/bin:"/}" "$CHECK" "$WORK/$2.dump" >"$WORK/$1.log" 2>&1 &
+  "$CHECK" "$WORK/$2.dump" >"$WORK/$1.log" 2>&1 &
   pid=$!
   container="ha-restore-check-$pid"
   while [ -z "$mounts" ] && kill -0 "$pid" 2>/dev/null; do
