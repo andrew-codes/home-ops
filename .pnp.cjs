@@ -332,7 +332,7 @@ const RAW_RUNTIME_STATE =
           ["@swc/helpers", "npm:0.5.17"],\
           ["@types/jest", "npm:29.5.14"],\
           ["@types/node", "npm:18.19.76"],\
-          ["@types/react", "npm:18.3.20"],\
+          ["@types/react", "npm:19.3.4"],\
           ["@types/shelljs", "npm:0.8.15"],\
           ["@typescript-eslint/parser", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:8.73.0"],\
           ["emotion", "npm:11.0.0"],\
@@ -349,7 +349,7 @@ const RAW_RUNTIME_STATE =
           ["nx", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
           ["prettier", "npm:3.5.2"],\
           ["prism-react-renderer", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:2.4.1"],\
-          ["react", "npm:18.3.1"],\
+          ["react", "npm:19.3.1"],\
           ["shelljs", "npm:0.8.5"],\
           ["ts-jest", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:29.4.9"],\
           ["ts-node", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.9.1"],\
@@ -398,7 +398,7 @@ const RAW_RUNTIME_STATE =
           ["@swc/helpers", "npm:0.5.17"],\
           ["@types/jest", "npm:29.5.14"],\
           ["@types/node", "npm:18.19.76"],\
-          ["@types/react", "npm:18.3.20"],\
+          ["@types/react", "npm:19.3.4"],\
           ["@types/shelljs", "npm:0.8.15"],\
           ["@typescript-eslint/parser", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:8.73.0"],\
           ["emotion", "npm:11.0.0"],\
@@ -415,7 +415,7 @@ const RAW_RUNTIME_STATE =
           ["nx", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
           ["prettier", "npm:3.5.2"],\
           ["prism-react-renderer", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:2.4.1"],\
-          ["react", "npm:18.3.1"],\
+          ["react", "npm:19.3.1"],\
           ["shelljs", "npm:0.8.5"],\
           ["ts-jest", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:29.4.9"],\
           ["ts-node", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.9.1"],\
@@ -3342,9 +3342,9 @@ const RAW_RUNTIME_STATE =
           ["@emotion/use-insertion-effect-with-fallbacks", "virtual:9bef2db1c116f14b5ed85e9467a87d2f49a0df021f3bc05f6cd5a139e4722d760d03cc9661213c0dbb694880772952b2e28a498b6b850650f2fe6355c28c6a98#npm:1.2.0"],\
           ["@emotion/utils", "npm:1.4.2"],\
           ["@emotion/weak-memoize", "npm:0.4.0"],\
-          ["@types/react", "npm:18.3.20"],\
+          ["@types/react", "npm:19.3.4"],\
           ["hoist-non-react-statics", "npm:3.3.2"],\
-          ["react", "npm:18.3.1"]\
+          ["react", "npm:19.3.1"]\
         ],\
         "packagePeers": [\
           "@types/react",\
@@ -3396,8 +3396,8 @@ const RAW_RUNTIME_STATE =
           ["@emotion/use-insertion-effect-with-fallbacks", "virtual:9bef2db1c116f14b5ed85e9467a87d2f49a0df021f3bc05f6cd5a139e4722d760d03cc9661213c0dbb694880772952b2e28a498b6b850650f2fe6355c28c6a98#npm:1.2.0"],\
           ["@emotion/utils", "npm:1.4.2"],\
           ["@types/emotion__react", null],\
-          ["@types/react", "npm:18.3.20"],\
-          ["react", "npm:18.3.1"]\
+          ["@types/react", "npm:19.3.4"],\
+          ["react", "npm:19.3.1"]\
         ],\
         "packagePeers": [\
           "@emotion/react",\
@@ -3438,8 +3438,8 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/__virtual__/@emotion-use-insertion-effect-with-fallbacks-virtual-e66c6bb25d/0/cache/@emotion-use-insertion-effect-with-fallbacks-npm-1.2.0-a897c3d989-2374999db8.zip/node_modules/@emotion/use-insertion-effect-with-fallbacks/",\
         "packageDependencies": [\
           ["@emotion/use-insertion-effect-with-fallbacks", "virtual:9bef2db1c116f14b5ed85e9467a87d2f49a0df021f3bc05f6cd5a139e4722d760d03cc9661213c0dbb694880772952b2e28a498b6b850650f2fe6355c28c6a98#npm:1.2.0"],\
-          ["@types/react", "npm:18.3.20"],\
-          ["react", "npm:18.3.1"]\
+          ["@types/react", "npm:19.3.4"],\
+          ["react", "npm:19.3.1"]\
         ],\
         "packagePeers": [\
           "@types/react",\
@@ -6244,8 +6244,8 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@mdx-js/react", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:3.1.0"],\
           ["@types/mdx", "npm:2.0.13"],\
-          ["@types/react", "npm:18.3.20"],\
-          ["react", "npm:18.3.1"]\
+          ["@types/react", "npm:19.3.4"],\
+          ["react", "npm:19.3.1"]\
         ],\
         "packagePeers": [\
           "@types/react",\
@@ -8439,22 +8439,12 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["@types/prop-types", [\
-      ["npm:15.7.14", {\
-        "packageLocation": "./.yarn/cache/@types-prop-types-npm-15.7.14-4ccaa07795-d0c5407b9c.zip/node_modules/@types/prop-types/",\
-        "packageDependencies": [\
-          ["@types/prop-types", "npm:15.7.14"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["@types/react", [\
-      ["npm:18.3.20", {\
-        "packageLocation": "./.yarn/cache/@types-react-npm-18.3.20-0aaa2627a6-020c51e63b.zip/node_modules/@types/react/",\
+      ["npm:19.3.4", {\
+        "packageLocation": "./.yarn/cache/@types-react-npm-19.3.4-067be5600f-ca995f733e.zip/node_modules/@types/react/",\
         "packageDependencies": [\
-          ["@types/prop-types", "npm:15.7.14"],\
-          ["@types/react", "npm:18.3.20"],\
-          ["csstype", "npm:3.1.3"]\
+          ["@types/react", "npm:19.3.4"],\
+          ["csstype", "npm:3.2.4"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -10622,6 +10612,13 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/csstype-npm-3.1.3-e9a1c85013-f593cce41f.zip/node_modules/csstype/",\
         "packageDependencies": [\
           ["csstype", "npm:3.1.3"]\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["npm:3.2.4", {\
+        "packageLocation": "./.yarn/cache/csstype-npm-3.2.4-89ab989f12-e4d214eacb.zip/node_modules/csstype/",\
+        "packageDependencies": [\
+          ["csstype", "npm:3.2.4"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -14562,16 +14559,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["loose-envify", [\
-      ["npm:1.4.0", {\
-        "packageLocation": "./.yarn/cache/loose-envify-npm-1.4.0-6307b72ccf-6517e24e0c.zip/node_modules/loose-envify/",\
-        "packageDependencies": [\
-          ["js-tokens", "npm:4.0.0"],\
-          ["loose-envify", "npm:1.4.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["lowercase-keys", [\
       ["npm:2.0.0", {\
         "packageLocation": "./.yarn/cache/lowercase-keys-npm-2.0.0-1876065a32-1c233d2da3.zip/node_modules/lowercase-keys/",\
@@ -16624,10 +16611,10 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/__virtual__/prism-react-renderer-virtual-d3ac15035c/0/cache/prism-react-renderer-npm-2.4.1-b9eaf468f6-f76ea89b8b.zip/node_modules/prism-react-renderer/",\
         "packageDependencies": [\
           ["@types/prismjs", "npm:1.26.5"],\
-          ["@types/react", "npm:18.3.20"],\
+          ["@types/react", "npm:19.3.4"],\
           ["clsx", "npm:2.1.1"],\
           ["prism-react-renderer", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:2.4.1"],\
-          ["react", "npm:18.3.1"]\
+          ["react", "npm:19.3.1"]\
         ],\
         "packagePeers": [\
           "@types/react",\
@@ -16729,11 +16716,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["react", [\
-      ["npm:18.3.1", {\
-        "packageLocation": "./.yarn/cache/react-npm-18.3.1-af38f3c1ae-261137d3f3.zip/node_modules/react/",\
+      ["npm:19.3.1", {\
+        "packageLocation": "./.yarn/cache/react-npm-19.3.1-40d7671112-8305f55352.zip/node_modules/react/",\
         "packageDependencies": [\
-          ["loose-envify", "npm:1.4.0"],\
-          ["react", "npm:18.3.1"]\
+          ["react", "npm:19.3.1"]\
         ],\
         "linkType": "HARD"\
       }]\
