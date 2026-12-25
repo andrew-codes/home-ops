@@ -307,10 +307,15 @@
       check_mode: false
 
     # The same request the nightly update makes, so this also shows that Infinitary takes
-    # commands from this account's shell. It only reads.
+    # commands from this account's shell. It only reads. The app is closed for about 15 seconds
+    # while it restarts, so a failed request is sent again for a minute. infinitary-axi itself
+    # waits up to 2 minutes for an app that hangs.
     - name: Ask Infinitary for its update status
-      ansible.builtin.command: infinitary-axi api inf:home-update:status --json
+      ansible.builtin.command: /usr/bin/timeout 20 infinitary-axi api inf:home-update:status --json
       register: infinitary_update_status
+      until: infinitary_update_status.rc | default(1) == 0
+      retries: 6
+      delay: "{{ infinitary_status_delay | default(10) }}"
       become: false
       changed_when: false
       failed_when: false

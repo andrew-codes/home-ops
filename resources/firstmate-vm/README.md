@@ -559,7 +559,9 @@ if the app offers an alpha, the run fails and installs nothing.
   `/opt/infinitary/resources/updater/infinitary-update stable <version>`. Root owns that file. The app runs it
   with `sudo -n`, which works here because the admin user has passwordless sudo.
 - **It needs Infinitary's command.** The script uses `infinitary-axi api`, which acts as you in the app. The
-  switch is under **Settings > Integrations**. If it is off, the run fails and `verify` fails too.
+  switch is under **Settings > Integrations**. If it is off, the run fails and `verify` fails too. When the app
+  does not answer, for example because it restarts, `verify` asks again, for a few minutes at most, before that
+  check fails.
 - **Other services stay up.** Ubuntu's `needrestart` restarts services that use replaced files after each
   package install, xrdp among them. `/etc/needrestart/conf.d/infinitary-update.conf` makes it only list them
   while the job runs. Package installs at other times are not changed.
