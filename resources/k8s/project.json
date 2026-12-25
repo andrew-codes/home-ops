@@ -108,6 +108,13 @@
         "module": "scripts/move-node-backup.ts"
       }
     },
+    "move-node/restart": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/move-node-restart.ts"
+      }
+    },
     "move-node": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -162,7 +169,9 @@
         "{workspaceRoot}/deployments/**/*",
         "{workspaceRoot}/clusters/**/*"
       ],
-      "outputs": ["{projectRoot}/.test-runs/unit"],
+      "outputs": [
+        "{projectRoot}/.test-runs/unit"
+      ],
       "options": {
         "command": "jest",
         "cwd": "{projectRoot}"

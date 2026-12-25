@@ -45,7 +45,7 @@ if name == "pvecm":
 if name == "qm":
     cmd = args[0]
     if cmd == "config":
-        lines = ["name: k8s-main", "cpu: host", "memory: 24576",
+        lines = ["name: k8s-main", "cpu: " + state["cpu"], "memory: 24576",
                  "scsi0: local-lvm:vm-120144-disk-0,size=320G"]
         for index, bridge in enumerate(state["vm_bridges"]):
             lines.append("net%d: virtio=AA:BB:CC:00:00:%02X,bridge=%s" % (index, index, bridge))
@@ -58,7 +58,23 @@ if name == "qm":
         state["vm_status"] = "stopped"
         save()
         sys.exit(0)
+    if cmd == "set":
+        state["cpu"] = args[args.index("--cpu") + 1]
+        save()
+        sys.exit(0)
+    if cmd == "start":
+        if state["start_rc"] != 0:
+            fail("start failed")
+        state["vm_status"] = "running"
+        save()
+        sys.exit(0)
     if cmd == "migrate":
+        if "--online" in args:
+            if state["online_migrate_rc"] != 0:
+                fail("online migration aborted: the VM stays on the source node")
+            state["vm_node"] = args[2]
+            save()
+            sys.exit(0)
         if state["migrate_rc"] != 0:
             fail("migration failed: target storage error")
         state["vm_node"] = args[2]
@@ -148,8 +164,10 @@ type Cluster = {
   quorate: boolean
   backups: { volid: string; ctime: number; readable: boolean }[]
   vzdump_readable: boolean
+  cpu: string
   shutdown_rc: number
   migrate_rc: number
+  online_migrate_rc: number
   start_rc: number
   disk_virtual_bytes: number
   disk_data_percent: number
@@ -173,8 +191,10 @@ const healthy = (now: number): Cluster => ({
   quorate: true,
   backups: [{ volid: "pbs-nas:backup/vm/120144/fresh", ctime: now - 600, readable: true }],
   vzdump_readable: true,
+  cpu: "host",
   shutdown_rc: 0,
   migrate_rc: 0,
+  online_migrate_rc: 0,
   start_rc: 0,
   disk_virtual_bytes: 320 * GIB,
   disk_data_percent: 10,
@@ -185,7 +205,7 @@ const SNIPPET = "name: k8s-main\nusers: []\n"
 type Run = { status: number | null; output: string; calls: string[][]; state: Cluster }
 
 const run = (
-  mode: "plan" | "backup" | "move",
+  mode: "plan" | "backup" | "restart" | "move",
   change: (state: Cluster) => void = () => undefined,
 ): Run => {
   const now = Math.floor(Date.now() / 1000)
@@ -245,7 +265,7 @@ const run = (
 
 const changed = (calls: string[][]) =>
   calls.filter(([name, ...args]) =>
-    (name === "qm" && ["shutdown", "migrate"].includes(args[0])) ||
+    (name === "qm" && ["shutdown", "migrate", "set", "start"].includes(args[0])) ||
     name === "vzdump" ||
     name === "scp" ||
     (name === "ssh" && args.includes("mkdir")) ||
@@ -400,6 +420,78 @@ describe("move-node move", () => {
     expect(result.status).not.toBe(0)
     expect(result.calls.some(([name, ...args]) => name === "pvesh" && args[0] === "create")).toBe(false)
     expect(result.state.vm_node).toBe("pve-next")
+    expect(result.state.vm_status).toBe("stopped")
+  })
+})
+
+// Intent: HOO-544 route A, the captain's choice: one planned restart gives k8s-main a CPU type
+// both nodes have, then the move runs online, and the offline copy stays as the fallback.
+describe("move-node route A", () => {
+  const SHARED_CPU = "x86-64-v3"
+
+  it("plan says the move is online once the CPU type is shared", () => {
+    const result = run("plan", (state) => {
+      state.cpu = SHARED_CPU
+    })
+    expect(result.status).toBe(0)
+    expect(changed(result.calls)).toEqual([])
+    expect(result.output).toContain("Route: online, the VM keeps running")
+  })
+
+  it("moves the running VM online when the CPU type is shared, with no stop and no start", () => {
+    const result = run("move", (state) => {
+      state.cpu = SHARED_CPU
+    })
+    expect(result.status).toBe(0)
+    const order = changed(result.calls).map(([name, ...args]) => `${name} ${args.join(" ")}`.trim())
+    expect(order).toEqual([
+      expect.stringMatching(/^ssh .* mkdir -p /),
+      expect.stringMatching(/^scp /),
+      "qm migrate 120144 pve-node-2 --online --with-local-disks --targetstorage local-lvm",
+    ])
+    expect(result.state.vm_node).toBe("pve-node-2")
+    expect(result.state.vm_status).toBe("running")
+  })
+
+  it("falls back to the offline copy when the online move aborts, and leaves the VM running on pve-node-2", () => {
+    const result = run("move", (state) => {
+      state.cpu = SHARED_CPU
+      state.online_migrate_rc = 1
+    })
+    expect(result.status).toBe(0)
+    const order = changed(result.calls).map(([name, ...args]) => `${name} ${args.join(" ")}`.trim())
+    expect(order).toEqual([
+      expect.stringMatching(/^ssh .* mkdir -p /),
+      expect.stringMatching(/^scp /),
+      "qm migrate 120144 pve-node-2 --online --with-local-disks --targetstorage local-lvm",
+      "qm shutdown 120144 --timeout 900",
+      "qm migrate 120144 pve-node-2 --with-local-disks --targetstorage local-lvm",
+      "pvesh create /nodes/pve-node-2/qemu/120144/status/start",
+    ])
+    expect(result.state.vm_node).toBe("pve-node-2")
+    expect(result.state.vm_status).toBe("running")
+  })
+
+  it("restarts k8s-main once with the shared CPU type and leaves it running on pve-next", () => {
+    const result = run("restart")
+    expect(result.status).toBe(0)
+    const order = changed(result.calls).map(([name, ...args]) => `${name} ${args.join(" ")}`.trim())
+    expect(order).toEqual([
+      "qm set 120144 --cpu x86-64-v3",
+      "qm shutdown 120144 --timeout 900",
+      "qm start 120144",
+    ])
+    expect(result.state.cpu).toBe(SHARED_CPU)
+    expect(result.state.vm_node).toBe("pve-next")
+    expect(result.state.vm_status).toBe("running")
+  })
+
+  it("restart fails when the VM does not start after the CPU change, and leaves it stopped", () => {
+    const result = run("restart", (state) => {
+      state.start_rc = 1
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.state.cpu).toBe(SHARED_CPU)
     expect(result.state.vm_status).toBe("stopped")
   })
 })

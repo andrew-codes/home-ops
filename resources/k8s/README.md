@@ -10,7 +10,7 @@ the deploy paths.
 | Hostname        | `k8s-main` (fixed in `scripts/node.ts`: workloads and the local PV pin to this node name)                                                                                                                |
 | Address         | `k8s/ip` (10.2.0.144), the same as the old container                                                                                                                                                     |
 | Guest ID        | `1` + the address digits (`120144`). The old container was CT `20144`, destroyed on 2026-12-15; see [Rollback](#rollback)                                                                                |
-| Size            | 16 cores (host CPU type), 24 GiB RAM, 320 GiB disk on `local-lvm`. Starts at boot, order 3. The memory was 64 GiB, the old container's limit; see [Memory](#memory)                                      |
+| Size            | 16 cores (CPU type `x86-64-v3` since the move's restart; `host` before it), 24 GiB RAM, 320 GiB disk on `local-lvm`. Starts at boot, order 3. The memory was 64 GiB, the old container's limit; see [Memory](#memory)                                      |
 | Boot            | Clone of the Ubuntu 24.04 cloud-image template `proxmox/vm-template-id`, cloud-init user-data from the `local` snippet storage                                                                           |
 | Storage network | A second NIC on `vmbr1` (fixed MAC `storage_nic_mac` in [`vars/storage-network.yml`](src/deployment/vars/storage-network.yml)) at `192.168.20.2/29`, no gateway; see [Storage network](#storage-network) |
 | iSCSI           | `open-iscsi` (`iscsid`) with a fixed initiator name, and `multipath-tools` (`multipathd`, `find_multipaths yes`), `iscsi_tcp` and `dm_multipath` loaded at boot; see [iSCSI initiator](#iscsi-initiator) |
@@ -47,37 +47,20 @@ This is how the running VM was created. The VM (guest ID `120144`) was created o
 
 ## Moving the VM to pve-node-2
 
-The move is one planned, offline move with a backup taken first. Run each step from Andrew's MacBook Pro, in this order. The
-play is `src/provision/move-node.yml`, and each mode is an nx target:
+The move has one planned restart, then a live move. The restart gives the VM a CPU type both nodes have (`x86-64-v3`), because a live move needs the same CPU type on both sides. The live move keeps the VM running while its disk copies. Run each step from Andrew's MacBook Pro, in this order. The play is `src/provision/move-node.yml`, and each mode is an nx target:
 
-1. `OP_VAULT=home-ops yarn nx run resource-k8s:move-node/plan`: changes nothing. It checks the cluster quorum, both nodes, the VM's
-   name and disk, that the VM's bridges (`vmbr0`, `vmbr1`) exist on `pve-node-2` with one port each, that the thin pool has room for
-   the used disk plus 50 GiB, that the snippet is on both nodes, and that the newest backup is recent. It prints the used size and the
-   copy time at 100 MiB/s, both for the used part and for the whole virtual disk.
-2. `... resource-k8s:move-node/backup`: takes a protected backup to `pbs-nas` and reads its settings back. The move refuses without one
-   under two hours old.
-3. `... resource-k8s:move-node`: stops the VM on `pve-next`, copies the snippet, moves the VM and its disk to `pve-node-2` (offline,
-   with `qm migrate --with-local-disks`), starts it there, and waits for the Kubernetes node `k8s-main` to be Ready. Each step stops the
-   run on failure.
+1. `OP_VAULT=home-ops yarn nx run resource-k8s:move-node/plan`: changes nothing. It checks the cluster quorum, both nodes, the VM's name and disk, that the VM's bridges (`vmbr0`, `vmbr1`) exist on `pve-node-2` with one port each, that the thin pool has room for the used disk plus 50 GiB, that the snippet is on both nodes, and that the newest backup is recent. It prints the used size, the route (online when the CPU type is already shared, otherwise after the restart), and the copy time at 100 MiB/s for the used part and for the whole virtual disk.
+2. `... resource-k8s:move-node/backup`: takes a protected backup to `pbs-nas` and reads its settings back. The move refuses without one under two hours old.
+3. `... resource-k8s:move-node/restart`: sets the CPU type to `x86-64-v3`, stops the VM once, starts it on `pve-next` and checks the new type. This is the one planned outage before the move. Run it at a time you choose.
+4. `... resource-k8s:move-node`: moves the running VM and its disk to `pve-node-2` online (`qm migrate --online --with-local-disks`), then waits for the Kubernetes node `k8s-main` to be Ready. If Proxmox aborts the online move, the VM stays on `pve-next`; the command then stops it, copies it offline (`qm migrate --with-local-disks`), starts it on `pve-node-2` and waits. Each step stops the run on failure.
 
-**Outage.** The VM is down from step 3's shutdown until its Kubernetes node is Ready again. An offline LVM-thin move copies the whole
-virtual size (320 GiB) rather than the used part, because Proxmox's export reads the whole block device. The disk stays thin on
-arrival. At 100 MB/s that is about 57 minutes, and at 50 MB/s about 1 hour 54 minutes. The real link speed is not measured yet, so
-plan mode's printed time is the number to use. Replication does not apply: Proxmox supports it only on ZFS.
+**Outage.** Two outages. The restart (step 3) takes the VM down for about 5 to 10 minutes (estimate). The move (step 4) takes it down for seconds when it runs online, and the disk copies for about an hour with the VM running (estimate). If the online move falls back to the offline copy, the VM is down from the shutdown until its Kubernetes node is Ready again. An offline LVM-thin move copies the whole virtual size (320 GiB) rather than the used part, because Proxmox's export reads the whole block device. The disk stays thin on arrival. At 100 MB/s that is about 57 minutes, and at 50 MB/s about 1 hour 54 minutes. The real link speed is not measured yet, so plan mode's printed times are the numbers to use. Replication does not apply: Proxmox supports it only on ZFS.
 
-**What stops at home while the VM is down:** Home Assistant and its database (`home-assistant-db` is pinned to this node by a local
-volume), and the workloads in `deployments/production` and `deployments/base`: alexa, voice-agent, zwavejs, mqtt, ps5, homebox, golinks,
-remodel, asset-catalog, couch-colors, control4-licenses, pihole-monitoring, the exporters, alerting, cloudflared, the nightly pg_dump
-(03:30 UTC) and Velero (04:30 UTC) jobs, and the etcd backup job. The backup server (Proxmox Backup Server) runs on the NAS, not on this
-VM, and nothing the move needs runs on the VM.
+**What stops at home while the VM is down:** Home Assistant and its database (`home-assistant-db` is pinned to this node by a local volume), and the workloads in `deployments/production` and `deployments/base`: alexa, voice-agent, zwavejs, mqtt, ps5, homebox, golinks, remodel, asset-catalog, couch-colors, control4-licenses, pihole-monitoring, the exporters, alerting, cloudflared, the nightly pg_dump (03:30 UTC) and Velero (04:30 UTC) jobs, and the etcd backup job. The restart stops them, and the offline fallback stops them again. The backup server (Proxmox Backup Server) runs on the NAS, not on this VM, and nothing the move needs runs on the VM.
 
-**Going back.** Move it back first, so every write made on `pve-node-2` is kept: stop the VM there with `qm stop 120144`, then run
-`qm migrate 120144 pve-next --with-local-disks --targetstorage local-lvm` on `pve-node-2`, then start it on `pve-next`. Restoring the
-backup is the last resort: a restore drops everything written since that backup was taken, including the data of every workload
-above. [The rollback steps](#rollback) describe that restore.
+**Going back.** Move it back first, so every write made on `pve-node-2` is kept. While the VM runs there and both nodes share the CPU type, run `qm migrate 120144 pve-next --online --with-local-disks --targetstorage local-lvm` on `pve-node-2`. If Proxmox refuses that, stop the VM there with `qm stop 120144`, run the same command without `--online`, then start it on `pve-next`. The CPU type stays `x86-64-v3` after a move back; `qm set 120144 --cpu host` with the VM stopped returns it, and a start applies it. Restoring the backup is the last resort: a restore drops everything written since that backup was taken, including the data of every workload above. [The rollback steps](#rollback) describe that restore.
 
-**Memory on pve-node-2** (125.7 GiB): this VM 24 GiB, the HOO-707 CI machine (`k8s-ci`) 24 GiB, and the Windows CI machine 8 GiB. The
-configured maxima, 56 GiB, with `k8s-ci`'s 8 GiB host reserve, make 64 GiB, which leaves about 61 GiB free.
+**Memory on pve-node-2** (125.7 GiB): this VM 24 GiB, the HOO-707 CI machine (`k8s-ci`) 24 GiB, and the Windows CI machine 8 GiB. The configured maxima, 56 GiB, with `k8s-ci`'s 8 GiB host reserve, make 64 GiB, which leaves about 61 GiB free.
 
 ## Terraform state
 
