@@ -74,7 +74,9 @@ private key is on the node, readable by root only, and the service asks GitHub f
 runner administration on `control4-drivers`. The journal holds no key, token or configuration.
 
 `deploy`, `refresh` and `probe` hold the service while they work, and release it when they end. A
-hold waits for a running job. To hold it by hand, on the node:
+hold waits for a running job. A `probe` that sees Windows reach a target leaves the service held, so
+no job runs. `deploy`, `refresh` and `deploy-reset` release the service when they end, also one that
+such a probe left held, so close the hole first and run `probe` again after them. To hold it by hand, on the node:
 
 ```sh
 sudo python3 /usr/local/lib/windows-ci-reset/reset.py hold
@@ -126,7 +128,8 @@ OP_VAULT=home-ops yarn nx run resource-windows-ci:probe --inventory=<path to tar
 
 It passes only when this computer reached every target before and after, Windows reached GitHub and
 the public address, and Windows was blocked from every target. Anything unproven fails. When Windows
-reaches a target, the output names its number in the file.
+reaches a target, the output names its number in the file, and the reset service stays held: no job
+runs until a later `probe` passes or somebody releases it. Any other failure releases the service.
 
 ## The clean snapshot
 

@@ -9,8 +9,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 image="victoriametrics/vmalert-tool:v1.156.0"
 yq_image="mikefarah/yq:4.54.3"
 
+. "$root/../../packages/test-leftovers/leftovers.sh"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 # mktemp -d is mode 0700; the container user must be able to read the mount.
 chmod 755 "$work"
 

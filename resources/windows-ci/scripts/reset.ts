@@ -12,16 +12,20 @@ const releaseReset = async (nodeHost: string): Promise<void> => {
   await runPlaybook(path.join(resetDir, "release.yml"), [nodeHost])
 }
 
-/** Runs `work` with the reset service held, and releases it however the work ends. */
+/**
+ * Runs `work` with the reset service held, and releases it however the work ends, unless
+ * `keepHeld` then answers that no job may follow.
+ */
 const whileResetIsHeld = async <T>(
   nodeHost: string,
   work: () => Promise<T>,
+  keepHeld: () => boolean = () => false,
 ): Promise<T> => {
   await holdReset(nodeHost)
   try {
     return await work()
   } finally {
-    await releaseReset(nodeHost)
+    if (!keepHeld()) await releaseReset(nodeHost)
   }
 }
 

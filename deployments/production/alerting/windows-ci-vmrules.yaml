@@ -30,7 +30,7 @@ spec:
             severity: warning
           annotations:
             summary: "The Windows CI reset service on {{ $labels.host }} has been held for 4 hours"
-            description: "A deploy, refresh or probe holds the service and releases it when it ends; one that was killed leaves the hold behind, and no Windows job gets a machine. Check that none of them is still running, then on the node run `python3 /usr/local/lib/windows-ci-reset/reset.py release`."
+            description: "A deploy, refresh or probe holds the service and releases it when it ends; one that was killed leaves the hold behind, and no Windows job gets a machine. A probe in which Windows reached a target also leaves it held: close that hole and run the probe again. Otherwise check that none of them is still running, then on the node run `python3 /usr/local/lib/windows-ci-reset/reset.py release`."
         - alert: WindowsCIResetNotReporting
           expr: present_over_time(windows_ci_reset_push_timestamp_seconds[7d]) unless present_over_time(windows_ci_reset_push_timestamp_seconds[10m])
           for: 5m

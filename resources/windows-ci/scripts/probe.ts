@@ -17,6 +17,7 @@ import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
  * as the jobs' user, between two controls from this computer that reach every target.
  * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
  * The released service then rolls the VM back and starts it again, for the next job.
+ * It stays held when Windows reached a target. A probe that proved nothing releases it.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -64,50 +65,65 @@ const run = async (
       ...vars,
     })
 
+  let reachedATarget = false
   try {
-    await whileResetIsHeld(nodeHost, async () => {
-      probe("control-before", ["--out", file("before.json")])
-      await onNode(path.join(resetDir, "probe-node.yml"))
-      await onNode(path.join(deploymentDir, "start.yml"), {
-        from_clean: true,
-        guest_ip: network.address,
-      })
-      await runPlaybook(
-        path.join(resetDir, "probe.yml"),
-        [network.address],
-        { ...guestConnection, observed_file: file("observed.json") },
-        undefined,
-        { probe_request: probe("guest-targets", []).stdout.trim() },
-      )
-      // Exit 2: passed so far, pending the control after. Exit 1 with a record: failed,
-      // and the run goes on so that verify names the targets Windows reached.
-      const guest = probe(
-        "guest",
-        [
+    await whileResetIsHeld(
+      nodeHost,
+      async () => {
+        probe("control-before", ["--out", file("before.json")])
+        await onNode(path.join(resetDir, "probe-node.yml"))
+        await onNode(path.join(deploymentDir, "start.yml"), {
+          from_clean: true,
+          guest_ip: network.address,
+        })
+        await runPlaybook(
+          path.join(resetDir, "probe.yml"),
+          [network.address],
+          { ...guestConnection, observed_file: file("observed.json") },
+          undefined,
+          { probe_request: probe("guest-targets", []).stdout.trim() },
+        )
+        // Exit 2: passed so far, pending the control after. Exit 1 with a record: failed,
+        // and the run goes on so that verify names the targets Windows reached.
+        const guest = probe(
+          "guest",
+          [
+            "--before",
+            file("before.json"),
+            "--observed",
+            file("observed.json"),
+            "--local-subnet",
+            ciNetwork,
+            "--out",
+            file("guest.json"),
+          ],
+          [1, 2],
+        )
+        const failed = "The probe's guest step failed. Isolation is not proven."
+        if (!fs.existsSync(file("guest.json"))) throw new Error(failed)
+        // Read now: the steps below can fail, and the service must still stay held.
+        const seen: { targets: string[] } = JSON.parse(
+          fs.readFileSync(file("guest.json"), "utf8"),
+        )
+        reachedATarget = seen.targets.includes("open")
+        const records = [
           "--before",
           file("before.json"),
-          "--observed",
-          file("observed.json"),
-          "--local-subnet",
-          ciNetwork,
-          "--out",
+          "--host-result",
           file("guest.json"),
-        ],
-        [1, 2],
-      )
-      const failed = "The probe's guest step failed. Isolation is not proven."
-      if (!fs.existsSync(file("guest.json"))) throw new Error(failed)
-      const records = [
-        "--before",
-        file("before.json"),
-        "--host-result",
-        file("guest.json"),
-      ]
-      probe("control-after", [...records, "--out", file("after.json")])
-      probe("verify", [...records, "--after", file("after.json")])
-      if (guest.status !== 2) throw new Error(failed)
-    })
+        ]
+        probe("control-after", [...records, "--out", file("after.json")])
+        probe("verify", [...records, "--after", file("after.json")])
+        if (guest.status !== 2) throw new Error(failed)
+      },
+      () => reachedATarget,
+    )
   } finally {
+    if (reachedATarget) {
+      logger.info(
+        "Windows reached a target it should not, so the reset service stays held and gives no job. Close that hole, then run the probe again.",
+      )
+    }
     fs.rmSync(work, { recursive: true, force: true })
   }
   logger.info("The probe passed: the VM reaches GitHub and no listed target.")

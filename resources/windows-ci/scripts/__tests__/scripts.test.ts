@@ -409,7 +409,7 @@ describe("deploy-reset", () => {
 
 describe("probe", () => {
   // probe.py answers 2 for observations that still need the control after them.
-  const answers = (failing?: string) =>
+  const answers = (failing?: string, seen = ["timeout", "timeout"]) =>
     jest.mocked(spawnSync).mockImplementation(((
       _program: string,
       args: string[],
@@ -418,7 +418,10 @@ describe("probe", () => {
       steps.push(`probe.py ${mode}`)
       // The record of what Windows saw, which a failed check writes too.
       if (mode === "guest")
-        fs.writeFileSync(args[args.indexOf("--out") + 1], "{}")
+        fs.writeFileSync(
+          args[args.indexOf("--out") + 1],
+          JSON.stringify({ targets: seen }),
+        )
       const status = mode === failing ? 1 : mode === "guest" ? 2 : 0
       return { status, stdout: "{}\n", stderr: "" }
     }) as unknown as typeof spawnSync)
@@ -469,6 +472,28 @@ describe("probe", () => {
 
     expect(steps).toContain("probe.py control-after")
     expect(steps).toContain("probe.py verify")
+  })
+
+  // A machine just shown to reach something at home gets no job. Any other failed probe
+  // gives the machine back, so that a passing fault does not stop CI.
+  it.each(["guest", "control-after", "verify"])(
+    "keeps the service held when Windows reached a target, also when %s fails",
+    async (mode) => {
+      answers(mode, ["timeout", "open"])
+
+      await expect(run()).rejects.toThrow("Isolation is not proven")
+
+      expect(steps).toContain("reset/hold.yml")
+      expect(steps).not.toContain("reset/release.yml")
+    },
+  )
+
+  it("releases the service when a failed probe saw no target reached", async () => {
+    answers("guest", ["timeout", "unproven"])
+
+    await expect(run()).rejects.toThrow("Isolation is not proven")
+
+    expect(steps.at(-1)).toBe("reset/release.yml")
   })
 
   it("starts no VM without a filter on the node", async () => {
