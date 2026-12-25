@@ -10,8 +10,7 @@ export ANSIBLE_HOST_KEY_CHECKING=False
 name="k8s-ci-test-$$"
 work="$(mktemp -d)"
 
-# Kept, so later runs reuse it from the build cache. Without the label, a run that ended would remove it from under
-# another run whose build gave the same image ID.
+# Kept, so later runs reuse the built image instead of building it again.
 # Guests boot by this run's image ID: another checkout's build can move the tag to a guest without the binfmt masks.
 image="$(docker build -q --label home-ops.test-run=kept -t k8s-ci-test-guest - <tests/Dockerfile)"
 kubeconfig="$work/kube/config"
