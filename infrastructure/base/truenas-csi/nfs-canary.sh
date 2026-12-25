@@ -3,9 +3,11 @@
 # Canary for the truenas-nfs StorageClass. Run it once before the first real NFS
 # volume. Captain-run: it creates a namespace, a PVC and two pods in the cluster.
 #
-#   nfs-canary.sh                              # cluster checks only
-#   TRUENAS_SSH=admin@10.5.90.74 nfs-canary.sh # also checks the snapshot task and the dataset on TrueNAS
-#   nfs-canary.sh --dry-run                    # print the manifests, change nothing
+#   nfs-canary.sh             # cluster checks only
+#   nfs-canary.sh --dry-run   # print the manifests, change nothing
+#
+# Also check the snapshot task and the dataset on TrueNAS:
+#   TRUENAS_SSH="$(op read op://home-ops/truenas/username)@10.5.90.74" nfs-canary.sh
 #
 # It proves: the PVC binds (ReadWriteMany), two pods share the volume, a
 # non-root pod with fsGroup can write, a root-owned file stays root-owned
@@ -24,7 +26,7 @@ for a in "$@"; do
   case "$a" in
     --dry-run) DRY_RUN=1 ;;
     -h | --help)
-      sed -n '2,17p' "${BASH_SOURCE[0]}"
+      sed -n '3,19p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
   esac
@@ -93,6 +95,12 @@ command -v "$KUBECTL" >/dev/null || {
   echo "FAIL: $KUBECTL not found" >&2
   exit 1
 }
+# Before anything is made: a refused login would otherwise show up only after the
+# volume exists, as a missing snapshot task and a missing dataset.
+if [ -n "${TRUENAS_SSH:-}" ] && ! ssh "$TRUENAS_SSH" true; then
+  echo "FAIL: could not log in to TrueNAS as '$TRUENAS_SSH'; nothing was created (see --help)" >&2
+  exit 1
+fi
 "$KUBECTL" delete namespace "$NS" --ignore-not-found --wait=true >/dev/null
 "$KUBECTL" create namespace "$NS" >/dev/null
 manifests | kc apply -f - >/dev/null
@@ -135,7 +143,7 @@ if [ -n "${TRUENAS_SSH:-}" ]; then
     *) fail "no snapshot task for $dataset (the class needs snapshot.schedule): $tasks" ;;
   esac
 else
-  echo "SKIP: snapshot task check (set TRUENAS_SSH=user@10.5.90.74)"
+  echo "SKIP: snapshot task check (set TRUENAS_SSH, see --help)"
 fi
 
 "$KUBECTL" delete namespace "$NS" --wait=true >/dev/null

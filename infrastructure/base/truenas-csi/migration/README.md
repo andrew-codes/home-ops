@@ -15,7 +15,7 @@ Scripts the captain runs, one volume at a time, to move every PVC from the Synol
 | [`migrate-volume.sh`](migrate-volume.sh)                           | The move itself, in phases                                                                                                                                                                                                                  |
 | [`volumes.sh`](volumes.sh)                                         | The table of units: PVCs, Flux Kustomization, workload, backup scope                                                                                                                                                                        |
 | [`jobs/copy.sh`](jobs/copy.sh), [`jobs/verify.sh`](jobs/verify.sh) | What runs inside the copy and the verify Job                                                                                                                                                                                                |
-| [`tests/migration.test.sh`](tests/migration.test.sh)               | Offline tests with a stub `kubectl`                                                                                                                                                                                                         |
+| [`tests/migration.test.sh`](tests/migration.test.sh)               | Offline tests with stubs for `kubectl`, `ssh` and `op`                                                                                                                                                                                      |
 | [`tests/flux-pause.test.sh`](tests/flux-pause.test.sh)             | Offline: both scripts against a stub `kubectl` that plays Flux. Nothing starts an app that a script has stopped                                                                                                                             |
 
 Every script prints `PASS:` or `FAIL:` per check and a last `PASS:` or `FAIL:` line, exits 1 on a failure, reads the cluster to see what is done already, and can be started again. `--dry-run` prints each change instead of making it. `--yes` skips the confirmation. State (the old PV name, the NFS path, the saved replica counts, the copy logs) is kept in `~/.local/state/home-ops-volume-migration/` (`MIGRATE_STATE_DIR`), outside git.
@@ -50,8 +50,10 @@ Sizes follow the request today, except the three the captain right-sized. Keep `
 
 ```sh
 infrastructure/base/truenas-csi/migration/measure.sh                 # real sizes, saved for preflight
-TRUENAS_SSH=admin@10.5.90.74 infrastructure/base/truenas-csi/migration/preflight.sh
+TRUENAS_SSH="$(op read op://home-ops/truenas/username)@10.5.90.74" infrastructure/base/truenas-csi/migration/preflight.sh
 ```
+
+The login is the `username` field of the `truenas` item in 1Password, the one [`apps/truenas`](../../../../apps/truenas/README.md) logs in with. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 Check that the replication task `fast/k8s` to `tank/replicas/fast-k8s` exists (the section "TrueNAS side" of the [driver README](../README.md)). Thick zvols reserve their full size: the targets add up to about 920Gi on a pool of about 1.8 TiB that the PBS VM shares.
 

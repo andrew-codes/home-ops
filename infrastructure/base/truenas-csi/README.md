@@ -185,8 +185,10 @@ Do this, in order, before the first volume of this class:
 4. Run the canary, with the TrueNAS check:
 
    ```sh
-   TRUENAS_SSH=admin@10.5.90.74 infrastructure/base/truenas-csi/nfs-canary.sh
+   TRUENAS_SSH="$(op read op://home-ops/truenas/username)@10.5.90.74" infrastructure/base/truenas-csi/nfs-canary.sh
    ```
+
+   The login is the `username` field of the `truenas` item in 1Password, the one [`apps/truenas`](../../../apps/truenas/README.md) logs in with. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first. If TrueNAS refuses the login, the canary stops before it creates anything.
 
    It binds a ReadWriteMany PVC, shares it between two pods, checks ownership and the live mount options, expands it online, checks that TrueNAS has a snapshot task for the new dataset, and that the dataset stays after the PVC is deleted. Remove the orphan dataset it prints on TrueNAS by hand.
 
