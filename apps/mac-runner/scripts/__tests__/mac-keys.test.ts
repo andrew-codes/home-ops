@@ -4,9 +4,8 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { readKeys } from "../host"
 
-// Intent: the captain's "add firstmate's SSH public key to the Mac mini's deployed key list in
-// home-ops, for that Mac only ... every key already allowed must stay". The fingerprint is the
-// one the captain named, typed here, never read from the file under test.
+// Intent: the Mac's key list adds firstmate's key, for that Mac only, and keeps every key already
+// allowed. The fingerprint is typed here, never read from the file under test.
 const firstmateFingerprint =
   "SHA256:uGDtVxaLf8rPKpKileH+tb3GIY3i+c8tCj53hcr6ay0"
 

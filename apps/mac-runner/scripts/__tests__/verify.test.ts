@@ -136,8 +136,8 @@ suite("verify.yml", () => {
     expect(lines.map((line) => line.name)).toEqual(expectedItems)
   })
 
-  // Intent: the captain's "every key already allowed must stay, and verify's check for the
-  // operator's keys, and no other, must expect exactly the old list plus this key".
+  // Intent: every key already allowed stays, and the check for the operator's keys, and no other,
+  // expects exactly the old list plus the added key.
   describe("authorized_keys", () => {
     const keyItem = "authorized_keys holds the operator's keys, and no other"
     const oldKey = operatorKey

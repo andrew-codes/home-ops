@@ -48,7 +48,7 @@ const assertIpv4 = (value: string): string => {
   return value
 }
 
-/** Keys that belong to this Mac alone, kept in the repository; the other computers' list never holds them. */
+/** Keys kept in the repository for this Mac alone. */
 const macOnlyKeysFile = path.join(
   __dirname,
   "..",
@@ -64,7 +64,6 @@ const macOnlyKeysFile = path.join(
 const readKeys = async (
   configurationApi: ConfigurationApi<Configuration>,
   keysFile: string | undefined,
-  extraKeysFile: string = macOnlyKeysFile,
 ) =>
   parseSshPublicKeyFields([
     keysFile
@@ -77,7 +76,7 @@ const readKeys = async (
             undefined,
           ),
         },
-    { field: extraKeysFile, value: await readFile(extraKeysFile, "utf8") },
+    { field: macOnlyKeysFile, value: await readFile(macOnlyKeysFile, "utf8") },
   ])
 
 /**
@@ -198,7 +197,6 @@ export {
   assertIpv4,
   connectHost,
   devtoolsGate,
-  macOnlyKeysFile,
   readKeys,
   withHost,
 }
