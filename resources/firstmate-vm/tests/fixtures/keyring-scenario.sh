@@ -1,7 +1,9 @@
 #!/bin/bash
 # Runs inside the Ubuntu 24.04 test container (tests/test_keyring_credential.py).
 #   $1 keyring state: unlocked, locked (a fresh daemon over the stored, password-protected
-#      keyring, as after a restart, with a display for the unlock prompt) or missing (no item)
+#      keyring, as after a restart, with a display for the unlock prompt), missing (no item),
+#      race (unlocked, but the first search gets the error gnome-keyring gives a caller it has
+#      not recorded yet) or no-bus (unlocked, but no session bus answers)
 #   $2 what to run: helper (the credential helper alone) or kubectl (`kubectl auth whoami`
 #      with the README's kubeconfig against a stand-in API server)
 set -eu
@@ -40,6 +42,19 @@ exec dbus-run-session -- bash -c '
     pkill -x gnome-keyring-d
     while pgrep -x gnome-keyring-d >/dev/null; do sleep 0.1; done
   fi
+  if [ "$state" = race ]; then
+    # The real daemon loses this race too rarely for a test. Only the first call is answered here.
+    cat >/usr/local/bin/gdbus <<"EOF"
+#!/bin/sh
+if mkdir /tmp/first-search 2>/dev/null; then
+  echo "Error: GDBus.Error:org.freedesktop.DBus.Error.UnknownMethod: Method SearchItems is not implemented on interface org.freedesktop.Secret.Service" >&2
+  exit 1
+fi
+exec /usr/bin/gdbus "$@"
+EOF
+    chmod +x /usr/local/bin/gdbus
+  fi
+  if [ "$state" = no-bus ]; then export DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere; fi
   start=$(date +%s.%N)
   set +e
   if [ "$target" = kubectl ]; then
@@ -59,6 +74,7 @@ exec dbus-run-session -- bash -c '
   status=$?
   set -e
   end=$(date +%s.%N)
+  [ "$state" != race ] || [ -d /tmp/first-search ] || { echo "the helper never ran the stand-in gdbus" >&2; exit 1; }
   printf "status=%s\nseconds=%s\n" "$status" "$(echo "$end - $start" | bc)"
   printf "stdout<<\n%s\nstdout>>\nstderr<<\n%s\nstderr>>\n" "$(cat /tmp/stdout)" "$(cat /tmp/stderr)"
 ' "$@"
