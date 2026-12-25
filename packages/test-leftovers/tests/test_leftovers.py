@@ -62,6 +62,17 @@ require("child_process").execFileSync("sh", ["-c", {json.dumps(MAKE)}], {{ stdio
 process.stdin.resume().on("end", () => require(at + "/end-test-run")())
 """],
 }
+# The docker of a scope. It renames the label, so a run in the scope and one outside it cannot find each other's things.
+# Under the label's usual name everything belongs to this test's process: a run outside leaves it alone while the test
+# goes on, and removes it if the test is killed.
+SCOPED_DOCKER = """#!{python} -I
+import os, sys
+arguments = [argument.replace({label!r}, {scoped!r}) for argument in sys.argv[1:]]
+if "--label" in arguments:
+    at = arguments.index("--label")
+    arguments[at:at] = ["--label", {owned!r}]
+os.execv({docker!r}, ["docker", *arguments])
+"""
 
 
 def docker_usable():
@@ -76,11 +87,32 @@ def exists(kind, name):
 
 class RunCase(unittest.TestCase):
     def setUp(self):
+        # Another test's runs, which begin beside this one's. They have a scope too, so that a cleanup broken by an
+        # edit does not look for the label of the computer's real runs.
+        self.others = self.scoped(os.environ)
+        self.environment = self.scoped(self.others)
+        # For the cleanup that a test calls in this process.
+        path = mock.patch.dict(os.environ, PATH=self.environment["PATH"])
+        path.start()
+        self.addCleanup(path.stop)
+
+    def scoped(self, environment):
+        """The environment for runs that begin outside any run and share a folder and a Docker label with no others."""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        # Runs of this test, and none of the computer's others, share this folder and begin outside any run.
-        self.environment = {name: value for name, value in os.environ.items() if name not in (leftovers.OWNER, leftovers.FOLDER)}
-        self.environment["TMPDIR"] = directory.name
+        scoped = {name: value for name, value in environment.items() if name not in (leftovers.OWNER, leftovers.FOLDER)}
+        scoped["TMPDIR"] = directory.name
+        docker = shutil.which("docker", path=environment["PATH"])
+        if docker:
+            shim = pathlib.Path(directory.name) / "bin" / "docker"
+            shim.parent.mkdir()
+            shim.write_text(SCOPED_DOCKER.format(
+                python=sys.executable, docker=docker, label=leftovers.LABEL,
+                scoped=f"{leftovers.LABEL}.{pathlib.Path(directory.name).name}",
+                owned=f"{leftovers.LABEL}={leftovers.owner_of(os.getpid())}"))
+            shim.chmod(0o755)
+            scoped["PATH"] = f"{shim.parent}{os.pathsep}{environment['PATH']}"
+        return scoped
 
     def start(self, command):
         process = subprocess.Popen(command, env=self.environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -116,6 +148,7 @@ class LeftoversTests(RunCase):
                 owner = (pathlib.Path(left["folders"][0]) / "owner").read_text()
                 os.kill(int(owner.split(".")[1]), signal.SIGKILL)
                 killed.wait()
+                subprocess.run(["bash", "-c", f". {PACKAGE}/leftovers.sh"], env=self.others, check=True)
                 self.assertEqual(self.left(left), left)
 
                 following = self.start(RUNS[next_kind])
