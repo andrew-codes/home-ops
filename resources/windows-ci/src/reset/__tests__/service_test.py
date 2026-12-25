@@ -53,6 +53,13 @@ if any(" ".join([tool] + args).startswith(f) for f in state["fail"]):
     sys.exit("stand-in failure")
 if tool == "systemctl":
     sys.exit(0 if args[0] != "is-active" else 3)
+if tool == "bridge":
+    if "show" in args:
+        print(json.dumps([{{"learning": state["learning"]}}]))
+    elif args[:2] == ["link", "set"]:
+        state["learning"] = False
+        save()
+    sys.exit(0 if state["running"] else 1)
 if tool == "nft":
     if args[0] == "-f":
         state["filter"] = True
@@ -73,6 +80,7 @@ elif args[0] == "rollback":
 elif args[0] == "start":
     state["running"] = True
     state["boots"] += 1
+    state["learning"] = True
     disk = pathlib.Path(state["runner_root"])
     (disk / ".runner").unlink(missing_ok=True)
     if state.get("used_disk"):
@@ -171,7 +179,7 @@ class ServiceTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = root = pathlib.Path(self.temp.name)
         (root / "bin").mkdir()
-        for tool in ("qm", "pvesh", "nft", "systemctl"):
+        for tool in ("qm", "pvesh", "nft", "bridge", "systemctl"):
             (root / "bin" / tool).write_text(NODE_STAND_IN)
             (root / "bin" / tool).chmod(0o755)
         (root / "state").mkdir()
@@ -184,7 +192,7 @@ class ServiceTest(unittest.TestCase):
         (runner / "run.cmd").chmod(0o755)
         (root / "windows.json").write_text("{}")
         (root / "state.json").write_text(json.dumps({"users": ["c4-runner"]}))
-        self.vm(running=False, disk="used", boots=0, handovers=0, filter=False, fail=[])
+        self.vm(running=False, disk="used", boots=0, handovers=0, filter=False, learning=True, fail=[])
         subprocess.run(["openssl", "genrsa", "-out", root / "key.pem", "2048"], check=True, capture_output=True)
         subprocess.run(["openssl", "rsa", "-in", root / "key.pem", "-pubout", "-out", root / "public.pem"],
                        check=True, capture_output=True)
@@ -193,7 +201,7 @@ class ServiceTest(unittest.TestCase):
         url = f"http://127.0.0.1:{self.github.server_address[1]}"
         self.url = url
         (root / "config.json").write_text(json.dumps({
-            "vmid": 30400, "node": "node-b", "snapshot_prefix": "clean-", "app_id": "4242",
+            "vmid": 30400, "node": "node-b", "vm_mac": "02:00:00:00:00:20", "snapshot_prefix": "clean-", "app_id": "4242",
             "installation_id": "77", "key_file": str(root / "key.pem"), "api_url": url,
             "repository": "andrew-codes/control4-drivers",
             "labels": ["self-hosted", "Windows", "X64", "control4-drivers-windows"],
@@ -274,6 +282,11 @@ class ServiceTest(unittest.TestCase):
         self.until(lambda: self.journal().count("finished its job") >= 2, "two jobs")
         self.stop()
 
+        # Each new port stops learning before Windows is given anything.
+        handed = [i for i, c in enumerate(self.commands()) if c.startswith("qm guest exec")]
+        started = [i for i, c in enumerate(self.commands()) if c.startswith("qm start")]
+        for start, hand in zip(started, handed):
+            self.assertIn("bridge link set dev tap30400i0 learning off", self.commands()[start:hand])
         changes = [c for c in self.commands() if c.split()[:2] in (
             ["qm", "rollback"], ["qm", "start"], ["qm", "stop"]) or c.startswith("qm guest exec")]
         first = [c.split(" --")[0] for c in changes[:6]]

@@ -39,6 +39,23 @@
           `yarn nx run resource-windows-ci:deploy` first.
         quiet: true
 
+    - name: Read the VM's configuration
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/config --output-format json
+      register: vm_config_read
+      changed_when: false
+
+    - name: Take the VM's hardware address from it
+      ansible.builtin.set_fact:
+        vm_mac: >-
+          {{ (vm_config_read.stdout | from_json).net0 | default('')
+             | regex_search('([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}') | default('', true) | lower }}
+
+    - name: Require the VM's hardware address
+      ansible.builtin.assert:
+        that: vm_mac | length > 0
+        fail_msg: VM {{ vm_id }} has no network device with a hardware address. Nothing was changed.
+        quiet: true
+
     # The filter lets the VM's frames out on these interfaces only. On a bridge that is not
     # VLAN aware, Proxmox puts the VM on a bridge of its own VLAN, whose uplink is a
     # VLAN interface of the same port.
@@ -104,6 +121,7 @@
           # Managed by resources/windows-ci (deploy-reset). Edits are overwritten.
           define vm_tap = "tap{{ vm_id }}i0"
           define uplinks = { {% for port in bridge_ports.stdout.split() %}"{{ port }}", "{{ port }}.{{ vlan_tag }}"{{ ", " if not loop.last }}{% endfor %} }
+          define vm_mac = {{ vm_mac }}
           define vm_address = {{ vm_address }}
           define ci_network = {{ ci_network }}
           define gateway = {{ gateway }}
@@ -127,6 +145,7 @@
           {{ {
             'vmid': vm_id | int,
             'node': pve_node,
+            'vm_mac': vm_mac,
             'snapshot_prefix': snapshot_prefix,
             'app_id': github_app_id,
             'installation_id': github_app_installation_id,

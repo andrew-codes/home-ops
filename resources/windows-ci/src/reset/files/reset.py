@@ -172,6 +172,25 @@ class Node:
             return False
         return True
 
+    def secure_port(self) -> None:
+        """Keeps the bridge from learning any address from the VM's port.
+
+        The bridge learns a source address even from a frame the filter drops, so without
+        this a job could take over another guest's address. The port exists only while
+        the VM runs, and each start makes a new one that learns again.
+        """
+        tap = f"tap{self.vmid}i0"
+        self.command("port", ["bridge", "link", "set", "dev", tap, "learning", "off"])
+        # With learning off, this entry is how the bridge finds the VM.
+        self.command("port", ["bridge", "fdb", "replace", self.config["vm_mac"], "dev", tap, "master", "static"])
+
+    def port_secured(self) -> bool:
+        try:
+            out = self.command("port", ["bridge", "-d", "-j", "link", "show", "dev", f"tap{self.vmid}i0"], timeout=30)
+            return json.loads(out)[0]["learning"] is False
+        except (StepFailed, ValueError, LookupError, TypeError):
+            return False
+
     def hand_over(self, configuration: str) -> None:
         """Starts the runner inside Windows. The configuration goes over stdin only."""
         parts = [configuration]
@@ -399,6 +418,7 @@ class Service:
         process = self.node.process()
         if process is None:
             raise StepFailed("start", "the VM has no QEMU process after its start")
+        self.node.secure_port()
 
         deadline = self.clock() + self.limits["agent"]
         while not self.node.agent_answers():
@@ -419,6 +439,8 @@ class Service:
         if self.held() or self.stopping:
             self.remove(runner_id)
             return
+        if not self.node.port_secured():
+            raise StepFailed("port", "the VM's bridge port learns addresses")
         if not self.node.filter_loaded():
             raise StepFailed("filter", "the node filter is not loaded")
         if self.node.process() != process:
@@ -449,6 +471,8 @@ class Service:
                     raise StepFailed("online", "the VM stopped before the runner came online")
                 log("The VM stopped.")
                 return
+            if not self.node.port_secured():
+                raise StepFailed("port", "the VM's bridge port learns addresses")
             try:
                 runner = self.github.runner(runner_id)
             except GitHubError as error:

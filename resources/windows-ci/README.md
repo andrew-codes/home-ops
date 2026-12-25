@@ -55,8 +55,8 @@ does this again and again:
 
 **Windows gets a configuration only when the last thing done to its disk was the rollback.** No step
 is resumed: after a failure, a restart or a power cut the service begins again with the rollback. It
-also gives none when the filter is not loaded, or when the VM was stopped and started by anything
-else since the rollback.
+also gives none when the filter is not loaded, when the VM's bridge port learns addresses, or when the
+VM was stopped and started by anything else since the rollback.
 
 | Limit                                 | Time       |
 | ------------------------------------- | ---------- |
@@ -91,13 +91,20 @@ it ([`src/reset/files/windows-ci.nft`](src/reset/files/windows-ci.nft), nftables
 It touches only the VM's interface:
 
 - The VM's frames go out of the node's physical ports only, and only to the router's MAC address,
-  from the VM's own address. The one broadcast allowed is the lookup of the router's address.
+  from the VM's own hardware and IP addresses. The one broadcast allowed is the lookup of the
+  router's address.
 - The VM cannot send to any address on the CI network, through the router or not. That includes
   `k8s-ci` and the router's own address. The VM uses public DNS, so it needs neither.
 - The VM cannot reach the node or the node's other guests.
-- To the VM, only frames from the router's MAC address arrive, and none from another CI address.
+- To the VM, only frames from the router's MAC address arrive, and none from another CI address or
+  for another machine.
 
 It loads at boot (`windows-ci-filter.service`) and before every start of the VM.
+
+A bridge learns where a hardware address is from the frames it receives, even from ones the filter
+drops. So after each start of the VM the service turns learning off on the VM's port and adds the
+VM's own address, and it gives Windows no configuration without that. A job therefore cannot take
+over another guest's address. `deploy-reset` reads the VM's hardware address from its config.
 
 ## Network
 
@@ -118,7 +125,8 @@ OP_VAULT=home-ops yarn nx run resource-windows-ci:probe --inventory=<path to tar
 ```
 
 It passes only when this computer reached every target before and after, Windows reached GitHub and
-the public address, and Windows was blocked from every target. Anything unproven fails.
+the public address, and Windows was blocked from every target. Anything unproven fails. When Windows
+reaches a target, the output names its number in the file.
 
 ## The clean snapshot
 

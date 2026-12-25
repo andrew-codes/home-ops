@@ -84,6 +84,7 @@ class World:
 
     def boot(self):
         self.running = True
+        self.learning = True  # a new port
         self.boots += 1
         self.boot_is_clean = not self.used
         self.boot_was_configured = False
@@ -110,6 +111,14 @@ class World:
             if argv[1] == "-f":
                 return lambda: setattr(self, "filter", True), ""
             return None, "" if self.filter else Failure("No such file or directory")
+        if argv[0] == "bridge":
+            if "show" in argv:
+                return None, json.dumps([{"learning": self.learning}])
+            if not self.running:
+                return None, Failure("Cannot find device")
+            if argv[1:3] == ["link", "set"]:
+                return lambda: setattr(self, "learning", False), ""
+            return None, ""
         if argv[0] == "pvesh":
             if argv[2].endswith("/snapshot"):
                 return None, json.dumps([{"name": SNAPSHOT, "snaptime": 1}, {"name": "current"}])
@@ -149,6 +158,8 @@ class World:
                     raise Broken("one boot got two configurations")
                 if not self.filter:
                     raise Broken("a configuration was given with no node filter")
+                if self.learning:
+                    raise Broken("a configuration was given while the VM's port learned addresses")
                 self.boot_was_configured = True
                 self.handovers += 1
                 if self.runner:
@@ -273,6 +284,7 @@ def simulate(directory: str, interruptions: dict[int, str]) -> World:
     world = World(directory, interruptions)
     config = {
         "vmid": 30400,
+        "vm_mac": "02:00:00:00:00:20",
         "node": "node-b",
         "snapshot_prefix": "clean-",
         "app_id": "1",

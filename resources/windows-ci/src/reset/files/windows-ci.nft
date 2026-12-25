@@ -6,6 +6,7 @@
 # it defines the names below and includes this file.
 #   $vm_tap      the VM's interface on the bridge
 #   $uplinks     the node's own ports to the physical network
+#   $vm_mac      the VM's hardware address, from its config
 #   $vm_address  the VM's address
 #   $ci_network  the CI network
 #   $gateway     the router's address on it
@@ -18,7 +19,10 @@ table bridge windows_ci
 delete table bridge windows_ci
 
 table bridge windows_ci {
+	# The bridge learns a source address even from a frame dropped here, and from LLDP
+	# frames without asking this table, so reset.py also turns learning off on the VM's port.
 	chain from_vm {
+		ether saddr != $vm_mac drop comment "another machine's hardware address"
 		oifname != $uplinks drop comment "another guest on this node"
 		# The router's own address is one of them: the VM uses public DNS and needs
 		# nothing the router serves. The router still routes for it.
@@ -32,6 +36,8 @@ table bridge windows_ci {
 	chain to_vm {
 		iifname != $uplinks drop comment "another guest on this node"
 		ether saddr != $router_mac drop comment "another machine on the CI network"
+		# The bridge floods a frame for an address it has forgotten to every port.
+		ether daddr != $vm_mac ether daddr != ff:ff:ff:ff:ff:ff drop comment "a frame for another machine"
 		meta protocol ip ip saddr $ci_network ip saddr != $gateway drop comment "a CI address, through the router"
 	}
 

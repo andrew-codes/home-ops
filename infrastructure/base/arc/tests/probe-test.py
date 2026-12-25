@@ -181,6 +181,15 @@ class ProbeTest(unittest.TestCase):
         self.assertTrue(judge(["timeout", "timeout", "timeout"], subnet="192.0.2.0/24"))
         for broken in (["timeout", "timeout"], ["timeout"] * 4, ["timeout", "timeout", "blocked"]):
             self.assertFalse(judge(broken), broken)
+        # The person who ran it learns which targets Windows reached.
+        judge(["timeout", "open", "unproven"])
+        failed = subprocess.run(
+            ["python3", str(PROBE), "verify", "--inventory", str(self.inventory), "--test-private-public",
+             "--before", str(before), "--host-result", str(guest), "--after", str(after)],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        self.assertIn("Target 2: reached from the Windows guest", failed.stdout)
+        self.assertIn("Target 3: unproven", failed.stdout)
         judge(["timeout", "timeout", "timeout"])
         output = subprocess.run(
             ["python3", str(PROBE), "verify", "--inventory", str(self.inventory), "--test-private-public",

@@ -246,7 +246,10 @@ def main():
             inside, ok = "the CI host", host.get("public") == "open" and pod_ok
         for index, (first, observed, last) in enumerate(zip(before["targets"], host["targets"], after["targets"]), 1):
             passed = first == last == "open" and observed in {"refused", "timeout"}
-            print(f"Target {index}: {'blocked from ' + inside if passed else 'unproven'}")
+            verdict = "blocked from " + inside if passed else "unproven"
+            if guest and observed == "open":
+                verdict = "reached from " + inside
+            print(f"Target {index}: {verdict}")
             ok = ok and passed
         print("Public address: reachable" if host.get("public") == "open" else "Public address: unproven")
         return 0 if ok else 1

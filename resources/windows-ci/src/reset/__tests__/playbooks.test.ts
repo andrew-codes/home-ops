@@ -24,6 +24,12 @@ const key = spawnSync("openssl", ["genrsa", "2048"], {
   encoding: "utf8",
 }).stdout
 
+const vmConfig = {
+  "/nodes/node-b/qemu/30400/config": {
+    net0: "virtio=BC:24:11:AA:BB:CC,bridge=vmbr0,tag=50",
+  },
+}
+
 const node = () => {
   const root = temporaryDirectory()
   const at = (name: string) => path.join(root, name)
@@ -48,23 +54,27 @@ const node = () => {
       ...extra,
     })
   const deploy = (state: State, extra = {}) =>
-    run("deploy.yml", state, {
-      pve_node: "node-b",
-      vm_id: "30400",
-      snapshot_prefix: "clean-",
-      vm_address: "192.168.50.20",
-      ci_network: "192.168.50.0/24",
-      gateway: "192.168.50.1",
-      vlan_tag: 50,
-      router_mac: "02:00:00:00:00:01",
-      repository: "andrew-codes/control4-drivers",
-      runner_label: "control4-drivers-windows",
-      observability_host: "192.0.2.20",
-      github_app_id: "4242",
-      github_app_installation_id: "77",
-      github_app_private_key: key,
-      ...extra,
-    })
+    run(
+      "deploy.yml",
+      { answers: vmConfig, ...state },
+      {
+        pve_node: "node-b",
+        vm_id: "30400",
+        snapshot_prefix: "clean-",
+        vm_address: "192.168.50.20",
+        ci_network: "192.168.50.0/24",
+        gateway: "192.168.50.1",
+        vlan_tag: 50,
+        router_mac: "02:00:00:00:00:01",
+        repository: "andrew-codes/control4-drivers",
+        runner_label: "control4-drivers-windows",
+        observability_host: "192.0.2.20",
+        github_app_id: "4242",
+        github_app_installation_id: "77",
+        github_app_private_key: key,
+        ...extra,
+      },
+    )
   return { at, run, deploy }
 }
 
@@ -104,6 +114,7 @@ describe("deploy.yml", () => {
 
     expect(config).toMatchObject({
       vmid: 30400,
+      vm_mac: "bc:24:11:aa:bb:cc",
       repository: "andrew-codes/control4-drivers",
       labels: ["self-hosted", "Windows", "X64", "control4-drivers-windows"],
       runner_user: "c4-runner",
@@ -117,6 +128,7 @@ describe("deploy.yml", () => {
     const conf = fs.readFileSync(on.at("etc/filter.conf"), "utf8")
 
     expect(conf).toContain('define vm_tap = "tap30400i0"')
+    expect(conf).toContain("define vm_mac = bc:24:11:aa:bb:cc")
     expect(conf).toContain(
       'define uplinks = { "nic0", "nic0.50", "nic1", "nic1.50" }',
     )
@@ -152,6 +164,14 @@ describe("deploy.yml", () => {
 describe("a node that is not ready", () => {
   it.each([
     ["has no clean snapshot", { snapshots: ["by-hand"] }, {}],
+    [
+      "has a VM with no network device",
+      {
+        snapshots: [snapshot],
+        answers: { "/nodes/node-b/qemu/30400/config": {} },
+      },
+      {},
+    ],
     ["is given no MAC address", { snapshots: [snapshot] }, { router_mac: "x" }],
   ])(
     "gets nothing installed when it %s",

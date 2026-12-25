@@ -416,6 +416,9 @@ describe("probe", () => {
     ) => {
       const mode = args[1]
       steps.push(`probe.py ${mode}`)
+      // The record of what Windows saw, which a failed check writes too.
+      if (mode === "guest")
+        fs.writeFileSync(args[args.indexOf("--out") + 1], "{}")
       const status = mode === failing ? 1 : mode === "guest" ? 2 : 0
       return { status, stdout: "{}\n", stderr: "" }
     }) as unknown as typeof spawnSync)
@@ -457,6 +460,16 @@ describe("probe", () => {
       expect(steps.at(-1)).toBe("reset/release.yml")
     },
   )
+
+  // The review's finding: a failed probe must still say which target Windows reached.
+  it("goes on to verify, which names the targets, when Windows reached one", async () => {
+    answers("guest")
+
+    await expect(run()).rejects.toThrow("Isolation is not proven")
+
+    expect(steps).toContain("probe.py control-after")
+    expect(steps).toContain("probe.py verify")
+  })
 
   it("starts no VM without a filter on the node", async () => {
     answers()

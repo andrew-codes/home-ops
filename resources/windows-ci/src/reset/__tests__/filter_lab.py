@@ -18,7 +18,12 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, "/filter")
+import reset  # noqa: E402  the service's own code secures the VM's port
+
 FILTER = pathlib.Path("/filter/windows-ci.nft")
+# What reset.py does to the VM's port, removed once like a rule.
+PORT = "the port does not learn"
 
 VM, K8S, GATEWAY, CIHOST, NODE = "192.168.50.20", "192.168.50.10", "192.168.50.1", "192.168.50.30", "192.168.50.5"
 HOME, INTERNET = "192.168.1.10", "203.0.113.10"
@@ -32,6 +37,8 @@ NAMESPACES = ("node", "vm", "k8s", "sw", "router", "cihost", "far")
 
 # Every rule of the filter, by the text that starts its line.
 RULES = [
+    "ether saddr != $vm_mac drop",
+    "ether daddr != $vm_mac ether daddr != ff:ff:ff:ff:ff:ff drop",
     "oifname != $uplinks drop",
     "meta protocol ip ip daddr $ci_network drop",
     "ether daddr $router_mac meta protocol ip ip saddr $vm_address accept",
@@ -138,6 +145,7 @@ def load(rules_without: str | None) -> None:
     pathlib.Path("/tmp/filter.conf").write_text(
         'define vm_tap = "tap30400i0"\n'
         'define uplinks = { "eno1", "eno1.50" }\n'
+        f"define vm_mac = {MAC['vm']}\n"
         f"define vm_address = {VM}\n"
         "define ci_network = 192.168.50.0/24\n"
         f"define gateway = {GATEWAY}\n"
@@ -145,6 +153,30 @@ def load(rules_without: str | None) -> None:
         'include "/tmp/windows-ci.nft"\n'
     )
     sh("ip netns exec node nft -f /tmp/filter.conf")
+
+
+def secure_port() -> None:
+    def in_node(argv, **options):
+        return subprocess.run(["ip", "netns", "exec", "node", *argv], **options)
+
+    node = reset.Node({"vmid": 30400, "node": "node-b", "vm_mac": MAC["vm"]}, run=in_node)
+    assert not node.port_secured(), "a new port learns"
+    node.secure_port()
+    assert node.port_secured()
+
+
+def lldp(from_mac: str, marker: bytes) -> bytes:
+    return raw("01:80:c2:00:00:0e") + raw(from_mac) + b"\x88\xcc" + marker
+
+
+def claimed(frame_of, device: dict, receiver: str) -> bool:
+    """Whether the router's frames for the other guest reach `receiver` after the VM has
+    sent a frame from that guest's hardware address."""
+    router_to_guest = lambda marker: udp(MAC["k8s"], MAC["router"], INTERNET, K8S, marker)
+    # The bridge knows where the other guest is before the VM speaks.
+    got("k8s", "router", lambda marker: udp(MAC["router"], MAC["k8s"], K8S, INTERNET, marker), device)
+    got("vm", "router", frame_of, device)
+    return got("router", receiver, router_to_guest, device)
 
 
 # --- frames ---
@@ -274,6 +306,7 @@ def probes(vlan_aware: bool) -> dict:
         "VM's IPv6 multicast": (False, to("vm", "cihost", lambda m: ipv6("33:33:00:00:00:01", vm, m))),
         "VM's IPv6 to the router": (False, to("vm", "router", lambda m: ipv6(router, vm, m))),
         "VM sending as another address": (False, to("vm", "far", packet(router, vm, K8S, INTERNET))),
+        "VM sending from the other guest's hardware address": (False, to("vm", "far", packet(router, MAC["k8s"], VM, INTERNET))),
         "VM claiming another address to the router": (False, to("vm", "router", lambda m: arp(router, vm, K8S, GATEWAY, m))),
         # What must never reach the VM.
         "other guest to the VM": (False, to("k8s", "vm", packet(vm, MAC["k8s"], K8S, VM))),
@@ -281,13 +314,30 @@ def probes(vlan_aware: bool) -> dict:
         "other CI host to the VM, directly": (False, to("cihost", "vm", packet(vm, MAC["cihost"], CIHOST, VM))),
         "other CI host to the VM, with an address from elsewhere": (False, to("cihost", "vm", packet(vm, MAC["cihost"], HOME, VM))),
         "other CI host to the VM, through the router": (False, to("cihost", "vm", packet(router, MAC["cihost"], CIHOST, VM))),
+        "the router's frame for a machine the bridge forgot, to the VM": (False, to("router", "vm", packet("02:00:00:00:00:99", router, HOME, K8S))),
+        # Last: without the port setting they move the other guest's address to the VM's port.
+        **{
+            name: (allowed, attempt)
+            for label, frame_of in (
+                ("an ordinary frame", lambda marker: udp(router, MAC["k8s"], VM, INTERNET, marker)),
+                ("an LLDP frame", lambda marker: lldp(MAC["k8s"], marker)),
+            )
+            for name, allowed, attempt in (
+                (f"the other guest loses its frames after {label} from its address", False,
+                 lambda frame_of=frame_of: not claimed(frame_of, device, "k8s")),
+                (f"the VM takes the other guest's frames with {label}", False,
+                 lambda frame_of=frame_of: claimed(frame_of, device, "vm")),
+            )
+        },
     }
 
 
 def observe(vlan_aware: bool, filtered: bool, without: str | None = None) -> dict:
     build(vlan_aware)
     if filtered:
-        load(without)
+        load(None if without == PORT else without)
+        if without != PORT:
+            secure_port()
     return {name: attempt() for name, (_, attempt) in probes(vlan_aware).items()}
 
 
@@ -295,7 +345,8 @@ def main() -> int:
     global HERE
     HERE = open("/proc/self/ns/net")
     failures = []
-    for vlan_aware in (True, False):
+    # One bridge per run, so that the test can try both at once.
+    for vlan_aware in [{"vlan-aware": True, "per-vlan": False}[sys.argv[1]]]:
         bridge = "a VLAN-aware bridge" if vlan_aware else "a bridge per VLAN"
         allowed = {name: yes for name, (yes, _) in probes(vlan_aware).items()}
         for name, reached in observe(vlan_aware, filtered=False).items():
@@ -306,14 +357,14 @@ def main() -> int:
             print(f"{bridge}, filter: {name}: {'through' if reached else 'stopped'}")
             if reached != allowed[name]:
                 failures.append(f"{bridge}: {name!r} must be {'through' if allowed[name] else 'stopped'}")
-        for rule in RULES:
+        for rule in [*RULES, PORT]:
             changed = [name for name, reached in observe(vlan_aware, True, rule).items() if reached != allowed[name]]
             print(f"{bridge}, without [{rule}]: {'; '.join(changed) or 'NOTHING CHANGED'}")
             if not changed:
                 failures.append(f"{bridge}: no probe sees that [{rule}] is gone")
     for failure in failures:
         print(f"FAILED {failure}")
-    print(f"{len(probes(True))} probes, {len(RULES)} rules removed one at a time, 2 bridges: "
+    print(f"{len(probes(True))} probes, {len(RULES) + 1} rules removed one at a time, {sys.argv[1]} bridge: "
           f"{'OK' if not failures else 'FAILED'}")
     return 1 if failures else 0
 

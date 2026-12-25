@@ -16,7 +16,7 @@ import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
  * Proves the VM reaches GitHub and nothing at home. HOO-711's probe runs inside Windows
  * as the jobs' user, between two controls from this computer that reach every target.
  * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
- * The VM is left shut down and rolled back.
+ * The released service then rolls the VM back and starts it again, for the next job.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -37,7 +37,7 @@ const run = async (
   // Only this run reads it, and it goes when the run ends: the guest's targets are addresses.
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "windows-ci-probe-"))
   const file = (name: string) => path.join(work, name)
-  const probe = (mode: string, args: string[], expected = 0) => {
+  const probe = (mode: string, args: string[], expected = [0]) => {
     const done = spawnSync(
       "python3",
       [probeScript, mode, "--inventory", inventory, ...args],
@@ -49,12 +49,12 @@ const run = async (
         if (line) logger.info(line)
       }
     }
-    if (done.status !== expected) {
+    if (!expected.includes(done.status as number)) {
       throw new Error(
         `The probe's ${mode} step failed. Isolation is not proven.`,
       )
     }
-    return done.stdout
+    return { status: done.status, stdout: done.stdout }
   }
   const onNode = (playbook: string, vars: Record<string, unknown> = {}) =>
     runPlaybook(playbook, [nodeHost], {
@@ -77,10 +77,11 @@ const run = async (
         [network.address],
         { ...guestConnection, observed_file: file("observed.json") },
         undefined,
-        { probe_request: probe("guest-targets", []).trim() },
+        { probe_request: probe("guest-targets", []).stdout.trim() },
       )
-      // Exit 2: the observations are provisional until the control after them.
-      probe(
+      // Exit 2: passed so far, pending the control after. Exit 1 with a record: failed,
+      // and the run goes on so that verify names the targets Windows reached.
+      const guest = probe(
         "guest",
         [
           "--before",
@@ -92,8 +93,10 @@ const run = async (
           "--out",
           file("guest.json"),
         ],
-        2,
+        [1, 2],
       )
+      const failed = "The probe's guest step failed. Isolation is not proven."
+      if (!fs.existsSync(file("guest.json"))) throw new Error(failed)
       const records = [
         "--before",
         file("before.json"),
@@ -102,6 +105,7 @@ const run = async (
       ]
       probe("control-after", [...records, "--out", file("after.json")])
       probe("verify", [...records, "--after", file("after.json")])
+      if (guest.status !== 2) throw new Error(failed)
     })
   } finally {
     fs.rmSync(work, { recursive: true, force: true })
