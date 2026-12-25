@@ -70,6 +70,6 @@
   "ci_accounts": { "out": "" },
   "ci_homes": { "out": "" },
   "ci_launch_items": { "out": "" },
-  "ci_autologin": { "out": "" },
+  "autologin": { "out": "andrew\n" },
   "ci_staging": { "out": "" }
 }

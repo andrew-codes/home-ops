@@ -47,3 +47,6 @@
 
     - name: Screen Sharing
       ansible.builtin.import_tasks: tasks/screen-sharing.yml
+
+    - name: Automatic login
+      ansible.builtin.import_tasks: tasks/auto-login.yml

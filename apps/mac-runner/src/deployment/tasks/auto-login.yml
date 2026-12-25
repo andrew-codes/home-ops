@@ -1,0 +1,45 @@
+---
+# Automatic login for andrew alone: the captain's answer to how the Mac returns after a restart
+# (HOO-981, question 1). macOS keeps the password for it, and sysadminctl checks the password before it
+# writes it. Turned off, the Mac asks for a sign-in again. No other account is ever named.
+- name: Name only the admin user for automatic login
+  ansible.builtin.assert:
+    that: auto_login_user == admin_username
+    fail_msg: "Automatic login may name only {{ admin_username }}."
+    quiet: true
+
+- name: Require the admin password for automatic login
+  ansible.builtin.assert:
+    that: admin_password is defined and admin_password | length > 0
+    fail_msg: "Automatic login needs the admin password (the app's Secrets). Run the deploy with it."
+    quiet: true
+  when: auto_login | bool
+
+- name: Read automatic login
+  ansible.builtin.command: defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser
+  register: autologin_now
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+# sysadminctl takes the password on its command line for this one call. no_log keeps it out of the output.
+- name: Turn on automatic login for {{ auto_login_user }}
+  ansible.builtin.command:
+    argv:
+      - sysadminctl
+      - -autologin
+      - set
+      - -userName
+      - "{{ auto_login_user }}"
+      - -password
+      - "{{ admin_password }}"
+  no_log: true
+  when: auto_login | bool and (autologin_now.stdout | default('') | trim) != auto_login_user
+
+- name: Turn off automatic login
+  ansible.builtin.command:
+    argv:
+      - sysadminctl
+      - -autologin
+      - "off"
+  when: not (auto_login | bool) and (autologin_now.stdout | default('') | trim) == auto_login_user

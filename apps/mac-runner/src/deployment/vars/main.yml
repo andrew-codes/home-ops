@@ -49,6 +49,11 @@ ci_accounts:
   - backroom-ci
   - c4-ci
 users_root: /Users
+
+# Automatic login (tasks/auto-login.yml): the captain's answer to how the Mac returns after a restart.
+# Only the admin user may be named; the password is the admin password the deploy is given.
+auto_login: true
+auto_login_user: andrew
 ci_launch_dirs:
   - /Library/LaunchDaemons
   - /Library/LaunchAgents

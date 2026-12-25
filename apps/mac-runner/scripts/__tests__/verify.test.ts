@@ -102,6 +102,7 @@ const expectedItems = [
   "Infinitary is installed and its signature holds (not joined to a first mate)",
   "the CI accounts backroom-ci and c4-ci are gone, with their homes",
   "no start-up item, automatic login or staging folder is left from the CI accounts",
+  "automatic login is andrew, and no other account signs in by itself",
   "only andrew may use SSH",
   "andrew runs Packer, QEMU, xz and swtpm",
   "Homebrew's tools for backroom's builds are installed (Brewfile satisfied)",

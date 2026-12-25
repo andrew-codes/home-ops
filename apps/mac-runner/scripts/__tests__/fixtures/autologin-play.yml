@@ -1,0 +1,11 @@
+---
+# The automatic-login task alone, run against stand-ins (auto-login.test.ts).
+- name: Automatic login
+  hosts: all
+  gather_facts: false
+  become: false
+  vars_files:
+    - vars/main.yml
+  tasks:
+    - name: Automatic login
+      ansible.builtin.import_tasks: tasks/auto-login.yml

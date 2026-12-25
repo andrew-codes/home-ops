@@ -57,7 +57,7 @@
       ci_accounts: "for a in {{ ci_accounts | join(' ') }}; do dscl . -read /Users/$a UniqueID >/dev/null 2>&1 && echo $a; done; true"
       ci_homes: "for a in {{ ci_accounts | join(' ') }}; do test -e {{ users_root }}/$a && echo $a; done; true"
       ci_launch_items: "for a in {{ ci_accounts | join(' ') }}; do grep -l -F -- \"<string>$a</string>\" {{ ci_launch_dirs | join('/*.plist ') }}/*.plist 2>/dev/null; done; true"
-      ci_autologin: "defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null; true"
+      autologin: "defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null; true"
       ci_staging: "test -e {{ ci_staging_dir | quote }} && echo present; true"
       infinitary: "test -d {{ infinitary_app }} && /usr/bin/codesign --verify --deep --strict {{ infinitary_app }}"
       devtools: "{{ devtools_applied_command }}"
@@ -202,8 +202,10 @@
           - name: "no start-up item, automatic login or staging folder is left from the CI accounts"
             ok: >-
               {{ r.ci_launch_items.stdout | trim == '' and
-                 (r.ci_autologin.stdout | trim) not in ci_accounts and
+                 (r.autologin.stdout | trim) not in ci_accounts and
                  r.ci_staging.stdout | trim == '' }}
+          - name: "automatic login is {{ auto_login_user if auto_login | bool else 'off' }}, and no other account signs in by itself"
+            ok: "{{ r.autologin.stdout | trim == (auto_login_user if auto_login | bool else '') }}"
           - name: "only {{ admin_username }} may use SSH"
             ok: >-
               {{ group_states.ssh | bool and r.admin_ssh_member.stdout is match('yes') }}
