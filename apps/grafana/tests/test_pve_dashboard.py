@@ -1,4 +1,5 @@
-"""Runs the Proxmox VE host dashboard's NVMe timer age queries in VictoriaMetrics. Needs docker."""
+"""Runs the Proxmox VE host dashboard's Node list and NVMe timer age queries in VictoriaMetrics.
+Needs docker."""
 
 import concurrent.futures
 import itertools
@@ -53,9 +54,11 @@ BEFORE_RANGE = "silent since before the range, on its first day"
 AFTER_RANGE = "first reading after the range, on its last day"
 EDGE_DAYS = {BEFORE_RANGE: RANGE + 30 * 60, AFTER_RANGE: -30 * 60}
 NODES = ("pve-next", "second-node", "third-node")
-# The retired host the Node picker leaves out by its regex. It still reports host readings
-# and never pushed, so a query that skips the picker shows it.
-RETIRED = "pve"
+# A host that still has host readings but is not in the Node picker, and never pushed, so a
+# query that skips the picker shows it. Its last reading is 47.5 hours old: before the first
+# day of the range at every reading time, and inside what the queries look back over.
+UNPICKED = "unpicked-node"
+UNPICKED_AGE = 47 * 3600 + 1800
 # What a picked node with no heartbeat in the last 7 days shows.
 NONE = "none"
 # The pushes of a case start an hour before its oldest last push, so each case is read
@@ -127,7 +130,8 @@ class Grafana:
     def __init__(self, store, board):
         (self.node,) = [v for v in board["templating"]["list"] if v["name"] == "node"]
         self.match, self.label = re.fullmatch(r"label_values\((.+), (\w+)\)", self.node["query"]["query"]).groups()
-        self.keep = re.compile(self.node["regex"].strip("/"))
+        # Grafana filters nothing when a variable has no regex.
+        self.keep = re.compile(self.node["regex"].strip("/") or ".*")
         self.range = int(re.fullmatch(r"now-(\d+)h", board["time"]["from"])[1]) * 3600
         assert board["time"]["to"] == "now"
         self.store = store
@@ -144,11 +148,20 @@ class Grafana:
         return [(series["metric"], float(series["value"][1])) for series in result]
 
 
+class NodeList(unittest.TestCase):
+    def test_the_node_list_offers_every_host_that_reports(self):
+        """The ask: the Node list does not filter hosts by name."""
+        store = Store(self.addCleanup)
+        reading = FIRST_READING
+        store.push([HOST_SERIES % (node, (reading - 10) * 1000) for node in ("pve-next", "pve")])
+        self.assertEqual(sorted(Grafana(store, dashboard()).picked(reading)), ["pve", "pve-next"])
+
+
 class NVMeTimerAge(unittest.TestCase):
     def test_each_picked_node_shows_its_own_heartbeat_age_whatever_the_others_do(self):
         """A node whose NVMe health timer stopped more than an hour ago dropped off this
         panel while another node kept pushing. Every combination of the heartbeat and host
-        reading states above for three nodes beside the retired host, with at least one
+        reading states above for three nodes beside the unpicked host, with at least one
         node picked: each node in the Node picker shows exactly one tile, the seconds since
         its own last heartbeat while it pushed in the last 7 days, otherwise none, and no
         other node shows."""
@@ -189,11 +202,12 @@ class NVMeTimerAge(unittest.TestCase):
         cases = [(case, reading) for case, reading in zip(chunk, readings) if expected_tiles(case, reading)]
         lines = []
         for case, reading in cases:
-            for node, (heartbeat, host) in {**case, RETIRED: ("never pushed", "reporting")}.items():
-                last_host = reading - EDGE_READINGS[host]
+            host_ages = {node: EDGE_READINGS[host] for node, (_, host) in case.items()} | {UNPICKED: UNPICKED_AGE}
+            for node, host_age in host_ages.items():
+                last_host = reading - host_age
                 for sent in range(last_host - 900, last_host + 1, 60):
                     lines.append(HOST_SERIES % (node, sent * 1000))
-                age = HEARTBEATS[heartbeat]
+                age = HEARTBEATS[case[node][0]] if node in case else None
                 if age is not None:
                     # The hour of pushes before the timer stopped, as it pushes them.
                     last = reading - age

@@ -932,8 +932,7 @@ deployments publish. The log half is [`tasks/logs.yml`](src/deploy/tasks/logs.ym
 `yarn nx run pve:deploy-observability` runs it against pve-next. It no longer reads `proxmox/ip` or
 `proxmox2/ip`: the old host is not configured by this app any more. The ports are in
 [`vars/pve-next.yml`](src/deploy/vars/pve-next.yml). Logs, NVMe series and trim series carry
-the host name `pve-next`; the old host reported as `pve`. The `PVETrimStale` alert leaves the
-`pve` host name out so the retired host does not fire it, and the Logs dashboard lists both
+the node's host name, here `pve-next`; the old host reported as `pve`. The Logs dashboard lists both
 names.
 
 Metric servers are cluster-wide (`/cluster/metrics/server`), so the playbook detects cluster
@@ -983,7 +982,7 @@ The containers (cluster node, Pi-holes, subnet router) live on the LVM-thin pool
 - Enables the distro `fstrim.timer`, which trims the host's own file systems.
 - Installs [`files/pve-trim.sh`](src/deploy/files/pve-trim.sh) (to `/usr/local/lib/pve-trim/`), the `pve-trim.service` unit and the `pve-trim.timer` timer. The timer runs every Sunday at 03:30 with a random delay of up to 30 minutes and `Persistent=true`, so a host that was off then trims at the next boot. The script runs `pct fstrim` for every running container, skips stopped ones, goes on after a container that fails, and runs at idle I/O priority. `pve-trim.sh print` trims and shows the metrics instead of pushing them.
 - Checks `lvs -o discards pve/data` and fails the play with the fix (`lvchange --discards passdown pve/data`) unless it says `passdown`: with `nopassdown` or `ignore`, a trim of the containers frees blocks in the pool but never reaches the drive. A pool that does not exist is reported and skipped; set `pve_trim_thin_pool` in the play vars for a pool with another name.
-- Pushes `pve_trim_containers_trimmed`, `pve_trim_containers_failed` and `pve_trim_last_run_timestamp_seconds` after each run, plus `pve_trim_last_success_timestamp_seconds` only when every container was trimmed, to the same VictoriaMetrics endpoint as the NVMe health series. `PVETrimStale` (warning) fires when a host that has reported before has had no clean run for 10 days. It cannot fire before the first clean run. It is unit-tested by `yarn nx run pve:test`.
+- Pushes `pve_trim_containers_trimmed`, `pve_trim_containers_failed` and `pve_trim_last_run_timestamp_seconds` after each run, plus `pve_trim_last_success_timestamp_seconds` only when every container was trimmed, to the same VictoriaMetrics endpoint as the NVMe health series. `PVETrimStale` (warning) fires for a host that sent its NVMe health heartbeat 10 days ago and has had no clean run for 10 days, also one that never had a clean run. It is unit-tested by `yarn nx run pve:test`.
 
 The deploy does not run a trim itself, so the first one is the next Sunday slot. To trim now, run `systemctl start pve-trim.service` on the host, which can take minutes and loads the drive. Check the schedule with `systemctl list-timers fstrim.timer pve-trim.timer`.
 
