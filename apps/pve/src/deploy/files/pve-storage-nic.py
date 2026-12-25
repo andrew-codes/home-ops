@@ -123,6 +123,9 @@ def probe(sys_net, interfaces_files, addr_json, route_json):
             {
                 "name": name,
                 "mac": read(os.path.join(base, "address")),
+                # The chip's PCI ids: the storage guard repairs one chip only (storage-guard.py).
+                "pci_vendor": read(os.path.join(base, "device", "vendor")),
+                "pci_device": read(os.path.join(base, "device", "device")),
                 "operstate": read(os.path.join(base, "operstate")),
                 "carrier": None if carrier is None else carrier == "1",
                 "speed_mbps": int(speed) if speed and speed.lstrip("-").isdigit() and int(speed) > 0 else None,

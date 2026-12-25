@@ -112,10 +112,12 @@ class FakeNet:
         self.nic(MANAGEMENT, carrier=True, speed=1000, master="vmbr0")
         self.nic(SPARE, carrier=False)
 
-    def nic(self, name, carrier, speed=None, master=None, mac="aa:bb:cc:dd:ee:01"):
+    def nic(self, name, carrier, speed=None, master=None, mac="aa:bb:cc:dd:ee:01", pci=("0x8086", "0x125c")):
         directory = self.net / name
         directory.mkdir(exist_ok=True)
         (directory / "device").mkdir(exist_ok=True)
+        (directory / "device" / "vendor").write_text(pci[0] + "\n")
+        (directory / "device" / "device").write_text(pci[1] + "\n")
         (directory / "address").write_text(mac + "\n")
         (directory / "operstate").write_text("up\n" if carrier else "down\n")
         (directory / "carrier").write_text("1\n" if carrier else "0\n")
@@ -180,6 +182,15 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(management["configured_in"], ["vmbr0"])
         self.assertEqual(management["speed_mbps"], 1000)
         self.assertTrue(management["carrier"])
+
+    def test_reports_the_chip_of_each_port_by_its_pci_ids(self):
+        # The guard repairs one chip (storage-guard.py), so the probe must say which chip a port is.
+        self.fake.nic(SPARE, carrier=False, pci=("0x10ec", "0x8125"))
+
+        facts = self.probe()
+
+        spare = next(n for n in facts["nics"] if n["name"] == SPARE)
+        self.assertEqual((spare["pci_vendor"], spare["pci_device"]), ("0x10ec", "0x8125"))
 
     def test_a_free_port_has_no_bridge_no_address_and_no_link(self):
         spare = next(n for n in self.probe()["nics"] if n["name"] == SPARE)
@@ -686,6 +697,72 @@ class StorageTaskTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("FAIL - vmbr1 exists", result.stdout)
+
+    def test_the_ready_check_passes_with_the_snippet_and_prints_the_speed_of_each_port(self):
+        self.verified_host(link=True, speed=1000)
+        snippets = self.root / "snippets"
+        snippets.mkdir()
+        (snippets / "k8s-main-user.yaml").write_text("#cloud-config\n")
+
+        result = self.run_tasks(
+            "storage-verify.yml",
+            {
+                "pve_storage_nic": SPARE,
+                "pve_links_cabled": True,
+                "pve_ready_snippet": "k8s-main-user.yaml",
+                "pve_snippet_dir": str(snippets),
+            },
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"PASS - k8s-main-user.yaml is a file in {snippets}", result.stdout)
+        self.assertIn("INFO - enp5s0: link up, negotiated 1000 Mbit/s (the storage port)", result.stdout)
+        self.assertIn("INFO - enp2s0: link up, negotiated 1000 Mbit/s", result.stdout)
+
+    def test_the_ready_check_fails_when_the_snippet_is_missing(self):
+        self.verified_host(link=True, speed=1000)
+        snippets = self.root / "snippets"
+        snippets.mkdir()
+
+        result = self.run_tasks(
+            "storage-verify.yml",
+            {
+                "pve_storage_nic": SPARE,
+                "pve_ready_snippet": "k8s-main-user.yaml",
+                "pve_snippet_dir": str(snippets),
+            },
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"FAIL - k8s-main-user.yaml is a file in {snippets}", result.stdout)
+
+    def test_the_ready_check_fails_when_a_directory_sits_where_the_snippet_goes(self):
+        self.verified_host(link=True, speed=1000)
+        snippets = self.root / "snippets"
+        (snippets / "k8s-main-user.yaml").mkdir(parents=True)
+
+        result = self.run_tasks(
+            "storage-verify.yml",
+            {
+                "pve_storage_nic": SPARE,
+                "pve_ready_snippet": "k8s-main-user.yaml",
+                "pve_snippet_dir": str(snippets),
+            },
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAIL - k8s-main-user.yaml is a file in", result.stdout)
+
+    def test_verify_for_pve_next_adds_no_snippet_or_speed_line(self):
+        self.verified_host(link=True, speed=1000)
+
+        result = self.run_tasks(
+            "storage-verify.yml", {"pve_storage_nic": SPARE, "pve_links_cabled": True}
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("k8s-main-user.yaml", result.stdout)
+        self.assertNotIn("INFO - ", result.stdout)
 
     def test_verify_changes_nothing(self):
         self.verified_host()

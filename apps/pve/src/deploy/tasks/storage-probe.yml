@@ -8,7 +8,7 @@
 - name: Report each physical port
   ansible.builtin.debug:
     msg: >-
-      {{ item.name }}: {{ item.mac | default('no mac') }},
+      {{ item.name }}: {{ item.mac | default('no mac') }}, chip {{ (item.pci_vendor | default('?')) ~ ':' ~ (item.pci_device | default('?')) }},
       link {{ 'up' if item.carrier else ('down' if item.carrier == false else 'unknown') }}{{ ' at ' ~ item.speed_mbps ~ ' Mbit/s' if item.speed_mbps else '' }},
       {{ 'port of ' ~ item.master if item.master else 'in no bridge' }},
       {{ 'address ' ~ item.addresses | join(', ') if item.addresses else 'no address' }}{{ ', configured as a port of ' ~ item.configured_in | join(', ') if item.configured_in else '' }}
