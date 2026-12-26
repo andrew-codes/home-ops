@@ -116,20 +116,19 @@ spec:
         # pve-trim.timer (apps/pve, src/deploy/files/pve-trim.sh) trims the running
         # containers every Sunday and writes this series only for a run in which every
         # container was trimmed. 10 days is one missed week plus slack for the timer's
-        # random delay. The rule is true for a host that wrote the series within the
-        # last 90 days but not within the last 10, so it keeps the host label, does not
-        # depend on the sample's value and cannot fire before the first clean run.
-        # The old host reported as host="pve" and is retired when its guests move to
-        # pve-next. Its series would otherwise go stale and fire this alert for 80 days
-        # after the cutover, so that one host name is left out.
+        # random delay. The rule starts from the hosts that sent their NVMe health
+        # heartbeat 10 days ago, so it also warns for a host that never trimmed cleanly,
+        # gives a new host its first Sunday before that, and drops a retired host on its
+        # own. A host silent for longer leaves this alert too; the alerts for missing
+        # heartbeats and metrics cover it.
         - alert: PVETrimStale
-          expr: last_over_time(pve_trim_last_success_timestamp_seconds{host!="pve"}[90d]) unless last_over_time(pve_trim_last_success_timestamp_seconds[10d])
+          expr: last_over_time(nvme_health_push_timestamp_seconds[1d] offset 10d) unless on (host) last_over_time(pve_trim_last_success_timestamp_seconds[10d])
           for: 30m
           labels:
             severity: warning
           annotations:
             summary: "Proxmox host {{ $labels.host }} has not trimmed its containers for 10 days"
-            description: "The weekly container trim on {{ $labels.host }} has not finished cleanly for 10 days. Without a trim the NVMe drive is never told which blocks are free and starts stalling writes. On the host run `systemctl status pve-trim.timer pve-trim.service` and `journalctl -u pve-trim`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back."
+            description: "The weekly container trim on {{ $labels.host }} has not finished cleanly for 10 days. Without a trim the NVMe drive is never told which blocks are free and starts stalling writes. On the host run `systemctl status pve-trim.timer pve-trim.service` and `journalctl -u pve-trim`, and run `OP_VAULT=home-ops yarn nx run pve:deploy-observability` to put it back, with `PVE_NODE=<its 1Password item>` before it for a node other than pve-next."
             dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
     - name: pve-storage-guard
       rules:

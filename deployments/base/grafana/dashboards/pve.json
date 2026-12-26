@@ -60,7 +60,7 @@
         "multi": true,
         "options": [],
         "refresh": 2,
-        "regex": "/^(?!pve$).+/",
+        "regex": "",
         "sort": 1,
         "skipUrlSync": false
       }
