@@ -18,7 +18,8 @@ everything it makes carries that owner:
   the image goes when the run ends, also from under another run that uses the same name.
 
 A beginning run first removes whatever belongs to a process that has ended. A run that ends removes
-its own. Begin a run before anything makes a temporary folder or looks docker up:
+its own. A read-only Docker server architecture check can run first. Otherwise, begin a run before
+anything makes a temporary folder or looks docker up:
 
     import leftovers                                a Python test module, beside a link to this file
     leftovers.begin()

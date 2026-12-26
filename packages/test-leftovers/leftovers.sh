@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# Source this in a bash test before it makes a temporary folder or uses docker. leftovers.py says what it does.
+# A read-only Docker server architecture check can run first. Otherwise, source this in a bash test
+# before it makes a temporary folder or uses docker. leftovers.py says what it does.
 # The run ends in an EXIT trap: a test that needs one of its own calls end_test_run from it.
 leftovers="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/leftovers.py"
 leftovers_environment="$(python3 -I "$leftovers" begin "$$")" || exit 1
