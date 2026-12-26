@@ -488,7 +488,7 @@ describe("probe", () => {
   })
 
   it.each(["control-before", "guest", "control-after", "verify"])(
-    "fails, and only resumes the service, when %s does",
+    "fails and clears only maintenance when %s fails",
     async (mode) => {
       answers(mode)
 
@@ -501,7 +501,7 @@ describe("probe", () => {
 
   // A failed probe must still say which target Windows reached.
   it("goes on to verify, which names the targets, when Windows reached one", async () => {
-    answers("guest")
+    answers("guest", ["timeout", "open"])
 
     await expect(run()).rejects.toThrow("Isolation is not proven")
 
@@ -509,8 +509,7 @@ describe("probe", () => {
     expect(steps).toContain("probe.py verify")
   })
 
-  // A machine just shown to reach something at home gets no job. Any other failed probe
-  // gives the machine back, so that a passing fault does not stop CI.
+  // Keep the reached-target hold even if a later control or verdict fails.
   it.each(["guest", "control-after", "verify"])(
     "keeps the service held when Windows reached a target, also when %s fails",
     async (mode) => {
@@ -524,7 +523,7 @@ describe("probe", () => {
     },
   )
 
-  it("resumes the service when a failed probe saw no target reached", async () => {
+  it("adds no reached-target hold when the guest observations are unproven", async () => {
     answers("guest", ["timeout", "unproven"])
 
     await expect(run()).rejects.toThrow("Isolation is not proven")

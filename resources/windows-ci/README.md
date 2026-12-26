@@ -137,7 +137,8 @@ OP_VAULT=home-ops yarn nx run resource-windows-ci:probe --inventory=<path to tar
 It passes only when this computer reached every target before and after, Windows reached GitHub and
 the public address, and Windows was blocked from every target. Anything unproven fails. The probe
 starts Windows while the service is held. If Windows reaches a blocked target, the output names
-its number in the file. If the first probe fails for any reason, no runner registers.
+its number in the file and the service stays held. An inconclusive probe clears only its
+maintenance hold. It leaves any isolation hold in place.
 
 ## The clean snapshot
 
