@@ -7,15 +7,19 @@ import path from "node:path"
  * The file that holds the Mac's host key on this computer: one file for each address, so no other
  * host's record is in it.
  */
-const knownHostsFileFor = (ip: string): string => {
-  const file = path.join(homedir(), ".ssh", `mac-runner-${ip}.known_hosts`)
-  // The options travel in ansible_ssh_common_args, which Ansible splits at blanks.
+const knownHostsFileFor = (ip: string): string =>
+  path.join(homedir(), ".ssh", `mac-runner-${ip}.known_hosts`)
+
+/**
+ * Throws when `file` has a blank in its path. Ansible splits the options at blanks, and ssh splits
+ * this path even as one argument, so it would keep and check the key in the file at the first part.
+ */
+const refuseBlank = (file: string): void => {
   if (/\s/.test(file)) {
     throw new Error(
       `The Mac's known hosts file ${file} has a blank in its path, which ssh's options cannot carry.`,
     )
   }
-  return file
 }
 
 /**
@@ -169,6 +173,7 @@ const rememberHostKey = async (
   earlierFile: string,
   sshCommand = "ssh",
 ): Promise<void> => {
+  refuseBlank(file)
   const forget = `After a wipe of the Mac, remove ${file} and the Mac's record in ${earlierFile} (ssh-keygen -R ${ip} -f ${earlierFile}), then run the deploy again.`
   if ((await readIfPresent(file)) !== undefined) {
     if (await holdsKey(ip, file)) return

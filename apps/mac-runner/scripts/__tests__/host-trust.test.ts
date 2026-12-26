@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process"
-import { readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import {
   sshdAvailable,
@@ -7,7 +7,7 @@ import {
   withSshLab,
 } from "../../test-support/ssh-lab"
 import { connectHost } from "../host"
-import { trustArgs } from "../host-trust"
+import { rememberHostKey, trustArgs } from "../host-trust"
 import { runPlaybook } from "../playbook"
 
 // runPlaybook reads its secrets from a pipe only on macOS.
@@ -130,8 +130,8 @@ jest.setTimeout(120_000)
           "HostName 127.0.0.2",
           "Port 1",
           "HostKeyAlias somewhere-else",
-          `UserKnownHostsFile ${path.join(dir, "user_known_hosts")}`,
-          `GlobalKnownHostsFile ${path.join(dir, "global_known_hosts")}`,
+          `UserKnownHostsFile "${path.join(dir, "user_known_hosts")}"`,
+          `GlobalKnownHostsFile "${path.join(dir, "global_known_hosts")}"`,
           `KnownHostsCommand /bin/cat ${path.join(dir, "vouched")}`,
           "StrictHostKeyChecking no",
           "UpdateHostKeys yes",
@@ -329,6 +329,31 @@ jest.setTimeout(120_000)
         await expect(connect(sink)).rejects.toThrow(
           /holds no host key for 127\.0\.0\.1/,
         )
+      },
+    ),
+)
+
+// ssh splits a known hosts path at a blank, so the first sight of the Mac would keep its key in the
+// file at the first part of the path, where no later deploy looks for it.
+;(sshdAvailable ? test : test.skip)(
+  "a known hosts path with a blank stops the deploy before ssh writes the key at the first part of it",
+  () =>
+    withSshLab(
+      "mac-runner-blank-",
+      async ({ dir, keygen, startDaemon, port, me }) => {
+        keygen("hostA")
+        await startDaemon("hostA")
+        await expect(
+          rememberHostKey(
+            `${me}@127.0.0.1`,
+            "127.0.0.1",
+            port,
+            path.join(dir, "Application Support", "known_hosts"),
+            path.join(dir, "earlier_known_hosts"),
+          ),
+        ).rejects.toThrow(/has a blank in its path/)
+        expect(existsSync(path.join(dir, "Application"))).toBe(false)
+        expect(existsSync(path.join(dir, "Application Support"))).toBe(false)
       },
     ),
 )

@@ -75,12 +75,12 @@ const sshLab = async (dir: string, processes: ChildProcess[]) => {
       [
         `Port ${port}`,
         "ListenAddress 127.0.0.1",
-        ...hostKeys.map((hostKey) => `HostKey ${path.join(dir, hostKey)}`),
-        `AuthorizedKeysFile ${path.join(dir, "auth")}`,
+        ...hostKeys.map((hostKey) => `HostKey "${path.join(dir, hostKey)}"`),
+        `AuthorizedKeysFile "${path.join(dir, "auth")}"`,
         "PasswordAuthentication no",
         "UsePAM no",
         "StrictModes no",
-        `PidFile ${path.join(dir, `pid-${hostKeys.join("-")}`)}`,
+        `PidFile "${path.join(dir, `pid-${hostKeys.join("-")}`)}"`,
         "",
       ].join("\n"),
     )
@@ -124,7 +124,7 @@ const sshLab = async (dir: string, processes: ChildProcess[]) => {
       config,
       [
         "Host *",
-        ...[...settings, `User ${me}`, `IdentityAgent ${socket}`].map(
+        ...[...settings, `User ${me}`, `IdentityAgent "${socket}"`].map(
           (line) => `  ${line}`,
         ),
         "",

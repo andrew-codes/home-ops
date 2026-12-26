@@ -7,7 +7,10 @@ ansible_host_key_checking: true
 ansible_ssh_args: -C -o ControlPath=none
 # "yes", so an unknown host fails instead of asking. Only ED25519 keys, the type that
 # gets compared: an entry of another type may have been recorded without a check.
+# The path is quoted twice, for Ansible, which splits these options at blanks, and for ssh,
+# which reads an unquoted path with a blank as two files and trusts the first.
 ansible_ssh_common_args: >-
-  -o StrictHostKeyChecking=yes -o "UserKnownHostsFile={{ known_hosts_file }}" -o HostKeyAlgorithms=ssh-ed25519
+  -o StrictHostKeyChecking=yes -o {{ ('UserKnownHostsFile="' ~ known_hosts_file ~ '"') | quote }}
+  -o HostKeyAlgorithms=ssh-ed25519
 # Overridable so the tests can use a file of their own.
 known_hosts_file: ~/.ssh/known_hosts
