@@ -51,8 +51,10 @@ if [[ -n "$log_folder" ]]; then
     echo "--log-folder must be an absolute folder." >&2
     exit 1
   fi
-  mkdir -p "$log_folder"
-  exec > >(tee -a "$log_folder/deploy.log") 2>&1
+  # The folder and the log are owner-only: the output names the Mac's settings and its accounts. The umask
+  # applies to this subshell and to tee, which creates the log, not to the deploy.
+  (umask 077 && mkdir -p "$log_folder")
+  exec > >(umask 077 && exec tee -a "$log_folder/deploy.log") 2>&1
 fi
 
 # A here-string would put the password in a temporary file; process substitution keeps it in a pipe.

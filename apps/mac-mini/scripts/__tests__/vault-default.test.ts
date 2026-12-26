@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -84,6 +85,11 @@ describe("the 1Password vault the deploy reads", () => {
         "--host=192.0.2.10",
       ])
       expect(result.status).toBe(0)
+      // Owner-only: the folder and the log are not readable by other users.
+      expect(statSync(logFolder).mode & 0o777).toBe(0o700)
+      expect(statSync(path.join(logFolder, "deploy.log")).mode & 0o777).toBe(
+        0o600,
+      )
       const log = readFileSync(path.join(logFolder, "deploy.log"), "utf8")
       expect(log).toContain("vault=home-ops")
       expect(log).toContain(
