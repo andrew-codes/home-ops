@@ -1,0 +1,45 @@
+---
+# The computers dashboard's figures: a systemd timer runs files/infinitary-computers every
+# minute, which asks the running app about its computers and tasks and pushes the numbers to
+# VictoriaMetrics for deployments/base/grafana/dashboards/infinitary-computers.json.
+# Nothing here starts, stops or restarts Infinitary.
+- name: Create the folder of the Infinitary computers sender
+  ansible.builtin.file:
+    path: "{{ infinitary_computers_script | dirname }}"
+    state: directory
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0755"
+
+- name: Install the Infinitary computers sender
+  ansible.builtin.copy:
+    src: infinitary-computers
+    dest: "{{ infinitary_computers_script }}"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0755"
+
+- name: Install the Infinitary computers sender's service
+  ansible.builtin.template:
+    src: infinitary-computers.service.j2
+    dest: "{{ infinitary_computers_unit_dir }}/infinitary-computers.service"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+  register: infinitary_computers_service_unit
+
+- name: Install the Infinitary computers sender's timer
+  ansible.builtin.copy:
+    src: infinitary-computers.timer
+    dest: "{{ infinitary_computers_unit_dir }}/infinitary-computers.timer"
+    owner: "{{ system_file_owner }}"
+    group: "{{ system_file_group }}"
+    mode: "0644"
+  register: infinitary_computers_timer_unit
+
+- name: Enable the Infinitary computers sender's timer
+  ansible.builtin.systemd:
+    name: infinitary-computers.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ infinitary_computers_service_unit is changed or infinitary_computers_timer_unit is changed }}"

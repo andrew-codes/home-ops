@@ -1,0 +1,19 @@
+# Managed by the firstmate-vm deploy (src/deployment/tasks/infinitary-computers.yml). Do not edit by hand.
+[Unit]
+Description=Send Infinitary's computers to VictoriaMetrics
+Documentation=https://smithsimms.atlassian.net/wiki/spaces/HA/overview
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User={{ admin_username }}
+ExecStart={{ infinitary_computers_script }} --push http://{{ observability_host }}:{{ observability_port }}/api/v1/import/prometheus
+# Longer than every request running into its own time limit, so the run can still say which read failed.
+TimeoutStartSec=3min
+# It only asks the app and sends numbers, so it gets no root (no sudo) and writes nothing.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes

@@ -46,6 +46,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "infinitary-computers": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/infinitary-computers.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "verify": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -67,6 +74,7 @@
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale-update.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/kernel-limits.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/infinitary-computers.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null",
           "terraform -chdir=src/provision fmt -check"
         ],

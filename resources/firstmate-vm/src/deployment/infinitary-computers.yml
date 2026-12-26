@@ -1,0 +1,16 @@
+# Installs the sender behind the Infinitary computers dashboard and nothing else. It restarts
+# nothing, so it needs no safe window. Run it with `nx run firstmate-vm:infinitary-computers`;
+# deploy.yml applies the same tasks.
+- name: Send Infinitary's computers to VictoriaMetrics
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+
+  vars_files:
+    - vars/main.yml
+
+  tasks:
+    - name: Infinitary computers sender
+      ansible.builtin.import_tasks: tasks/infinitary-computers.yml

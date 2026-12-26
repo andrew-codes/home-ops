@@ -61,6 +61,9 @@
     - name: Update Infinitary every night
       ansible.builtin.import_tasks: tasks/infinitary-update.yml
 
+    - name: Send Infinitary's computers every minute
+      ansible.builtin.import_tasks: tasks/infinitary-computers.yml
+
     - name: OpenTelemetry Collector for Infinitary's spend
       ansible.builtin.import_tasks: tasks/otel-collector.yml
 

@@ -165,6 +165,9 @@ HEALTHY = {
     "systemctl is-active infinitary-update.timer": {"stdout": "active\n"},
     "systemctl show infinitary-update.timer": {"stdout": "Tue 2026-12-15 23:00:00 EST\n"},
     "systemctl show infinitary-update.service": {"stdout": "success\n"},
+    "systemctl is-enabled infinitary-computers.timer": {"stdout": "enabled\n"},
+    "systemctl is-active infinitary-computers.timer": {"stdout": "active\n"},
+    "systemctl show infinitary-computers.service": {"stdout": "success\n"},
     "infinitary-axi api inf:home-update:status --json": {
         "stdout": json.dumps({
             "channel": "inf:home-update:status",
@@ -282,6 +285,11 @@ class VerifyTests(unittest.TestCase):
         for name in ("infinitary-update", "infinitary-update-needrestart.conf", "infinitary-update.timer"):
             shutil.copy(APP / "src" / "deployment" / "files" / name, self.update / name)
         (self.update / "infinitary-update.service").write_text(self.update_service())
+        self.computers = self.root / "infinitary-computers"
+        self.computers.mkdir()
+        for name in ("infinitary-computers", "infinitary-computers.timer"):
+            shutil.copy(APP / "src" / "deployment" / "files" / name, self.computers / name)
+        (self.computers / "infinitary-computers.service").write_text(self.computers_service())
         self.collector_config = self.root / "otelcol-config.yaml"
         self.collector_config.write_text(self.collector_config_text())
         self.mount = self.root / "mount"
@@ -335,6 +343,17 @@ class VerifyTests(unittest.TestCase):
             "infinitary_update_needrestart_file": str(self.update / "infinitary-update-needrestart.conf"),
         }
         template = (APP / "src" / "deployment" / "templates" / "infinitary-update.service.j2").read_text()
+        return re.sub(r"{{ (\w+) }}", lambda match: values[match.group(1)], template)
+
+    def computers_service(self):
+        """The unit deploy would install, from its template with this test's values."""
+        values = {
+            "admin_username": "dev",
+            "infinitary_computers_script": str(self.computers / "infinitary-computers"),
+            "observability_host": "192.0.2.20",
+            "observability_port": "30080",
+        }
+        template = (APP / "src" / "deployment" / "templates" / "infinitary-computers.service.j2").read_text()
         return re.sub(r"{{ (\w+) }}", lambda match: values[match.group(1)], template)
 
     def collector_config_text(self):
@@ -396,6 +415,8 @@ class VerifyTests(unittest.TestCase):
                     "infinitary_update_script": str(self.update / "infinitary-update"),
                     "infinitary_update_unit_dir": str(self.update),
                     "infinitary_update_needrestart_file": str(self.update / "infinitary-update-needrestart.conf"),
+                    "infinitary_computers_script": str(self.computers / "infinitary-computers"),
+                    "infinitary_computers_unit_dir": str(self.computers),
                     "keyring_unlock_program": str(self.unlock),
                     "keyring_unlock_source": str(self.unlock_source),
                     "gcx_program": str(self.gcx_program),
@@ -908,6 +929,27 @@ class VerifyTests(unittest.TestCase):
         self.profile.write_text("personal\n")
         self.answers["systemctl show infinitary-update.timer"] = {"stdout": "Wed 2027-07-07 23:00:00 EDT\n"}
         self.assertEqual(self.failing(self.run_play()), [])
+
+    # HOO-1002: the computers dashboard goes quiet with no sign on the VM when its sender is not
+    # the repository's, is off or fails.
+    def test_reports_a_computers_sender_file_that_is_not_the_repository_one(self):
+        for name in ("infinitary-computers", "infinitary-computers.timer", "infinitary-computers.service"):
+            with self.subTest(name):
+                file = self.computers / name
+                text = file.read_text()
+                file.write_text(text + "# changed by hand\n")
+                self.only_failure("sender's script, service and timer are installed and current")
+                file.write_text(text)
+
+    def test_reports_a_computers_timer_that_is_off_or_a_send_that_failed(self):
+        for command, answer, check in (
+            ("systemctl is-enabled infinitary-computers.timer", {"stdout": "disabled\n", "rc": 1}, "sender's timer is on"),
+            ("systemctl is-active infinitary-computers.timer", {"stdout": "inactive\n", "rc": 3}, "sender's timer is on"),
+            ("systemctl show infinitary-computers.service", {"stdout": "exit-code\n"}, "last send of Infinitary's computers"),
+        ):
+            with self.subTest(command=command):
+                self.answers = {**HEALTHY, command: answer}
+                self.only_failure(check)
 
     # HOO-522 provider-spend: a Collector that is off, another version or configured by hand would
     # stop the spend reaching Grafana without a sign anywhere but a missing panel.

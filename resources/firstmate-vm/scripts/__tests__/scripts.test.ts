@@ -11,6 +11,7 @@ import deploy from "../deploy"
 import plan from "../plan"
 import provision from "../provision"
 import { canLogin, waitForPort } from "../ssh-probe"
+import infinitaryComputers from "../infinitary-computers"
 import kernelLimits from "../kernel-limits"
 import verify from "../verify"
 
@@ -1193,6 +1194,32 @@ describe("kernel-limits", () => {
     expect(vars).toMatchObject({
       ansible_connection: "ssh",
       admin_username: values["firstmate-vm/username"],
+    })
+    expect(secretVars).toBeUndefined()
+    expect(get.mock.calls.map(([name]) => name).sort()).toEqual([
+      "firstmate-vm/ip",
+      "firstmate-vm/public",
+      "firstmate-vm/username",
+      "k8s/ip",
+    ])
+  })
+})
+
+// HOO-1002: installing the dashboard's sender touches nothing else on the guest and needs no secret.
+describe("infinitary-computers", () => {
+  it("runs only its own playbook on the guest, over ssh, and reads no password or token", async () => {
+    const { api, get } = configurationApi()
+    await infinitaryComputers(api)
+
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
+      .mock.calls[0]
+    expect(playbook).toMatch(/src\/deployment\/infinitary-computers\.yml$/)
+    expect(hosts).toEqual(["10.2.0.182"])
+    expect(vars).toMatchObject({
+      ansible_connection: "ssh",
+      admin_username: values["firstmate-vm/username"],
+      observability_host: values["k8s/ip"],
     })
     expect(secretVars).toBeUndefined()
     expect(get.mock.calls.map(([name]) => name).sort()).toEqual([

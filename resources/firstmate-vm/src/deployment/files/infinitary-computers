@@ -1,0 +1,205 @@
+#!/usr/bin/python3 -I
+"""Sends what Infinitary knows about each computer that runs its work to VictoriaMetrics.
+
+    infinitary-computers --push URL
+        One reading. Exits 0 only when every read worked and the store took the figures.
+
+It makes three reads of the running app with `infinitary-axi api` and no other request:
+computers' load, the device list and the task board. It never starts or changes anything.
+Only numbers, the names of computers and projects, and the id the app gives each paired
+computer leave this script. A figure the app
+does not give is not sent, so an empty panel is never read as 0.
+
+infinitary-computers.timer starts it every minute, see tasks/infinitary-computers.yml.
+dashboards/infinitary-computers.json in deployments/base/grafana reads the series.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+import urllib.request
+
+RESOURCES = ("inf:computers:resources",)
+DEVICES = ("inf:devices:list",)
+BOARD = ("inf:tasks:board", '{"closed":false}')
+
+# The app samples while it is asked, so the first answer can be empty or old. It forgets a
+# reading after 10 seconds, so the second ask has to follow within that.
+SAMPLE_WAIT = 5
+# The label of the computer the first mate lives on, which the app gives no id.
+HOME = "firstmate"
+# A turn is under way. Every other started task waits for something.
+WORKING = ("starting", "running")
+STATES = ("working", "waiting")
+STATUSES = ("open", "active", "done", "dropped")
+
+
+class ReadFailed(Exception):
+    pass
+
+
+def ask(request):
+    """The app's answer to one read."""
+    try:
+        result = subprocess.run(
+            ["infinitary-axi", "api", *request, "--json"], capture_output=True, text=True, timeout=30
+        )
+        if result.returncode == 0:
+            return json.loads(result.stdout)["value"]
+        said = ((result.stdout + result.stderr).strip() or f"exit {result.returncode}").splitlines()[0]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
+        said = str(error)
+    raise ReadFailed(f"{request[0]}: {said}")
+
+
+def computer_id(value):
+    return HOME if value is None else value
+
+
+def load_figures(reading):
+    """One computer's load, from a reading the app calls fresh. An unknown reading has no figures."""
+    if reading["status"] == "unknown":
+        return
+    if reading["status"] != "fresh":
+        raise ValueError(f"a reading has the unknown status {reading['status']!r}")
+    observation = reading["observation"]
+    yield "cpu_used_ratio", 1 - observation["cpu"]["idleFraction"]
+    yield "cpus", observation["cpu"]["logicalCpus"]
+    yield "memory_total_bytes", observation["memory"]["totalBytes"]
+    if "memoryUsedBytes" in reading:
+        yield "memory_used_bytes", reading["memoryUsedBytes"]
+    for disk in reading.get("disks", []):
+        if disk.get("startup"):
+            yield "disk_total_bytes", disk["totalBytes"]
+            yield "disk_used_bytes", disk["totalBytes"] - disk["freeBytes"]
+
+
+def reach_figures(ident, device, now):
+    if ident == HOME:
+        # The app answered from there just now.
+        yield "in_reach", 1
+        yield "last_seen_timestamp_seconds", now
+        return
+    in_reach = device["inReach"]
+    yield "in_reach", int(in_reach)
+    if in_reach:
+        yield "last_seen_timestamp_seconds", now
+    elif "seenAt" in device:
+        yield "last_seen_timestamp_seconds", device["seenAt"] / 1000
+
+
+def task_counts(board):
+    """Started, unfinished tasks by computer: `{computer id: {project: {state: count}}}`,
+    and the name the board gives each computer. A board this cannot read raises, so a
+    renamed field is not counted as no tasks."""
+    projects = {project["id"]: project["name"] for project in board["projects"]}
+    counts, places = {}, {}
+    for task in board["tasks"]:
+        if task["status"] not in STATUSES:
+            raise ValueError(f"a task has the unknown status {task['status']!r}")
+        if task["status"] != "active":
+            continue
+        # A crewmate's task always says where it runs, null on the first mate's computer.
+        where = task["executionDeviceId"] if task["kind"] == "work" else task.get("executionDeviceId")
+        ident = computer_id(where)
+        if "place" in task:
+            places[ident] = task["place"]["name"]
+        states = counts.setdefault(ident, {}).setdefault(projects[task["projectId"]], dict.fromkeys(STATES, 0))
+        states["working" if task["activity"] in WORKING else "waiting"] += 1
+    return counts, places
+
+
+def line(name, labels, value, stamp):
+    quoted = ",".join(
+        '{}="{}"'.format(key, str(text).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n"))
+        for key, text in labels.items()
+    )
+    return f"{name}{{{quoted}}} {value} {stamp}"
+
+
+def collect(wait=time.sleep, now=time.time):
+    """The lines to push and why anything could not be read. Without the list of computers
+    there are no lines."""
+    problems = []
+
+    def read(request, parse):
+        """What `parse` makes of one read's answer, or None when the app gave none or one of another shape."""
+        try:
+            return parse(ask(request))
+        except ReadFailed as error:
+            problems.append(str(error))
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            problems.append(f"{request[0]}: unexpected answer: {error!r}")
+        return None
+
+    def computers_of(answer):
+        return {
+            computer_id(c["computerId"]): (c["label"], list(load_figures(c["reading"]))) for c in answer["computers"]
+        }
+
+    computers = read(RESOURCES, computers_of)
+    if computers is not None:
+        wait(SAMPLE_WAIT)
+        computers = read(RESOURCES, computers_of)
+    if computers is None:
+        return [], problems
+    seconds = now()
+
+    def reach_of(answer):
+        known = {device["id"]: device for device in answer}
+        # Every computer but the first mate's own is a paired device that says whether it is in reach.
+        return {
+            ident: list(reach_figures(ident, None if ident == HOME else known[ident], seconds))
+            for ident in computers
+        }
+
+    reach = read(DEVICES, reach_of)
+    tasks = read(BOARD, task_counts)
+    counts, places = tasks or ({}, {})
+    # A task can sit on a computer that was removed. It still counts, under that computer.
+    for ident in counts:
+        computers.setdefault(ident, (places.get(ident, ident), []))
+
+    stamp = int(seconds * 1000)
+    lines = []
+    for ident, (label, figures) in computers.items():
+        labels = {"computer": label, "computer_id": ident}
+        figures = figures + (reach or {}).get(ident, [])
+        lines += [line(f"infinitary_computer_{name}", labels, value, stamp) for name, value in figures]
+        if tasks is None:
+            continue
+        # A computer with no started task says 0, with no project to name.
+        for project, states in counts.get(ident, {None: dict.fromkeys(STATES, 0)}).items():
+            named = labels if project is None else {**labels, "project": project}
+            lines += [
+                line("infinitary_computer_tasks", {**named, "state": state}, count, stamp)
+                for state, count in states.items()
+            ]
+    if not problems:
+        lines.append(f"infinitary_computers_last_success_timestamp_seconds {int(seconds)} {stamp}")
+    return lines, problems
+
+
+def push(url, lines):
+    body = "".join(f"{text}\n" for text in lines).encode()
+    urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST"), timeout=15).close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--push", required=True)
+    url = parser.parse_args().push
+    lines, problems = collect()
+    if lines:
+        try:
+            push(url, lines)
+        except OSError as error:
+            problems.append(f"could not push: {error}")
+    if problems:
+        sys.exit("\n".join(f"error: {problem}" for problem in problems))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1500 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "description": "Every computer that runs Infinitary work, firstmate included: load, reach, projects and tasks. A sender on firstmate-vm (resources/firstmate-vm, files/infinitary-computers) reads the Infinitary app once a minute and writes infinitary_computer_* to VictoriaMetrics, all samples of one reading with one timestamp. The panels show only the newest reading's series, so a renamed computer or a task that moved is not counted twice. A figure the app does not have is not sent.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": ["infinitary"],
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "refresh": 1,
+        "regex": "/^(?!victoriametrics-cost$).*/",
+        "skipUrlSync": false
+      },
+      {
+        "name": "computer",
+        "label": "Computer",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(infinitary_computer_in_reach, computer)",
+        "query": {
+          "query": "label_values(infinitary_computer_in_reach, computer)",
+          "refId": "computer"
+        },
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "current": {},
+        "options": [],
+        "refresh": 2,
+        "regex": "",
+        "sort": 1
+      }
+    ]
+  },
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Infinitary computers",
+  "uid": "infinitary-computers",
+  "version": 1,
+  "weekStart": "",
+  "panels": [
+    {
+      "type": "row",
+      "title": "Now",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1
+    },
+    {
+      "type": "stat",
+      "title": "In reach",
+      "description": "Computers that run Infinitary work and can be reached, firstmate included.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum((last_over_time(infinitary_computer_in_reach{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_in_reach{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "orientation": "auto"
+      },
+      "id": 2
+    },
+    {
+      "type": "stat",
+      "title": "Out of reach",
+      "description": "Computers that run work and cannot be reached now. Asleep and off the network look the same.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(1 - (last_over_time(infinitary_computer_in_reach{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_in_reach{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "orientation": "auto"
+      },
+      "id": 3
+    },
+    {
+      "type": "stat",
+      "title": "Tasks working",
+      "description": "Started tasks with a turn starting or running.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum((last_over_time(infinitary_computer_tasks{computer=~\"$computer\",state=\"working\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\",state=\"working\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "orientation": "auto"
+      },
+      "id": 4
+    },
+    {
+      "type": "stat",
+      "title": "Tasks waiting",
+      "description": "Every other started, unfinished task, whatever it waits for.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum((last_over_time(infinitary_computer_tasks{computer=~\"$computer\",state=\"waiting\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\",state=\"waiting\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "orientation": "auto"
+      },
+      "id": 5
+    },
+    {
+      "type": "stat",
+      "title": "Projects",
+      "description": "Projects with at least one started, unfinished task on the computers shown.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count(count by (project) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\",project!=\"\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\",project!=\"\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))) > 0)) or (0 * sum((last_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m])))))))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "orientation": "auto"
+      },
+      "id": 6
+    },
+    {
+      "type": "stat",
+      "title": "Last update",
+      "description": "Time since every read from Infinitary last worked. Orange from 2 minutes, red from 3.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "time() - max(last_over_time(infinitary_computers_last_success_timestamp_seconds[30d]))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 120
+              },
+              {
+                "color": "red",
+                "value": 180
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": ["lastNotNull"],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "orientation": "auto"
+      },
+      "id": 7
+    },
+    {
+      "type": "table",
+      "title": "Computers",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "One row per computer from the newest reading. A blank cell is a figure Infinitary did not have, such as the load of a computer out of reach. CPU is one moment each minute.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) ((last_over_time(infinitary_computer_in_reach{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_in_reach{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) (1000 * (last_over_time(infinitary_computer_last_seen_timestamp_seconds{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_last_seen_timestamp_seconds{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "B",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) (100 * (last_over_time(infinitary_computer_cpu_used_ratio{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_cpu_used_ratio{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "C",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) ((last_over_time(infinitary_computer_cpus{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_cpus{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "D",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) (100 * (last_over_time(infinitary_computer_memory_used_bytes{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_memory_used_bytes{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))) / (last_over_time(infinitary_computer_memory_total_bytes{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_memory_total_bytes{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "E",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) ((last_over_time(infinitary_computer_memory_total_bytes{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_memory_total_bytes{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "F",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) (100 * (last_over_time(infinitary_computer_disk_used_bytes{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_disk_used_bytes{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))) / (last_over_time(infinitary_computer_disk_total_bytes{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_disk_total_bytes{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "G",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) ((last_over_time(infinitary_computer_disk_total_bytes{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_disk_total_bytes{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "H",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count by (computer, computer_id) (sum by (computer, computer_id, project) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\",project!=\"\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\",project!=\"\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m])))))) > 0) or 0 * sum by (computer, computer_id) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "I",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (computer, computer_id) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\",state=\"working\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\",state=\"working\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "J",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (computer, computer_id) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\",state=\"waiting\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\",state=\"waiting\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m]))))))",
+          "refId": "K",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "computer_id": true
+            },
+            "indexByName": {
+              "computer": 0,
+              "Value #A": 1,
+              "Value #B": 2,
+              "Value #C": 3,
+              "Value #D": 4,
+              "Value #E": 5,
+              "Value #F": 6,
+              "Value #G": 7,
+              "Value #H": 8,
+              "Value #I": 9,
+              "Value #J": 10,
+              "Value #K": 11
+            },
+            "renameByName": {
+              "computer": "Computer",
+              "Value #A": "Reach",
+              "Value #B": "Last seen",
+              "Value #C": "CPU",
+              "Value #D": "CPUs",
+              "Value #E": "Memory",
+              "Value #F": "Memory size",
+              "Value #G": "Startup disk",
+              "Value #H": "Disk size",
+              "Value #I": "Projects",
+              "Value #J": "Working",
+              "Value #K": "Waiting"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Computer"
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "minWidth": 60
+          },
+          "noValue": "-"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Computer"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last seen"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPUs"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Projects"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Working"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Waiting"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Reach"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "In reach",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "0": {
+                        "text": "Out of reach",
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last seen"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeFromNow"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 80
+                    },
+                    {
+                      "color": "red",
+                      "value": 90
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Memory"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 80
+                    },
+                    {
+                      "color": "red",
+                      "value": 90
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Startup disk"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 80
+                    },
+                    {
+                      "color": "red",
+                      "value": 90
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Memory size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Disk size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decbytes"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "id": 8
+    },
+    {
+      "type": "row",
+      "title": "Over time",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      },
+      "id": 9
+    },
+    {
+      "type": "timeseries",
+      "title": "CPU",
+      "description": "Share of each computer's processors in use, read once a minute. A short spike can fall between two readings. A line stops while a computer is out of reach.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "interval": "1m",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) (100 * (last_over_time(infinitary_computer_cpu_used_ratio{computer=~\"$computer\"}[90s]) and (tlast_over_time(infinitary_computer_cpu_used_ratio{computer=~\"$computer\"}[90s]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[90s]))))))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{computer}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic-by-name"
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 10
+    },
+    {
+      "type": "timeseries",
+      "title": "Memory",
+      "description": "Share of installed memory in use, as Infinitary counts it.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "interval": "1m",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) (100 * (last_over_time(infinitary_computer_memory_used_bytes{computer=~\"$computer\"}[90s]) and (tlast_over_time(infinitary_computer_memory_used_bytes{computer=~\"$computer\"}[90s]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[90s]))))) / (last_over_time(infinitary_computer_memory_total_bytes{computer=~\"$computer\"}[90s]) and (tlast_over_time(infinitary_computer_memory_total_bytes{computer=~\"$computer\"}[90s]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[90s]))))))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{computer}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic-by-name"
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 11
+    },
+    {
+      "type": "timeseries",
+      "title": "Startup disk",
+      "description": "Share of the startup disk in use, the one that holds working copies.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "interval": "1m",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (computer, computer_id) (100 * (last_over_time(infinitary_computer_disk_used_bytes{computer=~\"$computer\"}[90s]) and (tlast_over_time(infinitary_computer_disk_used_bytes{computer=~\"$computer\"}[90s]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[90s]))))) / (last_over_time(infinitary_computer_disk_total_bytes{computer=~\"$computer\"}[90s]) and (tlast_over_time(infinitary_computer_disk_total_bytes{computer=~\"$computer\"}[90s]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[90s]))))))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{computer}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "palette-classic-by-name"
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 12
+    },
+    {
+      "type": "timeseries",
+      "title": "Tasks by computer",
+      "description": "Started, unfinished tasks on each computer, working and waiting together.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "interval": "1m",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (computer) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[90s]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[90s]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[90s]))))))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{computer}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "palette-classic-by-name"
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 40,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 13
+    },
+    {
+      "type": "row",
+      "title": "Projects and tasks",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "id": 14
+    },
+    {
+      "type": "table",
+      "title": "Tasks by project and computer",
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 31
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "Started, unfinished tasks, working and waiting together. Each counts once, on the computer it runs on.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "label_replace(sum by (project, computer) ((last_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) and (tlast_over_time(infinitary_computer_tasks{computer=~\"$computer\"}[10m]) == scalar(max(tlast_over_time({__name__=~\"infinitary_computer_.+\"}[10m])))))), \"project\", \"__none__\", \"project\", \"^$\")",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "computer",
+            "rowField": "project",
+            "valueField": "Value",
+            "emptyValue": "null"
+          }
+        },
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "exclude",
+            "match": "any",
+            "filters": [
+              {
+                "fieldName": "project\\computer",
+                "config": {
+                  "id": "regex",
+                  "options": {
+                    "value": "^__none__$"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "calculateField",
+          "options": {
+            "mode": "reduceRow",
+            "reduce": {
+              "reducer": "sum"
+            },
+            "alias": "Total"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "renameByName": {
+              "project\\computer": "Project"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Total",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(?!Project$|Total$).*/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "transparent",
+                      "value": null
+                    },
+                    {
+                      "color": "rgba(87,148,242,0.2)",
+                      "value": 1
+                    },
+                    {
+                      "color": "rgba(87,148,242,0.3)",
+                      "value": 3
+                    },
+                    {
+                      "color": "rgba(87,148,242,0.4)",
+                      "value": 5
+                    },
+                    {
+                      "color": "rgba(87,148,242,0.55)",
+                      "value": 9
+                    },
+                    {
+                      "color": "rgba(87,148,242,0.66)",
+                      "value": 13
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "id": 15
+    }
+  ]
+}

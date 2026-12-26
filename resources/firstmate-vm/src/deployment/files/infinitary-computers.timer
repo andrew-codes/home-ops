@@ -1,0 +1,10 @@
+# Managed by the firstmate-vm deploy (src/deployment/tasks/infinitary-computers.yml). Do not edit by hand.
+[Unit]
+Description=Send Infinitary's computers to VictoriaMetrics every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
