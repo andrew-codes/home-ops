@@ -37,6 +37,20 @@
         "cwd": "{projectRoot}"
       }
     },
+    "test/ci-part": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["^prepare", "prepare"],
+      "options": {
+        "parallel": false,
+        "cwd": "{projectRoot}"
+      },
+      "configurations": {
+        "1": { "commands": ["python3 ../../scripts/bin/ci-test-parts.py pve 1"] },
+        "2": { "commands": ["python3 ../../scripts/bin/ci-test-parts.py pve 2"] },
+        "3": { "commands": ["python3 ../../scripts/bin/ci-test-parts.py pve 3"] },
+        "4": { "commands": ["python3 ../../scripts/bin/ci-test-parts.py pve 4", "jest", "bash scripts/test-rules.sh"] }
+      }
+    },
     "deploy": {
       "executor": "@ha/nx-executors:invoke",
       "options": {

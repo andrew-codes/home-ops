@@ -5,8 +5,6 @@
 # gives Dependabot's runs no Actions secrets, and its login contains brackets, which a Docker
 # image name cannot hold. The tests run in the reusable workflow tests.yml, which the three
 # callers share. Needs docker and jq.
-#
-#   scripts/tests/dependabot-pull-request.test.sh [pull request workflow] [reusable tests workflow]
 
 set -uo pipefail
 
@@ -14,6 +12,7 @@ TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKFLOWS="$TESTS_DIR/../../.github/workflows"
 WORKFLOW="${1:-$WORKFLOWS/pull-request-master.yml}"
 TESTS_WORKFLOW="${2:-$WORKFLOWS/tests.yml}"
+NODE_SETUP="${3:-$WORKFLOWS/../actions/test-node-setup/action.yml}"
 . "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
 # Pinned as in apps/alerting/scripts/test-rules.sh, so a developer machine and CI parse alike.
 yq_image="mikefarah/yq:4.54.3"
@@ -26,6 +25,7 @@ read_yaml() { # file
 }
 json="$(read_yaml "$WORKFLOW")" || exit 1
 tests_json="$(read_yaml "$TESTS_WORKFLOW")" || exit 1
+setup_json="$(read_yaml "$NODE_SETUP")" || exit 1
 main_json="$(read_yaml "$WORKFLOWS/commit-main.yml")" || exit 1
 all_json="$(read_yaml "$WORKFLOWS/deploy-all.yml")" || exit 1
 
@@ -69,8 +69,24 @@ check "Verify PR - Tests fails unless the tests job succeeded" "success" \
   '.jobs.run_tests.steps[0] | select(.run == "[ \"$TESTS\" = success ]") | .env.TESTS | select(. == "${{ needs.tests.result }}") | "success"'
 check "the only job in tests.yml with an if is the last one, and its if is always()" "verify always()" \
   '[.jobs | to_entries[] | select(.value | has("if")) | "\(.key) \(.value.if)"] | join(",")' tests_json
-check "the last job in tests.yml waits for every other job" "firstmate_vm other pve_windows_dev" \
+check "the final gate waits for each of the twelve test parts" "firstmate_vm_1 firstmate_vm_2 firstmate_vm_3 firstmate_vm_4 mac_runner other_1 other_2 pve_1 pve_2 pve_3 pve_4 windows_ci" \
   '[.jobs.verify.needs[]] | sort | join(" ")' tests_json
+check "the final gate waits for every job in the reusable workflow" "true" \
+  '([.jobs | keys[] | select(. != "verify")] | sort) == (.jobs.verify.needs | sort)' tests_json
+check "the final gate receives and checks each job result" "true" \
+  '(.jobs.verify.needs) as $jobs | ([.jobs.verify.steps[] | select(.name == "Fail unless every test job succeeded")][0]) as $step | (reduce $jobs[] as $job ({}; . + {($job | ascii_upcase): "${{ needs.\($job).result }}"})) as $env | ($step.env == $env and $step.run == ("python3 scripts/bin/ci-test-parts.py gate " + ([$jobs[] | "\"$\(ascii_upcase)\""] | join(" "))))' tests_json
+check "the final gate runs without a condition or an error override" "none none" \
+  '[.jobs.verify.steps[] | select(.name == "Fail unless every test job succeeded") | (if has("if") then "if" else "none" end), (if has("continue-on-error") then "coe" else "none" end)] | join(" ")' tests_json
+check "each pve part runs its own Nx configuration" "true" \
+  '[range(1;5) as $i | .jobs["pve_" + ($i|tostring)].steps[] | select(.name == ("Run pve part " + ($i|tostring) + " tests")) | .run | contains("yarn nx run pve:test/ci-part:" + ($i|tostring))] == [true,true,true,true]' tests_json
+check "each firstmate-vm part runs its own Python selection" "true" \
+  '[range(1;5) as $i | .jobs["firstmate_vm_" + ($i|tostring)].steps[] | select(.name == "Run firstmate-vm Python tests") | .run == ("python3 tests/ci_parts.py --part " + (($i-1)|tostring) + " --parts 4 --processes 4")] == [true,true,true,true]' tests_json
+check "test jobs and test steps do not forgive failures" "0" \
+  '[.jobs | to_entries[] | select(.key != "verify") | (.value | select(has("continue-on-error"))), (.value.steps[] | select((.name // "") | test("^Run .* tests$")) | select(has("continue-on-error")))] | length' tests_json
+check "all eight Node jobs use the shared test setup" "8" \
+  '[.jobs[].steps[] | select(.uses == "./.github/actions/test-node-setup")] | length' tests_json
+check "the shared test setup enables the Docker cache, Node and Yarn" "./.github/actions/docker-hub-cache actions/setup-node@v4 corepack enable yarn" \
+  '[(.runs.steps[] | select(.name == "Use the Docker Hub cache") | .uses), (.runs.steps[] | select(.name == "Use Node.js") | .uses), (.runs.steps[] | select(.name == "Use Yarn") | .run), (.runs.steps[] | select(.name == "Install deps") | .run)] | join(" ")' setup_json
 check "the test jobs run on hosted runners" "0" \
   '[.jobs | to_entries[] | select(.value."runs-on" != "ubuntu-latest")] | length' tests_json
 
@@ -81,9 +97,9 @@ check "Verify PR - Tests cannot be skipped or forgiven" "none none none" \
     (.jobs.run_tests | if has("continue-on-error") then "coe" else "none" end)] | join(" ")'
 
 # A step-level `if` on a test step, or on the package step, would skip it for Dependabot.
-check "the test steps stay enabled for every actor" "3" \
+check "the test steps stay enabled for every actor" "12" \
   '[.jobs[].steps[] | select((.name // "") | test("^Run .* tests$")) | select(has("if") | not)] | length' tests_json
-check "no step in tests.yml has an if but Coverage" "Coverage" \
+check "no step in tests.yml has an if but Coverage" "Coverage,Coverage" \
   '[.jobs[].steps[] | select(has("if")) | .name] | join(",")' tests_json
 check "Compile affected apps stays enabled for every actor" "1" \
   '[.jobs[].steps[]? | select(.name == "Compile affected apps") | select(has("if") | not)] | length'
@@ -91,8 +107,8 @@ check "Compile affected apps stays enabled for every actor" "1" \
 # GitHub's default step condition is success(); always() keeps Coverage running after a
 # failed test step for a person, and the actor test drops it for dependabot[bot].
 check "Coverage runs after failed tests, except for dependabot[bot]" \
-  "always() && github.actor != 'dependabot[bot]'" \
-  '[.jobs.other.steps[] | select(.name == "Coverage") | .if] | .[0] // "missing"' tests_json
+  "always() && github.actor != 'dependabot[bot]',always() && github.actor != 'dependabot[bot]'" \
+  '[.jobs.other_1.steps[], .jobs.other_2.steps[] | select(.name == "Coverage") | .if] | join(",")' tests_json
 
 # The package step names images ghcr.io/<GITHUB_USERNAME>/<app>; the actor is not valid there.
 check "the package step names images after the repository owner" \
@@ -107,9 +123,9 @@ uses='[.. | strings | scan("\\$\\{\\{.*?\\}\\}"; "s")
       | gsub("secrets\\.CODE_COV_TOKEN(?![A-Za-z0-9_-])"; "CODECOV_REF")
       | scan("secrets|CODECOV_REF"; "i")] | join(",")'
 check "the only Actions secret in tests.yml is the Coverage step's Codecov token" \
-  "CODECOV_REF CODECOV_TOKEN" \
-  "[($uses), ([.jobs.other.steps[] | select(.name == \"Coverage\") | .env | to_entries[]
-      | select(.value == \"\${{ secrets.CODE_COV_TOKEN }}\") | .key] | .[0] // \"missing\")] | join(\" \")" tests_json
+  "CODECOV_REF,CODECOV_REF CODECOV_TOKEN CODECOV_TOKEN" \
+  "[($uses), ([.jobs.other_1.steps[], .jobs.other_2.steps[] | select(.name == \"Coverage\") | .env | to_entries[]
+      | select(.value == \"\${{ secrets.CODE_COV_TOKEN }}\") | .key] | join(\" \"))] | join(\" \")" tests_json
 check "the pull request workflow names no secret and passes them to tests.yml" " inherit" \
   "[($uses), (.jobs.tests.secrets // \"missing\")] | join(\" \")"
 
