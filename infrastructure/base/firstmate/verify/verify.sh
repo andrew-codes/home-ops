@@ -33,8 +33,11 @@ if [ -z "${FM_KEEP:-}" ]; then
   . "$here/../../../../packages/test-leftovers/leftovers.sh"
   # kind's usual network is shared by every cluster, and this run removes the networks it makes.
   export KIND_EXPERIMENTAL_DOCKER_NETWORK=$cluster
+  work=$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")
+else
+  # A kept run skips the helper, so TMPDIR may be unset.
+  work=$(mktemp -d)
 fi
-work=$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")
 export KUBECONFIG=$work/admin.kubeconfig
 fm_kubeconfig=$work/firstmate.kubeconfig
 if [ -n "${FM_KEEP:-}" ]; then
