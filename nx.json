@@ -39,35 +39,22 @@
       }
     ],
     "clean/deploy": {
-      "dependsOn": [
-        "^prepare",
-        "prepare",
-        "^clean/deploy",
-        "^clean/provision",
-        "clean/provision"
-      ]
+      "dependsOn": ["^prepare", "prepare", "clean/provision"]
     },
     "compile": {
       "dependsOn": ["^prepare", "prepare", "^generate", "generate", "^compile"]
     },
     "deploy": {
-      "dependsOn": ["^prepare", "prepare", "compile", "^deploy", "publish"]
+      "dependsOn": ["^prepare", "prepare", "compile", "publish"]
     },
     "package": {
       "dependsOn": ["^prepare", "prepare", "compile"]
     },
     "publish": {
-      "dependsOn": [
-        "^prepare",
-        "prepare",
-        "^package",
-        "package",
-        "^publish",
-        "^deploy"
-      ]
+      "dependsOn": ["^prepare", "prepare", "^package", "package"]
     },
     "provision": {
-      "dependsOn": ["^prepare", "prepare", "^provision", "^deploy"]
+      "dependsOn": ["^prepare", "prepare"]
     },
     "generate": {
       "dependsOn": ["^prepare", "prepare", "^generate"]

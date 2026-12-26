@@ -6,6 +6,7 @@
   "targets": {
     "test": {
       "executor": "nx:run-commands",
+      "dependsOn": ["^prepare", "prepare", "test/task-graph"],
       "inputs": [
         "{projectRoot}/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
@@ -28,6 +29,14 @@
       ],
       "options": {
         "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/remodel-gallery-layout.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh && ./tests/invoke-builds-executors-first.test.mjs && ./tests/lint-ansible-input.test.sh && ./tests/home-assistant-restore-check.test.sh",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "test/task-graph": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node --test ./tests/isolated-operations.test.mjs",
         "cwd": "{projectRoot}"
       }
     }
