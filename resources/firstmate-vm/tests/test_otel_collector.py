@@ -32,6 +32,7 @@ import urllib.request
 import uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "fixtures"))
+import docker_platform  # noqa: E402
 import infinitary_usage as usage  # noqa: E402
 import leftovers  # noqa: E402
 
@@ -52,6 +53,9 @@ VARS = {
     for name, value in re.findall(r"(?m)^(otelcol_\w+): (.+)$", (DEPLOYMENT / "vars" / "main.yml").read_text())
 }
 CACHE = pathlib.Path(leftovers.shared_folder()) / "firstmate-vm-tests"
+# The deployment pins the amd64 package, the firstmate VM's. A Docker server of another architecture
+# runs the same release's package for its own, checked against the .deb.sha256 the release publishes.
+OTHER_PACKAGE_SHA256 = {"arm64": "ad0588e2234122f28447cf8c7c536e618f88b06140fbe7b815cefad452a7b598"}
 DAY = 86400
 _vmsingle = VMSINGLE.read_text()
 CLUSTER_STORE = {
@@ -109,19 +113,27 @@ def collector_binary(into):
     package = into / collector_package().name
     shutil.copyfile(collector_package(), package)
     found = hashlib.sha256(package.read_bytes()).hexdigest()
-    if found != VARS["otelcol_deb_sha256"]:
-        raise AssertionError(f"the package is {found}, not the pinned {VARS['otelcol_deb_sha256']}")
+    if found != collector_sha256():
+        raise AssertionError(f"the package is {found}, not the pinned {collector_sha256()}")
     # As the test user, so that the unpacked files can be removed without root.
     docker("run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--volume", f"{into}:/work", UBUNTU, "dpkg-deb", "-x", f"/work/{package.name}", "/work/unpacked")
     return into / "unpacked" / "usr" / "bin" / "otelcol-contrib"
 
 
+def collector_sha256():
+    arch = docker_platform.arch()
+    return VARS["otelcol_deb_sha256"] if arch == "amd64" else OTHER_PACKAGE_SHA256[arch]
+
+
 def collector_package():
-    """The pinned package's path in the shared cache, downloaded once and checked against the pin."""
+    """The pinned release's package for the Docker server's architecture, downloaded once into the shared cache.
+
+    Whoever reads it checks it against collector_sha256()."""
     CACHE.mkdir(exist_ok=True)
-    shared = CACHE / f"otelcol-contrib_{VARS['otelcol_version']}_linux_amd64.deb"
+    arch = docker_platform.arch()
+    shared = CACHE / f"otelcol-contrib_{VARS['otelcol_version']}_linux_{arch}.deb"
     if not shared.exists():
-        url = VARS["otelcol_deb_url"].replace("{{ otelcol_version }}", VARS["otelcol_version"])
+        url = VARS["otelcol_deb_url"].replace("{{ otelcol_version }}", VARS["otelcol_version"]).replace("_linux_amd64.deb", f"_linux_{arch}.deb")
         with urllib.request.urlopen(url, timeout=300) as answer:
             partial = pathlib.Path(tempfile.mkdtemp()) / shared.name
             partial.write_bytes(answer.read())
@@ -625,8 +637,8 @@ class AtMostOnceTests(unittest.TestCase):
         self.assertEqual(sum(float(v) for _, v in series["values"]), 5.0)
 
 
-# The tag names the platform: the pinned package is amd64, and an arm64 image under the old tag would be reused.
-GUEST_IMAGE = "firstmate-vm-tests-ansible:ubuntu-24.04-amd64"
+# The tag names the platform, so that an image of the other architecture under the same tag is never reused.
+GUEST_IMAGE = "firstmate-vm-tests-ansible:ubuntu-24.04-{arch}"
 
 
 @unittest.skipUnless(docker_usable(), "docker is needed")
@@ -638,21 +650,24 @@ class PackageInstallInGuestTests(unittest.TestCase):
     stand-in; the pinned package, its conffile handling and its binary are the real ones."""
 
     def test_the_pinned_package_installs_over_the_config_and_a_newer_one_that_rejects_it_is_stopped(self):
-        # The pinned package is amd64, which dpkg refuses in an arm64 guest, the default on Apple silicon.
-        if docker("image", "inspect", GUEST_IMAGE, check=False).returncode != 0:
+        # dpkg refuses a package of another architecture, so the guest has the package's: amd64 on CI, as on the VM.
+        arch = docker_platform.arch()
+        image = GUEST_IMAGE.format(arch=arch)
+        if docker("image", "inspect", image, check=False).returncode != 0:
             docker(
-                "build", "--platform", "linux/amd64", "--label", leftovers.KEPT, "--tag", GUEST_IMAGE, "-",
+                "build", "--platform", f"linux/{arch}", "--label", leftovers.KEPT, "--tag", image, "-",
                 timeout=900,
                 stdin=f"FROM {UBUNTU}\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "
                 "ansible-core python3-apt ca-certificates && rm -rf /var/lib/apt/lists/*\n",
             )
         with tempfile.TemporaryDirectory(prefix="otelcol-guest-") as folder:
-            package = pathlib.Path(folder) / f"otelcol-contrib_{VARS['otelcol_version']}_linux_amd64.deb"
+            package = pathlib.Path(folder) / collector_package().name
             shutil.copyfile(collector_package(), package)
             done = docker(
-                "run", "--rm", "--platform", "linux/amd64", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{folder}:/pkg:ro",
+                "run", "--rm", "--platform", f"linux/{arch}", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{folder}:/pkg:ro",
                 "--env", "FIRSTMATE_TEST_GUEST=1", "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", f"FIRSTMATE_TEST_DEB=file:///pkg/{package.name}",
-                "--workdir", "/repo/resources/firstmate-vm/tests", GUEST_IMAGE,
+                "--env", f"FIRSTMATE_TEST_DEB_SHA256={collector_sha256()}",
+                "--workdir", "/repo/resources/firstmate-vm/tests", image,
                 "python3", "-m", "unittest", "test_deploy.OtelCollectorPackageGuestTests", "-v",
                 check=False, timeout=900,
             )
