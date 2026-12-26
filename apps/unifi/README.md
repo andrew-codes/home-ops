@@ -1,6 +1,6 @@
 # UniFi storage VLAN, CI network and node addresses
 
-Creates the storage VLAN on the UDM and puts the two ports of the storage link into it. The storage link is the 10G NAS NIC 2 and the spare pve-next port, which carry iSCSI between TrueNAS and the `k8s-main` VM so that nothing else shares that network. The whole design is in [the storage network plan](#where-this-fits); this project is only the UniFi part.
+Creates the storage VLAN on the UDM and puts the ports of the storage link into it. The storage link has three ends: the 10G NAS NIC 2, the spare pve-next port and the spare pve-node-2 port, which carry iSCSI between TrueNAS and the `k8s-main` VM so that nothing else shares that network. The whole design is in [the storage network plan](#where-this-fits); this project is only the UniFi part.
 
 It also builds the [CI network](#ci-network) for the two CI VMs.
 
@@ -12,7 +12,7 @@ It runs on the captain's machine with his own UniFi login. No agent runs it.
 | ------------------------------------------- | --------------------------------------------------------------------------------- |
 | Network `Storage`                           | VLAN 20, purpose `vlan-only`: layer 2 only, no gateway, no DHCP, no firewall zone |
 | Port profile `Storage access`               | `Storage` as the native network, tagged VLANs blocked, no isolation               |
-| Port assignments (`src/storage/ports.json`) | The profile on the NAS NIC 2 port and the pve-next storage port                   |
+| Port assignments (`src/storage/ports.json`) | The profile on the NAS NIC 2 port, the pve-next storage port and the pve-node-2 storage port |
 
 The addresses (`192.168.20.0/29`, NAS `.1`, k8s-main `.2`) live on the hosts. UniFi only carries the VLAN. Nothing here touches the Default network, the Guests network, the firewall or any port that is not listed.
 
@@ -53,13 +53,13 @@ The reservation commands (`node-address-apply` and the cluster check) trust the 
 
 **Phase 1, the network (needs no cable).** `storage-apply` creates the network and the profile. It does not touch any port.
 
-**Phase 2, the ports (needs the cables in).** The ports are assigned and in use. For any later run of this phase, it needs the captain to have plugged the NAS NIC 2 and the pve-next storage port into the two ports chosen for them. The apply refuses to run this phase until all of these hold:
+**Phase 2, the ports (needs the cables in).** The ports are assigned and in use. For any later run of this phase, it needs the captain to have plugged the NAS NIC 2, the pve-next storage port and the pve-node-2 storage port into the three ports chosen for them. The apply refuses to run this phase until all of these hold:
 
-1. `src/storage/ports.json` lists both ends (see below). With an empty list the phase is skipped.
+1. `src/storage/ports.json` lists all three ends (see below). With an empty list the phase is skipped.
 2. `STORAGE_LINKS_CABLED=confirmed` is set, by hand, after the cables are in. Any other value keeps the phase held.
 3. The precheck passes for every listed port, printed as PASS or FAIL: the switch is adopted, the port exists, **the link is up**, the port is unused (profile `All`) or already `Storage access`, and, when `expectedMacs` is set, nothing else sits behind the port.
 
-One FAIL changes no port at all. The two ports go in together.
+One FAIL changes no port at all. The three ports go in together.
 
 ```bash
 # after plugging the cables in:
@@ -69,25 +69,33 @@ OP_VAULT=<vault> UNIFI_STORAGE=apply STORAGE_LINKS_CABLED=confirmed yarn nx run 
 
 ### Choosing the ports
 
-`ports.json` names both ends from the output of `yarn nx run unifi:probe`, which lists every switch with its MAC, model, and for each port the link state, speed, media, profile and clients, and marks ports that are down and unused with `FREE`. Set `UNIFI_PROBE_SWITCH_MAC=<mac>` to print one switch only. The entries were picked on 2026-12-15 from the probe's output: the NAS's second port and the pve-next spare port, both on the same USW Flex Mini switch. Each port was matched by the hardware address the controller reported behind it, not by its position in the list. A port must never be picked by a guess: a wrong one cuts off whatever uses it.
+`ports.json` names all three ends from the output of `yarn nx run unifi:probe`, which lists every switch with its MAC, model, and for each port the link state, speed, media, profile and clients, and marks ports that are down and unused with `FREE`. Set `UNIFI_PROBE_SWITCH_MAC=<mac>` to print one switch only. The first two entries were picked on 2026-12-15 from the probe's output: the NAS's second port and the pve-next spare port, both on the same USW Flex Mini switch. The pve-node-2 entry was picked on 2026-12-26 from the probe's output: port 5 of that switch, the only free port on it, which takes the second network port of pve-node-2 (no cable yet, so its link is down). Each port was matched by the hardware address the controller reported behind it, not by its position in the list. A port must never be picked by a guess: a wrong one cuts off whatever uses it.
 
 The USW Flex Mini is reported to support port-based VLANs only, so it was an open question whether it takes a custom port profile such as `Storage access`. The storage network setup showed that it does. After the setup assigned the profile to both storage ports, the two storage ends reached each other: `resource-k8s:storage-network/verify` passed its ping from the node to the NAS. Neither storage port's hardware address answered an ARP request sent on the main network, but the NAS's second port had answered the same request before the assignment. Since the cutover on 2026-12-17, every iSCSI volume of the cluster runs over VLAN 20 on these two ports. The setup kept no reading of the switch's own VLAN table, so this proof comes from what the ports did.
 
 `storage-plan` and `storage-verify` read only what the controller stores, so they cannot show that the switch carries VLAN 20 on the port: both can print PASS while storage traffic stays on the main network. After any later port apply, such as the move to the 10G switch, two results must both hold again: the two storage ends reach each other, and neither storage port's hardware address answers from a machine on the main network. Check the second with the two `arping` runs in [the storage runbook](../../infrastructure/base/truenas-csi/README.md#checking-the-storage-addresses-are-separate): an ARP request sent out of a main-network interface, which lists every hardware address that answers. The ARP table of a main-network machine cannot show this, because that machine sends traffic for the storage addresses to its router. A ping between the two storage addresses alone does not prove the separation, since both ends are untagged on one switch.
 
+After the pve-node-2 port (port 5) is assigned, two checks cover it, and `storage-verify` alone is not enough:
+
+1. **The storage addresses reach each other**: the NAS's storage address and k8s-main's storage NIC, through port 5, with `resource-k8s:storage-network/verify`. k8s-main's storage NIC sits on pve-next's bridge until the move, so this check for port 5 can run only once k8s-main is on pve-node-2. Until then port 5 has no proof of reachability.
+2. **The new port's hardware address does not answer from the main network**: run 2 of the ARP check above, with the hardware address of pve-node-2's second network port added to the list. Any answer from the main network means the port is not isolated.
+
 ```json
 {
   "ports": [
-    { "role": "nas-nic2", "switchMac": "ac:8b:a9:00:00:01", "port": 6 },
-    { "role": "pve-spare", "switchMac": "ac:8b:a9:00:00:01", "port": 7 }
+    { "role": "nas-nic2", "switchMac": "78:45:58:47:1e:3f", "port": 2, "expectedMacs": ["..."] },
+    { "role": "pve-spare", "switchMac": "78:45:58:47:1e:3f", "port": 4 },
+    { "role": "pve-node-2-spare", "switchMac": "78:45:58:47:1e:3f", "port": 5 }
   ]
 }
 ```
 
-- Both roles must appear, once each. A storage link has two ends.
-- The two ends may be on different switches, so the switch is given per entry, by MAC.
+(The file holds the real MACs; the `expectedMacs` value is elided here.)
+
+- Every role must appear, once each. A storage link has three ends: the NAS, the pve-next spare port and the pve-node-2 spare port.
+- The ends may be on different switches, so the switch is given per entry, by MAC.
 - Moving to the 10G switch is editing this file (new `switchMac` and `port`), cabling, and running the plan and apply again. The old assignment is taken off with `UNIFI_STORAGE=remove` or in the UI.
-- `expectedMacs` (optional) lists the MACs allowed behind a port. `storage-verify` then also checks that they are seen, and that no other client is on the `Storage` network. The NAS NIC 2 port has one. The pve-next port has none: its host address is seen only while the host transmits on that port, so listing it could fail a healthy link (inferred, not tested). The check that no other host is on the `Storage` network runs only when every listed port has `expectedMacs`; otherwise the storage address of the cluster node would count as a stranger. Adding `expectedMacs` publishes the hardware address, because this repository is public.
+- `expectedMacs` (optional) lists the MACs allowed behind a port. `storage-verify` then also checks that they are seen, and that no other client is on the `Storage` network. The NAS NIC 2 port has one. The pve-next and pve-node-2 ports have none: their host address is seen only while the host transmits on that port, so listing it could fail a healthy link (inferred, not tested). The check that no other host is on the `Storage` network runs only when every listed port has `expectedMacs`; otherwise the storage address of the cluster node would count as a stranger. Adding `expectedMacs` publishes the hardware address, because this repository is public.
 
 ## What `verify` checks
 

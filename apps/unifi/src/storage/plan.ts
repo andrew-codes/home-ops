@@ -169,7 +169,7 @@ const buildPlan = (
     )
   } else if (!options.cabled) {
     portsHeld.push(
-      "PAUSED until the cables are in: STORAGE_LINKS_CABLED is not 'confirmed'. Plug the NAS NIC 2 and the pve-next storage port into the listed ports, then set STORAGE_LINKS_CABLED=confirmed.",
+      "PAUSED until the cables are in: STORAGE_LINKS_CABLED is not 'confirmed'. Plug the NAS NIC 2, the pve-next storage port and the pve-node-2 storage port into the listed ports, then set STORAGE_LINKS_CABLED=confirmed.",
     )
   }
 

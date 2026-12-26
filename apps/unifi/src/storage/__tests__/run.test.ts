@@ -1,6 +1,6 @@
 import type { UnifiSession } from "@ha/unifi-client"
 
-import type { PortTarget } from "../config"
+import { type PortTarget, loadPortTargets } from "../config"
 import { run } from "../run"
 import {
   SWITCH,
@@ -517,5 +517,138 @@ describe("remove on a controller without an All profile", () => {
     expect(controller.state.device.port_overrides).toEqual([
       { port_idx: 6, name: "NAS NIC 2", poe_mode: "off" },
     ])
+  })
+})
+
+/**
+ * The committed ports.json names the NAS (port 2), pve-next (port 4) and
+ * pve-node-2 (port 5) on the USW Flex Mini. Ports 2 and 4 carry the cluster's
+ * live storage, so the apply must send them back exactly as they were.
+ */
+describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
+  const committed = loadPortTargets().map((target) => ({
+    ...target,
+    switchMac: SWITCH,
+  }))
+
+  const liveSetup = async () => {
+    const controller = fakeController()
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" }, true, committed)
+    const storage = controller.state.profiles.find(
+      (p) => p.name === "Storage access",
+    )
+    controller.state.device = switchConfig([
+      {
+        port_idx: 1,
+        portconf_id: "prof-uplink",
+        name: "uplink",
+        poe_mode: "off",
+      },
+      { port_idx: 2, portconf_id: storage?._id },
+      { port_idx: 4, portconf_id: storage?._id },
+    ])
+    controller.state.ports = [1, 2, 4, 5].map((idx) => ({
+      idx,
+      up: true,
+      speed: 1000,
+    }))
+    controller.state.writes.length = 0
+    return { controller, storage }
+  }
+
+  test("a plan changes only port 5", async () => {
+    const { controller } = await liveSetup()
+
+    const { ok, text } = await go(
+      controller,
+      "plan",
+      { STORAGE_LINKS_CABLED: "confirmed" },
+      true,
+      committed,
+    )
+
+    expect(ok).toBe(true)
+    expect(controller.state.writes).toEqual([])
+    const steps = text
+      .split("\n")
+      .filter((line) => line.includes("would: pve-"))
+    expect(steps).toEqual([
+      `  would: pve-node-2-spare (${SWITCH} port 5): assign profile "Storage access" (was "All")`,
+    ])
+  })
+
+  test("the apply assigns port 5 and sends ports 1, 2 and 4 back unchanged", async () => {
+    const { controller, storage } = await liveSetup()
+    const before = structuredClone(controller.state.device.port_overrides)
+
+    const { ok, text } = await go(
+      controller,
+      "apply",
+      {
+        UNIFI_STORAGE: "apply",
+        STORAGE_LINKS_CABLED: "confirmed",
+      },
+      true,
+      committed,
+    )
+
+    expect(ok).toBe(true)
+    expect(text).toContain(
+      `done: pve-node-2-spare (${SWITCH} port 5) now has profile "Storage access"`,
+    )
+    expect(controller.state.device.port_overrides).toEqual([
+      ...(before ?? []),
+      { port_idx: 5, portconf_id: storage?._id },
+    ])
+    expect(controller.state.writes).toEqual([`PUT ${BASE}/rest/device/dev-1`])
+  })
+
+  test("the verify passes for all three ends after the apply", async () => {
+    const { controller } = await liveSetup()
+    await go(
+      controller,
+      "apply",
+      {
+        UNIFI_STORAGE: "apply",
+        STORAGE_LINKS_CABLED: "confirmed",
+      },
+      true,
+      committed,
+    )
+
+    const { text } = await go(controller, "verify", {}, true, committed)
+
+    expect(text).toContain(
+      `PASS - pve-node-2-spare (${SWITCH} port 5): has profile "Storage access"`,
+    )
+    expect(text).toContain(
+      `PASS - pve-node-2-spare (${SWITCH} port 5): link is up`,
+    )
+    expect(text).not.toContain("FAIL - pve-node-2-spare")
+  })
+
+  test("a link down on port 5 refuses the whole port phase and changes no port", async () => {
+    const { controller } = await liveSetup()
+    const before = structuredClone(controller.state.device.port_overrides)
+    controller.state.ports = controller.state.ports.map((port) =>
+      port.idx === 5 ? { ...port, up: false, speed: 0 } : port,
+    )
+
+    const { ok, text } = await go(
+      controller,
+      "apply",
+      {
+        UNIFI_STORAGE: "apply",
+        STORAGE_LINKS_CABLED: "confirmed",
+      },
+      true,
+      committed,
+    )
+
+    expect(ok).toBe(false)
+    expect(text).toContain("FAIL - pve-node-2-spare")
+    expect(text).toContain("REFUSED: a port check failed")
+    expect(controller.state.writes).toEqual([])
+    expect(controller.state.device.port_overrides).toEqual(before)
   })
 })

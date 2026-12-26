@@ -10,6 +10,11 @@
       "role": "pve-spare",
       "switchMac": "78:45:58:47:1e:3f",
       "port": 4
+    },
+    {
+      "role": "pve-node-2-spare",
+      "switchMac": "78:45:58:47:1e:3f",
+      "port": 5
     }
   ]
 }

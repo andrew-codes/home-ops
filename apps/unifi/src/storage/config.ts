@@ -1,6 +1,6 @@
 import ports from "./ports.json"
 
-type PortRole = "nas-nic2" | "pve-spare"
+type PortRole = "nas-nic2" | "pve-spare" | "pve-node-2-spare"
 
 interface PortTarget {
   /** Which end of the storage link plugs in here. */
@@ -17,15 +17,16 @@ interface PortTarget {
   expectedMacs?: string[]
 }
 
-const ROLES: PortRole[] = ["nas-nic2", "pve-spare"]
+const ROLES: PortRole[] = ["nas-nic2", "pve-spare", "pve-node-2-spare"]
 const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/
 
 const normalizeMac = (mac: string): string => mac.trim().toLowerCase()
 
 /**
  * Checks the port list. An empty list means the plan covers the network only.
- * A list with any entry must name both ends, because a storage VLAN with one
- * end is not a link. There are no defaults on purpose.
+ * A list with any entry must name every end that carries the storage VLAN: the
+ * NAS, pve-next's spare port and pve-node-2's spare port. A storage VLAN with
+ * one end is not a link. There are no defaults on purpose.
  */
 const parsePortTargets = (input: unknown): PortTarget[] => {
   const list = (input as { ports?: unknown })?.ports
