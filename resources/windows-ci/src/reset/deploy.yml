@@ -207,14 +207,14 @@
       ansible.builtin.command: systemctl {{ item }} windows-ci-filter.service
       loop: [enable, restart]
 
-    - name: Start the service and the report at every boot
+    - name: Enable the service and the report at boot
       ansible.builtin.command: systemctl enable windows-ci-reset.service windows-ci-report.timer
 
     - name: Start the report
       ansible.builtin.command: systemctl restart windows-ci-report.timer
 
-    # Not `release`: a hold that a probe left after Windows reached a target stays.
-    - name: Let the service run
+    # Only a passing probe or an operator can release an isolation hold.
+    - name: End the maintenance hold
       ansible.builtin.command: python3 {{ install_dir }}/reset.py resume
       environment:
         WINDOWS_CI_RESET_CONFIG: "{{ config_dir }}/config.json"

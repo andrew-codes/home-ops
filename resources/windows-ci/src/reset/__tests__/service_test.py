@@ -183,6 +183,8 @@ class ServiceTest(unittest.TestCase):
             (root / "bin" / tool).write_text(NODE_STAND_IN)
             (root / "bin" / tool).chmod(0o755)
         (root / "state").mkdir()
+        # These job and maintenance journeys start after the isolation probe passes.
+        (root / "state" / "released").touch()
         # Run from the test's folder, so that the next run finds a service a killed one left.
         (root / "reset.py").symlink_to(RESET)
         runner = root / "runner"

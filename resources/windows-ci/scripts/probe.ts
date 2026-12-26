@@ -16,9 +16,8 @@ import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
  * Proves the VM reaches GitHub and nothing at home. HOO-711's probe runs inside Windows
  * as the jobs' user, between two controls from this computer that reach every target.
  * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
- * The resumed service then rolls the VM back and starts it again, for the next job.
- * When Windows reached a target it stays held until a probe passes or somebody releases
- * it. A probe that proved nothing resumes it, and ends no such hold.
+ * A passing probe releases the service, which rolls the VM back before a job.
+ * A probe that proves nothing leaves any existing isolation hold in place.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,

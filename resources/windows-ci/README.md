@@ -73,11 +73,15 @@ The runner App is the one the [Linux runners](../../infrastructure/base/arc/READ
 private key is on the node, readable by root only, and the service asks GitHub for a token limited to
 runner administration on `control4-drivers`. The journal holds no key, token or configuration.
 
-`deploy`, `refresh` and `probe` hold the service while they work, and resume it when they end. A
-hold waits for a running job. A `probe` that sees Windows reach a target keeps the service held, so
-no job runs: only a `probe` that passes, or `release` by hand, ends that hold. `deploy`, `refresh`,
-`deploy-reset` and a `probe` that fails for another reason leave it in place. To hold and release the
-service by hand, on the node:
+The reset service starts held on a first install, including after a node restart. Only a passing
+`probe` or a manual `release` ends the initial hold. The node records that release, so a later
+`deploy-reset` does not require a new probe. Older versions did not record releases. When upgrading
+from one of those versions, run the probe again before sending jobs.
+
+`deploy`, `refresh` and `probe` hold the service while they work. A hold waits for a running job.
+A `probe` that sees Windows reach a blocked target keeps the service held until a passing probe or
+a manual release. `deploy`, `refresh`, `deploy-reset` and a probe that fails for another reason do
+not end either isolation hold. To hold and release the service by hand, on the node:
 
 ```sh
 sudo python3 /usr/local/lib/windows-ci-reset/reset.py hold
@@ -128,10 +132,9 @@ OP_VAULT=home-ops yarn nx run resource-windows-ci:probe --inventory=<path to tar
 ```
 
 It passes only when this computer reached every target before and after, Windows reached GitHub and
-the public address, and Windows was blocked from every target. Anything unproven fails. When Windows
-reaches a target, the output names its number in the file, and the reset service stays held: no job
-runs until a later `probe` passes or somebody releases it. Any other failure resumes the service, and
-ends no such hold.
+the public address, and Windows was blocked from every target. Anything unproven fails. The probe
+starts Windows while the service is held. If Windows reaches a blocked target, the output names
+its number in the file. If the first probe fails for any reason, no runner registers.
 
 ## The clean snapshot
 
@@ -163,8 +166,9 @@ first: this project uses the same node keys and cluster certificate.
 6. `OP_VAULT=home-ops yarn nx run resource-windows-ci:deploy-reset --routerMac=<MAC>`, where
    `<MAC>` is the router's hardware address on the CI network. On `k8s-ci`, run
    `ping -c1 192.168.50.1` and then `ip neigh show 192.168.50.1`.
-7. `OP_VAULT=home-ops yarn nx run resource-windows-ci:verify`
-8. `probe`, as under [Network](#network), before any job is sent to this VM.
+7. Run [`probe`](#network) while the reset service is held. If it fails, fix the cause and run it again.
+8. After the probe passes and starts the reset service, run
+   `OP_VAULT=home-ops yarn nx run resource-windows-ci:verify`. Send no jobs until both checks pass.
 
 `provision` reads the fields `windows-ci/product-key`, `pve-node-2/hostname`, `pve-node-2/host`,
 `pve-next/host`, `pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`. `deploy-reset`
@@ -210,7 +214,8 @@ running job, then holds the reset service until it has a new snapshot.
 The node pushes its readings to VictoriaMetrics every minute. The alerts are in
 [`windows-ci-vmrules.yaml`](../../deployments/production/alerting/windows-ci-vmrules.yaml): a stopped
 service, a hold older than 4 hours, a node that stopped reporting, a failed reset and a clean snapshot
-older than 45 days.
+older than 45 days. Waiting for the first probe does not fire the hold alert. If Windows reaches a
+blocked target, the hold can fire that alert even before the first passing probe.
 
 ## If it goes wrong
 
@@ -223,7 +228,8 @@ older than 45 days.
 | `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first                                                                                        |
 | No Windows job starts                                                                                 | On the node, `systemctl status windows-ci-reset` and `journalctl -u windows-ci-reset`. The log names the step                                                                    |
 | The log says `the node filter is not loaded`                                                          | `systemctl status windows-ci-filter`. Something else may have flushed the nftables rules                                                                                         |
-| The service is held and nothing is running                                                            | If the last `probe` saw Windows reach a target, close that hole and run `probe` again. Otherwise run `sudo python3 /usr/local/lib/windows-ci-reset/reset.py release` on the node |
+| The service is waiting for the first isolation probe                                                   | Run [`probe`](#network). If it fails, fix the cause and run it again.                                                                                                             |
+| The service is held and nothing is running                                                             | If Windows reached a blocked target, fix the isolation and run `probe` again. For a maintenance hold, check that the operation ended before releasing it.                         |
 | `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                                                                                                          |
 | The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                                                                                                         |
 

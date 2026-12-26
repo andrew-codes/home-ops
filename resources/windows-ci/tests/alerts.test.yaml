@@ -179,6 +179,35 @@ tests:
       - eval_time: 300m
         alertname: WindowsCICleanSnapshotOld
         exp_alerts: []
+  # The first hold is normal, but a blocked target reached before the first pass still warns.
+  - name: only the reached-target hold warns before a first release
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="awaiting-first-probe"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_held{host="awaiting-first-probe"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_initial_hold{host="awaiting-first-probe"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_service_active{host="reached-blocked-target"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_held{host="reached-blocked-target"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_initial_hold{host="reached-blocked-target"}'
+        values: "1x10 0x390"
+    alert_rule_test:
+      - eval_time: 245m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 260m
+        alertname: WindowsCIResetHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: reached-blocked-target
+      - eval_time: 260m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
   - name: one missed push neither fires nor mutes
     interval: 1m
     input_series:
