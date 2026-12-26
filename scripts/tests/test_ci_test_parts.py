@@ -1,6 +1,7 @@
 """Checks the requested CI split preserves test work and fails closed."""
 
 import importlib.util
+from collections import Counter
 import itertools
 import json
 import os
@@ -101,9 +102,11 @@ class ProjectAssignments(unittest.TestCase):
         targets = json.loads(result.stdout)["targets"]
         original = targets["test"]
         self.assertEqual(original["options"]["commands"][0], "python3 -m unittest discover -s tests")
-        self.assertEqual(original["configurations"]["ci-part-4"]["commands"][1:], original["options"]["commands"][1:])
         for part in range(1, 5):
-            self.assertEqual(original["configurations"][f"ci-part-{part}"]["commands"][0], f"python3 ../../scripts/bin/ci-test-parts.py pve {part}")
+            commands = [f"python3 ../../scripts/bin/ci-test-parts.py pve {part}"]
+            if part == 4:
+                commands += original["options"]["commands"][1:]
+            self.assertEqual(original["configurations"][f"ci-part-{part}"]["commands"], commands)
         graph = subprocess.run(["yarn", "nx", "run-many", "--target=test", "--parallel", "--projects=pve,windows-dev", "--configuration=ci-part-4", "--graph=stdout"], cwd=ROOT, check=True, capture_output=True, text=True, env={**os.environ, "NX_DAEMON": "false"})
         tasks = json.loads(graph.stdout)["tasks"]
         test_tasks = [task["target"] for task in tasks["tasks"].values() if task["target"]["target"] == "test"]
@@ -133,7 +136,9 @@ class WorkflowInvocations(unittest.TestCase):
         )
         jobs = json.loads(workflow.stdout)["jobs"]
         result = subprocess.run(["yarn", "nx", "show", "projects", "--with-target", "test", "--json"], cwd=ROOT, check=True, capture_output=True, text=True, env={**os.environ, "NX_DAEMON": "false"})
-        projects = parts.project_parts(json.loads(result.stdout))
+        test_projects = json.loads(result.stdout)
+        coverage = subprocess.run(["yarn", "nx", "show", "projects", "--with-target", "code-coverage", "--json"], cwd=ROOT, check=True, capture_output=True, text=True, env={**os.environ, "NX_DAEMON": "false"})
+        coverage_projects = json.loads(coverage.stdout)
         with tempfile.TemporaryDirectory() as folder:
             folder = pathlib.Path(folder)
             log = folder / "calls.jsonl"
@@ -168,8 +173,29 @@ else:
         expected += [["yarn", "nx", "run-many", "--target=test", "--parallel", "--projects=pve,windows-dev", "--configuration=ci-part-4"],
                      ["yarn", "nx", "run", "resource-windows-ci:test"], ["yarn", "nx", "run", "mac-runner:test"],
                      ["yarn", "nx", "run", "firstmate-vm:test/not-python"]]
-        for group in projects:
-            selected = "--projects=" + ",".join(group)
-            expected += [["yarn", "nx", "run-many", "--target=test", "--parallel", selected],
-                         ["yarn", "nx", "run-many", "--target=code-coverage", "--parallel=1", selected]]
-        self.assertCountEqual(calls, expected)
+        remaining = calls.copy()
+        for call in expected:
+            self.assertIn(call, remaining)
+            remaining.remove(call)
+        self.assertEqual(len(remaining), 4)
+        self.assertEqual(sum(call[:4] == ["yarn", "nx", "run-many", "--target=test"] for call in remaining), 2)
+        self.assertEqual(sum(call[:4] == ["yarn", "nx", "run-many", "--target=code-coverage"] for call in remaining), 2)
+
+        test_counts = Counter()
+        coverage_counts = Counter()
+        for call in calls:
+            if call[0] == "python3":
+                test_counts["firstmate-vm"] += 1
+            elif call[2] == "run":
+                test_counts[call[3].split(":", 1)[0]] += 1
+            else:
+                selected = next(arg.removeprefix("--projects=") for arg in call if arg.startswith("--projects="))
+                if "--target=test" in call:
+                    test_counts.update(selected.split(","))
+                elif "--target=code-coverage" in call:
+                    coverage_counts.update(project for project in selected.split(",") if project in coverage_projects)
+        expected_counts = Counter(test_projects)
+        expected_counts["pve"] = 4
+        expected_counts["firstmate-vm"] = 5
+        self.assertEqual(test_counts, expected_counts)
+        self.assertEqual(coverage_counts, Counter(coverage_projects))
