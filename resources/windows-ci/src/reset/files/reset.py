@@ -564,10 +564,12 @@ def awaiting_initial_probe(state_dir: str) -> bool:
     return not os.path.exists(os.path.join(state_dir, "released"))
 
 
+def maintenance_or_reached_hold(state_dir: str) -> bool:
+    return any(os.path.exists(os.path.join(state_dir, name)) for name in ("hold", "reached"))
+
+
 def held(state_dir: str) -> bool:
-    return awaiting_initial_probe(state_dir) or any(
-        os.path.exists(os.path.join(state_dir, name)) for name in ("hold", "reached")
-    )
+    return awaiting_initial_probe(state_dir) or maintenance_or_reached_hold(state_dir)
 
 
 def hold(config: dict) -> int:
@@ -596,16 +598,16 @@ def keep(config: dict) -> int:
 def resume(config: dict) -> int:
     """End the maintenance hold, not an isolation hold."""
     state_dir = config["state_dir"]
+    try:
+        os.remove(os.path.join(state_dir, "hold"))
+    except FileNotFoundError:
+        pass
     if os.path.exists(os.path.join(state_dir, "reached")):
         log("The service stays held: a probe saw Windows reach a target. A probe that passes releases it.")
         return 0
     if awaiting_initial_probe(state_dir):
         log("The service stays held until the first isolation probe passes or an operator releases it.")
         return 0
-    try:
-        os.remove(os.path.join(state_dir, "hold"))
-    except FileNotFoundError:
-        pass
     return subprocess.run(["systemctl", "start", "--no-block", UNIT]).returncode
 
 
@@ -626,11 +628,12 @@ def readings(config: dict, node: Node, host: str, now: float, run=subprocess.run
     state = Service(config, node, None).read_state()
     active = run(["systemctl", "is-active", "--quiet", UNIT]).returncode == 0
     state_dir = config["state_dir"]
-    initial_hold = awaiting_initial_probe(state_dir) and not os.path.exists(os.path.join(state_dir, "reached"))
+    blocked = maintenance_or_reached_hold(state_dir)
+    awaiting = awaiting_initial_probe(state_dir)
     values = {
         "windows_ci_reset_service_active": int(active),
-        "windows_ci_reset_held": int(held(state_dir)),
-        "windows_ci_reset_initial_hold": int(initial_hold),
+        "windows_ci_reset_held": int(awaiting or blocked),
+        "windows_ci_reset_initial_hold": int(awaiting and not blocked),
         "windows_ci_reset_consecutive_failures": state.get("failures", 0),
     }
     if state.get("last_failure"):

@@ -81,15 +81,18 @@ from one of those versions, run the probe again before sending jobs.
 `deploy`, `refresh` and `probe` hold the service while they work. A hold waits for a running job.
 A `probe` that sees Windows reach a blocked target keeps the service held until a passing probe or
 a manual release. `deploy`, `refresh`, `deploy-reset` and a probe that fails for another reason do
-not end either isolation hold. To hold and release the service by hand, on the node:
+not end either isolation hold.
+
+Before you stop, start or change the VM by hand, run this on the node:
 
 ```sh
 sudo python3 /usr/local/lib/windows-ci-reset/reset.py hold
-sudo python3 /usr/local/lib/windows-ci-reset/reset.py release
 ```
 
-Hold the service before you stop, start or change the VM by hand. The service cannot tell a VM that
-somebody else started between its rollback and its own start from one it may use.
+The service cannot distinguish a VM you started between its rollback and its own start. After
+maintenance ends, run `sudo python3 /usr/local/lib/windows-ci-reset/reset.py resume` on the node.
+It clears only the maintenance hold. The separate `release` command overrides isolation holds and
+can start the service without a passing probe.
 
 ## The node filter
 
@@ -229,7 +232,7 @@ blocked target, the hold can fire that alert even before the first passing probe
 | No Windows job starts                                                                                 | On the node, `systemctl status windows-ci-reset` and `journalctl -u windows-ci-reset`. The log names the step                                                                    |
 | The log says `the node filter is not loaded`                                                          | `systemctl status windows-ci-filter`. Something else may have flushed the nftables rules                                                                                         |
 | The service is waiting for the first isolation probe                                                   | Run [`probe`](#network). If it fails, fix the cause and run it again.                                                                                                             |
-| The service is held and nothing is running                                                             | If Windows reached a blocked target, fix the isolation and run `probe` again. For a maintenance hold, check that the operation ended before releasing it.                         |
+| The service is held and nothing is running                                                             | If Windows reached a blocked target, fix the isolation and run `probe` again. If maintenance ended, run `sudo python3 /usr/local/lib/windows-ci-reset/reset.py resume` on the node. |
 | `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                                                                                                          |
 | The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                                                                                                         |
 

@@ -133,6 +133,29 @@ describe("provision", () => {
     ])
   })
 
+  // The Windows runner belongs on the second node, not on the cluster API node (HOO-795).
+  it("uses the second node for placement, not the cluster API node", async () => {
+    await create()
+
+    const placement = jest.mocked(terraform.plan).mock.calls.map(([vars]) => ({
+      target: vars.targetNode,
+      api: vars.pmApiUrl,
+    }))
+    expect(placement).toEqual([
+      { target: "node-b", api: "https://192.0.2.11:8006/api2/json" },
+      { target: "node-b", api: "https://192.0.2.11:8006/api2/json" },
+    ])
+  })
+
+  it("refuses the cluster API node as the placement target before contacting a node", async () => {
+    await expect(create({ "pve-node-2/hostname": "pve-next" })).rejects.toThrow(
+      "must be the second node's own host name",
+    )
+
+    expect(steps).toEqual([])
+    expect(terraform.statePull).not.toHaveBeenCalled()
+  })
+
   it("does not attach the media again to an installed VM", async () => {
     jest.mocked(terraform.statePull).mockResolvedValue(state(installedVm))
 

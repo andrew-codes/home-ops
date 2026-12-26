@@ -102,8 +102,23 @@ describe("deploy.yml", () => {
     )
   })
 
+  it("reports the installed service as held until its first release", () => {
+    const before = on.run("verify.yml", {
+      fail: ["systemctl is-active windows-ci-reset.service"],
+    })
+    expect(before.output).toContain("FAIL - the service is not held")
+    expect(before.status).not.toBe(0)
+
+    expect(on.run("command.yml", {}, { reset_command: "release" }).status).toBe(0)
+    const after = on.run("verify.yml", {})
+    expect(after.output).toContain("PASS - the service is not held")
+    expect(after.status).toBe(0)
+  }, 120_000)
+
   // Reinstalling must preserve the outcome of bring-up, not infer it from installed files.
   it("does not start on redeploy until released, and does start on a later redeploy", () => {
+    const on = node()
+    expect(on.deploy({ snapshots: [snapshot] }).status).toBe(0)
     const before = on.deploy({ snapshots: [snapshot] })
     expect(before.status).toBe(0)
     expect(before.writes).not.toContain(startReset)
