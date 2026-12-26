@@ -857,7 +857,7 @@ missing, and run when it is there.
 - **The install restarts no service.** After any package install Ubuntu's `needrestart` restarts the services
   that still run an outdated library, xrdp among them. [`tasks/powershell.yml`](src/deployment/tasks/powershell.yml)
   makes it only list them.
-- **If Microsoft's repository is down,** the first deploy fails at its end, with everything else already set up.
+- **If Microsoft's repository is down,** the first deploy stops during PowerShell setup, before it installs kind.
   A later deploy can stop much earlier, at the base packages: the source is registered by then, and the refresh of
   the package lists fails when one source does. Run `deploy` again when the repository is back.
 - `verify` runs `pwsh --version` as the admin user.
@@ -888,7 +888,7 @@ On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for 
 `deploy` installs kind in `/usr/local/bin` for the repository's throwaway Kubernetes checks, including
 [`firstmate/verify/verify.sh`](../../infrastructure/base/firstmate/verify/verify.sh). It pins the Linux amd64
 release by version and SHA-256 in [`vars/main.yml`](src/deployment/vars/main.yml), separate from devtools.
-A repeat deploy leaves the matching binary in place. After a deploy, run `kind version` as the admin user.
+A repeat deploy leaves the matching binary in place. If a check cannot find kind, run `kind version` as the admin user.
 
 The check script gives its cluster a separate kubeconfig. When creating a cluster by hand, use the
 [throwaway kubeconfig instructions](#cluster-access-and-grafana) to keep the VM's kubeconfig untouched.
