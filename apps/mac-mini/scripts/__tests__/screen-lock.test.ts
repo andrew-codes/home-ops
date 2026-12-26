@@ -25,6 +25,7 @@ const password = "pw-typed-in-test"
 // Turning it off or on reads the password from standard input and refuses any other.
 const sysadminctl = `#!/bin/bash
 echo "sysadminctl $*" >> "$STATE/calls"
+if [ "\${STANDIN_ROOT:-}" = 1 ]; then echo "sysadminctl ran as root, so it would act on root's lock" >&2; exit 97; fi
 if [ "$1" = "-screenLock" ] && [ "$2" = "status" ]; then
   if [ "$(cat "$STATE/lock" 2>/dev/null)" = "off" ]; then echo "screenLock delay is off"; else echo "screenLock delay is immediate"; fi
   exit 0
@@ -53,12 +54,15 @@ const withLock = (
     if (stored !== undefined)
       writeFileSync(path.join(state, "lock"), `${stored}\n`)
     writeFileSync(path.join(bin, "sysadminctl"), sysadminctl)
-    // The deploy play runs its tasks as root through sudo, as the automatic-login task does; this stand-in
-    // records the call and runs the command as it is.
+    // The deploy play runs its tasks as root through sudo, as the automatic-login task does. Ansible runs the module
+    // itself under sudo, so the stand-in marks the run as root and sysadminctl refuses to act in that run:
+    // sysadminctl takes no user name and acts on the account that runs it, so the screen lock tasks must set
+    // become: false.
     writeFileSync(
       path.join(bin, "sudo"),
       `#!/bin/bash
 echo "sudo $*" >> "$STATE/calls"
+export STANDIN_ROOT=1
 while [ $# -gt 0 ]; do case "$1" in -u) shift 2 ;; -*) shift ;; *) break ;; esac; done
 exec "$@"
 `,
