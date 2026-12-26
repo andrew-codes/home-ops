@@ -98,8 +98,7 @@ beforeEach(() => {
   jest
     .mocked(runPlaybook)
     .mockImplementation(async (playbook, _hosts, vars) => {
-      const media =
-        vars?.install_media === undefined ? "" : ` media=${vars.install_media}`
+      const media = vars?.media_action ? ` media=${vars.media_action}` : ""
       steps.push(`${named(playbook, vars)}${media}`)
     })
   jest.mocked(terraform.plan).mockImplementation(async (vars) => {
@@ -117,11 +116,28 @@ const create = (
 ) => provision(configurationApi(overrides), undefined, options)
 
 describe("provision", () => {
+  let pulledState: string
+  beforeEach(() => {
+    pulledState = state()
+    jest.mocked(terraform.statePull).mockImplementation(async () => pulledState)
+    jest.mocked(terraform.plan).mockImplementation(async (vars) => {
+      steps.push(`plan media=${vars?.installMedia}`)
+      return planOf(
+        vars?.installMedia && pulledState === state() ? "create" : "update",
+      )
+    })
+    jest.mocked(terraform.applyPlan).mockImplementation(async (_plan, vars) => {
+      steps.push("apply")
+      pulledState = state(vars?.installMedia ? ciVm : installedVm)
+    })
+  })
+
+  // Applying a configuration change does not remove media from a guest that is still running.
   it("installs a new VM, then takes the media and the answer disc away", async () => {
     await create()
 
     expect(steps).toEqual([
-      "pve-prepare.yml media=true",
+      "pve-prepare.yml media=stage",
       "plan media=true",
       "apply",
       "press-boot-key.yml",
@@ -129,7 +145,7 @@ describe("provision", () => {
       "plan media=false",
       "apply",
       "finish.yml",
-      "pve-prepare.yml media=false",
+      "pve-prepare.yml media=remove",
     ])
   })
 
@@ -156,17 +172,97 @@ describe("provision", () => {
     expect(terraform.statePull).not.toHaveBeenCalled()
   })
 
+  // The reported failure left the VM with its media detached.
   it("does not attach the media again to an installed VM", async () => {
-    jest.mocked(terraform.statePull).mockResolvedValue(state(installedVm))
+    pulledState = state(installedVm)
 
     await create()
 
     expect(steps).toEqual([
-      "pve-prepare.yml media=false",
+      "pve-prepare.yml media=keep",
       "plan media=false",
       "apply",
       "finish.yml",
+      "pve-prepare.yml media=remove",
     ])
+  })
+
+  // An owned VM must not appear as a create in a retry, even if the plan lost track of it.
+  it.each([ciVm, installedVm])(
+    "refuses to create a VM already in state with boot %j",
+    async (vm) => {
+      pulledState = state(vm)
+      jest.mocked(terraform.plan).mockResolvedValue(planOf("create"))
+
+      await expect(create()).rejects.toThrow(
+        "The Terraform plan would create a VM during an update",
+      )
+      expect(terraform.applyPlan).not.toHaveBeenCalled()
+    },
+  )
+
+  // The ownership rule applies at both points where an apply hands off to a node play.
+  const untrustedStates = [
+    ["empty state", state()],
+    ["different VM ID", state({ ...ciVm, vmid: 30000 })],
+    ["different VM name", state({ ...ciVm, name: "windows-dev" })],
+    ["non-JSON response", "upstream request timed out"],
+    ["unavailable backend", new Error("state bucket unavailable")],
+  ] as const
+  it.each(
+    [true, false].flatMap((attaching) =>
+      untrustedStates.map(
+        ([label, response]) => [attaching, label, response] as const,
+      ),
+    ),
+  )(
+    "stops before the next node action after apply with media=%s and %s",
+    async (attaching, _label, response) => {
+      const pull = jest.mocked(terraform.statePull)
+      if (!attaching) pull.mockResolvedValueOnce(state(installedVm))
+      else pull.mockResolvedValueOnce(state())
+      if (response instanceof Error) pull.mockRejectedValueOnce(response)
+      else pull.mockResolvedValueOnce(response)
+
+      await expect(create()).rejects.toThrow(
+        /local:iso\/windows-ci-autounattend\.iso[\s\S]*\/var\/lib\/windows-ci-unattend/,
+      )
+      expect(steps).toEqual([
+        `pve-prepare.yml media=${attaching ? "stage" : "keep"}`,
+        `plan media=${attaching}`,
+        "apply",
+      ])
+    },
+  )
+
+  // The installer can still need its answer disc if Terraform did not detach the media.
+  it("does not finish or remove the answer disc when detach leaves the installer boot order", async () => {
+    jest
+      .mocked(terraform.statePull)
+      .mockResolvedValueOnce(state(installedVm))
+      .mockResolvedValueOnce(state(ciVm))
+
+    await expect(create()).rejects.toThrow(
+      /installer boot order[\s\S]*local:iso\/windows-ci-autounattend\.iso[\s\S]*\/var\/lib\/windows-ci-unattend/,
+    )
+    expect(steps).toEqual([
+      "pve-prepare.yml media=keep",
+      "plan media=false",
+      "apply",
+    ])
+  })
+
+  // A failure can happen after the provider has created the VM but before it reports success.
+  it("names the credential files if the create apply fails after creating the VM", async () => {
+    jest.mocked(terraform.applyPlan).mockImplementationOnce(async () => {
+      pulledState = state(ciVm)
+      throw new Error("Terraform apply disconnected")
+    })
+
+    await expect(create()).rejects.toThrow(
+      /Terraform apply disconnected[\s\S]*local:iso\/windows-ci-autounattend\.iso[\s\S]*\/var\/lib\/windows-ci-unattend/,
+    )
+    expect(steps).toEqual(["pve-prepare.yml media=stage", "plan media=true"])
   })
 
   // Without a key Windows installs unactivated and no clean snapshot can ever be saved.

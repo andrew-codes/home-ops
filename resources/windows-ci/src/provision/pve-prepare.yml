@@ -5,8 +5,8 @@
 # `PVE_NODE=pve-node-2 yarn nx run pve:deploy` created, never starts, stops or reboots
 # anything, and is safe to run again.
 #
-# The install media steps are windows-dev's. With install_media false it removes the
-# answer disc, which holds the account password, from the node.
+# The install media steps are windows-dev's. The checks also run with the
+# media untouched when an interrupted run has already detached the installer.
 - name: Prepare the CI node for the Windows CI VM
   hosts: all
   become: true
@@ -74,8 +74,11 @@
 
     - name: Prepare the install media
       ansible.builtin.import_tasks: ../../../windows-dev/src/provision/tasks/install-media.yml
-      when: install_media | bool
+      when: media_action == 'stage'
 
     - name: Remove the autounattend ISO and the files it was built from
       ansible.builtin.import_tasks: ../../../windows-dev/src/provision/tasks/remove-install-media.yml
-      when: not (install_media | bool)
+      vars:
+        # The cleanup must not report success at a guessed storage path.
+        unattend_storage_path: "{{ (unattend_storage_config.stdout | from_json).path | mandatory }}"
+      when: media_action == 'remove'

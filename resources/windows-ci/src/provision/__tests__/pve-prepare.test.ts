@@ -73,7 +73,7 @@ const run = ({
       },
     },
     {
-      install_media: true,
+      media_action: "stage",
       pve_node: "node-b",
       cluster_node: "pve-next",
       vm_id: "30400",
@@ -167,6 +167,31 @@ describe("pve-prepare.yml", () => {
 
       expect(status).not.toBe(0)
       expect(output).toContain("is not the windows-ci VM")
+      expect(writes).toEqual([])
+    },
+    120_000,
+  )
+
+  // A matching ID, name and node do not establish Terraform ownership.
+  test.each(["stage", "keep", "remove"])(
+    "refuses to %s media if Terraform does not track the matching VM",
+    (media_action) => {
+      const { status, output, writes } = run({
+        guests: [
+          {
+            type: "qemu",
+            vmid: 30400,
+            name: "windows-ci",
+            node: "node-b",
+            status: "running",
+            maxmem: 8192 * 1048576,
+          },
+        ],
+        vars: { media_action },
+      })
+
+      expect(status).not.toBe(0)
+      expect(output).toContain("does not hold it")
       expect(writes).toEqual([])
     },
     120_000,
