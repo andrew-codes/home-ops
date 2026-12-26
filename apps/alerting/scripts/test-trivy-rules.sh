@@ -2,7 +2,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 . "$root/packages/test-leftovers/leftovers.sh"
-work="$(mktemp -d)"
+work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 chmod 755 "$work"
 docker run --rm -i mikefarah/yq:4.54.3 '{"groups": .spec.groups}' \
   <"$root/deployments/production/alerting/trivy-vmrules.yaml" >"$work/trivy-rules.yaml"

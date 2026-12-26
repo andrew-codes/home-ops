@@ -22,7 +22,7 @@ DEPLOYMENTS="$(cd "$TESTS_DIR/../../deployments/production" && pwd)"
 SITE="${GALLERY_SITE:-$DEPLOYMENTS/remodel-gallery/site}"
 IMAGE="${CADDY_IMAGE:-caddy:2.11.9-alpine}"
 . "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 NAME="gallery-layout-test-$$"
 
 skip() { echo "SKIP  remodel-gallery-layout tests: $1"; exit 0; }

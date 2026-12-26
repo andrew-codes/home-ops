@@ -21,7 +21,7 @@ set -uo pipefail
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$TESTS_DIR/../bin/cloudflare-access-azure-idp.sh"
 . "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "SKIP  cloudflare-access-azure-idp tests: jq is not installed"

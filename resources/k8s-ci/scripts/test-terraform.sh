@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../src/provision"
 . ../../../../packages/test-leftovers/leftovers.sh
-work="$(mktemp -d)"
+work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 export TF_DATA_DIR="$work/data"
 server=""
 trap '[ -z "$server" ] || kill "$server" || true; end_test_run' EXIT

@@ -13,7 +13,7 @@ set -uo pipefail
 TESTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MIG="$(cd "$TESTS/.." && pwd)"
 . "$TESTS/../../../../../packages/test-leftovers/leftovers.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 bad=0
 pass_case() { echo "PASS: $1"; }
 fail_case() {

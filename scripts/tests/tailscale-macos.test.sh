@@ -8,7 +8,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$root/packages/test-leftovers/leftovers.sh"
 
 # The version comparison needs only bash, so this check runs wherever bash does.
-newer_src="$(mktemp)"
+newer_src="$(mktemp "$TMPDIR/tmp.XXXXXXXX")"
 awk '/^newer\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$root/scripts/macos/tailscale-update.sh" > "$newer_src"
 # shellcheck source=/dev/null
 . "$newer_src"
@@ -35,7 +35,7 @@ expect_newer 1.08 1.8 no
 expect_newer 1.8 1.08 no
 expect_newer 1.1000000000000000000001 1.9 yes
 expect_newer 2 1.9.9 yes
-work_reject="$(mktemp)"
+work_reject="$(mktemp "$TMPDIR/tmp.XXXXXXXX")"
 if newer 1.x 1.0 > /dev/null 2> "$work_reject"; then
   echo "FAIL  newer accepted an unrecognized version" >&2
   exit 1
@@ -54,7 +54,7 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
-work="$(mktemp -d)"
+work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 mkdir -p "$work/bin"
 export WORK="$work" PATH="$work/bin:$PATH"
 sed -e "s|^app=/Applications/Tailscale.app$|app=\"$work/Tailscale.app\"|" \

@@ -26,7 +26,7 @@ vmrule="$root/../../deployments/production/alerting/gaming-pc-vmrules.yaml"
 image="victoriametrics/vmalert-tool:v1.156.0"
 
 . "$root/../../packages/test-leftovers/leftovers.sh"
-work="$(mktemp -d)"
+work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 
 # The rules live in a VMRule, which vmalert-tool cannot read, so the rule groups
 # are extracted into a plain rules file first.

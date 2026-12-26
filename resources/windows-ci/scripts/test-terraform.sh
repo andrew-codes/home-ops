@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../src/provision"
 . ../../../../packages/test-leftovers/leftovers.sh
-TF_DATA_DIR="$(mktemp -d)"
+TF_DATA_DIR="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 export TF_DATA_DIR
 terraform init -backend=false -input=false >/dev/null
 terraform validate

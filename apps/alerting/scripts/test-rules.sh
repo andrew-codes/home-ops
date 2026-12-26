@@ -22,7 +22,7 @@ image="victoriametrics/vmalert-tool:v1.156.0"
 yq_image="mikefarah/yq:4.54.3"
 
 . "$root/../../packages/test-leftovers/leftovers.sh"
-work="$(mktemp -d)"
+work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 # mktemp -d is mode 0700; the container user must be able to read the mount.
 chmod 755 "$work"
 

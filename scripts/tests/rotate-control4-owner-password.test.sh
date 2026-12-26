@@ -33,7 +33,7 @@ fi
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$TESTS_DIR/../.." && pwd)"
 . "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 
 BRANCH="test-rotate"
 SEALED="infrastructure/production/secrets/control4-licenses-sealed.yaml"

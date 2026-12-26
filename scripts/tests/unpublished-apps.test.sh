@@ -23,7 +23,7 @@ set -uo pipefail
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$TESTS_DIR/../bin/unpublished-apps.sh"
 . "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 
 command -v jq >/dev/null 2>&1 || { echo "FAIL  jq is required"; exit 1; }
 

@@ -35,7 +35,7 @@ fi
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "$TESTS_DIR/../src" && pwd)"
 . "$TESTS_DIR/../../../packages/test-leftovers/leftovers.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 
 # A password that would be unmistakable if it ever leaked into output. Used for
 # both credentials, so a leak from either path fails the same check.

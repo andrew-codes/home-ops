@@ -9,7 +9,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../../.." && pwd)
 . "$here/../../../../../packages/test-leftovers/leftovers.sh"
-work=$(mktemp -d)
+work=$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")
 
 # vmalert-tool reads plain rule groups, not the VMRule object that wraps them.
 rules="$repo/deployments/production/alerting/truenas-health-vmrules.yaml"

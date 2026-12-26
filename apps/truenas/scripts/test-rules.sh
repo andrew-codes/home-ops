@@ -10,7 +10,7 @@ vmrule="$root/../../deployments/production/alerting/truenas-vmrules.yaml"
 image="victoriametrics/vmalert-tool:v1.156.0"
 
 . "$root/../../packages/test-leftovers/leftovers.sh"
-work="$(mktemp -d)"
+work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 
 yq '{"groups": .spec.groups}' "$vmrule" >"$work/truenas-rules.yaml"
 cp "$root/tests/truenas-rules.test.yaml" "$work/"

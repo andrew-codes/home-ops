@@ -34,7 +34,7 @@ if [ -z "${FM_KEEP:-}" ]; then
   # kind's usual network is shared by every cluster, and this run removes the networks it makes.
   export KIND_EXPERIMENTAL_DOCKER_NETWORK=$cluster
 fi
-work=$(mktemp -d)
+work=$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")
 export KUBECONFIG=$work/admin.kubeconfig
 fm_kubeconfig=$work/firstmate.kubeconfig
 if [ -n "${FM_KEEP:-}" ]; then
