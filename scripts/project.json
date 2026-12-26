@@ -12,6 +12,7 @@
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/.github/workflows/pull-request-master.yml",
         "{workspaceRoot}/.github/workflows/tests.yml",
+        "{workspaceRoot}/.github/actions/test-node-setup/action.yml",
         "{workspaceRoot}/.github/workflows/commit-main.yml",
         "{workspaceRoot}/.github/workflows/deploy-all.yml",
         "{workspaceRoot}/deployments/production/remodel/**/*",
@@ -28,7 +29,7 @@
         "{workspaceRoot}/**/package.json"
       ],
       "options": {
-        "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/remodel-gallery-layout.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh && ./tests/invoke-builds-executors-first.test.mjs && ./tests/lint-ansible-input.test.sh && ./tests/home-assistant-restore-check.test.sh",
+        "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/remodel-gallery-layout.test.sh && ./tests/unpublished-apps.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh && ./tests/invoke-builds-executors-first.test.mjs && ./tests/lint-ansible-input.test.sh && ./tests/home-assistant-restore-check.test.sh && python3 -m unittest discover -s tests -p test_ci_test_parts.py",
         "cwd": "{projectRoot}"
       }
     },

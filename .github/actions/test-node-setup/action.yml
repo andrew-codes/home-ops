@@ -1,0 +1,23 @@
+name: Set up a test job
+description: Install the tools shared by the Node test jobs.
+runs:
+  using: composite
+  steps:
+    - name: Use the Docker Hub cache
+      uses: ./.github/actions/docker-hub-cache
+    - name: Extract node version from package.json
+      id: node_version
+      shell: bash
+      run: |
+        version="$(jq -r '.engines.node | gsub(">="; "")' package.json)"
+        echo "value=$version" >> "$GITHUB_OUTPUT"
+    - name: Use Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: "${{ steps.node_version.outputs.value }}"
+    - name: Use Yarn
+      shell: bash
+      run: corepack enable
+    - name: Install deps
+      shell: bash
+      run: yarn

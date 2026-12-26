@@ -1,7 +1,5 @@
-# Coverage is uploaded as one report per Nx project; `yarn test/coverage/all`
-# runs 27 `code-coverage` targets that each upload their own lcov file from the
-# same CI job. Codecov recomputes the project status every time one of those
-# uploads lands, so while the run is still uploading the accumulated total sits
+# Two CI jobs run `code-coverage` targets. Each target uploads its own lcov file.
+# Codecov recomputes the project status every time one of those uploads lands, so while the run is still uploading the accumulated total sits
 # far below the base commit's total and codecov/project fails, then flips to
 # success once the remaining uploads arrive. That race makes the check
 # non-deterministic on pull requests even when coverage is unchanged.
@@ -11,7 +9,7 @@
 # so new code is still gated on being covered.
 #
 # Dependabot's runs get no Actions secrets, so they have no upload token and
-# Codecov rate limits their uploads. The Verify workflow skips the upload for
+# Codecov rate limits their uploads. The Verify workflow skips both uploads for
 # dependabot[bot], so those pull requests have no Codecov statuses. A push to the
 # branch by a person starts a run that uploads.
 coverage:
