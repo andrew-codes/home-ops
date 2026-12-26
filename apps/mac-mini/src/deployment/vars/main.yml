@@ -57,6 +57,9 @@ users_root: /Users
 # Only the admin user may be named; the password is the admin password the deploy is given.
 auto_login: true
 auto_login_user: andrew
+# macOS keeps the automatic sign-in password here. Without it the Mac stops at the login window after a
+# restart, even when the setting names andrew.
+auto_login_password_file: /etc/kcpassword
 ci_launch_dirs:
   - /Library/LaunchDaemons
   - /Library/LaunchAgents

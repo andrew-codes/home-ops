@@ -106,6 +106,7 @@ const expectedItems = [
   "no start-up item, automatic login or staging folder is left from the CI accounts",
   "nothing is left under the name from before the rename (mac-runner)",
   "automatic login is andrew, and no other account signs in by itself",
+  "the stored automatic sign-in password is there, so the Mac signs andrew in by itself after a restart",
   "andrew's screen lock is off, so the desktop opens with no password (the lock delay macOS reads)",
   "only andrew may use SSH",
   "andrew runs Packer, QEMU, xz and swtpm",
@@ -421,6 +422,18 @@ suite("verify.yml", () => {
 
   // Intent: the approved plan (HOO-981, spec item 2): verify fails while any CI account, its home or a
   // start-up item that names it is still on the Mac.
+  // Intent: the captain's words on HOO-984: verify should fail when the sign-in password file is absent,
+  // since the setting alone leaves the Mac at the login window after a restart.
+  it("fails when the stored automatic sign-in password is missing, though the setting names andrew", () => {
+    const { lines } = verify({
+      ...readings,
+      autologin_password_file: { out: "" },
+    })
+    expect(failing(lines)).toEqual([
+      "the stored automatic sign-in password is there, so the Mac signs andrew in by itself after a restart",
+    ])
+  })
+
   it("fails while a CI account is still on the Mac", () => {
     const { lines } = verify({ ...readings, ci_accounts: { out: "c4-ci\n" } })
     expect(failing(lines)).toEqual([
@@ -493,7 +506,9 @@ suite("verify.yml", () => {
       tailscale_status: { out: "Tailscale is stopped.\n", rc: 1 },
     })
     expect(status).not.toBe(0)
-    expect(output).toContain("2 of 32 Mac mini checks failed")
+    expect(output).toContain(
+      `2 of ${expectedItems.length} Mac mini checks failed`,
+    )
     expect(output).not.toMatch(/TemplateError|Unexpected templating|Traceback/)
     expect(failing(lines)).toEqual([
       "Tailscale is current: Homebrew has no newer formula, and the daemon runs that version",
