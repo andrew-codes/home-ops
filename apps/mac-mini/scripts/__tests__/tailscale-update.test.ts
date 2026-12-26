@@ -78,6 +78,8 @@ const withUpdate = (
     const copy = path.join(root, "deployment")
     cpSync(deployment, copy, { recursive: true, dereference: true })
     writeFileSync(path.join(copy, "play.yml"), readFileSync(play, "utf8"))
+    // A folder the render has not made yet, as on a fresh Mac, so the folder task must make it.
+    const script = path.join(root, "libexec", "update.sh")
     const extra = {
       admin_username: "andrew",
       devtools_homebrew: path.join(bin, "brew"),
@@ -85,7 +87,7 @@ const withUpdate = (
       tailscaled_binary: path.join(bin, "tailscaled"),
       tailscale_daemon_copy: path.join(state, "daemon-copy"),
       tailscale_state_dir: path.join(root, "kept"),
-      tailscale_update_script: path.join(root, "update.sh"),
+      tailscale_update_script: script,
       tailscale_update_plist: path.join(root, "update.plist"),
       tailscale_update_log: path.join(root, "update.log"),
       tailscale_update_attempts: 2,
@@ -122,7 +124,7 @@ const withUpdate = (
           rc: render.status ?? -1,
           output: render.stdout + render.stderr,
         }
-      const job = spawnSync(path.join(root, "update.sh"), [], {
+      const job = spawnSync(script, [], {
         encoding: "utf8",
         env,
       })
