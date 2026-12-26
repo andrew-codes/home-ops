@@ -9,6 +9,9 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# Begin the run before the PowerShell tests make their fixtures, so a killed run's folders are found.
+. "$root/../../packages/test-leftovers/leftovers.sh"
+
 pwsh -NoProfile -File "$root/tests/fps-summary.test.ps1"
 pwsh -NoProfile -File "$root/tests/ohmgraphite-config.test.ps1"
 pwsh -NoProfile -File "$root/tests/drive-health.test.ps1"
@@ -25,8 +28,7 @@ vmrule="$root/../../deployments/production/alerting/gaming-pc-vmrules.yaml"
 # Keep in step with the VictoriaMetrics version in deployments/base/metrics/vmsingle.yaml.
 image="victoriametrics/vmalert-tool:v1.156.0"
 
-. "$root/../../packages/test-leftovers/leftovers.sh"
-work="$(mktemp -d)"
+work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 
 # The rules live in a VMRule, which vmalert-tool cannot read, so the rule groups
 # are extracted into a plain rules file first.

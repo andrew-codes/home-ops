@@ -18,7 +18,7 @@ TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GALLERY="$TESTS_DIR/../../deployments/production/remodel-gallery"
 IMAGE="${CADDY_IMAGE:-caddy:2.11.9-alpine}"
 . "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 NAME="gallery-eadir-test-$$"
 
 for t in docker curl; do

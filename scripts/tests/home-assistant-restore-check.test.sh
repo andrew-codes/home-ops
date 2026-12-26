@@ -14,7 +14,7 @@ TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHECK="$TESTS_DIR/../../deployments/base/home-assistant-db/restore-check.sh"
 IMAGE="${POSTGRES_IMAGE:-postgres:18.3}"
 . "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 SERVER="ha-restore-check-test-$$"
 
 command -v docker >/dev/null 2>&1 || { echo "SKIP  home-assistant-restore-check tests: docker is not installed"; exit 0; }

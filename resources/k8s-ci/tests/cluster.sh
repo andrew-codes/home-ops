@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 export ANSIBLE_HOST_KEY_CHECKING=False
 . ../../packages/test-leftovers/leftovers.sh
 name="k8s-ci-test-$$"
-work="$(mktemp -d)"
+work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 
 # Kept, so later runs reuse the built image instead of building it again.
 # Guests boot by this run's image ID: another checkout's build can move the tag to a guest without the binfmt masks.
