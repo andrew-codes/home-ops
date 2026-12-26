@@ -28,12 +28,24 @@ const joined = [cluster(1), node("pve-next", 0), node("node-b", 1)]
 
 const windowsIso = "nas-iso:iso/Win11_25H2_English_x64.iso"
 const virtioIso = "nas-iso:iso/virtio-win-0.1.285.iso"
+const answerVolume = "local:iso/windows-ci-autounattend.iso"
+const ciGuest = {
+  type: "qemu",
+  vmid: 30400,
+  name: "windows-ci",
+  node: "node-b",
+  status: "running",
+  maxmem: 8192 * 1048576,
+}
 
 type Setup = {
   clusterStatus?: unknown[]
   storageType?: string
   guests?: unknown[]
   snapshots?: string[]
+  driveSettings?: (iso: string) => Record<string, unknown>[]
+  seedCredentials?: boolean
+  hasCapacity?: boolean
   vars?: Record<string, unknown>
 }
 
@@ -42,11 +54,25 @@ const run = ({
   storageType = "lvmthin",
   guests = [],
   snapshots = [],
+  driveSettings = () => [],
+  seedCredentials = false,
+  hasCapacity = true,
   vars = {},
 }: Setup = {}) => {
   const dir = temporaryDirectory()
   const storage = path.join(dir, "vz")
   const staging = path.join(dir, "staging")
+  const iso = path.join(storage, "template/iso/windows-ci-autounattend.iso")
+  if (seedCredentials) {
+    fs.mkdirSync(path.dirname(iso), { recursive: true })
+    fs.mkdirSync(staging, { mode: 0o700 })
+    fs.writeFileSync(iso, "installation answer ISO", { mode: 0o600 })
+    fs.writeFileSync(
+      path.join(staging, "autounattend.xml"),
+      "installer answer file",
+      { mode: 0o600 },
+    )
+  }
   const result = runOnStandIn(
     playbook,
     {
@@ -54,12 +80,21 @@ const run = ({
       answers: {
         "/cluster/status": clusterStatus,
         "/cluster/resources": guests,
-        "/storage/tank": { storage: "tank", type: storageType },
-        "/nodes/node-b/storage/tank/status": {
-          content: "images,rootdir",
-          avail: 900 * 1073741824,
-        },
-        "/nodes/node-b/status": { memory: { total: 132595118080 } },
+        ...(hasCapacity
+          ? {
+              "/storage/tank": { storage: "tank", type: storageType },
+              "/nodes/node-b/storage/tank/status": {
+                content: "images,rootdir",
+                avail: 900 * 1073741824,
+              },
+              "/nodes/node-b/status": { memory: { total: 132595118080 } },
+            }
+          : {}),
+        "/nodes/node-b/qemu/30400/pending": [
+          { key: "boot", value: "order=scsi0" },
+          { key: "scsi0", value: "tank:vm-30400-disk-0,size=80G" },
+          ...driveSettings(iso),
+        ],
         "/nodes/node-b/storage/nas-iso/content": [
           { volid: windowsIso },
           { volid: virtioIso },
@@ -73,7 +108,7 @@ const run = ({
       },
     },
     {
-      install_media: true,
+      media_action: "stage",
       pve_node: "node-b",
       cluster_node: "pve-next",
       vm_id: "30400",
@@ -111,7 +146,12 @@ const run = ({
           fs.readFileSync(path.join(staging, name), "utf8"),
         ]),
     )
-  return { ...result, staged }
+  return {
+    ...result,
+    staged,
+    artifacts: () =>
+      [iso, staging].filter(fs.existsSync).map((file) => path.basename(file)),
+  }
 }
 
 describe("pve-prepare.yml", () => {
@@ -168,6 +208,64 @@ describe("pve-prepare.yml", () => {
       expect(status).not.toBe(0)
       expect(output).toContain("is not the windows-ci VM")
       expect(writes).toEqual([])
+    },
+    120_000,
+  )
+
+  // A matching ID, name and node do not establish Terraform ownership.
+  test.each(["stage", "keep", "remove"])(
+    "refuses to %s media if Terraform does not track the matching VM",
+    (media_action) => {
+      const { status, output, writes, artifacts } = run({
+        guests: [ciGuest],
+        seedCredentials: media_action === "remove",
+        vars: { media_action },
+      })
+
+      expect(status).not.toBe(0)
+      expect(output).toContain("does not hold it")
+      expect(writes).toEqual([])
+      if (media_action === "remove") {
+        expect(artifacts()).toEqual(["windows-ci-autounattend.iso", "staging"])
+      }
+    },
+    120_000,
+  )
+
+  // A disk-only boot order does not mean the CD-ROM is detached. Check both configs.
+  test.each([
+    { current: true, pending: false },
+    { current: false, pending: true },
+    { current: true, pending: true },
+    { current: false, pending: false },
+  ])(
+    "cleans only if neither current nor pending settings reference the ISO (%j)",
+    ({ current, pending }) => {
+      const { status, output, artifacts } = run({
+        guests: [ciGuest],
+        seedCredentials: true,
+        hasCapacity: false,
+        driveSettings: (iso) => [
+          {
+            key: "sata2",
+            value: `${current ? iso : virtioIso},media=cdrom`,
+            ...(pending
+              ? { pending: `media=cdrom,file=${answerVolume}` }
+              : { pending: "none,media=cdrom" }),
+          },
+        ],
+        vars: { media_action: "remove", vm_in_state: true },
+      })
+
+      if (current || pending) {
+        expect(status).not.toBe(0)
+        expect(output).toContain(`still references ${answerVolume}`)
+        expect(artifacts()).toEqual(["windows-ci-autounattend.iso", "staging"])
+      } else {
+        // Removal allocates nothing and must not depend on disk or memory admission.
+        expect(status).toBe(0)
+        expect(artifacts()).toEqual([])
+      }
     },
     120_000,
   )
