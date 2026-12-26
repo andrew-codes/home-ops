@@ -50,6 +50,18 @@ A change reaches the cluster after the "Publish Flux artifact" run for its merge
 
 Rollback: set `sourceRef` back to `kind: GitRepository`, `name: default` on the Kustomizations in `apps.yaml` and `infrastructure.yaml` (a find and replace of `kind: OCIRepository` / `name: default-oci`) and merge. The `default` Kustomization applies that from git, so it works even when the artifact is broken. To pin a known good artifact instead, set `spec.ref.tag` on `default-oci` to a short commit SHA.
 
+## Machine operations
+
+Run each machine's provision and deploy steps separately, in the order its runbook lists. Nx
+project dependencies can share files and select affected tests. They do not make another project's
+live operations prerequisites. Keep local build and packaging prerequisites in `dependsOn`.
+
+To inspect a plan without running any task, append `--graph=stdout`. For example:
+
+```bash
+yarn nx run resource-windows-ci:provision --graph=stdout
+```
+
 ## Deploy exclusions
 
 `yarn deploy/all` fans a `deploy` out across every project except the ones named in the `--exclude` flag of the `deploy/all` script in [`package.json`](package.json). That flag is the authoritative list; nothing else in the repo repeats it.

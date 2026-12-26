@@ -148,7 +148,9 @@ Other snapshots, made by hand, stay.
 ## Run order
 
 Run these from the MacBook Pro. Do [Trust the machines](../k8s-ci/README.md#trust-the-machines)
-first: this project uses the same node keys and cluster certificate.
+first: this project uses the same node keys and cluster certificate. Changes to shared files from
+`windows-dev` and `resource-k8s-ci` select Windows CI in an affected test run. They do not make
+those machines' provision or deploy targets prerequisites. The steps below are separate operations.
 
 1. Join the second node to the cluster, and apply the CI network, as in the
    [`k8s-ci` run order](../k8s-ci/README.md#run-order).

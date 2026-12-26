@@ -14,7 +14,7 @@
     },
     "deploy": {
       "executor": "@ha/nx-executors:invoke",
-      "dependsOn": ["^prepare", "prepare", "^deploy"],
+      "dependsOn": ["^prepare", "prepare"],
       "options": {
         "cwd": "{projectRoot}",
         "module": "scripts/deploy.ts"
