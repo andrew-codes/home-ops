@@ -27,7 +27,7 @@ const sysadminctl = `#!/bin/bash
 echo "sysadminctl $*" >> "$STATE/calls"
 if [ "\${STANDIN_ROOT:-}" = 1 ]; then echo "sysadminctl ran as root, so it would act on root's lock" >&2; exit 97; fi
 if [ "$1" = "-screenLock" ] && [ "$2" = "status" ]; then
-  if [ "$(cat "$STATE/lock" 2>/dev/null)" = "off" ]; then echo "screenLock delay is off"; else echo "screenLock delay is immediate"; fi
+  if [ "$(cat "$STATE/lock" 2>/dev/null)" = "off" ]; then echo "screenLock is off"; else echo "screenLock delay is immediate"; fi
   exit 0
 fi
 [ "$1" = "-screenLock" ] && [ "$3" = "-password" ] && [ "$4" = "-" ] || exit 1

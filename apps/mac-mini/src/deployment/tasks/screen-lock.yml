@@ -20,7 +20,7 @@
 
 - name: Read whether the lock is off
   ansible.builtin.set_fact:
-    screen_lock_is_off: "{{ 'screenLock delay is off' in (screen_lock_now.stdout | default('') ~ screen_lock_now.stderr | default('')) }}"
+    screen_lock_is_off: "{{ 'screenLock is off' in (screen_lock_now.stdout | default('') ~ screen_lock_now.stderr | default('')) }}"
 
 # Changing the lock asks for andrew's password. It goes on standard input, never as an argument: the password
 # reaches the deploy from the app's Secrets, as it does for automatic login.
