@@ -493,7 +493,7 @@ suite("verify.yml", () => {
       tailscale_status: { out: "Tailscale is stopped.\n", rc: 1 },
     })
     expect(status).not.toBe(0)
-    expect(output).toContain("2 of 31 Mac mini checks failed")
+    expect(output).toContain("2 of 32 Mac mini checks failed")
     expect(output).not.toMatch(/TemplateError|Unexpected templating|Traceback/)
     expect(failing(lines)).toEqual([
       "Tailscale is current: Homebrew has no newer formula, and the daemon runs that version",
