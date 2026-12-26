@@ -1,12 +1,9 @@
 ---
-# Gets the second Proxmox node ready for Terraform to create the Windows CI VM. It
-# refuses before any write unless the node is in the cluster, the disk storage takes
-# snapshots and the VM id is free or this project's. Logs in as the admin user
-# `PVE_NODE=pve-node-2 yarn nx run pve:deploy` created, never starts, stops or reboots
-# anything, and is safe to run again.
-#
-# The install media steps are windows-dev's. The checks also run with the
-# media untouched when an interrupted run has already detached the installer.
+# Preflight checks cluster membership, VM ownership, snapshots and capacity.
+# It stages Windows install media only if the guest still needs the installer.
+# Removal keeps the cluster, ownership and snapshot checks. It needs no spare
+# capacity, but refuses to unlink an answer ISO the VM still references.
+# Neither pass starts, stops or reboots the VM.
 - name: Prepare the CI node for the Windows CI VM
   hosts: all
   become: true
