@@ -17,16 +17,11 @@ const nx = (...args) =>
     }),
   )
 
-// These prerequisites build or check code locally. Treat unfamiliar names as
-// operations so a new target does not need a deploy-like name to be caught.
-const localTargets = new Set([
-  "build",
-  "compile",
-  "generate",
-  "lint",
-  "package",
-  "prepare",
-  "test",
+// These two targets build the invoke executor and never contact a machine.
+// A target named prepare or test on a different project has no such assurance.
+const localPrerequisites = new Set([
+  "nx-executors:compile",
+  "nx-executors:prepare",
 ])
 
 function foreignOperations(graph, root) {
@@ -44,8 +39,7 @@ function foreignOperations(graph, root) {
       const target = graph.tasks[id].target
       if (
         target.project !== project &&
-        !localTargets.has(target.target) &&
-        !target.target.startsWith("test/")
+        !localPrerequisites.has(`${target.project}:${target.target}`)
       ) {
         operations.push(nextRoute)
       }
@@ -109,14 +103,14 @@ for (const [project, file] of [
       "--graph=stdout",
     )
     assert.ok(
+      tasks.tasks["resource-windows-ci:test"],
+      `Nx did not select the Windows CI test for ${file}`,
+    )
+    assert.ok(
       graph.dependencies["resource-windows-ci"].some(
         ({ type, target }) => type === "implicit" && target === project,
       ),
       `Nx lost the implicit Windows CI dependency on ${project}`,
-    )
-    assert.ok(
-      tasks.tasks["resource-windows-ci:test"],
-      "Nx did not select the Windows CI test",
     )
   })
 }
