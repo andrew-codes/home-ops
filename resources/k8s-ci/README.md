@@ -129,6 +129,9 @@ cluster again, because the sealing key is new.
 | -------------- | ------------------------------------------------------------------------------------------------- |
 | `lint`         | Ansible syntax checks, Terraform format, validation, a mocked plan and the certificate refusal    |
 | `test`         | The scripts, the two node plays against stand-in Proxmox commands, and the two gates case by case |
-| `test/cluster` | `deploy` and `verify` over SSH against k3s in a privileged container. Needs Docker.               |
+| `test/cluster` | `deploy` and `verify` over SSH against k3s in a privileged container.                              |
+
+Run `test/cluster` on an amd64 Linux Docker host. Ansible connects directly to the container's IP over SSH.
+The test stops before it builds the guest if the Docker server reports arm64, as Docker Desktop does on Apple Silicon.
 
 No test reaches a Proxmox node.

@@ -3,6 +3,14 @@
 # 24.04 container, with a throwaway key, known hosts file and kubeconfig. It pulls the
 # public Flux artifact, so it needs the internet and Docker. No Proxmox node is reached.
 set -euo pipefail
+
+# The deploy playbook requires x86_64, and Docker builds the guest for the server by default.
+docker_arch="$(docker version --format '{{.Server.Arch}}')"
+if [[ "$docker_arch" != amd64 ]]; then
+  printf 'FAIL - the cluster test needs an amd64 Docker host (found %s).\n' "$docker_arch" >&2
+  exit 1
+fi
+
 cd "$(dirname "$0")/.."
 # As runPlaybook does for every project: the playbooks have to check host keys themselves.
 export ANSIBLE_HOST_KEY_CHECKING=False
