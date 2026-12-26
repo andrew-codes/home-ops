@@ -71,6 +71,7 @@
   "ci_homes": { "out": "" },
   "ci_launch_items": { "out": "" },
   "autologin": { "out": "andrew\n" },
+  "screen_lock": { "out": "0\n" },
   "ci_staging": { "out": "" },
   "names_before_rename": { "out": "" },
   "tailscale_formula": { "out": "tailscale 1.90.0\n" },

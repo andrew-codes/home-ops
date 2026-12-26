@@ -106,6 +106,7 @@ const expectedItems = [
   "no start-up item, automatic login or staging folder is left from the CI accounts",
   "nothing is left under the name from before the rename (mac-runner)",
   "automatic login is andrew, and no other account signs in by itself",
+  "andrew's screen lock is off, so the desktop opens with no password",
   "only andrew may use SSH",
   "andrew runs Packer, QEMU, xz and swtpm",
   "Homebrew's tools for backroom's builds are installed (Brewfile satisfied)",
@@ -316,6 +317,16 @@ suite("verify.yml", () => {
   // 5900, signs a viewer in and shows nothing: verify must fail unless macOS grants it both the
   // screen and clicks, and when it cannot read the privacy database. The readings are what the
   // query prints with neither grant, as on the Mac mini before the switch, and with either alone.
+  // Intent: the captain's answer on the deploy card (HOO-981): andrew's screen lock is off, so verify fails
+  // while the lock is on and passes once the setting reads 0.
+  it("fails while andrew's screen lock is on", () => {
+    expect(
+      failing(verify({ ...readings, screen_lock: { out: "1\n" } }).lines),
+    ).toEqual([
+      "andrew's screen lock is off, so the desktop opens with no password",
+    ])
+  })
+
   it("fails while macOS withholds either grant from Screen Sharing, or its grants cannot be read", () => {
     const row = "macOS lets Screen Sharing read the screen and take clicks"
     for (const reading of [

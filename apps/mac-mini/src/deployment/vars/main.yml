@@ -144,3 +144,6 @@ tailscale_update_poll_seconds: 5
 # The owner of the root-only files the deploy writes; a test runs them as the user that runs it.
 root_owner: root
 root_group: wheel
+# The captain's answer on the deploy card: andrew's screen lock is off, so the desktop opens with no password
+# and anyone at the Mac gets an open desktop. Set true to keep the lock on.
+screen_lock_on: false

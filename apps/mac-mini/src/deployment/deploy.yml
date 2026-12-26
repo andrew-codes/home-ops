@@ -62,3 +62,6 @@
 
     - name: Automatic login
       ansible.builtin.import_tasks: tasks/auto-login.yml
+
+    - name: andrew's screen lock
+      ansible.builtin.import_tasks: tasks/screen-lock.yml
