@@ -179,6 +179,44 @@ tests:
       - eval_time: 300m
         alertname: WindowsCICleanSnapshotOld
         exp_alerts: []
+  # Only the bare wait for the first probe is normal, not a stranded operation or a reached target.
+  - name: maintenance and reached-target holds warn before a first release
+    interval: 1m
+    input_series:
+      - series: 'windows_ci_reset_service_active{host="awaiting-first-probe"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_held{host="awaiting-first-probe"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_initial_hold{host="awaiting-first-probe"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_service_active{host="reached-blocked-target"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_held{host="reached-blocked-target"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_initial_hold{host="reached-blocked-target"}'
+        values: "1x10 0x390"
+      - series: 'windows_ci_reset_service_active{host="stranded-maintenance"}'
+        values: "0x400"
+      - series: 'windows_ci_reset_held{host="stranded-maintenance"}'
+        values: "1x400"
+      - series: 'windows_ci_reset_initial_hold{host="stranded-maintenance"}'
+        values: "0x400"
+    alert_rule_test:
+      - eval_time: 239m
+        alertname: WindowsCIResetHeld
+        exp_alerts: []
+      - eval_time: 260m
+        alertname: WindowsCIResetHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: reached-blocked-target
+          - exp_labels:
+              severity: warning
+              host: stranded-maintenance
+      - eval_time: 260m
+        alertname: WindowsCIResetStopped
+        exp_alerts: []
   - name: one missed push neither fires nor mutes
     interval: 1m
     input_series:

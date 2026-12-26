@@ -8,8 +8,8 @@ deploys it, with a config file, the GitHub App's private key and the node filter
                              configuration, watch the job, and again
     reset.py hold            wait for the job, stop the service and keep it stopped
     reset.py keep            hold the service until a release, after a probe reached a target
-    reset.py resume          let the service run again, unless `keep` holds it
-    reset.py release         let the service run again, whatever held it
+    reset.py resume          let the service run again, unless held for isolation
+    reset.py release         record the release and let the service run
     reset.py report <url>    POST the readings to VictoriaMetrics
 
 The rule every change here keeps: Windows gets a runner configuration only when
@@ -559,9 +559,17 @@ def lock(path: str, timeout: float | None, clock=time.monotonic, sleep=time.slee
             sleep(1)
 
 
-def held(state_dir: str) -> bool:
-    """`hold` is a run's own. `reached` says a probe saw Windows reach a target it should not."""
+def awaiting_initial_probe(state_dir: str) -> bool:
+    # Require positive evidence so an interrupted install or a missing state file fails closed.
+    return not os.path.exists(os.path.join(state_dir, "released"))
+
+
+def maintenance_or_reached_hold(state_dir: str) -> bool:
     return any(os.path.exists(os.path.join(state_dir, name)) for name in ("hold", "reached"))
+
+
+def held(state_dir: str) -> bool:
+    return awaiting_initial_probe(state_dir) or maintenance_or_reached_hold(state_dir)
 
 
 def hold(config: dict) -> int:
@@ -588,31 +596,44 @@ def keep(config: dict) -> int:
 
 
 def resume(config: dict) -> int:
-    """What a run that held the service does when it ends."""
-    if os.path.exists(os.path.join(config["state_dir"], "reached")):
+    """End the maintenance hold, not an isolation hold."""
+    state_dir = config["state_dir"]
+    try:
+        os.remove(os.path.join(state_dir, "hold"))
+    except FileNotFoundError:
+        pass
+    if os.path.exists(os.path.join(state_dir, "reached")):
         log("The service stays held: a probe saw Windows reach a target. A probe that passes releases it.")
         return 0
-    return release(config)
+    if awaiting_initial_probe(state_dir):
+        log("The service stays held until the first isolation probe passes or an operator releases it.")
+        return 0
+    return subprocess.run(["systemctl", "start", "--no-block", UNIT]).returncode
 
 
 def release(config: dict) -> int:
     """Ends every hold: by hand, or after a probe that passed."""
-    for name in ("reached", "hold"):
-        try:
-            os.remove(os.path.join(config["state_dir"], name))
-        except FileNotFoundError:
-            pass
-    done = subprocess.run(["systemctl", "start", "--no-block", UNIT])
-    return done.returncode
+    state_dir = config["state_dir"]
+    with open(os.path.join(state_dir, "released"), "a"):
+        pass
+    try:
+        os.remove(os.path.join(state_dir, "reached"))
+    except FileNotFoundError:
+        pass
+    return resume(config)
 
 
 def readings(config: dict, node: Node, host: str, now: float, run=subprocess.run) -> str:
     """The node's own report, in Prometheus text form. It runs apart from the service."""
     state = Service(config, node, None).read_state()
     active = run(["systemctl", "is-active", "--quiet", UNIT]).returncode == 0
+    state_dir = config["state_dir"]
+    blocked = maintenance_or_reached_hold(state_dir)
+    awaiting = awaiting_initial_probe(state_dir)
     values = {
         "windows_ci_reset_service_active": int(active),
-        "windows_ci_reset_held": int(held(config["state_dir"])),
+        "windows_ci_reset_held": int(awaiting or blocked),
+        "windows_ci_reset_initial_hold": int(awaiting and not blocked),
         "windows_ci_reset_consecutive_failures": state.get("failures", 0),
     }
     if state.get("last_failure"):

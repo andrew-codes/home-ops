@@ -69,7 +69,7 @@ const run = async (
     secrets,
   )
   logger.info(
-    "The reset service is installed. It gives each job a clean VM, unless a probe that reached a target holds it until a probe passes.",
+    "The reset service is installed. On a first install, run the isolation probe to release the service before sending jobs.",
   )
 }
 

@@ -16,6 +16,7 @@ import {
 afterAll(cleanUp)
 
 const snapshot = "clean-20261201000000"
+const startReset = "systemctl start --no-block windows-ci-reset.service"
 const user = os.userInfo().username
 const group = spawnSync("id", ["-gn"], { encoding: "utf8" }).stdout.trim()
 
@@ -87,19 +88,49 @@ describe("deploy.yml", () => {
     result = on.deploy({ snapshots: [snapshot] })
   }, 180_000)
 
-  it("installs the service and lets it run", () => {
+  // HOO-781: the isolation probe must pass before any real job runs.
+  it("installs the service and starts only the filter and reporting before the first probe", () => {
     expect(result.output).toContain("failed=0")
+    expect(result.writes).not.toContain(startReset)
     expect(result.writes).toEqual(
       expect.arrayContaining([
         `nft --check -f ${on.at("etc/filter.conf")}`,
         "systemctl restart windows-ci-filter.service",
         "systemctl enable windows-ci-reset.service windows-ci-report.timer",
-        "systemctl start --no-block windows-ci-reset.service",
         "systemctl start windows-ci-report.service",
       ]),
     )
-    expect(fs.existsSync(on.at("state/hold"))).toBe(false)
   })
+
+  it("reports the installed service as held until its first release", () => {
+    const before = on.run("verify.yml", {
+      fail: ["systemctl is-active windows-ci-reset.service"],
+    })
+    expect(before.output).toContain("FAIL - the service is not held")
+    expect(before.status).not.toBe(0)
+
+    expect(on.run("command.yml", {}, { reset_command: "release" }).status).toBe(0)
+    const after = on.run("verify.yml", {})
+    expect(after.output).toContain("PASS - the service is not held")
+    expect(after.status).toBe(0)
+  }, 120_000)
+
+  // Reinstalling must preserve the outcome of bring-up, not infer it from installed files.
+  it("does not start on redeploy until released, and does start on a later redeploy", () => {
+    const on = node()
+    expect(on.deploy({ snapshots: [snapshot] }).status).toBe(0)
+    const before = on.deploy({ snapshots: [snapshot] })
+    expect(before.status).toBe(0)
+    expect(before.writes).not.toContain(startReset)
+
+    const released = on.run("command.yml", {}, { reset_command: "release" })
+    expect(released.status).toBe(0)
+    expect(released.writes).toContain(startReset)
+
+    const after = on.deploy({ snapshots: [snapshot] })
+    expect(after.status).toBe(0)
+    expect(after.writes).toContain(startReset)
+  }, 120_000)
 
   it("gives the key and the settings to the owner alone", () => {
     expect(mode(on.at("etc"))).toBe("700")
@@ -145,19 +176,17 @@ describe("deploy.yml", () => {
   it("keeps a probe's hold through later runs, until a release", () => {
     const tell = (command: string) =>
       on.run("command.yml", {}, { reset_command: command })
-    const start = "systemctl start --no-block windows-ci-reset.service"
-
+    expect(tell("release").writes).toContain(startReset)
     expect(tell("keep").status).toBe(0)
     // A later probe that proves nothing, or a refresh.
     expect(on.run("hold.yml", {}).status).toBe(0)
-    expect(tell("resume").writes).not.toContain(start)
-    // A deploy-reset.
+    expect(tell("resume").writes).not.toContain(startReset)
     const redeployed = on.deploy({ snapshots: [snapshot] })
     expect(redeployed.output).toContain("failed=0")
-    expect(redeployed.writes).not.toContain(start)
+    expect(redeployed.writes).not.toContain(startReset)
     expect(fs.existsSync(on.at("state/reached"))).toBe(true)
 
-    expect(tell("release").writes).toContain(start)
+    expect(tell("release").writes).toContain(startReset)
     expect(fs.readdirSync(on.at("state"))).not.toContain("reached")
     expect(fs.readdirSync(on.at("state"))).not.toContain("hold")
   }, 300_000)
@@ -217,8 +246,6 @@ describe("a node that is not ready", () => {
 
     expect(result.status).not.toBe(0)
     expect(fs.existsSync(on.at("etc/app-key.pem"))).toBe(false)
-    expect(result.writes).not.toContain(
-      "systemctl start --no-block windows-ci-reset.service",
-    )
+    expect(result.writes).not.toContain(startReset)
   }, 120_000)
 })

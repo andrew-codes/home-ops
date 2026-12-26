@@ -5,7 +5,7 @@ Documentation=https://smithsimms.atlassian.net/wiki/spaces/HA/overview
 Requires=windows-ci-filter.service
 After=windows-ci-filter.service network-online.target pve-cluster.service pveproxy.service pve-guests.service
 Wants=network-online.target
-# The files reset.py holds the service with: `hold` makes the first, `keep` the second.
+ConditionPathExists=/var/lib/windows-ci-reset/released
 ConditionPathExists=!/var/lib/windows-ci-reset/hold
 ConditionPathExists=!/var/lib/windows-ci-reset/reached
 

@@ -73,6 +73,8 @@ class World:
         self.service = None
         for name in ("hold", "state.json"):
             (self.directory / name).unlink(missing_ok=True)
+        # These interruptions start after bring-up so the service can enter a job cycle.
+        (self.directory / "released").touch()
         self.write_pid()
 
     def write_pid(self):

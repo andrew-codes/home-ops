@@ -24,13 +24,13 @@ spec:
             summary: "The Windows CI reset service on {{ $labels.host }} is stopped"
             description: "No Windows job gets a machine. On the node run `systemctl status windows-ci-reset.service` and `journalctl -u windows-ci-reset`. `yarn nx run resource-windows-ci:deploy-reset` puts it back."
         - alert: WindowsCIResetHeld
-          expr: last_over_time(windows_ci_reset_held[5m]) == 1
+          expr: last_over_time(windows_ci_reset_held[5m]) == 1 unless last_over_time(windows_ci_reset_initial_hold[5m]) == 1
           for: 4h
           labels:
             severity: warning
           annotations:
             summary: "The Windows CI reset service on {{ $labels.host }} has been held for 4 hours"
-            description: "A deploy, refresh or probe holds the service and releases it when it ends; one that was killed leaves the hold behind, and no Windows job gets a machine. A probe in which Windows reached a target also leaves it held: close that hole and run the probe again. Otherwise check that none of them is still running, then on the node run `python3 /usr/local/lib/windows-ci-reset/reset.py release`."
+            description: "No Windows job gets a machine. If Windows reached a blocked target, fix the isolation and run the probe again. If maintenance ended, run `sudo python3 /usr/local/lib/windows-ci-reset/reset.py resume` on the node. This clears only the maintenance hold. Use `release` only to explicitly override an isolation hold."
         - alert: WindowsCIResetNotReporting
           expr: present_over_time(windows_ci_reset_push_timestamp_seconds[7d]) unless present_over_time(windows_ci_reset_push_timestamp_seconds[10m])
           for: 5m
