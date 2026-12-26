@@ -33,6 +33,7 @@
       register: disk_storage_config
       failed_when: false
       changed_when: false
+      when: media_action != 'remove'
 
     - name: Require a disk storage that takes snapshots
       ansible.builtin.assert:
@@ -44,6 +45,7 @@
           {{ snapshot_storage_types | join(', ') }}. Nothing was changed. `pvesm status` on the node
           lists the storages.
         quiet: true
+      when: media_action != 'remove'
 
     - name: Require a free VM id, or this project's own VM with its state
       ansible.builtin.import_tasks: ../../../k8s-ci/src/provision/tasks/vm-id-gate.yml
@@ -68,17 +70,56 @@
 
     - name: Require room for the VM's disk
       ansible.builtin.import_tasks: ../../../k8s-ci/src/provision/tasks/disk-room.yml
+      when: media_action != 'remove'
 
     - name: Require room in the node's memory
       ansible.builtin.import_tasks: ../../../k8s-ci/src/provision/tasks/memory-fit.yml
+      when: media_action != 'remove'
 
     - name: Prepare the install media
       ansible.builtin.import_tasks: ../../../windows-dev/src/provision/tasks/install-media.yml
       when: media_action == 'stage'
 
-    - name: Remove the autounattend ISO and the files it was built from
-      ansible.builtin.import_tasks: ../../../windows-dev/src/provision/tasks/remove-install-media.yml
+    - name: Remove credentials only once the VM no longer references the answer ISO
+      when: media_action == 'remove'
       vars:
         # The cleanup must not report success at a guessed storage path.
         unattend_storage_path: "{{ (unattend_storage_config.stdout | from_json).path | mandatory }}"
-      when: media_action == 'remove'
+      block:
+        - name: Resolve the answer ISO's storage
+          ansible.builtin.command: pvesh get /storage/{{ unattend_storage }} --output-format json
+          register: unattend_storage_config
+          changed_when: false
+
+        # The boot order can omit a CD-ROM that the VM still has attached.
+        - name: Read current and pending drive settings
+          ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/pending --output-format json
+          register: vm_settings
+          changed_when: false
+
+        - name: Refuse to unlink an answer ISO that is still attached
+          vars:
+            config: "{{ vm_settings.stdout | from_json }}"
+            volumes: >-
+              {{ ((config | map(attribute='value', default='') | list)
+                + (config | map(attribute='pending', default='') | list))
+                | select('string') | map('split', ',') | list | flatten
+                | map('regex_replace', '^(file|volume)=', '') | list }}
+          ansible.builtin.assert:
+            that:
+              - unattend_iso_volume not in volumes
+              - unattend_iso_path not in volumes
+            fail_msg: >-
+              VM {{ vm_id }} still references {{ unattend_iso_volume }} in its current or pending settings.
+              The answer ISO and staging directory were not removed.
+            quiet: true
+
+        - name: Remove the answer ISO
+          ansible.builtin.file:
+            path: "{{ unattend_iso_path }}"
+            state: absent
+
+        - name: Remove the staging directory
+          ansible.builtin.file:
+            path: "{{ unattend_staging_dir }}"
+            state: absent

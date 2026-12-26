@@ -229,7 +229,7 @@ blocked target, the hold can fire that alert even before the first passing probe
 | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Windows is not activated`                                                                            | Check the key in 1Password and activation in Settings, then run the target again                                                                                                 |
 | `provision` waits and Windows never installs: the console shows `Press any key` or no bootable option | The boot prompt was missed. On the node, run `qm stop 30400`, then run `provision` again                                                                                         |
-| `provision` stops partway                                                                             | Run it again. It continues from the state                                                                                                                                        |
+| `provision` stops partway                                                                             | [Resume provisioning](#resume-provisioning) before running `deploy`                                                                                                               |
 | `deploy` fails                                                                                        | Fix the cause and run it again. No snapshot was saved                                                                                                                            |
 | `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first                                                                                        |
 | No Windows job starts                                                                                 | On the node, `systemctl status windows-ci-reset` and `journalctl -u windows-ci-reset`. The log names the step                                                                    |
@@ -238,6 +238,18 @@ blocked target, the hold can fire that alert even before the first passing probe
 | The service is held and nothing is running                                                             | If Windows reached a blocked target, fix the isolation and run `probe` again. If maintenance ended, run `sudo python3 /usr/local/lib/windows-ci-reset/reset.py resume` on the node. |
 | `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                                                                                                          |
 | The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                                                                                                         |
+
+### Resume provisioning
+
+If the VM exists and provisioning stopped, run `provision` again with the same storage. If Terraform
+tracks the VM and records detached media, the command keeps the VM and does not reattach the
+installer. If Terraform cannot confirm ownership, stop and resolve the state mismatch before
+retrying. Do not run `deploy` until provisioning succeeds.
+
+On failure, `provision` names the answer ISO and staging directory that can still hold installation
+credentials. On the target node, `pvesm path local:iso/windows-ci-autounattend.iso` resolves the ISO's
+path. The staging directory is `/var/lib/windows-ci-unattend`. Do not remove the answer ISO while
+the VM still references it. A successful retry reports that both artifacts are absent.
 
 ## Tests
 

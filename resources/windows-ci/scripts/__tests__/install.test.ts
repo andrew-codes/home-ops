@@ -157,6 +157,10 @@ const setup = () => {
               avail: 900 * 1073741824,
             },
             "/nodes/node-b/status": { memory: { total: 132595118080 } },
+            "/nodes/node-b/qemu/30400/pending": [
+              { key: "boot", value: vm?.boot },
+              { key: "scsi0", value: "tank:vm-30400-disk-0,size=80G" },
+            ],
             "/nodes/node-b/storage/nas-iso/content": [
               { volid: "nas-iso:iso/Win11_25H2_English_x64.iso" },
               { volid: "nas-iso:iso/virtio-win-0.1.285.iso" },

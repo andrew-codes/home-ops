@@ -65,14 +65,28 @@ const provision = async (
   ])
 
   const readState = () => readOwnState(provisionDir, terraformDataDir, ownVm)
-  const readOwnedVm = async () => {
-    const state = await readState()
-    if (!state.holdsVm) {
+  const readAppliedVm = async (installMedia: boolean) => {
+    try {
+      const state = await readState()
+      if (!state.holdsVm) {
+        throw new Error(
+          `The Terraform state does not hold ${vmName} (${vmId}).`,
+        )
+      }
+      return state
+    } catch (error) {
+      // The shared reader's preflight claim does not apply after a successful apply.
+      const reason =
+        error instanceof Error
+          ? error.message.replace(" Nothing was changed.", "")
+          : String(error)
+      const media = installMedia ? "with" : "without"
+      const next = installMedia ? "starting the installer" : "restarting the VM"
       throw new Error(
-        `The Terraform state does not hold ${vmName} (${vmId}) after apply. Provisioning cannot continue.`,
+        `Terraform applied the VM plan ${media} install media. Provisioning stopped before ${next}: ${reason}`,
+        { cause: error },
       )
     }
-    return state
   }
   const initialState = await readState()
   // Only the apply that takes the media out drops it from the boot order.
@@ -148,7 +162,7 @@ const provision = async (
   await prepare(installed ? "keep" : "stage", initialState.holdsVm)
   if (!installed) {
     await apply(true, !initialState.holdsVm)
-    await readOwnedVm()
+    await readAppliedVm(true)
     await onNode("press-boot-key.yml", {
       pve_node: settings.nodeName,
       vm_id: vmId,
@@ -156,7 +170,7 @@ const provision = async (
     await onNode("wait-install.yml", { vm_id: vmId })
   }
   await apply(false, false)
-  const detached = await readOwnedVm()
+  const detached = await readAppliedVm(false)
   if (detached.attributes?.boot !== "order=scsi0") {
     throw new Error(
       "Terraform state still lists an installer boot order after removing the media.",

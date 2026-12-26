@@ -161,6 +161,10 @@ describe("provision", () => {
       { target: "node-b", api: "https://192.0.2.11:8006/api2/json" },
       { target: "node-b", api: "https://192.0.2.11:8006/api2/json" },
     ])
+    const nodeHosts = jest
+      .mocked(runPlaybook)
+      .mock.calls.flatMap(([, hosts]) => hosts)
+    expect(new Set(nodeHosts)).toEqual(new Set(["192.0.2.12"]))
   })
 
   it("refuses the cluster API node as the placement target before contacting a node", async () => {
@@ -203,28 +207,49 @@ describe("provision", () => {
 
   // The ownership rule applies at both points where an apply hands off to a node play.
   const untrustedStates = [
-    ["empty state", state()],
-    ["different VM ID", state({ ...ciVm, vmid: 30000 })],
-    ["different VM name", state({ ...ciVm, name: "windows-dev" })],
-    ["non-JSON response", "upstream request timed out"],
-    ["unavailable backend", new Error("state bucket unavailable")],
+    ["empty state", state(), "does not hold windows-ci (30400)"],
+    [
+      "different VM ID",
+      state({ ...ciVm, vmid: 30000 }),
+      "which is not the windows-ci VM",
+    ],
+    [
+      "different VM name",
+      state({ ...ciVm, name: "windows-dev" }),
+      "which is not the windows-ci VM",
+    ],
+    ["non-JSON response", "upstream request timed out", "did not print JSON"],
+    [
+      "unavailable backend",
+      new Error("state bucket unavailable"),
+      "state bucket unavailable",
+    ],
   ] as const
   it.each(
     [true, false].flatMap((attaching) =>
       untrustedStates.map(
-        ([label, response]) => [attaching, label, response] as const,
+        ([label, response, reason]) =>
+          [attaching, label, response, reason] as const,
       ),
     ),
   )(
     "stops before the next node action after apply with media=%s and %s",
-    async (attaching, _label, response) => {
+    async (attaching, _label, response, reason) => {
       const pull = jest.mocked(terraform.statePull)
       if (!attaching) pull.mockResolvedValueOnce(state(installedVm))
       else pull.mockResolvedValueOnce(state())
       if (response instanceof Error) pull.mockRejectedValueOnce(response)
       else pull.mockResolvedValueOnce(response)
 
-      await expect(create()).rejects.toThrow(
+      const run = create()
+      await expect(run).rejects.toThrow(
+        attaching
+          ? "Terraform applied the VM plan with install media. Provisioning stopped before starting the installer:"
+          : "Terraform applied the VM plan without install media. Provisioning stopped before restarting the VM:",
+      )
+      await expect(run).rejects.toThrow(reason)
+      await expect(run).rejects.not.toThrow("Nothing was changed")
+      await expect(run).rejects.toThrow(
         /local:iso\/windows-ci-autounattend\.iso[\s\S]*\/var\/lib\/windows-ci-unattend/,
       )
       expect(steps).toEqual([
