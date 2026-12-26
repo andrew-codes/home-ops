@@ -14,8 +14,8 @@ PVE = ROOT / "apps/pve"
 # Keep the slow bounded and SSH suites apart; update the list when a test file is added.
 PVE_PARTS = (
     ("test_storage_guard_bounded.py", "test_storage_guard.py", "test_storage_guard_stack.py", "test_nvme_health.py"),
-    ("test_cluster_ssh.py", "test_cluster_pbs_handshake.py", "test_cluster_helpers.py", "test_ssh_keys.py", "test_check_key_copy.py"),
-    ("test_cluster_join.py", "test_cluster_playbook.py", "test_pve_cluster.py", "test_join_order.py", "test_join_order_spec.py", "test_reach_order_spec.py"),
+    ("test_cluster_ssh.py", "test_cluster_pbs_handshake.py", "test_cluster_helpers.py", "test_ssh_keys.py", "test_check_key_copy.py", "test_cluster_playbook.py"),
+    ("test_cluster_join.py", "test_pve_cluster.py", "test_join_order.py", "test_join_order_spec.py", "test_reach_order_spec.py"),
     ("test_gpu_inspect.py", "test_playbook_tasks.py", "test_pve_host.py", "test_pve_host_coverage.py", "test_pve_host_network.py", "test_pve_lxc_cgroup.py", "test_pve_nodes.py", "test_pve_storage_nic.py", "test_pve_trim.py"),
 )
 DEDICATED = {"firstmate-vm", "pve", "windows-dev", "resource-windows-ci", "mac-runner"}
