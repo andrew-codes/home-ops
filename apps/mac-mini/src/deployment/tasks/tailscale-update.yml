@@ -1,5 +1,14 @@
 ---
 # Tailscale has no update of its own in this build, so a daily root job updates it (templates/tailscale-update.sh.j2).
+# macOS has no /usr/local/libexec, so the folder the script goes in is made first, as root.
+- name: Make the folder of the Tailscale update script
+  ansible.builtin.file:
+    path: "{{ tailscale_update_script | dirname }}"
+    state: directory
+    owner: "{{ root_owner }}"
+    group: "{{ root_group }}"
+    mode: "0755"
+
 - name: Install the daily Tailscale update
   ansible.builtin.template:
     src: tailscale-update.sh.j2
