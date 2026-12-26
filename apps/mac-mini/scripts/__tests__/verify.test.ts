@@ -106,7 +106,7 @@ const expectedItems = [
   "no start-up item, automatic login or staging folder is left from the CI accounts",
   "nothing is left under the name from before the rename (mac-runner)",
   "automatic login is andrew, and no other account signs in by itself",
-  "andrew's screen lock is off, so the desktop opens with no password",
+  "andrew's screen lock is off, so the desktop opens with no password (the lock delay macOS reads)",
   "only andrew may use SSH",
   "andrew runs Packer, QEMU, xz and swtpm",
   "Homebrew's tools for backroom's builds are installed (Brewfile satisfied)",
@@ -318,12 +318,17 @@ suite("verify.yml", () => {
   // screen and clicks, and when it cannot read the privacy database. The readings are what the
   // query prints with neither grant, as on the Mac mini before the switch, and with either alone.
   // Intent: the captain's answer on the deploy card (HOO-981): andrew's screen lock is off, so verify fails
-  // while the lock is on and passes once the setting reads 0.
+  // while macOS's own status reads the lock as immediate, and passes once it reads the delay as off.
   it("fails while andrew's screen lock is on", () => {
     expect(
-      failing(verify({ ...readings, screen_lock: { out: "1\n" } }).lines),
+      failing(
+        verify({
+          ...readings,
+          screen_lock: { out: "screenLock delay is immediate\n" },
+        }).lines,
+      ),
     ).toEqual([
-      "andrew's screen lock is off, so the desktop opens with no password",
+      "andrew's screen lock is off, so the desktop opens with no password (the lock delay macOS reads)",
     ])
   })
 

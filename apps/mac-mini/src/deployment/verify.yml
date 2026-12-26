@@ -66,7 +66,7 @@
       ci_homes: "for a in {{ ci_accounts | join(' ') }}; do test -e {{ users_root }}/$a && echo $a; done; true"
       ci_launch_items: 'for a in {{ ci_accounts | join('' '') }}; do grep -l -F -- "<string>$a</string>" {{ ci_launch_dirs | join(''/*.plist '') }}/*.plist 2>/dev/null; done; true'
       autologin: "defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null; true"
-      screen_lock: "defaults read com.apple.screensaver askForPassword 2>/dev/null; true"
+      screen_lock: "sysadminctl -screenLock status 2>&1; true"
       ci_staging: "test -e {{ ci_staging_dir | quote }} && echo present; true"
       names_before_rename: 'for p in {{ legacy_sudoers_file | quote }} {{ legacy_sshd_dropin | quote }} {{ legacy_devtools_stamp | quote }} {{ legacy_brewfile_dir | quote }}; do test -e "$p" && echo "$p"; done; true'
       infinitary: "test -d {{ infinitary_app }} && /usr/bin/codesign --verify --deep --strict {{ infinitary_app }}"
@@ -234,8 +234,8 @@
             ok: "{{ r.names_before_rename.stdout | trim == '' }}"
           - name: "automatic login is {{ auto_login_user if auto_login | bool else 'off' }}, and no other account signs in by itself"
             ok: "{{ r.autologin.stdout | trim == (auto_login_user if auto_login | bool else '') }}"
-          - name: "{{ admin_username }}'s screen lock is {{ 'on' if screen_lock_on | bool else 'off' }}, so the desktop opens {{ 'with' if screen_lock_on | bool else 'with no' }} password"
-            ok: "{{ r.screen_lock.stdout | trim == ('1' if screen_lock_on | bool else '0') }}"
+          - name: "{{ admin_username }}'s screen lock is {{ 'on' if screen_lock_on | bool else 'off' }}, so the desktop opens {{ 'with' if screen_lock_on | bool else 'with no' }} password (the lock delay macOS reads)"
+            ok: "{{ ('screenLock delay is off' in r.screen_lock.stdout) != (screen_lock_on | bool) }}"
           - name: "only {{ admin_username }} may use SSH"
             ok: >-
               {{ group_states.ssh | bool and r.admin_ssh_member.stdout is match('yes') }}
