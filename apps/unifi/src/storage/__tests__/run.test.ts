@@ -569,9 +569,7 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
 
     expect(ok).toBe(true)
     expect(controller.state.writes).toEqual([])
-    const steps = text
-      .split("\n")
-      .filter((line) => line.includes("would: pve-"))
+    const steps = text.split("\n").filter((line) => line.includes("would:"))
     expect(steps).toEqual([
       `  would: pve-node-2-spare (${SWITCH} port 5): assign profile "Storage access" (was "All")`,
     ])
@@ -616,7 +614,12 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
       committed,
     )
 
-    const { text } = await go(controller, "verify", {}, true, committed)
+    // The NAS port names the host it must see; the stand-in controller shows it there.
+    const nasMac = committed.find((t) => t.role === "nas-nic2")
+      ?.expectedMacs?.[0]
+    controller.state.clients = [{ mac: nasMac, sw_mac: SWITCH, sw_port: 2 }]
+
+    const { ok, text } = await go(controller, "verify", {}, true, committed)
 
     expect(text).toContain(
       `PASS - pve-node-2-spare (${SWITCH} port 5): has profile "Storage access"`,
@@ -624,7 +627,8 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
     expect(text).toContain(
       `PASS - pve-node-2-spare (${SWITCH} port 5): link is up`,
     )
-    expect(text).not.toContain("FAIL - pve-node-2-spare")
+    expect(text).not.toContain("FAIL")
+    expect(ok).toBe(true)
   })
 
   test("a link down on port 5 refuses the whole port phase and changes no port", async () => {
