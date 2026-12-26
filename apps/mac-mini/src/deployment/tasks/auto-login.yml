@@ -38,6 +38,23 @@
     quiet: true
   when: auto_login | bool and auto_login_must_change | bool
 
+# sysadminctl writes the sign-in only through a signed-in session: with nobody at the console it logs
+# "Unable to get the SessionAgent endpoint" and stores nothing (the run that found this, HOO-984).
+- name: Look for the user signed in at the console
+  ansible.builtin.command: "{{ auto_login_console_command }}"
+  register: auto_login_console
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: auto_login | bool and auto_login_must_change | bool
+
+- name: Require andrew signed in at the console before automatic login changes
+  ansible.builtin.assert:
+    that: (auto_login_console.stdout | default('') | trim) == auto_login_user
+    fail_msg: "Sign in once as {{ auto_login_user }} through Screen Sharing and leave that session open, then deploy again. macOS stores automatic sign-in only from a signed-in session."
+    quiet: true
+  when: auto_login | bool and auto_login_must_change | bool
+
 # sysadminctl takes the password as an argument for this one call, so any process running as andrew can read
 # it in ps while the call runs. The captain chose that over the alternatives (Review of HOO-984); no_log keeps
 # it out of the output.

@@ -81,6 +81,7 @@ const withLogin = (
           JSON.stringify({
             admin_username: "andrew",
             auto_login_password_file: path.join(state, "kcpassword"),
+            auto_login_console_command: "echo andrew",
             ...extra,
           }),
           path.join(copy, "play.yml"),
@@ -190,6 +191,28 @@ suite("automatic login for andrew", () => {
         expect(existsSync(path.join(state, "kcpassword"))).toBe(false)
       },
       { passwordFile: false },
+    )
+  })
+
+  // Intent: the captain's words on HOO-984: when nobody is signed in, the step stops with a plain message
+  // to sign in once first, instead of reporting a change that macOS does not keep.
+  it("stops with a message to sign in first while nobody is signed in, and writes nothing", () => {
+    withLogin(
+      {
+        auto_login: true,
+        admin_password: "pw-typed-in-test",
+        auto_login_console_command: "echo root",
+      },
+      undefined,
+      (run, state) => {
+        const result = run()
+        expect(result.rc).not.toBe(0)
+        expect(result.output).toMatch(/Sign in once as andrew through Screen Sharing/)
+        const calls = existsSync(path.join(state, "calls"))
+          ? readFileSync(path.join(state, "calls"), "utf8")
+          : ""
+        expect(calls).not.toMatch(/sysadminctl/)
+      },
     )
   })
 
