@@ -39,10 +39,6 @@ def project_parts(projects):
     return remaining[::2], remaining[1::2]
 
 
-def all_succeeded(results):
-    return len(results) == 12 and all(result == "success" for result in results)
-
-
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -50,12 +46,7 @@ def main():
     pve.add_argument("part", type=int, choices=range(1, 5))
     projects = sub.add_parser("projects")
     projects.add_argument("part", type=int, choices=(1, 2))
-    gate = sub.add_parser("gate")
-    gate.add_argument("results", nargs="+")
     args = parser.parse_args()
-    if args.command == "gate":
-        print("Test job results:", *args.results)
-        return 0 if all_succeeded(args.results) else 1
     if args.command == "projects":
         result = subprocess.run(["yarn", "nx", "show", "projects", "--with-target", "test", "--json"], cwd=ROOT, check=True, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, env={**os.environ, "NX_DAEMON": "false"})
         names = project_parts(json.loads(result.stdout))[args.part - 1]

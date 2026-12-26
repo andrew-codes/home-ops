@@ -83,7 +83,7 @@ jobs:
       - uses: ./.github/actions/test-node-setup
       - name: Run pve part 1 tests
         run: |
-          yarn nx run pve:test/ci-part:1
+          yarn nx run pve:test:ci-part-1
 
   pve_2:
     name: Tests - pve (part 2 of 4)
@@ -97,7 +97,7 @@ jobs:
       - uses: ./.github/actions/test-node-setup
       - name: Run pve part 2 tests
         run: |
-          yarn nx run pve:test/ci-part:2
+          yarn nx run pve:test:ci-part-2
 
   pve_3:
     name: Tests - pve (part 3 of 4)
@@ -111,7 +111,7 @@ jobs:
       - uses: ./.github/actions/test-node-setup
       - name: Run pve part 3 tests
         run: |
-          yarn nx run pve:test/ci-part:3
+          yarn nx run pve:test:ci-part-3
 
   pve_4:
     name: Tests - pve (part 4 of 4)
@@ -125,12 +125,7 @@ jobs:
       - uses: ./.github/actions/test-node-setup
       - name: Run pve part 4 tests
         run: |
-          status=0
-          yarn nx run pve:test/ci-part:4 &
-          pve=$!
-          yarn nx run windows-dev:test || status=1
-          wait "$pve" || status=1
-          exit "$status"
+          yarn nx run-many --target=test --parallel --projects=pve,windows-dev --configuration=ci-part-4
 
   windows_ci:
     name: Tests - resource-windows-ci
@@ -247,34 +242,9 @@ jobs:
     needs: [firstmate_vm_1, firstmate_vm_2, firstmate_vm_3, firstmate_vm_4, pve_1, pve_2, pve_3, pve_4, windows_ci, mac_runner, other_1, other_2]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref }}
       - name: Fail unless every test job succeeded
-        run: >-
-          python3 scripts/bin/ci-test-parts.py gate
-          "$FIRSTMATE_VM_1"
-          "$FIRSTMATE_VM_2"
-          "$FIRSTMATE_VM_3"
-          "$FIRSTMATE_VM_4"
-          "$PVE_1"
-          "$PVE_2"
-          "$PVE_3"
-          "$PVE_4"
-          "$WINDOWS_CI"
-          "$MAC_RUNNER"
-          "$OTHER_1"
-          "$OTHER_2"
         env:
-          FIRSTMATE_VM_1: ${{ needs.firstmate_vm_1.result }}
-          FIRSTMATE_VM_2: ${{ needs.firstmate_vm_2.result }}
-          FIRSTMATE_VM_3: ${{ needs.firstmate_vm_3.result }}
-          FIRSTMATE_VM_4: ${{ needs.firstmate_vm_4.result }}
-          PVE_1: ${{ needs.pve_1.result }}
-          PVE_2: ${{ needs.pve_2.result }}
-          PVE_3: ${{ needs.pve_3.result }}
-          PVE_4: ${{ needs.pve_4.result }}
-          WINDOWS_CI: ${{ needs.windows_ci.result }}
-          MAC_RUNNER: ${{ needs.mac_runner.result }}
-          OTHER_1: ${{ needs.other_1.result }}
-          OTHER_2: ${{ needs.other_2.result }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS"

@@ -73,12 +73,52 @@ check "the final gate waits for each of the twelve test parts" "firstmate_vm_1 f
   '[.jobs.verify.needs[]] | sort | join(" ")' tests_json
 check "the final gate waits for every job in the reusable workflow" "true" \
   '([.jobs | keys[] | select(. != "verify")] | sort) == (.jobs.verify.needs | sort)' tests_json
-check "the final gate receives and checks each job result" "true" \
-  '(.jobs.verify.needs) as $jobs | ([.jobs.verify.steps[] | select(.name == "Fail unless every test job succeeded")][0]) as $step | (reduce $jobs[] as $job ({}; . + {($job | ascii_upcase): "${{ needs.\($job).result }}"})) as $env | ($step.env == $env and $step.run == ("python3 scripts/bin/ci-test-parts.py gate " + ([$jobs[] | "\"$\(ascii_upcase)\""] | join(" "))))' tests_json
+check "the final gate reads GitHub's named job results without checkout" '${{ toJSON(needs) }} 1' \
+  '[.jobs.verify.steps[0].env.NEEDS, (.jobs.verify.steps | length)] | join(" ")' tests_json
 check "the final gate runs without a condition or an error override" "none none" \
   '[.jobs.verify.steps[] | select(.name == "Fail unless every test job succeeded") | (if has("if") then "if" else "none" end), (if has("continue-on-error") then "coe" else "none" end)] | join(" ")' tests_json
 check "each pve part runs its own Nx configuration" "true" \
-  '[range(1;5) as $i | .jobs["pve_" + ($i|tostring)].steps[] | select(.name == ("Run pve part " + ($i|tostring) + " tests")) | .run | contains("yarn nx run pve:test/ci-part:" + ($i|tostring))] == [true,true,true,true]' tests_json
+  '[range(1;4) as $i | .jobs["pve_" + ($i|tostring)].steps[] | select(.name == ("Run pve part " + ($i|tostring) + " tests")) | .run | contains("yarn nx run pve:test:ci-part-" + ($i|tostring))] == [true,true,true]' tests_json
+
+gate_script="$(jq -r '.jobs.verify.steps[0].run' <<<"$tests_json")"
+names="$(jq -r '.jobs.verify.needs[]' <<<"$tests_json")"
+needs="$(jq -n --args '$ARGS.positional | map({key: ., value: {result: "success"}}) | from_entries' $names)"
+if NEEDS="$needs" bash -eo pipefail -c "$gate_script" >/dev/null; then
+  echo "ok    the final gate accepts all successful jobs"
+else
+  echo "FAIL  the final gate rejected successful jobs"
+  failures=$((failures + 1))
+fi
+for name in $names; do
+  for result in failure cancelled skipped; do
+    changed="$(jq --arg name "$name" --arg result "$result" '.[$name].result = $result' <<<"$needs")"
+    if NEEDS="$changed" bash -eo pipefail -c "$gate_script" >/dev/null; then
+      echo "FAIL  the final gate accepted $name: $result"
+      failures=$((failures + 1))
+    fi
+    for other in $names; do
+      [[ "$other" > "$name" ]] || continue
+      for second in failure cancelled skipped; do
+        pair="$(jq --arg name "$other" --arg result "$second" '.[$name].result = $result' <<<"$changed")"
+        if NEEDS="$pair" bash -eo pipefail -c "$gate_script" >/dev/null; then
+          echo "FAIL  the final gate accepted $name: $result and $other: $second"
+          failures=$((failures + 1))
+        fi
+      done
+    done
+  done
+done
+missing="$(jq '.[keys[0]] |= del(.result)' <<<"$needs")"
+if NEEDS="$missing" bash -eo pipefail -c "$gate_script" >/dev/null; then
+  echo "FAIL  the final gate accepted a missing job result"
+  failures=$((failures + 1))
+fi
+if NEEDS='{}' bash -eo pipefail -c "$gate_script" >/dev/null; then
+  echo "FAIL  the final gate accepted no job results"
+  failures=$((failures + 1))
+else
+  echo "ok    the final gate rejects empty results and every one- or two-job failure"
+fi
 check "each firstmate-vm part runs its own Python selection" "true" \
   '[range(1;5) as $i | .jobs["firstmate_vm_" + ($i|tostring)].steps[] | select(.name == "Run firstmate-vm Python tests") | .run == ("python3 tests/ci_parts.py --part " + (($i-1)|tostring) + " --parts 4 --processes 4")] == [true,true,true,true]' tests_json
 check "test jobs and test steps do not forgive failures" "0" \

@@ -2,10 +2,13 @@
 
 import importlib.util
 import itertools
+import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -97,14 +100,18 @@ class ProjectAssignments(unittest.TestCase):
         result = subprocess.run(["yarn", "nx", "show", "project", "pve", "--json"], cwd=ROOT, check=True, capture_output=True, stdin=subprocess.DEVNULL, text=True, env={**os.environ, "NX_DAEMON": "false"})
         targets = json.loads(result.stdout)["targets"]
         original = targets["test"]
-        split = targets["test/ci-part"]
         self.assertEqual(original["options"]["commands"][0], "python3 -m unittest discover -s tests")
-        self.assertEqual(split["dependsOn"], original["dependsOn"])
-        self.assertEqual(split["options"]["cwd"], original["options"]["cwd"])
-        self.assertEqual(split["options"]["parallel"], original["options"]["parallel"])
-        self.assertEqual(split["configurations"]["4"]["commands"][1:], original["options"]["commands"][1:])
+        self.assertEqual(original["configurations"]["ci-part-4"]["commands"][1:], original["options"]["commands"][1:])
         for part in range(1, 5):
-            self.assertEqual(split["configurations"][str(part)]["commands"][0], f"python3 ../../scripts/bin/ci-test-parts.py pve {part}")
+            self.assertEqual(original["configurations"][f"ci-part-{part}"]["commands"][0], f"python3 ../../scripts/bin/ci-test-parts.py pve {part}")
+        graph = subprocess.run(["yarn", "nx", "run-many", "--target=test", "--parallel", "--projects=pve,windows-dev", "--configuration=ci-part-4", "--graph=stdout"], cwd=ROOT, check=True, capture_output=True, text=True, env={**os.environ, "NX_DAEMON": "false"})
+        tasks = json.loads(graph.stdout)["tasks"]
+        test_tasks = [task["target"] for task in tasks["tasks"].values() if task["target"]["target"] == "test"]
+        self.assertCountEqual(test_tasks, [{"project": "pve", "target": "test", "configuration": "ci-part-4"}, {"project": "windows-dev", "target": "test"}])
+        dependencies = tasks["dependencies"]
+        pve_deps = {item["id"] for item in dependencies["pve:test:ci-part-4"]}
+        windows_deps = {item["id"] for item in dependencies["windows-dev:test"]}
+        self.assertTrue(any(tasks["tasks"][name]["target"]["target"] == "prepare" for name in pve_deps & windows_deps))
 
     def test_real_nx_test_projects_are_assigned_once(self):
         import json
@@ -117,20 +124,52 @@ class ProjectAssignments(unittest.TestCase):
         self.assertFalse(set(json.loads(coverage.stdout)) - set(first + second), "coverage targets must have a job that uploads them")
 
 
-class FinalGate(unittest.TestCase):
-    def test_every_combination_of_twelve_job_results(self):
-        for results in itertools.product(("success", "failure", "cancelled", "skipped"), repeat=12):
-            if parts.all_succeeded(results) != (results == ("success",) * 12):
-                self.fail(f"incorrect gate result for {results}")
-
-    def test_missing_job_result_fails(self):
-        self.assertFalse(parts.all_succeeded(["success"] * 11))
-
-    def test_gate_command_accepts_successful_parts(self):
-        result = subprocess.run([sys.executable, str(SCRIPT), "gate", *("success" for _ in range(12))], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0)
-
-    def test_gate_command_reports_failure(self):
-        result = subprocess.run([sys.executable, str(SCRIPT), "gate", *(["success"] * 11), "cancelled"], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("cancelled", result.stdout)
+class WorkflowInvocations(unittest.TestCase):
+    def test_test_and_coverage_jobs_execute_each_assigned_target_once(self):
+        workflow = subprocess.run(
+            ["docker", "run", "--rm", "-i", "mikefarah/yq:4.54.3", "-o=json", "."],
+            input=(ROOT / ".github/workflows/tests.yml").read_text(), text=True,
+            capture_output=True, check=True,
+        )
+        jobs = json.loads(workflow.stdout)["jobs"]
+        result = subprocess.run(["yarn", "nx", "show", "projects", "--with-target", "test", "--json"], cwd=ROOT, check=True, capture_output=True, text=True, env={**os.environ, "NX_DAEMON": "false"})
+        projects = parts.project_parts(json.loads(result.stdout))
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder)
+            log = folder / "calls.jsonl"
+            yarn = folder / "yarn"
+            yarn.write_text(f"#!{sys.executable}\n" + r"""import json, os, sys
+if sys.argv[1:5] == ['nx', 'show', 'projects', '--with-target']:
+    os.execv(os.environ['REAL_YARN'], [os.environ['REAL_YARN'], *sys.argv[1:]])
+with open(os.environ['CALLS'], 'a') as f:
+    f.write(json.dumps(['yarn', *sys.argv[1:]]) + '\n')
+""")
+            yarn.chmod(0o755)
+            python = folder / "python3"
+            python.write_text(f"#!{sys.executable}\n" + r"""import json, os, sys
+if sys.argv[1:2] == ['tests/ci_parts.py']:
+    with open(os.environ['CALLS'], 'a') as f:
+        f.write(json.dumps(['python3', *sys.argv[1:]]) + '\n')
+else:
+    os.execv(os.environ['REAL_PYTHON'], [os.environ['REAL_PYTHON'], *sys.argv[1:]])
+""")
+            python.chmod(0o755)
+            env = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "CALLS": str(log), "REAL_YARN": shutil.which("yarn"), "REAL_PYTHON": sys.executable, "NX_DAEMON": "false"}
+            for name, job in jobs.items():
+                if name == "verify":
+                    continue
+                for step in job["steps"]:
+                    if step.get("name", "").startswith("Run ") or step.get("name") == "Coverage":
+                        execution = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=ROOT / step.get("working-directory", "."), env=env, capture_output=True, text=True)
+                        self.assertEqual(execution.returncode, 0, f"{name}: {execution.stderr}")
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+        expected = [["python3", "tests/ci_parts.py", "--part", str(i), "--parts", "4", "--processes", "4"] for i in range(4)]
+        expected += [["yarn", "nx", "run", f"pve:test:ci-part-{i}"] for i in range(1, 4)]
+        expected += [["yarn", "nx", "run-many", "--target=test", "--parallel", "--projects=pve,windows-dev", "--configuration=ci-part-4"],
+                     ["yarn", "nx", "run", "resource-windows-ci:test"], ["yarn", "nx", "run", "mac-runner:test"],
+                     ["yarn", "nx", "run", "firstmate-vm:test/not-python"]]
+        for group in projects:
+            selected = "--projects=" + ",".join(group)
+            expected += [["yarn", "nx", "run-many", "--target=test", "--parallel", selected],
+                         ["yarn", "nx", "run-many", "--target=code-coverage", "--parallel=1", selected]]
+        self.assertCountEqual(calls, expected)
