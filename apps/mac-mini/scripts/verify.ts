@@ -1,6 +1,7 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "node:path"
+import { defaultOnePasswordVault } from "./config"
 import { withHost } from "./host"
 import { runPlaybook } from "./playbook"
 
@@ -20,6 +21,8 @@ const run = async (
       "verify uses no password, and one in its environment would reach every program it starts. Run it without MAC_RUNNER_PASSWORD.",
     )
   }
+  // nx runs verify without OP_VAULT, and the 1Password reader needs it to find the Mac's address.
+  process.env.OP_VAULT ||= defaultOnePasswordVault
   await withHost(configurationApi, options, (host) =>
     runPlaybook(
       path.join(__dirname, "..", "src", "deployment", "verify.yml"),

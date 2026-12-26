@@ -24,4 +24,7 @@ const requireValue = async (
   return value.trim()
 }
 
-export { requireValue }
+// The 1Password vault the Mac's values come from when OP_VAULT is not set (deploy.sh sets the same name).
+const defaultOnePasswordVault = "home-ops"
+
+export { defaultOnePasswordVault, requireValue }
