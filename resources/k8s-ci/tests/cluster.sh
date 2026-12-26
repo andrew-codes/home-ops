@@ -10,8 +10,9 @@ export ANSIBLE_HOST_KEY_CHECKING=False
 name="k8s-ci-test-$$"
 work="$(mktemp -d)"
 
-# Kept, because every run uses the same tag: a run that ended would take the image from another one still going.
-docker build -q --label home-ops.test-run=kept -t k8s-ci-test-guest - <tests/Dockerfile >/dev/null
+# Kept, so later runs reuse the built image instead of building it again.
+# Guests boot by this run's image ID: another checkout's build can move the tag to a guest without the binfmt masks.
+image="$(docker build -q --label home-ops.test-run=kept -t k8s-ci-test-guest - <tests/Dockerfile)"
 kubeconfig="$work/kube/config"
 ssh-keygen -q -t ed25519 -N '' -C test -f "$work/key"
 
@@ -24,7 +25,7 @@ machine() {
   docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
     -v /lib/modules:/lib/modules:ro \
     -v /var/lib/rancher -v /var/lib/kubelet \
-    k8s-ci-test-guest >/dev/null
+    "$image" >/dev/null
   ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")"
   docker exec -i "$name" sh -c 'mkdir -m 700 -p /root/.ssh && cat >/root/.ssh/authorized_keys' <"$work/key.pub"
   # Host variables, not extra variables: those would also reach the tasks delegated to localhost.
