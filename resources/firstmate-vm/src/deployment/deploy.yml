@@ -76,11 +76,9 @@
         name: xrdp
         state: restarted
 
-# Yarn and PowerShell are for the repository's tests; the guest itself needs none. They have
-# their own play so that a first deploy finishes everything above, devtools and the handlers
-# included, before it asks for their downloads. Later deploys do not have that for PowerShell:
-# Microsoft's source is registered by then, so the package list refresh in tasks/base.yml needs
-# it too.
+# The test tools have their own play so that a first deploy finishes the guest setup, devtools and
+# the handlers before downloading them. On later deploys, Microsoft's source is already registered,
+# so the package list refresh in tasks/base.yml needs it too.
 - name: Install what the repository's tests need
   hosts: all
   become: true
@@ -102,3 +100,13 @@
 
     - name: PowerShell
       ansible.builtin.import_tasks: tasks/powershell.yml
+
+    - name: Install kind for throwaway cluster checks
+      ansible.builtin.get_url:
+        url: "https://github.com/kubernetes-sigs/kind/releases/download/v{{ kind_version }}/kind-linux-amd64"
+        dest: /usr/local/bin/kind
+        checksum: "sha256:{{ kind_sha256 }}"
+        owner: root
+        group: root
+        mode: '0755'
+        timeout: 60

@@ -55,6 +55,10 @@ microsoft_keyring_path: /usr/share/keyrings/microsoft-prod.asc
 microsoft_apt_source_file: /etc/apt/sources.list.d/microsoft-prod.list
 microsoft_apt_preferences_file: /etc/apt/preferences.d/microsoft-prod.pref
 
+# Keep the release version and its published kind-linux-amd64.sha256sum together.
+kind_version: "0.27.0"
+kind_sha256: a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b
+
 # Files the desktop session tasks edit, and verify reads, by their stock Ubuntu 24.04 paths.
 xsession_hook_name: 19firstmate-private-session-bus
 xsession_hook_file: "/etc/X11/Xsession.d/{{ xsession_hook_name }}"

@@ -63,7 +63,7 @@ defines the VM, Ansible sets up the guest.
 | 2    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml) | Stops when the VM exists and the shared Terraform state does not hold it. Checks the guest id, the Ubuntu template, the memory budget and the thin pool, enables snippets, writes the cloud-init user-data snippet and the [keyring password file](#the-keyring-opens-by-itself). Reads every other guest and changes none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | 3    | Terraform | [`provision.tf`](src/provision/provision.tf)       | Applies the plan of step 1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | 4    | Ansible   | [`provision.yml`](src/provision/provision.yml)     | Checks that the VM's settings name the keyring password file, then waits for the guest agent and port 22.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| 5    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [inotify limit](#inotify-limit-for-container-tests), the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), the [keyring unlock](#the-keyring-opens-by-itself), its [nightly update](#nightly-update), the [computers sender](#infinitary-computers-in-grafana), the [Collector for Infinitary's spend](#infinitary-spend-in-grafana), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run) and [PowerShell](#powershell). |
+| 5    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)          | Guest agent, admin user (key, sudo, password hash), base packages, time zone, the [inotify limit](#inotify-limit-for-container-tests), the [Home Assistant config share](#home-assistant-config-share), XFCE, LightDM, xrdp on loopback, [console and RDP together](#using-rdp-and-the-console-together), the [keyring and keyboard](#keyring-and-keyboard-over-rdp) fixes, Infinitary, the [boot login and Infinitary at boot](#after-a-restart), the [keyring unlock](#the-keyring-opens-by-itself), its [nightly update](#nightly-update), the [computers sender](#infinitary-computers-in-grafana), the [Collector for Infinitary's spend](#infinitary-spend-in-grafana), the [devtools](#devtools) step, then what the repository's tests need: a default [Yarn](#yarn-and-the-full-test-run), [PowerShell](#powershell) and [kind](#kind-for-throwaway-cluster-checks). |
 | 6    | Ansible   | [`verify.yml`](src/deployment/verify.yml)          | PASS or FAIL for each item. It fails the run when any item fails.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 ## The VM
@@ -839,7 +839,7 @@ Left for you in the guest either way (the same as on Windows): fill the empty se
 
 ## PowerShell
 
-`deploy` installs PowerShell (`pwsh`) last, in the play for what the repository's tests need. Nothing on the VM
+`deploy` installs PowerShell (`pwsh`) in the play for what the repository's tests need. Nothing on the VM
 needs it to run. The tests of [`apps/gaming-pc`](../../apps/gaming-pc/README.md#tests) do, so the repository's full
 test run cannot pass here without it. The tests of `resources/windows-dev` that need it are skipped when it is
 missing, and run when it is there.
@@ -857,7 +857,7 @@ missing, and run when it is there.
 - **The install restarts no service.** After any package install Ubuntu's `needrestart` restarts the services
   that still run an outdated library, xrdp among them. [`tasks/powershell.yml`](src/deployment/tasks/powershell.yml)
   makes it only list them.
-- **If Microsoft's repository is down,** the first deploy fails at its end, with everything else already set up.
+- **If Microsoft's repository is down,** the first deploy stops during PowerShell setup, before it installs kind.
   A later deploy can stop much earlier, at the base packages: the source is registered by then, and the refresh of
   the package lists fails when one source does. Run `deploy` again when the repository is back.
 - `verify` runs `pwsh --version` as the admin user.
@@ -882,6 +882,16 @@ yarn run test/all
 ```
 
 On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for Linux ones; do not commit that.
+
+## kind for throwaway cluster checks
+
+`deploy` installs kind in `/usr/local/bin` for the repository's throwaway Kubernetes checks, including
+[`firstmate/verify/verify.sh`](../../infrastructure/base/firstmate/verify/verify.sh). It pins the Linux amd64
+release by version and SHA-256 in [`vars/main.yml`](src/deployment/vars/main.yml), separate from devtools.
+A repeat deploy leaves the matching binary in place. If a check cannot find kind, run `kind version` as the admin user.
+
+The check script gives its cluster a separate kubeconfig. When creating a cluster by hand, use the
+[throwaway kubeconfig instructions](#cluster-access-and-grafana) to keep the VM's kubeconfig untouched.
 
 ## Inotify limit for container tests
 
