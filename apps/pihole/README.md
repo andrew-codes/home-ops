@@ -388,15 +388,22 @@ The receipt records `STAGE` and `CLASS`, never an address, name or secret:
 
 ### Run the setup again
 
-A failure at `KEY_INSTALL` or `KEY_VERIFY` makes the setup remove the line it
-added to `authorized_keys`, through the same admin login. The other keys stay.
-The receipt then has one of:
+A failure at `KEY_INSTALL` or `KEY_VERIFY` adds `LEFTOVER=possible` to the
+receipt: the phone key may be in root's `authorized_keys` on Pi-hole 1. The setup
+never removes a line there, because rewriting the file can lose a key that
+someone else is adding. Running the setup again uses the same item, does not add
+the line twice and reads it back.
 
-- `ROLLBACK=removed`: the line is gone.
-- `ROLLBACK=failed`: the line may still be there. This includes another change to
-  `authorized_keys` during the removal. Remove the line with the `pihole-FTL`
-  status command by hand, or run the setup again.
-- `ROLLBACK=none-added`: the line was there before this run, so it is kept.
+To remove the leftover instead, have the removal reviewed on its own before it
+runs. The undo is to delete only this line, where the public key is the second and
+third fields of `~/.ssh/pihole-phone-ssh.item`:
+
+```text
+restrict,command="/usr/bin/systemctl is-active --quiet pihole-FTL" ssh-ed25519 <public-key-data>
+```
+
+Delete it while nothing else is changing the file, then check that the line is
+gone and the admin login still works.
 
 A failure after `ITEM_CREATE` can leave the `pihole-phone-ssh` item. When the
 setup creates the item, it records the item ID and the public key that creation

@@ -19,23 +19,7 @@ IFS= read -r line || exit 1
 if grep -Fqx -- "$line" "$f"; then exit 0; else r=$?; [ "$r" -eq 1 ] || exit "$r"; fi
 printf '\\n%s\\n' "$line" >> "$f"'''
 VERIFY = 'IFS= read -r line && grep -Fqx -- "$line" "$HOME/.ssh/authorized_keys"'
-PRESENT = '''IFS= read -r line || exit 1
-f="$HOME/.ssh/authorized_keys"
-[ -e "$f" ] || { echo absent; exit 0; }
-grep -Fqx -- "$line" "$f"
-case $? in 0) echo present;; 1) echo absent;; *) exit 1;; esac'''
-# Filters a snapshot and renames it over the file only while the file still matches the snapshot, so an
-# interrupted or concurrent edit never loses another key.
-REMOVE = '''umask 077; IFS= read -r line || exit 1
-f=$(readlink -f "$HOME/.ssh/authorized_keys") || exit 1
-[ -e "$f" ] || exit 0
-grep -Fqx -- "$line" "$f"; r=$?; [ "$r" -ne 1 ] || exit 0; [ "$r" -eq 0 ] || exit 1
-s=$(mktemp "$f.XXXXXX") && t=$(mktemp "$f.XXXXXX") || exit 1
-trap 'rm -f "$s" "$t"' EXIT
-cp -p "$f" "$s" && cp -p "$f" "$t" || exit 1
-grep -Fvx -- "$line" "$s" > "$t"; [ "$?" -le 1 ] || exit 1
-cmp -s "$s" "$f" && mv -f "$t" "$f" || exit 1
-grep -Fqx -- "$line" "$f"; [ "$?" -eq 1 ]'''
+
 # The receipt carries only these names, never a child's own words, which can hold addresses or secrets.
 SSH_FAILURES = (
     ('options-refused', r'Bad configuration option|extra arguments at end of line|command-line(:)? line \d+:'),
@@ -99,7 +83,6 @@ def main():
     stage = 'START'
     code = 1
     failure = 'none'
-    rollback = ''
     agent = ''
     token = os.environ.pop('OP_SERVICE_ACCOUNT_TOKEN', '')
     env = {k: v for k, v in os.environ.items() if k in ('HOME', 'PATH', 'USER', 'LOGNAME', 'LANG', 'TMPDIR', 'TZ', 'SSH_AUTH_SOCK')}
@@ -221,25 +204,9 @@ def main():
             del result, token_env, token
             line = f'restrict,command="{FORCED_COMMAND}" {public[0]} {public[1]}\n'.encode()
             stage = 'KEY_INSTALL'
-            before = run(ssh + [PRESENT], input=line).strip()
-            if before not in (b'present', b'absent'):
-                raise ValueError()
-            try:
-                if before == b'absent':
-                    run(ssh + [APPEND], input=line)
-                stage = 'KEY_VERIFY'
-                run(ssh + [VERIFY], input=line)
-            except Exception:
-                # A line an earlier run left is not this run's to remove.
-                if before == b'present':
-                    rollback = 'none-added'
-                else:
-                    try:
-                        run(ssh + [REMOVE], input=line)
-                        rollback = 'removed'
-                    except Exception:
-                        rollback = 'failed'
-                raise
+            run(ssh + [APPEND], input=line)
+            stage = 'KEY_VERIFY'
+            run(ssh + [VERIFY], input=line)
         stage = 'OK'
         code = 0
     except Exception as error:
@@ -247,8 +214,9 @@ def main():
         failure = failure_class(error, agent)
     finally:
         with os.fdopen(fd, 'w') as receipt:
-            undone = f'ROLLBACK={rollback}\n' if rollback else ''
-            receipt.write(f'TARGET=pihole-1-ssh-setup\nSTAGE={stage}\nCLASS={failure}\n{undone}EXIT={code}\n')
+            # Never removed here: rewriting authorized_keys can lose a key someone else is adding.
+            left = 'LEFTOVER=possible\n' if code and stage in ('KEY_INSTALL', 'KEY_VERIFY') else ''
+            receipt.write(f'TARGET=pihole-1-ssh-setup\nSTAGE={stage}\nCLASS={failure}\n{left}EXIT={code}\n')
     return code
 
 
