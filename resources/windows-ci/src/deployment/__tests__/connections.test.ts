@@ -132,7 +132,13 @@ const lab = async () => {
   const port = await freePort()
   const bin = file("bin")
   fs.mkdirSync(bin)
-  const environment = { ...guest.env, PATH: `${bin}:${process.env.PATH}` }
+  const environment = { ...guest.env, PATH: process.env.PATH }
+  // The account's shell can reset sshd's PATH before running the command.
+  fs.writeFileSync(
+    file("guest-command"),
+    `#!/bin/sh\nPATH="\${0%/*}/bin:$PATH" exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"\n`,
+    { mode: 0o755 },
+  )
   fs.writeFileSync(
     file("sshd_config"),
     [
@@ -145,6 +151,7 @@ const lab = async () => {
       "StrictModes no",
       "LogLevel VERBOSE",
       `PidFile "${file("sshd.pid")}"`,
+      `ForceCommand "${file("guest-command")}"`,
       `SetEnv ${Object.entries(environment)
         .map(([name, value]) => `"${name}=${value}"`)
         .join(" ")}`,
@@ -161,13 +168,17 @@ const lab = async () => {
   }
   // This computer's own ssh configuration and agent stay out of it. The configuration
   // names a shared connection, as a user's may, which no run is to use.
+  // Keep the run's directory in the master process name without counting the long
+  // macOS temporary path against the socket limit.
+  const sshCwd = path.dirname(path.dirname(dir))
+  const uncheckedSocket = `./${path.relative(sshCwd, file("unchecked"))}`
   fs.writeFileSync(
     file("ssh_config"),
-    `ControlPath ${file("unchecked-%C")}\nIdentitiesOnly yes\nIdentityAgent none\n`,
+    `ControlPath ${uncheckedSocket}\nIdentitiesOnly yes\nIdentityAgent none\n`,
   )
   fs.writeFileSync(
     file("ssh"),
-    `#!/bin/sh\nexec ssh -F "${file("ssh_config")}" "$@"\n`,
+    `#!/bin/sh\ncd "${sshCwd}" || exit\nexec ssh -F "${file("ssh_config")}" "$@"\n`,
     { mode: 0o755 },
   )
   /** Opens a connection that checked no host key and leaves it open, at the path `ssh_config` names. */
@@ -188,13 +199,13 @@ const lab = async () => {
         String(port),
         `${os.userInfo().username}@127.0.0.1`,
       ],
-      { stdio: "ignore" },
+      { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" },
     )
   const closeUncheckedConnection = () => {
-    for (const name of fs.readdirSync(dir)) {
-      if (name.startsWith("unchecked-")) {
-        spawnSync("ssh", ["-S", file(name), "-O", "exit", "guest"])
-      }
+    if (fs.existsSync(file("unchecked"))) {
+      spawnSync("ssh", ["-S", uncheckedSocket, "-O", "exit", "guest"], {
+        cwd: sshCwd,
+      })
     }
   }
   /** Trusts `hostKey` for the guest, as trust-guest.yml records the VM's. */
@@ -289,6 +300,7 @@ const lab = async () => {
         },
       },
     )
+    if (result.error) throw result.error
     return { status: result.status, output: `${result.stdout}${result.stderr}` }
   }
   return {
@@ -512,7 +524,11 @@ const stop = async (server: ChildProcess) => {
 
       await saveCleanSnapshot(configurationApi, { fromClean: true })
 
-      expect(deployed).toMatchObject({ status: 0 })
+      if (deployed.status !== 0) {
+        throw new Error(
+          `Refresh play exited with ${deployed.status}:\n${deployed.output}`,
+        )
+      }
       expect(server.boots()).toBe(1)
       // The count drops what has expired: by the end, the first try, refused just after
       // `seeded`, is gone.
@@ -542,19 +558,22 @@ const stop = async (server: ChildProcess) => {
     const target = { address: "127.0.0.1", port }
     let run = { status: null as number | null, output: "" }
 
-    await withGuestSession(async (session) => {
-      run = server.play(path.join(__dirname, "../../reset/probe.yml"), {
-        ...guestConnection,
-        ...session,
-        observed_file: observed,
-        probe_request: JSON.stringify({
-          targets: [target],
-          public: target,
-          github: target,
-        }),
+    try {
+      await withGuestSession(async (session) => {
+        run = server.play(path.join(__dirname, "../../reset/probe.yml"), {
+          ...guestConnection,
+          ...session,
+          observed_file: observed,
+          probe_request: JSON.stringify({
+            targets: [target],
+            public: target,
+            github: target,
+          }),
+        })
       })
-    })
-    listener.close()
+    } finally {
+      listener.close()
+    }
 
     expect(run).toMatchObject({ status: 0 })
     expect(JSON.parse(fs.readFileSync(observed, "utf8"))).toMatchObject({
@@ -566,6 +585,9 @@ const stop = async (server: ChildProcess) => {
 
   test("runs nothing on a guest whose host key is not the trusted one", async () => {
     server.openUncheckedConnection()
+    expect(fs.statSync(path.join(server.dir, "unchecked")).isSocket()).toBe(
+      true,
+    )
     server.trust("another_host")
     const marker = path.join(server.dir, "ran")
     let run = { status: null as number | null, output: "" }
