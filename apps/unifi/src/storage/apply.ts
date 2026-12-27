@@ -77,22 +77,21 @@ const applyNetworkSteps = async (
 }
 
 /**
- * What the port phase saved before it wrote: each switch's `port_overrides` as it
- * was, and the list the write sent. The restore sends back `before` only when the
- * switch still holds `written`, so a change made since then is never overwritten.
+ * A switch's `port_overrides` as the port phase found them, before it wrote. It is
+ * a record kept in the evidence folder: nothing reads it back, and the undo reads
+ * the switch fresh.
  */
 export interface UndoEntry {
   deviceId: string
   before: PortOverride[]
-  written: PortOverride[]
 }
 
 /**
- * Assigns the profile to the listed ports. Each switch is read again right
- * before it is written, and only the entries of the listed ports change: the
- * controller replaces the whole `port_overrides` list, so every other entry is
- * sent back as it was. The undo record is written first, and the write refuses
- * to run without it, so no port is changed that cannot be put back.
+ * Assigns the profile to the listed ports. Every switch is read once, then each is
+ * written, and only the entries of the listed ports change: the controller replaces
+ * the whole `port_overrides` list, so every other entry is sent back as it was. The
+ * record of the earlier overrides is written first, and the write refuses to run
+ * without a file for it.
  */
 const applyPortSteps = async (
   session: UnifiSession,
@@ -118,7 +117,7 @@ const applyPortSteps = async (
     ])
   }
   const devices = await listDeviceConfigs(session)
-  const writes: Array<{ deviceId: string; targets: PortTarget[]; entry: UndoEntry }> = []
+  const writes: Array<{ deviceId: string; targets: PortTarget[]; written: PortOverride[]; entry: UndoEntry }> = []
   for (const [deviceId, targets] of byDevice) {
     const device = devices.find((entry) => entry._id === deviceId)
     if (!device) {
@@ -129,13 +128,13 @@ const applyPortSteps = async (
       (list, target) => assignProfile(list, target.port, profile._id),
       before,
     )
-    writes.push({ deviceId, targets, entry: { deviceId, before, written } })
+    writes.push({ deviceId, targets, written, entry: { deviceId, before } })
   }
   writeUndoFile(undoFile, writes.map((write) => write.entry))
 
   const lines: string[] = []
-  for (const { deviceId, targets, entry } of writes) {
-    await setPortOverrides(session, deviceId, entry.written)
+  for (const { deviceId, targets, written } of writes) {
+    await setPortOverrides(session, deviceId, written)
     for (const target of targets) {
       lines.push(
         `done: ${target.role} (${target.switchMac} port ${target.port}) now has profile "${STORAGE.profileName}"`,
@@ -151,6 +150,34 @@ const writeUndoFile = (undoFile: string, entries: UndoEntry[]): void => {
     throw new Error(`The undo file ${undoFile} already exists; move it aside first.`)
   }
   writeFileSync(undoFile, `${JSON.stringify(entries, null, 2)}\n`, { flag: "wx" })
+}
+
+/**
+ * Whether a switch that reads back after the undo holds what was sent: the port is
+ * gone, and each sent entry is there with every field it was sent with. A controller
+ * may add fields when it saves, so fields the sent entry does not carry are not
+ * compared, but a dropped or changed entry fails.
+ */
+const readsBackAfterUndo = (
+  after: PortOverride[],
+  sent: PortOverride[],
+  port: number,
+): boolean => {
+  if (after.some((entry) => entry.port_idx === port)) {
+    return false
+  }
+  return (
+    sent.length === after.length &&
+    sent.every((entry) => {
+      const got = after.find((candidate) => candidate.port_idx === entry.port_idx)
+      return (
+        got !== undefined &&
+        Object.entries(entry).every(([key, value]) =>
+          isDeepStrictEqual(Reflect.get(got, key), value),
+        )
+      )
+    })
+  )
 }
 
 /**
@@ -186,7 +213,7 @@ export const undoPort16 = async (
   await setPortOverrides(session, device._id, kept)
 
   const after = findSwitch(await listDeviceConfigs(session)).port_overrides ?? []
-  if (!isDeepStrictEqual(after, kept)) {
+  if (!readsBackAfterUndo(after, kept, target.port)) {
     throw new Error(
       `Switch ${target.switchMac} did not read back the list that was sent. Nothing was retried; check its port overrides in the UniFi UI before any other write.`,
     )

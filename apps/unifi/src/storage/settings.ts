@@ -19,8 +19,9 @@ const STORAGE = {
 const CABLES_ENV = "STORAGE_LINKS_CABLED"
 
 /**
- * The file the port phase saves each switch's overrides to before it writes, and the
- * restore reads back. Required for any port step; it must not exist yet.
+ * The file the port phase saves each switch's overrides to before it writes, as a record
+ * for the evidence folder. Nothing reads it back: the undo reads the switch fresh. Required
+ * for any port step; it must not exist yet.
  */
 const UNDO_ENV = "UNIFI_UNDO_FILE"
 const CABLES_CONFIRMED = "confirmed"

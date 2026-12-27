@@ -40,6 +40,8 @@ const fakeController = (version = "11.1.61") => {
     /** The Main Switch, where pve-node-2's storage port (16) sits. */
     mainDevice: switchConfig([], MAIN_SWITCH) as Record<string, unknown>,
     mainPorts: [{ idx: 16, up: true, speed: 1000 }],
+    /** What the Main Switch keeps of the overrides it is sent; a real controller may change them. */
+    saveOverrides: (list: Array<Record<string, unknown>>) => list,
     clients: [] as Array<Record<string, unknown>>,
     writes: [] as string[],
     nextId: 1,
@@ -105,6 +107,8 @@ const fakeController = (version = "11.1.61") => {
         state.device = { ...state.device, ...body }
       } else if (path === `${BASE}/rest/device/dev-2`) {
         state.mainDevice = { ...state.mainDevice, ...body }
+        const kept = state.mainDevice.port_overrides as Array<Record<string, unknown>> | undefined
+        if (kept) state.mainDevice.port_overrides = state.saveOverrides(kept)
       } else if (path.startsWith(`${BASE}/rest/portconf/`)) {
         const id = path.split("/").pop()
         const profile = state.profiles.find((p) => p._id === id)
@@ -733,6 +737,25 @@ describe("the undo of the port step", () => {
 
     await go(controller, "apply", UNDO, true, committed)
     expect(JSON.stringify(controller.state.device.port_overrides ?? null)).toBe(flexBefore)
+  })
+
+  test("the undo reads back a switch that adds fields to its overrides on save", async () => {
+    const controller = await applyPortStep()
+    controller.state.saveOverrides = (list) => list.map((entry) => ({ ...entry, poe_mode: "auto" }))
+
+    const { ok } = await go(controller, "apply", UNDO, true, committed)
+    expect(ok).toBe(true)
+    expect(controller.state.mainDevice.port_overrides).toEqual([{ ...EXISTING[0], poe_mode: "auto" }])
+  })
+
+  test("the undo reports a switch that drops another entry on save, and does not retry", async () => {
+    const controller = await applyPortStep()
+    controller.state.saveOverrides = (list) => list.filter((entry) => entry.port_idx !== 1)
+
+    await expect(go(controller, "apply", UNDO, true, committed)).rejects.toThrow(
+      "did not read back the list that was sent",
+    )
+    expect(controller.state.writes.filter((write) => write.startsWith("PUT")).length).toBe(2)
   })
 
   test("a port step refuses to run without an undo file and changes no switch", async () => {
