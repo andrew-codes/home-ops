@@ -197,7 +197,7 @@ suite("automatic login for andrew", () => {
         const result = run()
         expect(result.rc).toBe(0)
         const calls = callsOf(state)
-        expect(calls).toMatch(/^writer file=/m)
+        expect(calls).toMatch(/^writer program=-e file=/m)
         expect(calls).toMatch(/writer-env-holds-password 0/)
         expect(calls).not.toContain(PASSWORD)
         expect(result.output).not.toContain(PASSWORD)
