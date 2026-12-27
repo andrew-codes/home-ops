@@ -369,21 +369,21 @@ The later locked-app proof is separate from this setup.
 
 The receipt records `STAGE` and `CLASS`, never an address, name or secret:
 
-| `CLASS` | Meaning |
-| --- | --- |
-| `none` | the setup finished |
-| `options-refused` | OpenSSH rejected an option before connecting |
-| `no-agent` | nothing answers on the SSH agent socket |
-| `agent-refused` | the agent declined to sign |
-| `key-refused` | the login or signing key was not accepted |
-| `host-key` | the host key is missing or does not match |
-| `timeout` | a command or connection timed out |
-| `unreachable` | SSH could not connect |
-| `remote-command-failed` | the login worked and the command on Pi-hole 1 failed |
-| `command-failed` | a 1Password or SSH command failed for another reason |
-| `check-failed` | one of the setup's own checks refused an input or a result |
-| `os-error` | a program or file could not be opened |
-| `unexpected` | anything else |
+| `CLASS`                 | Meaning                                                    |
+| ----------------------- | ---------------------------------------------------------- |
+| `none`                  | the setup finished                                         |
+| `options-refused`       | OpenSSH rejected an option before connecting               |
+| `no-agent`              | nothing answers on the SSH agent socket                    |
+| `agent-refused`         | the agent declined to sign                                 |
+| `key-refused`           | the login or signing key was not accepted                  |
+| `host-key`              | the host key is missing or does not match                  |
+| `timeout`               | a command or connection timed out                          |
+| `unreachable`           | SSH could not connect                                      |
+| `remote-command-failed` | the login worked and the command on Pi-hole 1 failed       |
+| `command-failed`        | a 1Password or SSH command failed for another reason       |
+| `check-failed`          | one of the setup's own checks refused an input or a result |
+| `os-error`              | a program or file could not be opened                      |
+| `unexpected`            | anything else                                              |
 
 ### Run the setup again
 
