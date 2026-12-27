@@ -12,8 +12,9 @@ import { once } from "node:events"
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs"
 import { createServer, request } from "node:http"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { delimiter, join, resolve as absolute } from "node:path"
 import { pipeline } from "node:stream"
+import { setTimeout as wait } from "node:timers/promises"
 
 const [chromePath, site, frontFiles, galleryFiles] = process.argv.slice(2)
 
@@ -38,13 +39,11 @@ const base = `http://127.0.0.1:${edge.address().port}/gallery/`
 
 const profile = mkdtempSync(join(tmpdir(), "gallery-layout-"))
 const chrome = spawn(
-  chromePath,
+  chromePath.includes("/") ? absolute(chromePath) : chromePath,
   [
     "--headless",
     "--remote-debugging-pipe",
     "--no-first-run",
-    // Leaves out Chrome's routine errors, which every run has, so that a fatal one stands out.
-    "--log-level=3",
     `--user-data-dir=${profile}`,
     // Keeps the run off the network: the video's player and thumbnail are on Cloudflare Stream.
     "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
@@ -53,18 +52,25 @@ const chrome = spawn(
   {
     // Chrome binds a socket in its temporary folder and aborts when the path is over 107
     // characters. Relative to the folder it runs in, the path fits under a TMPDIR of any length.
+    // A relative path to Chrome still counts from the folder the test was started in.
     cwd: tmpdir(),
-    env: { ...process.env, TMPDIR: "." },
-    stdio: ["ignore", "ignore", "inherit", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      TMPDIR: ".",
+      PATH: process.env.PATH.split(delimiter)
+        .map((folder) => absolute(folder))
+        .join(delimiter),
+    },
+    stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
     timeout: 120_000,
   },
 )
 const exited = new Promise((resolve) => chrome.on("exit", resolve))
+const closed = new Promise((resolve) => chrome.on("close", resolve))
+let chromeLog = ""
+chrome.stderr.setEncoding("utf8").on("data", (chunk) => (chromeLog += chunk))
 const pending = new Map()
-exited.then(() =>
-  pending.forEach(({ reject }) => reject(new Error("Chrome exited"))),
-)
-// Without a handler, a pipe error from a stopped Chrome ends node before the line above reports it.
+// Without a handler, a pipe error from a stopped Chrome ends node before its exit is reported.
 chrome.stdio.slice(3).forEach((pipe) => pipe.on("error", () => {}))
 
 // Chrome fails every request still waiting for a connection when a network interface comes or
@@ -301,12 +307,23 @@ const run = async () => {
 }
 
 try {
-  await run()
+  // Not only the calls that wait when Chrome exits: a later one would wait forever.
+  await Promise.race([
+    run(),
+    exited.then(() => Promise.reject(new Error("Chrome exited"))),
+  ])
 } catch (error) {
   check("the run finished", false, error.message)
+  if (chrome.exitCode !== null || chrome.signalCode !== null) {
+    // Chrome's launcher passes its last words on through another process, which can end after it.
+    await Promise.race([closed, wait(5_000, undefined, { ref: false })])
+    console.log(chromeLog)
+  }
 }
 chrome.kill()
 await exited
+// A helper process that outlives Chrome keeps this open, and node running.
+chrome.stderr.destroy()
 edge.close()
 // Chrome's helper processes can still be writing here for a moment after it exits.
 rmSync(profile, { recursive: true, force: true, maxRetries: 10 })
