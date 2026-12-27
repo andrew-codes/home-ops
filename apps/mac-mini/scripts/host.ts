@@ -81,11 +81,9 @@ const readKeys = async (
   ])
 
 /**
- * The deploy's connection to a Mac at `ip` and `port` as `username`. The Mac's host key is
- * taken from `earlierKnownHostsFile` or remembered the first time in `knownHostsFile`, and every
- * connection is held to it (host-trust.ts). Each operator key is tried on its own connection and
- * the first that logs in is used, so the key list the play then writes always holds the one that
- * got in.
+ * Full deploy can carry over or remember the Mac's server key and use a configured proxy.
+ * A scoped deploy requires the existing per-address key and a direct connection.
+ * Operator keys are tried separately so the connection uses a key the Mac accepts.
  */
 const connectHost = async <T>(
   {
@@ -150,7 +148,7 @@ const connectHost = async <T>(
         },
       })
     },
-    { destination, hostKeyArgs },
+    { destination, hostKeyArgs, direct: knownHostOnly },
   )
 }
 

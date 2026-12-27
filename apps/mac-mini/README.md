@@ -54,7 +54,7 @@ Verify runs `op --version` in the admin account's login shell and reports PASS o
 
 With approval, run `yarn nx run mac-mini:deploy-part --part=op` from Andrew's MacBook Pro to install and check only the CLI.
 It uses the existing SSH access and Homebrew, needs no admin password, and restarts nothing.
-The part deploy requires the Mac's verified key in its existing per-address known hosts file and never changes that file.
+The part deploy requires direct SSH and the Mac's verified key in its existing per-address known hosts file. It refuses configured proxies and never changes that file.
 It does not install the 1Password app, configure an account, or allow the Mac mini to run live Home Ops commands.
 
 ## Adding a deploy part

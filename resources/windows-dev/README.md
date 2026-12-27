@@ -253,8 +253,8 @@ and unpacks the pinned vendor ZIP. The fallback adds its install directory to th
 not to a shell profile. Deploy runs `op --version` and reports PASS or FAIL.
 
 For only this install and version check, run `OP_VAULT=home-ops yarn nx run windows-dev:deploy-op`
-from Andrew's MacBook Pro with approval. It needs working SSH and an already verified server key in
-`~/.ssh/known_hosts`. It does not change SSH trust or setup, or restart Windows.
+from Andrew's MacBook Pro with approval. It requires direct SSH and an already verified server key in
+`~/.ssh/known_hosts`. It refuses configured proxies. It does not change SSH trust or setup, or restart Windows.
 It does not install the app, configure a 1Password account, or allow windows-dev to run live Home Ops commands.
 
 ## C++ tools

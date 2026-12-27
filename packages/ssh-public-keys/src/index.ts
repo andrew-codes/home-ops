@@ -511,13 +511,33 @@ const startKeyAgent = async (
 const configuredFor = async (
   sshCommand: string,
   destination: string,
+  directHostKeyArgs?: ReadonlyArray<string>,
 ): Promise<{ agent: string | undefined; identityFiles: string[] }> => {
-  const { ok, stdout } = await run(sshCommand, ["-G", destination], 10_000)
+  const { ok, stdout } = await run(
+    sshCommand,
+    ["-G", ...(directHostKeyArgs ?? []), destination],
+    10_000,
+  )
   const lines = ok ? stdout.split("\n") : []
   const values = (name: string): string[] =>
     lines
       .filter((line) => line.toLowerCase().startsWith(`${name} `))
       .map((line) => line.slice(name.length + 1).trim())
+  if (directHostKeyArgs) {
+    if (!ok)
+      throw new Error(
+        "Could not confirm a direct SSH connection from the SSH configuration.",
+      )
+    if (
+      [...values("proxyjump"), ...values("proxycommand")].some(
+        (value) => value.toLowerCase() !== "none",
+      )
+    ) {
+      throw new Error(
+        "This operation requires a direct SSH connection; the configured ProxyJump or ProxyCommand is outside its scope.",
+      )
+    }
+  }
   const named = values("identityagent")[0]
   let agent: string | undefined
   if (named === undefined || named === "SSH_AUTH_SOCK") {
@@ -537,6 +557,12 @@ const configuredFor = async (
   )
   return { agent: agent || undefined, identityFiles }
 }
+
+const directSshConfiguration = (
+  destination: string,
+  hostKeyArgs: ReadonlyArray<string>,
+  sshCommand = "ssh",
+) => configuredFor(sshCommand, destination, hostKeyArgs)
 
 type Connection = { close: () => Promise<void> }
 
@@ -674,6 +700,7 @@ type Isolation = {
    * they lead every option list, the probe's, the shared master's and Ansible's own.
    */
   hostKeyArgs?: ReadonlyArray<string>
+  direct?: boolean
 }
 
 /**
@@ -709,10 +736,9 @@ const optionFolder = async (
  * socket that lists just that key and forwards its signing to the user's agent
  * (so the user's other agent keys are not offered), certificate algorithms off,
  * and, when the user's configuration names that key's private file, that file by
- * its name. The rest of the ssh configuration (route, jump hosts and their logins,
- * and host verification unless `hostKey` or `hostKeyArgs` decide it) is left
- * alone, so a key file it names for the target may
- * still be tried after the selected key; such a login never counts, because the
+ * its name. The user's routing stays in effect unless `direct` requires no proxy.
+ * `hostKey` and `hostKeyArgs` override the default host verification options.
+ * A configured key file can still be tried after the selected key; that login never counts, because the
  * probe and the first connection check the accepted key's fingerprint. A later
  * reconnect is not checked, but it tries the selected key first. For the first
  * key that logs in, the deploy also opens one control-master connection and
@@ -732,7 +758,13 @@ const withSshPublicKeyIdentities = async <T>(
       login: (sshCommonArgs: string) => Promise<boolean>,
     ) => Promise<SshIdentity>,
   ) => Promise<T>,
-  { destination, sshCommand = "ssh", hostKey, hostKeyArgs }: Isolation,
+  {
+    destination,
+    sshCommand = "ssh",
+    hostKey,
+    hostKeyArgs,
+    direct = false,
+  }: Isolation,
 ): Promise<T> => {
   if (hostKey !== undefined && hostKeyArgs !== undefined) {
     throw new Error("Give the host key or the host key options, not both.")
@@ -789,13 +821,18 @@ const withSshPublicKeyIdentities = async <T>(
         "VerifyHostKeyDNS=no",
       ]
     }
+    const verifyHostKey = pinArgs.length > 0
+    const configured = direct
+      ? await directSshConfiguration(destination, pinArgs, sshCommand)
+      : await configuredFor(sshCommand, destination)
+    // Keep the route direct if the configuration changes after this read.
+    if (direct) pinArgs.push("-o", "ProxyJump=none", "-o", "ProxyCommand=none")
     const pinned = pinArgs.join(" ")
-    const configured = await configuredFor(sshCommand, destination)
     const passwordMethods = preferredAuthentications
       .split(",")
       .filter((method) => method !== "publickey")
     const varsFor = (sshCommonArgs: string): Record<string, string> => ({
-      ...(pinArgs.length > 0 ? { ansible_host_key_checking: "true" } : {}),
+      ...(verifyHostKey ? { ansible_host_key_checking: "true" } : {}),
       ansible_ssh_common_args: sshCommonArgs,
       ansible_ssh_executable: sshCommand,
       ansible_ssh_args: "-C -o ControlMaster=auto -o ControlPersist=60s",
@@ -912,6 +949,7 @@ const withPinnedPasswordLogin = async <T>(
   )
 
 export {
+  directSshConfiguration,
   existingHostKeyArgs,
   withPinnedPasswordLogin,
   parseHostKey,

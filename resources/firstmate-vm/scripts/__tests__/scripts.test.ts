@@ -766,6 +766,9 @@ describe("deploy", () => {
     expect(vars.ansible_ssh_common_args).toMatch(
       /^-o HostName=\S+ .* -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\S+\/known_hosts /,
     )
+    expect(vars.ansible_ssh_common_args).toContain(
+      "-o ProxyJump=none -o ProxyCommand=none",
+    )
     expect(secrets).toBeUndefined()
     expect(get.mock.calls.flat()).toEqual([
       "firstmate-vm/ip",

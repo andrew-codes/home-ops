@@ -362,10 +362,9 @@ jest.setTimeout(120_000)
     ),
 )
 
-// Intent: the same choice: a jump host or proxy the computer's configuration gives the Mac's
-// address still carries every connection, held to the same trust.
+// The ordinary Mac deploy keeps configured routes. HOO-1064 authorizes direct CLI-only connections.
 ;(available ? test : test.skip)(
-  "the route the configuration gives the Mac's address still carries the deploy",
+  "ordinary deploy uses the configured route but the scoped deploy refuses proxies",
   () =>
     withLab(
       "mac-mini-route-",
@@ -373,6 +372,7 @@ jest.setTimeout(120_000)
         dir,
         keygen,
         publicKey,
+        port,
         startDaemon,
         configure,
         connect,
@@ -393,6 +393,19 @@ jest.setTimeout(120_000)
         expect(hops.length).toBeGreaterThanOrEqual(4)
         expect(new Set(hops).size).toBe(1)
         expect(hops[0]).toMatch(/^127\.0\.0\.1:\d+$/)
+
+        const saved = readFileSync(file, "utf8")
+        const requireDirect = /direct SSH connection.*ProxyJump or ProxyCommand/
+        await expect(connect(file, undefined, true)).rejects.toThrow(
+          requireDirect,
+        )
+        expect(readFileSync(routed, "utf8").trim().split("\n")).toEqual(hops)
+
+        configure([`ProxyJump 127.0.0.2:${port}`])
+        await expect(connect(file, undefined, true)).rejects.toThrow(
+          requireDirect,
+        )
+        expect(readFileSync(file, "utf8")).toBe(saved)
       },
     ),
 )

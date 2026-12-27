@@ -108,7 +108,9 @@ const withGuest = async <T>(
     },
     {
       destination: `${username}@${ip}`,
-      ...(knownHostOnly ? { hostKeyArgs: existingHostKeyArgs(ip) } : {}),
+      ...(knownHostOnly
+        ? { hostKeyArgs: existingHostKeyArgs(ip), direct: true }
+        : {}),
     },
   )
 }

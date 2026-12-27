@@ -127,7 +127,9 @@ const run = async (
     },
     {
       destination: `${username}@${ip}`,
-      ...(cliOnly ? { hostKeyArgs: existingHostKeyArgs(ip) } : {}),
+      ...(cliOnly
+        ? { hostKeyArgs: existingHostKeyArgs(ip), direct: true }
+        : {}),
     },
   )
 }
