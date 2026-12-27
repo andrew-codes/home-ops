@@ -10,7 +10,7 @@ Add `--secret=<name>` to seal one Secret by its Kubernetes name, such as `--secr
 
 ## Saving a cluster's certificate
 
-`yarn nx run resource-sealed-secrets:provision --env=ci` reads the public certificate of the CI cluster and writes `resources/sealed-secrets/keys/ci.pub`. It uses the kubeconfig that `resource-k8s-ci:deploy` writes, and it does not read 1Password. `--env=production` does the same for the production cluster. Any other value is refused before anything is read.
+`yarn nx run resource-sealed-secrets:provision --env=ci` reads the public certificate of the CI cluster and writes `resources/sealed-secrets/keys/ci.pub`. It uses the kubeconfig that `resource-k8s-ci:deploy` writes, and it does not read 1Password. `--env=production` does the same for the production cluster. Any other value or option is refused before anything is read. With `--env`, the `SEALED_SECRETS_*` variables that kubeseal reads have no effect.
 
 Without `--env`, the command uses the environment that the 1Password item `env` names, so pass `OP_VAULT=home-ops` with it.
 
