@@ -1083,7 +1083,7 @@
       "type": "bargauge",
       "title": "Spend by Control4 driver",
       "id": 22,
-      "description": "List-price estimate for the selected range, not a bill. Includes Control4 work in Scratch. Driver labels start at 10:22 AM EST on December 27, 2026. Earlier COD minutes remain unattributed; earlier Scratch minutes are not in this breakdown. Each minute keeps the driver label it had when first exported. Shared and unattributed are separate rows. Tested up to one year; longer ranges can exceed the store query limit.",
+      "description": "List-price estimate for the selected range, not a bill. Includes Control4 work in Scratch. Range figures start at 7:00 PM EST on December 22, 2026; earlier spend is only in the all-time panels. Driver names were switched on at 10:22 AM EST on December 27, 2026, and show from the first Control4 work after that. Between those times, COD minutes remain unattributed and Scratch minutes are not in this breakdown. Each minute keeps the driver label it had when first exported. Shared and unattributed are separate rows. Tested up to one year; longer ranges can exceed the store query limit.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1149,7 +1149,7 @@
       "id": 29,
       "description": "The sum of the selected-range driver rows, including shared and unattributed and Control4 work in Scratch. This is not the all-time total. Tested up to one year; longer ranges can exceed the store query limit.",
       "gridPos": {
-        "h": 4,
+        "h": 5,
         "w": 8,
         "x": 0,
         "y": 54
@@ -1213,14 +1213,14 @@
       "title": "About driver estimates",
       "id": 30,
       "gridPos": {
-        "h": 4,
+        "h": 5,
         "w": 16,
         "x": 8,
         "y": 54
       },
       "options": {
         "mode": "markdown",
-        "content": "Amounts are **list-price estimates, not bills**. Range driver labels start at 10:22 AM EST on December 27, 2026. Earlier COD spend stays unattributed; earlier Scratch spend is missing from the driver breakdown. All-time and range figures are separate and must not be added."
+        "content": "Amounts are **list-price estimates, not bills**. Range figures start at 7:00 PM EST on December 22, 2026; earlier spend is only in the all-time panels. Driver names were switched on at 10:22 AM EST on December 27, 2026, and show from the first Control4 work after that. Between those times, COD spend stays unattributed and Scratch spend is missing from the driver breakdown. All-time and range figures are separate and must not be added."
       }
     },
     {
@@ -1232,7 +1232,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 58
+        "y": 59
       },
       "datasource": {
         "type": "prometheus",
@@ -1296,7 +1296,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 58
+        "y": 59
       },
       "datasource": {
         "type": "prometheus",
@@ -1360,7 +1360,7 @@
         "h": 4,
         "w": 8,
         "x": 0,
-        "y": 68
+        "y": 69
       },
       "datasource": {
         "type": "prometheus",
@@ -1425,7 +1425,7 @@
         "h": 4,
         "w": 8,
         "x": 8,
-        "y": 68
+        "y": 69
       },
       "datasource": {
         "type": "prometheus",
@@ -1490,7 +1490,7 @@
         "h": 4,
         "w": 8,
         "x": 16,
-        "y": 68
+        "y": 69
       },
       "datasource": {
         "type": "prometheus",
@@ -1567,7 +1567,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 72
+        "y": 73
       },
       "datasource": {
         "type": "prometheus",
@@ -1634,7 +1634,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 82
+        "y": 83
       },
       "collapsed": false,
       "panels": []
@@ -1648,7 +1648,7 @@
         "h": 4,
         "w": 12,
         "x": 0,
-        "y": 83
+        "y": 84
       },
       "datasource": {
         "type": "prometheus",
@@ -1714,7 +1714,7 @@
         "h": 4,
         "w": 12,
         "x": 12,
-        "y": 83
+        "y": 84
       },
       "datasource": {
         "type": "prometheus",
@@ -1780,7 +1780,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 87
+        "y": 88
       },
       "datasource": {
         "type": "prometheus",
@@ -1913,7 +1913,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 87
+        "y": 88
       },
       "datasource": {
         "type": "prometheus",

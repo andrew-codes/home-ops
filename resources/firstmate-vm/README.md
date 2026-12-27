@@ -716,9 +716,11 @@ and count `regular` and `late` together.
   red, and means the totals below are low, not that spend stopped. No heartbeat for a day reads "No heartbeat":
   the exporter is stopped, held or has never run.
 - **Spend by project** covers the 7 days before the end of the dashboard's range. **Spend by Control4 driver**
-  covers the selected range and its rows add to **Control4 spend in selected range**. Driver labels start at
-  10:22 AM EST on December 27, 2026. Earlier COD spend stays unattributed; earlier Scratch spend is not in the
-  driver breakdown. Each minute keeps the label it had when exported.
+  covers the selected range and its rows add to **Control4 spend in selected range**. Range figures start at
+  7:00 PM EST on December 22, 2026; earlier spend is only in the all-time panels. Driver names were switched on at
+  10:22 AM EST on December 27, 2026, and show from the first Control4 work after that. Between those times, COD
+  spend stays unattributed and Scratch spend is not in the driver breakdown. Each minute keeps the label it had
+  when exported.
 - The separate **All-time spend by Control4 driver** uses current tags across the whole ledger, with Scratch,
   shared and unattributed included. Its rows add to **Control4 spend, all time**. Do not add this snapshot to
   the selected-range total. Unpriced calls are counted separately; every dollar figure is a list-price estimate,
