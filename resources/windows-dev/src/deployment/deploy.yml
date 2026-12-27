@@ -444,6 +444,9 @@
     - name: Install Git for Windows
       ansible.builtin.import_tasks: tasks/git.yml
 
+    - name: Set up and check the 1Password CLI
+      ansible.builtin.import_tasks: tasks/op.yml
+
     - name: Create the repos directory
       ansible.windows.win_file:
         path: "{{ windows_repos_dir }}"

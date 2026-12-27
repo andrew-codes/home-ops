@@ -1,0 +1,8 @@
+---
+- name: Set up only the 1Password CLI on windows-dev
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    - name: Set up and check the 1Password CLI
+      ansible.builtin.import_tasks: tasks/op.yml

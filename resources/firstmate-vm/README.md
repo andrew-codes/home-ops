@@ -51,6 +51,20 @@ python3 -m unittest discover -s tests -p test_verify.py
 
 On Dec 25, 2026 its 110 tests took about 4 minutes on 16 processors of the VM and about 12 minutes on 4.
 
+## 1Password CLI
+
+Deploy leaves an existing working `op` in place. Otherwise it installs only the binary from a pinned,
+checksum-checked release archive. Verify runs `op --version` as the admin user and reports PASS or FAIL.
+
+For a CLI-only install and version check, run `OP_VAULT=home-ops yarn nx run firstmate-vm:deploy-op`
+from Andrew's MacBook Pro with approval. It requires direct SSH and an already verified server key in
+`~/.ssh/known_hosts`. It refuses configured proxies and does not change SSH trust. This target restarts nothing. It does not install the app,
+configure a 1Password account, or allow firstmate to run live Home Ops commands.
+
+For live verification, compare `/proc/sys/kernel/random/boot_id`, the LightDM start timestamp and
+Infinitary's user-service `InvocationID` before the install, after it, and after the rerun. A version
+and a zero-change recap do not show whether the guest or service restarted.
+
 ## How it is built
 
 It follows [`resources/k8s`](../k8s/README.md) and [`resources/windows-dev`](../windows-dev/README.md):

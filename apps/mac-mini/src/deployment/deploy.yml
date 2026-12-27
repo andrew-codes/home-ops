@@ -51,6 +51,9 @@
     - name: Homebrew tools for the admin user's builds
       ansible.builtin.import_tasks: tasks/brew-tools.yml
 
+    - name: Set up and check the 1Password CLI
+      ansible.builtin.import_tasks: tasks/parts/op.yml
+
     - name: Screen Sharing
       ansible.builtin.import_tasks: tasks/screen-sharing.yml
 

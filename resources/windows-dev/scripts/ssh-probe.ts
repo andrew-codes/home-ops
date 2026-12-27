@@ -4,9 +4,8 @@ import net from "node:net"
 /**
  * Whether the operator can log in to the guest over SSH right now: the server
  * answers on the port and accepts the operator key. A read-only probe: it runs
- * `exit` in the guest, trusts no host key and writes no known_hosts entry. Any
- * failure (no route, closed port, rejected key, locked agent) is "no", which
- * only means the idempotent enable-ssh step runs before deploy.
+ * `exit` in the guest and writes no known_hosts entry. The CLI-only caller requires
+ * a verified host key and stops on failure. Ordinary deploy may run enable-ssh.
  */
 const canLogin = (
   ip: string,

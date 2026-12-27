@@ -51,6 +51,7 @@
         printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > "$d/main.c" &&
         /usr/bin/clang -o "$d/main" "$d/main.c" && "$d/main"; rc=$?; rm -rf "$d"; exit $rc
       homebrew: "{{ devtools_homebrew }} --version"
+      op_version: "{{ as_admin }} '{{ op_version_shell }}'"
       brew_tools: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-mini/Brewfile"
       admin_tools: "{{ as_admin }} 'cd / && packer version && qemu-system-aarch64 --version && xz --version && swtpm --version'"
       # What the CI accounts and their leftovers still are (tasks/cleanup.yml); each prints nothing once gone.
@@ -206,6 +207,8 @@
             ok: "{{ r.admin_home_mode.stdout | trim == '700' }}"
           - name: Homebrew is installed
             ok: "{{ r.homebrew.rc == 0 }}"
+          - name: 1Password CLI (op) returns a version
+            ok: "{{ r.op_version.rc == 0 and r.op_version.stdout | trim | length > 0 }}"
           - name: devtools is applied
             ok: "{{ r.devtools.rc == 0 }}"
           # Each runtime answers from devtools' own install: the first line is where the login shell

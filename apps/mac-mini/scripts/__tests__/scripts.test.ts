@@ -3,6 +3,7 @@ import {
   assertIpv4,
   devtoolsGate,
   tailnetJoined,
+  withHost,
 } from "../host"
 import { runPlaybook } from "../playbook"
 
@@ -10,17 +11,7 @@ jest.mock("../playbook", () => ({ runPlaybook: jest.fn() }))
 jest.mock("../host", () => ({
   ...jest.requireActual("../host"),
   tailnetJoined: jest.fn().mockResolvedValue(true),
-  withHost: async (_api: unknown, _options: unknown, use: any) =>
-    use({
-      ip: "192.0.2.10",
-      username: "admin",
-      hostVars: { ansible_user: "admin", admin_username: "admin" },
-      secretVars: {
-        admin_ssh_public_keys: [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl laptop",
-        ],
-      },
-    }),
+  withHost: jest.fn(),
 }))
 
 const api = {
@@ -30,7 +21,19 @@ const api = {
 describe("deploy and verify", () => {
   beforeEach(() => {
     jest.mocked(runPlaybook).mockClear()
-    jest.mocked(tailnetJoined).mockResolvedValue(true)
+    jest.mocked(withHost).mockImplementation(async (_api, _options, use) =>
+      use({
+        ip: "192.0.2.10",
+        username: "admin",
+        hostVars: { ansible_user: "admin", admin_username: "admin" },
+        secretVars: {
+          admin_ssh_public_keys: [
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl laptop",
+          ],
+        },
+      }),
+    )
+    jest.mocked(tailnetJoined).mockClear().mockResolvedValue(true)
   })
 
   // Intent: the captain's ask that the deploy joins the Mac to the tailnet, with the auth key read
@@ -66,6 +69,37 @@ describe("deploy and verify", () => {
     expect(playbook).toMatch(/deploy\.yml$/)
     expect(Object.keys(secrets)).toEqual(["admin_ssh_public_keys"])
   })
+
+  // HOO-1069: send one named part to the narrow play without the full deploy's credentials.
+  it("runs only the named CLI part over the existing SSH connection", async () => {
+    const { default: deployPart } = await import("../deploy-part")
+    await deployPart(api, undefined, { part: "op" })
+    expect(withHost).toHaveBeenCalledWith(
+      api,
+      { part: "op" },
+      expect.any(Function),
+      { knownHostOnly: true },
+    )
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    expect(runPlaybook).toHaveBeenCalledWith(
+      expect.stringMatching(/deployment\/part\.yml$/),
+      "192.0.2.10",
+      expect.objectContaining({ mac_mini_part: "op" }),
+      {},
+    )
+    expect(tailnetJoined).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, "../macos-update", "deploy", "op,macos-update"])(
+    "rejects an unregistered or compound part %j",
+    async (part) => {
+      const { default: deployPart } = await import("../deploy-part")
+      await expect(deployPart(api, undefined, { part })).rejects.toThrow(
+        "Choose one Mac mini deploy part",
+      )
+      expect(runPlaybook).not.toHaveBeenCalled()
+    },
+  )
 
   // Intent: "verify prints PASS for every item": devtools is read from the Mac even after a deploy with --devtools=false.
   it("does not let verify skip devtools", async () => {

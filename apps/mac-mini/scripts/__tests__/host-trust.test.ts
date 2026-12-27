@@ -60,7 +60,11 @@ const connections = ({ dir, port, me, wrapper }: SshLab) => {
       child.on("close", (status) => resolve({ status, stderr }))
     })
   const keys = [readFileSync(path.join(dir, "operator.pub"), "utf8").trim()]
-  const connect = (knownHostsFile: string, legacyKnownHostsFile?: string) =>
+  const connect = (
+    knownHostsFile: string,
+    legacyKnownHostsFile?: string,
+    knownHostOnly = false,
+  ) =>
     connectHost(
       {
         ip: "127.0.0.1",
@@ -68,6 +72,7 @@ const connections = ({ dir, port, me, wrapper }: SshLab) => {
         username: me,
         keys,
         knownHostsFile,
+        knownHostOnly,
         earlierKnownHostsFile: path.join(dir, "earlier_known_hosts"),
         legacyKnownHostsFile:
           legacyKnownHostsFile ?? path.join(dir, "no_legacy_known_hosts"),
@@ -321,10 +326,45 @@ jest.setTimeout(120_000)
     ),
 )
 
-// Intent: the same choice: a jump host or proxy the computer's configuration gives the Mac's
-// address still carries every connection, held to the same trust.
+// HOO-1064: The scoped deploy uses only an already verified server key and never changes trust.
 ;(available ? test : test.skip)(
-  "the route the configuration gives the Mac's address still carries the deploy",
+  "the scoped deploy accepts the saved server key and leaves missing or changed trust untouched",
+  () =>
+    withLab(
+      "mac-mini-part-trust-",
+      async ({ dir, keygen, publicKey, startDaemon, connect }) => {
+        keygen("hostA")
+        keygen("hostB")
+        const file = path.join(dir, "known_hosts")
+        await startDaemon("hostA")
+        await expect(connect(file, undefined, true)).rejects.toThrow(
+          /requires an already verified server key/,
+        )
+        expect(existsSync(file)).toBe(false)
+        for (const [name, matches] of [
+          ["hostA", true],
+          ["hostB", false],
+        ] as const) {
+          const saved = `127.0.0.1 ${publicKey(name)}\n`
+          writeFileSync(file, saved)
+          if (matches)
+            expect(await connect(file, undefined, true)).toEqual({
+              reconnected: true,
+              log: "",
+            })
+          else
+            await expect(connect(file, undefined, true)).rejects.toThrow(
+              /requires an already verified server key/,
+            )
+          expect(readFileSync(file, "utf8")).toBe(saved)
+        }
+      },
+    ),
+)
+
+// The ordinary Mac deploy keeps configured routes. HOO-1064 authorizes direct CLI-only connections.
+;(available ? test : test.skip)(
+  "ordinary deploy uses the configured route but the scoped deploy refuses proxies",
   () =>
     withLab(
       "mac-mini-route-",
@@ -332,6 +372,7 @@ jest.setTimeout(120_000)
         dir,
         keygen,
         publicKey,
+        port,
         startDaemon,
         configure,
         connect,
@@ -352,6 +393,19 @@ jest.setTimeout(120_000)
         expect(hops.length).toBeGreaterThanOrEqual(4)
         expect(new Set(hops).size).toBe(1)
         expect(hops[0]).toMatch(/^127\.0\.0\.1:\d+$/)
+
+        const saved = readFileSync(file, "utf8")
+        const requireDirect = /direct SSH connection.*ProxyJump or ProxyCommand/
+        await expect(connect(file, undefined, true)).rejects.toThrow(
+          requireDirect,
+        )
+        expect(readFileSync(routed, "utf8").trim().split("\n")).toEqual(hops)
+
+        configure([`ProxyJump 127.0.0.2:${port}`])
+        await expect(connect(file, undefined, true)).rejects.toThrow(
+          requireDirect,
+        )
+        expect(readFileSync(file, "utf8")).toBe(saved)
       },
     ),
 )

@@ -1,0 +1,61 @@
+---
+- name: Make sure the 1Password CLI is installed
+  ansible.windows.win_powershell:
+    script: |
+      param($ArchiveUrl, $ArchiveSha256)
+      {{ lookup('ansible.builtin.file', 'files/winget.ps1') }}
+      {{ lookup('ansible.builtin.file', 'files/op.ps1') }}
+
+      $Ansible.Changed = $false
+      $ErrorActionPreference = 'Stop'
+      $ProgressPreference = 'SilentlyContinue'
+      if (Get-OpVersion) { return }
+
+      $directory = Join-Path $env:ProgramFiles '1Password CLI'
+      $executable = Join-Path $directory 'op.exe'
+      if (-not ((Test-Path -LiteralPath $executable -PathType Leaf) -and (Get-OpVersion -Executable $executable))) {
+        try {
+          # A CLI-only deploy must not reset unrelated or custom WinGet sources.
+          if (Install-WingetPackage -Winget (Find-Winget) -Id AgileBits.1Password.CLI -SkipSourceRepair -Attempts 1) {
+            $Ansible.Changed = $true
+            return
+          }
+        } catch {
+          if ($_.Exception.Message -notlike 'winget.exe was not found*') { throw }
+        }
+        Write-Host 'winget cannot install the 1Password CLI here: using the checked archive.'
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Install-OpFromArchive -Directory $directory -Url $ArchiveUrl -Sha256 $ArchiveSha256
+        $Ansible.Changed = $true
+      }
+      $Ansible.Result = @{ directory = $directory }
+    parameters:
+      # The official x64 ZIP and hash from the AgileBits.1Password.CLI WinGet manifest.
+      ArchiveUrl: https://cache.agilebits.com/dist/1P/op2/pkg/v2.44.0/op_windows_amd64_v2.44.0.zip
+      ArchiveSha256: CDE9DC31E5F0807B1190B852F6C3A82856D2FDBC439637440DC4883C8A598AA3
+  register: op_install
+
+- name: Put the fallback 1Password CLI on the machine PATH
+  ansible.windows.win_path:
+    elements: "{{ op_install.result.directory }}"
+    scope: machine
+  when: op_install.result.directory is defined
+
+- name: Ask the 1Password CLI for its version
+  ansible.windows.win_powershell:
+    script: |
+      [CmdletBinding(SupportsShouldProcess)]
+      param()
+      {{ lookup('ansible.builtin.file', 'files/op.ps1') }}
+
+      $Ansible.Changed = $false
+      $version = Get-OpVersion
+      if ($version) { $Ansible.Result = @{ version = $version } }
+  register: op_version
+
+- name: Report the 1Password CLI version
+  ansible.builtin.assert:
+    that: op_version.result.version | default('') | trim | length > 0
+    success_msg: "PASS - 1Password CLI (op) {{ op_version.result.version | default('') }}"
+    fail_msg: "FAIL - 1Password CLI (op) did not return a version"
+  when: not ansible_check_mode

@@ -63,7 +63,7 @@ sys.exit(answer.get("rc", 0))
 COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "arping", "ssh", "secret-tool", "kubectl-keyring-credential", "gcx",
-    "devtools-gcx", "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn", "unlock-keyring", "otelcol-contrib",
+    "devtools-gcx", "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn", "unlock-keyring", "otelcol-contrib", "op",
 )
 VARS_FILE = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
 PINNED_COLLECTOR = re.search(r'(?m)^otelcol_version: "(.+)"$', VARS_FILE).group(1)
@@ -193,6 +193,7 @@ HEALTHY = {
     "findmnt -n -o FSTYPE --mountpoint": {"stdout": "autofs\ncifs\n"},
     "pwsh --version": {"stdout": "PowerShell 7.7.1\n"},
     "yarn --version": {"stdout": "4.19.0\n"},
+    "op --version": {"stdout": "2.44.0\n"},
     # What Grafana 13.3.1 answers a Viewer token.
     "gcx api /api/org": {"stdout": '{"address":{"address1":"","address2":"","city":"","zipCode":"","state":"","country":""},"id":1,"name":"Main Org."}\n'},
     "dpkg-query --show --showformat=${Status} python3-gi": {"stdout": "install ok installed"},
@@ -458,6 +459,8 @@ class VerifyTests(unittest.TestCase):
         self.profile.write_text("personal\n")
         result = self.run_play()
         self.assertEqual(self.failing(result), [], result.stdout)
+        # The CLI install request requires a named result in the normal verify report.
+        self.assertIn("PASS - 1Password CLI (op) starts for dev", self.lines(result))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_different_profile_recorded_fails(self):
@@ -710,6 +713,14 @@ class VerifyTests(unittest.TestCase):
     def test_reports_powershell_that_is_installed_but_does_not_start(self):
         self.answers["pwsh --version"] = {"rc": 134}
         self.only_failure("PowerShell (pwsh) starts")
+
+    def test_reports_op_missing(self):
+        self.remove_tool("op")
+        self.only_failure("1Password CLI (op) starts for dev")
+
+    def test_reports_op_without_a_version(self):
+        self.answers["op --version"] = {"stdout": " \n"}
+        self.only_failure("1Password CLI (op) starts for dev")
 
     def test_reports_yarn_missing(self):
         self.remove_tool("yarn")

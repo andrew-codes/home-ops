@@ -32,6 +32,7 @@
   "clt": { "out": "/Library/Developer/CommandLineTools\n" },
   "clt_works": { "out": "compiled\n" },
   "homebrew": { "out": "Homebrew 5.1.0\n" },
+  "op_version": { "out": "2.44.0\n" },
   "brew_tools": { "out": "The Brewfile's dependencies are satisfied.\n" },
   "infinitary": { "out": "" },
   "devtools": { "out": "" },

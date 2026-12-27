@@ -31,6 +31,20 @@ const run = async (
   _context?: unknown,
   options?: Record<string, unknown>,
 ): Promise<void> => {
+  if (options?.only === "op") {
+    await withGuest(
+      configurationApi,
+      (guest) =>
+        runPlaybook(
+          path.join(__dirname, "..", "src", "deployment", "op.yml"),
+          [guest.ip],
+          guest.guestVars,
+        ),
+      { observability: false, knownHostOnly: true },
+    )
+    return
+  }
+
   const password = await requireConfig(
     configurationApi,
     "firstmate-vm/password",

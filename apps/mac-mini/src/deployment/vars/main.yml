@@ -42,6 +42,7 @@ devtools_runtimes:
   go: "/etc/profiles/per-user/{{ admin_username }}/bin/go"
 # What a finished devtools setup leaves on the path; Homebrew and Infinitary come with it.
 devtools_homebrew: /opt/homebrew/bin/brew
+op_version_shell: cd / && op --version
 infinitary_app: /Applications/Infinitary.app
 
 admin_home: "/Users/{{ admin_username }}"

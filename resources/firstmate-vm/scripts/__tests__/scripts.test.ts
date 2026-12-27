@@ -743,6 +743,40 @@ describe("plan", () => {
 })
 
 describe("deploy", () => {
+  // The CLI-only install request excludes the full deploy and its credentials.
+  it("runs only the CLI playbook without the full deploy credentials", async () => {
+    const { api, get } = configurationApi({
+      "firstmate-vm/password": null,
+      "k8s/ip": null,
+    })
+    const { options } = JSON.parse(
+      await fs.readFile(
+        path.join(__dirname, "..", "..", "project.json"),
+        "utf8",
+      ),
+    ).targets["deploy-op"]
+
+    await deploy(api, undefined, options)
+
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    const [playbook, , vars, , secrets] = (runPlaybook as jest.Mock).mock
+      .calls[0]
+    expect(playbook).toMatch(/src\/deployment\/op\.yml$/)
+    expect(vars.ansible_host_key_checking).toBe("true")
+    expect(vars.ansible_ssh_common_args).toMatch(
+      /^-o HostName=\S+ .* -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\S+\/known_hosts /,
+    )
+    expect(vars.ansible_ssh_common_args).toContain(
+      "-o ProxyJump=none -o ProxyCommand=none",
+    )
+    expect(secrets).toBeUndefined()
+    expect(get.mock.calls.flat()).toEqual([
+      "firstmate-vm/ip",
+      "firstmate-vm/username",
+      "firstmate-vm/public",
+    ])
+  })
+
   it("hands the phone's key to the playbook as type and key data, without what else the field held", async () => {
     const { api, get } = configurationApi({
       "firstmate-vm/phone-unlock-key": `  ${PHONE_KEY} Shortcuts on {{ iPhone }}\n`,
@@ -1055,8 +1089,10 @@ describe("deploy", () => {
     "sends neither half of a login that is only half there, and names %s, without a value",
     async (missing, half) => {
       await deploy(
-        configurationApi({ "firstmate-vm/phone-unlock-key": PHONE_KEY, ...half })
-          .api,
+        configurationApi({
+          "firstmate-vm/phone-unlock-key": PHONE_KEY,
+          ...half,
+        }).api,
       )
 
       expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({

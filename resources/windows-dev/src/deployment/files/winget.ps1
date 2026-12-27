@@ -61,8 +61,8 @@ function Install-WingetPackage {
   # Installs a package from the winget source. Returns $true when winget installed it,
   # $false when the sources could not be opened (so the caller can use a fallback).
   # Any other failure throws with winget's own output.
-  param([string]$Winget, [string]$Id, [int]$Attempts = 3, [int]$DelaySeconds = 10)
-  $sourcesOpen = Initialize-WingetSources -Winget $Winget -Attempts $Attempts -DelaySeconds $DelaySeconds
+  param([string]$Winget, [string]$Id, [int]$Attempts = 3, [int]$DelaySeconds = 10, [switch]$SkipSourceRepair)
+  $sourcesOpen = $SkipSourceRepair -or (Initialize-WingetSources -Winget $Winget -Attempts $Attempts -DelaySeconds $DelaySeconds)
   $last = $null
   if ($sourcesOpen) {
     $install = 'install', '--id', $Id, '--exact', '--silent', '--scope', 'machine', '--source', 'winget',

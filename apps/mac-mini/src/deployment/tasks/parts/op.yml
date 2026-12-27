@@ -1,0 +1,23 @@
+---
+- name: Check for an existing 1Password CLI
+  ansible.builtin.import_tasks: ../op-version.yml
+
+- name: Install only the 1Password CLI cask
+  ansible.builtin.command:
+    argv: ["{{ devtools_homebrew }}", install, --cask, 1password-cli]
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: '1'
+    HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    HOMEBREW_NO_ANALYTICS: '1'
+  when: op_version.rc != 0 or op_version.stdout | trim | length == 0
+
+- name: Read the installed CLI version
+  ansible.builtin.import_tasks: ../op-version.yml
+
+- name: Report the 1Password CLI version
+  ansible.builtin.assert:
+    that: op_version.rc == 0 and op_version.stdout | trim | length > 0
+    success_msg: "PASS - 1Password CLI (op) {{ op_version.stdout | trim }}"
+    fail_msg: "FAIL - 1Password CLI (op) did not return a version"
+  when: not ansible_check_mode

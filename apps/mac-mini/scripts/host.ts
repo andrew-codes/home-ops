@@ -81,11 +81,9 @@ const readKeys = async (
   ])
 
 /**
- * The deploy's connection to a Mac at `ip` and `port` as `username`. The Mac's host key is
- * taken from `earlierKnownHostsFile` or remembered the first time in `knownHostsFile`, and every
- * connection is held to it (host-trust.ts). Each operator key is tried on its own connection and
- * the first that logs in is used, so the key list the play then writes always holds the one that
- * got in.
+ * Full deploy can carry over or remember the Mac's server key and use a configured proxy.
+ * A scoped deploy requires the existing per-address key and a direct connection.
+ * Operator keys are tried separately so the connection uses a key the Mac accepts.
  */
 const connectHost = async <T>(
   {
@@ -96,6 +94,7 @@ const connectHost = async <T>(
     knownHostsFile,
     earlierKnownHostsFile,
     legacyKnownHostsFile,
+    knownHostOnly = false,
   }: {
     ip: string
     port: number
@@ -104,18 +103,21 @@ const connectHost = async <T>(
     knownHostsFile: string
     earlierKnownHostsFile: string
     legacyKnownHostsFile?: string
+    knownHostOnly?: boolean
   },
   use: (host: Host) => Promise<T>,
 ): Promise<T> => {
   const destination = `${username}@${ip}`
-  await rememberHostKey(
-    destination,
-    ip,
-    port,
-    knownHostsFile,
-    earlierKnownHostsFile,
-    legacyKnownHostsFile,
-  )
+  if (!knownHostOnly) {
+    await rememberHostKey(
+      destination,
+      ip,
+      port,
+      knownHostsFile,
+      earlierKnownHostsFile,
+      legacyKnownHostsFile,
+    )
+  }
   const hostKeyArgs = trustArgs(ip, port, knownHostsFile)
 
   return withSshPublicKeyIdentities(
@@ -124,6 +126,11 @@ const connectHost = async <T>(
     async (select) => {
       const identity = await select((args) => probeSshLogin(destination, args))
       if (!identity.found) {
+        if (knownHostOnly) {
+          throw new Error(
+            `SSH to the Mac mini failed. The scoped deploy requires an already verified server key in ${knownHostsFile} and does not change SSH trust.`,
+          )
+        }
         throw new Error(
           `SSH to ${destination} rejects every key in the operator list, the Mac does not answer, or its host key is not the one ${knownHostsFile} holds. Check that Remote Login is on and that one of the keys is in the account's authorized_keys; after a wipe, remove that file and the Mac's record in ${earlierKnownHostsFile} (README, "By-hand first steps, and after a wipe").`,
         )
@@ -141,7 +148,7 @@ const connectHost = async <T>(
         },
       })
     },
-    { destination, hostKeyArgs },
+    { destination, hostKeyArgs, direct: knownHostOnly },
   )
 }
 
@@ -153,6 +160,7 @@ const withHost = async <T>(
   configurationApi: ConfigurationApi<Configuration>,
   options: Record<string, unknown> | undefined,
   use: (host: Host) => Promise<T>,
+  { knownHostOnly = false }: { knownHostOnly?: boolean } = {},
 ): Promise<T> => {
   const ip = assertIpv4(
     await requireValue(
@@ -181,6 +189,7 @@ const withHost = async <T>(
       keys,
       knownHostsFile: knownHostsFileFor(ip),
       earlierKnownHostsFile: earlierKnownHostsFile(),
+      knownHostOnly,
     },
     use,
   )

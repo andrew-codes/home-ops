@@ -1,3 +1,4 @@
+import { existingHostKeyArgs } from "@ha/ssh-public-keys"
 import { execFile } from "node:child_process"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -43,32 +44,16 @@ const trustArgs = (
   port: number,
   file: string,
   firstSight = false,
-): string[] => [
-  "-o",
-  `StrictHostKeyChecking=${firstSight ? "accept-new" : "yes"}`,
-  "-o",
-  `UserKnownHostsFile=${file}`,
-  "-o",
-  "GlobalKnownHostsFile=/dev/null",
-  "-o",
-  `HostName=${ip}`,
-  "-o",
-  `HostKeyAlias=${ip}`,
-  "-o",
-  `Port=${port}`,
-  "-o",
-  "CheckHostIP=no",
-  "-o",
-  "UpdateHostKeys=no",
-  "-o",
-  "HashKnownHosts=no",
-  "-o",
-  "VerifyHostKeyDNS=no",
-  "-o",
-  "KnownHostsCommand=none",
-  "-o",
-  "HostKeyAlgorithms=-*-cert-v01@openssh.com",
-]
+): string[] => {
+  const args = existingHostKeyArgs(ip, file, port)
+  return firstSight
+    ? args.map((arg) =>
+        arg === "StrictHostKeyChecking=yes"
+          ? "StrictHostKeyChecking=accept-new"
+          : arg,
+      )
+    : args
+}
 
 /**
  * Where earlier deploys kept the Mac's key, under its address (or [address]:port off port 22),

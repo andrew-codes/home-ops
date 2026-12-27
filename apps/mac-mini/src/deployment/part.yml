@@ -1,0 +1,16 @@
+---
+- name: Run one registered Mac mini deployment part
+  hosts: all
+  gather_facts: false
+
+  vars_files:
+    - vars/main.yml
+
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+    ansible_pipelining: true
+
+  tasks:
+    - name: Run the selected part without loading the full deploy
+      ansible.builtin.import_tasks:
+        file: "tasks/parts/{{ mac_mini_part if mac_mini_part is match('^[a-z0-9]+(-[a-z0-9]+)*\\Z') else '' }}.yml"
