@@ -745,7 +745,10 @@ describe("plan", () => {
 describe("deploy", () => {
   // The CLI-only install request excludes the full deploy and its credentials.
   it("runs only the CLI playbook without the full deploy credentials", async () => {
-    const { api, get } = configurationApi({ "firstmate-vm/password": null })
+    const { api, get } = configurationApi({
+      "firstmate-vm/password": null,
+      "k8s/ip": null,
+    })
     const { options } = JSON.parse(
       await fs.readFile(
         path.join(__dirname, "..", "..", "project.json"),
@@ -763,7 +766,6 @@ describe("deploy", () => {
       "firstmate-vm/ip",
       "firstmate-vm/username",
       "firstmate-vm/public",
-      "k8s/ip",
     ])
   })
 
@@ -1079,8 +1081,10 @@ describe("deploy", () => {
     "sends neither half of a login that is only half there, and names %s, without a value",
     async (missing, half) => {
       await deploy(
-        configurationApi({ "firstmate-vm/phone-unlock-key": PHONE_KEY, ...half })
-          .api,
+        configurationApi({
+          "firstmate-vm/phone-unlock-key": PHONE_KEY,
+          ...half,
+        }).api,
       )
 
       expect((runPlaybook as jest.Mock).mock.calls[0][4]).toEqual({

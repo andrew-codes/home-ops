@@ -718,6 +718,10 @@ class VerifyTests(unittest.TestCase):
         self.remove_tool("op")
         self.only_failure("1Password CLI (op) starts for dev")
 
+    def test_reports_op_without_a_version(self):
+        self.answers["op --version"] = {"stdout": " \n"}
+        self.only_failure("1Password CLI (op) starts for dev")
+
     def test_reports_yarn_missing(self):
         self.remove_tool("yarn")
         self.only_failure("yarn starts")

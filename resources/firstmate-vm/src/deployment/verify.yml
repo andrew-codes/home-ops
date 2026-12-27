@@ -858,7 +858,7 @@
           - name: "yarn starts for {{ admin_username }}, for the repository's tests"
             ok: "{{ yarn_version.rc | default(1) == 0 }}"
           - name: "1Password CLI (op) starts for {{ admin_username }}"
-            ok: "{{ op_version.rc | default(1) == 0 }}"
+            ok: "{{ op_version.rc == 0 and op_version.stdout | trim | length > 0 }}"
           - name: "the VM has {{ expected_cores }} CPUs"
             ok: "{{ (machine_facts.cores | default('0')) == (expected_cores | string) }}"
           - name: "the system disk is about {{ expected_disk_gib }} GiB (found {{ machine_facts.disk_gib | default('?') }})"

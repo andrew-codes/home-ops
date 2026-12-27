@@ -1,5 +1,6 @@
 """The CLI install request: scope the deploy, keep reruns unchanged and report PASS or FAIL."""
 
+import hashlib
 import json
 import os
 import pathlib
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 import leftovers
 from test_deploy import ANSIBLE, plays_of
@@ -32,14 +34,20 @@ class OpDeployTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             # A Windows command from PowerShell's point of view: a version only on --version.
-            exe = root / "op.exe"
+            exe = root / "vendor-op.exe"
             exe.write_text('#!/bin/sh\n[ "$1" = --version ] && echo 2.44.0\n')
             exe.chmod(0o755)
+            archive = root / "op_windows_amd64_v2.44.0.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.write(exe, "op.exe")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             harness = root / "op-test.ps1"
             harness.write_text(f"""
 $ErrorActionPreference = 'Stop'
 $env:TEMP = $env:ProgramFiles = $PSScriptRoot
 $script:versionCommand = '{exe}'
+$fixtureZip = '{archive}'
+$fixtureSha = '{digest}'
 . '{DEPLOYMENT / 'files' / 'winget.ps1'}'
 . '{DEPLOYMENT / 'files' / 'op.ps1'}'
 {setup}
@@ -68,18 +76,39 @@ $script:versionCommand = '{exe}'
             re.sub(r"(?m)^.*lookup\('ansible.builtin.file'.*\n", "", task["ansible.windows.win_powershell"]["script"])
             for task in tasks if "ansible.windows.win_powershell" in task
         ]
+        (path_task,) = [task for task in tasks if "ansible.windows.win_path" in task]
+        path_args = path_task["ansible.windows.win_path"]
+        # Apply the actual task's arguments to a disposable PATH instead of the Windows registry.
+        render = subprocess.run(
+            [shutil.which("ansible"), "localhost", "-c", "local", "-i", "localhost,",
+             "-m", "ansible.builtin.debug", "-a", json.dumps({"msg":
+                 "{% if " + path_task["when"] + " %}" + path_args["elements"] + "{% endif %}"}),
+             "-e", json.dumps({"op_install": {"result": {"directory": "1Password CLI"}}})],
+            text=True, capture_output=True, stdin=subprocess.DEVNULL, check=True,
+        )
+        path_entry = json.loads(render.stdout.split("=>", 1)[1])["msg"]
+        self.assertEqual(path_args["scope"], "machine")
         done = self.pwsh(f"""
 $install = {{ {install} }}
 $verify = {{ {verify} }}
 foreach ($mode in 'existing', 'winget', 'fallback', 'no-winget') {{
   $script:mode = $mode
-  $script:available = $mode -eq 'existing'
+  $script:availableDir = Join-Path $PSScriptRoot $mode
+  $null = New-Item -ItemType Directory $script:availableDir
+  $env:ProgramFiles = $script:availableDir
+  $script:machinePath = $script:availableDir
+  if ($mode -eq 'existing') {{ Copy-Item $script:versionCommand (Join-Path $script:availableDir 'op.exe') }}
   $script:packages = @()
   $script:staged = 0
   for ($i = 0; $i -lt 2; $i++) {{
     $Ansible = @{{ Changed = $true; Result = @{{}} }}
-    & $install
-    if ($Ansible.Result.directory) {{ $script:available = $true }}
+    & $install -ArchiveUrl $fixtureZip -ArchiveSha256 $fixtureSha
+    if ($Ansible.Result.directory -and '{path_entry}') {{
+      $script:machinePath = Join-Path $script:availableDir '{path_entry}'
+      # Linux and macOS need an execute bit that a Windows PE file does not need.
+      $binary = Join-Path $script:machinePath 'op.exe'
+      if (Test-Path -LiteralPath $binary) {{ /bin/chmod +x $binary }}
+    }}
     $changed = $Ansible.Changed
     $Ansible = @{{ Changed = $true; Result = @{{}} }}
     & $verify
@@ -87,42 +116,51 @@ foreach ($mode in 'existing', 'winget', 'fallback', 'no-winget') {{
       packages = $script:packages; staged = $script:staged }}
   }}
 }}
-$script:available = $false
+$script:machinePath = $PSScriptRoot
 $Ansible = @{{ Changed = $true; Result = @{{}} }}
 & $verify
 ConvertTo-Json -Compress $Ansible.Result
-""", setup="""
+""", setup=r"""
+function Get-OpPath { $script:machinePath }
 function Get-Command {
-  [CmdletBinding()]
-  param($Name, $CommandType)
-  if ($Name -eq 'op.exe' -and $script:available) { [pscustomobject]@{ Source = $script:versionCommand } }
-  if ($Name -eq 'winget.exe' -and $script:mode -ne 'no-winget') { [pscustomobject]@{ Source = 'winget.exe' } }
+  param($Name, $CommandType, $ErrorAction)
+  # PowerShell on Unix does not find an .exe on PATH by name. Use its actual PATH and ask for the full file.
+  $env:Path.Split([IO.Path]::PathSeparator) | ForEach-Object {
+    Microsoft.PowerShell.Core\Get-Command -Name (Join-Path $_ $Name) -CommandType $CommandType -ErrorAction $ErrorAction
+  }
 }
-function Get-ChildItem { [CmdletBinding()] param($Path, $Filter, [switch]$Recurse) }
-function Start-Sleep { param($Seconds) }
+function Find-Winget {
+  if ($script:mode -eq 'no-winget') { throw 'winget.exe was not found: App Installer is missing.' }
+  'winget.exe'
+}
 function Invoke-Winget {
   param($Winget, $Arguments)
-  if ($Arguments[0] -eq 'install') {
-    $script:packages += $Arguments[2]
-    $script:available = $true
+  if ($Arguments[0] -ne 'install') { throw "Unexpected WinGet action: $Arguments" }
+  $script:packages += $Arguments[2]
+  if ($script:mode -eq 'fallback') {
+    return [pscustomobject]@{ ExitCode = -1978335157; Output = 'The source could not be opened.' }
   }
-  $exitCode = if ($script:mode -eq 'fallback') { -1978335157 } else { 0 }
-  [pscustomobject]@{ ExitCode = $exitCode; Output = 'The source could not be opened.' }
+  Copy-Item $script:versionCommand (Join-Path $script:availableDir 'op.exe')
+  [pscustomobject]@{ ExitCode = 0; Output = 'Successfully installed.' }
 }
-function Install-OpFromArchive { param($Directory) $script:staged++ }
+function Invoke-WebRequest {
+  param($Uri, $OutFile, [switch]$UseBasicParsing)
+  Copy-Item -LiteralPath $Uri -Destination $OutFile
+  $script:staged++
+}
 """)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         rows = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
         expected = []
         for mode, packages, staged in (
             ("existing", [], 0), ("winget", ["AgileBits.1Password.CLI"], 0),
-            ("fallback", [], 1), ("no-winget", [], 1),
+            ("fallback", ["AgileBits.1Password.CLI"], 1), ("no-winget", [], 1),
         ):
             for changed in (mode != "existing", False):
                 expected.append(dict(mode=mode, changed=changed, version="2.44.0", packages=packages, staged=staged))
         self.assertEqual(rows, [*expected, {}])
 
-        for version, expect_ok in ((rows[0]["version"], True), ("", False)):
+        for version, expect_ok in ((rows[0]["version"], True), ("", False), (" ", False)):
             with self.subTest(version=version):
                 result = {"version": version} if version else rows[-1]
                 check = subprocess.run(
@@ -142,7 +180,7 @@ function Invoke-WebRequest {
   Set-Content -LiteralPath $OutFile -Value '<html>Package not found</html>'
 }
 $destination = Join-Path $env:ProgramFiles '1Password CLI'
-try { Install-OpFromArchive -Directory $destination } catch { $_.Exception.Message }
+try { Install-OpFromArchive -Directory $destination -Url $fixtureZip -Sha256 $fixtureSha } catch { $_.Exception.Message }
 Test-Path -LiteralPath $destination
 @(Get-ChildItem -Path $env:TEMP -Filter 'windows-dev-op-*').Count
 """)

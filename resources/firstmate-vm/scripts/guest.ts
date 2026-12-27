@@ -37,6 +37,7 @@ type Guest = {
 const withGuest = async <T>(
   configurationApi: ConfigurationApi<Configuration>,
   use: (guest: Guest) => Promise<T>,
+  { observability = true }: { observability?: boolean } = {},
 ): Promise<T> => {
   const ip = assertIpv4(
     await requireConfig(configurationApi, "firstmate-vm/ip"),
@@ -48,10 +49,9 @@ const withGuest = async <T>(
     "firstmate-vm/public",
     await requireConfig(configurationApi, "firstmate-vm/public"),
   )
-  const observabilityHost = assertIpv4(
-    await requireConfig(configurationApi, "k8s/ip"),
-    "k8s/ip",
-  )
+  const observabilityHost = observability
+    ? assertIpv4(await requireConfig(configurationApi, "k8s/ip"), "k8s/ip")
+    : undefined
 
   return withSshPublicKeyIdentities(
     sshPublicKeys,
@@ -91,7 +91,9 @@ const withGuest = async <T>(
           ansible_port: 22,
           vm_name: vmName,
           admin_username: username,
-          observability_host: observabilityHost,
+          ...(observabilityHost
+            ? { observability_host: observabilityHost }
+            : {}),
         },
       })
     },

@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
@@ -50,12 +56,23 @@ suite("the Mac mini deploy-part target", () => {
     expect(full.slice(start, start + opTasks.length)).toEqual(opTasks)
   })
 
-  it("does not load a task file outside the parts folder", () => {
-    const result = ansible("part.yml", ["--list-tasks"], {
-      mac_mini_part: "../macos-update",
-    })
-    expect(result.status).not.toBe(0)
-    expect(result.stdout).not.toContain("TAGS:")
+  it("rejects direct and parent-relative names for every machine setup task", () => {
+    const machineTasks = readdirSync(path.join(deployment, "tasks"))
+      .filter((file) => file.endsWith(".yml"))
+      .map((file) => path.basename(file, ".yml"))
+    expect(machineTasks).toContain("macos-update")
+    for (const name of machineTasks) {
+      for (const part of [name, `../${name}`]) {
+        const result = ansible("part.yml", ["--list-tasks"], {
+          mac_mini_part: part,
+        })
+        expect({ part, accepted: result.status === 0 }).toEqual({
+          part,
+          accepted: false,
+        })
+        expect(result.stdout).not.toContain("TAGS:")
+      }
+    }
   })
 
   // The CLI rollout requires a working existing CLI or exactly one install, then no changes.

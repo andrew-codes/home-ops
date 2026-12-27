@@ -88,6 +88,7 @@ class DeployTaskTests(unittest.TestCase):
             "Add the Microsoft apt repository",
             "Install PowerShell",
             "Install only the op binary",
+            "Report the 1Password CLI version",
         ]
         positions = [names.index(next(n for n in names if n.endswith(w))) for w in wanted]
         self.assertEqual(positions, sorted(positions))
@@ -129,6 +130,9 @@ class DeployTaskTests(unittest.TestCase):
             self.assertEqual(list(installed.iterdir()), [])
             archive.write_bytes(archive.read_bytes()[:-len(b"unexpected trailing byte")])
 
+            op = installed / "op"
+            op.write_text('#!/bin/sh\nprintf " \\n"\n')
+            op.chmod(0o755)
             first = deploy(digest)
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             self.assertIn("PASS - 1Password CLI (op) 2.44.0", first.stdout)

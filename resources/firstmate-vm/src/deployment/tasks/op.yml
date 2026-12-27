@@ -3,7 +3,7 @@
   ansible.builtin.import_tasks: op-version.yml
 
 - name: Install the pinned 1Password CLI if needed
-  when: op_version.rc != 0 and not ansible_check_mode
+  when: (op_version.rc != 0 or op_version.stdout | trim | length == 0) and not ansible_check_mode
   block:
     - name: Stage the 1Password CLI archive
       ansible.builtin.tempfile:
@@ -33,3 +33,13 @@
         path: "{{ op_stage.path }}"
         state: absent
       when: op_stage.path is defined
+
+- name: Read the installed CLI version
+  ansible.builtin.import_tasks: op-version.yml
+
+- name: Report the 1Password CLI version
+  ansible.builtin.assert:
+    that: op_version.rc == 0 and op_version.stdout | trim | length > 0
+    success_msg: "PASS - 1Password CLI (op) {{ op_version.stdout | trim }}"
+    fail_msg: "FAIL - 1Password CLI (op) did not return a version"
+  when: not ansible_check_mode

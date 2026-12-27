@@ -60,6 +60,10 @@ For a CLI-only install and version check, run `OP_VAULT=home-ops yarn nx run fir
 from Andrew's MacBook Pro with approval. This target restarts nothing. It does not install the app,
 configure a 1Password account, or allow firstmate to run live Home Ops commands.
 
+For live verification, compare `/proc/sys/kernel/random/boot_id`, the LightDM start timestamp and
+Infinitary's user-service `InvocationID` before the install, after it, and after the rerun. A version
+and a zero-change recap do not show whether the guest or service restarted.
+
 ## How it is built
 
 It follows [`resources/k8s`](../k8s/README.md) and [`resources/windows-dev`](../windows-dev/README.md):
