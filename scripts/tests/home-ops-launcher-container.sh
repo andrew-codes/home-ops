@@ -16,7 +16,7 @@ EOF
 cat > /fixture/bin/node <<'EOF'
 #!/bin/sh
 [ -z "${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 9
-if [ "${1:-}" = --version ]; then echo v26.15.1; exit 0; fi
+if [ "${1:-}" = --version ]; then if [ -e /fixture/bad-node ]; then echo v26.13.1; else echo v26.15.1; fi; exit 0; fi
 [ -S "$SSH_AUTH_SOCK" ] && [ "${OP_VAULT:-}" = home-ops ] && [ "${NX_DAEMON:-}" = false ] || exit 1
 [ "${NX_LOAD_DOT_ENV_FILES:-}" = false ] && [ "${YARN_INJECT_ENVIRONMENT_FILES:-}" = /dev/null ] || exit 1
 printf '%s\n' "$SSH_AGENT_PID" > /fixture/agent-pid
@@ -94,6 +94,15 @@ printf "Simulated allowed scope:\n"
 cat /fixture/receipt
 if grep -q 'disposable-token-marker' /fixture/receipt; then exit 1; fi
 rm /fixture/child-ran /fixture/receipt /fixture/item-reads
+: > /fixture/bad-node
+if env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt --node /fixture/bin/node; then exit 1; fi
+[ ! -e /fixture/child-ran ]
+[ ! -e /fixture/item-reads ]
+if ! grep -qx 'STAGE=NODE_VERSION' /fixture/receipt; then cat /fixture/receipt; exit 1; fi
+grep -qx 'EXIT=1' /fixture/receipt
+rm /fixture/bad-node /fixture/receipt
+printf 'Unsupported Node version: reported before vault reads\n'
 for scope in '[{"name":"home-ops"},{"name":"agents"},{"name":"extra"}]' '[{"name":"home-ops"}]' '[{"name":"home-ops"},{"name":"home-ops"}]' '[null]' 'null'; do
   printf '%s\n' "$scope" > /fixture/scope
   rm -f /fixture/receipt
