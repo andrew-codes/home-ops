@@ -27,6 +27,8 @@ import { canLogin, waitForPort } from "./ssh-probe"
  *
  * With `only: "infinitary"` or `only: "tailscale"` (the `deploy-infinitary` and
  * `deploy-tailscale` targets) only those steps run.
+ * `deploy-op` uses the existing SSH server without repairing it.
+ * It needs neither the Windows password nor any of the other deploy secrets.
  *
  * The crew's commit-signing key (`windows-dev/crew-signing-key`), which the Infinitary
  * steps restore on the guest, goes the same way as the password. The Tailscale auth key
@@ -41,24 +43,29 @@ const run = async (
   options?: Record<string, unknown>,
 ): Promise<void> => {
   const only = options?.only
+  const cliOnly = only === "op"
   const playbook =
-    only === "infinitary" || only === "tailscale" ? `${only}.yml` : "deploy.yml"
+    cliOnly || only === "infinitary" || only === "tailscale"
+      ? `${only}.yml`
+      : "deploy.yml"
   const ip = await requireConfig(configurationApi, "windows-dev/ip")
   const username = await requireConfig(configurationApi, "windows-dev/username")
   const sshPublicKeys = parseSshPublicKeys(
     "windows-dev/public",
     await requireConfig(configurationApi, "windows-dev/public"),
   )
-  const password = await requireConfig(configurationApi, "windows-dev/password")
+  const password = cliOnly
+    ? undefined
+    : await requireConfig(configurationApi, "windows-dev/password")
   const tailscaleAuthKey =
-    only === "infinitary"
+    cliOnly || only === "infinitary"
       ? ""
       : await readOptional(configurationApi, "tailscale/auth-key")
 
   // The crew's commit-signing key, only for the steps that set it up. Optional: without it
   // the play says so and writes nothing.
   const crewSigningKey =
-    only === "tailscale"
+    cliOnly || only === "tailscale"
       ? ""
       : await readOptional(configurationApi, "windows-dev/crew-signing-key")
 
@@ -71,6 +78,11 @@ const run = async (
       const login = (args: string) => canLogin(ip, username, args)
       let identity = await select(login)
       if (!identity.found) {
+        if (cliOnly) {
+          throw new Error(
+            "SSH to windows-dev failed. The CLI-only deploy does not change SSH setup.",
+          )
+        }
         logger.info(
           "SSH to windows-dev does not work yet: running enable-ssh through the guest agent first.",
         )
@@ -86,7 +98,7 @@ const run = async (
       // Set for this call only, because shelljs writes the whole environment to a
       // temporary file whenever it runs a command synchronously. Without a key in
       // 1Password it is empty, so the play never uses one from the caller's shell.
-      process.env.TAILSCALE_AUTH_KEY = tailscaleAuthKey
+      if (!cliOnly) process.env.TAILSCALE_AUTH_KEY = tailscaleAuthKey
       try {
         await runPlaybook(
           path.join(__dirname, "..", "src", "deployment", playbook),
@@ -101,13 +113,15 @@ const run = async (
             windows_timezone: "Eastern Standard Time",
           },
           undefined,
-          {
-            windows_password: password,
-            ...(crewSigningKey ? { crew_signing_key: crewSigningKey } : {}),
-          },
+          cliOnly
+            ? undefined
+            : {
+                windows_password: password,
+                ...(crewSigningKey ? { crew_signing_key: crewSigningKey } : {}),
+              },
         )
       } finally {
-        delete process.env.TAILSCALE_AUTH_KEY
+        if (!cliOnly) delete process.env.TAILSCALE_AUTH_KEY
       }
     },
     { destination: `${username}@${ip}` },

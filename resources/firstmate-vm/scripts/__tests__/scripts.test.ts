@@ -743,6 +743,30 @@ describe("plan", () => {
 })
 
 describe("deploy", () => {
+  // The CLI-only install request excludes the full deploy and its credentials.
+  it("runs only the CLI playbook without the full deploy credentials", async () => {
+    const { api, get } = configurationApi({ "firstmate-vm/password": null })
+    const { options } = JSON.parse(
+      await fs.readFile(
+        path.join(__dirname, "..", "..", "project.json"),
+        "utf8",
+      ),
+    ).targets["deploy-op"]
+
+    await deploy(api, undefined, options)
+
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    const [playbook, , , , secrets] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(playbook).toMatch(/src\/deployment\/op\.yml$/)
+    expect(secrets).toBeUndefined()
+    expect(get.mock.calls.flat()).toEqual([
+      "firstmate-vm/ip",
+      "firstmate-vm/username",
+      "firstmate-vm/public",
+      "k8s/ip",
+    ])
+  })
+
   it("hands the phone's key to the playbook as type and key data, without what else the field held", async () => {
     const { api, get } = configurationApi({
       "firstmate-vm/phone-unlock-key": `  ${PHONE_KEY} Shortcuts on {{ iPhone }}\n`,

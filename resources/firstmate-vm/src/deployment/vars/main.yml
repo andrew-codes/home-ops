@@ -59,6 +59,12 @@ microsoft_apt_preferences_file: /etc/apt/preferences.d/microsoft-prod.pref
 kind_version: "0.27.0"
 kind_sha256: a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b
 
+# Install the standalone binary rather than the Debian package, whose postinstall adds a group and sets setgid.
+op_release: "2.44.0"
+op_archive_url: "https://cache.agilebits.com/dist/1P/op2/pkg/v{{ op_release }}/op_linux_amd64_v{{ op_release }}.zip"
+op_archive_sha256: 1a4ee124f17d306bb280916be7cb51b0ff897944f776f2110d2d19b05b54824c
+op_install_dir: /usr/local/bin
+
 # Files the desktop session tasks edit, and verify reads, by their stock Ubuntu 24.04 paths.
 xsession_hook_name: 19firstmate-private-session-bus
 xsession_hook_file: "/etc/X11/Xsession.d/{{ xsession_hook_name }}"

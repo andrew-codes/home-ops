@@ -376,6 +376,35 @@ const targetOptions = (name: string): Record<string, unknown> =>
   ).targets[name].options
 
 describe("deploy", () => {
+  // The CLI-only install request excludes SSH changes and unrelated credentials.
+  it.each([true, false])(
+    "scopes deploy-op to the CLI when SSH works: %s",
+    async (sshWorks) => {
+      const api = configurationApi({ "windows-dev/password": null })
+      ;(canLogin as jest.Mock).mockResolvedValue(sshWorks)
+      const run = deploy(api, undefined, targetOptions("deploy-op"))
+
+      if (sshWorks) {
+        await run
+        expect(runPlaybook).toHaveBeenCalledTimes(1)
+        const [playbook, , , , secrets] = (runPlaybook as jest.Mock).mock
+          .calls[0]
+        expect(playbook).toMatch(/src\/deployment\/op\.yml$/)
+        expect(secrets).toBeUndefined()
+      } else {
+        await expect(run).rejects.toThrow(
+          "The CLI-only deploy does not change SSH setup",
+        )
+        expect(runPlaybook).not.toHaveBeenCalled()
+      }
+      expect((api.get as jest.Mock).mock.calls.flat()).toEqual([
+        "windows-dev/ip",
+        "windows-dev/username",
+        "windows-dev/public",
+      ])
+    },
+  )
+
   it("runs the guest playbook over SSH with the PowerShell shell", async () => {
     await deploy(configurationApi())
 

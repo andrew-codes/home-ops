@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 
 import leftovers
 
@@ -86,9 +87,57 @@ class DeployTaskTests(unittest.TestCase):
             "Take only PowerShell from the Microsoft apt repository",
             "Add the Microsoft apt repository",
             "Install PowerShell",
+            "Install only the op binary",
         ]
         positions = [names.index(next(n for n in names if n.endswith(w))) for w in wanted]
         self.assertEqual(positions, sorted(positions))
+
+    def test_cli_only_deploy_checks_its_archive_and_changes_nothing_on_rerun(self):
+        # The CLI install request requires a checked download and a no-op second deploy.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            installed = root / "bin"
+            installed.mkdir()
+            archive = root / "op_linux_amd64_v2.44.0.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("op", '#!/bin/sh\n[ "$1" = --version ] && echo 2.44.0\n')
+                z.writestr("op.sig", "not part of the install")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            options = {
+                "ansible_become": False,
+                "ansible_python_interpreter": sys.executable,
+                "ansible_remote_tmp": str(root / "remote"),
+                "devtools_path": str(installed),
+                "op_archive_url": archive.as_uri(),
+                "op_install_dir": str(installed),
+                "system_file_owner": pwd.getpwuid(os.getuid()).pw_name,
+                "system_file_group": grp.getgrgid(os.getgid()).gr_name,
+            }
+
+            def deploy(sha256):
+                return subprocess.run(
+                    [ANSIBLE, "-c", "local", "-i", "localhost,", "-e",
+                     json.dumps(dict(options, op_archive_sha256=sha256)), str(PLAYBOOK.with_name("op.yml"))],
+                    capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                    env={**os.environ, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_HOME": str(root / "ansible")},
+                )
+
+            archive.write_bytes(archive.read_bytes() + b"unexpected trailing byte")
+            bad = deploy(digest)
+            self.assertNotEqual(bad.returncode, 0, bad.stdout)
+            self.assertIn("checksum", bad.stdout)
+            self.assertEqual(list(installed.iterdir()), [])
+            archive.write_bytes(archive.read_bytes()[:-len(b"unexpected trailing byte")])
+
+            first = deploy(digest)
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.assertIn("PASS - 1Password CLI (op) 2.44.0", first.stdout)
+            self.assertEqual([p.name for p in installed.iterdir()], ["op"])
+            archive.unlink()
+            second = deploy(digest)
+            self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+            self.assertIn("PASS - 1Password CLI (op) 2.44.0", second.stdout)
+            self.assertRegex(second.stdout, r"localhost\s+:.*\bchanged=0\b")
 
     def test_the_desktop_and_base_packages_the_session_fixes_rely_on_are_installed(self):
         tasks = APP / "src" / "deployment" / "tasks"

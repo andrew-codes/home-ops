@@ -1,0 +1,22 @@
+---
+- name: Set up only the 1Password CLI on firstmate
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars_files:
+    - vars/main.yml
+
+  tasks:
+    - name: Make sure the 1Password CLI is installed
+      ansible.builtin.import_tasks: tasks/op.yml
+
+    - name: Read the installed CLI version
+      ansible.builtin.import_tasks: tasks/op-version.yml
+
+    - name: Report the 1Password CLI version
+      ansible.builtin.assert:
+        that: op_version.rc == 0
+        success_msg: "PASS - 1Password CLI (op) {{ op_version.stdout | trim }}"
+        fail_msg: "FAIL - 1Password CLI (op) did not return a version"
+      when: not ansible_check_mode

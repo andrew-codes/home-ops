@@ -32,6 +32,14 @@
         "cwd": "{projectRoot}"
       }
     },
+    "deploy-op": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/deploy.ts",
+        "only": "op",
+        "cwd": "{projectRoot}"
+      }
+    },
     "tailscale-update": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -72,6 +80,7 @@
           "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/provision/provision.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/op.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale-update.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/kernel-limits.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/infinitary-computers.yml </dev/null",

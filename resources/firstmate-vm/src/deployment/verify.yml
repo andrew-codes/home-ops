@@ -442,6 +442,9 @@
       failed_when: false
       check_mode: false
 
+    - name: Check the 1Password CLI
+      ansible.builtin.import_tasks: tasks/op-version.yml
+
     # The Home Assistant config share (tasks/home-assistant-config.yml). Everything that
     # touches the share runs as the admin, the account that works on it. The only write
     # is one probe file inside .git, removed again; the working tree is never written to.
@@ -854,6 +857,8 @@
             ok: "{{ powershell_version.rc | default(1) == 0 }}"
           - name: "yarn starts for {{ admin_username }}, for the repository's tests"
             ok: "{{ yarn_version.rc | default(1) == 0 }}"
+          - name: "1Password CLI (op) starts for {{ admin_username }}"
+            ok: "{{ op_version.rc | default(1) == 0 }}"
           - name: "the VM has {{ expected_cores }} CPUs"
             ok: "{{ (machine_facts.cores | default('0')) == (expected_cores | string) }}"
           - name: "the system disk is about {{ expected_disk_gib }} GiB (found {{ machine_facts.disk_gib | default('?') }})"

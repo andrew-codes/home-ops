@@ -101,6 +101,9 @@
     - name: PowerShell
       ansible.builtin.import_tasks: tasks/powershell.yml
 
+    - name: Make sure the 1Password CLI is installed
+      ansible.builtin.import_tasks: tasks/op.yml
+
     - name: Install kind for throwaway cluster checks
       ansible.builtin.get_url:
         url: "https://github.com/kubernetes-sigs/kind/releases/download/v{{ kind_version }}/kind-linux-amd64"
