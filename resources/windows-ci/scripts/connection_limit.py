@@ -27,7 +27,8 @@ import time
 
 LIMIT = 3
 WINDOW = 120.0
-# Past one window, so that only other runs taking every slot that frees can end it.
+# Past one window, so that a full log alone does not end it: it takes other runs using every slot
+# that frees, or this computer being slow to lock or record the log.
 DEADLINE = 180.0
 # What a check gives a starting guest to answer, as verify did before it was limited.
 GRACE = 15.0
@@ -141,10 +142,13 @@ def main(arguments):
         try:
             result = dial_within_limit(log, dial, say=say)
         except Exception as error:
-            say(f"Could not count the connection, so none was made: {error}")
+            say(f"Stopped, as the connection log could not be read or written: {error}")
             raise
         if result is None:
-            say("No free slot: other runs keep connecting to the guest. Try again in a few minutes.")
+            say(
+                "Gave up without connecting to the guest, as no connection could start within"
+                f" {DEADLINE:.0f} s. Try again in a few minutes."
+            )
             return NO_SLOT
         if isinstance(result, socket.socket):
             break

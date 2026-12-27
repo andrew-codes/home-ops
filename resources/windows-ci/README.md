@@ -271,6 +271,8 @@ the VM still references it. A successful retry reports that both artifacts are a
 The tests in [`src/reset/__tests__`](src/reset/__tests__) check the rule about the rollback at every
 place the service can be interrupted, and the filter in a container with its own network namespaces,
 with each rule removed once. The guest tests need PowerShell 7 (`pwsh`). Without it they are skipped.
-The connection tests also need OpenSSH's `sshd`.
+The connection tests also need OpenSSH's `sshd`. Their refresh across a reboot also needs the
+`ansible.windows` collection installed and is skipped without it, so a green run with that skip does
+not cover recovery from a reboot.
 No test reaches a Proxmox node or a Windows machine, so the install, the real Windows commands,
 activation, Proxmox's rollback and the filter on the node's own bridge are not tested.
