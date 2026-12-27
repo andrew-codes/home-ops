@@ -33,12 +33,7 @@ inventory and controls, from inside Windows: `resource-windows-ci:probe` runs th
 
 The listener serves Prometheus metrics on port 8080 through a TCP NodePort at 30080. The CI VM's node exporter listens on TCP 9100. The router must allow these ports from k8s-main only.
 
-Monitoring is prepared but not deployed before the CI VM exists. Merge the App seal first. After the VM and listener both answer, add the following one component entry to `deployments/production/metrics/kustomization.yaml` and merge that change:
-
-```yaml
-components:
-  - ci-monitoring
-```
+After the monitoring change merges, Flux enables the `ci-monitoring` component from `deployments/production/metrics/kustomization.yaml`. Verify both scrapes and alert rules in production before cutover; those checks are still pending.
 
 The component adds both vmagent scrapes and the `CIVMDown` and `CIRunnerListenerDown` alerts. Each alerts after five minutes without a scrape. `TargetDown` excludes these jobs to avoid duplicate incidents. An exporter or network failure is indistinguishable from a VM failure to the VM alert. GitHub keeps job logs; the CI cluster ships no logs home.
 
