@@ -48,8 +48,11 @@ class Checks(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = pathlib.Path(self.tmp.name)
         (self.path / 'pin').write_text('AA' * 32)
-        (self.path / 'evidence').mkdir()
+        (self.path / 'evidence').mkdir(mode=0o700)
         (self.path / 'private-tmp').mkdir()
+        (self.path / 'ssh inputs').mkdir()
+        for name in ('control.pub', 'control-hosts', 'host.pub', 'host-hosts'):
+            (self.path / 'ssh inputs' / name).write_text('fixture')
         self.agent = socket.socket(socket.AF_UNIX)
         self.agent.bind(str(self.path / 'agent'))
         self.addCleanup(self.agent.close)
@@ -60,17 +63,22 @@ class Checks(unittest.TestCase):
 
     def run_case(self, fail=None):
         env = dict(self.env)
+        (self.path / 'pin').write_text(('BB' if fail == 'pin' else 'AA') * 32)
         if fail:
             env['FAIL'] = fail
-        args = [sys.executable, str(ROOT / 'infrastructure/base/arc/isolation-job/job.py'), '--pin-file', str(self.path / 'pin'), '--evidence-dir', str(self.path / 'evidence'), '--agent-socket', str(self.path / 'agent')]
+        args = [sys.executable, str(ROOT / 'infrastructure/base/arc/isolation-job/job.py'), '--pin-file', str(self.path / 'pin'), '--evidence-dir', str(self.path / 'evidence'), '--agent-socket', str(self.path / 'agent'), '--control-identity', str(self.path / 'ssh inputs/control.pub'), '--control-known-hosts', str(self.path / 'ssh inputs/control-hosts'), '--host-identity', str(self.path / 'ssh inputs/host.pub'), '--host-known-hosts', str(self.path / 'ssh inputs/host-hosts')]
         (self.path / 'log').unlink(missing_ok=True)
+        for old in (self.path / 'evidence').iterdir():
+            old.unlink()
+        (self.path / 'ci-pod').unlink(missing_ok=True)
         p = subprocess.run(args, input=self.input, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=40)
         self.assertNotRegex(p.stdout.decode(errors='replace'), '(?:\\d{1,3}\\.){3}\\d{1,3}')
         self.assertNotIn('standin-password-value', p.stdout.decode(errors='replace'))
-        if fail == 'cleanup':
+        if fail in {'cleanup', 'lost-ack', 'interrupt-delete'}:
             self.assertTrue((self.path / 'ci-pod').exists())
         else:
             self.assertFalse((self.path / 'ci-pod').exists())
+        self.assertEqual((self.path / 'evidence/pod-cleanup.json').exists(), fail in {'cleanup', 'pod-create', 'lost-ack', 'interrupt-delete'})
         self.assertEqual(list((self.path / 'private-tmp').iterdir()), [])
         return p
 
@@ -97,10 +105,14 @@ class Checks(unittest.TestCase):
     def test_failures_stop_and_leave_no_pod(self):
         next_step = {
             'pin': 'ci get', 'udp': 'ci get', 'discovery': 'ci get',
-            'template': 'ci create', 'pod-create': 'ci wait',
+            'missing-storage': 'ci get', 'missing-ci': 'ci get', 'ambiguous-wan': 'ci get', 'ambiguous-forward': 'ci get',
+            'template': 'ci create', 'pod-create': 'ci wait', 'lost-ack': 'ci wait',
             'pod-wait': 'ci attach', 'interrupt': 'ci attach', 'terminate': 'ci attach',
-            'pod-attach': 'ssh-control-before', 'cleanup': 'ssh-control-before', 'control-before': 'ssh-host',
+            'pod-attach': 'ssh-control-before', 'cleanup': 'ssh-control-before', 'interrupt-delete': 'ssh-control-before', 'control-before': 'ssh-host',
             'before': 'ssh-host', 'ssh': 'ssh-control-after',
+            'nft-output': 'ssh-control-after', 'nft-input': 'ssh-control-after', 'nft-postrouting': 'ssh-control-after',
+            'legacy-output': 'ssh-control-after', 'legacy-input': 'ssh-control-after', 'legacy-postrouting': 'ssh-control-after', 'legacy-ipv6-input': 'ssh-control-after',
+            'xdp': 'ssh-control-after', 'tc-filter': 'ssh-control-after', 'bpf-net': 'ssh-control-after', 'bpf-cgroup': 'ssh-control-after', 'route': 'ssh-control-after',
         }
         for mode in (*next_step, 'control-after', 'after', 'verify'):
             with self.subTest(mode=mode):
@@ -108,7 +120,7 @@ class Checks(unittest.TestCase):
                 self.assertNotEqual(p.returncode, 0, p.stdout.decode(errors='replace'))
                 if mode == 'udp':
                     self.assertIn('UDP', p.stdout.decode())
-                if mode == 'cleanup':
+                if mode in {'cleanup', 'pod-create', 'lost-ack', 'interrupt-delete'}:
                     self.assertIn('cleanup is unconfirmed', p.stdout.decode())
                 self.assertIn('unproven', p.stdout.decode().lower())
                 self.assertFalse((self.path / 'evidence/isolation-result.txt').exists())

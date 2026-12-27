@@ -1,0 +1,7 @@
+#!/usr/local/bin/python3
+import json, os, sys
+failure = os.environ.get('FAIL')
+if 'cgroup' in sys.argv:
+    print(json.dumps([{'id': 1}] if failure == 'bpf-cgroup' else []))
+else:
+    print(json.dumps([{'xdp': [{'id': 1}]}] if failure == 'bpf-net' else [{'xdp': [], 'tc': [], 'flow_dissector': [], 'netfilter': []}]))

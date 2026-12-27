@@ -8,6 +8,8 @@ import sys
 state = Path(os.environ['STATE'])
 args = sys.argv[1:]
 failure = os.environ.get('FAIL')
+if '--kubeconfig' not in args or args[args.index('--kubeconfig') + 1] != '/work/resources/k8s/._secrets/ci/.kube/config' or not Path(args[args.index('--kubeconfig') + 1]).is_file():
+    sys.exit(1)
 with (state / 'log').open('a') as log:
     action = next((part for part in args if part in {'get', 'create', 'wait', 'attach', 'delete'}), 'unknown')
     log.write('ci ' + action + '\n')
@@ -20,9 +22,10 @@ if 'get' in args:
     sys.exit(0)
 if 'create' in args:
     pod = json.load(sys.stdin)
-    (state / 'ci-pod').touch()
+    if failure != 'lost-ack':
+        (state / 'ci-pod').touch()
     (state / 'ci-agent').write_text(pod['spec']['containers'][0]['command'][-1])
-    sys.exit(1 if failure == 'pod-create' else 0)
+    sys.exit(1 if failure in {'pod-create', 'lost-ack'} else 0)
 if 'wait' in args:
     if failure in {'interrupt', 'terminate'}:
         os.kill(os.getppid(), signal.SIGINT if failure == 'interrupt' else signal.SIGTERM)
@@ -34,6 +37,12 @@ if 'attach' in args:
     os.environ['ROLE'] = 'pod'
     os.execv(sys.executable, [sys.executable, '-u', '-c', (state / 'ci-agent').read_text()])
 if 'delete' in args:
+    if failure == 'lost-ack':
+        (state / 'ci-pod').touch()
+        sys.exit(0)
+    if failure == 'interrupt-delete':
+        os.kill(os.getppid(), signal.SIGINT)
+        signal.pause()
     if failure == 'cleanup':
         sys.exit(1)
     (state / 'ci-pod').unlink(missing_ok=True)

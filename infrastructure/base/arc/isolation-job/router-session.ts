@@ -49,15 +49,24 @@ export async function readSession(session: UnifiSession, config: RouterConfig) {
     return response.data
   }
   const settings = await rows("get/setting")
+  if (
+    settings.filter((row) => row.key === "upnp").length !== 1 ||
+    settings.filter((row) => row.key === "usg").length !== 1
+  ) {
+    throw new Error("Dynamic forwarding settings are incomplete")
+  }
   const dynamicSettings = settings.flatMap((row) => {
+    const natPmp = ["natpmp_enabled", "nat_pmp_enabled"]
+      .filter((key) => key in row)
+      .map((key) => row[key])
     if (row.key === "upnp") {
       const flags = ["upnp_enabled", "enabled"]
         .filter((key) => key in row)
         .map((key) => row[key])
-      return flags.length ? flags : [undefined]
+      return [...natPmp, ...(flags.length ? flags : [undefined])]
     }
-    if (row.key === "usg") return [row.upnp_enabled]
-    return []
+    if (row.key === "usg") return [...natPmp, row.upnp_enabled]
+    return natPmp
   })
   if (
     dynamicSettings.length === 0 ||

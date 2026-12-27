@@ -3,7 +3,11 @@ import base64, json, os, shlex, subprocess, sys
 payload = sys.stdin.buffer.read()
 data = json.loads(payload)
 phase = data.get('phase', 'host')
-if 'IdentityAgent=' + os.environ['SSH_AUTH_SOCK'] not in sys.argv:
+expected_identity = 'host.pub' if phase == 'host' else 'control.pub'
+expected_hosts = 'host-hosts' if phase == 'host' else 'control-hosts'
+args = sys.argv[1:]
+required = ['-F', '/dev/null', '-i', os.path.join(os.environ['STATE'], 'ssh inputs', expected_identity), 'IdentitiesOnly=yes', 'ControlPath=none', 'ForwardAgent=no', 'GlobalKnownHostsFile=/dev/null', 'IdentityAgent="' + os.environ['SSH_AUTH_SOCK'] + '"', 'UserKnownHostsFile="' + os.path.join(os.environ['STATE'], 'ssh inputs', expected_hosts) + '"']
+if any(item not in args for item in required):
     sys.exit(1)
 with open(os.environ['STATE'] + '/log', 'a') as f:
     f.write('ssh-' + phase + '\n')

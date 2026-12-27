@@ -1,6 +1,6 @@
 #!/usr/local/bin/python3
 import os
 print('*filter\n:OUTPUT ACCEPT [0:0]')
-if os.environ.get('FAIL') == 'legacy-rule':
-    print('-A OUTPUT -j DROP')
+if os.environ.get('FAIL') in {'legacy-output', 'legacy-input', 'legacy-postrouting'}:
+    print('-A ' + os.environ['FAIL'].removeprefix('legacy-').upper() + ' -j DROP')
 print('COMMIT')

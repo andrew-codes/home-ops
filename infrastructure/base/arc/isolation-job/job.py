@@ -19,7 +19,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 KUBECTL = shutil.which('kubectl') or ''
-CI_CONFIG = ROOT / 'resources/k8s-ci/._secrets/ci/.kube/config'
+CI_CONFIG = ROOT / 'resources/k8s/._secrets/ci/.kube/config'
 PROBE = ROOT / 'infrastructure/base/arc/probe.py'
 
 class Stop(Exception):
@@ -97,14 +97,16 @@ def ci_address():
         raise Stop('CI address is ambiguous')
     return str(ipaddress.IPv4Address(found[0]))
 
-def ssh(agent, address, payload, agentsock):
+def ssh(agent, address, payload, agentsock, identity, known_hosts):
     source = (HERE / agent).read_text()
     marker = '__FIXED_PROBE_BASE64__'
     if source.count(marker) != 1:
         raise Stop('The fixed SSH command is invalid')
     source = source.replace(marker, b64(PROBE.read_bytes()))
     remote = 'python3 -u -c ' + shlex.quote(source)
-    args = ['/usr/bin/ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=' + str(Path.home() / '.ssh/known_hosts'), '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ControlMaster=no', '-o', 'IdentityAgent=' + agentsock, '-o', 'ConnectTimeout=10', 'root@' + address, remote]
+    if any(not os.path.isabs(path) or '"' in path or '\n' in path for path in (agentsock, identity, known_hosts)):
+        raise Stop('SSH paths are invalid')
+    args = ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ForwardAgent=no', '-o', f'IdentityAgent="{agentsock}"', '-o', 'ConnectTimeout=10', 'root@' + address, remote]
     try:
         raw = invoke(args, json.dumps(payload).encode() + b'\n', 150)
     except Stop:
@@ -117,7 +119,7 @@ def ssh(agent, address, payload, agentsock):
     except (ValueError, KeyError, TypeError):
         raise Stop('An SSH observation is unproven') from None
 
-def run(cfg, pinfile, evidence, agentsock):
+def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host_identity, host_hosts):
     if os.environ.get('OP_SERVICE_ACCOUNT_TOKEN'):
         raise Stop('The vault token must not reach the job')
     if not agentsock or os.environ.get('SSH_AUTH_SOCK') != agentsock:
@@ -127,6 +129,13 @@ def run(cfg, pinfile, evidence, agentsock):
             raise Stop('The private job agent is invalid')
     except OSError:
         raise Stop('The private job agent is invalid') from None
+    ssh_files = (control_identity, control_hosts, host_identity, host_hosts)
+    if any(not os.path.isabs(path) or not Path(path).is_file() for path in ssh_files) or control_identity == host_identity or control_hosts == host_hosts:
+        raise Stop('The destination-specific SSH inputs are invalid')
+    directory = Path(evidence)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or any(directory.iterdir()):
+        raise Stop('The private evidence directory is invalid')
     raw = read_router(cfg, get_mac(), pin(pinfile))
     raw.update(storage.read(ROOT))
 
@@ -148,10 +157,10 @@ def run(cfg, pinfile, evidence, agentsock):
     payload = json.dumps(inv, sort_keys=True, separators=(',', ':')).encode()
     print('Inventory counts:', len(inv['home_ranges']), 'home ranges,', len(inv['router_addresses']), 'router addresses,', len(inv['forwards']), 'TCP forwards,', len(inv['targets']), 'targets.', flush=True)
     probe = PROBE.read_bytes()
-    pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe)
-    before = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-before', 'inventory': b64(payload)}, agentsock)
-    host = ssh('host_agent.py', ci_address(), {'inventory': b64(payload), 'before': b64(before)}, agentsock)
-    after = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-after', 'inventory': b64(payload), 'before': b64(before), 'host': b64(host)}, agentsock)
+    pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe, evidence)
+    before = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-before', 'inventory': b64(payload)}, agentsock, control_identity, control_hosts)
+    host = ssh('host_agent.py', ci_address(), {'inventory': b64(payload), 'before': b64(before)}, agentsock, host_identity, host_hosts)
+    after = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-after', 'inventory': b64(payload), 'before': b64(before), 'host': b64(host)}, agentsock, control_identity, control_hosts)
     with tempfile.TemporaryDirectory(prefix='ci-verify-') as temp:
         directory = Path(temp)
         for name, data in [('inventory', payload), ('pod', pod), ('before', before), ('host', host), ('after', after)]:
@@ -170,6 +179,10 @@ def main():
     parser.add_argument('--pin-file', required=True)
     parser.add_argument('--evidence-dir', required=True)
     parser.add_argument('--agent-socket', required=True)
+    parser.add_argument('--control-identity', required=True)
+    parser.add_argument('--control-known-hosts', required=True)
+    parser.add_argument('--host-identity', required=True)
+    parser.add_argument('--host-known-hosts', required=True)
     args = parser.parse_args()
     os.umask(63)
     os.chdir(ROOT)
@@ -179,7 +192,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
     try:
-        run(config(), args.pin_file, args.evidence_dir, args.agent_socket)
+        run(config(), args.pin_file, args.evidence_dir, args.agent_socket, args.control_identity, args.control_known_hosts, args.host_identity, args.host_known_hosts)
         return 0
     except runner.Unproven as error:
         if str(error) == 'Runner pod cleanup is unconfirmed':

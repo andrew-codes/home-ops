@@ -31,7 +31,7 @@ def template(root):
     except (ValueError, KeyError, TypeError):
         raise Unproven('Runner template is incomplete') from None
 
-def run(kubectl, config, root, agent, inventory, probe):
+def run(kubectl, config, root, agent, inventory, probe, evidence):
     if not os.path.isabs(kubectl) or not os.path.isabs(config):
         raise Unproven('Runner connection is incomplete')
     base = [kubectl, '--kubeconfig', config, '--namespace', 'arc-runners']
@@ -49,7 +49,13 @@ def run(kubectl, config, root, agent, inventory, probe):
     runner.pop('args', None)
     podname = 'ci-isolation-' + uuid.uuid4().hex[:16]
     pod = {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': podname, 'namespace': 'arc-runners'}, 'spec': spec}
+    evidence = pathlib.Path(evidence)
+    evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle = evidence / 'pod-cleanup.json'
+    with handle.open('x') as file:
+        json.dump({'name': podname, 'namespace': 'arc-runners', 'kubeconfig': config}, file)
     made = False
+    confirmed = False
     failure = None
     result_bytes = None
     try:
@@ -57,6 +63,7 @@ def run(kubectl, config, root, agent, inventory, probe):
         response = capture(base + ['create', '-f', '-'], json.dumps(pod).encode(), timeout=40)
         if response.returncode:
             raise Unproven('Runner probe pod creation failed')
+        confirmed = True
         response = capture(base + ['wait', '--for=condition=Ready', 'pod/' + podname, '--timeout=120s'], timeout=130)
         if response.returncode:
             raise Unproven('Runner probe pod did not become ready')
@@ -77,9 +84,10 @@ def run(kubectl, config, root, agent, inventory, probe):
         if made:
             try:
                 cleanup = capture(base + ['delete', 'pod', podname, '--ignore-not-found=true', '--wait=true', '--timeout=60s'], timeout=70)
-                if cleanup.returncode:
+                if cleanup.returncode or not confirmed:
                     raise Unproven('Runner pod cleanup is unconfirmed')
-            except Unproven:
+                handle.unlink()
+            except BaseException:
                 raise Unproven('Runner pod cleanup is unconfirmed') from None
     if failure:
         raise failure

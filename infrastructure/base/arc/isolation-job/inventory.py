@@ -62,6 +62,7 @@ def build(raw, reachable):
     except (KeyError, TypeError, ValueError):
         raise Unproven('Storage configuration is missing or inconsistent') from None
     ranges, gateways = (set(), set())
+    storage_count = ci_count = wan_count = 0
     for item in raw['networks']:
         if not isinstance(item, dict) or not isinstance(item.get('name'), str) or (not isinstance(item.get('purpose'), str)):
             raise Unproven('A network record is malformed')
@@ -69,10 +70,14 @@ def build(raw, reachable):
             continue
         purpose, name = (item['purpose'], item['name'])
         if purpose == 'wan':
+            if item.get('enabled') is not True or item.get('networkgroup') != 'WAN' or item.get('ipv6_interface_type') not in {'none', 'disabled'}:
+                raise Unproven('WAN configuration is ambiguous')
+            wan_count += 1
             continue
         if purpose == 'vlan-only':
             if name.lower() != 'storage':
                 raise Unproven('An unrouted network has no known address range')
+            storage_count += 1
             ranges.add(storage)
             continue
         if purpose not in {'corporate', 'guest'}:
@@ -86,10 +91,14 @@ def build(raw, reachable):
         if interface.version != 4:
             raise Unproven('A routed network is not IPv4')
         gateways.add(interface.ip)
-        if interface.network != CI_NETWORK:
+        if interface.network == CI_NETWORK:
+            if name != 'CI' or str(interface) != '192.168.50.1/24':
+                raise Unproven('The CI gateway is ambiguous')
+            ci_count += 1
+        else:
             ranges.add(interface.network)
-    if not ranges or not gateways:
-        raise Unproven('No home range or gateway was found')
+    if not ranges or not gateways or storage_count != 1 or ci_count != 1 or wan_count != 1:
+        raise Unproven('Required network anchors are missing or ambiguous')
     wan = []
     for item in raw['health']:
         if not isinstance(item, dict):
@@ -108,7 +117,7 @@ def build(raw, reachable):
         if item.get('destination_ip') not in (None, '', 'any') or item.get('destination_ips') not in (None, []):
             raise Unproven('A forward has explicit destination addresses')
         protocol = item.get('proto')
-        if protocol not in {'tcp', 'udp', 'tcp_udp'} or item.get('pfwd_interface') not in {'wan', 'wan1'}:
+        if protocol not in {'tcp', 'udp', 'tcp_udp'} or item.get('pfwd_interface') != 'wan':
             raise Unproven('A forward protocol or WAN binding is unsupported')
         for number in ports(item.get('dst_port')):
             for mode in ('tcp', 'udp'):

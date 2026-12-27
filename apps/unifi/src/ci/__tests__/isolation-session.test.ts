@@ -42,6 +42,7 @@ test("reads the inventory without changing the controller", async () => {
   const writes = controller.state.writes.length
   const reads: string[] = []
   let settings: Array<Record<string, unknown>> = [
+    { key: "upnp", enabled: false },
     { key: "usg", upnp_enabled: false },
   ]
   const session = new UnifiSession(async ({ method, path }) => {
@@ -73,6 +74,24 @@ test("reads the inventory without changing the controller", async () => {
   expect(result.forwards).toEqual([])
   expect(controller.state.writes).toHaveLength(writes)
   expect(reads.filter((item) => item.endsWith("/stat/sysinfo"))).toHaveLength(2)
+
+  for (const missing of ["upnp", "usg"]) {
+    settings = [
+      { key: "upnp", enabled: false },
+      { key: "usg", upnp_enabled: false },
+    ].filter((row) => row.key !== missing)
+    await expect(readSession(session, config)).rejects.toThrow(
+      "Dynamic forwarding settings are incomplete",
+    )
+  }
+
+  settings = [
+    { key: "upnp", enabled: false, natpmp_enabled: true },
+    { key: "usg", upnp_enabled: false },
+  ]
+  await expect(readSession(session, config)).rejects.toThrow(
+    "Dynamic forwarding cannot be ruled out",
+  )
 
   for (const upnp of [false, true, undefined]) {
     for (const usg of [false, true, undefined]) {

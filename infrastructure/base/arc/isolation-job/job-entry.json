@@ -11,6 +11,16 @@
     "pve-node-2/hostname"
   ],
   "sshKeys": ["k8s-main", "ci-host"],
+  "launcherArguments": [
+    "--pin-file",
+    "--evidence-dir",
+    "--agent-socket",
+    "--control-identity",
+    "--control-known-hosts",
+    "--host-identity",
+    "--host-known-hosts"
+  ],
+  "authorization": "The router read is allowed only when the captain approves this one phone run.",
   "effects": [
     "Read the router configuration and make bounded TCP connection attempts",
     "Create and delete one CI runner-template probe pod",
