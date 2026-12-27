@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -82,9 +82,6 @@ type Policy = {
   removedFromCopy?: string
 }
 
-const copiesLeft = () =>
-  readdirSync("/tmp").filter((name) => name.startsWith("mac-mini-sudoers."))
-
 const judge = ({
   sudoers = (root) => macosSudoers(path.join(root, "sudoers.d")),
   files = {},
@@ -135,11 +132,17 @@ const judge = ({
         )
         .digest("hex")
     const before = digest()
-    const copiesBefore = copiesLeft()
     // The script's first sort starts once the copy is made, beside visudo's check of the copy and
     // before the scan, so the files go then.
     const bin = path.join(root, "bin")
     mkdirSync(bin)
+    // /tmp also holds the copies of a test run beside this one, so mktemp records the one it makes.
+    const copy = path.join(root, "copy")
+    writeFileSync(
+      path.join(bin, "mktemp"),
+      `#!/bin/sh\nmade=$(/usr/bin/mktemp "$@") || exit\necho "$made" | tee '${copy}'\n`,
+      { mode: 0o755 },
+    )
     // The copy lives under the script's own /tmp/mac-mini-sudoers.* folder, at the live path.
     const removed = [
       ...(removedAfterCopy === undefined
@@ -171,7 +174,7 @@ const judge = ({
       root,
       lineOf: (text: string) => mainText.split("\n").indexOf(text) + 1,
       policyUnchanged: digest() === before,
-      copyRemoved: copiesLeft().every((name) => copiesBefore.includes(name)),
+      copyRemoved: !existsSync(readFileSync(copy, "utf8").trim()),
     }
   } finally {
     rmSync(root, { recursive: true, force: true })

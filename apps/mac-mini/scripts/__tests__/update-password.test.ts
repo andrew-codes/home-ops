@@ -118,17 +118,19 @@ esac
   chmodSync(path.join(bin, "softwareupdate"), 0o755)
   // The deployed task looks for any softwareupdate on the computer, and a test run beside this one
   // has stand-ins of that name. This pgrep asks the real one and keeps the processes whose command
-  // line names this test's folder, as every stand-in's does.
+  // line names this test's folder, as every stand-in's does. One that ended between the two looks
+  // is not listed. A look that fails exits 3, because 1 would say that none runs.
   writeFileSync(
     path.join(bin, "pgrep"),
     `#!/bin/sh
-PATH=${JSON.stringify(process.env.PATH)}
+own=\${0%/bin/pgrep}
+PATH=\${PATH#"$own/bin:"}
 found=$(pgrep "$@") || exit
-own=1
-for pid in $found; do
-  case "$(ps -ww -p "$pid" -o command=)" in *${JSON.stringify(`${directory}/`)}*) echo "$pid"; own=0 ;; esac
-done
-exit "$own"
+processes=$(ps -eww -o pid= -o command=) || exit 3
+kept=$(printf '%s\\n' "$processes" | while read -r pid command; do
+  case "$command" in *"$own/"*) printf '%s\\n' "$found" | grep -x "$pid" ;; esac
+done)
+test -n "$kept" && echo "$kept"
 `,
     { mode: 0o755 },
   )
@@ -353,6 +355,28 @@ const startOtherInstaller = (directory: string) => {
     "the other installer's start under softwareupdate's name",
   )
   return other
+}
+
+const withOtherInstaller = (
+  look: (directory: string, installer: number) => void,
+) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mac-mini-update-"))
+  try {
+    stub(directory, "installs")
+    look(directory, startOtherInstaller(directory))
+  } finally {
+    stopInstaller(directory)
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+/** The deployed task's look (tasks/macos-update.yml), from the test that owns the folder. */
+const lookForInstallers = (directory: string, first = "") => {
+  const bin = path.join(directory, "bin")
+  return spawnSync(path.join(bin, "pgrep"), ["-x", "softwareupdate"], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${first}${process.env.PATH}` },
+  })
 }
 
 const updateOnce = (
@@ -705,13 +729,10 @@ suite("the macOS update task and the admin password", () => {
     })
   })
 
-  // Intent: two runs of this suite on one computer both pass. A gate failed when its tests found the
-  // stand-in installer of a gate that ran beside it.
+  // Intent: two runs of this suite on one computer both pass, although the deployed task finds any
+  // softwareupdate and each run starts stand-ins of that name.
   it("does not see the installer of a test run beside it", () => {
-    const besideRun = mkdtempSync(path.join(tmpdir(), "mac-mini-update-"))
-    try {
-      stub(besideRun, "installs")
-      const installer = startOtherInstaller(besideRun)
+    withOtherInstaller((_, installer) => {
       const result = updateOnce("installs")
       expect({
         status: result.status,
@@ -724,10 +745,34 @@ suite("the macOS update task and the admin password", () => {
         installerBesideRuns: true,
         why: "",
       })
-    } finally {
-      stopInstaller(besideRun)
-      rmSync(besideRun, { recursive: true, force: true })
-    }
+    })
+  })
+
+  // Intent: the same: an installer belongs to the test whose folder its command line names.
+  it("finds its own installer alone while a test run beside it has one too", () => {
+    withOtherInstaller((directory, installer) =>
+      withOtherInstaller(() => {
+        const { status, stdout } = lookForInstallers(directory)
+        expect({ status, stdout }).toEqual({
+          status: 0,
+          stdout: `${installer}\n`,
+        })
+      }),
+    )
+  })
+
+  // Intent: the review finding that a look that failed read as "none runs", which would let a test
+  // pass while its own installer runs.
+  it("reports a failure, not an absence, when the processes cannot be read", () => {
+    withOtherInstaller((directory) => {
+      const failing = path.join(directory, "failing")
+      mkdirSync(failing)
+      writeFileSync(path.join(failing, "ps"), "#!/bin/sh\nexit 1\n", {
+        mode: 0o755,
+      })
+      const { status, stdout } = lookForInstallers(directory, `${failing}:`)
+      expect({ status, stdout }).toEqual({ status: 3, stdout: "" })
+    })
   })
 
   // Intent: the deploy never restarts the Mac under a softwareupdate it did not start; the state keeps
