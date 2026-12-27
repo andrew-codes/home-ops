@@ -282,3 +282,92 @@ Pi-hole web password, which the exporter holds only in its pod environment.
 `yarn nx test pihole` runs Jest for the DNS records, the deploy play (`src/__tests__/deployment.test.ts` runs the real `src/deployment/index.yml` against stand-in `pihole`, `pihole-FTL`, `systemctl`, `sqlite3` and installer commands: the installer is not run and `setupVars.conf` is not written on a host that has Pi-hole, `pihole-FTL` is left running when a step fails, a fresh Debian 13 host needs the skip variable; needs `ansible-playbook`) and, through `scripts/test-rules.sh`, the `vmalert-tool` tests for the alert
 rules in `tests/pihole-rules.test.yaml`, and, through `scripts/test-scrape.sh`, the `pihole-host` and `pihole-dns` jobs in vmagent
 with each Pi-hole's address set, unset and empty, which must scrape or probe only a set address (both need Docker). `yarn nx lint pihole` checks every playbook's syntax.
+
+## Phone-approved service status
+
+The protected launcher runs only the `pihole:phone-status` target. It checks the
+worktree revision and refuses a dirty worktree or a root `.env`, `.env.local` or
+`.local.env` file. Do not add these files during a run: Nx reads them at startup.
+A reviewed, unmerged commit can
+be used by passing its full revision. The launcher checks that the service
+account can see exactly `home-ops` and `agents` before it reads the Pi-hole
+inputs. An approved command holding that service-account token can read both
+vaults. A task-wide approval does not limit the token to one item. Request one
+app approval per task.
+
+The vault listing was checked against those two names. The owner stated that the
+service account was created read-only. Write access was not tested, and whether
+the token may share items is not shown. Other vaults and item writes keep their
+existing access routes. The launcher does not fall back to desktop sign-in.
+
+After the SSH setup below, start the launcher through Infinitary Secrets with
+`home-ops-1password-token`. Use `Allow for this task`, not `Always allowed`.
+Pass an absolute path in the task evidence directory for a new receipt:
+
+```sh
+scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-receipt-path> --node <absolute-node-26.15.1-path>
+```
+
+Prepare Node 26.15.1 before starting the protected run. The launcher checks its version.
+The receipt contains only the target, revision, stage and exit result. It is an
+unsigned log written by the same user, not proof against tampering. Infinitary
+records the approval and use separately. The locked-app proof matches the two
+records by task, time and exit code. If the Secrets status command does not show the approving device, the owner
+checks it in Secrets history.
+
+The launcher reads `pihole/ip` and the `pihole-phone-ssh` item's `host-key`,
+`public key` and `private key` fields from `home-ops`. It keeps the private key
+out of files and passes it to a short-lived OpenSSH agent through standard
+input. It drops the service token before the agent and Nx start. The SSH client
+uses the pinned host key and the dedicated identity. It runs only
+`/usr/bin/systemctl is-active --quiet pihole-FTL`.
+
+### Prepare the one-time SSH setup
+
+Do not run this setup before the launcher merges and the owner approves the
+setup at the Mac. Review these steps and the exact commands for that sitting
+before scheduling it.
+
+Select an existing Pi-hole admin public key from the configured
+`dev-ssh-key/public` list. Prepare an absolute path to that public key and
+an absolute path for a new owner-only receipt. At the approved sitting, use
+Infinitary Secrets to run the following command with the saved service token
+mapped to `OP_SERVICE_ACCOUNT_TOKEN`. The separate token approval must name
+the read of the new item's private-key field.
+
+```sh
+scripts/bin/prepare-pihole-phone-ssh --admin-public-key <absolute-public-key-path> --receipt <absolute-receipt-path>
+```
+
+The setup reads the Pi-hole 1 address through the existing interactive
+1Password route, without passing the service token to it. It verifies that the
+selected admin key is in `dev-ssh-key/public` and that the new item does not
+already exist. It uses `ssh-keygen -F` to find exactly one trusted Ed25519 host
+key in the existing `known_hosts` file. It stops if the entry is missing,
+ambiguous or explicitly revoked. It does not accept a key from a network scan.
+
+The setup sends a signing request for the selected admin identity before SSH.
+It pins the trusted host key and checks the existing admin login. It then creates
+an SSH Key item named `pihole-phone-ssh` in `home-ops` and saves the verified
+host key in its `host-key` field. Before installation, it uses the service token
+in an isolated 1Password CLI session to read the new private-key field without
+printing or saving it. This read proves the item is visible to the token. A
+failed or empty read stops before installing anything on Pi-hole 1; the new item
+remains for inspection. Only after a successful read does it install the new
+public key:
+
+```text
+restrict,command="/usr/bin/systemctl is-active --quiet pihole-FTL" ssh-ed25519 <public-key-data>
+```
+
+The setup reads back that exact line. It does not deploy Pi-hole, alter DNS or
+add the key to another host. If any stage fails, stop and inspect the receipt
+before a new attempt. An item or key created before the failure can remain.
+If the setup ends without a receipt, treat its outcome as unknown and do not retry.
+The later locked-app proof is separate from this setup.
+
+To roll back, remove only the dedicated authorized key and its 1Password item.
+If token exposure is suspected, revoke the service account. Ending an
+Infinitary task allowance does not revoke a copied token.
+
+The protected launcher journey uses a disposable Linux container, downloads Yarn dependencies, and checks the real Yarn and Nx path with marker credentials: `scripts/tests/home-ops-launcher-journey.sh`. Run it when this path or its coverage changes.
