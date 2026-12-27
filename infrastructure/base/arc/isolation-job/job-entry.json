@@ -24,6 +24,7 @@
   "effects": [
     "Read the router configuration and make bounded TCP connection attempts",
     "Create and delete one CI runner-template probe pod",
-    "Read the CI host firewall and make TCP connection attempts from both hosts"
+    "Make TCP connection attempts from both hosts",
+    "Check CI host links for XDP attachments and capture the job's own TCP probes"
   ]
 }
