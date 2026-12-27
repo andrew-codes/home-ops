@@ -31,7 +31,7 @@ OP_VAULT=<vault> UNIFI_STORAGE=apply yarn nx run unifi:storage-apply
 OP_VAULT=<vault> yarn nx run unifi:storage-verify # read-only PASS/FAIL
 ```
 
-Without `UNIFI_STORAGE=apply`, `storage-apply` only prints the plan and says `HELD`. `UNIFI_STORAGE=remove` takes the setup out again (see [Rollback](#rollback)).
+Without `UNIFI_STORAGE=apply`, `storage-apply` only prints the plan and says `HELD`. A port step also needs `UNIFI_UNDO_FILE`, a file that must not exist yet: the apply saves each switch's overrides there before it writes, and refuses to write a port without it. `UNIFI_STORAGE=undo-port16` takes pve-node-2's port back off (see [Rollback](#rollback)), and `UNIFI_STORAGE=remove` takes the whole setup out.
 
 Credentials come from the 1Password item `unifi` (`ip`, `username`, `password`), the same fields the other projects read. Use a local UniFi OS account with write rights on Network. `UNIFI_TLS_FINGERPRINT` is required, and `UNIFI_PORT` is optional (default 443).
 
@@ -94,7 +94,7 @@ After the pve-node-2 port (port 16 of the Main Switch) is assigned, the path is 
 
 - Every role must appear, once each. A storage link has three ends: the NAS, the pve-next spare port and the pve-node-2 spare port.
 - The ends may be on different switches, so the switch is given per entry, by MAC.
-- Moving to the 10G switch is editing this file (new `switchMac` and `port`), cabling, and running the plan and apply again. The old assignment is taken off with `UNIFI_STORAGE=remove` or in the UI.
+- Moving to the 10G switch is editing this file (new `switchMac` and `port`), cabling, and running the plan and apply again. The old assignment is taken off with `UNIFI_STORAGE=undo-port16` (for pve-node-2's port) or in the UI. Never use `UNIFI_STORAGE=remove` on a live setup: it strips Storage access from every port, including the Flex Mini ports 2 and 4 that carry the cluster's iSCSI.
 - `expectedMacs` (optional) lists the MACs allowed behind a port. `storage-verify` then also checks that they are seen, and that no other client is on the `Storage` network. The NAS NIC 2 port has one. The pve-next and pve-node-2 ports have none: their host address is seen only while the host transmits on that port, so listing it could fail a healthy link (inferred, not tested). The check that no other host is on the `Storage` network runs only when every listed port has `expectedMacs`; otherwise the storage address of the cluster node would count as a stranger. Adding `expectedMacs` publishes the hardware address, because this repository is public.
 
 ## What `verify` checks
@@ -102,6 +102,16 @@ After the pve-node-2 port (port 16 of the Main Switch) is assigned, the path is 
 PASS or FAIL for: the network exists, is `vlan-only` on VLAN 20, is enabled and has no gateway subnet; the profile exists with the right native network and tagged VLANs blocked; for each listed port, it has the profile and the link is up. It prints the link speed of each port (`INFO - ... link speed 1000 Mbit/s`). Read that line, do not assume it: today everything is on a 1G switch, so a port reads 1000 until the 10G switch is in.
 
 ## Rollback
+
+To take pve-node-2's port back off, whether to undo the port step before k8s-main depends on it or because the VLAN 20 test failed:
+
+```bash
+OP_VAULT=<vault> UNIFI_STORAGE=undo-port16 yarn nx run unifi:storage-apply
+```
+
+It reads the Main Switch fresh, drops only pve-node-2's override (the port had none before the apply), sends the switch's remaining overrides back unchanged, and reads the list back once. Sending the list re-provisions the whole Main Switch, so the router, DNS and other networks on it may drop for a moment. The Flex Mini is never written, and no switch-to-switch port changes. A read back that differs is reported and not retried.
+
+`UNIFI_STORAGE=remove` is not an undo for a live setup. It puts every port that has the `Storage access` profile back on `All`, so it also takes Flex Mini ports 2 and 4 (the NAS and pve-next) off the storage network and cuts the cluster's live iSCSI. Use it only when the whole setup is being removed.
 
 ```bash
 OP_VAULT=<vault> UNIFI_STORAGE=remove yarn nx run unifi:storage-apply

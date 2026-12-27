@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
 import type { UnifiSession } from "@ha/unifi-client"
 
 import { type PortTarget, loadPortTargets } from "../config"
@@ -13,6 +17,15 @@ import {
 } from "../test-support/fixtures"
 
 const BASE = "/proxy/network/api/s/default"
+
+// The committed switch MACs decide which fake switch each end lands on, so a
+// ports.json that names the wrong switch fails in the tests instead of being rewritten.
+const COMMITTED_MAIN_SWITCH = "68:d7:9a:5c:52:2f"
+const committed = loadPortTargets().map((target) => ({
+  ...target,
+  switchMac: target.switchMac === COMMITTED_MAIN_SWITCH ? MAIN_SWITCH : SWITCH,
+}))
+
 
 /** An in-memory controller: the endpoints the client calls, with real writes. */
 const fakeController = (version = "11.1.61") => {
@@ -116,6 +129,16 @@ const fakeController = (version = "11.1.61") => {
   return { state, session: session as unknown as UnifiSession }
 }
 
+const UNDO_DIR = mkdtempSync(join(tmpdir(), "unifi-undo-"))
+const UNDO_FILE = join(UNDO_DIR, "undo.json")
+afterAll(() => rmSync(UNDO_DIR, { recursive: true, force: true }))
+
+/** A port apply needs a fresh undo file, which the port phase refuses to replace. */
+const withUndoFile = (mode: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+  mode === "apply" && env.UNIFI_STORAGE === "apply"
+    ? { UNIFI_UNDO_FILE: (rmSync(UNDO_FILE, { force: true }), UNDO_FILE), ...env }
+    : env
+
 const go = async (
   controller: ReturnType<typeof fakeController>,
   mode: Parameters<typeof run>[0],
@@ -127,7 +150,7 @@ const go = async (
   const ok = await run(mode, {
     session: controller.session,
     targets: withPorts ? portTargets : [],
-    env,
+    env: withUndoFile(mode, env),
     out: (line) => lines.push(line),
   })
   return { ok, text: lines.join("\n") }
@@ -541,39 +564,6 @@ describe("remove on a controller without an All profile", () => {
  * as they were.
  */
 describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
-  // The committed switch MACs decide which fake switch each end lands on, so a
-  // ports.json that names the wrong switch fails here instead of being rewritten.
-  const COMMITTED_MAIN_SWITCH = "68:d7:9a:5c:52:2f"
-  const committed = loadPortTargets().map((target) => ({
-    ...target,
-    switchMac:
-      target.switchMac === COMMITTED_MAIN_SWITCH ? MAIN_SWITCH : SWITCH,
-  }))
-
-  const liveSetup = async () => {
-    const controller = fakeController()
-    await go(controller, "apply", { UNIFI_STORAGE: "apply" }, true, committed)
-    const storage = controller.state.profiles.find(
-      (p) => p.name === "Storage access",
-    )
-    controller.state.device = switchConfig([
-      {
-        port_idx: 1,
-        portconf_id: "prof-uplink",
-        name: "uplink",
-        poe_mode: "off",
-      },
-      { port_idx: 2, portconf_id: storage?._id },
-      { port_idx: 4, portconf_id: storage?._id },
-    ])
-    controller.state.ports = [1, 2, 4].map((idx) => ({
-      idx,
-      up: true,
-      speed: 1000,
-    }))
-    controller.state.writes.length = 0
-    return { controller, storage }
-  }
 
   test("a plan changes only port 16", async () => {
     const { controller } = await liveSetup()
@@ -673,6 +663,89 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
     expect(text).toContain("REFUSED: a port check failed")
     expect(controller.state.writes).toEqual([])
     expect(controller.state.device.port_overrides).toEqual(before)
+    expect(controller.state.mainDevice.port_overrides).toEqual([])
+  })
+})
+
+const liveSetup = async () => {
+  const controller = fakeController()
+  await go(controller, "apply", { UNIFI_STORAGE: "apply" }, true, committed)
+  const storage = controller.state.profiles.find(
+    (p) => p.name === "Storage access",
+  )
+  controller.state.device = switchConfig([
+    {
+      port_idx: 1,
+      portconf_id: "prof-uplink",
+      name: "uplink",
+      poe_mode: "off",
+    },
+    { port_idx: 2, portconf_id: storage?._id },
+    { port_idx: 4, portconf_id: storage?._id },
+  ])
+  controller.state.ports = [1, 2, 4].map((idx) => ({
+    idx,
+    up: true,
+    speed: 1000,
+  }))
+  controller.state.writes.length = 0
+  return { controller, storage }
+}
+
+/**
+ * Intent: the captain's ask that the live port step can be put back by one write that
+ * takes only pve-node-2's override off the Main Switch, and that a later change on
+ * another port is kept. Stand-in: the in-memory controller, which keeps what it is sent.
+ */
+describe("the undo of the port step", () => {
+  const CABLED = { UNIFI_STORAGE: "apply", STORAGE_LINKS_CABLED: "confirmed" }
+  const EXISTING = [{ port_idx: 1, portconf_id: "existing-profile" }]
+  const UNDO = { UNIFI_STORAGE: "undo-port16" }
+
+  const applyPortStep = async () => {
+    const { controller } = await liveSetup()
+    controller.state.mainDevice.port_overrides = [...EXISTING]
+    const applied = await go(controller, "apply", CABLED, true, committed)
+    expect(applied.ok).toBe(true)
+    return controller
+  }
+
+  test("the undo removes only port 16's override and keeps another port's later change", async () => {
+    const controller = await applyPortStep()
+    expect(controller.state.mainDevice.port_overrides).toContainEqual(
+      expect.objectContaining({ port_idx: 16 }),
+    )
+    const later = { port_idx: 9, portconf_id: "later-profile" }
+    controller.state.mainDevice.port_overrides = [
+      ...(controller.state.mainDevice.port_overrides as object[]),
+      later,
+    ]
+
+    const { ok, text } = await go(controller, "apply", UNDO, true, committed)
+    expect(ok).toBe(true)
+    expect(text).toContain("has no override now")
+    expect(controller.state.mainDevice.port_overrides).toEqual([...EXISTING, later])
+  })
+
+  test("the undo never writes the Flex Mini switch", async () => {
+    const controller = await applyPortStep()
+    const flexBefore = JSON.stringify(controller.state.device.port_overrides ?? null)
+
+    await go(controller, "apply", UNDO, true, committed)
+    expect(JSON.stringify(controller.state.device.port_overrides ?? null)).toBe(flexBefore)
+  })
+
+  test("a port step refuses to run without an undo file and changes no switch", async () => {
+    const { controller } = await liveSetup()
+    const { ok, text } = await go(
+      controller,
+      "apply",
+      { ...CABLED, UNIFI_UNDO_FILE: undefined },
+      true,
+      committed,
+    )
+    expect(ok).toBe(false)
+    expect(text).toContain("a port step needs UNIFI_UNDO_FILE")
     expect(controller.state.mainDevice.port_overrides).toEqual([])
   })
 })

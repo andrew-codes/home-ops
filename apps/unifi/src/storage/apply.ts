@@ -1,4 +1,7 @@
-import type { UnifiSession } from "@ha/unifi-client"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { isDeepStrictEqual } from "node:util"
+
+import type { PortOverride, UnifiSession } from "@ha/unifi-client"
 import {
   createNetwork,
   createPortProfile,
@@ -15,7 +18,7 @@ import {
 } from "@ha/unifi-client"
 
 import { assignProfile, portGate, releaseProfile } from "../ports"
-import type { PortTarget } from "./config"
+import { type PortTarget, normalizeMac } from "./config"
 import type { Observed, Plan } from "./plan"
 import { desiredNetwork, managedProfileFields } from "./plan"
 import { STORAGE } from "./settings"
@@ -74,15 +77,31 @@ const applyNetworkSteps = async (
 }
 
 /**
+ * What the port phase saved before it wrote: each switch's `port_overrides` as it
+ * was, and the list the write sent. The restore sends back `before` only when the
+ * switch still holds `written`, so a change made since then is never overwritten.
+ */
+export interface UndoEntry {
+  deviceId: string
+  before: PortOverride[]
+  written: PortOverride[]
+}
+
+/**
  * Assigns the profile to the listed ports. Each switch is read again right
  * before it is written, and only the entries of the listed ports change: the
  * controller replaces the whole `port_overrides` list, so every other entry is
- * sent back as it was.
+ * sent back as it was. The undo record is written first, and the write refuses
+ * to run without it, so no port is changed that cannot be put back.
  */
 const applyPortSteps = async (
   session: UnifiSession,
   plan: Plan,
+  undoFile: string | undefined,
 ): Promise<string[]> => {
+  if (undoFile === undefined) {
+    throw new Error("The port phase needs an undo file; none was given.")
+  }
   const profiles = await listPortProfiles(session)
   const profile = profiles.find((entry) => entry.name === STORAGE.profileName)
   if (!profile) {
@@ -91,7 +110,6 @@ const applyPortSteps = async (
     )
   }
 
-  const lines: string[] = []
   const byDevice = new Map<string, PortTarget[]>()
   for (const step of plan.portSteps) {
     byDevice.set(step.deviceId, [
@@ -99,18 +117,25 @@ const applyPortSteps = async (
       step.target,
     ])
   }
+  const devices = await listDeviceConfigs(session)
+  const writes: Array<{ deviceId: string; targets: PortTarget[]; entry: UndoEntry }> = []
   for (const [deviceId, targets] of byDevice) {
-    const device = (await listDeviceConfigs(session)).find(
-      (entry) => entry._id === deviceId,
-    )
+    const device = devices.find((entry) => entry._id === deviceId)
     if (!device) {
       throw new Error(`Switch ${deviceId} disappeared while applying.`)
     }
-    const overrides = targets.reduce(
+    const before = device.port_overrides ?? []
+    const written = targets.reduce(
       (list, target) => assignProfile(list, target.port, profile._id),
-      device.port_overrides ?? [],
+      before,
     )
-    await setPortOverrides(session, deviceId, overrides)
+    writes.push({ deviceId, targets, entry: { deviceId, before, written } })
+  }
+  writeUndoFile(undoFile, writes.map((write) => write.entry))
+
+  const lines: string[] = []
+  for (const { deviceId, targets, entry } of writes) {
+    await setPortOverrides(session, deviceId, entry.written)
     for (const target of targets) {
       lines.push(
         `done: ${target.role} (${target.switchMac} port ${target.port}) now has profile "${STORAGE.profileName}"`,
@@ -118,6 +143,55 @@ const applyPortSteps = async (
     }
   }
   return lines
+}
+
+/** Writes the undo record once, and refuses to replace an earlier one. */
+const writeUndoFile = (undoFile: string, entries: UndoEntry[]): void => {
+  if (existsSync(undoFile)) {
+    throw new Error(`The undo file ${undoFile} already exists; move it aside first.`)
+  }
+  writeFileSync(undoFile, `${JSON.stringify(entries, null, 2)}\n`, { flag: "wx" })
+}
+
+/**
+ * Takes port 16's override off its switch: one write of the switch's list without
+ * that entry, sent after a fresh read of the switch. Nothing else in the list is
+ * changed, so another port's later change is kept. The read back must match the
+ * list that was sent; a difference is reported, never retried.
+ */
+export const undoPort16 = async (
+  session: UnifiSession,
+  targets: PortTarget[],
+): Promise<string[]> => {
+  const target = targets.find((entry) => entry.role === "pve-node-2-spare")
+  if (!target) {
+    throw new Error("No pve-node-2-spare port is configured, so there is no port to undo.")
+  }
+  const findSwitch = (devices: Awaited<ReturnType<typeof listDeviceConfigs>>) => {
+    const device = devices.find(
+      (entry) => normalizeMac(entry.mac) === target.switchMac,
+    )
+    if (!device) {
+      throw new Error(`Switch ${target.switchMac} is not on the controller.`)
+    }
+    return device
+  }
+
+  const device = findSwitch(await listDeviceConfigs(session))
+  const before = device.port_overrides ?? []
+  const kept = before.filter((entry) => entry.port_idx !== target.port)
+  if (kept.length === before.length) {
+    return [`nothing to undo: port ${target.port} has no override on ${target.switchMac}`]
+  }
+  await setPortOverrides(session, device._id, kept)
+
+  const after = findSwitch(await listDeviceConfigs(session)).port_overrides ?? []
+  if (!isDeepStrictEqual(after, kept)) {
+    throw new Error(
+      `Switch ${target.switchMac} did not read back the list that was sent. Nothing was retried; check its port overrides in the UniFi UI before any other write.`,
+    )
+  }
+  return [`done: ${target.role} (${target.switchMac} port ${target.port}) has no override now`]
 }
 
 /** Whether the port phase may write, and the report of why not. */
