@@ -322,8 +322,8 @@ try {
 }
 chrome.kill()
 await exited
-// A helper process that outlives Chrome keeps this open, and node running.
-chrome.stderr.destroy()
+// A helper process that outlives Chrome keeps its pipes open, and node running.
+chrome.stdio.slice(2).forEach((pipe) => pipe.destroy())
 edge.close()
 // Chrome's helper processes can still be writing here for a moment after it exits.
 rmSync(profile, { recursive: true, force: true, maxRetries: 10 })
