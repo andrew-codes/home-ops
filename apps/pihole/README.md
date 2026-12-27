@@ -300,11 +300,11 @@ launcher a read-only copy of every file an argument names, and a copied program
 cannot run. The launcher finds what it runs at these locations instead, never on
 `PATH`:
 
-| Program                                         | Location                                     |
-| ----------------------------------------------- | -------------------------------------------- |
-| Node 26.15.1                                    | `~/.volta/tools/image/node/26.15.1/bin/node` |
-| `git`, `python3`, `ssh`, `ssh-add`, `ssh-agent` | `/usr/bin`                                   |
-| `op`                                            | `/opt/homebrew/bin/op`                       |
+| Program                                                       | Location                                     |
+| ------------------------------------------------------------- | -------------------------------------------- |
+| Node 26.15.1                                                  | `~/.volta/tools/image/node/26.15.1/bin/node` |
+| `git`, `python3`, `ssh`, `ssh-add`, `ssh-agent`, `ssh-keygen` | `/usr/bin`                                   |
+| `op`                                                          | `/opt/homebrew/bin/op`                       |
 
 Each program, and every folder and link on the way to it, must belong to root or
 you and must not be writable by group or others. The one exception is a folder
