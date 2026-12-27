@@ -399,8 +399,8 @@ The receipt then has one of:
 - `ROLLBACK=none-added`: the line was there before this run, so it is kept.
 
 A failure after `ITEM_CREATE` can leave the `pihole-phone-ssh` item. When the
-setup creates the item and reads its public key, it records the item ID and that
-key in `~/.ssh/pihole-phone-ssh.item`. The next run uses that item and does not
+setup creates the item, it records the item ID and the public key that creation
+returned in `~/.ssh/pihole-phone-ssh.item`. The next run uses that item and does not
 create another. It stops at `INPUTS`, `ITEM_CHECK` or `PUBLIC_KEY_READ`, without
 changing anything, when the item and the record do not match. That includes an
 item with no complete record, and a recorded item that was renamed or removed.

@@ -191,20 +191,24 @@ def main():
                 created = op('item', 'create', '--vault', 'home-ops', '--category', 'SSH Key', '--title', TITLE,
                              '--ssh-generate-key', 'ed25519', f'host-key[text]={host_key[0]} {host_key[1]}',
                              '--format=json')
-                item_id = json.loads(created)['id']
+                item = json.loads(created)
                 del created
+                item_id = item['id']
                 if not re.fullmatch(r'[a-z0-9]+', item_id):
                     raise ValueError()
-            stage = 'PUBLIC_KEY_READ'
-            public = key_parts(op('read', f'op://home-ops/{item_id}/public key').decode())
-            if public[0] != 'ssh-ed25519' or (recorded and recorded[1:] != public):
-                raise ValueError()
-            if not recorded:
-                # Renamed into place, so a record is either whole or absent. A matched one is never rewritten.
+                generated = next((field.get('value', '') for field in item.get('fields', [])
+                                  if field.get('id') == 'public_key'), '')
+                del item
+                recorded = [item_id, *key_parts(generated)]
+                # Renamed into place, so a record is either whole or absent.
                 fd_record, staged = tempfile.mkstemp(dir=record.parent)
                 with os.fdopen(fd_record, 'w') as out:
-                    out.write(f'{item_id} {public[0]} {public[1]}\n')
+                    out.write(' '.join(recorded) + '\n')
                 os.replace(staged, record)
+            stage = 'PUBLIC_KEY_READ'
+            public = key_parts(op('read', f'op://home-ops/{item_id}/public key').decode())
+            if public[0] != 'ssh-ed25519' or public != recorded[1:]:
+                raise ValueError()
             stage = 'TOKEN_READ'
             token_env = {'HOME': temp, 'PATH': '/usr/bin:/bin', 'OP_SERVICE_ACCOUNT_TOKEN': token,
                          'OP_BIOMETRIC_UNLOCK_ENABLED': 'false', 'OP_CACHE': 'false'}

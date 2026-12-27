@@ -257,12 +257,13 @@ case "$*" in
   case "$*" in *'--vault home-ops'*'--title pihole-phone-ssh'*'--ssh-generate-key ed25519'*'host-key[text]=ssh-ed25519 '*) :;; *) exit 7;; esac
   printf 'create\n' >> /fixture/setup-order
   [ ! -e /fixture/fail-create ] || refuse
-  echo '{"id":"madeitem","title":"pihole-phone-ssh","category":"SSH_KEY"}';;
+  printf '{"id":"madeitem","title":"pihole-phone-ssh","category":"SSH_KEY","fields":[{"id":"public_key","type":"STRING","label":"public key","value":"%s"}]}\n' "$(cut -d' ' -f1,2 /fixture/test-key.pub)";;
 *'op://home-ops/pihole/ip'*) echo 192.0.2.10;;
 *'op://home-ops/dev-ssh-key/public'*) cat /fixture/test-key.pub;;
 *'op://home-ops/madeitem/host-key'*) if [ -e /fixture/other-host-key ]; then cat /fixture/other-key.pub; else cat /fixture/test-key.pub; fi;;
 *'op://home-ops/madeitem/public key'*)
   [ ! -e /fixture/fail-public-read ] || refuse
+  if [ -e /fixture/other-public-half ]; then cat /fixture/other-key.pub; exit 0; fi
   if [ -e /fixture/rsa-public-half ]; then sed 's/^ssh-ed25519/ssh-rsa/' /fixture/test-key.pub; else cat /fixture/test-key.pub; fi;;
 *) exit 1;;
 esac
@@ -273,7 +274,7 @@ touch /fixture/.ssh/known_hosts
 fresh() {
   rm -rf /fixture/pihole /fixture/setup-receipt /fixture/setup-order /fixture/admin-signed /fixture/concurrent-edit
   rm -f /fixture/.ssh/pihole-phone-ssh.item
-  rm -f /fixture/fail-* /fixture/token-* /fixture/missing-host-key /fixture/revoked-* /fixture/other-host-key /fixture/rsa-public-half
+  rm -f /fixture/fail-* /fixture/token-* /fixture/missing-host-key /fixture/revoked-* /fixture/other-host-key /fixture/rsa-public-half /fixture/other-public-half
   mkdir -p /fixture/pihole/.ssh
   printf '%s\n' "$original" > "$keys"
   chmod 600 "$keys"
@@ -374,6 +375,14 @@ run_setup PUBLIC_KEY_READ command-failed
 order 'login create '
 no_key
 printf 'Simulated bootstrap: item creation and public key read report their own stages\n'
+# The key recorded is the one creation returned, so a different key read back is never installed.
+fresh
+: > /fixture/other-public-half
+run_setup PUBLIC_KEY_READ check-failed
+order 'login create '
+no_key
+[ "$(cat /fixture/.ssh/pihole-phone-ssh.item)" = "madeitem $(cut -d' ' -f1,2 /fixture/test-key.pub)" ]
+printf 'Simulated bootstrap: a key that differs from the one created is refused before installation\n'
 
 for result in denied:command-failed empty:check-failed denied-data:command-failed blank:check-failed denied-blank:command-failed; do
   fresh
@@ -433,7 +442,7 @@ for item in none made; do
     esac
     if [ "$appended" = yes ]; then key_installed; else no_key; fi
     # A record holds the item and its public half, or does not exist.
-    if [ "$item" = made ] || { [ "$fault" != login ] && [ "$fault" != create ] && [ "$fault" != public-read ]; }; then
+    if [ "$item" = made ] || { [ "$fault" != login ] && [ "$fault" != create ]; }; then
       [ "$(cat "$record")" = "madeitem $(cut -d' ' -f1,2 /fixture/test-key.pub)" ]
       [ "$(stat -c %a "$record")" = 600 ]
     else [ ! -e "$record" ]; fi
