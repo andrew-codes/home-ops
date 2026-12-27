@@ -3,6 +3,7 @@ import type { UnifiSession } from "@ha/unifi-client"
 import { type PortTarget, loadPortTargets } from "../config"
 import { run } from "../run"
 import {
+  MAIN_SWITCH,
   SWITCH,
   allProfile,
   defaultNetwork,
@@ -23,18 +24,24 @@ const fakeController = (version = "11.1.61") => {
       { idx: 6, up: true, speed: 1000 },
       { idx: 7, up: true, speed: 1000 },
     ],
+    /** The Main Switch, where pve-node-2's storage port (16) sits. */
+    mainDevice: switchConfig([], MAIN_SWITCH) as Record<string, unknown>,
+    mainPorts: [{ idx: 16, up: true, speed: 1000 }],
     clients: [] as Array<Record<string, unknown>>,
     writes: [] as string[],
     nextId: 1,
   }
-  const deviceState = () => {
-    const base = switchState(state.ports)
-    const overrides = (state.device.port_overrides ?? []) as Array<{
+  const deviceState = (
+    device: Record<string, unknown>,
+    ports: Array<{ idx: number; up: boolean; speed: number }>,
+  ) => {
+    const base = switchState(ports, device.mac as string)
+    const overrides = (device.port_overrides ?? []) as Array<{
       port_idx: number
       portconf_id?: string
     }>
     return {
-      ...state.device,
+      ...device,
       ...base,
       port_table: (base.port_table ?? []).map((port) => ({
         ...port,
@@ -60,7 +67,12 @@ const fakeController = (version = "11.1.61") => {
             `UniFi GET ${path} failed (HTTP 404): {"meta":{"rc":"error","msg":"api.err.NotFound"},"data":[]}`,
           )
         case `${BASE}/stat/device`:
-          return { data: [deviceState()] }
+          return {
+            data: [
+              deviceState(state.device, state.ports),
+              deviceState(state.mainDevice, state.mainPorts),
+            ],
+          }
         case `${BASE}/stat/sta`:
           return { data: state.clients }
       }
@@ -78,6 +90,8 @@ const fakeController = (version = "11.1.61") => {
       state.writes.push(`PUT ${path}`)
       if (path === `${BASE}/rest/device/dev-1`) {
         state.device = { ...state.device, ...body }
+      } else if (path === `${BASE}/rest/device/dev-2`) {
+        state.mainDevice = { ...state.mainDevice, ...body }
       } else if (path.startsWith(`${BASE}/rest/portconf/`)) {
         const id = path.split("/").pop()
         const profile = state.profiles.find((p) => p._id === id)
@@ -521,14 +535,16 @@ describe("remove on a controller without an All profile", () => {
 })
 
 /**
- * The committed ports.json names the NAS (port 2), pve-next (port 4) and
- * pve-node-2 (port 5) on the USW Flex Mini. Ports 2 and 4 carry the cluster's
- * live storage, so the apply must send them back exactly as they were.
+ * The committed ports.json names the NAS (port 2) and pve-next (port 4) on
+ * the USW Flex Mini, and pve-node-2 (port 16) on the Main Switch. Ports 2 and 4
+ * carry the cluster's live storage, so the apply must send them back exactly
+ * as they were.
  */
 describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
   const committed = loadPortTargets().map((target) => ({
     ...target,
-    switchMac: SWITCH,
+    switchMac:
+      target.role === "pve-node-2-spare" ? MAIN_SWITCH : SWITCH,
   }))
 
   const liveSetup = async () => {
@@ -547,7 +563,7 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
       { port_idx: 2, portconf_id: storage?._id },
       { port_idx: 4, portconf_id: storage?._id },
     ])
-    controller.state.ports = [1, 2, 4, 5].map((idx) => ({
+    controller.state.ports = [1, 2, 4].map((idx) => ({
       idx,
       up: true,
       speed: 1000,
@@ -556,7 +572,7 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
     return { controller, storage }
   }
 
-  test("a plan changes only port 5", async () => {
+  test("a plan changes only port 16", async () => {
     const { controller } = await liveSetup()
 
     const { ok, text } = await go(
@@ -571,11 +587,11 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
     expect(controller.state.writes).toEqual([])
     const steps = text.split("\n").filter((line) => line.includes("would:"))
     expect(steps).toEqual([
-      `  would: pve-node-2-spare (${SWITCH} port 5): assign profile "Storage access" (was "All")`,
+      `  would: pve-node-2-spare (${MAIN_SWITCH} port 16): assign profile "Storage access" (was "All")`,
     ])
   })
 
-  test("the apply assigns port 5 and sends ports 1, 2 and 4 back unchanged", async () => {
+  test("the apply assigns port 16 and sends the Flex Mini ports back unchanged", async () => {
     const { controller, storage } = await liveSetup()
     const before = structuredClone(controller.state.device.port_overrides)
 
@@ -592,13 +608,13 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
 
     expect(ok).toBe(true)
     expect(text).toContain(
-      `done: pve-node-2-spare (${SWITCH} port 5) now has profile "Storage access"`,
+      `done: pve-node-2-spare (${MAIN_SWITCH} port 16) now has profile "Storage access"`,
     )
-    expect(controller.state.device.port_overrides).toEqual([
-      ...(before ?? []),
-      { port_idx: 5, portconf_id: storage?._id },
+    expect(controller.state.device.port_overrides).toEqual(before)
+    expect(controller.state.mainDevice.port_overrides).toEqual([
+      { port_idx: 16, portconf_id: storage?._id },
     ])
-    expect(controller.state.writes).toEqual([`PUT ${BASE}/rest/device/dev-1`])
+    expect(controller.state.writes).toEqual([`PUT ${BASE}/rest/device/dev-2`])
   })
 
   test("the verify passes for all three ends after the apply", async () => {
@@ -622,20 +638,20 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
     const { ok, text } = await go(controller, "verify", {}, true, committed)
 
     expect(text).toContain(
-      `PASS - pve-node-2-spare (${SWITCH} port 5): has profile "Storage access"`,
+      `PASS - pve-node-2-spare (${MAIN_SWITCH} port 16): has profile "Storage access"`,
     )
     expect(text).toContain(
-      `PASS - pve-node-2-spare (${SWITCH} port 5): link is up`,
+      `PASS - pve-node-2-spare (${MAIN_SWITCH} port 16): link is up`,
     )
     expect(text).not.toContain("FAIL")
     expect(ok).toBe(true)
   })
 
-  test("a link down on port 5 refuses the whole port phase and changes no port", async () => {
+  test("a link down on port 16 refuses the whole port phase and changes no port", async () => {
     const { controller } = await liveSetup()
     const before = structuredClone(controller.state.device.port_overrides)
-    controller.state.ports = controller.state.ports.map((port) =>
-      port.idx === 5 ? { ...port, up: false, speed: 0 } : port,
+    controller.state.mainPorts = controller.state.mainPorts.map((port) =>
+      port.idx === 16 ? { ...port, up: false, speed: 0 } : port,
     )
 
     const { ok, text } = await go(
@@ -654,5 +670,6 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
     expect(text).toContain("REFUSED: a port check failed")
     expect(controller.state.writes).toEqual([])
     expect(controller.state.device.port_overrides).toEqual(before)
+    expect(controller.state.mainDevice.port_overrides).toEqual([])
   })
 })
