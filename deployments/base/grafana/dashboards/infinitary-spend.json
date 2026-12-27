@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Infinitary's estimated spend and tokens, from two independent paths. The provider, model, token and failed-point panels come from Infinitary's Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml); each batch is delta data sent once, so those panels sum the points in their window (sum_over_time), never rate or increase, and their data starts when Usage reporting is saved. The Projects and Control4 drivers row comes from the home cost exporter, which writes infinitary_attributed_cost_usd and a heartbeat straight to the same store; its panels count one value per minute and label set, and read through the victoriametrics-cost data source, which skips the store's query cache. The Tasks and pull requests row comes from the same exporter's running totals infinitary_tasks_closed_total and infinitary_changes_merged_total, each snapshot followed by a marker (infinitary_task_counts_complete_since_seconds); its panels subtract the total at the start of their window from the total at its end, never sum_over_time or increase(), count a total only at the exact point of a marker (a range ending within 15 minutes of now may read the newest complete snapshot up to 15 minutes old), count a point at or before the record's origin as zero, and show a gap or Unavailable where a total is unknown (the README's Tasks and pull requests section has the rule).",
+  "description": "Infinitary's estimated spend and tokens, from two independent paths. The provider, model, token and failed-point panels come from Infinitary's Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml); each batch is delta data sent once, so those panels sum the points in their window (sum_over_time), never rate or increase, and their data starts when Usage reporting is saved. The Projects and Control4 drivers row comes from the home cost exporter, which writes infinitary_attributed_cost_usd and a heartbeat straight to the same store; its panels count one value per minute and label set, and read through the victoriametrics-cost data source, which skips the store's query cache. The Tasks and pull requests row comes from the same exporter's running totals infinitary_tasks_closed_total and infinitary_changes_merged_total, each snapshot followed by a marker (infinitary_task_counts_complete_since_seconds); its panels subtract the total at the start of their window from the total at its end, never sum_over_time or increase(), count a total only at the exact point of a marker (a range ending within 15 minutes of now may read the newest complete snapshot up to 15 minutes old), count a point at or before the record's origin as zero, and show a gap or Unavailable where a total is unknown (the README's Tasks and pull requests section has the rule). Driver labels cover Control4 work in any project, including Scratch. All-time driver snapshots are separate from range totals and use current tags.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -1083,7 +1083,7 @@
       "type": "bargauge",
       "title": "Spend by Control4 driver",
       "id": 22,
-      "description": "Estimated US dollars of the COD project for each driver. Until Infinitary publishes the driver tags view the exporter reports all of it as unattributed; shared and named drivers then get their own rows, and the rows add up to the project total. Each minute's regular bucket and late bucket (a cost posted after its minute was sealed) are both counted, once per project and driver, so a resent minute adds nothing. It always covers the 7 days before the end of the dashboard's range, whatever its length.",
+      "description": "List-price estimate for the selected range, not a bill. Includes Control4 work in Scratch. Driver labels start at 10:22 AM EST on December 27, 2026. Earlier COD minutes remain unattributed; earlier Scratch minutes are not in this breakdown. Each minute keeps the driver label it had when first exported. Shared and unattributed are separate rows. Tested up to one year; longer ranges can exceed the store query limit.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1101,7 +1101,7 @@
             "uid": "victoriametrics-cost"
           },
           "editorMode": "code",
-          "expr": "sort_desc(sum by (driver) (sum_over_time(max_over_time(infinitary_attributed_cost_usd{bucket_kind=~\"regular|late\",project=\"COD\"}[1m])[7d:1m])))",
+          "expr": "sum by(driver)(sum_over_time(max_over_time(infinitary_attributed_cost_usd{driver!=\"not_applicable\"}[1m])[$__range:1m]))",
           "legendFormat": "{{driver}}",
           "refId": "A",
           "instant": true,
@@ -1139,7 +1139,423 @@
         "minVizWidth": 8,
         "legend": {
           "showLegend": false
+        },
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Control4 spend in selected range",
+      "id": 29,
+      "description": "The sum of the selected-range driver rows, including shared and unattributed and Control4 work in Scratch. This is not the all-time total. Tested up to one year; longer ranges can exceed the store query limit.",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 54
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "sum(sum by(driver)(sum_over_time(max_over_time(infinitary_attributed_cost_usd{driver!=\"not_applicable\"}[1m])[$__range:1m])))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
         }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "text",
+      "title": "About driver estimates",
+      "id": 30,
+      "gridPos": {
+        "h": 4,
+        "w": 16,
+        "x": 8,
+        "y": 54
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Amounts are **list-price estimates, not bills**. Range driver labels start at 10:22 AM EST on December 27, 2026. Earlier COD spend stays unattributed; earlier Scratch spend is missing from the driver breakdown. All-time and range figures are separate and must not be added."
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "All-time spend by Control4 driver",
+      "id": 31,
+      "description": "All-time list-price estimate, not a bill. The rows use current task tags at the latest complete snapshot, including Scratch; they cannot be added to selected-range costs. With no snapshot for an hour, the panel shows no data.",
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 58
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) last_over_time(infinitary_control4_driver_cost_all_time_usd[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0)))",
+          "legendFormat": "{{driver}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        },
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "All-time unpriced calls by Control4 driver",
+      "id": 32,
+      "description": "Calls without a known price, by current driver tag, at the same complete snapshot. These calls are not included in estimated dollar amounts.",
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 58
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) last_over_time(infinitary_control4_driver_unpriced_calls_all_time[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0)))",
+          "legendFormat": "{{driver}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        },
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Control4 spend, all time",
+      "id": 33,
+      "description": "All-time list-price estimate, not a bill. The rows use current task tags at the latest complete snapshot, including Scratch; they cannot be added to selected-range costs. With no snapshot for an hour, the panel shows no data.",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 68
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) sum(last_over_time(infinitary_control4_driver_cost_all_time_usd[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0))))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Control4 unpriced calls, all time",
+      "id": 34,
+      "description": "Calls without a known price, summed across the all-time driver rows at the same complete snapshot.",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 68
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) sum(last_over_time(infinitary_control4_driver_unpriced_calls_all_time[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0))))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "All-time snapshot age",
+      "id": 35,
+      "description": "Age of the latest complete all-time snapshot at the earlier of now and the end of the selected range. The all-time panels show no data after one hour without a complete snapshot.",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 68
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) toE - last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[7d] @ toE)",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No recent snapshot",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "orange",
+                "value": 900
+              },
+              {
+                "color": "red",
+                "value": 3600
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
       }
     },
     {
@@ -1151,7 +1567,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 54
+        "y": 72
       },
       "datasource": {
         "type": "prometheus",
@@ -1218,7 +1634,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 64
+        "y": 82
       },
       "collapsed": false,
       "panels": []
@@ -1232,7 +1648,7 @@
         "h": 4,
         "w": 12,
         "x": 0,
-        "y": 65
+        "y": 83
       },
       "datasource": {
         "type": "prometheus",
@@ -1298,7 +1714,7 @@
         "h": 4,
         "w": 12,
         "x": 12,
-        "y": 65
+        "y": 83
       },
       "datasource": {
         "type": "prometheus",
@@ -1364,7 +1780,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 69
+        "y": 87
       },
       "datasource": {
         "type": "prometheus",
@@ -1497,7 +1913,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 69
+        "y": 87
       },
       "datasource": {
         "type": "prometheus",
