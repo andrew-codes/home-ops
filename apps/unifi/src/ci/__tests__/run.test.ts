@@ -862,36 +862,34 @@ describe("apply", () => {
   ])(
     "does not write back an allow someone %s when the list is lost",
     async (_case, at, change) => {
-      let writes: number | undefined
       let reads = 0
       let changedAt = 0
       let id: string | undefined
-      const controller = fakeController({
-        beforeRead: (state, path) => {
-          if (
-            writes === undefined ||
-            state.writes.length === writes ||
-            !path.endsWith("/firewall-policies")
-          ) {
-            return
-          }
-          reads += 1
-          if (reads === at) {
-            changedAt = state.writes.length
-            const rule = policy(state, "ssh from the MacBook Pro")
-            id = rule._id as string
-            change(rule)
-          }
-          // The changed rule was seen, then the list stops answering.
-          if (reads >= 3) {
-            throw new Error("injected failure reading the policies")
-          }
-        },
-      })
+      const options: Options = {}
+      const controller = fakeController(options)
       await apply(controller)
       policy(controller.state, "metrics from k8s-main").destination.port =
         "9100"
-      writes = controller.state.writes.length
+      const writes = controller.state.writes.length
+      options.beforeRead = (state, path) => {
+        if (
+          state.writes.length === writes ||
+          !path.endsWith("/firewall-policies")
+        ) {
+          return
+        }
+        reads += 1
+        if (reads === at) {
+          changedAt = state.writes.length
+          const rule = policy(state, "ssh from the MacBook Pro")
+          id = rule._id as string
+          change(rule)
+        }
+        // The changed rule was seen, then the list stops answering.
+        if (reads >= 3) {
+          throw new Error("injected failure reading the policies")
+        }
+      }
 
       const { ok } = await apply(controller)
 
