@@ -1,4 +1,5 @@
-import json, os, pathlib, shlex, socket, subprocess, sys, tempfile, threading, unittest
+import base64, importlib.util, io, json, os, pathlib, socket, subprocess, sys, tempfile, threading, unittest
+from unittest.mock import patch
 LAB = pathlib.Path('/lab')
 ROOT = pathlib.Path('/work')
 
@@ -82,18 +83,50 @@ class Checks(unittest.TestCase):
         self.assertEqual(list((self.path / 'private-tmp').iterdir()), [])
         return p
 
+    def test_host_capture_observes_connections(self):
+        spec = importlib.util.spec_from_file_location('host_agent', ROOT / 'infrastructure/base/arc/isolation-job/host_agent.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        cap = module.Capture('lo')
+        self.assertEqual(cap.connect('127.0.0.1', self.server.getsockname()[1], 2), 'open')
+        self.assertEqual(cap.connect('127.0.0.1', self.closed, 2), 'refused')
+        self.assertEqual(cap.connect('127.0.0.1', self.server.getsockname()[1], 2), 'open')
+        self.assertTrue(cap.complete())
+        before, target, after = (result[0] for result in cap.results)
+        self.assertEqual(cap.sent, {before, target, after})
+        self.assertEqual(cap.reached, {before, after})
+        for mask in range(32):
+            sent = cap.sent if mask & 1 else {before, after}
+            reached = ({before} if mask & 2 else set()) | ({after} if mask & 4 else set()) | ({target} if mask & 16 else set())
+            expected = 'failed' if mask & 16 else 'passed' if mask & 15 == 15 else 'unproven'
+            self.assertEqual(module.verdict(cap.results, sent, reached, bool(mask & 8)), expected)
+        self.assertEqual(module.verdict([(before, 'timeout'), (target, 'refused'), (after, 'open')], cap.sent, cap.reached, True), 'unproven')
+        self.assertEqual(module.verdict([(before, 'open'), (target, 'open'), (after, 'open')], cap.sent, cap.reached, True), 'failed')
+        inventory = {'public': {'address': '1.1.1.1', 'port': 443}}
+        with patch.dict(os.environ, PATH=self.env['PATH'], FAIL='xdp'):
+            with self.assertRaises(ValueError):
+                module.interface(inventory)
+        packet = {'inventory': base64.b64encode(json.dumps(inventory).encode()).decode(), 'before': ''}
+        empty = json.dumps(packet, separators=(',', ':')).encode()
+        packet['before'] = 'x' * (1024 * 1024 + 1 - len(empty))
+        oversized = json.dumps(packet, separators=(',', ':')).encode()
+        with patch('sys.stdin', io.TextIOWrapper(io.BytesIO(oversized))), patch.object(module, 'interface', side_effect=RuntimeError('input reached capture')):
+            with self.assertRaises(ValueError):
+                module.main()
+
     def test_phone_job_and_readonly_ssh_controls(self):
         p = self.run_case()
         self.assertEqual(p.returncode, 0, p.stdout.decode(errors='replace'))
+        self.assertIn('driver and pre-socket receive filtering remain unproven', p.stdout.decode())
         log = (self.path / 'log').read_text().splitlines()
         self.assertLess(log.index('router'), log.index('ssh-control-before'))
         self.assertLess(log.index('ssh-control-before'), log.index('ssh-host'))
         self.assertLess(log.index('ssh-host'), log.index('ssh-control-after'))
-        command = shlex.split((self.path / 'control-command').read_text())
+        command = (self.path / 'control-command').read_text()
         packet = json.loads((self.path / 'control-input').read_text())
         packet['probe'] = 'injected'
         injected = json.dumps(packet).encode() + b'\n'
-        refused = subprocess.run([sys.executable] + command[1:], input=injected, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(self.env, ROLE='control'), timeout=10)
+        refused = subprocess.run(command, shell=True, input=injected, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(self.env, ROLE='control'), timeout=10)
         self.assertNotEqual(refused.returncode, 0)
         self.assertEqual(json.loads(refused.stdout), {'ok': False})
         output = (self.path / 'evidence/isolation-result.txt').read_text()
@@ -109,10 +142,7 @@ class Checks(unittest.TestCase):
             'template': 'ci create', 'pod-create': 'ci wait', 'lost-ack': 'ci wait',
             'pod-wait': 'ci attach', 'interrupt': 'ci attach', 'terminate': 'ci attach',
             'pod-attach': 'ssh-control-before', 'cleanup': 'ssh-control-before', 'interrupt-delete': 'ssh-control-before', 'control-before': 'ssh-host',
-            'before': 'ssh-host', 'ssh': 'ssh-control-after',
-            'nft-output': 'ssh-control-after', 'nft-input': 'ssh-control-after', 'nft-postrouting': 'ssh-control-after',
-            'legacy-output': 'ssh-control-after', 'legacy-input': 'ssh-control-after', 'legacy-postrouting': 'ssh-control-after', 'legacy-ipv6-input': 'ssh-control-after',
-            'xdp': 'ssh-control-after', 'tc-filter': 'ssh-control-after', 'bpf-net': 'ssh-control-after', 'bpf-cgroup': 'ssh-control-after', 'route': 'ssh-control-after',
+            'before': 'ssh-host', 'ssh': 'ssh-control-after', 'python-missing': 'ssh-control-after', 'target-answer': 'ssh-control-after',
         }
         for mode in (*next_step, 'control-after', 'after', 'verify'):
             with self.subTest(mode=mode):
@@ -122,7 +152,12 @@ class Checks(unittest.TestCase):
                     self.assertIn('UDP', p.stdout.decode())
                 if mode in {'cleanup', 'pod-create', 'lost-ack', 'interrupt-delete'}:
                     self.assertIn('cleanup is unconfirmed', p.stdout.decode())
-                self.assertIn('unproven', p.stdout.decode().lower())
+                if mode == 'python-missing':
+                    self.assertIn('Python 3 is missing', p.stdout.decode())
+                elif mode == 'target-answer':
+                    self.assertIn('CI host isolation failed', p.stdout.decode())
+                else:
+                    self.assertIn('unproven', p.stdout.decode().lower())
                 self.assertFalse((self.path / 'evidence/isolation-result.txt').exists())
                 if mode in next_step:
                     self.assertNotIn(next_step[mode], (self.path / 'log').read_text().splitlines())

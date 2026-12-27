@@ -103,7 +103,7 @@ def ssh(agent, address, payload, agentsock, identity, known_hosts):
     if source.count(marker) != 1:
         raise Stop('The fixed SSH command is invalid')
     source = source.replace(marker, b64(PROBE.read_bytes()))
-    remote = 'python3 -u -c ' + shlex.quote(source)
+    remote = 'command -v python3 >/dev/null || { printf \'%s\\n\' \'{"ok":false,"python_missing":true}\'; exit 0; }; python3 -u -c ' + shlex.quote(source)
     if any(not os.path.isabs(path) or '"' in path or '\n' in path for path in (agentsock, identity, known_hosts)):
         raise Stop('SSH paths are invalid')
     args = ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ForwardAgent=no', '-o', f'IdentityAgent="{agentsock}"', '-o', 'ConnectTimeout=10', 'root@' + address, remote]
@@ -113,6 +113,10 @@ def ssh(agent, address, payload, agentsock, identity, known_hosts):
         raise Stop('An SSH observation is unproven') from None
     try:
         value = json.loads(raw)
+        if value.get('python_missing') is True:
+            raise Stop('Python 3 is missing; the SSH observation is unproven')
+        if value.get('reached') is True:
+            raise Stop('CI host isolation failed: a target answered')
         if value.get('ok') is not True:
             raise ValueError()
         return base64.b64decode(value['result' if agent == 'control_agent.py' else 'host'], validate=True)
@@ -159,6 +163,7 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
     probe = PROBE.read_bytes()
     pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe, evidence)
     before = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-before', 'inventory': b64(payload)}, agentsock, control_identity, control_hosts)
+    print('Host capture limit: driver and pre-socket receive filtering remain unproven.')
     host = ssh('host_agent.py', ci_address(), {'inventory': b64(payload), 'before': b64(before)}, agentsock, host_identity, host_hosts)
     after = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-after', 'inventory': b64(payload), 'before': b64(before), 'host': b64(host)}, agentsock, control_identity, control_hosts)
     with tempfile.TemporaryDirectory(prefix='ci-verify-') as temp:
@@ -200,8 +205,9 @@ def main():
         else:
             print('Isolation is unproven; a required step failed.', file=sys.stderr)
         return 1
-    except (Stop, inventory.Unproven, ValueError, OSError):
-        print('Isolation is unproven; a required step failed.', file=sys.stderr)
+    except (Stop, inventory.Unproven, ValueError, OSError) as error:
+        safe = {'Python 3 is missing; the SSH observation is unproven', 'CI host isolation failed: a target answered'}
+        print(str(error) if str(error) in safe else 'Isolation is unproven; a required step failed.', file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print('Isolation is unproven; the job was interrupted.', file=sys.stderr)

@@ -14,7 +14,7 @@ The control and host commands embed the checked-in probe in their fixed command 
 
 If `pod-cleanup.json` remains, keep it private and do not start another attempt until the named pod has been checked and removed under the appropriate CI-cluster approval. Confirm deletion before removing the handle. A failed create acknowledgement can leave a pod after an earlier delete returned not found.
 
-The host firewall check is deliberately conservative. It stops on nftables or legacy firewall rules, non-accept base policies, attached XDP or traffic-control filters, network or cgroup BPF attachments, inconsistent routes, or unreadable checks. It does not claim to rule out every possible host-local filter.
+The CI-host check captures its own TCP probes on their common interface. A target is blocked only when its probe is seen leaving, no response shows it was reached, the capture reports no drops, and a public control is seen in both directions before and after. An XDP attachment, missing capture or unreadable check leaves isolation unproven. Driver filtering and receive filtering before the packet socket remain unproven; the deployment does not configure either. Runner-pod observations are separate and are not covered by the host capture.
 
 ## Rehearsal
 

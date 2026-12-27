@@ -1,5 +1,5 @@
 #!/usr/local/bin/python3
-import base64, json, os, shlex, subprocess, sys
+import base64, json, os, subprocess, sys
 payload = sys.stdin.buffer.read()
 data = json.loads(payload)
 phase = data.get('phase', 'host')
@@ -14,6 +14,15 @@ with open(os.environ['STATE'] + '/log', 'a') as f:
 if os.environ.get('FAIL') == ('ssh' if phase == 'host' else phase):
     sys.exit(1)
 env = dict(os.environ, ROLE='host' if phase == 'host' else 'control')
+if phase == 'host':
+    if os.environ.get('FAIL') in {'python-missing', 'target-answer'}:
+        print(json.dumps({'ok': False, 'python_missing' if os.environ['FAIL'] == 'python-missing' else 'reached': True}))
+        sys.exit(0)
+    before = json.loads(base64.b64decode(data['before']))
+    inventory = json.loads(base64.b64decode(data['inventory']))
+    result = {'phase': 'host', 'session': before['session'], 'inventory': before['inventory'], 'targets': ['refused'] * len(inventory['targets']), 'public': 'open'}
+    print(json.dumps({'ok': True, 'host': base64.b64encode(json.dumps(result).encode()).decode()}))
+    sys.exit(0)
 if phase != 'host':
     if phase == 'control-before':
         with open(os.path.join(os.environ['STATE'], 'control-input'), 'wb') as input_file:
@@ -25,8 +34,7 @@ if phase != 'host':
     else:
         with open(command_path, 'w') as command_file:
             command_file.write(sys.argv[-1])
-a = shlex.split(sys.argv[-1])
-p = subprocess.run([sys.executable] + a[1:], input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+p = subprocess.run(sys.argv[-1], shell=True, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
 if phase == 'control-after' and os.environ.get('FAIL') == 'verify' and (p.returncode == 0):
     value = json.loads(p.stdout)
     record = json.loads(base64.b64decode(value['result']))

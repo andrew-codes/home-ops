@@ -1,3 +1,0 @@
-#!/usr/local/bin/python3
-import json, os
-print(json.dumps([{'kind': 'bpf'}] if os.environ.get('FAIL') == 'tc-filter' else []))
