@@ -6,7 +6,7 @@
     "phone-status": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "python3 scripts/phone-status.py",
+        "command": "/usr/bin/python3 scripts/phone-status.py",
         "cwd": "{projectRoot}"
       }
     },

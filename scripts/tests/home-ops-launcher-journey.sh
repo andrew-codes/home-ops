@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/packages/test-leftovers/leftovers.sh"
 cd "$ROOT"
 w="$(mktemp -d "$TMPDIR/real-nx.XXXXXXXX")"
-mkdir -p "$w/.yarn/releases" "$w/apps/pihole/scripts" "$w/scripts/bin" "$w/bin"
+mkdir -p "$w/.yarn/releases" "$w/apps/pihole/scripts" "$w/scripts/bin"
 cp .yarn/releases/yarn-4.17.0.cjs "$w/.yarn/releases/"
 cp apps/pihole/project.json "$w/apps/pihole/"
 cp apps/pihole/scripts/phone-status.py "$w/apps/pihole/scripts/"
@@ -20,14 +20,16 @@ docker run --rm -v "$w:/source:ro" -v "$workspace:/workspace" -w /workspace node
 cat > "$w/run.sh" <<'INNER'
 #!/bin/sh
 set -eu
-mkdir -p /opt/homebrew/bin
+node=/root/.volta/tools/image/node/26.15.1/bin/node
+mkdir -p /opt/homebrew/bin "$(dirname "$node")"
 rm -f /workspace/test-key /workspace/test-key.pub /workspace/receipt /workspace/result /workspace/agent-pid /workspace/node-entered /workspace/op-entered /workspace/.env /workspace/.env.local /workspace/.local.env
 ssh-keygen -q -t ed25519 -N '' -f /workspace/test-key
-cat > /workspace/bin/git <<'CMD'
+rm /usr/bin/git
+cat > /usr/bin/git <<'CMD'
 #!/bin/sh
 case "$1 $2" in 'rev-parse --show-toplevel') echo /workspace;; 'rev-parse HEAD') echo 0123456789012345678901234567890123456789;; 'status --porcelain') :;; *) exit 1;; esac
 CMD
-cat > /workspace/bin/node <<'CMD'
+cat > "$node" <<'CMD'
 #!/bin/sh
 if [ "$1" != --version ]; then printf entered > /workspace/node-entered; fi
 exec /usr/local/bin/node "$@"
@@ -51,34 +53,39 @@ case "$*" in *'GlobalKnownHostsFile=/dev/null'*'root@192.0.2.10 /usr/bin/systemc
 printf '%s\n' "$SSH_AGENT_PID" > /workspace/agent-pid
 printf 'real Yarn and Nx reached the fixed target without markers\n' > /workspace/result
 CMD
-chmod +x /workspace/bin/git /workspace/bin/node /opt/homebrew/bin/op /usr/bin/ssh
+chmod 755 /usr/bin/git "$node" /opt/homebrew/bin/op /usr/bin/ssh
 printf 'YARN_MARKER=disposable-yarn-marker\n' > /workspace/.env.yarn
 printf 'NX_PROJECT_MARKER=disposable-project-marker\n' > /workspace/apps/pihole/.env
+# Yarn and Nx put this folder ahead of the search path the launcher gives the target.
+printf '#!/bin/sh\nprintf entered > /workspace/python-decoy\nexit 1\n' > /workspace/node_modules/.bin/python3
+chmod 755 /workspace/node_modules/.bin/python3
+rm -f /workspace/python-decoy
 cd /workspace
 for root_env in .env .env.local .local.env; do
   printf 'NX_ROOT_MARKER=disposable-root-marker\n' > "/workspace/$root_env"
-  if env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-    scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /workspace/receipt --node /workspace/bin/node; then echo "Root dotenv was accepted: $root_env"; exit 1; fi
+  if env -i HOME=/workspace PATH=/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+    scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /workspace/receipt; then echo "Root dotenv was accepted: $root_env"; exit 1; fi
   [ ! -e /workspace/node-entered ]
   [ ! -e /workspace/op-entered ]
   grep -qx 'STAGE=ROOT_ENV' /workspace/receipt
   rm "/workspace/$root_env" /workspace/receipt
 done
 ln -s /workspace/missing /workspace/.env
-if env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-  scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /workspace/receipt --node /workspace/bin/node; then echo "Dangling root dotenv was accepted"; exit 1; fi
+if env -i HOME=/workspace PATH=/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+  scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /workspace/receipt; then echo "Dangling root dotenv was accepted"; exit 1; fi
 [ ! -e /workspace/node-entered ]
 [ ! -e /workspace/op-entered ]
 grep -qx 'STAGE=ROOT_ENV' /workspace/receipt
 rm /workspace/.env /workspace/receipt
 printf 'Root dotenv files and a dangling link were refused before Nx ingress\n'
-if ! env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
- scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /workspace/receipt --node /workspace/bin/node; then
+if ! env -i HOME=/workspace PATH=/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+ scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /workspace/receipt; then
   if [ -f /workspace/result ]; then cat /workspace/result; fi
   if [ -f /workspace/receipt ]; then cat /workspace/receipt; fi
   exit 1
 fi
 [ -e /workspace/node-entered ]
+if [ -e /workspace/python-decoy ]; then echo 'The target ran a python3 it found on PATH'; exit 1; fi
 cat /workspace/result
 if kill -0 "$(cat /workspace/agent-pid)" 2>/dev/null; then exit 1; fi
 cat /workspace/receipt
