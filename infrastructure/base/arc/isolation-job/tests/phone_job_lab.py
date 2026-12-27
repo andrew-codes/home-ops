@@ -1,4 +1,4 @@
-import base64, importlib.util, io, json, os, pathlib, socket, subprocess, sys, tempfile, threading, unittest
+import base64, importlib.util, io, json, os, pathlib, socket, struct, subprocess, sys, tempfile, threading, unittest
 from unittest.mock import patch
 LAB = pathlib.Path('/lab')
 ROOT = pathlib.Path('/work')
@@ -113,6 +113,53 @@ class Checks(unittest.TestCase):
         with patch('sys.stdin', io.TextIOWrapper(io.BytesIO(oversized))), patch.object(module, 'interface', side_effect=RuntimeError('input reached capture')):
             with self.assertRaises(ValueError):
                 module.main()
+
+    def test_rewritten_source_does_not_match_either_direction(self):
+        spec = importlib.util.spec_from_file_location('host_agent', ROOT / 'infrastructure/base/arc/isolation-job/host_agent.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        cap = module.Capture('lo')
+        self.assertEqual(cap.connect('127.0.0.1', self.server.getsockname()[1], 2), 'open')
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as bound, socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)) as observer:
+            bound.bind(('127.0.0.1', 0))
+            local_port = bound.getsockname()[1]
+            key = ('127.0.0.1', '127.0.0.1', self.closed, local_port)
+            cap.watched.add(key)
+            observer.bind(('lo', 0))
+            observer.settimeout(2)
+            def send(source, destination, source_port, destination_port, flags):
+                packet = struct.pack('!HHLLBBHHH', source_port, destination_port, 1, 0, 5 << 4, flags, 1024, 0, 0)
+                pseudo = socket.inet_aton(source) + socket.inet_aton(destination) + struct.pack('!BBH', 0, socket.IPPROTO_TCP, len(packet))
+                words = struct.unpack('!%dH' % ((len(pseudo) + len(packet)) // 2), pseudo + packet)
+                checksum = sum(words)
+                checksum = (checksum & 0xffff) + (checksum >> 16)
+                checksum = (checksum & 0xffff) + (checksum >> 16)
+                packet = packet[:16] + struct.pack('!H', (~checksum) & 0xffff) + packet[18:]
+                with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP) as raw:
+                    raw.bind((source, 0))
+                    raw.sendto(packet, (destination, destination_port))
+            send('127.0.0.2', '127.0.0.1', local_port, self.closed, 2)
+            send('127.0.0.1', '127.0.0.2', self.closed, local_port, 0x12)
+            seen = set()
+            while len(seen) < 2:
+                frame, _ = observer.recvfrom(65535)
+                if len(frame) < 40 or frame[9] != socket.IPPROTO_TCP:
+                    continue
+                ihl = (frame[0] & 15) * 4
+                source, destination = socket.inet_ntoa(frame[12:16]), socket.inet_ntoa(frame[16:20])
+                source_port, destination_port = struct.unpack('!HH', frame[ihl:ihl+4])
+                if (source, destination, source_port, destination_port) == ('127.0.0.2', '127.0.0.1', local_port, self.closed):
+                    seen.add('outgoing')
+                if (source, destination, source_port, destination_port) == ('127.0.0.1', '127.0.0.2', self.closed, local_port):
+                    seen.add('incoming')
+            self.assertEqual(seen, {'outgoing', 'incoming'})
+            self.assertEqual(cap.connect('127.0.0.1', self.server.getsockname()[1], 2), 'open')
+            self.assertTrue(cap.complete())
+            self.assertNotIn(key, cap.sent)
+            self.assertNotIn(key, cap.reached)
+            before, after = (result[0] for result in cap.results)
+            observations = [(before, 'open'), (key, 'timeout'), (after, 'open')]
+            self.assertEqual(module.verdict(observations, cap.sent, cap.reached, True), 'unproven')
 
     def test_phone_job_and_readonly_ssh_controls(self):
         p = self.run_case()

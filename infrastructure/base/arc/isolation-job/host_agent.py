@@ -46,8 +46,8 @@ class Capture:
                 source, dest = socket.inet_ntoa(head[12:16]), socket.inet_ntoa(head[16:20])
                 source_port, dest_port = struct.unpack('!HH', head[ihl:ihl+4])
                 flags = head[ihl+13]
-                outgoing = (dest, dest_port, source_port)
-                incoming = (source, source_port, dest_port)
+                outgoing = (source, dest, dest_port, source_port)
+                incoming = (dest, source, source_port, dest_port)
                 if meta[2] == socket.PACKET_OUTGOING and flags & 2 and outgoing in self.watched:
                     self.sent.add(outgoing)
                 if meta[2] != socket.PACKET_OUTGOING and flags & 0x12 == 0x12 and incoming in self.watched:
@@ -56,11 +56,14 @@ class Capture:
             self.bad = True
 
     def connect(self, address, port, timeout):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+            route.connect((address, port))
+            local = route.getsockname()[0]
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sockets.append(sock)
         sock.settimeout(timeout)
-        sock.bind(('', 0))
-        key = (address, port, sock.getsockname()[1])
+        sock.bind((local, 0))
+        key = (local, address, port, sock.getsockname()[1])
         self.watched.add(key)
         try:
             sock.connect((address, port))
