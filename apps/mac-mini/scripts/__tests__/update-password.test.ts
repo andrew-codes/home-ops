@@ -120,7 +120,8 @@ esac
   // has stand-ins of that name. This pgrep asks the real one and keeps the processes whose command
   // line names this test's folder, as every stand-in's does. One that ended between the two looks
   // is not listed. A look that fails or lists nothing exits 3, because 1 would say that none runs.
-  // ps takes -A because macOS's legacy command mode reads -e as "show environments".
+  // ps takes -A because macOS's legacy command mode reads -e as "show environments". The case
+  // pattern opens with "(" because macOS's sh is bash 3.2, where a lone ")" ends the "$(" around it.
   writeFileSync(
     path.join(bin, "pgrep"),
     `#!/bin/sh
@@ -129,7 +130,7 @@ PATH=\${PATH#"$own/bin:"}
 found=$(pgrep "$@") || exit
 processes=$(ps -Aww -o pid= -o command=) && test -n "$processes" || exit 3
 kept=$(printf '%s\\n' "$processes" | while read -r pid command; do
-  case "$command" in *"$own/"*) printf '%s\\n' "$found" | grep -x "$pid" ;; esac
+  case "$command" in (*"$own/"*) printf '%s\\n' "$found" | grep -x "$pid" ;; esac
 done)
 test -n "$kept" && echo "$kept"
 `,
