@@ -41,7 +41,7 @@ def sleep(seconds):
 through = []
 for at in times:
     now = float(at) if at < 0 else max(now, float(at))
-    got = connection_limit.wait_for_slot(log, clock=lambda: now, sleep=sleep)
+    got = connection_limit.dial_within_limit(log, lambda: True, clock=lambda: now, sleep=sleep)
     through.append(round(now, 1) if got else None)
 print(json.dumps(through))
 `
@@ -70,32 +70,119 @@ test.each([
   expect(through(temporaryLog(), asked)).toEqual(expected)
 })
 
-test("gives up, recording nothing, when other runs take every slot for too long", () => {
-  const log = temporaryLog()
-
-  // While it waits, another run takes each slot as it frees.
-  const result = python(
+// Runs `body` with a clock it moves, a log, and `ask`, which dials once within the limit.
+const scenario = (body: string, log = temporaryLog()) =>
+  python(
     `
-import json, sys
+import fcntl, json, os, sys
 import connection_limit
 log = sys.argv[1]
 now = 0.0
-def take():
-    with open(log, "a") as file:
-        file.write(f"{now!r}\\n" * 3)
 def sleep(seconds):
     global now
     now += seconds
-    take()
-take()
-got = connection_limit.wait_for_slot(log, clock=lambda: now, sleep=sleep)
-print(json.dumps([got, now, len(open(log).read().split())]))
+def ask(dial=lambda: True, sleep=sleep):
+    return connection_limit.dial_within_limit(log, dial, clock=lambda: now, sleep=sleep)
+def entries():
+    return open(log).read().split()
+${body}
 `,
     log,
   )
 
-  // Its one wait, then no other: the next slot would come past the deadline.
-  expect(result).toEqual([false, 120.1, 6])
+test("counts a slow dial from when it ends, not from when it was let through", () => {
+  const result = scenario(`
+def slow():
+    sleep(2)
+    return True
+ask(slow)
+ask(); ask()
+ask()
+print(json.dumps(round(now, 1)))
+`)
+
+  // The slot of the slow one frees two minutes after it ended, at 2 seconds.
+  expect(result).toBe(122.1)
+})
+
+test("counts a run killed while dialing from when it is next seen", () => {
+  const result = scenario(`
+ask(); ask()
+now = 1.0
+def killed():
+    os._exit(0)
+child = os.fork()
+if child == 0:
+    ask(killed)
+os.waitpid(child, 0)
+now = 119.0
+ask()
+print(json.dumps(round(now, 1)))
+`)
+
+  // Two free at 120.1; the pending one counts from 119, so the new dial is the second.
+  expect(result).toBe(120.1)
+})
+
+test("keeps the earlier count when a run is killed while replacing it", () => {
+  const result = scenario(`
+ask(); ask(); ask()
+now = -10.0
+def killed(*paths):
+    raise KeyboardInterrupt
+replace, os.replace = os.replace, killed
+try:
+    ask()
+except KeyboardInterrupt:
+    pass
+os.replace = replace
+kept = len(entries())
+ask()
+print(json.dumps([kept, round(now, 1)]))
+`)
+
+  expect(result).toEqual([3, 110.1])
+})
+
+test.each([
+  [
+    "another run takes each slot as it frees",
+    `
+def take():
+    with open(log, "w") as file:
+        file.write(f"{now!r}\\n" * 3)
+def taken(seconds):
+    sleep(seconds)
+    take()
+take()
+got = ask(sleep=taken)
+`,
+    [null, 120.1],
+  ],
+  [
+    "another run holds the lock",
+    `
+holder = open(log + ".lock", "a")
+fcntl.flock(holder, fcntl.LOCK_EX)
+got = ask()
+`,
+    [null, 180.1],
+  ],
+  [
+    "this run wakes too late",
+    `
+with open(log, "w") as file:
+    file.write("0.0\\n" * 3)
+got = ask(sleep=lambda seconds: sleep(seconds + 100))
+`,
+    [null, 220.1],
+  ],
+])("gives up, dialing nothing, when %s", (_name, body, expected) => {
+  const result = scenario(`${body}
+print(json.dumps([got, round(now, 1)]))
+`)
+
+  expect(result).toEqual(expected)
 })
 
 test("connects nothing when the log cannot be read", () => {
@@ -108,9 +195,38 @@ test("connects nothing when the log cannot be read", () => {
     { encoding: "utf8" },
   )
 
-  expect(done.status).not.toBe(0)
+  // Not the status of a guest that does not answer, which verify reads as off.
+  expect(done.status).toBe(1)
   expect(done.stderr).not.toContain("Could not connect")
 })
+
+test("a check asks again while the guest starts, each try counted", () => {
+  const log = temporaryLog()
+
+  const result = python(
+    `
+import json, subprocess, sys, time, socket
+script, log = sys.argv[1], sys.argv[2]
+def check(port):
+    return subprocess.Popen([sys.executable, script, log, "127.0.0.1", str(port), "--check"],
+                            stderr=subprocess.DEVNULL)
+free = socket.create_server(("127.0.0.1", 0))
+port = free.getsockname()[1]
+free.close()
+began = time.monotonic()
+starting = check(port)
+time.sleep(3)
+server = socket.create_server(("127.0.0.1", port))
+answered = starting.wait()
+took = time.monotonic() - began
+print(json.dumps([answered, took >= 14, len(open(log).read().split())]))
+`,
+    path.join(scripts, "connection_limit.py"),
+    log,
+  )
+
+  expect(result).toEqual([0, true, 2])
+}, 60_000)
 
 test("lets three of eight simultaneous connections through at once", () => {
   const log = temporaryLog()

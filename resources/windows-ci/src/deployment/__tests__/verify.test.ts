@@ -1,3 +1,4 @@
+import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
 import {
@@ -143,5 +144,15 @@ describeWithPwsh("verify.yml", () => {
 
     expect(output).toContain("NOT CHECKED")
     expect(status).toBe(0)
+  }, 120_000)
+
+  test("fails, rather than calls the VM off, when the limit's log cannot be read", () => {
+    const vars = listening()
+    fs.writeFileSync(vars.connection_log, "not a time\n")
+
+    const { status, output } = runOnWindows(guestPlay, windowsGuest(), vars)
+
+    expect(output).not.toContain("NOT CHECKED")
+    expect(status).not.toBe(0)
   }, 120_000)
 })

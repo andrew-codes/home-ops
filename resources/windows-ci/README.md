@@ -126,7 +126,8 @@ probably the router's doing. So `deploy`, `refresh`, `probe` and `verify` each u
 connection, made under the host key check, and together open at most three new ones in any two
 minutes, also after a lost connection or a reboot
 ([`scripts/connection_limit.py`](scripts/connection_limit.py)). A fourth waits until it is allowed,
-so a target can stand still for two minutes. The count is kept in `~/.ssh/windows-ci-connections`.
+so a target can stand still for two minutes, and fails if other runs leave it no turn in three.
+The count is kept in `~/.ssh/windows-ci-connections`.
 `provision` and your own `ssh` are not counted: wait two minutes after them. A command that a lost
 connection interrupted is not run again, so run the target again.
 

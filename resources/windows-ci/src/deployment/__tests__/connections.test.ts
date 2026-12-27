@@ -23,7 +23,6 @@ import verify from "../../../scripts/verify"
 import { runOnStandIn, temporaryDirectory } from "../../test-support/proxmox"
 import {
   hasPwsh,
-  runOnWindows,
   standInCollection,
   windowsGuest,
 } from "../../test-support/windows"
@@ -99,13 +98,8 @@ const lab = async () => {
       "",
     ].join("\n"),
   )
-  const sshd = spawn(
-    SSHD,
-    ["-D", "-f", file("sshd_config"), "-E", file("log")],
-    {
-      stdio: "ignore",
-    },
-  )
+  const command = [SSHD, "-D", "-f", file("sshd_config"), "-E", file("log")]
+  let sshd = spawn(command[0], command.slice(1), { stdio: "ignore" })
   const log = () =>
     fs.existsSync(file("log")) ? fs.readFileSync(file("log"), "utf8") : ""
   for (let wait = 0; !log().includes("Server listening"); wait++) {
@@ -158,6 +152,22 @@ const lab = async () => {
     )
   trust("host")
 
+  /**
+   * Stops the server, which takes its connections with it, to start again in `seconds`.
+   * The plays block this process, so a shell of its own does the waiting.
+   */
+  const restartAfter = async (seconds: number) => {
+    await stop(sshd)
+    sshd = spawn("sh", ["-c", `sleep ${seconds}; exec "$0" "$@"`, ...command], {
+      stdio: "ignore",
+    })
+  }
+  /** Shell that does as `restartAfter` from inside a play, for the guest's reboot. */
+  const reboot = (seconds: number) =>
+    [
+      `kill "$(cat '${file("sshd.pid")}')"`,
+      `(sleep ${seconds}; exec ${command.map((word) => `'${word}'`).join(" ")}) >/dev/null 2>&1 & echo $! > '${file("rebooted.pid")}'`,
+    ].join("; ")
   /** Runs `playbook` on the guest with the script's `vars`, pointed at this sshd. */
   const play = (playbook: string, vars: Vars) => {
     const result = spawnSync(
@@ -202,10 +212,17 @@ const lab = async () => {
     play,
     trust,
     openUncheckedConnection,
+    restartAfter,
+    reboot,
     connections: () => log().match(/Connection from /g)?.length ?? 0,
     logins: () => log().match(/Accepted publickey/g)?.length ?? 0,
     stop: async () => {
       closeUncheckedConnection()
+      if (fs.existsSync(file("rebooted.pid"))) {
+        spawnSync("kill", [
+          fs.readFileSync(file("rebooted.pid"), "utf8").trim(),
+        ])
+      }
       await stop(sshd)
     },
   }
@@ -260,6 +277,10 @@ const stop = async (server: ChildProcess) => {
     return play
   }
 
+  const limitLog = () => path.join(server.dir, ".ssh", "windows-ci-connections")
+  // The limit's clock when `connectedAlready` last wrote its log.
+  let seeded = 0
+
   // The count in the script's log, as if other runs had connected `seconds` ago.
   const connectedAlready = (count: number, seconds: number) => {
     const now = Number(
@@ -268,10 +289,18 @@ const stop = async (server: ChildProcess) => {
         "import time; print(time.clock_gettime(time.CLOCK_MONOTONIC))",
       ]),
     )
-    const log = path.join(server.dir, ".ssh", "windows-ci-connections")
-    fs.mkdirSync(path.dirname(log), { recursive: true })
-    fs.writeFileSync(log, `${now - seconds}\n`.repeat(count))
+    seeded = now
+    fs.mkdirSync(path.dirname(limitLog()), { recursive: true })
+    fs.writeFileSync(limitLog(), `${now - seconds}\n`.repeat(count))
   }
+  // The times of the connections since, refused ones too, which sshd never sees.
+  const counted = () =>
+    fs
+      .readFileSync(limitLog(), "utf8")
+      .trim()
+      .split("\n")
+      .map(Number)
+      .filter((at) => at > seeded)
 
   test("sets up the guest over at most three connections, none before the play", async () => {
     let started = { status: null as number | null, output: "" }
@@ -341,26 +370,74 @@ const stop = async (server: ChildProcess) => {
     expect(Date.now() - began).toBeGreaterThan(19_000)
   }, 120_000)
 
-  test("counts the connections of other runs before verify's", async () => {
-    runOnWindows(path.join(__dirname, "..", "deploy.yml"), server.guest)
-    connectedAlready(2, 100)
+  test("deploy and then verify count their connections together", async () => {
+    // One of the three is taken until ninety seconds from now, longer than a deploy takes.
+    connectedAlready(1, 30)
+    let deployed = { status: null as number | null, output: "" }
     let checked = { status: null as number | null, output: "" }
     jest
       .mocked(runPlaybook)
       .mockImplementation(async (playbook, _hosts, vars) => {
+        if (playName(playbook) === "deployment/deploy.yml") {
+          deployed = server.play(playbook, vars ?? {})
+        }
         if (playName(playbook) === "deployment/verify.yml") {
           checked = server.play(playbook, vars ?? {})
         }
       })
-    const began = Date.now()
-
+    await saveCleanSnapshot(configurationApi, { fromClean: false })
     await verify(configurationApi)
 
-    // Its check of the port takes the last slot, so its ssh waits for another.
+    expect(deployed).toMatchObject({ status: 0 })
+    // The deploy's ssh and verify's check of the port fill the limit, so verify's ssh waits.
     expect(checked.output).toContain("PASS - activated")
+    expect(server.connections()).toBe(3)
+    expect(counted()).toHaveLength(3)
+    expect(counted()[2]).toBeGreaterThan(seeded + 90)
+  }, 300_000)
+
+  test("deploy waits out a guest that is not up yet when the limit is full", async () => {
+    connectedAlready(2, 100)
+    await server.restartAfter(5)
+    let deployed = { status: null as number | null, output: "" }
+
+    // The first try, refused, takes the last slot; the next comes when two have freed.
+    await deploy((playbook, vars) => {
+      deployed = server.play(playbook, vars)
+    })
+
+    expect(deployed).toMatchObject({ status: 0 })
+    // The refused try and the one that got in.
+    expect(counted()).toHaveLength(2)
+  }, 300_000)
+
+  test("reconnects to a guest that restarts when the limit is full", async () => {
+    connectedAlready(1, 100)
+    // The first task takes the second slot and the refused try after the restart the third.
+    const play = playOf(
+      "- ansible.builtin.raw: 'true'",
+      "- ansible.builtin.set_fact:",
+      `    restarted: "{{ lookup('ansible.builtin.pipe', reboot) }}"`,
+      "- ansible.builtin.wait_for_connection:",
+      "    timeout: 300",
+      "    sleep: 45",
+      "- ansible.builtin.raw: 'true'",
+    )
+    let run = { status: null as number | null, output: "" }
+
+    await deploy((_playbook, vars) => {
+      run = server.play(play, {
+        ...vars,
+        // The connection ends with the guest, as at a reboot.
+        reboot: `for socket in "${path.dirname(String(vars.ssh_control_path))}"/*; do ssh -S "$socket" -O exit guest; done 2>&1; ${server.reboot(10)}`,
+      })
+    })
+
+    expect(run).toMatchObject({ status: 0 })
     expect(server.connections()).toBe(2)
-    expect(Date.now() - began).toBeGreaterThan(19_000)
-  }, 240_000)
+    // Those two and the refused try between them.
+    expect(counted()).toHaveLength(3)
+  }, 300_000)
 
   test("probe.yml keeps what the guest saw on this computer, over the shared connection", async () => {
     fs.mkdirSync(server.guest.runnerRoot, { recursive: true })

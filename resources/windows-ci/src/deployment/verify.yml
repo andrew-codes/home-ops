@@ -8,7 +8,7 @@
     - vars/main.yml
 
   tasks:
-    # A new connection like ssh's own, so it waits for the same limit. One try: wait_for
+    # A new connection like ssh's own, so it waits for the same limit. Two tries: wait_for
     # would open one every second while the VM is off. A lookup, because a task delegated
     # to this computer would go over SSH with the guest's connection variables.
     - name: See whether the VM answers on SSH
@@ -18,10 +18,10 @@
              (['python3', connection_limit, connection_log, inventory_hostname, ansible_port | default(22) | string,
                '--check'] | map('quote') | join(' ')) ~ ' >&2; echo $?') | int }}
 
-    # 1: no answer. Anything else is not an answer about the VM, such as no free slot.
+    # 69: no answer. Anything else is not an answer about the VM, such as no free slot.
     - name: Require an answer about the port
       ansible.builtin.assert:
-        that: ssh_port | int in [0, 1]
+        that: ssh_port | int in [0, 69]
         fail_msg: The check of the VM's SSH port failed (exit code {{ ssh_port }}).
         quiet: true
 
@@ -30,11 +30,11 @@
         msg: >-
           NOT CHECKED - the VM does not answer on SSH, so it is off or unreachable. Its clean snapshot was
           checked when it was saved.
-      when: ssh_port | int == 1
+      when: ssh_port | int == 69
 
     - name: End when the VM does not answer
       ansible.builtin.meta: end_play
-      when: ssh_port | int == 1
+      when: ssh_port | int == 69
 
     - name: Check Windows
       ansible.windows.win_powershell:
