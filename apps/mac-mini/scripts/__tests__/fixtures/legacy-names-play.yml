@@ -1,0 +1,10 @@
+# The rename's migration alone, run against paths under a temporary folder (legacy-names.test.ts).
+- name: Move what the deploy wrote under its old name
+  hosts: all
+  gather_facts: false
+  become: false
+  vars_files:
+    - vars/main.yml
+  tasks:
+    - name: Names from before the rename
+      ansible.builtin.import_tasks: tasks/legacy-names.yml

@@ -1,0 +1,93 @@
+---
+# Automatic login for andrew alone: the captain's answer to how the Mac returns after a restart
+# (HOO-981, question 1; HOO-984, the choice to write the sign-in file from the deploy). The deploy writes
+# macOS's stored sign-in file itself (files/kcpassword.pl), so it needs no signed-in session. No other
+# account is ever named.
+- name: Name only the admin user for automatic login
+  ansible.builtin.assert:
+    that: auto_login_user == admin_username
+    fail_msg: "Automatic login may name only {{ admin_username }}."
+    quiet: true
+
+- name: Read automatic login
+  ansible.builtin.command: defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser
+  register: autologin_now
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+# The setting alone does not sign andrew in: macOS signs in by itself only with the stored file.
+# A Mac whose setting names andrew but whose file is gone is changed as well.
+- name: Look for the stored automatic sign-in password
+  ansible.builtin.stat:
+    path: "{{ auto_login_password_file }}"
+  register: autologin_password_file
+  check_mode: false
+
+- name: Note whether automatic login must change
+  ansible.builtin.set_fact:
+    auto_login_must_change: >-
+      {{ (autologin_now.stdout | default('') | trim) != auto_login_user or not autologin_password_file.stat.exists }}
+  check_mode: false
+
+# Only a deploy that has to change automatic login needs the password, so a passwordless deploy of a Mac
+# that already signs andrew in still runs.
+- name: Require the admin password to change automatic login
+  ansible.builtin.assert:
+    that: admin_password is defined and admin_password | length > 0
+    fail_msg: "Automatic login needs the admin password (the app's Secrets). Run the deploy with it."
+    quiet: true
+  when: auto_login | bool and auto_login_must_change | bool
+
+# The password comes on standard input, never as an argument, so no process sees it in ps. The program text is
+# read here, from the checkout on this computer: the Mac has no copy of the deployment folder. With the password
+# given, the writer compares the file with the bytes it would write and writes only a difference, so a second
+# deploy with the same password changes nothing, and a changed password replaces the old one. The file is
+# written before the setting names andrew, so a run cut off halfway leaves the setting for the next run.
+- name: Store the automatic sign-in password for {{ auto_login_user }}
+  ansible.builtin.command:
+    argv:
+      - "{{ auto_login_writer }}"
+      - -e
+      - "{{ lookup('ansible.builtin.file', 'kcpassword.pl') }}"
+      - "{{ auto_login_password_file }}"
+      - "{{ auto_login_file_owner }}"
+      - "{{ auto_login_file_group }}"
+    stdin: "{{ admin_password }}"
+    stdin_add_newline: false
+  register: auto_login_file
+  no_log: true
+  changed_when: "'written' in (auto_login_file.stdout | default(''))"
+  when: auto_login | bool and admin_password is defined and admin_password | length > 0
+
+- name: Check the stored automatic sign-in password is owned by root and private
+  ansible.builtin.stat:
+    path: "{{ auto_login_password_file }}"
+  register: autologin_password_written
+  check_mode: false
+  when: auto_login | bool and admin_password is defined and admin_password | length > 0
+
+- name: Require the stored automatic sign-in password, owned as macOS expects and mode 600
+  ansible.builtin.assert:
+    that:
+      - autologin_password_written.stat.exists
+      - autologin_password_written.stat.mode == '0600'
+      - autologin_password_written.stat.pw_name == auto_login_file_owner
+      - autologin_password_written.stat.gr_name == auto_login_file_group
+    fail_msg: "{{ auto_login_password_file }} is not the stored sign-in file macOS reads (owner, group and mode 600). Look at the file on the Mac, then deploy again."
+    quiet: true
+  when: auto_login | bool and admin_password is defined and admin_password | length > 0
+
+- name: Set automatic login to {{ auto_login_user }}
+  ansible.builtin.command: defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser {{ auto_login_user | quote }}
+  when: auto_login | bool and (autologin_now.stdout | default('') | trim) != auto_login_user
+
+- name: Turn off automatic login
+  ansible.builtin.command: defaults delete /Library/Preferences/com.apple.loginwindow autoLoginUser
+  when: not (auto_login | bool) and (autologin_now.stdout | default('') | trim) == auto_login_user
+
+- name: Remove the stored automatic sign-in password when automatic login is off
+  ansible.builtin.file:
+    path: "{{ auto_login_password_file }}"
+    state: absent
+  when: not (auto_login | bool)

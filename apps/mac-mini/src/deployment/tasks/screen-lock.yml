@@ -1,0 +1,58 @@
+# andrew's screen lock: the captain's answer on the deploy card (HOO-981), which turns it off so the desktop opens
+# with no password after a restart or a wake. macOS 27 reads the lock delay through sysadminctl -screenLock, not
+# the com.apple.screensaver defaults, which a deploy cannot rely on: its status form reads the setting, and its
+# off and immediate forms ask for the account password. Checked read-only on a MacBook Pro on macOS 27.3:
+# `sysadminctl -screenLock status` printed "screenLock delay is immediate", and the defaults key was absent.
+# Anyone at the Mac gets an open desktop after a restart or a wake while the lock is off.
+# sysadminctl -screenLock takes no user name and acts on the account that runs it, so every call here runs as andrew
+# (become false), not as root from the deploy play's become: sudo would change root's lock with andrew's password.
+- name: Read the screen lock delay macOS uses
+  ansible.builtin.command:
+    argv:
+      - sysadminctl
+      - -screenLock
+      - status
+  become: false
+  register: screen_lock_now
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Read whether the lock is off
+  ansible.builtin.set_fact:
+    screen_lock_is_off: "{{ 'screenLock is off' in (screen_lock_now.stdout | default('') ~ screen_lock_now.stderr | default('')) }}"
+
+# Changing the lock asks for andrew's password. It goes on standard input, never as an argument: the password
+# reaches the deploy from the app's Secrets, as it does for automatic login.
+- name: Require the admin password to change the screen lock
+  ansible.builtin.assert:
+    that: admin_password is defined and admin_password | length > 0
+    fail_msg: "Changing the screen lock needs the admin password (the app's Secrets). Run the deploy with it."
+    quiet: true
+  when: (screen_lock_on | bool) == screen_lock_is_off
+
+- name: Turn andrew's screen lock off
+  ansible.builtin.command:
+    argv:
+      - sysadminctl
+      - -screenLock
+      - "off"
+      - -password
+      - "-"
+    stdin: "{{ admin_password }}"
+  become: false
+  no_log: true
+  when: not (screen_lock_on | bool) and not screen_lock_is_off
+
+- name: Turn andrew's screen lock on
+  ansible.builtin.command:
+    argv:
+      - sysadminctl
+      - -screenLock
+      - immediate
+      - -password
+      - "-"
+    stdin: "{{ admin_password }}"
+  become: false
+  no_log: true
+  when: (screen_lock_on | bool) and screen_lock_is_off

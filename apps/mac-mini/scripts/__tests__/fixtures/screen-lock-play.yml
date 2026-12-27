@@ -1,0 +1,12 @@
+# The screen-lock task alone, run as the deploy runs it: as root by sudo (become), against stand-ins (screen-lock.test.ts).
+- name: andrew's screen lock
+  hosts: all
+  gather_facts: false
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  vars_files:
+    - vars/main.yml
+  tasks:
+    - name: andrew's screen lock
+      ansible.builtin.import_tasks: tasks/screen-lock.yml

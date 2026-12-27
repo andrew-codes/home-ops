@@ -1,0 +1,8 @@
+# The read-only checks alone, run before anything is deleted (preflight.test.ts).
+- name: Read-only checks
+  hosts: all
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Read-only checks before anything is deleted
+      ansible.builtin.import_tasks: ../../../src/deployment/tasks/preflight.yml

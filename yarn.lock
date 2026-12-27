@@ -2659,9 +2659,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@ha/mac-runner@workspace:apps/mac-runner":
+"@ha/mac-mini@workspace:apps/mac-mini":
   version: 0.0.0-use.local
-  resolution: "@ha/mac-runner@workspace:apps/mac-runner"
+  resolution: "@ha/mac-mini@workspace:apps/mac-mini"
   dependencies:
     "@ha/configuration-api": "workspace:^0.0.1"
     "@ha/configuration-workspace": "workspace:^0.0.1"

@@ -1,0 +1,45 @@
+---
+# Tailscale has no update of its own in this build, so a daily root job updates it (templates/tailscale-update.sh.j2).
+# macOS has no /usr/local/libexec, so the folder the script goes in is made first, as root.
+- name: Make the folder of the Tailscale update script
+  ansible.builtin.file:
+    path: "{{ tailscale_update_script | dirname }}"
+    state: directory
+    owner: "{{ root_owner }}"
+    group: "{{ root_group }}"
+    mode: "0755"
+
+- name: Install the daily Tailscale update
+  ansible.builtin.template:
+    src: tailscale-update.sh.j2
+    dest: "{{ tailscale_update_script }}"
+    owner: "{{ root_owner }}"
+    group: "{{ root_group }}"
+    mode: "0755"
+
+- name: Install the daily Tailscale update's LaunchDaemon
+  ansible.builtin.template:
+    src: tailscale-update.plist.j2
+    dest: "{{ tailscale_update_plist }}"
+    owner: "{{ root_owner }}"
+    group: "{{ root_group }}"
+    mode: "0644"
+  register: update_plist
+
+- name: Look for the Tailscale update job
+  ansible.builtin.command: "launchctl print system/{{ tailscale_update_label }}"
+  register: update_job
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+# A changed plist is loaded again: the job is ended first, and a job not yet loaded is only loaded.
+- name: End the Tailscale update job before its plist changes
+  ansible.builtin.command: "launchctl bootout system/{{ tailscale_update_label }}"
+  when: update_job.rc == 0 and update_plist.changed
+  changed_when: true
+
+- name: Load the Tailscale update job
+  ansible.builtin.command: "launchctl bootstrap system {{ tailscale_update_plist }}"
+  when: update_job.rc != 0 or update_plist.changed
+  changed_when: true

@@ -1,0 +1,87 @@
+---
+# Tailscale on the Mac, from Homebrew's formula, so the Mac is reachable before anyone signs in
+# (HOO-981, spec item 3). Tailscale's comparison lists this build as the only macOS one that runs before
+# sign-in: tailscaled runs as a root LaunchDaemon. The formula is installed by the admin user, which
+# Homebrew requires; the daemon and the join run as root.
+- name: Look for the tailscale formula
+  ansible.builtin.command: "{{ devtools_homebrew }} list --formula --versions tailscale"
+  register: tailscale_formula
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+
+- name: Install the tailscale formula
+  ansible.builtin.command: "{{ devtools_homebrew }} install tailscale"
+  when: tailscale_formula.stdout | trim == ''
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+    HOMEBREW_NO_ANALYTICS: "1"
+
+- name: Look for the root LaunchDaemon of tailscaled
+  ansible.builtin.stat:
+    path: "{{ tailscale_daemon_plist }}"
+  register: tailscale_daemon
+
+# tailscaled install-system-daemon writes the daemon's plist and loads it; a second run rewrites nothing that
+# runs, so it runs only while the plist is missing.
+- name: Install tailscaled as a root LaunchDaemon
+  ansible.builtin.command: "{{ tailscaled_binary }} install-system-daemon"
+  when: not tailscale_daemon.stat.exists
+
+- name: Read whether the Mac is joined to the tailnet
+  ansible.builtin.command: "{{ tailscale_binary }} status --json"
+  register: tailscale_status
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Set whether the Mac is joined
+  ansible.builtin.set_fact:
+    tailscale_joined: "{{ tailscale_status.rc == 0 and (tailscale_status.stdout | from_json).BackendState == 'Running' }}"
+
+# tailscale up takes a key from a file when --auth-key begins with file: (its help says so). The join reads
+# /dev/stdin that way, so the deploy stops before the one-use key is used if this build does not offer it.
+- name: Read tailscale up's help for a key in a file
+  ansible.builtin.command: "{{ tailscale_binary }} up --help"
+  register: tailscale_up_help
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: not tailscale_joined
+
+- name: Stop when tailscale up does not take a key from a file
+  ansible.builtin.assert:
+    that: "'--auth-key' in (tailscale_up_help.stdout + tailscale_up_help.stderr) and 'file:' in (tailscale_up_help.stdout + tailscale_up_help.stderr)"
+    fail_msg: "This tailscale does not show that --auth-key takes file:, so the deploy stops before the one-use key is used."
+    quiet: true
+  when: not tailscale_joined
+
+# The key is read from 1Password only while the Mac is not joined, so an already joined Mac needs none.
+- name: Require the Tailscale key for a Mac that is not joined
+  ansible.builtin.assert:
+    that: tailscale_auth_key is defined and tailscale_auth_key | length > 0
+    fail_msg: "The Mac is not on the tailnet yet, and the deploy was given no Tailscale key (1Password item tailscale, field auth-key)."
+    quiet: true
+  when: not tailscale_joined
+
+# The key reaches tailscale up on standard input, never on its command line or in a file. The join
+# does not accept routes or DNS from the tailnet, and turns off Tailscale's own SSH and exit node.
+- name: Join the Mac to the tailnet as {{ tailscale_host_name }}
+  ansible.builtin.command:
+    argv:
+      - "{{ tailscale_binary }}"
+      - up
+      - --hostname={{ tailscale_host_name }}
+      - --accept-routes=false
+      - --accept-dns=false
+      - --ssh=false
+      - --advertise-exit-node=false
+      - --auth-key=file:/dev/stdin
+    stdin: "{{ tailscale_auth_key | default('') }}"
+    stdin_add_newline: false
+  no_log: true
+  when: not tailscale_joined

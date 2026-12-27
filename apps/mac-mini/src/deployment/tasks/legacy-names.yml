@@ -1,0 +1,76 @@
+---
+# Moves what the deploy wrote under its old name, mac-runner, to the names above (vars/main.yml).
+# Each step runs only when the new file exists, so a deploy never leaves the Mac without its sudo
+# or SSH settings, and a second deploy finds nothing left to move. The devtools stamp moves to its new
+# name, so an applied devtools setup is not run again just because the stamp changed place.
+
+- name: Find the sudoers file from before the rename
+  ansible.builtin.stat:
+    path: "{{ legacy_sudoers_file }}"
+  register: legacy_sudoers
+
+- name: Find the new sudoers file
+  ansible.builtin.stat:
+    path: "{{ sudoers_file }}"
+  register: new_sudoers
+
+- name: Remove the sudoers file from before the rename
+  ansible.builtin.file:
+    path: "{{ legacy_sudoers_file }}"
+    state: absent
+  when: legacy_sudoers.stat.exists and new_sudoers.stat.exists
+
+- name: Find the SSH drop-in from before the rename
+  ansible.builtin.stat:
+    path: "{{ legacy_sshd_dropin }}"
+  register: legacy_sshd
+
+- name: Find the new SSH drop-in
+  ansible.builtin.stat:
+    path: "{{ sshd_dropin }}"
+  register: new_sshd
+
+- name: Remove the SSH drop-in from before the rename
+  ansible.builtin.file:
+    path: "{{ legacy_sshd_dropin }}"
+    state: absent
+  when: legacy_sshd.stat.exists and new_sshd.stat.exists
+
+- name: Find the devtools stamp from before the rename
+  ansible.builtin.stat:
+    path: "{{ legacy_devtools_stamp }}"
+  register: legacy_stamp
+
+- name: Find the new devtools stamp
+  ansible.builtin.stat:
+    path: "{{ devtools_stamp }}"
+  register: new_stamp
+
+- name: Create the new devtools state folder
+  become: false
+  ansible.builtin.file:
+    path: "{{ devtools_stamp | dirname }}"
+    state: directory
+    mode: "0755"
+  when: legacy_stamp.stat.exists and not new_stamp.stat.exists
+
+- name: Move the devtools stamp to its new name
+  become: false
+  ansible.builtin.copy:
+    src: "{{ legacy_devtools_stamp }}"
+    dest: "{{ devtools_stamp }}"
+    remote_src: true
+    mode: "0644"
+  when: legacy_stamp.stat.exists and not new_stamp.stat.exists
+
+- name: Remove the devtools stamp from before the rename
+  become: false
+  ansible.builtin.file:
+    path: "{{ legacy_devtools_stamp }}"
+    state: absent
+  when: legacy_stamp.stat.exists
+
+- name: Remove the Brewfile folder from before the rename
+  ansible.builtin.file:
+    path: "{{ legacy_brewfile_dir }}"
+    state: absent

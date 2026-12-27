@@ -1,0 +1,17 @@
+---
+# Read-only checks of the tools the later steps rely on, run before anything is deleted or any one-use
+# key is read (HOO-981, spec item 9). Each one only reads: a failure stops the deploy with nothing changed.
+
+# auto-login.yml sets automatic login with sysadminctl, which this check has not run on this macOS.
+- name: Read sysadminctl's help for automatic login
+  ansible.builtin.command: sysadminctl -help
+  register: sysadminctl_help
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Stop when sysadminctl has no automatic login option
+  ansible.builtin.assert:
+    that: "'-autologin' in (sysadminctl_help.stdout + sysadminctl_help.stderr)"
+    fail_msg: "sysadminctl's help does not list -autologin on this Mac, so the deploy stops before deleting anything."
+    quiet: true

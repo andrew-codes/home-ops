@@ -1,0 +1,45 @@
+#!/bin/bash
+# Updates Tailscale's Homebrew formula and the root daemon that runs before sign-in. Written by the
+# mac-mini deploy (tasks/tailscale-update.yml); do not edit it by hand.
+# The daemon only moves to the new copy when that copy connects within a minute. Before the update, the
+# copy the daemon runs (install-system-daemon copies itself there, not Homebrew's copy) is kept beside the
+# state folder, and when the new one does not connect that kept copy is installed again.
+set -u
+
+admin={{ admin_username | quote }}
+brew={{ devtools_homebrew | quote }}
+tailscale={{ tailscale_binary | quote }}
+tailscaled={{ tailscaled_binary | quote }}
+daemon_copy={{ tailscale_daemon_copy | quote }}
+state={{ tailscale_state_dir | quote }}
+
+connected() {
+  "$tailscale" status --json 2>/dev/null | grep -q '"BackendState": *"Running"'
+}
+
+mkdir -p "$state" || exit 1
+if [ -x "$daemon_copy" ]; then
+  cp -p "$daemon_copy" "$state/tailscaled.previous" || exit 1
+fi
+
+# Homebrew refuses to run as root, so it runs as the admin user, as its own install does.
+sudo -n -u "$admin" -H "$brew" upgrade tailscale || echo "brew upgrade tailscale did not finish"
+
+# A copy the daemon already runs is not installed again, so a day without an upgrade restarts nothing.
+if ! cmp -s "$tailscaled" "$daemon_copy"; then
+  "$tailscaled" install-system-daemon || echo "tailscaled install-system-daemon failed"
+fi
+
+for _ in $(seq 1 {{ tailscale_update_attempts }}); do
+  if connected; then
+    echo "Tailscale is connected on the updated copy."
+    exit 0
+  fi
+  sleep {{ tailscale_update_poll_seconds }}
+done
+
+echo "Tailscale did not connect on the updated copy; installing the copy kept before the update."
+if [ -x "$state/tailscaled.previous" ]; then
+  "$state/tailscaled.previous" install-system-daemon
+fi
+exit 1

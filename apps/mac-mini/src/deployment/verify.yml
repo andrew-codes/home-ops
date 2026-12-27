@@ -1,0 +1,300 @@
+---
+# Check of the Mac mini: PASS or FAIL for each item, then the play fails when any item failed.
+# It changes nothing (the compile check builds in a temporary folder it removes) and needs no password:
+# what needs root runs through `sudo -n`, which is itself the first check. Run it with `yarn nx run mac-mini:verify`.
+- name: Verify the Mac mini
+  hosts: all
+  become: false
+  gather_facts: false
+
+  vars_files:
+    - vars/main.yml
+
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+    ansible_pipelining: true
+    # A login shell of the admin, as an SSH sign-in starts one, so devtools' PATH applies. Each runtime
+    # runs from /, where no project pins another version.
+    as_admin: "/bin/zsh -l -c"
+    probes:
+      sudo_works: sudo -n true
+      sudoers_files: "sudo -n ls /etc/sudoers.d"
+      sudoers_text: "sudo -n cat {{ sudoers_file }}"
+      # The policy sudo applies to the admin, from /etc/sudoers and every file it includes.
+      sudo_policy: "sudo -n -l -U {{ admin_username }}"
+      sudoers_mode: "sudo -n stat -f '%Sp %Su' {{ sudoers_file }}"
+      # Whether sudo reads the deploy's file, and the policy without it, judged in a disposable copy.
+      sudo_without_deploy: "sudo -n /bin/sh -c {{ lookup('ansible.builtin.file', 'sudo-policy-without.sh') | quote }} sudo-policy-without {{ sudoers_file | quote }}"
+      # sshd's settings for this very connection, as the admin and as root, so a Match block that
+      # applies to them is counted. SSH_CONNECTION holds the client's address and port, then the Mac's.
+      password_ssh: >-
+        set -- $SSH_CONNECTION;
+        for login in {{ admin_username | quote }} root; do
+        sudo -n /usr/sbin/sshd -T -C "user=$login,host=$1,addr=$1,laddr=$3,lport=$4" |
+        grep -Ei '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) ' | sed "s/^/$login /";
+        done
+      remote_login: sudo -n launchctl print system/com.openssh.sshd
+      authorized_keys: "cat {{ admin_home }}/.ssh/authorized_keys"
+      computer_name: scutil --get ComputerName
+      host_name: scutil --get HostName
+      local_host_name: scutil --get LocalHostName
+      power: pmset -g
+      filevault: fdesetup status
+      macos_version: sw_vers --productVersion
+      macos_pending: "softwareupdate -l 2>&1"
+      update_boot: "{{ macos_boot_probe }}"
+      update_state: "if test -e {{ macos_update_state | quote }}; then cat {{ macos_update_state | quote }}; fi"
+      clt: xcode-select -p
+      # Builds and runs a C program that includes a header of the SDK, in a folder it removes again.
+      clt_works: >-
+        xcode-select -p >/dev/null && d=$(mktemp -d) || exit 1;
+        printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > "$d/main.c" &&
+        /usr/bin/clang -o "$d/main" "$d/main.c" && "$d/main"; rc=$?; rm -rf "$d"; exit $rc
+      homebrew: "{{ devtools_homebrew }} --version"
+      brew_tools: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-mini/Brewfile"
+      admin_tools: "{{ as_admin }} 'cd / && packer version && qemu-system-aarch64 --version && xz --version && swtpm --version'"
+      # What the CI accounts and their leftovers still are (tasks/cleanup.yml); each prints nothing once gone.
+      tailscale_formula: "{{ devtools_homebrew }} list --formula --versions tailscale"
+      tailscale_plist_owner: "stat -f '%Su' {{ tailscale_daemon_plist | quote }}"
+      tailscale_daemon: "sudo -n launchctl print system/com.tailscale.tailscaled"
+      tailscale_status: "{{ tailscale_binary }} status --json"
+      tailscale_ip: "{{ tailscale_binary }} ip -4 2>/dev/null; true"
+      tailscale_update_job: "sudo -n launchctl print system/{{ tailscale_update_label }}"
+      tailscale_update_file: "stat -f '%Su %Lp' {{ tailscale_update_script | quote }}"
+      tailscale_outdated: "HOMEBREW_NO_AUTO_UPDATE=1 {{ devtools_homebrew }} outdated --formula --quiet tailscale; true"
+      ci_accounts: "for a in {{ ci_accounts | join(' ') }}; do dscl . -read /Users/$a UniqueID >/dev/null 2>&1 && echo $a; done; true"
+      ci_homes: "for a in {{ ci_accounts | join(' ') }}; do test -e {{ users_root }}/$a && echo $a; done; true"
+      ci_launch_items: 'for a in {{ ci_accounts | join('' '') }}; do grep -l -F -- "<string>$a</string>" {{ ci_launch_dirs | join(''/*.plist '') }}/*.plist 2>/dev/null; done; true'
+      autologin: "defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null; true"
+      autologin_password_file: "test -f {{ auto_login_password_file | quote }} && stat -f '%Su:%Sg %Lp' {{ auto_login_password_file | quote }}; true"
+      screen_lock: "sysadminctl -screenLock status 2>&1; true"
+      ci_staging: "test -e {{ ci_staging_dir | quote }} && echo present; true"
+      names_before_rename: 'for p in {{ legacy_sudoers_file | quote }} {{ legacy_sshd_dropin | quote }} {{ legacy_devtools_stamp | quote }} {{ legacy_brewfile_dir | quote }}; do test -e "$p" && echo "$p"; done; true'
+      infinitary: "test -d {{ infinitary_app }} && /usr/bin/codesign --verify --deep --strict {{ infinitary_app }}"
+      devtools: "{{ devtools_applied_command }}"
+      admin_node: "{{ as_admin }} 'cd / && command -v node && node -p 1+1'"
+      admin_python: '{{ as_admin }} ''cd / && command -v python3 && python3 -c "print(1 + 1)"'''
+      admin_go: "{{ as_admin }} 'cd / && command -v go && go version'"
+      admin_home_mode: "stat -f '%Lp' {{ admin_home }}"
+      admin_uuid: "dscl . -read /Users/{{ admin_username }} GeneratedUID"
+      ssh_group: "dscl . -read /Groups/com.apple.access_ssh"
+      admin_ssh_member: "dseditgroup -o checkmember -m {{ admin_username }} com.apple.access_ssh"
+      admin_screen_member: "dseditgroup -o checkmember -m {{ admin_username }} com.apple.access_screensharing"
+      screen_group: "dscl . -read /Groups/com.apple.access_screensharing"
+      screen_port: "sleep 1 | nc -w 3 127.0.0.1 5900 | head -c 3"
+      screen_permission: "sudo -n {{ screen_permission_command }}"
+
+  tasks:
+    - name: Require the admin account and its keys
+      ansible.builtin.assert:
+        that:
+          - admin_username is defined
+          - admin_ssh_public_keys is defined
+          - admin_ssh_public_keys | length > 0
+        quiet: true
+
+    - name: Read the Mac
+      ansible.builtin.shell: "{{ item.value }}"
+      loop: "{{ probes | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: probed
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # The Mac's tailnet address, read from this computer: SSH and Screen Sharing answer there. Only a
+    # check run from the tailnet can prove it, so verify runs it from the operator's Mac (vars: tailnet_check_from_here).
+    - name: Reach the Mac at its tailnet address from here
+      ansible.builtin.shell: >-
+        ip={{ r_tailnet_ip | quote }};
+        nc -z -w 5 "$ip" 22 && nc -z -w 5 "$ip" 5900
+      vars:
+        r_tailnet_ip: "{{ probed.results | selectattr('item.key', 'equalto', 'tailscale_ip') | map(attribute='stdout') | first | trim }}"
+      delegate_to: localhost
+      become: false
+      register: tailnet_reach
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      when: tailnet_check_from_here | bool and (probed.results | selectattr('item.key', 'equalto', 'tailscale_ip') | map(attribute='stdout') | first | trim) != ''
+
+    - name: Index the readings
+      ansible.builtin.set_fact:
+        r: "{{ dict(probed.results | map(attribute='item.key') | zip(probed.results)) }}"
+
+    - name: Read the update listing
+      ansible.builtin.include_tasks: tasks/interpret-updates.yml
+      vars:
+        listing_out: "{{ r.macos_pending.stdout }}"
+        listing_rc: "{{ r.macos_pending.rc }}"
+
+    - name: Read the SSH access list
+      ansible.builtin.include_tasks: tasks/interpret-group.yml
+      vars:
+        group_key: ssh
+        group_out: "{{ r.ssh_group.stdout }}"
+        group_rc: "{{ r.ssh_group.rc }}"
+        admin_uuid: "{{ r.admin_uuid.stdout | regex_replace('^GeneratedUID: *', '') | trim if r.admin_uuid.rc == 0 else '' }}"
+
+    - name: Read the Screen Sharing access list
+      ansible.builtin.include_tasks: tasks/interpret-group.yml
+      vars:
+        group_key: screen
+        group_out: "{{ r.screen_group.stdout }}"
+        group_rc: "{{ r.screen_group.rc }}"
+        admin_uuid: "{{ r.admin_uuid.stdout | regex_replace('^GeneratedUID: *', '') | trim if r.admin_uuid.rc == 0 else '' }}"
+
+    - name: Read Screen Sharing's permission
+      ansible.builtin.include_tasks: tasks/interpret-screen.yml
+      vars:
+        permission_out: "{{ r.screen_permission.stdout }}"
+        permission_rc: "{{ r.screen_permission.rc }}"
+
+    - name: Work out each check
+      ansible.builtin.set_fact:
+        results:
+          - name: "{{ admin_username }} has passwordless sudo"
+            ok: "{{ r.sudo_works.rc == 0 }}"
+          # Removing the deploy's file must end passwordless sudo: sudo reads that file, its rule is the
+          # one rule without a password in the admin's policy, no Defaults entry switches authentication
+          # off, and a copy of the policy without the file grants no one a way past the password.
+          - name: "one sudoers file of this deploy ({{ sudoers_file | basename }}), owned by root and read-only, and nothing else in the sudo policy lets {{ admin_username }} skip the password"
+            ok: >-
+              {{ (r.sudoers_files.stdout_lines | reject('in', sudoers_foreign_files) | list) == [sudoers_file | basename] and
+                 r.sudoers_text.stdout | trim == admin_username ~ ' ALL=(ALL) NOPASSWD:ALL' and
+                 r.sudoers_mode.stdout | trim == '-r--r----- root' and
+                 r.sudo_policy.rc == 0 and
+                 '!authenticate' not in r.sudo_policy.stdout and
+                 (r.sudo_policy.stdout_lines | select('search', 'NOPASSWD') | map('trim') | list) == ['(ALL) NOPASSWD: ALL'] and
+                 r.sudo_without_deploy.rc == 0 and
+                 r.sudo_without_deploy.stdout_lines == ['deploy-file-read=yes', 'remaining-parses=yes'] }}
+          # Exactly these lines: a reading that is missing one, or has a line more, is not judged a pass.
+          - name: SSH takes keys only (no password, no keyboard-interactive, no root)
+            ok: >-
+              {{ (r.password_ssh.stdout_lines | map('trim') | map('lower') | sort | list) ==
+                 ([admin_username | lower, 'root'] |
+                  product(['passwordauthentication no', 'kbdinteractiveauthentication no', 'permitrootlogin no']) |
+                  map('join', ' ') | sort | list) }}
+          - name: Remote Login is on
+            ok: "{{ r.remote_login.rc == 0 }}"
+          - name: "authorized_keys holds the operator's keys, and no other"
+            ok: >-
+              {{ (r.authorized_keys.stdout_lines | map('trim') | reject('equalto', '') | sort | list) ==
+                 (admin_ssh_public_keys | map('trim') | sort | list) }}
+          - name: "the names are {{ mac_computer_name }} and {{ mac_host_name }}"
+            ok: >-
+              {{ r.computer_name.stdout | trim == mac_computer_name and
+                 r.host_name.stdout | trim == mac_host_name and
+                 r.local_host_name.stdout | trim == mac_host_name }}
+          - name: the Mac never sleeps and restarts after a power cut
+            ok: >-
+              {{ (mac_power_settings.items() | map('join', ' ') | list) is subset(
+                   r.power.stdout_lines | map('trim') | map('regex_replace', '^(\S+)\s+(\S+).*$', '\1 \2') | list) }}
+          - name: FileVault is off
+            ok: "{{ 'FileVault is Off' in r.filevault.stdout }}"
+          - name: "macOS is 27, no 27 update is waiting and no install is waiting for its restart"
+            ok: >-
+              {{ r.macos_version.stdout | trim is match('^27\.') and
+                 listing_valid | bool and listing_pending | length == 0 and
+                 r.update_boot.rc == 0 and r.update_boot.stdout | trim != '' and r.update_state.rc == 0 and
+                 (r.update_state.stdout_lines | select('match', '^boot=') | map('regex_replace', '^boot=', '')
+                   | first | default('')) != r.update_boot.stdout | trim }}
+          - name: the Xcode command line tools are installed and compile
+            ok: "{{ r.clt.rc == 0 and r.clt_works.rc == 0 and r.clt_works.stdout | trim == 'compiled' }}"
+          - name: "{{ admin_home }} is closed to other accounts (mode 700)"
+            ok: "{{ r.admin_home_mode.stdout | trim == '700' }}"
+          - name: Homebrew is installed
+            ok: "{{ r.homebrew.rc == 0 }}"
+          - name: devtools is applied
+            ok: "{{ r.devtools.rc == 0 }}"
+          # Each runtime answers from devtools' own install: the first line is where the login shell
+          # found it, which must be devtools' path for it, and the last is what it printed.
+          - name: "{{ admin_username }} runs devtools' Node.js"
+            ok: >-
+              {{ r.admin_node.rc == 0 and (r.admin_node.stdout_lines | first | default('')) == devtools_runtimes.node and
+                 (r.admin_node.stdout_lines | last | default('')) | trim == '2' }}
+          - name: "{{ admin_username }} runs devtools' Python"
+            ok: >-
+              {{ r.admin_python.rc == 0 and (r.admin_python.stdout_lines | first | default('')) == devtools_runtimes.python3 and
+                 (r.admin_python.stdout_lines | last | default('')) | trim == '2' }}
+          - name: "{{ admin_username }} runs devtools' Go"
+            ok: >-
+              {{ r.admin_go.rc == 0 and (r.admin_go.stdout_lines | first | default('')) == devtools_runtimes.go and
+                 (r.admin_go.stdout_lines | last | default('')) is match('go version go') }}
+          - name: Infinitary is installed and its signature holds (not joined to a first mate)
+            ok: "{{ r.infinitary.rc == 0 }}"
+          - name: "the CI accounts {{ ci_accounts | join(' and ') }} are gone, with their homes"
+            ok: "{{ r.ci_accounts.stdout | trim == '' and r.ci_homes.stdout | trim == '' }}"
+          - name: "no start-up item, automatic login or staging folder is left from the CI accounts"
+            ok: >-
+              {{ r.ci_launch_items.stdout | trim == '' and
+                 (r.autologin.stdout | trim) not in ci_accounts and
+                 r.ci_staging.stdout | trim == '' }}
+          - name: "nothing is left under the name from before the rename (mac-runner)"
+            ok: "{{ r.names_before_rename.stdout | trim == '' }}"
+          - name: "automatic login is {{ auto_login_user if auto_login | bool else 'off' }}, and no other account signs in by itself"
+            ok: "{{ r.autologin.stdout | trim == (auto_login_user if auto_login | bool else '') }}"
+          - name: "the stored automatic sign-in password is {{ 'there' if auto_login | bool else 'gone' }}, so the Mac {{ 'signs ' ~ admin_username ~ ' in by itself after a restart' if auto_login | bool else 'asks for a sign-in' }}"
+            ok: "{{ (r.autologin_password_file.stdout | trim == 'root:wheel 600') == (auto_login | bool) }}"
+          - name: "{{ admin_username }}'s screen lock is {{ 'on' if screen_lock_on | bool else 'off' }}, so the desktop opens {{ 'with' if screen_lock_on | bool else 'with no' }} password (the lock delay macOS reads)"
+            ok: "{{ ('screenLock is off' in r.screen_lock.stdout) != (screen_lock_on | bool) }}"
+          - name: "only {{ admin_username }} may use SSH"
+            ok: >-
+              {{ group_states.ssh | bool and r.admin_ssh_member.stdout is match('yes') }}
+          - name: "{{ admin_username }} runs Packer, QEMU, xz and swtpm"
+            ok: "{{ r.admin_tools.rc == 0 }}"
+          - name: Homebrew's tools for backroom's builds are installed (Brewfile satisfied)
+            ok: "{{ r.brew_tools.rc == 0 }}"
+          - name: Tailscale is Homebrew's formula, started at boot by a root LaunchDaemon
+            ok: >-
+              {{ r.tailscale_formula.rc == 0 and 'tailscale' in r.tailscale_formula.stdout and
+                 r.tailscale_plist_owner.stdout | trim == 'root' and
+                 r.tailscale_daemon.rc == 0 and 'state = running' in r.tailscale_daemon.stdout }}
+          - name: "Tailscale is current: Homebrew has no newer formula, and the daemon runs that version"
+            ok: >-
+              {{ r.tailscale_status.rc == 0 and r.tailscale_formula.rc == 0 and
+                 r.tailscale_formula.stdout | trim != '' and
+                 r.tailscale_outdated.stdout | trim == '' and
+                 (r.tailscale_status.stdout | from_json).Version | default('', true) is string and
+                 (r.tailscale_status.stdout | from_json).Version.startswith(r.tailscale_formula.stdout.split()[-1]) }}
+          - name: "the Mac is joined to the tailnet as {{ tailscale_host_name }}, untagged, with no key expiry"
+            ok: >-
+              {{ r.tailscale_status.rc == 0 and
+                 (r.tailscale_status.stdout | from_json).BackendState == 'Running' and
+                 (r.tailscale_status.stdout | from_json).Self.HostName == tailscale_host_name and
+                 ((r.tailscale_status.stdout | from_json).Self.Tags | default([], true) | length) == 0 and
+                 ((r.tailscale_status.stdout | from_json).Self.KeyExpiry | default('', true)) == '' and
+                 ((r.tailscale_status.stdout | from_json).Self.DNSName | default('', true)).startswith(tailscale_host_name ~ '.') }}
+          - name: the daily Tailscale update is installed and loaded
+            ok: "{{ r.tailscale_update_job.rc == 0 and r.tailscale_update_file.stdout | trim == 'root 755' }}"
+          - name: Screen Sharing answers on port 5900
+            ok: "{{ r.screen_port.stdout | trim == 'RFB' }}"
+          - name: macOS lets Screen Sharing read the screen and take clicks
+            ok: "{{ screen_permitted | bool }}"
+          - name: "only {{ admin_username }} may share the screen"
+            ok: >-
+              {{ group_states.screen | bool and
+                 r.admin_screen_member.stdout is match('yes') }}
+
+    # The tailnet address is checked only from a computer on the tailnet, so the item is listed only then.
+    - name: Add the tailnet address check
+      ansible.builtin.set_fact:
+        results: >-
+          {{ results + ([{'name': 'the Mac answers SSH and Screen Sharing at its tailnet address from here',
+                          'ok': tailnet_reach is defined and tailnet_reach.rc == 0}]
+                        if tailnet_check_from_here | bool else []) }}
+
+    - name: Report each check
+      ansible.builtin.debug:
+        msg: "{{ 'PASS' if item.ok | bool else 'FAIL' }} - {{ item.name }}"
+      loop: "{{ results }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Fail when a check failed
+      ansible.builtin.fail:
+        msg: >-
+          {{ results | rejectattr('ok') | list | length }} of {{ results | length }}
+          Mac mini checks failed.
+      when: results | rejectattr('ok') | list | length > 0
