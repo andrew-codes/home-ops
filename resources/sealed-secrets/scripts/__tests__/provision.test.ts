@@ -1,6 +1,7 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { execFile } from "node:child_process"
+import { once } from "node:events"
 import {
   existsSync,
   mkdtempSync,
@@ -9,7 +10,13 @@ import {
   writeFileSync,
 } from "node:fs"
 import { createServer, type Server } from "node:http"
-import type { AddressInfo } from "node:net"
+import {
+  connect,
+  createServer as createTcpServer,
+  type AddressInfo,
+  type Server as TcpServer,
+  type Socket,
+} from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
@@ -29,6 +36,7 @@ const certificateOf = (env: Environment) => `certificate of the ${env} cluster`
 
 let folder: string
 let servers: Record<Environment, Server>
+let refusing: { listener: TcpServer; connection: Socket }
 let clusterReads: Environment[]
 let configurationReads: string[]
 const mockWrites: Record<string, string> = {}
@@ -109,6 +117,20 @@ const startCluster = async (env: Environment) => {
   return server
 }
 
+// An address that refuses connections and that no other program can take: the local
+// port of a connection this file holds open. A free or reserved port could belong
+// to a program that has nothing to do with this test.
+const startRefusing = async () => {
+  const listener = createTcpServer()
+  await once(listener.listen(0, "127.0.0.1"), "listening")
+  const connection = connect(
+    (listener.address() as AddressInfo).port,
+    "127.0.0.1",
+  )
+  await once(connection, "connect")
+  return { listener, connection }
+}
+
 const onePasswordNaming = (env: Environment) =>
   ({
     get: async (name: string) => {
@@ -123,10 +145,13 @@ beforeAll(async () => {
     ci: await startCluster("ci"),
     production: await startCluster("production"),
   }
+  refusing = await startRefusing()
 })
 
 afterAll(() => {
   for (const env of environments) servers[env].close()
+  refusing.connection.destroy()
+  refusing.listener.close()
   rmSync(folder, { recursive: true })
 })
 
@@ -212,8 +237,8 @@ const everyCombination = Object.keys(settings).reduce<string[][]>(
 )
 const clusterStates: Record<string, (env: Environment) => void> = {
   answers: () => {},
-  // Port 1 is reserved, so nothing listens on it.
-  "does not answer": (env) => writeKubeconfig(env, "http://127.0.0.1:1"),
+  "refuses the connection": (env) =>
+    writeKubeconfig(env, `http://127.0.0.1:${refusing.connection.localPort}`),
   "has no kubeconfig": (env) => rmSync(kubeconfigOf(env)),
   "has an empty kubeconfig": (env) => writeFileSync(kubeconfigOf(env), ""),
 }
