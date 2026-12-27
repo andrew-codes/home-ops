@@ -60,8 +60,11 @@ auto_login_user: andrew
 # macOS keeps the automatic sign-in password here. Without it the Mac stops at the login window after a
 # restart, even when the setting names andrew.
 auto_login_password_file: /etc/kcpassword
-# The user at the console: root at the login window, andrew once signed in.
-auto_login_console_command: stat -f%Su /dev/console
+# The program that writes the sign-in file (tasks/auto-login.yml). The tests put a recording wrapper here.
+auto_login_writer: /usr/bin/perl
+# The owner and group macOS expects of the sign-in file.
+auto_login_file_owner: root
+auto_login_file_group: wheel
 ci_launch_dirs:
   - /Library/LaunchDaemons
   - /Library/LaunchAgents

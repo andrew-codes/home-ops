@@ -71,7 +71,7 @@
   "ci_homes": { "out": "" },
   "ci_launch_items": { "out": "" },
   "autologin": { "out": "andrew\n" },
-  "autologin_password_file": { "out": "present\n" },
+  "autologin_password_file": { "out": "root:wheel 600\n" },
   "screen_lock": { "out": "screenLock is off\n" },
   "ci_staging": { "out": "" },
   "names_before_rename": { "out": "" },

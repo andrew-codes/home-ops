@@ -1,7 +1,8 @@
 ---
 # Automatic login for andrew alone: the captain's answer to how the Mac returns after a restart
-# (HOO-981, question 1). macOS keeps the password for it, and sysadminctl checks the password before it
-# writes it. Turned off, the Mac asks for a sign-in again. No other account is ever named.
+# (HOO-981, question 1; HOO-984, the choice to write the sign-in file from the deploy). The deploy writes
+# macOS's stored sign-in file itself (files/kcpassword.pl), so it needs no signed-in session. No other
+# account is ever named.
 - name: Name only the admin user for automatic login
   ansible.builtin.assert:
     that: auto_login_user == admin_username
@@ -15,7 +16,7 @@
   changed_when: false
   check_mode: false
 
-# The setting alone does not sign andrew in: macOS signs in by itself only with the stored password file.
+# The setting alone does not sign andrew in: macOS signs in by itself only with the stored file.
 # A Mac whose setting names andrew but whose file is gone is changed as well.
 - name: Look for the stored automatic sign-in password
   ansible.builtin.stat:
@@ -38,61 +39,49 @@
     quiet: true
   when: auto_login | bool and auto_login_must_change | bool
 
-# sysadminctl writes the sign-in only through a signed-in session: with nobody at the console it logs
-# "Unable to get the SessionAgent endpoint" and stores nothing (the run that found this, HOO-984).
-- name: Look for the user signed in at the console
-  ansible.builtin.command: "{{ auto_login_console_command }}"
-  register: auto_login_console
-  failed_when: false
-  changed_when: false
-  check_mode: false
-  when: auto_login | bool and auto_login_must_change | bool
-
-- name: Require andrew signed in at the console before automatic login changes
-  ansible.builtin.assert:
-    that: (auto_login_console.stdout | default('') | trim) == auto_login_user
-    fail_msg: "Sign in once as {{ auto_login_user }} through Screen Sharing and leave that session open, then deploy again. macOS stores automatic sign-in only from a signed-in session."
-    quiet: true
-  when: auto_login | bool and auto_login_must_change | bool
-
-# sysadminctl takes the password as an argument for this one call, so any process running as andrew can read
-# it in ps while the call runs. The captain chose that over the alternatives (Review of HOO-984); no_log keeps
-# it out of the output.
-- name: Turn on automatic login for {{ auto_login_user }}
+# The password comes on standard input, never as an argument, so no process sees it in ps. The file is written
+# before the setting names andrew, so a setting that names andrew never waits for a file that is not there.
+- name: Store the automatic sign-in password for {{ auto_login_user }}
   ansible.builtin.command:
     argv:
-      - sysadminctl
-      - -autologin
-      - set
-      - -userName
-      - "{{ auto_login_user }}"
-      - -password
-      - "{{ admin_password }}"
+      - "{{ auto_login_writer }}"
+      - "{{ playbook_dir }}/files/kcpassword.pl"
+      - "{{ auto_login_password_file }}"
+      - "{{ auto_login_file_owner }}"
+      - "{{ auto_login_file_group }}"
+    stdin: "{{ admin_password }}"
+    stdin_add_newline: false
   no_log: true
   when: auto_login | bool and auto_login_must_change | bool
 
-# sysadminctl can report success without leaving the password file, which would leave the Mac at the login
-# window after a restart. The deploy checks its own result instead of trusting the exit status.
-- name: Check that the stored automatic sign-in password is there
+- name: Check the stored automatic sign-in password is owned by root and private
   ansible.builtin.stat:
     path: "{{ auto_login_password_file }}"
   register: autologin_password_written
   check_mode: false
   when: auto_login | bool and auto_login_must_change | bool
 
-- name: Require the stored automatic sign-in password after the change
+- name: Require the stored automatic sign-in password, owned as macOS expects and mode 600
   ansible.builtin.assert:
-    that: autologin_password_written.stat.exists
-    fail_msg: >-
-      sysadminctl reported the change, but {{ auto_login_password_file }} is missing, so the Mac would stop at the
-      login window after a restart. Look for the file on the Mac, then deploy again.
+    that:
+      - autologin_password_written.stat.exists
+      - autologin_password_written.stat.mode == '0600'
+      - autologin_password_written.stat.pw_name == auto_login_file_owner
+      - autologin_password_written.stat.gr_name == auto_login_file_group
+    fail_msg: "{{ auto_login_password_file }} is not the stored sign-in file macOS reads (owner, group and mode 600). Look at the file on the Mac, then deploy again."
     quiet: true
   when: auto_login | bool and auto_login_must_change | bool
 
+- name: Set automatic login to {{ auto_login_user }}
+  ansible.builtin.command: defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser {{ auto_login_user | quote }}
+  when: auto_login | bool and auto_login_must_change | bool
+
 - name: Turn off automatic login
-  ansible.builtin.command:
-    argv:
-      - sysadminctl
-      - -autologin
-      - "off"
+  ansible.builtin.command: defaults delete /Library/Preferences/com.apple.loginwindow autoLoginUser
   when: not (auto_login | bool) and (autologin_now.stdout | default('') | trim) == auto_login_user
+
+- name: Remove the stored automatic sign-in password when automatic login is off
+  ansible.builtin.file:
+    path: "{{ auto_login_password_file }}"
+    state: absent
+  when: not (auto_login | bool)

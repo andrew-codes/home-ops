@@ -434,6 +434,18 @@ suite("verify.yml", () => {
     ])
   })
 
+  // Intent: the captain's choice on HOO-984 (write the sign-in file from the deploy): macOS reads the file only
+  // when root owns it and nobody else can read it, so a file that is there with other owners or mode fails too.
+  it("fails when the stored automatic sign-in password is readable by others", () => {
+    const { lines } = verify({
+      ...readings,
+      autologin_password_file: { out: "andrew:staff 644\n" },
+    })
+    expect(failing(lines)).toEqual([
+      "the stored automatic sign-in password is there, so the Mac signs andrew in by itself after a restart",
+    ])
+  })
+
   it("fails while a CI account is still on the Mac", () => {
     const { lines } = verify({ ...readings, ci_accounts: { out: "c4-ci\n" } })
     expect(failing(lines)).toEqual([

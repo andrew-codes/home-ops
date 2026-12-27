@@ -7,50 +7,71 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
+import { tmpdir, userInfo } from "node:os"
 import path from "node:path"
 
-// Intent: the captain's answer to how the Mac returns after a restart (HOO-981, question 1): automatic
-// login for andrew alone, with the admin password, which sysadminctl checks before it writes it. A
-// second deploy changes nothing, and turning automatic login off with the answer "sign in myself" ends
-// it. The captain's words on HOO-984: setting up automatic sign-in belongs in the deploy, and the deploy
-// must not report success while the stored sign-in password file is missing. The real task runs against
-// stand-ins for sysadminctl and defaults that keep the setting in a file.
+// Intent: the captain's answer to how the Mac returns after a restart (HOO-981, question 1), and the captain's
+// choice on HOO-984 to write the sign-in file from the deploy: automatic login for andrew alone, with the
+// password kept in macOS's stored file, owned by root and private. A second deploy changes nothing, and
+// turning automatic login off with the answer "sign in myself" ends it. The deploy must not report success
+// while the stored file is missing. The real encoder (files/kcpassword.pl) runs against a scratch folder; the
+// defaults command is a stand-in that keeps the setting in a file, and the writer is a wrapper that records
+// its arguments and environment before it runs the real encoder.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "autologin-play.yml")
 const hasAnsible =
   spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
+const PASSWORD = "pw-typed-in-test"
+
+// The XOR key macOS uses for /etc/kcpassword, typed here from the published scheme. The expected bytes are
+// built from it, not from the encoder under test.
+const KEY = [0x7d, 0x89, 0x52, 0x23, 0xd2, 0xbc, 0xdd, 0xea, 0xa3, 0xb9, 0x1f]
+const expectedSignInFile = (password: string): Buffer => {
+  const size = (Math.floor(password.length / 12) + 1) * 12
+  const bytes = Buffer.alloc(size)
+  for (let i = 0; i < size; i++) {
+    const plain = i < password.length ? password.charCodeAt(i) : 0
+    bytes[i] = plain ^ KEY[i % KEY.length]
+  }
+  return bytes
+}
+
 const standIn = {
   defaults: `#!/bin/bash
 echo "defaults $*" >> "$STATE/calls"
 [ "$2" = "/Library/Preferences/com.apple.loginwindow" ] || exit 1
-[ -f "$STATE/autologin" ] && cat "$STATE/autologin" && exit 0
-exit 1
-`,
-  // macOS writes the sign-in password file with the setting; WRITES_PASSWORD_FILE=no makes the stand-in report
-  // success without it, the gap the deploy must catch.
-  sysadminctl: `#!/bin/bash
-echo "sysadminctl $1 $2 $3" >> "$STATE/calls"
-case "$2" in
-  set)
-    echo "$4" > "$STATE/autologin"
-    [ "$WRITES_PASSWORD_FILE" = "no" ] || touch "$STATE/kcpassword"
-    ;;
-  off) rm -f "$STATE/autologin" "$STATE/kcpassword" ;;
+case "$1" in
+  read) [ -f "$STATE/autologin" ] && cat "$STATE/autologin" && exit 0; exit 1 ;;
+  write) echo "$4" > "$STATE/autologin" ;;
+  delete) rm -f "$STATE/autologin" ;;
   *) exit 1 ;;
 esac
 `,
+  // The wrapper records what the writer was given: its arguments, and whether the password is in its
+  // environment. WRITES_FILE=no makes it stop before writing, the gap the deploy must catch.
+  writer: `#!/bin/bash
+echo "writer $*" >> "$STATE/calls"
+echo "writer-env-holds-password $(env | grep -c pw-typed-in-test)" >> "$STATE/calls"
+[ "$WRITES_FILE" = "no" ] && exit 0
+exec /usr/bin/perl "$@"
+`,
 }
 
-// The file the stand-in writes is the one the task checks: the play names it through auto_login_password_file.
+const groupName = (() => {
+  const result = spawnSync("id", ["-gn"], { encoding: "utf8" })
+  return result.stdout.trim()
+})()
+
+// The file the writer makes is the one the task checks: the play names it through auto_login_password_file.
 const withLogin = (
   extra: Record<string, unknown>,
   stored: string | undefined,
   use: (run: () => { rc: number; output: string }, state: string) => void,
-  setup: { passwordFile?: boolean; sysadminWritesFile?: boolean } = {},
+  setup: { passwordFile?: boolean; writesFile?: boolean } = {},
 ) => {
   const root = mkdtempSync(path.join(tmpdir(), "auto-login-test-"))
   try {
@@ -81,7 +102,9 @@ const withLogin = (
           JSON.stringify({
             admin_username: "andrew",
             auto_login_password_file: path.join(state, "kcpassword"),
-            auto_login_console_command: "echo andrew",
+            auto_login_writer: path.join(bin, "writer"),
+            auto_login_file_owner: userInfo().username,
+            auto_login_file_group: groupName,
             ...extra,
           }),
           path.join(copy, "play.yml"),
@@ -92,8 +115,7 @@ const withLogin = (
             ...process.env,
             PATH: `${bin}:${process.env.PATH}`,
             STATE: state,
-            WRITES_PASSWORD_FILE:
-              setup.sysadminWritesFile === false ? "no" : "yes",
+            WRITES_FILE: setup.writesFile === false ? "no" : "yes",
             HOME: root,
             ANSIBLE_NOCOLOR: "1",
             ANSIBLE_LOCAL_TEMP: path.join(root, "lt"),
@@ -111,12 +133,17 @@ const withLogin = (
   }
 }
 
+const callsOf = (state: string) =>
+  existsSync(path.join(state, "calls"))
+    ? readFileSync(path.join(state, "calls"), "utf8")
+    : ""
+
 jest.setTimeout(120_000)
 const suite = hasAnsible ? describe : describe.skip
 suite("automatic login for andrew", () => {
-  it("turns it on for andrew with the admin password, and changes nothing on a second deploy", () => {
+  it("writes the sign-in file for andrew with the encoded password, mode 600, and a second deploy changes nothing", () => {
     withLogin(
-      { auto_login: true, admin_password: "pw-typed-in-test" },
+      { auto_login: true, admin_password: PASSWORD },
       undefined,
       (run, state) => {
         const first = run()
@@ -124,9 +151,48 @@ suite("automatic login for andrew", () => {
         expect(readFileSync(path.join(state, "autologin"), "utf8").trim()).toBe(
           "andrew",
         )
+        const file = path.join(state, "kcpassword")
+        expect(readFileSync(file).equals(expectedSignInFile(PASSWORD))).toBe(true)
+        expect(statSync(file).mode & 0o777).toBe(0o600)
         const second = run()
         expect(second.rc).toBe(0)
         expect(second.output).toMatch(/changed=0/)
+        expect(callsOf(state).match(/^writer /gm)).toHaveLength(1)
+      },
+    )
+  })
+
+  // Intent: the captain's choice on HOO-984: macOS reads a password it expects in whole blocks of twelve bytes,
+  // so a twelve-byte password gets a block of zero bytes after it, and the decoder finds the end there.
+  it("pads a password of exactly twelve bytes with a whole block of zero bytes", () => {
+    const twelve = "twelve-chars"
+    expect(twelve).toHaveLength(12)
+    withLogin(
+      { auto_login: true, admin_password: twelve },
+      undefined,
+      (run, state) => {
+        expect(run().rc).toBe(0)
+        const bytes = readFileSync(path.join(state, "kcpassword"))
+        expect(bytes).toHaveLength(24)
+        expect(bytes.equals(expectedSignInFile(twelve))).toBe(true)
+      },
+    )
+  })
+
+  // Intent: the captain's choice on HOO-984 (the file holds the password, readable by root): the password must
+  // never reach a command line or the environment of the writer, and the deploy's output must not print it.
+  it("keeps the admin password off the writer's arguments, its environment and the deploy's output", () => {
+    withLogin(
+      { auto_login: true, admin_password: PASSWORD },
+      undefined,
+      (run, state) => {
+        const result = run()
+        expect(result.rc).toBe(0)
+        const calls = callsOf(state)
+        expect(calls).toMatch(/^writer .*kcpassword\.pl /m)
+        expect(calls).toMatch(/writer-env-holds-password 0/)
+        expect(calls).not.toContain(PASSWORD)
+        expect(result.output).not.toContain(PASSWORD)
       },
     )
   })
@@ -156,25 +222,21 @@ suite("automatic login for andrew", () => {
     withLogin({ auto_login: true }, "andrew", (run, state) => {
       const result = run()
       expect(result.rc).toBe(0)
-      expect(readFileSync(path.join(state, "calls"), "utf8")).not.toMatch(
-        /sysadminctl/,
-      )
+      expect(callsOf(state)).not.toMatch(/^writer /m)
     })
   })
 
   // Intent: the captain's words on HOO-984 (the sign-in did not return after a restart because the password
   // file was missing while the setting named andrew): a deploy repairs that and changes nothing else.
-  it("writes the sign-in password again when the setting names andrew but the file is gone", () => {
+  it("writes the sign-in file again when the setting names andrew but the file is gone", () => {
     withLogin(
-      { auto_login: true, admin_password: "pw-typed-in-test" },
+      { auto_login: true, admin_password: PASSWORD },
       "andrew",
       (run, state) => {
         const result = run()
         expect(result.rc).toBe(0)
-        expect(existsSync(path.join(state, "kcpassword"))).toBe(true)
-        expect(readFileSync(path.join(state, "calls"), "utf8")).toMatch(
-          /sysadminctl -autologin set/,
-        )
+        expect(readFileSync(path.join(state, "kcpassword")).equals(expectedSignInFile(PASSWORD))).toBe(true)
+        expect(callsOf(state)).toMatch(/^writer /m)
       },
       { passwordFile: false },
     )
@@ -194,46 +256,26 @@ suite("automatic login for andrew", () => {
     )
   })
 
-  // Intent: the captain's words on HOO-984: when nobody is signed in, the step stops with a plain message
-  // to sign in once first, instead of reporting a change that macOS does not keep.
-  it("stops with a message to sign in first while nobody is signed in, and writes nothing", () => {
+  // Intent: the captain's words on HOO-984: the deploy must not report success while the stored file is missing.
+  it("fails the deploy when the writer leaves no sign-in file, and sets nothing", () => {
     withLogin(
-      {
-        auto_login: true,
-        admin_password: "pw-typed-in-test",
-        auto_login_console_command: "echo root",
-      },
+      { auto_login: true, admin_password: PASSWORD },
       undefined,
       (run, state) => {
         const result = run()
         expect(result.rc).not.toBe(0)
-        expect(result.output).toMatch(/Sign in once as andrew through Screen Sharing/)
-        const calls = existsSync(path.join(state, "calls"))
-          ? readFileSync(path.join(state, "calls"), "utf8")
-          : ""
-        expect(calls).not.toMatch(/sysadminctl/)
+        expect(result.output).toMatch(/is not the stored sign-in file macOS reads/)
+        expect(existsSync(path.join(state, "autologin"))).toBe(false)
       },
+      { writesFile: false },
     )
   })
 
-  it("fails the deploy when sysadminctl reports the change but leaves no password file", () => {
-    withLogin(
-      { auto_login: true, admin_password: "pw-typed-in-test" },
-      undefined,
-      (run) => {
-        const result = run()
-        expect(result.rc).not.toBe(0)
-        expect(result.output).toMatch(/sysadminctl reported the change, but .* is missing/)
-      },
-      { sysadminWritesFile: false },
-    )
-  })
-
-  it("turns automatic login off when the captain's answer is to sign in", () => {
+  it("turns automatic login off, and removes the sign-in file, when the captain's answer is to sign in", () => {
     withLogin({ auto_login: false }, "andrew", (run, state) => {
       const result = run()
       expect(result.rc).toBe(0)
       expect(existsSync(path.join(state, "autologin"))).toBe(false)
-    })
+    }, { passwordFile: true })
   })
 })
