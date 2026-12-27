@@ -54,7 +54,7 @@ esac
   // The wrapper records what the writer was given: its arguments, and whether the password is in its
   // environment. WRITES_FILE=no makes it stop before writing, the gap the deploy must catch.
   writer: `#!/bin/bash
-echo "writer $*" >> "$STATE/calls"
+echo "writer file=$3 owner=$4 group=$5" >> "$STATE/calls"
 echo "writer-env-holds-password $(env | grep -c pw-typed-in-test)" >> "$STATE/calls"
 [ "$WRITES_FILE" = "no" ] && exit 0
 exec /usr/bin/perl "$@"
@@ -71,7 +71,12 @@ const withLogin = (
   extra: Record<string, unknown>,
   stored: string | undefined,
   use: (run: () => { rc: number; output: string }, state: string) => void,
-  setup: { passwordFile?: boolean; writesFile?: boolean } = {},
+  setup: {
+    passwordFile?: boolean
+    writesFile?: boolean
+    fileContent?: Buffer
+    fileMode?: number
+  } = {},
 ) => {
   const root = mkdtempSync(path.join(tmpdir(), "auto-login-test-"))
   try {
@@ -81,8 +86,12 @@ const withLogin = (
     mkdirSync(bin)
     if (stored !== undefined)
       writeFileSync(path.join(state, "autologin"), `${stored}\n`)
-    if (setup.passwordFile ?? stored !== undefined)
+    if (setup.fileContent !== undefined)
+      writeFileSync(path.join(state, "kcpassword"), setup.fileContent)
+    else if (setup.passwordFile ?? stored !== undefined)
       writeFileSync(path.join(state, "kcpassword"), "")
+    if (setup.fileMode !== undefined)
+      chmodSync(path.join(state, "kcpassword"), setup.fileMode)
     for (const [name, body] of Object.entries(standIn)) {
       writeFileSync(path.join(bin, name), body)
       chmodSync(path.join(bin, name), 0o755)
@@ -157,7 +166,6 @@ suite("automatic login for andrew", () => {
         const second = run()
         expect(second.rc).toBe(0)
         expect(second.output).toMatch(/changed=0/)
-        expect(callsOf(state).match(/^writer /gm)).toHaveLength(1)
       },
     )
   })
@@ -189,11 +197,65 @@ suite("automatic login for andrew", () => {
         const result = run()
         expect(result.rc).toBe(0)
         const calls = callsOf(state)
-        expect(calls).toMatch(/^writer .*kcpassword\.pl /m)
+        expect(calls).toMatch(/^writer file=/m)
         expect(calls).toMatch(/writer-env-holds-password 0/)
         expect(calls).not.toContain(PASSWORD)
         expect(result.output).not.toContain(PASSWORD)
       },
+    )
+  })
+
+  // Intent: the review of HOO-999 on beca6dc03: the Mac has no copy of the checkout, so the writer must get the
+  // program text from the controller, never a path into the deployment folder that exists only here.
+  it("gives the writer the program text, not a file from the deployment folder", () => {
+    withLogin(
+      { auto_login: true, admin_password: PASSWORD },
+      undefined,
+      (run, state) => {
+        expect(run().rc).toBe(0)
+        const calls = callsOf(state)
+        expect(calls).toMatch(/^writer file=/m)
+        expect(calls).not.toMatch(/kcpassword\.pl/)
+        expect(calls).not.toMatch(/deployment/)
+      },
+    )
+  })
+
+  // Intent: the review of HOO-999 on beca6dc03: a password that changed must reach the Mac; the file is replaced
+  // only when its bytes differ, so the restart signs in with the password the deploy was given.
+  it("replaces a stored sign-in file that holds another password, and reports the change", () => {
+    withLogin(
+      { auto_login: true, admin_password: PASSWORD },
+      "andrew",
+      (run, state) => {
+        const result = run()
+        expect(result.rc).toBe(0)
+        expect(result.output).toMatch(/changed=1/)
+        const file = path.join(state, "kcpassword")
+        expect(readFileSync(file).equals(expectedSignInFile(PASSWORD))).toBe(true)
+        expect(statSync(file).mode & 0o777).toBe(0o600)
+      },
+      { fileContent: expectedSignInFile("an-older-password") },
+    )
+  })
+
+  // Intent: the review of HOO-999 on beca6dc03: a file left readable by others must never be written in place,
+  // since writing in place keeps its mode and the new password would be readable until a chmod.
+  it("replaces a sign-in file left readable by others with a new private file, never in place", () => {
+    withLogin(
+      { auto_login: true, admin_password: PASSWORD },
+      "andrew",
+      (run, state) => {
+        const file = path.join(state, "kcpassword")
+        const before = statSync(file).ino
+        const result = run()
+        expect(result.rc).toBe(0)
+        const after = statSync(file)
+        expect(after.ino).not.toBe(before)
+        expect(after.mode & 0o777).toBe(0o600)
+        expect(readFileSync(file).equals(expectedSignInFile(PASSWORD))).toBe(true)
+      },
+      { fileContent: expectedSignInFile(PASSWORD), fileMode: 0o644 },
     )
   })
 
@@ -276,6 +338,7 @@ suite("automatic login for andrew", () => {
       const result = run()
       expect(result.rc).toBe(0)
       expect(existsSync(path.join(state, "autologin"))).toBe(false)
+      expect(existsSync(path.join(state, "kcpassword"))).toBe(false)
     }, { passwordFile: true })
   })
 })
