@@ -146,8 +146,8 @@ jobs:
       - name: Run resource-windows-ci tests
         run: yarn nx run resource-windows-ci:test
 
-  mac_runner:
-    name: Tests - mac-runner
+  mac_mini:
+    name: Tests - mac-mini
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -156,8 +156,8 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
       - uses: ./.github/actions/test-node-setup
-      - name: Run mac-runner tests
-        run: yarn nx run mac-runner:test
+      - name: Run mac-mini tests
+        run: yarn nx run mac-mini:test
 
   other_1:
     name: Tests - remaining projects (part 1 of 2)
@@ -239,7 +239,7 @@ jobs:
   verify:
     name: All test jobs succeeded
     if: always()
-    needs: [firstmate_vm_1, firstmate_vm_2, firstmate_vm_3, firstmate_vm_4, pve_1, pve_2, pve_3, pve_4, windows_ci, mac_runner, other_1, other_2]
+    needs: [firstmate_vm_1, firstmate_vm_2, firstmate_vm_3, firstmate_vm_4, pve_1, pve_2, pve_3, pve_4, windows_ci, mac_mini, other_1, other_2]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every test job succeeded

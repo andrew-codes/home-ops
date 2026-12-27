@@ -171,7 +171,7 @@ else:
         expected = [["python3", "tests/ci_parts.py", "--part", str(i), "--parts", "4", "--processes", "4"] for i in range(4)]
         expected += [["yarn", "nx", "run", f"pve:test:ci-part-{i}"] for i in range(1, 4)]
         expected += [["yarn", "nx", "run-many", "--target=test", "--parallel", "--projects=pve,windows-dev", "--configuration=ci-part-4"],
-                     ["yarn", "nx", "run", "resource-windows-ci:test"], ["yarn", "nx", "run", "mac-runner:test"],
+                     ["yarn", "nx", "run", "resource-windows-ci:test"], ["yarn", "nx", "run", "mac-mini:test"],
                      ["yarn", "nx", "run", "firstmate-vm:test/not-python"]]
         remaining = calls.copy()
         for call in expected:

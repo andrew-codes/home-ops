@@ -18,7 +18,7 @@ PVE_PARTS = (
     ("test_cluster_join.py", "test_pve_cluster.py", "test_join_order.py", "test_join_order_spec.py", "test_reach_order_spec.py"),
     ("test_gpu_inspect.py", "test_playbook_tasks.py", "test_pve_host.py", "test_pve_host_coverage.py", "test_pve_host_network.py", "test_pve_lxc_cgroup.py", "test_pve_nodes.py", "test_pve_storage_nic.py", "test_pve_trim.py"),
 )
-DEDICATED = {"firstmate-vm", "pve", "windows-dev", "resource-windows-ci", "mac-runner"}
+DEDICATED = {"firstmate-vm", "pve", "windows-dev", "resource-windows-ci", "mac-mini"}
 
 
 def pve_parts(files, parts=PVE_PARTS):

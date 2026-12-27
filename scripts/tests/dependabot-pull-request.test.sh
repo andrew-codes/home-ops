@@ -69,7 +69,7 @@ check "Verify PR - Tests fails unless the tests job succeeded" "success" \
   '.jobs.run_tests.steps[0] | select(.run == "[ \"$TESTS\" = success ]") | .env.TESTS | select(. == "${{ needs.tests.result }}") | "success"'
 check "the only job in tests.yml with an if is the last one, and its if is always()" "verify always()" \
   '[.jobs | to_entries[] | select(.value | has("if")) | "\(.key) \(.value.if)"] | join(",")' tests_json
-check "the final gate waits for each of the twelve test parts" "firstmate_vm_1 firstmate_vm_2 firstmate_vm_3 firstmate_vm_4 mac_runner other_1 other_2 pve_1 pve_2 pve_3 pve_4 windows_ci" \
+check "the final gate waits for each of the twelve test parts" "firstmate_vm_1 firstmate_vm_2 firstmate_vm_3 firstmate_vm_4 mac_mini other_1 other_2 pve_1 pve_2 pve_3 pve_4 windows_ci" \
   '[.jobs.verify.needs[]] | sort | join(" ")' tests_json
 check "the final gate waits for every job in the reusable workflow" "true" \
   '([.jobs | keys[] | select(. != "verify")] | sort) == (.jobs.verify.needs | sort)' tests_json
