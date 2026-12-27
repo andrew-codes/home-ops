@@ -399,6 +399,7 @@ record=/fixture/.ssh/pihole-phone-ssh.item
 have_item() {
   printf '%s' "$made" > /fixture/setup-list
   printf 'madeitem %s\n' "$(cut -d' ' -f1,2 /fixture/test-key.pub)" > "$record"
+  chmod 600 "$record"
 }
 cases=0
 for item in none made; do
@@ -431,6 +432,11 @@ for item in none made; do
     -) if grep -q '^ROLLBACK=' /fixture/setup-receipt; then exit 1; fi;;
     esac
     if [ "$appended" = yes ]; then key_installed; else no_key; fi
+    # A record holds the item and its public half, or does not exist.
+    if [ "$item" = made ] || { [ "$fault" != login ] && [ "$fault" != create ] && [ "$fault" != public-read ]; }; then
+      [ "$(cat "$record")" = "madeitem $(cut -d' ' -f1,2 /fixture/test-key.pub)" ]
+      [ "$(stat -c %a "$record")" = 600 ]
+    else [ ! -e "$record" ]; fi
     cases=$((cases + 1))
   done
 done
@@ -462,12 +468,15 @@ fresh
 run_setup TOKEN_READ command-failed
 rm /fixture/token-denied /fixture/admin-signed /fixture/setup-order
 printf '%s' "$made" > /fixture/setup-list
-[ "$(stat -c %a "$record")" = 600 ]
+touch -d '2000-01-01' "$record"
+written="$(stat -c '%i %Y' "$record")"
 run_setup OK none
+[ "$(stat -c '%i %Y' "$record")" = "$written" ]
 order 'login token-read install read-back '
 key_installed
 printf 'Simulated bootstrap: a rerun reuses the recorded item without creating another\n'
-for stale in '' "otheritem $(cut -d' ' -f1,2 /fixture/test-key.pub)"; do
+# No record, another item's, and one without the public half.
+for stale in '' "otheritem $(cut -d' ' -f1,2 /fixture/test-key.pub)" madeitem; do
   fresh
   printf '%s' "$made" > /fixture/setup-list
   [ -z "$stale" ] || printf '%s\n' "$stale" > "$record"
@@ -482,6 +491,15 @@ run_setup PUBLIC_KEY_READ check-failed
 order 'login '
 no_key
 printf 'Simulated bootstrap: an item this setup did not record, or with another public half, is refused\n'
+for list in '[{"id":"madeitem","title":"renamed","category":"SSH_KEY"}]' '[]'; do
+  fresh
+  have_item
+  printf '%s' "$list" > /fixture/setup-list
+  run_setup INPUTS check-failed
+  order ''
+  no_key
+done
+printf 'Simulated bootstrap: a renamed or missing recorded item is never followed by a second one\n'
 for list in '[{"title":"pihole-phone-ssh"}]' '[{"title":"pihole-phone-ssh","category":"LOGIN"}]' \
   '[{"id":"madeitem","title":"pihole-phone-ssh","category":"SSH_KEY"},{"id":"madeitem","title":"pihole-phone-ssh","category":"SSH_KEY"}]'; do
   fresh

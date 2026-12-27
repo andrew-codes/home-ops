@@ -129,19 +129,19 @@ def main():
         listing = json.loads(op('item', 'list', '--vault', 'home-ops', '--format=json'))
         if not isinstance(listing, list):
             raise ValueError()
-        # An earlier run that stopped after creating the item leaves it. A rerun continues only with the item
-        # this computer recorded creating, since a title and type do not show who made one.
+        # A run that stopped late leaves the item. A rerun continues only with the item and public half this
+        # computer recorded at creation, since a title and type do not show who made one.
         existing = [item for item in listing if item.get('title') == TITLE]
         record = Path(env['HOME']) / '.ssh/pihole-phone-ssh.item'
-        recorded = record.read_text().split() if existing and record.exists() else []
-        if existing and (len(existing) > 1 or existing[0].get('category') != 'SSH_KEY'
-                         or recorded[:1] != [existing[0].get('id')]):
+        recorded = record.read_text().split() if os.path.lexists(record) else None
+        if recorded is None:
+            if existing:
+                raise ValueError()
+        # A recorded item that was renamed or removed is refused too, so that no second one is made.
+        elif (len(recorded) != 3 or len(existing) != 1 or existing[0].get('category') != 'SSH_KEY'
+              or existing[0].get('id') != recorded[0]):
             raise ValueError()
         item_id = recorded[0] if recorded else None
-        def remember(*words):
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
-            with os.fdopen(os.open(record, flags, 0o600), 'w') as out:
-                out.write(' '.join(words) + '\n')
         stage = 'HOST_KEY'
         known = str(Path(env['HOME']) / '.ssh/known_hosts')
         entries = run(['/usr/bin/ssh-keygen', '-F', host, '-f', known]).decode().splitlines()
@@ -156,7 +156,7 @@ def main():
         if len(host_keys) != 1 or host_keys & revoked:
             raise ValueError()
         host_key = next(iter(host_keys))
-        if existing:
+        if recorded:
             stage = 'ITEM_CHECK'
             if tuple(key_parts(op('read', f'op://home-ops/{item_id}/host-key').decode())) != host_key:
                 raise ValueError()
@@ -186,7 +186,7 @@ def main():
                    '-o', f'IdentityAgent="{agent}"', f'root@{host}']
             stage = 'ADMIN_LOGIN'
             run(ssh + ['true'])
-            if not existing:
+            if not recorded:
                 stage = 'ITEM_CREATE'
                 created = op('item', 'create', '--vault', 'home-ops', '--category', 'SSH Key', '--title', TITLE,
                              '--ssh-generate-key', 'ed25519', f'host-key[text]={host_key[0]} {host_key[1]}',
@@ -195,12 +195,16 @@ def main():
                 del created
                 if not re.fullmatch(r'[a-z0-9]+', item_id):
                     raise ValueError()
-                remember(item_id)
             stage = 'PUBLIC_KEY_READ'
             public = key_parts(op('read', f'op://home-ops/{item_id}/public key').decode())
-            if public[0] != 'ssh-ed25519' or (recorded[1:] and recorded[1:] != public):
+            if public[0] != 'ssh-ed25519' or (recorded and recorded[1:] != public):
                 raise ValueError()
-            remember(item_id, *public)
+            if not recorded:
+                # Renamed into place, so a record is either whole or absent. A matched one is never rewritten.
+                fd_record, staged = tempfile.mkstemp(dir=record.parent)
+                with os.fdopen(fd_record, 'w') as out:
+                    out.write(f'{item_id} {public[0]} {public[1]}\n')
+                os.replace(staged, record)
             stage = 'TOKEN_READ'
             token_env = {'HOME': temp, 'PATH': '/usr/bin:/bin', 'OP_SERVICE_ACCOUNT_TOKEN': token,
                          'OP_BIOMETRIC_UNLOCK_ENABLED': 'false', 'OP_CACHE': 'false'}

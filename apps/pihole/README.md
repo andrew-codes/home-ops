@@ -399,11 +399,15 @@ The receipt then has one of:
 - `ROLLBACK=none-added`: the line was there before this run, so it is kept.
 
 A failure after `ITEM_CREATE` can leave the `pihole-phone-ssh` item. When the
-setup creates the item, it records the item ID and then the public key in
-`~/.ssh/pihole-phone-ssh.item`. The next run uses that item and does not create
-another. It stops at `INPUTS`, `ITEM_CHECK` or `PUBLIC_KEY_READ`, without
-changing the item, when there is no record or the item does not match it. In that
-case, delete the leftover item in 1Password and run the setup again.
+setup creates the item and reads its public key, it records the item ID and that
+key in `~/.ssh/pihole-phone-ssh.item`. The next run uses that item and does not
+create another. It stops at `INPUTS`, `ITEM_CHECK` or `PUBLIC_KEY_READ`, without
+changing anything, when the item and the record do not match. That includes an
+item with no complete record, and a recorded item that was renamed or removed.
+
+When it stops this way, do not delete or rename anything. Inspect the item and
+the record first, and have it confirmed which run made the item. Removing the
+item or the record needs its own approval.
 
 To roll back, remove only the dedicated authorized key and its 1Password item.
 If token exposure is suspected, revoke the service account. Ending an
