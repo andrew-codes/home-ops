@@ -6,6 +6,7 @@ import backup from "../backup"
 import deploy from "../deploy"
 import deployUpgrade from "../deploy-upgrade"
 import iscsi from "../iscsi"
+import iscsiThroughput from "../iscsi-throughput"
 import iscsiVerify from "../iscsi-verify"
 import kernelLimits from "../kernel-limits"
 import kernelLimitsVerify from "../kernel-limits-verify"
@@ -105,6 +106,7 @@ describe("k8s scripts read configuration values as strings", () => {
     ["deploy", deploy],
     ["iscsi", iscsi],
     ["iscsi-verify", iscsiVerify],
+    ["iscsi-throughput", iscsiThroughput],
     ["kernel-limits", kernelLimits],
     ["kernel-limits-verify", kernelLimitsVerify],
   ])("%s runs its playbook against the k8s/ip host", async (_name, script) => {
@@ -249,7 +251,11 @@ describe("provision with the state of the old LXC container", () => {
 describe("provision and the state of the running VM", () => {
   it.each([
     ["holds the VM", "pve-next/qemu/120144", true],
-    ["holds the VM after its move to pve-node-2", "pve-node-2/qemu/120144", true],
+    [
+      "holds the VM after its move to pve-node-2",
+      "pve-node-2/qemu/120144",
+      true,
+    ],
     ["holds another guest", "pve-next/qemu/100", false],
   ])(
     "tells the prepare playbook when the state %s",
@@ -311,6 +317,7 @@ describe("k8s scripts fail fast on a missing configuration value", () => {
     ["deploy", deploy, "k8s/pod-network-cidr"],
     ["iscsi", iscsi, "k8s/ip"],
     ["iscsi-verify", iscsiVerify, "k8s/ip"],
+    ["iscsi-throughput", iscsiThroughput, "k8s/ip"],
     ["iscsi-verify", iscsiVerify, "truenas/ip"],
     ["kernel-limits", kernelLimits, "k8s/ip"],
     ["kernel-limits-verify", kernelLimitsVerify, "k8s/ip"],

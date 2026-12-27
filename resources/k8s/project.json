@@ -66,6 +66,13 @@
         "module": "scripts/iscsi-verify.ts"
       }
     },
+    "iscsi/throughput": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/iscsi-throughput.ts"
+      }
+    },
     "kernel-limits": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -154,6 +161,7 @@
           "ansible-playbook --syntax-check src/deployment/deploy.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/iscsi.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/verify-iscsi.yml </dev/null",
+          "ansible-playbook --syntax-check src/deployment/playbooks/iscsi-throughput.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/kernel-limits.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/verify-kernel-limits.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/storage-network.yml </dev/null",
@@ -176,9 +184,7 @@
         "{workspaceRoot}/deployments/**/*",
         "{workspaceRoot}/clusters/**/*"
       ],
-      "outputs": [
-        "{projectRoot}/.test-runs/unit"
-      ],
+      "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "command": "jest",
         "cwd": "{projectRoot}"

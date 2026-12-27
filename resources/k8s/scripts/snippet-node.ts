@@ -12,7 +12,7 @@ import { provisionDir } from "./vm"
  * Writes k8s-main's cloud-init snippet on pve-node-2, the node that takes the VM, so the
  * move's check that the snippet is on the target passes. It writes only the snippet (and
  * enables snippets on the node's local storage), with the same keys `provision` writes on
- * pve-next. The VM is not created or moved here.
+ * the VM's node. The VM is not created or moved here.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,

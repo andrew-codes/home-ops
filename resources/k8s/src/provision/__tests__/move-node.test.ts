@@ -157,8 +157,6 @@ sys.stderr.write("stand-in has no answer for %s %s\\n" % (name, " ".join(args)))
 sys.exit(2)
 `
 
-const DAY = 1_000_000
-
 type Cluster = {
   vm_node: string
   vm_status: string
@@ -188,7 +186,8 @@ type Cluster = {
 const GIB = 1024 ** 3
 
 // The CPU flags both nodes report in /proc/cpuinfo: x86-64-v3's set, and the same set without avx2.
-const SHARED_FLAGS = "fpu sse sse2 ssse3 sse4_1 sse4_2 popcnt cx16 movbe aes xsave avx f16c fma abm avx2 bmi1 bmi2 rdrand rdseed"
+const SHARED_FLAGS =
+  "fpu sse sse2 ssse3 sse4_1 sse4_2 popcnt cx16 movbe aes xsave avx f16c fma abm avx2 bmi1 bmi2 rdrand rdseed"
 const NO_AVX2 = SHARED_FLAGS.replace(" avx2", "")
 
 // Like the real cluster on the day of the move: k8s-main on pve-next with a fresh readable
@@ -206,7 +205,13 @@ const healthy = (now: number): Cluster => ({
   target_snippet: "same",
   target_pool_avail: 3000 * GIB,
   quorate: true,
-  backups: [{ volid: "pbs-nas:backup/vm/120144/fresh", ctime: now - 600, readable: true }],
+  backups: [
+    {
+      volid: "pbs-nas:backup/vm/120144/fresh",
+      ctime: now - 600,
+      readable: true,
+    },
+  ],
   vzdump_readable: true,
   // The VM after its restart: the shared CPU type. Tests that need the host type set it.
   cpu: "x86-64-v3",
@@ -221,7 +226,12 @@ const healthy = (now: number): Cluster => ({
 
 const SNIPPET = "name: k8s-main\nusers: []\n"
 
-type Run = { status: number | null; output: string; calls: string[][]; state: Cluster }
+type Run = {
+  status: number | null
+  output: string
+  calls: string[][]
+  state: Cluster
+}
 
 const run = (
   mode: "plan" | "backup" | "restart" | "move" | "offline",
@@ -234,15 +244,30 @@ const run = (
   tmpDirs.push(dir)
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin)
-  for (const name of ["qm", "pvesh", "pvesm", "pvecm", "lvs", "vzdump", "ssh", "scp"]) {
+  for (const name of [
+    "qm",
+    "pvesh",
+    "pvesm",
+    "pvecm",
+    "lvs",
+    "vzdump",
+    "ssh",
+    "scp",
+  ]) {
     fs.writeFileSync(path.join(bin, name), standin, { mode: 0o755 })
   }
   const storage = path.join(dir, "vz")
   fs.mkdirSync(path.join(storage, "snippets"), { recursive: true })
-  fs.writeFileSync(path.join(storage, "snippets", "k8s-main-user.yaml"), SNIPPET)
+  fs.writeFileSync(
+    path.join(storage, "snippets", "k8s-main-user.yaml"),
+    SNIPPET,
+  )
   // The play compares the source checksum with the target's, so the target holds the copy's hash.
   if (state.target_snippet === "same") {
-    state.target_snippet = crypto.createHash("sha256").update(SNIPPET).digest("hex")
+    state.target_snippet = crypto
+      .createHash("sha256")
+      .update(SNIPPET)
+      .digest("hex")
   }
   const statePath = path.join(dir, "state.json")
   fs.writeFileSync(statePath, JSON.stringify(state))
@@ -250,13 +275,19 @@ const run = (
   fs.writeFileSync(log, "")
   const result = spawnSync(
     "ansible-playbook",
-    ["-i", "localhost,", playbook, "-e", JSON.stringify({
-      move_mode: mode,
-      ansible_connection: "local",
-      ansible_become: false,
-      start_delay_seconds: 0,
-      start_retries: 1,
-    })],
+    [
+      "-i",
+      "localhost,",
+      playbook,
+      "-e",
+      JSON.stringify({
+        move_mode: mode,
+        ansible_connection: "local",
+        ansible_become: false,
+        start_delay_seconds: 0,
+        start_retries: 1,
+      }),
+    ],
     {
       encoding: "utf8",
       env: {
@@ -269,7 +300,10 @@ const run = (
       },
     },
   )
-  if (process.env.MOVE_DEBUG) console.log(`DEBUG status=${result.status}\n${result.stdout}${result.stderr}`)
+  if (process.env.MOVE_DEBUG)
+    console.log(
+      `DEBUG status=${result.status}\n${result.stdout}${result.stderr}`,
+    )
   const calls = fs
     .readFileSync(log, "utf8")
     .split("\n")
@@ -284,10 +318,12 @@ const run = (
 }
 
 const changed = (calls: string[][]) =>
-  calls.filter(([name, ...args]) =>
-    (name === "qm" && ["shutdown", "migrate", "set", "start"].includes(args[0])) ||
-    name === "vzdump" ||
-    (name === "pvesh" && args[0] === "create"),
+  calls.filter(
+    ([name, ...args]) =>
+      (name === "qm" &&
+        ["shutdown", "migrate", "set", "start"].includes(args[0])) ||
+      name === "vzdump" ||
+      (name === "pvesh" && args[0] === "create"),
   )
 
 describe("move-node plan", () => {
@@ -298,10 +334,14 @@ describe("move-node plan", () => {
     expect(result.state.vm_node).toBe("pve-next")
     expect(result.state.vm_status).toBe("running")
     // Intent: HOO-544 item 2, both routes' outage is printed before anything runs. 10% of 320 GiB
-    // is 32 GiB used; at 100 MiB/s the used part takes 327 s (5 min) and the whole 320 GiB 3276 s (54 min).
+    // is 32 GiB used; at 107 MiB/s (900 Mbit/s, measured on the management path) the used part takes 306 s (5 min) and the whole 320 GiB 3062 s (51 min).
     expect(result.output).toContain("32 GiB used")
-    expect(result.output).toContain("Offline copy (move_mode offline, the VM stopped; copies the whole virtual disk, nothing lost): 54 min")
-    expect(result.output).toContain("Backup and restore (restore writes the used part, drops every write since the newest backup): 5 min")
+    expect(result.output).toContain(
+      "Offline copy (move_mode offline, the VM stopped; copies the whole virtual disk, nothing lost): 51 min",
+    )
+    expect(result.output).toContain(
+      "Backup and restore (restore writes the used part, drops every write since the newest backup): 5 min",
+    )
   })
 
   it("refuses when the target has no bridge the VM's network cards use, before anything stops", () => {
@@ -318,19 +358,24 @@ describe("move-node plan", () => {
       state.target_bridge_ports = "enp5s0.20 enp6s0"
     })
     expect(result.status).not.toBe(0)
-    expect(result.output).toContain("does not have all of them, each on exactly one port")
+    expect(result.output).toContain(
+      "does not have all of them, each on exactly one port",
+    )
     expect(changed(result.calls)).toEqual([])
   })
 
   // The bridge check counts ports; this one reads the link, so a port with no cable is refused too.
-  it.each(["plan", "move", "offline"] as const)("refuses in %s mode when the target's port has no link, before anything stops", (mode) => {
-    const result = run(mode, (state) => {
-      state.target_carrier = "0"
-    })
-    expect(result.status).not.toBe(0)
-    expect(result.output).toContain("has no link on pve-node-2")
-    expect(changed(result.calls)).toEqual([])
-  })
+  it.each(["plan", "move", "offline"] as const)(
+    "refuses in %s mode when the target's port has no link, before anything stops",
+    (mode) => {
+      const result = run(mode, (state) => {
+        state.target_carrier = "0"
+      })
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain("has no link on pve-node-2")
+      expect(changed(result.calls)).toEqual([])
+    },
+  )
 
   it("refuses when the target's port link cannot be read", () => {
     const result = run("move", (state) => {
@@ -346,7 +391,9 @@ describe("move-node plan", () => {
       state.pool_volumes = ["vm-120144-disk-0", "vm-120144-disk-1"]
     })
     expect(result.status).not.toBe(0)
-    expect(result.output).toContain("and no other disk there but its cloud-init drive")
+    expect(result.output).toContain(
+      "and no other disk there but its cloud-init drive",
+    )
     expect(changed(result.calls)).toEqual([])
   })
 
@@ -384,7 +431,9 @@ describe("move-node backup", () => {
     expect(result.status).toBe(0)
     expect(result.calls.filter(([name]) => name === "vzdump")).toHaveLength(1)
     expect(result.state.backups).toHaveLength(1)
-    expect(changed(result.calls).filter(([name]) => name !== "vzdump")).toEqual([])
+    expect(changed(result.calls).filter(([name]) => name !== "vzdump")).toEqual(
+      [],
+    )
     expect(result.state.vm_node).toBe("pve-next")
     expect(result.state.vm_status).toBe("running")
   })
@@ -411,7 +460,13 @@ describe("move-node move", () => {
 
   it("refuses when the newest backup is older than two hours", () => {
     const result = run("move", (state) => {
-      state.backups = [{ volid: "pbs-nas:backup/vm/120144/old", ctime: Math.floor(Date.now() / 1000) - 3 * 3600, readable: true }]
+      state.backups = [
+        {
+          volid: "pbs-nas:backup/vm/120144/old",
+          ctime: Math.floor(Date.now() / 1000) - 3 * 3600,
+          readable: true,
+        },
+      ]
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("No recent backup of k8s-main")
@@ -420,7 +475,13 @@ describe("move-node move", () => {
 
   it("refuses when the recent backup cannot be read", () => {
     const result = run("move", (state) => {
-      state.backups = [{ volid: "pbs-nas:backup/vm/120144/unreadable", ctime: Math.floor(Date.now() / 1000) - 600, readable: false }]
+      state.backups = [
+        {
+          volid: "pbs-nas:backup/vm/120144/unreadable",
+          ctime: Math.floor(Date.now() / 1000) - 600,
+          readable: false,
+        },
+      ]
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("not readable as k8s-main")
@@ -430,7 +491,9 @@ describe("move-node move", () => {
   it("offline mode stops the VM, moves it and starts it on pve-node-2, with the snippet already there", () => {
     const result = run("offline")
     expect(result.status).toBe(0)
-    const order = changed(result.calls).map(([name, ...args]) => `${name} ${args.join(" ")}`.trim())
+    const order = changed(result.calls).map(([name, ...args]) =>
+      `${name} ${args.join(" ")}`.trim(),
+    )
     expect(order).toEqual([
       "qm shutdown 120144 --timeout 900",
       "qm migrate 120144 pve-node-2 --with-local-disks --targetstorage local-lvm",
@@ -449,23 +512,30 @@ describe("move-node move", () => {
     ["plan", "other"],
     ["move", "other"],
     ["offline", "other"],
-  ])("%s refuses when the snippet on pve-node-2 is missing or different (%s), before anything changes", (mode, snippet) => {
-    const result = run(mode as "plan" | "move" | "offline", (state) => {
-      state.target_snippet = snippet
-    })
-    expect(result.status).not.toBe(0)
-    expect(result.output).toContain("resource-k8s:snippet-node")
-    expect(changed(result.calls)).toEqual([])
-    expect(result.state.vm_node).toBe("pve-next")
-    expect(result.state.vm_status).toBe("running")
-  })
+  ])(
+    "%s refuses when the snippet on pve-node-2 is missing or different (%s), before anything changes",
+    (mode, snippet) => {
+      const result = run(mode as "plan" | "move" | "offline", (state) => {
+        state.target_snippet = snippet
+      })
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain("resource-k8s:snippet-node")
+      expect(changed(result.calls)).toEqual([])
+      expect(result.state.vm_node).toBe("pve-next")
+      expect(result.state.vm_status).toBe("running")
+    },
+  )
 
   it("offline mode stops after a failed migration: the VM stays stopped on pve-next and is not started", () => {
     const result = run("offline", (state) => {
       state.migrate_rc = 1
     })
     expect(result.status).not.toBe(0)
-    expect(result.calls.some(([name, ...args]) => name === "pvesh" && args[0] === "create")).toBe(false)
+    expect(
+      result.calls.some(
+        ([name, ...args]) => name === "pvesh" && args[0] === "create",
+      ),
+    ).toBe(false)
     expect(result.state.vm_node).toBe("pve-next")
     expect(result.state.vm_status).toBe("stopped")
   })
@@ -490,7 +560,9 @@ describe("move-node route A", () => {
       state.cpu = SHARED_CPU
     })
     expect(result.status).toBe(0)
-    const order = changed(result.calls).map(([name, ...args]) => `${name} ${args.join(" ")}`.trim())
+    const order = changed(result.calls).map(([name, ...args]) =>
+      `${name} ${args.join(" ")}`.trim(),
+    )
     expect(order).toEqual([
       "qm migrate 120144 pve-node-2 --online --with-local-disks --targetstorage local-lvm",
     ])
@@ -504,8 +576,12 @@ describe("move-node route A", () => {
     })
     expect(result.status).not.toBe(0)
     // The stop is a failed task that carries the reason, not any later failure.
-    expect(result.output).toMatch(/fatal: \[localhost\]: FAILED! => .*stays running on pve-next/)
-    const order = changed(result.calls).map(([name, ...args]) => `${name} ${args.join(" ")}`.trim())
+    expect(result.output).toMatch(
+      /fatal: \[localhost\]: FAILED! => .*stays running on pve-next/,
+    )
+    const order = changed(result.calls).map(([name, ...args]) =>
+      `${name} ${args.join(" ")}`.trim(),
+    )
     expect(order).toEqual([
       "qm migrate 120144 pve-node-2 --online --with-local-disks --targetstorage local-lvm",
     ])
@@ -547,7 +623,9 @@ describe("move-node route A", () => {
       state.flags["pve-node-2"] = NO_AVX2
     })
     expect(result.status).not.toBe(0)
-    expect(result.output).toContain("pve-node-2 does not run the shared CPU type x86-64-v3")
+    expect(result.output).toContain(
+      "pve-node-2 does not run the shared CPU type x86-64-v3",
+    )
     expect(result.output).toContain("its CPU lacks avx2")
     expect(changed(result.calls)).toEqual([])
   })
@@ -558,7 +636,9 @@ describe("move-node route A", () => {
       state.flags["pve-node-2"] = NO_AVX2
     })
     expect(result.status).not.toBe(0)
-    expect(result.output).toContain("does not run the shared CPU type x86-64-v3")
+    expect(result.output).toContain(
+      "does not run the shared CPU type x86-64-v3",
+    )
     expect(changed(result.calls)).toEqual([])
     expect(result.state.cpu).toBe("host")
     expect(result.state.vm_status).toBe("running")
@@ -569,7 +649,9 @@ describe("move-node route A", () => {
       state.cpu = "host"
     })
     expect(result.status).toBe(0)
-    const order = changed(result.calls).map(([name, ...args]) => `${name} ${args.join(" ")}`.trim())
+    const order = changed(result.calls).map(([name, ...args]) =>
+      `${name} ${args.join(" ")}`.trim(),
+    )
     expect(order).toEqual([
       "qm set 120144 --cpu x86-64-v3",
       "qm shutdown 120144 --timeout 900",

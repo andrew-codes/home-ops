@@ -63,8 +63,8 @@
     snippet_name: "{{ vm_name }}-user.yaml"
     backup_storage: pbs-nas
     backup_max_age_seconds: 7200
-    # Only for the printed estimate. The copy's real speed is not measured here.
-    link_mib_per_s: 100
+    # The measured management-path speed, 900 Mbit/s, for the printed estimate. The storage path is not measured.
+    link_mib_per_s: 107
     # The CPU flags of x86-64-v3 (what QEMU's x86-64-v3 model needs), as /proc/cpuinfo names them.
     shared_cpu_flags: [avx, avx2, bmi1, bmi2, f16c, fma, abm, movbe, xsave]
     shutdown_timeout_seconds: 900
@@ -363,7 +363,7 @@
         msg: >-
           Mode {{ move_mode }}. The VM {{ vm_name }} ({{ vm_id }}) is on {{ from_node }} and goes to {{ to_node }}.
           Disk {{ (disk_virtual_bytes | int) // 1073741824 }} GiB virtual, {{ (disk_used_bytes | int) // 1073741824 }} GiB used.
-          Both routes at an assumed {{ link_mib_per_s }} MiB/s, not measured:
+          Both routes at {{ link_mib_per_s }} MiB/s, the measured 900 Mbit/s on the management path (the storage path is not measured):
           Offline copy (move_mode offline, the VM stopped; copies the whole virtual disk, nothing lost): {{ ((disk_virtual_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min of outage.
           Backup and restore (restore writes the used part, drops every write since the newest backup): {{ ((disk_used_bytes | int) / 1048576 / (link_mib_per_s | int)) | int // 60 }} min of outage, plus the restore's own checks.
           Move is the route built here; the restore route is the last resort.
