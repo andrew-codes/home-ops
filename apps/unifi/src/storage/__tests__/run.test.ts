@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -840,16 +840,12 @@ describe("the undo of the port step", () => {
   test("the undo says so and writes nothing when port 16 has no override", async () => {
     const { controller } = await liveSetup()
     controller.state.mainDevice.port_overrides = [...EXISTING]
-    const putsBefore = controller.state.writes.filter((write) =>
-      write.startsWith("PUT"),
-    ).length
+    controller.state.writes.length = 0
 
     const { ok, text } = await go(controller, "apply", UNDO, true, committed)
     expect(ok).toBe(true)
     expect(text).toContain("nothing to undo: port 16 has no override")
-    expect(
-      controller.state.writes.filter((write) => write.startsWith("PUT")).length,
-    ).toBe(putsBefore)
+    expect(controller.state.writes).toEqual([])
   })
 
   test("the undo reports a switch that still has port 16 after the write, and does not retry", async () => {
@@ -869,9 +865,11 @@ describe("the undo of the port step", () => {
 
   test("the undo refuses when no pve-node-2 spare port is configured", async () => {
     const { controller } = await liveSetup()
+    controller.state.writes.length = 0
     await expect(undoPort16(controller.session, [])).rejects.toThrow(
       "No pve-node-2-spare port is configured",
     )
+    expect(controller.state.writes).toEqual([])
   })
 
   test("the undo refuses when the spare port's switch is not on the controller", async () => {
@@ -881,14 +879,17 @@ describe("the undo of the port step", () => {
         ? { ...target, switchMac: "00:00:00:00:00:99" }
         : target,
     )
+    controller.state.writes.length = 0
     await expect(undoPort16(controller.session, elsewhere)).rejects.toThrow(
       "is not on the controller",
     )
+    expect(controller.state.writes).toEqual([])
   })
 
   test("a port step refuses to replace an undo record that already exists and changes no switch", async () => {
     const { controller } = await liveSetup()
     writeFileSync(UNDO_FILE, "[]\n")
+    controller.state.writes.length = 0
 
     await expect(
       run("apply", {
@@ -898,10 +899,9 @@ describe("the undo of the port step", () => {
         out: () => undefined,
       }),
     ).rejects.toThrow("already exists; move it aside first")
-    expect(
-      controller.state.writes.filter((write) => write.startsWith("PUT")),
-    ).toEqual([])
+    expect(controller.state.writes).toEqual([])
     expect(controller.state.mainDevice.port_overrides).toEqual([])
+    expect(readFileSync(UNDO_FILE, "utf8")).toBe("[]\n")
   })
 
   test("a port step refuses to run without an undo file and changes no switch", async () => {
