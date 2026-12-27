@@ -2,7 +2,6 @@ import { describe, expect, test } from "@jest/globals"
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import { parse } from "yaml"
 import { withSshSession } from "../ssh-session"
 
 // The connection is private to one run, its control path fits macOS's 104 character
@@ -13,30 +12,45 @@ import { withSshSession } from "../ssh-session"
 const sshHash = "0123456789abcdef0123456789abcdef01234567"
 const macOsSocketLimit = 104
 
-const sshSettings = (): Record<string, string> => {
-  const file = parse(
-    fs.readFileSync(path.join(__dirname, "..", "..", "src", "ssh.yml"), "utf8"),
-  ) as Record<string, string>
-  return file
-}
-
+// Ansible renders ssh.yml itself, so its filters and quoting are the ones a run gets. The
+// rendered arguments are then split the way Ansible splits them: a single-quoted part is one
+// word without its quotes, and everything else stays as written.
 const expandedSshOptions = (controlPath: string): string[] => {
-  const settings = sshSettings()
-  const values: Record<string, string> = {
-    ssh_control_path: controlPath,
-    known_hosts_file: "/home/tester/.ssh/known_hosts",
-  }
-  const expand = (text: string): string =>
-    text.replace(
-      /\{\{\s*(\w+)\s*\}\}/g,
-      (_, name: string) => values[name] ?? "",
+  const sshYml = path.join(__dirname, "..", "..", "src", "ssh.yml")
+  const renderedVar = (name: string): string => {
+    // Ad hoc output is "localhost | SUCCESS => {JSON}".
+    const out = execFileSync(
+      "ansible",
+      [
+        "localhost",
+        "--inventory",
+        "localhost,",
+        "--connection",
+        "local",
+        "--module-name",
+        "ansible.builtin.debug",
+        "--args",
+        `var=${name}`,
+        "--extra-vars",
+        `@${sshYml}`,
+        // Last, so these override ssh.yml's own known_hosts_file.
+        "--extra-vars",
+        JSON.stringify({
+          ssh_control_path: controlPath,
+          known_hosts_file: "/home/tester/.ssh/known_hosts",
+        }),
+      ],
+      { encoding: "utf8" },
     )
-  const args = [
-    settings.ansible_ssh_args,
-    settings.ansible_ssh_common_args,
-  ].map((value) => expand(value))
-  // The YAML quotes stand for a shell's quoting, which execFile does not apply.
-  return args.join(" ").replace(/"/g, "").split(/\s+/).filter(Boolean)
+    return (
+      JSON.parse(out.slice(out.indexOf("=> ") + 3)) as Record<string, string>
+    )[name]
+  }
+  // Ansible splits these at blanks: a quoted part is one word without its quotes, and any other quote stays.
+  const words = `${renderedVar("ansible_ssh_args")} ${renderedVar("ansible_ssh_common_args")}`
+  return [...words.matchAll(/'([^']*)'|"([^"]*)"|(\S+)/g)].map(
+    (m) => m[1] ?? m[2] ?? m[3],
+  )
 }
 
 describe("withSshSession", () => {
