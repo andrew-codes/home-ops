@@ -36,38 +36,6 @@
         "mode": "verify"
       }
     },
-    "runner-probe": {
-      "executor": "@ha/nx-executors:invoke",
-      "options": {
-        "module": "scripts/runner.ts",
-        "cwd": "{projectRoot}",
-        "mode": "probe"
-      }
-    },
-    "runner-plan": {
-      "executor": "@ha/nx-executors:invoke",
-      "options": {
-        "module": "scripts/runner.ts",
-        "cwd": "{projectRoot}",
-        "mode": "plan"
-      }
-    },
-    "runner-apply": {
-      "executor": "@ha/nx-executors:invoke",
-      "options": {
-        "module": "scripts/runner.ts",
-        "cwd": "{projectRoot}",
-        "mode": "apply"
-      }
-    },
-    "runner-verify": {
-      "executor": "@ha/nx-executors:invoke",
-      "options": {
-        "module": "scripts/runner.ts",
-        "cwd": "{projectRoot}",
-        "mode": "verify"
-      }
-    },
     "ci-probe": {
       "executor": "@ha/nx-executors:invoke",
       "options": {

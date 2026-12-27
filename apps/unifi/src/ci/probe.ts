@@ -1,5 +1,4 @@
-import type { RunnerObserved } from "./plan"
-import { shapeEvidence } from "./plan"
+import type { RunnerObserved } from "./firewall"
 
 const keys = (value: object | undefined): string =>
   Object.keys(value ?? {})
@@ -14,8 +13,7 @@ const keys = (value: object | undefined): string =>
 const describeFirewall = (
   observed: RunnerObserved,
   versionKnown: boolean,
-  /** Another network's preflight, in place of the Mac's. */
-  evidence = shapeEvidence(observed),
+  evidence: { missing: string[]; notes: string[] },
 ): string[] => {
   const lines: string[] = ["", "Firewall zones (name, key, networks):"]
   for (const zone of observed.zones) {

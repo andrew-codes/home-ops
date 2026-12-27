@@ -1,4 +1,4 @@
-// Intent (the CI network's ruling, applied to the storage and runner commands):
+// Intent (the CI network's ruling, applied to the storage and CI commands):
 // the login is sent only when UNIFI_TLS_FINGERPRINT is the fingerprint of the
 // certificate the router shows. The probe shows that fingerprint without a login
 // and sends the operator to the router itself for the value to trust.
@@ -10,7 +10,6 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 import ci from "../ci"
-import runner from "../runner"
 import storage from "../storage"
 
 const dir = mkdtempSync(path.join(tmpdir(), "unifi-pinned-login-"))
@@ -80,7 +79,6 @@ const printed: string[] = []
 beforeAll(async () => {
   await new Promise<void>((resolve) => router.listen(0, "127.0.0.1", resolve))
   process.env.UNIFI_PORT = String((router.address() as AddressInfo).port)
-  process.env.RUNNER_CAPTAIN_IPS = "192.0.2.20"
 })
 afterAll(() => {
   router.close()
@@ -92,7 +90,6 @@ beforeEach(() => {
   printed.length = 0
   delete process.env.UNIFI_TLS_FINGERPRINT
   delete process.env.UNIFI_STORAGE
-  delete process.env.UNIFI_RUNNER
   jest
     .spyOn(console, "log")
     .mockImplementation((line: string) => void printed.push(line))
@@ -100,7 +97,6 @@ beforeEach(() => {
 
 const COMMANDS = [
   { script: storage, name: "storage", variable: "UNIFI_STORAGE" },
-  { script: runner, name: "runner", variable: "UNIFI_RUNNER" },
 ].flatMap(({ script, name, variable }) =>
   [
     { mode: "probe" },
@@ -176,10 +172,7 @@ describe.each(COMMANDS)("$command", ({ mode, go }) => {
 })
 
 // src/storage/__tests__/run.test.ts checks the storage probe's line.
-test.each([
-  ["runner", runner],
-  ["ci", ci],
-])(
+test.each([["ci", ci]])(
   "after its login, the %s probe says that the router's fingerprint matched",
   async (_name, script) => {
     process.env.UNIFI_TLS_FINGERPRINT = ROUTERS_OWN
@@ -196,7 +189,6 @@ test.each([
 
 test.each([
   ["storage", storage],
-  ["runner", runner],
   ["ci", ci],
 ])(
   "the %s probe points to the router over SSH, not to the value it shows",

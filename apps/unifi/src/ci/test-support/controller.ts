@@ -19,8 +19,6 @@ type Row = Record<string, any>
 /** The new node as its 1Password item would name it, and where it is plugged in. */
 const NODE = { address: "10.9.0.40", hostname: "node-b" }
 const NODE_PORT = 6
-/** Where the Mac is plugged in, on the same switch. */
-const MAC_PORT = 7
 
 /** A policy the way the controller shows its own, with every field apply writes. */
 const builtIn: Row = {
@@ -145,10 +143,7 @@ const fakeController = (options: Options = {}) => {
   const stored = (policy: Row): Row => options.store?.(policy) ?? policy
 
   const deviceState = () => {
-    const base = switchState([
-      { idx: NODE_PORT, up: true, speed: 2500 },
-      { idx: MAC_PORT, up: true, speed: 1000 },
-    ])
+    const base = switchState([{ idx: NODE_PORT, up: true, speed: 2500 }])
     return {
       ...base,
       ...state.device,
@@ -285,4 +280,4 @@ const fakeController = (options: Options = {}) => {
 }
 
 export type { Options, Row, State, Write }
-export { MAC_PORT, NODE, NODE_PORT, fakeController }
+export { NODE, NODE_PORT, fakeController }

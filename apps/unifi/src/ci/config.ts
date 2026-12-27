@@ -1,5 +1,9 @@
-import { IPV4, normalizeMac } from "../runner/config"
 import { MACBOOK_ENV, NODE_PORT_ENV } from "./settings"
+
+const IPV4 =
+  /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
+
+const normalizeMac = (mac: string): string => mac.trim().toLowerCase()
 
 /** Who may open a connection into the CI network. */
 interface CiSources {
@@ -54,4 +58,4 @@ const parseNodePort = (value: string | undefined): NodeRef["port"] => {
 }
 
 export type { CiSources, NodeRef }
-export { parseCiSources, parseNodePort }
+export { IPV4, normalizeMac, parseCiSources, parseNodePort }
