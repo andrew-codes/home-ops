@@ -69,7 +69,7 @@ rm -rf .git
 git -c init.defaultBranch=main init -q .
 commit() {
   git add -A
-  git -c user.name=test -c user.email=test@example.invalid commit -qm "$1"
+  git -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m "$1"
   revision=$(git rev-parse HEAD)
 }
 commit fixture
@@ -144,6 +144,8 @@ found=$(grep -rl 'stand-in ssh reached' /tmp/hop-job-* /workspace/.nx /workspace
 [ -z "$found" ] || { echo "Nx kept what the job printed: $found"; exit 1; }
 rm -rf /tmp/hop-job-*
 printf 'Nx kept no copy of what the job printed\n'
+# The next round starts from the launcher as it ships.
+git reset -q --hard HEAD~1
 INNER
 chmod +x "$w/run.sh"
 for ((round=1; round<=${REPEAT:-1}; round++)); do
