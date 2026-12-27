@@ -2,6 +2,7 @@ import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
+import { withGuestSession } from "./guest-session"
 import { deploymentDir, resetDir } from "./paths"
 import { loadNode } from "./settings"
 import { guestConnection } from "./snapshot"
@@ -38,10 +39,11 @@ const run = async (
     guest_ip: network.address,
   })
   await runPlaybook(path.join(resetDir, "verify.yml"), [nodeHost])
-  await runPlaybook(
-    path.join(deploymentDir, "verify.yml"),
-    [network.address],
-    guestConnection,
+  await withGuestSession((session) =>
+    runPlaybook(path.join(deploymentDir, "verify.yml"), [network.address], {
+      ...guestConnection,
+      ...session,
+    }),
   )
 }
 

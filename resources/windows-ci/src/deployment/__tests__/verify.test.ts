@@ -1,6 +1,11 @@
 import net from "node:net"
 import path from "node:path"
-import { cleanUp, runOnStandIn, type State } from "../../test-support/proxmox"
+import {
+  cleanUp,
+  runOnStandIn,
+  temporaryDirectory,
+  type State,
+} from "../../test-support/proxmox"
 import { hasPwsh, runOnWindows, windowsGuest } from "../../test-support/windows"
 
 const nodePlay = path.join(__dirname, "..", "verify-node.yml")
@@ -97,7 +102,16 @@ describeWithPwsh("verify.yml", () => {
   afterAll((done) => {
     server.close(done)
   })
+  // The limit's log, a new one for each check so earlier tests do not count.
+  const limit = () => ({
+    connection_limit: path.join(
+      __dirname,
+      "../../../scripts/connection_limit.py",
+    ),
+    connection_log: path.join(temporaryDirectory(), "connections"),
+  })
   const listening = () => ({
+    ...limit(),
     ansible_port: (server.address() as net.AddressInfo).port,
   })
 
@@ -123,6 +137,7 @@ describeWithPwsh("verify.yml", () => {
 
   test("says Windows was not checked when the VM does not answer", () => {
     const { status, output } = runOnWindows(guestPlay, windowsGuest(), {
+      ...limit(),
       ansible_port: 1,
     })
 

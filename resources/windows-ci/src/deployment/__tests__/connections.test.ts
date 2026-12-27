@@ -1,7 +1,9 @@
 // The network stops letting the deploying computer reach the guest after a few new SSH
-// connections close together, so a deploy makes at most three in any two minutes: the
-// goal of the change that added them. These run the deploy script's guest play with the real ssh client against an
-// sshd on this computer, whose log counts the connections that arrive.
+// connections close together, so deploy, refresh, probe and verify together make at most
+// three in any two minutes: the goal of the change that added these tests, and the choices
+// made in its review to wait for a free slot and to share it over the four targets. These
+// run the scripts' plays with the real ssh client against an sshd on this computer, whose
+// log counts the connections that arrive.
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
@@ -15,10 +17,13 @@ import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
-import { saveCleanSnapshot } from "../../../scripts/snapshot"
-import { temporaryDirectory } from "../../test-support/proxmox"
+import { withGuestSession } from "../../../scripts/guest-session"
+import { guestConnection, saveCleanSnapshot } from "../../../scripts/snapshot"
+import verify from "../../../scripts/verify"
+import { runOnStandIn, temporaryDirectory } from "../../test-support/proxmox"
 import {
   hasPwsh,
+  runOnWindows,
   standInCollection,
   windowsGuest,
 } from "../../test-support/windows"
@@ -58,7 +63,8 @@ type Vars = Record<string, unknown>
 // The server is the stand-in Windows: each session gets the stand-ins' environment.
 const lab = async () => {
   const dir = temporaryDirectory()
-  const guest = windowsGuest()
+  // The jobs' user is there, as after a deploy, for the probe to run as.
+  const guest = windowsGuest({ users: ["ciadmin", "c4-runner"] })
   const file = (name: string) => path.join(dir, name)
   const keygen = (name: string) =>
     execFileSync("ssh-keygen", [
@@ -106,12 +112,44 @@ const lab = async () => {
     if (wait > 100) throw new Error(`sshd did not start: ${log()}`)
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
-  // This computer's own ssh configuration and agent stay out of it.
+  // This computer's own ssh configuration and agent stay out of it. The configuration
+  // names a shared connection, as a user's may, which no run is to use.
+  fs.writeFileSync(
+    file("ssh_config"),
+    `ControlPath ${file("unchecked-%C")}\nIdentitiesOnly yes\nIdentityAgent none\n`,
+  )
   fs.writeFileSync(
     file("ssh"),
-    `#!/bin/sh\nexec ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none "$@"\n`,
+    `#!/bin/sh\nexec ssh -F "${file("ssh_config")}" "$@"\n`,
     { mode: 0o755 },
   )
+  /** Opens a connection that checked no host key and leaves it open, at the path `ssh_config` names. */
+  const openUncheckedConnection = () =>
+    execFileSync(
+      file("ssh"),
+      [
+        "-M",
+        "-f",
+        "-N",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-i",
+        file("operator"),
+        "-p",
+        String(port),
+        `${os.userInfo().username}@127.0.0.1`,
+      ],
+      { stdio: "ignore" },
+    )
+  const closeUncheckedConnection = () => {
+    for (const name of fs.readdirSync(dir)) {
+      if (name.startsWith("unchecked-")) {
+        spawnSync("ssh", ["-S", file(name), "-O", "exit", "guest"])
+      }
+    }
+  }
   /** Trusts `hostKey` for the guest, as trust-guest.yml records the VM's. */
   const trust = (hostKey: string) =>
     fs.writeFileSync(
@@ -159,12 +197,17 @@ const lab = async () => {
   }
   return {
     dir,
+    port,
     guest,
     play,
     trust,
+    openUncheckedConnection,
     connections: () => log().match(/Connection from /g)?.length ?? 0,
     logins: () => log().match(/Accepted publickey/g)?.length ?? 0,
-    stop: () => stop(sshd),
+    stop: async () => {
+      closeUncheckedConnection()
+      await stop(sshd)
+    },
   }
 }
 
@@ -178,36 +221,30 @@ const stop = async (server: ChildProcess) => {
   let server: Awaited<ReturnType<typeof lab>>
   beforeEach(async () => {
     server = await lab()
+    // The count of new connections is kept in the user's home: a new one for each test.
+    jest.spyOn(os, "homedir").mockReturnValue(server.dir)
   })
   afterEach(async () => {
     await server.stop()
   })
+
+  const playName = (playbook: string) =>
+    path.join(path.basename(path.dirname(playbook)), path.basename(playbook))
 
   /** Runs `deploy` with `onGuest` in place of the guest play; the node's plays do nothing. */
   const deploy = (onGuest: (playbook: string, vars: Vars) => void) => {
     jest
       .mocked(runPlaybook)
       .mockImplementation(async (playbook, _hosts, vars) => {
-        if (path.basename(playbook) === "deploy.yml")
+        if (playName(playbook) === "deployment/deploy.yml") {
           onGuest(playbook, vars ?? {})
+        }
       })
     return saveCleanSnapshot(configurationApi, { fromClean: false })
   }
 
-  test("sets up the guest over at most three connections", async () => {
-    let run = { status: null as number | null, output: "" }
-
-    await deploy((playbook, vars) => {
-      run = server.play(playbook, vars)
-    })
-
-    expect(run).toMatchObject({ status: 0 })
-    expect(server.connections()).toBeGreaterThan(0)
-    expect(server.connections()).toBeLessThanOrEqual(3)
-  }, 300_000)
-
-  /** A play of `task` alone, with the host key settings deploy.yml loads. */
-  const playOf = (...task: string[]) => {
+  /** A play of `tasks` alone, with the host key settings the guest plays load. */
+  const playOf = (...tasks: string[]) => {
     const play = path.join(server.dir, "play.yml")
     fs.writeFileSync(
       play,
@@ -216,38 +253,168 @@ const stop = async (server: ChildProcess) => {
         "  gather_facts: false",
         `  vars_files: ['${path.join(__dirname, "../../../../k8s-ci/src/ssh.yml")}']`,
         "  tasks:",
-        ...task.map((line) => `    ${line}`),
+        ...tasks.map((line) => `    ${line}`),
         "",
       ].join("\n"),
     )
     return play
   }
 
-  test("opens no more than three when the connection keeps being lost", async () => {
-    // Each pass ends the connection it runs on, so the next has to open another.
-    const play = playOf(
-      "- ansible.builtin.raw: kill $PPID $(ps -o ppid= -p $PPID)",
-      "  ignore_unreachable: true",
-      "  failed_when: false",
-      "  loop: '{{ range(8) | list }}'",
+  // The count in the script's log, as if other runs had connected `seconds` ago.
+  const connectedAlready = (count: number, seconds: number) => {
+    const now = Number(
+      execFileSync("python3", [
+        "-c",
+        "import time; print(time.clock_gettime(time.CLOCK_MONOTONIC))",
+      ]),
     )
+    const log = path.join(server.dir, ".ssh", "windows-ci-connections")
+    fs.mkdirSync(path.dirname(log), { recursive: true })
+    fs.writeFileSync(log, `${now - seconds}\n`.repeat(count))
+  }
+
+  test("sets up the guest over at most three connections, none before the play", async () => {
+    let started = { status: null as number | null, output: "" }
+    let beforePlay = -1
+    let deployed = { status: null as number | null, output: "" }
+    const knownHosts = path.join(server.dir, "started_known_hosts")
+    jest
+      .mocked(runPlaybook)
+      .mockImplementation(async (playbook, _hosts, vars) => {
+        if (playName(playbook) === "deployment/start.yml") {
+          started = runOnStandIn(
+            playbook,
+            {},
+            {
+              ...vars,
+              guest_ip: "127.0.0.1",
+              guest_port: server.port,
+              known_hosts_file: knownHosts,
+            },
+          )
+        }
+        if (playName(playbook) === "deployment/deploy.yml") {
+          beforePlay = server.connections()
+          deployed = server.play(playbook, vars ?? {})
+        }
+      })
+
+    await saveCleanSnapshot(configurationApi, { fromClean: false })
+
+    expect(started).toMatchObject({ status: 0 })
+    expect(fs.readFileSync(knownHosts, "utf8")).toContain("IGuest")
+    expect(beforePlay).toBe(0)
+    expect(deployed).toMatchObject({ status: 0 })
+    expect(server.connections()).toBeGreaterThan(0)
+    expect(server.connections()).toBeLessThanOrEqual(3)
+  }, 300_000)
+
+  test("waits for a free slot to reconnect after a lost connection", async () => {
+    // One of the three is taken until twenty seconds from now, past ssh's ConnectTimeout.
+    connectedAlready(1, 100)
+    // Each pass closes the shared connection it ran on, so the next needs a new one.
+    const play = playOf(
+      "- ansible.builtin.include_tasks: pass.yml",
+      "  loop: '{{ range(3) | list }}'",
+    )
+    fs.writeFileSync(
+      path.join(server.dir, "pass.yml"),
+      [
+        "- ansible.builtin.raw: 'true'",
+        // A lookup runs on this computer; a delegated task would go over SSH.
+        "- ansible.builtin.set_fact:",
+        "    closed: >-",
+        "      {{ lookup('ansible.builtin.pipe', 'for socket in \"' ~ (ssh_control_path | dirname) ~ '\"/*;",
+        '      do ssh -S "$socket" -O exit guest; done 2>&1\') }}',
+        "",
+      ].join("\n"),
+    )
+    let run = { status: null as number | null, output: "" }
+    const began = Date.now()
 
     await deploy((_playbook, vars) => {
-      server.play(play, vars)
+      run = server.play(play, vars)
     })
 
+    expect(run).toMatchObject({ status: 0 })
     expect(server.connections()).toBe(3)
+    expect(Date.now() - began).toBeGreaterThan(19_000)
   }, 120_000)
 
-  test("runs nothing on a guest whose host key is not the trusted one", async () => {
-    server.trust("another_host")
+  test("counts the connections of other runs before verify's", async () => {
+    runOnWindows(path.join(__dirname, "..", "deploy.yml"), server.guest)
+    connectedAlready(2, 100)
+    let checked = { status: null as number | null, output: "" }
+    jest
+      .mocked(runPlaybook)
+      .mockImplementation(async (playbook, _hosts, vars) => {
+        if (playName(playbook) === "deployment/verify.yml") {
+          checked = server.play(playbook, vars ?? {})
+        }
+      })
+    const began = Date.now()
+
+    await verify(configurationApi)
+
+    // Its check of the port takes the last slot, so its ssh waits for another.
+    expect(checked.output).toContain("PASS - activated")
+    expect(server.connections()).toBe(2)
+    expect(Date.now() - began).toBeGreaterThan(19_000)
+  }, 240_000)
+
+  test("probe.yml keeps what the guest saw on this computer, over the shared connection", async () => {
+    fs.mkdirSync(server.guest.runnerRoot, { recursive: true })
+    const observed = path.join(server.dir, "observed.json")
+    const listener = net.createServer()
+    await new Promise<void>((resolve) =>
+      listener.listen(0, "127.0.0.1", resolve),
+    )
+    const { port } = listener.address() as net.AddressInfo
+    const target = { address: "127.0.0.1", port }
     let run = { status: null as number | null, output: "" }
 
+    await withGuestSession(async (session) => {
+      run = server.play(path.join(__dirname, "../../reset/probe.yml"), {
+        ...guestConnection,
+        ...session,
+        observed_file: observed,
+        probe_request: JSON.stringify({
+          targets: [target],
+          public: target,
+          github: target,
+        }),
+      })
+    })
+    listener.close()
+
+    expect(run).toMatchObject({ status: 0 })
+    expect(JSON.parse(fs.readFileSync(observed, "utf8"))).toMatchObject({
+      public: "open",
+    })
+    expect(fs.statSync(observed).mode & 0o777).toBe(0o600)
+    expect(server.connections()).toBeLessThanOrEqual(3)
+  }, 240_000)
+
+  test("runs nothing on a guest whose host key is not the trusted one", async () => {
+    server.openUncheckedConnection()
+    server.trust("another_host")
+    const marker = path.join(server.dir, "ran")
+    let run = { status: null as number | null, output: "" }
+    let sockets = ""
+
     await deploy((_playbook, vars) => {
-      run = server.play(playOf("- ansible.builtin.raw: 'true'"), vars)
+      sockets = path.dirname(String(vars.ssh_control_path))
+      run = server.play(
+        playOf(`- ansible.builtin.raw: touch '${marker}'`),
+        vars,
+      )
     })
 
     expect(run.output).toContain("REMOTE HOST IDENTIFICATION HAS CHANGED")
-    expect(server.logins()).toBe(0)
+    expect(run.status).not.toBe(0)
+    expect(fs.existsSync(marker)).toBe(false)
+    // The unchecked connection's login alone.
+    expect(server.logins()).toBe(1)
+    expect(fs.existsSync(sockets)).toBe(false)
   }, 120_000)
 })

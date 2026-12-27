@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { withGuestSession } from "./guest-session"
 import { deploymentDir, probeScript, resetDir } from "./paths"
 import { keepReset, releaseReset, whileResetIsHeld } from "./reset"
 import { loadNode } from "./settings"
@@ -75,13 +76,21 @@ const run = async (
         await onNode(path.join(deploymentDir, "start.yml"), {
           from_clean: true,
           guest_ip: network.address,
+          // As in snapshot.ts: probe.yml waits by itself, within the limit.
+          wait_for_ssh: false,
         })
-        await runPlaybook(
-          path.join(resetDir, "probe.yml"),
-          [network.address],
-          { ...guestConnection, observed_file: file("observed.json") },
-          undefined,
-          { probe_request: probe("guest-targets", []).stdout.trim() },
+        await withGuestSession((session) =>
+          runPlaybook(
+            path.join(resetDir, "probe.yml"),
+            [network.address],
+            {
+              ...guestConnection,
+              ...session,
+              observed_file: file("observed.json"),
+            },
+            undefined,
+            { probe_request: probe("guest-targets", []).stdout.trim() },
+          ),
         )
         // Exit 2: passed so far, pending the control after. Exit 1 with a record: failed,
         // and the run goes on so that verify names the targets Windows reached.

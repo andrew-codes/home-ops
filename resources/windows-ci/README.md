@@ -122,11 +122,13 @@ The CI network lets the VM reach the internet and nothing at home. It allows SSH
 MacBook Pro only.
 
 A few new connections close together stop the MacBook Pro reaching the VM for at least two minutes,
-probably the router's doing. So `deploy` and `refresh` set Windows up over one shared SSH connection,
-made under the host key check, and open at most three new ones in any two minutes, also after a lost
-connection or a reboot ([`scripts/guest-session.ts`](scripts/guest-session.ts)). A further attempt
-fails at once, without reaching the network. The count belongs to one run, so wait two minutes before
-you run a failed target again. `verify`, `probe` and your own `ssh` are not counted.
+probably the router's doing. So `deploy`, `refresh`, `probe` and `verify` each use one shared SSH
+connection, made under the host key check, and together open at most three new ones in any two
+minutes, also after a lost connection or a reboot
+([`scripts/connection_limit.py`](scripts/connection_limit.py)). A fourth waits until it is allowed,
+so a target can stand still for two minutes. The count is kept in `~/.ssh/windows-ci-connections`.
+`provision` and your own `ssh` are not counted: wait two minutes after them. A command that a lost
+connection interrupted is not run again, so run the target again.
 
 The router does not filter traffic inside one network, and this VM and [`k8s-ci`](../k8s-ci/README.md)
 are on the same one. The [node filter](#the-node-filter) closes that. Do not run a job on this VM
@@ -268,6 +270,6 @@ the VM still references it. A successful retry reports that both artifacts are a
 The tests in [`src/reset/__tests__`](src/reset/__tests__) check the rule about the rollback at every
 place the service can be interrupted, and the filter in a container with its own network namespaces,
 with each rule removed once. The guest tests need PowerShell 7 (`pwsh`). Without it they are skipped.
-The connection tests also need OpenSSH's `sshd` and `/usr/bin/nc`.
+The connection tests also need OpenSSH's `sshd`.
 No test reaches a Proxmox node or a Windows machine, so the install, the real Windows commands,
 activation, Proxmox's rollback and the filter on the node's own bridge are not tested.
