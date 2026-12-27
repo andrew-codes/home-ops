@@ -10,13 +10,15 @@
 # made and checked before this play):
 #   1. the guest id is free, or is already a VM named vm_name that the shared
 #      Terraform state holds (a re-run);
-#   2. the Ubuntu 24.04 template exists and is a template (it is built by
-#      resources/k8s's pve-prepare, which this play does not repeat);
-#   3. memory: the configured maximum of every running guest except this one,
-#      plus this VM's maximum, plus host_reserve_mib, fits in the host's RAM.
-#      Read live, so it holds before and after k8s-main and windows-dev are
-#      resized. Guests fill their memory with page cache, so the configured
-#      maximum is what each one will take;
+#   2. the Ubuntu 24.04 template exists and is a template. No home-ops play
+#      builds it now: resources/k8s's pve-prepare builds the k8s template on
+#      pve-node-2, under its own ID, and this play never builds or changes it;
+#   3. memory: the configured maximum of every running guest of pve_node except
+#      this one, plus this VM's maximum, plus host_reserve_mib, fits in the host's
+#      RAM. Guests of other cluster nodes do not share this host's memory, so
+#      they are not counted. Read live, so it holds before and after k8s-main
+#      and windows-dev are resized. Guests fill their memory with page cache,
+#      so the configured maximum is what each one will take;
 #   4. the thin pool has at least pool_reserve_gib free.
 # It also writes the file that hands the VM its keyring password at every start
 # (see the last task).
@@ -110,8 +112,9 @@
     - name: Require the Ubuntu template
       ansible.builtin.fail:
         msg: >-
-          Template {{ template_id }} (proxmox/vm-template-id) is missing or is not a template. It is built by
-          resources/k8s's pve-prepare.yml; this play only clones it and never builds or changes it.
+          Template {{ template_id }} (proxmox/vm-template-id) is missing or is not a template. No home-ops play
+          builds it now: resources/k8s's pve-prepare builds the k8s template on pve-node-2 under its own ID. This
+          play only clones it and never builds or changes it.
       when: "template_config.rc != 0 or 'template: 1' not in template_config.stdout"
 
     - name: Read the host's memory
@@ -119,16 +122,18 @@
       register: node_status
       changed_when: false
 
-    - name: Read every guest on the host
+    # The listing covers the whole cluster; only guests on pve_node use this host's memory.
+    - name: Read every guest in the cluster
       ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
       register: guests
       changed_when: false
 
-    - name: Work out the memory the other running guests are configured with
+    - name: Work out the memory the other running guests of this node are configured with
       ansible.builtin.set_fact:
         host_total_mib: "{{ ((node_status.stdout | from_json).memory.total / 1048576) | int }}"
         other_guests: >-
           {{ (guests.stdout | from_json)
+             | selectattr('node', 'equalto', pve_node)
              | selectattr('status', 'equalto', 'running')
              | rejectattr('vmid', 'equalto', vm_id | int)
              | list }}

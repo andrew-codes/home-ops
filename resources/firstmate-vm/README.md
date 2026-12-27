@@ -85,7 +85,7 @@ defines the VM, Ansible sets up the guest.
 | Setting           | Value                                                            | Why                                                                                                                                            |
 | ----------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | VM id, name       | `30100`, `firstmate`                                             | Outside the `1<ip>` (k8s-main) and `2<ip>` (containers) ranges, and next to windows-dev (`30000`).                                             |
-| Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. It is built by `resources/k8s`.                                                                                     |
+| Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. No home-ops play builds it now: `resources/k8s` builds its template on pve-node-2 under its own ID.                 |
 | CPU               | `host`, 1 socket x 32 cores, `units` 50                          | Every logical CPU on `pve-next`. Under contention k8s-main and windows-dev get twice firstmate's share; idle, it can use all 32.               |
 | Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                                           |
 | Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                                            |
@@ -121,9 +121,10 @@ own use and the other claims add up to 107.3 GiB, with about 16 GiB to spare.
 (not the 6.3 GiB the host really takes), this VM's maximum and an 8 GiB reserve, and stops when the
 sum is above the host's memory. It reads the guests live, so it notices when one of them grows again.
 Once windows-dev runs with its 48 GiB (48 + 24 + 5 + 48 + 8 = 133 GiB), or with k8s-main back at 64 GiB, it
-fails, names the numbers and changes nothing. It reads the guests of every node in the Proxmox cluster
-(`pvesh get /cluster/resources`), so it still counts k8s-main after k8s-main moves to another node of the
-cluster, and keeps failing although `pve-next` then has the room.
+fails, names the numbers and changes nothing. It reads every guest in the Proxmox cluster
+(`pvesh get /cluster/resources`) and counts only the running guests on `pve-next`, because only those share
+its memory. A guest that moves to another cluster node, such as k8s-main on `pve-node-2`, leaves the budget,
+and windows-dev's 48 GiB still counts.
 
 - k8s-main uses about 6.8 GiB at the worst sustained moment (27 days of node and container
   metrics) and 21 GiB at the single worst working-set peak, so 24 GiB is generous. Its old 64 GiB let the

@@ -1,0 +1,66 @@
+---
+# Read-only throughput check of one attached iSCSI disk on k8s-main. It reads 1 GiB from one
+# iSCSI disk with direct I/O into /dev/null and changes nothing on the node. It prints PASS
+# and the rate, or fails when no iSCSI disk is attached or the rate is under iscsi_min_mib_per_s.
+# Run it with `nx run resource-k8s:iscsi/throughput`.
+- name: Read one attached iSCSI disk
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: root
+
+  vars:
+    # Overridable so the tests can run the play against stand-ins.
+    iscsi_min_mib_per_s: 50
+    throughput_sample_mib: 1024
+
+  tasks:
+    - name: List the block devices and their transports
+      ansible.builtin.command: lsblk -dn -o NAME,TRAN
+      register: block_devices
+      changed_when: false
+      check_mode: false
+
+    - name: Pick the first attached iSCSI disk
+      ansible.builtin.set_fact:
+        iscsi_disk: "{{ (block_devices.stdout | regex_findall('(?m)^(\\S+)\\s+iscsi\\s*$') | first | default('')) }}"
+
+    - name: Refuse when no iSCSI disk is attached
+      ansible.builtin.fail:
+        msg: No iSCSI disk is attached to this node, so there is nothing to read. Run this with a volume attached.
+      when: iscsi_disk | length == 0
+
+    # dd writes its statistics to stderr: the bytes it copied and the elapsed seconds.
+    - name: Read the disk with direct I/O
+      ansible.builtin.shell: >-
+        dd if=/dev/{{ iscsi_disk }} of=/dev/null bs=1M count={{ throughput_sample_mib }} iflag=direct 2>&1 >/dev/null
+      args:
+        executable: /bin/bash
+      register: read_result
+      changed_when: false
+      check_mode: false
+
+    - name: Read the bytes and the time dd reports
+      ansible.builtin.set_fact:
+        read_bytes: "{{ read_result.stdout | regex_findall('(?m)^([0-9]+) bytes') | first | default('', true) }}"
+        read_seconds: "{{ read_result.stdout | regex_findall('copied, ([0-9.]+) s') | first | default('', true) }}"
+
+    # A volume under throughput_sample_mib ends the read early, so the rate uses the bytes dd copied.
+    - name: Refuse when dd did not report the bytes and a time
+      ansible.builtin.fail:
+        msg: dd did not report the bytes and the time for /dev/{{ iscsi_disk }}. Output - {{ read_result.stdout }}
+      when: read_seconds | length == 0 or read_bytes | length == 0 or (read_bytes | int) == 0
+
+    - name: Work out the rate in MiB/s
+      ansible.builtin.set_fact:
+        throughput_mib_s: "{{ ((read_bytes | float) / 1048576 / (read_seconds | float)) | round(1) }}"
+
+    - name: Check the rate against the minimum
+      ansible.builtin.assert:
+        that:
+          - throughput_mib_s | float >= iscsi_min_mib_per_s | float
+        fail_msg: "FAIL: /dev/{{ iscsi_disk }} read {{ throughput_mib_s }} MiB/s, under the {{ iscsi_min_mib_per_s }} MiB/s minimum."
+        success_msg: "PASS: /dev/{{ iscsi_disk }} read {{ throughput_mib_s }} MiB/s."

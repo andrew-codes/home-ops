@@ -20,10 +20,20 @@ const trackedBy = (raw: string): Tracked[] => {
   )
 }
 
-const holdsVm = (raw: string, guestId: string): boolean =>
-  trackedBy(raw).some(
-    ({ address, id }) => address === VM_ADDRESS && id === guestId,
-  )
+// The node part of the state's ID is the node the VM was created on: the provider keeps it
+// after a move (it reads the VM by its ID), so the VM is matched by its type and guest ID.
+const holdsVm = (raw: string, guestId: string): boolean => {
+  const vmid = guestId.split("/").pop()
+  return trackedBy(raw).some(({ address, id }) => {
+    const parts = id?.split("/") ?? []
+    return (
+      address === VM_ADDRESS &&
+      parts.length === 3 &&
+      parts[1] === "qemu" &&
+      parts[2] === vmid
+    )
+  })
+}
 
 /**
  * Terraform plans to create the VM that is already running when its state is missing or

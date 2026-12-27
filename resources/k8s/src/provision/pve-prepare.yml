@@ -53,9 +53,25 @@
       failed_when: false
       changed_when: false
 
+    # `qm config` sees this node only, and guest IDs are unique across the cluster: an ID another
+    # node holds would pass the look above and fail at `qm create`. Refuse it here instead.
+    - name: Read the guests of the cluster
+      command: pvesh get /cluster/resources --type vm --output-format json
+      register: cluster_guests
+      changed_when: false
+
+    - name: Refuse to build a template under an ID another node holds
+      fail:
+        msg: >-
+          Guest {{ template_id }} is held by another node of the cluster, so the template cannot be built here.
+          Point vmTemplateId in scripts/node.ts at a free ID.
+      when: >-
+        template_config.rc != 0 and
+        (cluster_guests.stdout | from_json | selectattr('vmid', 'equalto', template_id | int) | list | length > 0)
+
     - name: Refuse to use a guest that is not a template
       fail:
-        msg: Guest {{ template_id }} exists and is not a template. Point proxmox/vm-template-id at a free ID.
+        msg: Guest {{ template_id }} exists and is not a template. Point vmTemplateId in scripts/node.ts at a free ID.
       when: "template_config.rc == 0 and 'template: 1' not in template_config.stdout"
 
     - name: Build the template

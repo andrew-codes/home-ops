@@ -1,5 +1,5 @@
 import type { TerraformPlan } from "@ha/terraform"
-import { checkPlan, STORAGE_NIC, VM_ADDRESS } from "../plan-check"
+import { checkPlan, cpuTypeChanges, STORAGE_NIC, VM_ADDRESS } from "../plan-check"
 
 const management = {
   id: 0,
@@ -184,5 +184,33 @@ describe("checkPlan", () => {
     )
 
     expect(verdict.ok).toBe(true)
+  })
+})
+
+// Intent: HOO-544, the captain's words: provision must not change k8s-main's CPU type before the
+// restart mode the captain times has run.
+describe("cpuTypeChanges", () => {
+  const withCpu = (type: string) => ({ ...base, cpu: [{ type, sockets: 1, cores: 16 }] })
+
+  it("reports a plan that moves the VM from host to x86-64-v3", () => {
+    expect(cpuTypeChanges(vm(["update"], withCpu("host"), withCpu("x86-64-v3")))).toBe(true)
+  })
+
+  it("does not report a plan that keeps the CPU type", () => {
+    expect(cpuTypeChanges(vm(["update"], withCpu("x86-64-v3"), withCpu("x86-64-v3")))).toBe(false)
+  })
+
+  it("does not report a plan that leaves the VM alone", () => {
+    expect(cpuTypeChanges(vm(["no-op"], withCpu("host"), withCpu("x86-64-v3")))).toBe(false)
+  })
+
+  it("does not report a plan that creates the VM, since there is no running VM to change", () => {
+    expect(cpuTypeChanges(vm(["create"], null, withCpu("x86-64-v3")))).toBe(false)
+  })
+
+  it("does not report a plan that only adds the storage NIC", () => {
+    expect(
+      cpuTypeChanges(vm(["update"], withCpu("host"), { ...withCpu("host"), network: [management, storage] })),
+    ).toBe(false)
   })
 })

@@ -135,7 +135,10 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   tags               = "k8s"
 
   cpu {
-    type    = "host"
+    # x86-64-v3 is a CPU model both nodes have, so the live move can run. The running VM gets it
+    # only from move-node.yml's restart mode. Until that has run, a plan changes it on the running
+    # VM, and provision refuses such a plan (scripts/provision.ts) before it writes anything.
+    type    = "x86-64-v3"
     sockets = 1
     cores   = 16
   }
@@ -214,9 +217,11 @@ resource "proxmox_vm_qemu" "k8s-main-node" {
   # must not show up as an in-place change of the live VM: vm-plan and vm-apply refuse
   # every change except the storage NIC.
   lifecycle {
-    # This VM is the whole cluster. Importing it, or a changed ID or template, plans a
-    # replacement; that plan now fails instead of destroying the VM.
+    # This VM is the whole cluster. Importing it or a changed ID plans a replacement; that plan now
+    # fails instead of destroying the VM. clone_id and full_clone only matter when the VM is created,
+    # and the provider plans a replacement for a changed clone_id, so a changed template ID (the node's
+    # own template, vmTemplateId) must not reach the running VM's plan.
     prevent_destroy = true
-    ignore_changes  = [sshkeys]
+    ignore_changes  = [sshkeys, clone_id, full_clone]
   }
 }

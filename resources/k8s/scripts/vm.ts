@@ -3,7 +3,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 import path from "path"
 import { requireConfig } from "./config"
-import { nodeHostname, vmIdFromIp } from "./node"
+import { nodeHostname, vmIdFromIp, vmNode, vmTemplateId } from "./node"
 
 const provisionDir = path.join(__dirname, "..", "src", "provision")
 
@@ -25,6 +25,7 @@ const vmSettings = async (
   const gateway = await requireConfig(configurationApi, "unifi/ip")
   const pveHost = await requireConfig(configurationApi, "proxmox/host/pve")
   const pveNextHost = await requireConfig(configurationApi, "pve-next/host")
+  const vmNodeHost = await requireConfig(configurationApi, `${vmNode}/host`)
   const pmUsername = await requireConfig(configurationApi, "proxmox/username")
   const pmPassword = await requireConfig(configurationApi, "proxmox/password")
   const proxmoxSshKey = await requireConfig(
@@ -43,16 +44,13 @@ const vmSettings = async (
     ? joinSshPublicKeys(sshPublicKeys)
     : [proxmoxSshKey, devSshKey].join("\n")
   const nameserver = await requireConfig(configurationApi, "proxmox/nameserver")
-  const sourceTemplateId = await requireConfig(
-    configurationApi,
-    "proxmox/vm-template-id",
-  )
-
   return {
     ip,
     pveNextHost,
+    vmNode,
+    vmNodeHost,
     sshPublicKeys,
-    sourceTemplateId,
+    sourceTemplateId: vmTemplateId,
     terraformVars: {
       ip: `${ip}/8`,
       gateway,
@@ -63,8 +61,8 @@ const vmSettings = async (
       sshKey,
       nameserver,
       vmId: vmIdFromIp(ip),
-      targetNode: "pve-next",
-      sourceTemplateId,
+      targetNode: vmNode,
+      sourceTemplateId: vmTemplateId,
     },
   }
 }

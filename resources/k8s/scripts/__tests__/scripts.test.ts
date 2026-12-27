@@ -6,15 +6,22 @@ import backup from "../backup"
 import deploy from "../deploy"
 import deployUpgrade from "../deploy-upgrade"
 import iscsi from "../iscsi"
+import iscsiThroughput from "../iscsi-throughput"
 import iscsiVerify from "../iscsi-verify"
 import kernelLimits from "../kernel-limits"
 import kernelLimitsVerify from "../kernel-limits-verify"
 import provision from "../provision"
 import reset from "../reset"
 import { vmSettings } from "../vm"
+import { runningNode } from "../vm-node"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
-jest.mock("@ha/terraform", () => ({ apply: jest.fn(), statePull: jest.fn() }))
+jest.mock("@ha/terraform", () => ({
+  plan: jest.fn(),
+  applyPlan: jest.fn(),
+  apply: jest.fn(),
+  statePull: jest.fn(),
+}))
 jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))
@@ -29,6 +36,11 @@ jest.mock("@ha/kubectl", () => ({
   }),
 }))
 jest.mock("fs/promises")
+jest.mock("../vm-node", () => ({ runningNode: jest.fn() }))
+
+beforeEach(() => {
+  ;(runningNode as jest.Mock).mockResolvedValue("pve-node-2")
+})
 
 // Disposable keys made with ssh-keygen; the private halves were discarded.
 const PROXMOX_KEY =
@@ -46,12 +58,12 @@ const values: Record<string, string> = {
   "unifi/ip": "10.0.0.1",
   "proxmox/host/pve": "pve.local",
   "pve-next/host": "pve-next.local",
+  "pve-node-2/host": "pve-node-2.local",
   "proxmox/username": "root@pam",
   "proxmox/password": "pw",
   "proxmox/ssh-key/public": PROXMOX_KEY,
   "dev/ssh-key/public": `${DEV_KEY}\r\n${DEV_KEY_2}\n`,
   "proxmox/nameserver": "10.0.0.2",
-  "proxmox/vm-template-id": "9000",
 }
 
 // Returns plain strings, like the 1Password and workspace readers do.
@@ -82,6 +94,8 @@ beforeEach(() => {
   ;(fs.mkdir as jest.Mock).mockResolvedValue(undefined)
   ;(fs.access as jest.Mock).mockResolvedValue(undefined)
   ;(fs.unlink as jest.Mock).mockResolvedValue(undefined)
+  // The VM already exists with the CPU type provision.tf names: nothing to change.
+  ;(terraform.plan as jest.Mock).mockResolvedValue({ resource_changes: [] })
 })
 
 describe("k8s scripts read configuration values as strings", () => {
@@ -92,6 +106,7 @@ describe("k8s scripts read configuration values as strings", () => {
     ["deploy", deploy],
     ["iscsi", iscsi],
     ["iscsi-verify", iscsiVerify],
+    ["iscsi-throughput", iscsiThroughput],
     ["kernel-limits", kernelLimits],
     ["kernel-limits-verify", kernelLimitsVerify],
   ])("%s runs its playbook against the k8s/ip host", async (_name, script) => {
@@ -133,7 +148,7 @@ describe("k8s scripts read configuration values as strings", () => {
   it("provision passes every configuration value to Terraform", async () => {
     await provision(createApi(), {}, {})
 
-    expect((terraform.apply as jest.Mock).mock.calls[0][0]).toEqual({
+    expect((terraform.applyPlan as jest.Mock).mock.calls[0][1]).toEqual({
       ip: "10.2.0.144/8",
       gateway: "10.0.0.1",
       pmApiUrl: "https://pve.local/api2/json",
@@ -143,16 +158,59 @@ describe("k8s scripts read configuration values as strings", () => {
       sshKey: `${PROXMOX_KEY}\n${DEV_KEY}\n${DEV_KEY_2}`,
       nameserver: "10.0.0.2",
       vmId: "120144",
-      targetNode: "pve-next",
-      sourceTemplateId: "9000",
+      targetNode: "pve-node-2",
+      sourceTemplateId: "9001",
     })
     const [, hosts, , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
-    expect(hosts).toEqual(["pve-next.local"])
+    expect(hosts).toEqual(["pve-node-2.local"])
     expect(secretVars).toEqual({
       ssh_public_keys: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2].map((key) => ({
         __ansible_unsafe: key,
       })),
     })
+  })
+
+  it("provision refuses while the VM runs on pve-next, before any write", async () => {
+    ;(runningNode as jest.Mock).mockResolvedValueOnce("pve-next")
+
+    await expect(provision(createApi(), {}, {})).rejects.toThrow(
+      "k8s-main runs on pve-next, and provision targets pve-node-2",
+    )
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
+  })
+
+  // A rebuild: no guest holds the ID, so the plan creates the VM on the target node, whose template
+  // pve-prepare builds there first.
+  it("provision creates the VM on pve-node-2 when no guest holds its ID", async () => {
+    ;(runningNode as jest.Mock).mockResolvedValueOnce(undefined)
+
+    await provision(createApi(), {}, {})
+
+    const [, hosts] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(hosts).toEqual(["pve-node-2.local"])
+    expect(terraform.applyPlan).toHaveBeenCalledTimes(1)
+  })
+
+  it("provision refuses a plan that changes the running VM's CPU type, before any write", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValueOnce({
+      resource_changes: [
+        {
+          address: "proxmox_vm_qemu.k8s-main-node",
+          change: {
+            actions: ["update"],
+            before: { cpu: [{ type: "host", sockets: 1, cores: 16 }] },
+            after: { cpu: [{ type: "x86-64-v3", sockets: 1, cores: 16 }] },
+          },
+        },
+      ],
+    })
+
+    await expect(provision(createApi(), {}, {})).rejects.toThrow(
+      "Run move-node restart first, at a time you choose. Nothing was changed.",
+    )
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 
   it("provision stops before any write when a key line is not a public key", async () => {
@@ -164,7 +222,7 @@ describe("k8s scripts read configuration values as strings", () => {
       ),
     ).rejects.toThrow("dev/ssh-key/public, line 2")
     expect(runPlaybook).not.toHaveBeenCalled()
-    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 })
 
@@ -184,7 +242,7 @@ describe("provision with the state of the old LXC container", () => {
       "still tracks an LXC container",
     )
     expect(runPlaybook).not.toHaveBeenCalled()
-    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 })
 
@@ -193,6 +251,11 @@ describe("provision with the state of the old LXC container", () => {
 describe("provision and the state of the running VM", () => {
   it.each([
     ["holds the VM", "pve-next/qemu/120144", true],
+    [
+      "holds the VM after its move to pve-node-2",
+      "pve-node-2/qemu/120144",
+      true,
+    ],
     ["holds another guest", "pve-next/qemu/100", false],
   ])(
     "tells the prepare playbook when the state %s",
@@ -254,11 +317,11 @@ describe("k8s scripts fail fast on a missing configuration value", () => {
     ["deploy", deploy, "k8s/pod-network-cidr"],
     ["iscsi", iscsi, "k8s/ip"],
     ["iscsi-verify", iscsiVerify, "k8s/ip"],
+    ["iscsi-throughput", iscsiThroughput, "k8s/ip"],
     ["iscsi-verify", iscsiVerify, "truenas/ip"],
     ["kernel-limits", kernelLimits, "k8s/ip"],
     ["kernel-limits-verify", kernelLimitsVerify, "k8s/ip"],
     ["provision", provision, "proxmox/nameserver"],
-    ["provision", provision, "proxmox/vm-template-id"],
     ["provision", provision, "dev/ssh-key/public"],
     ["provision", provision, "unifi/ip"],
   ])("%s names %s when it is empty", async (_name, script, key) => {
@@ -269,6 +332,6 @@ describe("k8s scripts fail fast on a missing configuration value", () => {
     }
 
     expect(runPlaybook).not.toHaveBeenCalled()
-    expect(terraform.apply).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 })
