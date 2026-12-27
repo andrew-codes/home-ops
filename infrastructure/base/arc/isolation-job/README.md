@@ -1,0 +1,19 @@
+# Phone-approved CI isolation job
+
+This job reads the router and runs the existing runner and host isolation checks. It is not available until the reviewed home-ops job launcher includes its entry and both machine keys are installed. The router read also waits for the project rule permitting reviewed phone-run reads. The job never changes `C4_RUNNER_LINUX`.
+
+[`job-entry.json`](job-entry.json) is the proposed entry for the reviewed list. Its SSH key names are logical machine names, not vault item IDs. The key setup and launcher own the final item IDs and must load both keys into one private, short-lived agent. The launcher removes the service token from the job environment, passes only those six fields on standard input, and supplies the agent socket, the retained router pin file and an evidence directory as arguments. No password or private key belongs in an argument, output or file.
+
+The standard input is one JSON object with these field names: `host`, `username`, `password`, `k8s`, `nodeHost` and `nodeName`. They map in order to the six vault fields in the entry. The job needs the existing CI kubeconfig, the production node and CI host's pinned SSH host keys, and the `kubectl`, `yarn`, Ruby and Python runtimes used by this repository. It refuses a missing agent, a service token in its environment, a wrong router pin or a router plan that proposes a change.
+
+The router session reads the plan, verifies the CI rules, and inventories networks, clients and TCP and UDP forwards. It uses the repository storage subnet and NAS address when the storage network is VLAN-only. It stops on unsupported, missing, ambiguous or over-limit data. It samples up to four clients and three TCP ports per home network, with a 90-second discovery limit and at most 32 resulting targets. Any UDP forward makes isolation unproven: the TCP probe cannot establish UDP isolation.
+
+The job creates one temporary CI runner-template pod, transfers the private inventory through its standard input and removes the pod after the observation. It then uses the production node's SSH key for a control before, the CI host's key for the host probe, and the production node's key for a control after. The controls must reach every target, including the NAS storage port. The host must reach the public target. The existing verifier requires the same inventory and a 15-minute bracket. A missing control or a failed check is unproven.
+
+The control and host commands embed the checked-in probe in their fixed command text; their input cannot supply executable code. They use memory-backed files on their respective Linux hosts and leave no inventory or probe file on those hosts. The job keeps address-free observation records and a verification transcript in the supplied evidence directory. Temporary local copies are removed on exit. If the pod deletion fails, the job reports cleanup as unconfirmed and the pod may remain. The launcher owns cleanup of the private SSH agent and its keys. The job's proposed outer limit is 25 minutes; individual operations have shorter limits, and the verifier keeps the 15-minute control window.
+
+The host firewall check is deliberately conservative. It stops if nftables output chains contain rules, a legacy output chain has rules or a non-accept policy, or either ruleset cannot be read. It does not claim to rule out every possible non-netfilter packet filter.
+
+## Rehearsal
+
+Run `bash infrastructure/base/arc/isolation-job/tests/rehearse.sh` from the repository. The test runs the job in a network-isolated container with disposable command stand-ins. It checks the success path, UDP stop, SSH and pod failures, both controls and pod cleanup. The existing `ci-probe.test.ts` exercises the actual probe against disposable TCP endpoints and a firewall. Neither rehearsal contacts the live router, cluster or hosts.

@@ -1,0 +1,6 @@
+#!/usr/local/bin/python3
+import json, os
+items = [{'chain': {'family': 'ip', 'table': 'filter', 'name': 'output', 'hook': 'output', 'policy': 'accept'}}]
+if os.environ.get('FAIL') == 'nft-rule':
+    items.append({'rule': {'family': 'ip', 'table': 'filter', 'chain': 'output'}})
+print(json.dumps({'nftables': items}))

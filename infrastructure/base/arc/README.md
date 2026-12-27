@@ -26,6 +26,8 @@ On the same allowed control computer, run `python3 probe.py control-after --inve
 
 The CI host must not have an outbound firewall that blocks these targets: that would make a host refusal unable to demonstrate the router. HOO-710's deployment code adds no such firewall, but the live machine still needs a check. Pod isolation comes from the init container's nftables rules, not a Flux NetworkPolicy. A successful disposable test is not a substitute for the live checks.
 
+The phone-approved isolation job is in [`isolation-job`](isolation-job/README.md). It is not available until the reviewed job launcher includes its entry and the required machine keys are installed. It keeps the existing single-inventory verifier and uses the production node as the reachable control over SSH, without creating a pod there.
+
 The [Windows CI VM](../../../resources/windows-ci/README.md#network) is checked with the same
 inventory and controls, from inside Windows: `resource-windows-ci:probe` runs them.
 
