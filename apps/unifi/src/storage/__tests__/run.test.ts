@@ -541,10 +541,13 @@ describe("remove on a controller without an All profile", () => {
  * as they were.
  */
 describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
+  // The committed switch MACs decide which fake switch each end lands on, so a
+  // ports.json that names the wrong switch fails here instead of being rewritten.
+  const COMMITTED_MAIN_SWITCH = "68:d7:9a:5c:52:2f"
   const committed = loadPortTargets().map((target) => ({
     ...target,
     switchMac:
-      target.role === "pve-node-2-spare" ? MAIN_SWITCH : SWITCH,
+      target.switchMac === COMMITTED_MAIN_SWITCH ? MAIN_SWITCH : SWITCH,
   }))
 
   const liveSetup = async () => {
