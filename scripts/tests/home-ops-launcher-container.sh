@@ -11,6 +11,7 @@ cat > /usr/bin/git <<'EOF'
 case "$1 $2" in
 'rev-parse --show-toplevel') if [ -e /fixture/git-root ]; then cat /fixture/git-root; else printf '%s\n' /source; fi;;
 'rev-parse HEAD') if [ -e /fixture/git-head ]; then cat /fixture/git-head; else printf '%s\n' 0123456789012345678901234567890123456789; fi;;
+'--no-replace-objects cat-file') cat scripts/bin/home-ops-jobs.json;;
 'status --porcelain') if [ -e /fixture/git-dirty ]; then printf '%s\n' ' M script'; fi;;
 *) exit 1;;
 esac

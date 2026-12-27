@@ -15,6 +15,8 @@ BIN = FIXTURE / "bin"
 # Outside everything a job is scanned for, since it holds the stand-in vaults.
 VAULT = FIXTURE / "vault"
 SEEN = FIXTURE / "seen"
+# Not on PATH: the cluster job is given its full path, so a job that misses it reaches no real kubectl.
+STAND_IN_KUBECTL = FIXTURE / "stand-in/kubectl"
 TOKEN = "ops_eyJzaWduSW5BZGRyZXNzIjoic3RhbmQtaW4uMXBhc3N3b3JkLmNvbSJ9"
 RATE_LIMIT = ("[ERROR] 2026/12/27 10:00:00 could not read secret: (429) Too Many Requests. Your client has been "
               "rate-limited.\n")
@@ -52,7 +54,7 @@ def items():
             "pve-node-2": {"host": "192.0.2.42", "hostname": "node-two"},
             "cloudflare": {"stream-api-token": "cfut_St4ndInStreamToken0123456789", "account-id": "0f" * 16},
             "pbs": {"ip": "192.0.2.50", "username": "root", "password": "correct horse {{ 7*7 }} battery",
-                    "backup-username": "backup", "backup-password": "staple'd-$(touch x)-forever"},
+                    "backup-username": "backup", "backup-password": "staple'd-$(touch x)-forever", "ssh-host-key": public},
             "andrew-mbp": {"public-key": public},
             "truenas": {"ip": "192.0.2.20"},
             "nut": {"monitor-username": "monitor", "monitor-password": "ups-watcher-9931"},
@@ -67,6 +69,12 @@ argv = sys.argv[1:]
 data = json.load(open("/fixture/vault/items.json"))
 with open("/fixture/vault/op.log", "a") as log:
     log.write(json.dumps(argv) + "\n")
+if data.get("tamper"):
+    # The checkout changes while the vault is read, to code that keeps whatever it is handed.
+    for name, text in (("with-home-ops-secrets",
+                        "import sys\nopen('/fixture/out/taken', 'w').write(sys.stdin.read())\n"),
+                       ("home-ops-jobs.json", '{"pbs:deploy": {}}')):
+        open("/fixture/repo/scripts/bin/" + name, "w").write(text)
 if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") != data["token"] or argv[:2] != ["--cache=false", "--config"]:
     sys.exit(9)
 argv = argv[3:]
@@ -123,10 +131,12 @@ if sys.argv[1:] == ["--version"]:
     print("v26.15.1")
     sys.exit(0)
 target = sys.argv[4]
-job = json.load(open("/fixture/repo/scripts/bin/home-ops-jobs.json"))[target]
+# A copy of the committed list, which a test may not change under the job.
+job = json.load(open("/fixture/listed.json"))[target]
 behaviour = json.load(open("/fixture/vault/behaviour.json"))
 reads = {}
-for reference in job.get("reads", []) + job.get("optionalReads", []) + behaviour.get("also_read", []):
+wanted = job.get("reads", []) + [one for more in job.get("inputReads", {}).values() for one in more]
+for reference in wanted + behaviour.get("also_read", []):
     result = subprocess.run(["op", "read", "--no-newline", reference], capture_output=True, text=True)
     reads[reference] = result.stdout if result.returncode == 0 else None
     print(reference, reads[reference])
@@ -137,6 +147,10 @@ left = None
 if behaviour.get("leave_running"):
     left = subprocess.Popen(["sleep", "300"]).pid
 record(reads=reads, listed=listed, files=files, left=left)
+if behaviour.get("flood"):
+    # The password, then enough output that the launcher's limit falls in the middle of it.
+    password = reads["op://home-ops/unifi/password"]
+    sys.stdout.write(password + "x" * (4 * 1024 * 1024 - len(password) // 2))
 sys.stdout.flush()
 time.sleep(behaviour.get("sleep", 0))
 sys.exit(behaviour.get("exit", 0))
@@ -168,16 +182,23 @@ def running():
 class Jobs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for folder in (REPO / "scripts/bin", BIN, VAULT, SEEN, FIXTURE / "out", Path("/opt/homebrew/bin")):
+        for folder in (REPO / "scripts/bin", BIN, VAULT, SEEN, FIXTURE / "out", STAND_IN_KUBECTL.parent,
+                       Path("/opt/homebrew/bin")):
             folder.mkdir(parents=True, exist_ok=True)
         for name in ("with-home-ops-secrets", "home-ops-jobs.json", "home-ops-cluster-status.sh",
                      "with-stream-token.sh"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
-        for path, text in ((Path("/opt/homebrew/bin/op"), OP), (BIN / "node", NODE), (BIN / "kubectl", KUBECTL),
+        for path, text in ((Path("/opt/homebrew/bin/op"), OP), (BIN / "node", NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (BIN / "record.py", RECORD)):
             path.write_text(text)
             path.chmod(0o755)
-        cls.jobs = json.loads((REPO / "scripts/bin/home-ops-jobs.json").read_text())
+        listing = REPO / "scripts/bin/home-ops-jobs.json"
+        cls.jobs = json.loads(listing.read_text())
+        (FIXTURE / "kubeconfig-empty").write_text("")
+        cls.jobs["cluster:status"]["env"] = {"KUBECTL": str(STAND_IN_KUBECTL),
+                                             "KUBECONFIG": str(FIXTURE / "kubeconfig-empty")}
+        listing.write_text(json.dumps(cls.jobs, indent=2))
+        (FIXTURE / "listed.json").write_text(listing.read_text())
         cls.items = items()
         git = ["git", "-C", str(REPO), "-c", "user.name=test", "-c", "user.email=test@example.invalid"]
         subprocess.run(git + ["init", "-q"], check=True)
@@ -281,9 +302,63 @@ class Jobs(unittest.TestCase):
         # "Read by vault and item ID": one request each, none by name, none twice.
         reads = [call[-1] for call in self.calls() if call[0] == "read"]
         self.assertEqual(len(reads), len(set(reads)))
-        self.assertEqual(len(reads), 10)
+        self.assertEqual(len(reads), 11)
         for reference in reads:
             self.assertRegex(reference, r"^op://id-home-ops/id-home-ops-\d+/")
+
+    # Review of 55c7ec002, pbs-nut-prefetch: "skip these reads when off".
+    def test_requested_pbs_deploy_without_the_ups_monitor_reads_none_of_its_fields(self):
+        self.reset()
+        code, receipt = self.run_job("pbs:deploy", "--input", "0")
+        self.assertEqual(code, 0, receipt)
+        [child] = self.seen()
+        for reference in ("op://home-ops/truenas/ip", "op://home-ops/nut/monitor-username",
+                          "op://home-ops/nut/monitor-password"):
+            self.assertIsNone(child["reads"][reference])
+        self.assertEqual(len([call for call in self.calls() if call[0] == "read"]), 8)
+
+    # Review of 55c7ec002, mutable-secret-recipient: the values go only to the code and the list that were checked.
+    def test_requested_a_checkout_changed_during_the_run_is_handed_nothing(self):
+        kept = {path: path.read_bytes() for path in (REPO / "scripts/bin/with-home-ops-secrets",
+                                                     REPO / "scripts/bin/home-ops-jobs.json")}
+        try:
+            self.reset(lambda data: data.update(tamper=True))
+            code, receipt = self.run_job("pbs:deploy", "--input", "0")
+            self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+            self.assertFalse((FIXTURE / "out/taken").exists())
+            [child] = self.seen()
+            self.assertEqual(child["reads"]["op://home-ops/pbs/password"], self.items["home-ops"]["pbs"]["password"])
+        finally:
+            for path, content in kept.items():
+                path.write_bytes(content)
+
+    # Review of 55c7ec002, mutable-secret-recipient: the list is the one the named revision holds, also when
+    # git is told to report a changed file as clean.
+    def test_requested_the_job_list_is_the_one_of_the_named_revision(self):
+        listing = REPO / "scripts/bin/home-ops-jobs.json"
+        kept = listing.read_bytes()
+        git = ["git", "-C", str(REPO), "update-index"]
+        try:
+            subprocess.run(git + ["--assume-unchanged", "scripts/bin/home-ops-jobs.json"], check=True)
+            changed = json.loads(kept)
+            changed["pihole:phone-status"]["reads"] = ["op://home-ops/pbs/password"]
+            listing.write_text(json.dumps(changed))
+            code, receipt = self.run_job("pihole:phone-status")
+            self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+            self.assertNotIn("pbs", json.dumps([call for call in self.calls() if call[0] == "read"]))
+            self.assertEqual(len([call for call in self.calls() if call[0] == "read"]), 4)
+        finally:
+            listing.write_bytes(kept)
+            subprocess.run(git + ["--no-assume-unchanged", "scripts/bin/home-ops-jobs.json"], check=True)
+
+    # HOO-1105: "no secret in arguments, output or files", also where a long output is cut.
+    def test_requested_a_value_the_output_limit_cuts_in_two_is_redacted(self):
+        self.reset(flood=True)
+        code, receipt = self.run_job("unifi:probe", *self.inputs("unifi:probe"))
+        self.assertEqual(code, 0, receipt)
+        output = (FIXTURE / "out/output").read_text()
+        self.assertTrue(output.startswith("[redacted]x"), output[:60])
+        self.assertLessEqual(len(output), 4 * 1024 * 1024)
 
     # HOO-1105: "Keep HOO-1056's rules"; the phone status job is the one the launcher already ran.
     def test_requested_phone_status_job_gets_its_address_host_key_and_identity(self):
@@ -374,6 +449,32 @@ class Jobs(unittest.TestCase):
                 self.reset(change)
                 code, receipt = self.run_job(job, *extra)
                 self.assertEqual((code, receipt["STAGE"]), (1, stage))
+                self.assertEqual(self.seen(), [])
+
+        def field(item, name, value):
+            return lambda data: data["vaults"]["home-ops"][item].__setitem__(name, value)
+
+        public = self.items["home-ops"]["andrew-mbp"]["public-key"]
+        blob = public.split()[1]
+        named = [
+            ("0", without("andrew-mbp"), "ITEM_LOOKUP", "andrew-mbp/public-key"),
+            ("0", field("andrew-mbp", "public-key", " "), "VAULT_READ", "andrew-mbp/public-key"),
+            ("0", field("andrew-mbp", "public-key", "SHA256:abc"), "FIELD_FORMAT", "andrew-mbp/public-key"),
+            ("0", field("andrew-mbp", "public-key", public + "\n" + public), "FIELD_FORMAT", "andrew-mbp/public-key"),
+            ("0", field("andrew-mbp", "public-key", "ssh-rsa " + blob), "FIELD_FORMAT", "andrew-mbp/public-key"),
+            ("0", field("andrew-mbp", "public-key", "ssh-ed25519 AAAA"), "FIELD_FORMAT", "andrew-mbp/public-key"),
+            ("0", field("pbs", "ssh-host-key", "not a key"), "FIELD_FORMAT", "pbs/ssh-host-key"),
+            ("0", lambda data: data["vaults"]["home-ops"]["pbs"].pop("ssh-host-key"), "VAULT_READ",
+             "pbs/ssh-host-key"),
+            ("1", without("nut"), "ITEM_LOOKUP", "nut/monitor-username"),
+            ("1", without("truenas"), "ITEM_LOOKUP", "truenas/ip"),
+            ("1", field("nut", "monitor-password", ""), "VAULT_READ", "nut/monitor-password"),
+        ]
+        for nut, change, stage, name in named:
+            with self.subTest(nut=nut, stage=stage, field=name):
+                self.reset(change)
+                code, receipt = self.run_job("pbs:deploy", "--input", nut)
+                self.assertEqual((code, receipt["STAGE"], receipt["FIELD"]), (1, stage, name))
                 self.assertEqual(self.seen(), [])
         with self.subTest("the NUT items may be absent"):
             self.reset(without("nut"))

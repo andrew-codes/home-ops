@@ -9,6 +9,14 @@ cp .yarn/releases/yarn-4.17.0.cjs "$w/.yarn/releases/"
 cp apps/pihole/project.json "$w/apps/pihole/"
 cp apps/pihole/scripts/phone-status.py "$w/apps/pihole/scripts/"
 cp scripts/bin/with-home-ops-secrets scripts/bin/home-ops-jobs.json "$w/scripts/bin/"
+# What ssh says is let through to Nx, so that there is output for Nx to keep.
+sed -i 's/stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,/timeout=30,/' "$w/apps/pihole/scripts/phone-status.py"
+grep -qF '            timeout=30,' "$w/apps/pihole/scripts/phone-status.py"
+# A copy of the launcher that leaves the job's folder behind, so that what Nx kept there can be read.
+sed "s/with tempfile.TemporaryDirectory(prefix='hop-job-', dir='\/tmp') as folder:/for folder in [tempfile.mkdtemp(prefix='hop-job-', dir='\/tmp')]:/" \
+  scripts/bin/with-home-ops-secrets > "$w/scripts/bin/launcher-that-keeps"
+grep -qF "for folder in [tempfile.mkdtemp(prefix='hop-job-'" "$w/scripts/bin/launcher-that-keeps"
+chmod +x "$w/scripts/bin/launcher-that-keeps"
 printf '%s\n' '{"name":"phone-status-check","private":true,"packageManager":"yarn@4.17.0","dependencies":{"nx":"24.1.1"}}' > "$w/package.json"
 printf '%s\n' '{"nxCloudId":null}' > "$w/nx.json"
 printf '%s\n' 'nodeLinker: node-modules' 'enableGlobalCache: false' > "$w/.yarnrc.yml"
@@ -26,7 +34,7 @@ ssh-keygen -q -t ed25519 -N '' -f /workspace/test-key
 rm /usr/bin/git
 cat > /usr/bin/git <<'CMD'
 #!/bin/sh
-case "$1 $2" in 'rev-parse --show-toplevel') echo /workspace;; 'rev-parse HEAD') echo 0123456789012345678901234567890123456789;; 'status --porcelain') :;; *) exit 1;; esac
+case "$1 $2" in 'rev-parse --show-toplevel') echo /workspace;; 'rev-parse HEAD') echo 0123456789012345678901234567890123456789;; '--no-replace-objects cat-file') cat /workspace/scripts/bin/home-ops-jobs.json;; 'status --porcelain') :;; *) exit 1;; esac
 CMD
 cat > "$node" <<'CMD'
 #!/bin/sh
@@ -51,6 +59,7 @@ if [ -n "${YARN_MARKER+x}" ]; then echo 'YARN_DOTENV_REACHED_TARGET' > /workspac
 if [ -n "${NX_ROOT_MARKER+x}${NX_PROJECT_MARKER+x}" ]; then echo 'NX_DOTENV_REACHED_TARGET' > /workspace/result; exit 10; fi
 case "$*" in *'GlobalKnownHostsFile=/dev/null'*'root@192.0.2.10 /usr/bin/systemctl is-active --quiet pihole-FTL') :;; *) exit 11;; esac
 printf '%s\n' "$SSH_AUTH_SOCK" > /workspace/agent-sock
+printf 'stand-in ssh reached 192.0.2.10\n' >&2
 printf 'real Yarn and Nx reached the fixed target without markers\n' > /workspace/result
 CMD
 chmod 755 /usr/bin/git "$node" /opt/homebrew/bin/op /usr/bin/ssh
@@ -89,6 +98,16 @@ if [ -e /workspace/python-decoy ]; then echo 'The target ran a python3 it found 
 cat /workspace/result
 [ ! -e "$(cat /workspace/agent-sock)" ]
 cat /workspace/receipt
+rm /workspace/receipt
+env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+  scripts/bin/launcher-that-keeps --revision 0123456789012345678901234567890123456789 --receipt /workspace/receipt --node /workspace/bin/node
+kept=$(echo /tmp/hop-job-*/nx-cache/terminalOutputs/*)
+[ -f "${kept%% *}" ] || { echo "Nx kept no transcript where the job was pointed: $kept"; exit 1; }
+# Not grep's status: it is 2, match or none, when one of the folders does not exist.
+found=$(grep -rl 'stand-in ssh reached' /tmp/hop-job-* /workspace/.nx /workspace/apps 2>/dev/null || true)
+[ -z "$found" ] || { echo "Nx kept what the job printed: $found"; exit 1; }
+rm -rf /tmp/hop-job-*
+printf 'Nx kept no copy of what the job printed\n'
 INNER
 chmod +x "$w/run.sh"
 for ((round=1; round<=${REPEAT:-1}; round++)); do

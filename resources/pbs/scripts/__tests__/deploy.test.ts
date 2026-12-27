@@ -14,6 +14,9 @@ const NUT_PASSWORD = `nut pa$$word 'q"{{ 7*7 }}`
 // A disposable key made with ssh-keygen; the private half was discarded.
 const ANDREW_KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto Andrew's laptop {{ x }}"
+// A second disposable key made with ssh-keygen; the private half was discarded.
+const HOST_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEmQlTo2aMr8BjiMuJfbIkQj6AT4cPdFHHmSDpnMFHcU"
 const SECRETS = [PASSWORD, BACKUP_PASSWORD, NUT_PASSWORD, ANDREW_KEY]
 
 const values: Record<string, string> = {
@@ -27,6 +30,7 @@ const values: Record<string, string> = {
   "truenas/ip": "10.2.0.20",
   "nut/monitor-username": "monitor",
   "nut/monitor-password": NUT_PASSWORD,
+  "pbs/ssh-host-key": `${HOST_KEY} root@pbs`,
 }
 
 const configurationApi = () =>
@@ -42,6 +46,7 @@ const configurationApi = () =>
 
 beforeEach(() => {
   delete process.env.PBS_ENABLE_NUT
+  delete process.env.PBS_REQUIRE_HOST_KEY
 })
 
 // Every file in the project, except these tests, which spell the values out.
@@ -91,36 +96,98 @@ describe("deploy", () => {
     }
   })
 
-  // Intent: the deploy runs from the phone, whose service account reads home-ops and not Private.
-  it("stops before the play when the saved public key is empty", async () => {
+  const withField = (field: string, value: string) => {
     const api = configurationApi()
     ;(api.get as jest.Mock).mockImplementation(async (name: string) =>
-      name === "andrew-mbp/public-key" ? "" : values[name],
+      name === field ? value : values[name],
+    )
+    return api
+  }
+
+  // Intent: the play writes to the machine before it installs the key, so a field that is not one usable
+  // public key stops the deploy first (review of 55c7ec002, pbs-public-key-preflight).
+  it.each([
+    ["empty", ""],
+    ["a fingerprint", "SHA256:abc"],
+    ["two keys", `${ANDREW_KEY}\n${HOST_KEY}`],
+    [
+      "a key of another type than it names",
+      HOST_KEY.replace("ssh-ed25519", "ssh-rsa"),
+    ],
+    ["a cut key", "ssh-ed25519 AAAA"],
+  ])(
+    "stops before the play when the saved public key is %s",
+    async (_case, key) => {
+      await expect(
+        deploy(withField("andrew-mbp/public-key", key)),
+      ).rejects.toThrow('"andrew-mbp/public-key" is not one public key line')
+
+      expect(runPlaybook).not.toHaveBeenCalled()
+    },
+  )
+
+  // Intent: the phone route has nobody at a terminal, so the password goes only to the machine holding
+  // the saved host key (review of 55c7ec002, pbs-unverified-host). The refusal itself, against a real
+  // sshd, is tested with withPinnedPasswordLogin in @ha/ssh-public-keys.
+  it("logs in only to the saved host key when PBS_REQUIRE_HOST_KEY=1", async () => {
+    process.env.PBS_REQUIRE_HOST_KEY = "1"
+    let knownHosts = ""
+    ;(runPlaybook as jest.Mock).mockImplementationOnce(
+      async (_playbook, _hosts, vars) => {
+        const file = /UserKnownHostsFile=(\S+)/.exec(
+          vars.ansible_ssh_common_args,
+        )![1]!
+        knownHosts = fs.readFileSync(file, "utf8")
+      },
     )
 
-    await expect(deploy(api)).rejects.toThrow("andrew-mbp/public-key")
+    await deploy(configurationApi())
 
-    expect(runPlaybook).not.toHaveBeenCalled()
+    const [, , vars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(knownHosts).toBe(`10.2.0.50 ${HOST_KEY}\n`)
+    expect(vars.ansible_ssh_common_args).toContain("StrictHostKeyChecking=yes")
+    expect(vars).toMatchObject({
+      ansible_host_key_checking: "true",
+      ansible_ssh_password_mechanism: "sshpass",
+      ansible_user: "root",
+    })
   })
+
+  it.each([
+    ["blank", " "],
+    ["not a key", "SHA256:x"],
+  ])(
+    "stops before the play when the required host key is %s",
+    async (_case, key) => {
+      process.env.PBS_REQUIRE_HOST_KEY = "1"
+
+      await expect(deploy(withField("pbs/ssh-host-key", key))).rejects.toThrow(
+        '"pbs/ssh-host-key" is not one public key line',
+      )
+
+      expect(runPlaybook).not.toHaveBeenCalled()
+    },
+  )
 
   // Intent: the phone job's list entry names the vault fields the deploy may load, so the job answers
   // for exactly what the deploy reads.
   it("reads exactly the fields its phone job names", async () => {
-    process.env.PBS_ENABLE_NUT = "1"
-    const api = configurationApi()
-
-    await deploy(api)
-
-    const { reads, optionalReads } = JSON.parse(
+    const { reads, inputReads, env } = JSON.parse(
       fs.readFileSync(
         path.join(__dirname, "../../../../scripts/bin/home-ops-jobs.json"),
         "utf8",
       ),
     )["pbs:deploy"]
+    process.env.PBS_ENABLE_NUT = "1"
+    Object.assign(process.env, env)
+    const api = configurationApi()
+
+    await deploy(api)
+
     const read = (api.get as jest.Mock).mock.calls.map(([name]) =>
       toOnePasswordReference(name, "home-ops"),
     )
-    expect(read.sort()).toEqual([...reads, ...optionalReads].sort())
+    expect(read.sort()).toEqual([...reads, ...inputReads["1"]].sort())
   })
 
   it("adds the NUT server and account when PBS_ENABLE_NUT=1, its password as a secret variable", async () => {

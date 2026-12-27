@@ -148,13 +148,23 @@
       "op://home-ops/pbs/backup-username",
       "op://home-ops/pbs/backup-password",
       "op://home-ops/k8s/ip",
-      "op://home-ops/andrew-mbp/public-key"
+      "op://home-ops/andrew-mbp/public-key",
+      "op://home-ops/pbs/ssh-host-key"
     ],
-    "optionalReads": [
-      "op://home-ops/truenas/ip",
-      "op://home-ops/nut/monitor-username",
-      "op://home-ops/nut/monitor-password"
+    "inputReads": {
+      "1": [
+        "op://home-ops/truenas/ip",
+        "op://home-ops/nut/monitor-username",
+        "op://home-ops/nut/monitor-password"
+      ]
+    },
+    "publicKeys": [
+      "op://home-ops/andrew-mbp/public-key",
+      "op://home-ops/pbs/ssh-host-key"
     ],
+    "env": {
+      "PBS_REQUIRE_HOST_KEY": "1"
+    },
     "input": {
       "pattern": "[01]",
       "env": "PBS_ENABLE_NUT"

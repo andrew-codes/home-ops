@@ -6,7 +6,7 @@ set -euo pipefail
 
 # The kubeconfig goes from op to kubectl through a pipe, one read for each command.
 run() {
-  kubectl --kubeconfig <(op read 'op://agents/k8s-firstmate-readonly/kubeconfig') --request-timeout=30s "$@"
+  "${KUBECTL:-kubectl}" --kubeconfig <(op read 'op://agents/k8s-firstmate-readonly/kubeconfig') --request-timeout=30s "$@"
 }
 
 run get pods -A

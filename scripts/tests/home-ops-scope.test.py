@@ -66,28 +66,45 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(child.stdout, "False False\n")
         self.assertNotIn(token, str(env))
 
-    # HOO-1105: "no secret in arguments, output or files". Rule: no occurrence of a supplied value of four or
-    # more characters survives in the saved output, however the occurrences overlap.
+    # HOO-1105: "no secret in arguments, output or files". Rule: from any cut on, the saved output is what was
+    # printed without any character of an occurrence of a supplied value, however the occurrences overlap. An
+    # occurrence of a value shorter than four characters is one that stands alone, not inside a longer word.
     def test_requested_no_supplied_value_survives_redaction(self):
         randomizer = random.Random(1105)
-        # The shapes vault fields take: passwords with shell and JSON characters, addresses, multi-line files.
+        # The shapes vault fields take: passwords with shell and JSON characters, short names, addresses,
+        # multi-line files.
         alphabet = "ab01.-_ $'\"\\{}/="
+        word = string.ascii_letters + string.digits
         for case in range(2000):
             def text(low, high):
                 return "".join(randomizer.choices(alphabet, k=randomizer.randint(low, high)))
-            values = [text(4, 24) for _ in range(randomizer.randint(1, 3))]
+            values = [text(1, 24) for _ in range(randomizer.randint(1, 3))]
             values.append("\n".join(text(0, 30) for _ in range(randomizer.randint(2, 4))))
             pieces = [randomizer.choice(values + [text(0, 12), values[0][:-1] + values[0]])
                       for _ in range(randomizer.randint(1, 8))]
-            output = randomizer.choice(["", " ", "\n"]).join(pieces).encode()
-            result = module.redact(output, values)
+            output = randomizer.choice(["", " ", "\n"]).join(pieces)
+            start = randomizer.choice([0, randomizer.randint(0, len(output))])
+            hidden = set()
             for value in values:
-                shown = [value.strip(), json.dumps(value.strip())[1:-1]] + [line.strip() for line in value.splitlines()]
-                for part in shown:
-                    # The marker itself can spell a short generated value.
-                    if len(part) >= 4 and part not in "[redacted]":
-                        with self.subTest(case=case, part=part, output=output):
-                            self.assertNotIn(part.encode(), result.replace(b"[redacted]", b"\x00"))
+                whole = [value.strip(), json.dumps(value.strip())[1:-1]]
+                lines = value.splitlines()
+                parts = whole + [line.strip() for line in lines] \
+                    + [piece for line in lines for piece in line.split() if len(piece) >= 16]
+                for at in range(len(output)):
+                    for part in parts:
+                        if len(part) >= 4 and output.startswith(part, at):
+                            hidden.update(range(at, at + len(part)))
+                    for part in whole:
+                        end = at + len(part)
+                        if 0 < len(part) < 4 and output.startswith(part, at) \
+                                and not (at and output[at - 1] in word) \
+                                and not (end < len(output) and output[end] in word):
+                            hidden.update(range(at, end))
+            result = module.redact(output.encode(), values, start)
+            with self.subTest(case=case, values=values, output=output, start=start):
+                self.assertEqual(result.replace(b"[redacted]", b""),
+                                 "".join(output[at] for at in range(start, len(output)) if at not in hidden).encode())
+                self.assertEqual(b"[redacted]" in result, any(at >= start for at in hidden))
 
     # Two values printed run together, the second starting with the end of the first, as columns or a
     # concatenation can: no character of either may stay.
@@ -104,32 +121,26 @@ class ScopeTest(unittest.TestCase):
                                  b"NAME [redacted] READY")
 
     def test_requested_redaction_leaves_other_output_alone(self):
-        output = b"TASK [install nut-client]\nok: [192.0.2.50]\n"
-        self.assertEqual(module.redact(output, ["s3cret pass", "monitor"]), output)
+        output = b"TASK [install nut-client]\nok: [192.0.2.50]\nadmin 2001\n"
+        self.assertEqual(module.redact(output, ["s3cret pass", "monitor", "in", "20"]), output)
+        self.assertEqual(module.redact(b"user in: 20, ok", ["in", "20"]), b"user [redacted]: [redacted], ok")
 
-    # HOO-1105: each entry names "vault fields ... it may load". Rule: the job's op prints a field only when
-    # the request is a read of a reference the job was given.
+    # HOO-1105: each entry names "vault fields ... it may load": the job's op reads those and nothing else.
     def test_requested_job_op_answers_only_its_fields(self):
-        jobs = json.loads((Path(__file__).resolve().parents[1] / "bin/home-ops-jobs.json").read_text())
-        everything = sorted({reference for job in jobs.values() for part in module.references(job)
-                             for reference in part})
-        randomizer = random.Random(1105)
-        words = ["read", "item", "get", "list", "document", "inject", "run", "--no-newline", "-n", "--reveal",
-                 "--out-file", "/tmp/out", "--account", "home", "--vault", "home-ops"] + everything
-        for case in range(3000):
-            values = {reference: "value-of " + reference for reference in
-                      randomizer.sample(everything, randomizer.randint(0, 6))}
-            arguments = [randomizer.choice(words) for _ in range(randomizer.randint(0, 4))]
-            if values and case % 3 == 0:
-                arguments = ["read", randomizer.choice(list(values))]
-            code, text = module.answer_op(arguments, values)
-            plain = [word for word in arguments if word not in ("--no-newline", "-n")]
-            with self.subTest(case=case, arguments=arguments):
-                if len(plain) == 2 and plain[0] == "read" and plain[1] in values:
-                    newline = "" if len(plain) != len(arguments) else "\n"
-                    self.assertEqual((code, text), (0, "value-of " + plain[1] + newline))
-                else:
-                    self.assertEqual((code, text), (1, ""))
+        held = "op://home-ops/pbs/password"
+        values = {held: "stand-in password"}
+        for arguments, printed in ((["read", held], "stand-in password\n"),
+                                   (["read", "--no-newline", held], "stand-in password"),
+                                   (["read", held, "-n"], "stand-in password")):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(module.answer_op(arguments, values), (0, printed))
+        for arguments in ([], ["read"], [held], ["read", "op://home-ops/unifi/password"],
+                          ["read", held + "?ssh-format=openssh"], ["read", held, "op://home-ops/unifi/password"],
+                          ["read", "--reveal", held], ["read", "--out-file", "/tmp/out", held],
+                          ["read", held, "--account", "home"], ["item", "get", held], ["inject", held],
+                          ["run", "read", held], ["item", "list"], ["document", "get", held]):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(module.answer_op(arguments, values), (1, ""))
 
     # HOO-1056: "no secret in arguments, output or files". An entry that would put one there is refused.
     def test_requested_an_entry_cannot_put_a_secret_on_a_command_line_or_in_saved_output(self):
@@ -140,7 +151,9 @@ class ScopeTest(unittest.TestCase):
         for wrong in ({"args": ["--password={field:%s}" % password]},
                       {"sshKeys": [key], "reads": [key]},
                       {"env": {"KEY": "{field:%s}" % key}},
-                      {"stdin": {"key": key}},
+                      {"input": {"pattern": "1", "env": "ON"}, "inputReads": {"1": [key]}, "sshKeys": [key]},
+                      {"inputReads": {"1": [password]}},
+                      {"publicKeys": [password]},
                       {"sshKeys": [password]},
                       {"changes": True, "output": True},
                       {"reads": ["op://Private/andrew-mbp/public key"]},

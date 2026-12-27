@@ -30,11 +30,18 @@ startup. A reviewed, unmerged commit can be run by passing its full revision.
 | `cluster:status`                             | no               |                                         | yes        |
 | `pbs:deploy`                                 | yes              | `PBS_ENABLE_NUT`, `0` or `1` (required) | no         |
 
-`--output` saves what a read job printed, with the values it was given replaced by `[redacted]`.
-A job that changes something returns only its receipt.
+`--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
+value shorter than four characters is replaced only where it stands alone. A job that changes
+something returns only its receipt. Nx's cache of a run is kept in a folder that goes with it, and
+the copy of the task's output that Nx writes there is left empty.
 
-The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage
-and the exit status. It is an unsigned log written by the same user, not proof against tampering;
+Before the first `pbs:deploy` from a phone, save two fields in the `home-ops` vault, each one public
+key line: `andrew-mbp/public-key` ([why](../../resources/pbs/README.md#andrews-ssh-key)) and
+`pbs/ssh-host-key`, the key of the PBS VM as read at its console. The job sends the login password
+only to the machine holding that key.
+
+The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage,
+the `FIELD` (`item/field`) that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
 Infinitary records the approval and use separately.
 
 | `STAGE`                                         | What stopped the run                                                        |
@@ -43,8 +50,12 @@ Infinitary records the approval and use separately.
 | `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above               |
 | `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                           |
 | `VAULT_SCOPE`, `ITEM_LOOKUP`, `VAULT_READ`      | The account's vaults are not `home-ops` and `agents`, or a field is missing |
+| `FIELD_FORMAT`                                  | A field that holds a public key is not one public key line                  |
 | `RATE_LIMIT` (exit 75)                          | 1Password's rate limit. Wait; the launcher never retries                    |
 | `JOB`, `TIMEOUT`, `CLEANUP`                     | The job failed, ran out of time, or left its SSH agent running              |
+
+The launcher reads the list as `--revision` holds it, and runs its own helpers from a copy of
+itself made when it starts.
 
 A service account on a personal or family plan gets 1,000 requests a day. The launcher reads each
 field once, by vault and item ID. Two items with one title in a vault stop the run.
@@ -77,17 +88,16 @@ code, and reviewed like code: what it names is what it can read.
 | `timeoutSeconds`   | Required. At most 1800                                                                           |
 | `target`/`command` | One of them: an Nx target, or a command run from the repository root                             |
 | `reads`            | `op://` references the job may `op read`                                                         |
-| `optionalReads`    | The same, for items that may be absent                                                           |
+| `inputReads`       | By `--input` value, more references that only a run with that input reads and needs              |
+| `publicKeys`       | References among those that must hold one public key line, checked before the job starts         |
 | `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                 |
 | `env`              | Environment variables. `{field:op://...}`, `{file:name}` and `{agent}` are filled in             |
 | `files`            | Public files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts) |
-| `args`             | Arguments. `{file:name}`, `{agent}`, `{input}` and `{evidence}` are filled in, never a field     |
-| `stdin`            | Fields written to the job's stdin as one JSON line                                               |
+| `args`             | Arguments. `{file:name}`, `{agent}` and `{input}` are filled in, never a field                   |
 | `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                |
 | `output`           | Allow `--output`. Only with `changes` false                                                      |
 
-`{evidence}` is a new owner-only folder beside the receipt. References name items by title; the
-launcher turns them into IDs.
+References name items by title; the launcher turns them into IDs.
 
 ## Tests
 

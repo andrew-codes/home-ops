@@ -8,4 +8,4 @@ image=home-ops-launcher-ssh-test:bookworm
 printf '%s\n' 'FROM node:22-bookworm' \
   'RUN apt-get update && apt-get install -y --no-install-recommends openssh-server ansible-core' |
   docker build --quiet --label home-ops.test-run=kept --tag "$image" - >/dev/null
-docker run --rm --network none -v "$TESTS_DIR/..:/source:ro" "$image" sh /source/tests/home-ops-ssh-container.sh
+docker run --rm --label "home-ops.test-folder=$HOME_OPS_TEST_FOLDER" --network none -v "$TESTS_DIR/..:/source:ro" "$image" sh /source/tests/home-ops-ssh-container.sh

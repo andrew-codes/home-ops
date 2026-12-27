@@ -42,7 +42,7 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 OP_VAULT=<vault-name> yarn nx run pbs:deploy
 ```
 
-It is also the `pbs:deploy` job of [`scripts/bin/with-home-ops-secrets`](../../scripts/bin/with-home-ops-secrets), which runs it from a phone with no 1Password prompt ([its jobs](../../scripts/bin/home-ops-jobs.md)). The job takes `--input 0` or `--input 1` for `PBS_ENABLE_NUT`, and has to be told: a deploy without NUT removes the UPS monitoring a deploy with it set up.
+It is also the `pbs:deploy` job of [`scripts/bin/with-home-ops-secrets`](../../scripts/bin/with-home-ops-secrets), which runs it from a phone with no 1Password prompt ([its jobs](../../scripts/bin/home-ops-jobs.md)). The job takes `--input 0` or `--input 1` for `PBS_ENABLE_NUT`, and has to be told: a deploy without NUT removes the UPS monitoring a deploy with it set up. Before the first run of the job, save [Andrew's public key](#andrews-ssh-key) and `pbs/ssh-host-key` in the `home-ops` vault. The job sets `PBS_REQUIRE_HOST_KEY=1`, so the login password goes only to the machine holding that host key, as for [`deploy-qdevice`](#third-vote-of-the-proxmox-cluster).
 
 [`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/password`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password) and runs `ansible-playbook` with them through `runPlaybook` ([`packages/ansible`](../../packages/ansible)). The passwords, and Andrew's public key, go to `ansible-playbook` in its environment, never on its command line or in a file; the other values go as extra vars. The backup user's password goes to the host in a pipelined task, and the NUT monitor password in `upsmon.conf`, which the `secret_file` module ([`packages/ansible/library`](../../packages/ansible/library)) writes, also pipelined. Ansible writes no temporary copy of either on the deploying computer, which a killed deploy would leave behind.
 
@@ -52,7 +52,7 @@ It is also the `pbs:deploy` job of [`scripts/bin/with-home-ops-secrets`](../../s
 
 ### Andrew's SSH key
 
-The deploy installs Andrew's public key as an `authorized_key` for the account the playbook connects as. [`scripts/deploy.ts`](scripts/deploy.ts) reads it as `andrew-mbp/public-key` from `OP_VAULT` like every other value, so it never needs the `Private` vault. Save the public key line in the `public-key` field of an `andrew-mbp` item there. The deploy stops before the play when the field is empty.
+The deploy installs Andrew's public key as an `authorized_key` for the account the playbook connects as. [`scripts/deploy.ts`](scripts/deploy.ts) reads it as `andrew-mbp/public-key` from `OP_VAULT` like every other value, so it never needs the `Private` vault. Save the public key line in the `public-key` field of an `andrew-mbp` item there. The deploy stops before the play unless the field is one public key line.
 
 ### Configuration
 
@@ -64,14 +64,14 @@ The deploy installs Andrew's public key as an `authorized_key` for the account t
 | `pbs/backup-username`              | infra vault (`OP_VAULT`) | always                          |
 | `pbs/backup-password`              | infra vault (`OP_VAULT`) | always                          |
 | `k8s/ip`                           | infra vault (`OP_VAULT`) | always (the observability node) |
-| `pbs/ssh-host-key`                 | infra vault (`OP_VAULT`) | only for `deploy-qdevice`       |
+| `pbs/ssh-host-key`                 | infra vault (`OP_VAULT`) | `deploy-qdevice`, the phone job |
 | `pve-next/host`, `pve-node-2/host` | infra vault (`OP_VAULT`) | only for `deploy-qdevice`       |
 | `andrew-mbp/public-key`            | infra vault (`OP_VAULT`) | always                          |
 | `truenas/ip`                       | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`    |
 | `nut/monitor-username`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`    |
 | `nut/monitor-password`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`    |
 
-A default deploy needs `andrew-mbp/public-key` saved in `OP_VAULT` (see above). Save `pbs/ssh-host-key` before the first `deploy-qdevice`: run `cat /etc/ssh/ssh_host_ed25519_key.pub` at the VM's console and save that line.
+A default deploy needs `andrew-mbp/public-key` saved in `OP_VAULT` (see above). Save `pbs/ssh-host-key` before the first `deploy-qdevice` or phone deploy: run `cat /etc/ssh/ssh_host_ed25519_key.pub` at the VM's console and save that line.
 
 `pbs/backup-username` and `pbs/backup-password` are the credentials the PBS-side backup user is created with and the ones any client (`pve`, or a manual `proxmox-backup-client`) authenticates as against the `main` datastore. The play creates the user only when it is missing, and never changes the password of an existing one.
 
