@@ -59,20 +59,28 @@ const fakeController = (version = "11.1.61") => {
       port_idx: number
       portconf_id?: string
     }>
-    // While applyPending, the switch still runs its old config: its port table and apply report say so.
+    // The shapes the real switches send (switch-raw-dump.json): the USW Flex Mini reports its apply state but no
+    // last_config_applied_successfully and does report portconf_id per port; the Main Switch (USL48P) reports the
+    // apply fields and no portconf_id on any port.
+    const isFlexMini = String(device.mac).toLowerCase() === "78:45:58:47:1e:3f"
+    // While applyPending, the switch still runs its old config: its apply report says so.
     const pending = state.applyPending
-    return {
+    const reported = {
       ...device,
       ...base,
       state: pending ? 5 : 1,
+      port_table: (base.port_table ?? []).map((port) => {
+        const profile = pending
+          ? port.portconf_id
+          : (overrides.find((o) => o.port_idx === port.port_idx)?.portconf_id ?? port.portconf_id)
+        return isFlexMini ? { ...port, portconf_id: profile } : { ...port, portconf_id: undefined }
+      }),
+    }
+    if (isFlexMini) return reported
+    return {
+      ...reported,
       last_config_applied_successfully: !pending,
       last_successful_config_application_time: "2026-12-27T10:28:27",
-      port_table: (base.port_table ?? []).map((port) => ({
-        ...port,
-        portconf_id: pending
-          ? port.portconf_id
-          : (overrides.find((o) => o.port_idx === port.port_idx)?.portconf_id ?? port.portconf_id),
-      })),
     }
   }
   const session = {

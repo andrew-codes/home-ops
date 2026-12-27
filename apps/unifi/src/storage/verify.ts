@@ -82,18 +82,28 @@ const verifyStorage = (
         profile !== undefined &&
         currentProfileId(config, state, target.port) === profile._id,
     })
-    // The controller's saved override can be right while the switch has not applied it yet; these checks read the
-    // switch's own report, so verify does not pass in that window.
+    // The controller's saved override can be right while the switch has not applied it yet, so verify also reads the
+    // switch's own report. Some switches do not send last_config_applied_successfully (the USW Flex Mini): a missing
+    // field is not a failed apply, only false is. Some do not send portconf_id on their port table (the Main Switch):
+    // then the controller's profile check above is the only one, and the note says so.
     checks.push({
       name: `${label}: the switch reports its last configuration applied`,
-      ok: state?.state === 1 && state?.last_config_applied_successfully === true,
+      ok: state?.state === 1 && state?.last_config_applied_successfully !== false,
     })
-    checks.push({
-      name: `${label}: the switch's own port table has profile "${STORAGE.profileName}"`,
-      ok:
-        profile !== undefined &&
-        state?.port_table?.find((entry) => entry.port_idx === target.port)?.portconf_id === profile._id,
-    })
+    const portReportsProfile = state?.port_table?.some((entry) => entry.portconf_id !== undefined) === true
+    if (portReportsProfile) {
+      checks.push({
+        name: `${label}: the switch's own port table has profile "${STORAGE.profileName}"`,
+        ok:
+          profile !== undefined &&
+          state?.port_table?.find((entry) => entry.port_idx === target.port)?.portconf_id === profile._id,
+      })
+    } else {
+      checks.push({
+        name: `${label}: the switch's port table does not report profiles; the profile is checked from the controller only`,
+        ok: true,
+      })
+    }
     checks.push({
       name: `${label}: link is up`,
       ok: port.up === true,
