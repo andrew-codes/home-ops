@@ -18,6 +18,8 @@
     - name: Wait for the guest to answer over SSH
       ansible.builtin.wait_for_connection:
         timeout: 600
+        # Each failed try is a new connection, and the guest's network allows few.
+        sleep: 45
 
     - name: Install Windows updates
       ansible.windows.win_updates:

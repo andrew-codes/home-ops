@@ -178,20 +178,26 @@ esac`,
 
 type WindowsGuest = ReturnType<typeof windowsGuest>
 
+/** Puts the stand-ins for ansible.windows in the guest's folder and returns where. */
+const standInCollection = (guest: WindowsGuest): string => {
+  const collections = path.join(guest.root, "collections")
+  const modules = path.join(
+    collections,
+    "ansible_collections/ansible/windows/plugins/modules",
+  )
+  fs.mkdirSync(modules, { recursive: true })
+  fs.writeFileSync(path.join(modules, "win_powershell.py"), winPowershell)
+  fs.writeFileSync(path.join(modules, "win_updates.py"), winUpdates)
+  fs.writeFileSync(path.join(modules, "win_user_right.py"), winUserRight)
+  return collections
+}
+
 /** Runs a real playbook against the stand-in Windows. */
 const runOnWindows = (
   playbook: string,
   guest: WindowsGuest,
   vars: Record<string, unknown> = {},
 ) => {
-  const modules = path.join(
-    guest.root,
-    "collections/ansible_collections/ansible/windows/plugins/modules",
-  )
-  fs.mkdirSync(modules, { recursive: true })
-  fs.writeFileSync(path.join(modules, "win_powershell.py"), winPowershell)
-  fs.writeFileSync(path.join(modules, "win_updates.py"), winUpdates)
-  fs.writeFileSync(path.join(modules, "win_user_right.py"), winUserRight)
   const result = spawnSync(
     "ansible-playbook",
     [
@@ -213,7 +219,7 @@ const runOnWindows = (
       env: {
         ...process.env,
         ...guest.env,
-        ANSIBLE_COLLECTIONS_PATH: path.join(guest.root, "collections"),
+        ANSIBLE_COLLECTIONS_PATH: standInCollection(guest),
         ANSIBLE_HOME: path.join(guest.root, "ansible"),
         ANSIBLE_LOCAL_TEMP: path.join(guest.root, "ansible-tmp"),
         ANSIBLE_REMOTE_TEMP: path.join(guest.root, "ansible-remote"),
@@ -251,4 +257,4 @@ const runFunctions = (guest: WindowsGuest, script: string) => {
   return { status: result.status, output: `${result.stdout}${result.stderr}` }
 }
 
-export { hasPwsh, runFunctions, runOnWindows, windowsGuest }
+export { hasPwsh, runFunctions, runOnWindows, standInCollection, windowsGuest }

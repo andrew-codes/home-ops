@@ -12,6 +12,8 @@
     - name: Wait for the guest to answer over SSH
       ansible.builtin.wait_for_connection:
         timeout: 600
+        # Each failed try is a new connection, and the guest's network allows few.
+        sleep: 45
 
     - name: Run the probe as the jobs' user
       ansible.windows.win_powershell:
@@ -39,9 +41,10 @@
       # The request names home addresses.
       no_log: true
 
+    # A lookup, because a task delegated to this computer would go over SSH with the guest's
+    # connection variables.
     - name: Keep what the guest saw
-      ansible.builtin.copy:
-        content: "{{ probe_run.result }}"
-        dest: "{{ observed_file }}"
-        mode: "0600"
-      delegate_to: localhost
+      ansible.builtin.set_fact:
+        kept: >-
+          {{ lookup('ansible.builtin.pipe', 'umask 077; printf %s ' ~ (probe_run.result | quote)
+             ~ ' > ' ~ (observed_file | quote)) }}

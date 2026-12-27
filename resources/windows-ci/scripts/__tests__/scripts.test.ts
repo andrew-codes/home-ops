@@ -514,6 +514,17 @@ describe("verify", () => {
   })
 })
 
+// The play that reaches the guest, given the shared connection and the limit on new ones.
+const expectLimited = (name: string) => {
+  const call = jest
+    .mocked(runPlaybook)
+    .mock.calls.find(([playbook]) => named(playbook) === name)
+  expect(call?.[2]).toMatchObject({
+    ssh_control_path: expect.any(String),
+    ansible_ssh_extra_args: expect.stringContaining("connection_limit.py"),
+  })
+}
+
 const app = {
   "arc-github-app/github_app_id": "12345",
   "arc-github-app/github_app_installation_id": "67890",
@@ -605,7 +616,8 @@ describe("probe", () => {
     const start = jest
       .mocked(runPlaybook)
       .mock.calls.find(([playbook]) => named(playbook) === "start.yml")
-    expect(start?.[2]).toMatchObject({ from_clean: true })
+    expect(start?.[2]).toMatchObject({ from_clean: true, wait_for_ssh: false })
+    expectLimited("reset/probe.yml")
   })
 
   it.each(["control-before", "guest", "control-after", "verify"])(
