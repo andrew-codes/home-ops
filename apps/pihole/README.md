@@ -342,16 +342,17 @@ scripts/bin/prepare-pihole-phone-ssh --admin-public-key <absolute-public-key-pat
 The setup reads the Pi-hole 1 address through the existing interactive
 1Password route, without passing the service token to it. It verifies that the
 selected admin key is in `dev-ssh-key/public`. A `pihole-phone-ssh` item that
-already exists must be the only one with that title and an SSH Key item whose
-`host-key` field matches the trusted host key. It uses `ssh-keygen -F` to find
-exactly one trusted Ed25519 host key in the existing `known_hosts` file. It stops if the entry is missing,
-ambiguous or explicitly revoked. It does not accept a key from a network scan.
+already exists is used only when an earlier run on the same Mac created it; see
+"Run the setup again" below. The setup uses `ssh-keygen -F` to find exactly one
+trusted Ed25519 host key in the existing `known_hosts` file. It stops if the
+entry is missing, ambiguous or explicitly revoked. It does not accept a key from
+a network scan.
 
 The setup sends a signing request for the selected admin identity before SSH.
-It pins the trusted host key and checks the existing admin login. It then creates
-an SSH Key item named `pihole-phone-ssh` in `home-ops` and saves the verified
+It pins the trusted host key and checks the existing admin login. Unless an
+earlier run left the item, it then creates an SSH Key item named `pihole-phone-ssh` in `home-ops` and saves the verified
 host key in its `host-key` field. Before installation, it uses the service token
-in an isolated 1Password CLI session to read the new private-key field without
+in an isolated 1Password CLI session to read the item's private-key field without
 printing or saving it. This read proves the item is visible to the token. A
 failed or empty read stops before installing anything on Pi-hole 1; the new item
 remains for inspection. Only after a successful read does it install the new
@@ -387,14 +388,22 @@ The receipt records `STAGE` and `CLASS`, never an address, name or secret:
 
 ### Run the setup again
 
-A failure at `KEY_INSTALL` or `KEY_VERIFY` makes the setup remove the line for
-this key from `authorized_keys`, through the same admin login. The receipt then
-has `ROLLBACK=removed`. `ROLLBACK=failed` means the line may still be there:
-remove the `pihole-FTL` status line by hand, or run the setup again.
+A failure at `KEY_INSTALL` or `KEY_VERIFY` makes the setup remove the line it
+added to `authorized_keys`, through the same admin login. The other keys stay.
+The receipt then has one of:
 
-A failure after `ITEM_CREATE` can leave the `pihole-phone-ssh` item. The next run
-uses that item and does not create another. It stops at `INPUTS` or `ITEM_CHECK`
-if the item is not the one the setup would make, and never changes it.
+- `ROLLBACK=removed`: the line is gone.
+- `ROLLBACK=failed`: the line may still be there. This includes another change to
+  `authorized_keys` during the removal. Remove the line with the `pihole-FTL`
+  status command by hand, or run the setup again.
+- `ROLLBACK=none-added`: the line was there before this run, so it is kept.
+
+A failure after `ITEM_CREATE` can leave the `pihole-phone-ssh` item. When the
+setup creates the item, it records the item ID and then the public key in
+`~/.ssh/pihole-phone-ssh.item`. The next run uses that item and does not create
+another. It stops at `INPUTS`, `ITEM_CHECK` or `PUBLIC_KEY_READ`, without
+changing the item, when there is no record or the item does not match it. In that
+case, delete the leftover item in 1Password and run the setup again.
 
 To roll back, remove only the dedicated authorized key and its 1Password item.
 If token exposure is suspected, revoke the service account. Ending an

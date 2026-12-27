@@ -174,6 +174,15 @@ start_agent() {
   SSH_AUTH_SOCK="$agent" ssh-add -q /fixture/test-key
 }
 start_agent
+/usr/bin/python3 - <<'EOF'
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader('setup', '/source/scripts/bin/prepare-pihole-phone-ssh')
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader('setup', loader))
+loader.exec_module(module)
+for name in ('PRESENT', 'APPEND', 'VERIFY', 'REMOVE'):
+    with open('/fixture/command-' + name, 'w') as out:
+        out.write(getattr(module, name))
+EOF
 cat > /usr/bin/ssh-keygen <<'EOF'
 #!/bin/sh
 case "$1" in
@@ -196,21 +205,31 @@ done
 printf '%s\n' "$parsed" | grep -qx 'userknownhostsfile /tmp/hop-setup-[^ ]*/known_hosts' || exit 7
 for command; do :; done
 pihole() { HOME=/fixture/pihole sh -c "$command"; }
-case "$command" in
-true)
+step=login
+for name in PRESENT APPEND VERIFY REMOVE; do
+  [ "$command" != "$(cat /fixture/command-$name)" ] || step=$name
+done
+[ "$step" != login ] || [ "$command" = true ] || exit 7
+case "$step" in
+login)
   [ "$(cat /fixture/admin-signed)" = signed ] || exit 1
   if [ -e /fixture/fail-login ]; then cat /fixture/fail-login >&2; exit 255; fi
   printf 'login\n' >> /fixture/setup-order;;
-*'>> "$f"'*)
+PRESENT) pihole;;
+APPEND)
   printf 'install\n' >> /fixture/setup-order
   if [ -e /fixture/fail-install-unsent ]; then echo 'Connection closed by 192.0.2.10 port 22' >&2; exit 255; fi
   pihole || exit $?
   if [ -e /fixture/fail-install ]; then echo 'Connection to 192.0.2.10 closed by remote host.' >&2; exit 255; fi;;
-*'grep -Fvx'*)
+REMOVE)
   printf 'remove\n' >> /fixture/setup-order
   if [ -e /fixture/fail-remove ]; then echo 'ssh: connect to host 192.0.2.10 port 22: Connection timed out' >&2; exit 255; fi
-  pihole;;
-*)
+  # Another writer adds a key after the removal has taken its snapshot.
+  if [ -e /fixture/concurrent-edit ]; then
+    cmp() { printf 'ssh-ed25519 AAAAconcurrent other\n' >> "$3"; command cmp "$@"; }
+    HOME=/fixture/pihole; eval "$command"
+  else pihole; fi;;
+VERIFY)
   printf 'read-back\n' >> /fixture/setup-order
   [ ! -e /fixture/fail-verify ] || exit 1
   pihole;;
@@ -222,7 +241,7 @@ refuse() { echo '[ERROR] disposable-token-marker disposable-private-key-marker 1
 if [ -n "${OP_SERVICE_ACCOUNT_TOKEN+x}" ]; then
   [ "$OP_SERVICE_ACCOUNT_TOKEN" = disposable-token-marker ] || exit 9
   [ "$1" = --cache=false ] && [ "$2" = --config ] && [ -d "$3" ] && [ "$4" = read ] &&
-    [ "$5" = 'op://home-ops/pihole-phone-ssh/private key?ssh-format=openssh' ] && [ "$#" -eq 5 ] || exit 8
+    [ "$5" = 'op://home-ops/madeitem/private key?ssh-format=openssh' ] && [ "$#" -eq 5 ] || exit 8
   printf 'token-read\n' >> /fixture/setup-order
   if [ -e /fixture/token-denied-data ]; then printf 'disposable-private-key-marker'; exit 1; fi
   if [ -e /fixture/token-denied-blank ]; then printf ' \n\t'; exit 1; fi
@@ -237,11 +256,12 @@ case "$*" in
 *'item create'*)
   case "$*" in *'--vault home-ops'*'--title pihole-phone-ssh'*'--ssh-generate-key ed25519'*'host-key[text]=ssh-ed25519 '*) :;; *) exit 7;; esac
   printf 'create\n' >> /fixture/setup-order
-  [ ! -e /fixture/fail-create ] || refuse;;
+  [ ! -e /fixture/fail-create ] || refuse
+  echo '{"id":"madeitem","title":"pihole-phone-ssh","category":"SSH_KEY"}';;
 *'op://home-ops/pihole/ip'*) echo 192.0.2.10;;
 *'op://home-ops/dev-ssh-key/public'*) cat /fixture/test-key.pub;;
-*'op://home-ops/pihole-phone-ssh/host-key'*) if [ -e /fixture/other-host-key ]; then cat /fixture/other-key.pub; else cat /fixture/test-key.pub; fi;;
-*'op://home-ops/pihole-phone-ssh/public key'*)
+*'op://home-ops/madeitem/host-key'*) if [ -e /fixture/other-host-key ]; then cat /fixture/other-key.pub; else cat /fixture/test-key.pub; fi;;
+*'op://home-ops/madeitem/public key'*)
   [ ! -e /fixture/fail-public-read ] || refuse
   if [ -e /fixture/rsa-public-half ]; then sed 's/^ssh-ed25519/ssh-rsa/' /fixture/test-key.pub; else cat /fixture/test-key.pub; fi;;
 *) exit 1;;
@@ -251,7 +271,8 @@ chmod +x /usr/bin/ssh-keygen /usr/bin/ssh /opt/homebrew/bin/op
 mkdir -p /fixture/.ssh
 touch /fixture/.ssh/known_hosts
 fresh() {
-  rm -rf /fixture/pihole /fixture/setup-receipt /fixture/setup-order /fixture/admin-signed
+  rm -rf /fixture/pihole /fixture/setup-receipt /fixture/setup-order /fixture/admin-signed /fixture/concurrent-edit
+  rm -f /fixture/.ssh/pihole-phone-ssh.item
   rm -f /fixture/fail-* /fixture/token-* /fixture/missing-host-key /fixture/revoked-* /fixture/other-host-key /fixture/rsa-public-half
   mkdir -p /fixture/pihole/.ssh
   printf '%s\n' "$original" > "$keys"
@@ -314,6 +335,33 @@ order ''
 no_key
 start_agent
 printf 'Simulated bootstrap: a refused admin login names its class and writes nothing\n'
+fresh
+cp /fixture/ssh_config /fixture/ssh_config.agent
+echo 'NoSuchOption yes' >> /fixture/ssh_config
+run_setup SSH_CONFIG options-refused
+: > /fixture/ssh_config
+run_setup SSH_CONFIG check-failed
+mv /fixture/ssh_config.agent /fixture/ssh_config
+order ''
+printf 'Simulated bootstrap: unreadable SSH settings or no agent setting report their own stage\n'
+timeout 60 /usr/bin/python3 - <<'EOF'
+import importlib.machinery, importlib.util, socket
+loader = importlib.machinery.SourceFileLoader('setup', '/source/scripts/bin/prepare-pihole-phone-ssh')
+module = importlib.util.module_from_spec(importlib.util.spec_from_loader('setup', loader))
+loader.exec_module(module)
+assert module.agent_class('/fixture/no-such.sock', 'key-refused') == 'no-agent'
+busy = socket.socket(socket.AF_UNIX)
+busy.bind('/fixture/busy.sock')
+busy.listen(0)
+waiting = []
+for _ in range(3):
+    client = socket.socket(socket.AF_UNIX)
+    client.setblocking(False)
+    client.connect_ex('/fixture/busy.sock')
+    waiting.append(client)
+assert module.agent_class('/fixture/busy.sock', 'key-refused') == 'timeout'
+EOF
+printf 'Simulated bootstrap: a busy agent socket cannot hold the receipt back\n'
 
 fresh
 : > /fixture/fail-create
@@ -343,71 +391,114 @@ run_setup KEY_VERIFY remote-command-failed
 grep -qx 'ROLLBACK=failed' /fixture/setup-receipt
 printf 'Simulated bootstrap: a failed removal is reported\n'
 
-# Rules: the key is installed only after the token read; a failed run leaves no line for it unless the removal
-# fails and says so; other lines stay; no run makes a second item. Every single failing step, with and without
-# an item already there, and with a removal that works or fails.
-made='[{"title":"pihole-phone-ssh","category":"SSH_KEY"}]'
+# Rules: the key is installed only after the token read; a failed run leaves no line it added unless the
+# removal fails and says so; other lines stay; no run makes a second item. Every single failing step, with and
+# without an item already recorded, and for the steps that remove, with a removal that works or fails.
+made='[{"id":"madeitem","title":"pihole-phone-ssh","category":"SSH_KEY"}]'
+record=/fixture/.ssh/pihole-phone-ssh.item
+have_item() {
+  printf '%s' "$made" > /fixture/setup-list
+  printf 'madeitem %s\n' "$(cut -d' ' -f1,2 /fixture/test-key.pub)" > "$record"
+}
 cases=0
 for item in none made; do
-  for fault in none login create public-read token install-unsent install-lost verify; do
-    for removal in works fails; do
-      fresh
-      [ "$item" = none ] || printf '%s' "$made" > /fixture/setup-list
-      [ "$removal" = works ] || : > /fixture/fail-remove
-      case "$item" in none) before='login create ';; made) before='login ';; esac
-      appended=no rollback=
-      case "$fault" in
-      none) expected='OK none'; steps="${before}token-read install read-back "; appended=yes;;
-      login) printf 'Host key verification failed.\n' > /fixture/fail-login; expected='ADMIN_LOGIN host-key'; steps='';;
-      create)
-        : > /fixture/fail-create
-        if [ "$item" = none ]; then expected='ITEM_CREATE command-failed'; steps="$before"
-        else expected='OK none'; steps="${before}token-read install read-back "; appended=yes; fi;;
-      public-read) : > /fixture/fail-public-read; expected='PUBLIC_KEY_READ command-failed'; steps="$before";;
-      token) : > /fixture/token-denied; expected='TOKEN_READ command-failed'; steps="${before}token-read ";;
-      install-unsent) : > /fixture/fail-install-unsent; expected='KEY_INSTALL command-failed'; steps="${before}token-read install remove "; rollback=yes;;
-      install-lost) : > /fixture/fail-install; expected='KEY_INSTALL command-failed'; steps="${before}token-read install remove "; rollback=yes appended=yes;;
-      verify) : > /fixture/fail-verify; expected='KEY_VERIFY remote-command-failed'; steps="${before}token-read install read-back remove "; rollback=yes appended=yes;;
-      esac
-      run_setup "${expected% *}" "${expected#* }"
-      order "$steps"
-      if [ -n "$rollback" ]; then
-        if [ "$removal" = works ]; then grep -qx 'ROLLBACK=removed' /fixture/setup-receipt; appended=no
-        else grep -qx 'ROLLBACK=failed' /fixture/setup-receipt; fi
-      elif grep -q '^ROLLBACK=' /fixture/setup-receipt; then exit 1; fi
-      if [ "$appended" = yes ]; then key_installed; else no_key; fi
-      cases=$((cases + 1))
-    done
+  for case in none:- login:- create:- public-read:- token:- install-unsent:works install-unsent:fails \
+    install-lost:works install-lost:fails verify:works verify:fails; do
+    fault="${case%:*}" removal="${case#*:}"
+    fresh
+    [ "$item" = none ] || have_item
+    [ "$removal" != fails ] || : > /fixture/fail-remove
+    case "$item" in none) before='login create ';; made) before='login ';; esac
+    appended=no
+    case "$fault" in
+    none) expected='OK none'; steps="${before}token-read install read-back "; appended=yes;;
+    login) printf 'Host key verification failed.\n' > /fixture/fail-login; expected='ADMIN_LOGIN host-key'; steps='';;
+    create)
+      : > /fixture/fail-create
+      if [ "$item" = none ]; then expected='ITEM_CREATE command-failed'; steps="$before"
+      else expected='OK none'; steps="${before}token-read install read-back "; appended=yes; fi;;
+    public-read) : > /fixture/fail-public-read; expected='PUBLIC_KEY_READ command-failed'; steps="$before";;
+    token) : > /fixture/token-denied; expected='TOKEN_READ command-failed'; steps="${before}token-read ";;
+    install-unsent) : > /fixture/fail-install-unsent; expected='KEY_INSTALL command-failed'; steps="${before}token-read install remove ";;
+    install-lost) : > /fixture/fail-install; expected='KEY_INSTALL command-failed'; steps="${before}token-read install remove "; appended=yes;;
+    verify) : > /fixture/fail-verify; expected='KEY_VERIFY remote-command-failed'; steps="${before}token-read install read-back remove "; appended=yes;;
+    esac
+    run_setup "${expected% *}" "${expected#* }"
+    order "$steps"
+    case "$removal" in
+    works) grep -qx 'ROLLBACK=removed' /fixture/setup-receipt; appended=no;;
+    fails) grep -qx 'ROLLBACK=failed' /fixture/setup-receipt;;
+    -) if grep -q '^ROLLBACK=' /fixture/setup-receipt; then exit 1; fi;;
+    esac
+    if [ "$appended" = yes ]; then key_installed; else no_key; fi
+    cases=$((cases + 1))
   done
 done
-[ "$cases" -eq 32 ]
+[ "$cases" -eq 22 ]
 printf 'Simulated bootstrap: all %s cases of a failing step keep the install, removal and item rules\n' "$cases"
 
-# A rerun continues with the item an earlier run made, and only with that one.
 fresh
+have_item
+printf '%s\n' "$installed" >> "$keys"
+: > /fixture/fail-verify
+run_setup KEY_VERIFY remote-command-failed
+order 'login token-read read-back '
+grep -qx 'ROLLBACK=none-added' /fixture/setup-receipt
+key_installed
+printf 'Simulated bootstrap: a line an earlier run left is never removed\n'
+fresh
+: > /fixture/fail-verify
+: > /fixture/concurrent-edit
+run_setup KEY_VERIFY remote-command-failed
+grep -qx 'ROLLBACK=failed' /fixture/setup-receipt
+grep -qx 'ssh-ed25519 AAAAconcurrent other' "$keys"
+grep -qxF "$original" "$keys"
+[ "$(ls -A /fixture/pihole/.ssh)" = authorized_keys ]
+printf 'Simulated bootstrap: a key added during the removal is kept\n'
+
+# A rerun continues with the item an earlier run recorded, and only with that one.
+fresh
+: > /fixture/token-denied
+run_setup TOKEN_READ command-failed
+rm /fixture/token-denied /fixture/admin-signed /fixture/setup-order
 printf '%s' "$made" > /fixture/setup-list
+[ "$(stat -c %a "$record")" = 600 ]
 run_setup OK none
 order 'login token-read install read-back '
 key_installed
-run_setup OK none
-key_installed
-printf 'Simulated bootstrap: a rerun reuses the item without creating another\n'
-for list in '[{"title":"pihole-phone-ssh"}]' '[{"title":"pihole-phone-ssh","category":"LOGIN"}]' \
-  '[{"title":"pihole-phone-ssh","category":"SSH_KEY"},{"title":"pihole-phone-ssh","category":"SSH_KEY"}]'; do
+printf 'Simulated bootstrap: a rerun reuses the recorded item without creating another\n'
+for stale in '' "otheritem $(cut -d' ' -f1,2 /fixture/test-key.pub)"; do
   fresh
+  printf '%s' "$made" > /fixture/setup-list
+  [ -z "$stale" ] || printf '%s\n' "$stale" > "$record"
+  run_setup INPUTS check-failed
+  order ''
+  no_key
+done
+fresh
+have_item
+printf 'madeitem %s\n' "$(cut -d' ' -f1,2 /fixture/other-key.pub)" > "$record"
+run_setup PUBLIC_KEY_READ check-failed
+order 'login '
+no_key
+printf 'Simulated bootstrap: an item this setup did not record, or with another public half, is refused\n'
+for list in '[{"title":"pihole-phone-ssh"}]' '[{"title":"pihole-phone-ssh","category":"LOGIN"}]' \
+  '[{"id":"madeitem","title":"pihole-phone-ssh","category":"SSH_KEY"},{"id":"madeitem","title":"pihole-phone-ssh","category":"SSH_KEY"}]'; do
+  fresh
+  have_item
   printf '%s' "$list" > /fixture/setup-list
   run_setup INPUTS check-failed
   order ''
   no_key
 done
 fresh
-printf '%s' "$made" > /fixture/setup-list
+have_item
 : > /fixture/other-host-key
 run_setup ITEM_CHECK check-failed
 order ''
 no_key
 fresh
-printf '%s' "$made" > /fixture/setup-list
+have_item
 : > /fixture/rsa-public-half
 run_setup PUBLIC_KEY_READ check-failed
 order 'login '
