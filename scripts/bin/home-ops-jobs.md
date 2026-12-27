@@ -31,7 +31,8 @@ startup. A reviewed, unmerged commit can be run by passing its full revision.
 | `pbs:deploy`                                 | yes              | `PBS_ENABLE_NUT`, `0` or `1` (required) | no         |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
-value shorter than four characters is replaced only where it stands alone. A job that changes
+setting shorter than four characters (an address, host name or user name) is replaced only where it
+stands alone; any other field that short stops the run with `FIELD_FORMAT`. A job that changes
 something returns only its receipt. Nx's cache of a run is kept in a folder that goes with it, and
 the copy of the task's output that Nx writes there is left empty.
 
@@ -49,13 +50,16 @@ Infinitary records the approval and use separately.
 | `OK`                                            | Nothing                                                                     |
 | `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above               |
 | `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                           |
+| `CHECKOUT_COPY`                                 | The private copy of `--revision` could not be made                          |
 | `VAULT_SCOPE`, `ITEM_LOOKUP`, `VAULT_READ`      | The account's vaults are not `home-ops` and `agents`, or a field is missing |
-| `FIELD_FORMAT`                                  | A field that holds a public key is not one public key line                  |
+| `FIELD_FORMAT`                                  | A public key field OpenSSH cannot read as one key, or a too short field     |
 | `RATE_LIMIT` (exit 75)                          | 1Password's rate limit. Wait; the launcher never retries                    |
 | `JOB`, `TIMEOUT`, `CLEANUP`                     | The job failed, ran out of time, or left its SSH agent running              |
 
-The launcher reads the list as `--revision` holds it, and runs its own helpers from a copy of
-itself made when it starts.
+The launcher reads the list as `--revision` holds it, and runs the job from a private copy of that
+revision, with Yarn's unpacked packages copied from the checkout. What changes the checkout during a
+run does not reach the job. A job sees no untracked or ignored file of the checkout, and what it
+writes in its copy is deleted with it.
 
 A service account on a personal or family plan gets 1,000 requests a day. The launcher reads each
 field once, by vault and item ID. Two items with one title in a vault stop the run.

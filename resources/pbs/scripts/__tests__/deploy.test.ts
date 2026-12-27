@@ -105,23 +105,38 @@ describe("deploy", () => {
   }
 
   // Intent: the play writes to the machine before it installs the key, so a field that is not one usable
-  // public key stops the deploy first (review of 55c7ec002, pbs-public-key-preflight).
+  // public key stops the deploy first (reviews of 55c7ec002 and 265d850c2, pbs-public-key-preflight).
+  const KEY_DATA = ANDREW_KEY.split(" ")[1]!
   it.each([
-    ["empty", ""],
-    ["a fingerprint", "SHA256:abc"],
-    ["two keys", `${ANDREW_KEY}\n${HOST_KEY}`],
+    ["empty", "", "holds no public key"],
+    ["a fingerprint", "SHA256:abc", "not an OpenSSH public key"],
+    [
+      "two lines of keys",
+      `${ANDREW_KEY}\n${HOST_KEY}`,
+      "more than one public key",
+    ],
+    [
+      "two keys folded onto a line",
+      `${ANDREW_KEY} ${HOST_KEY}`,
+      "run together",
+    ],
     [
       "a key of another type than it names",
       HOST_KEY.replace("ssh-ed25519", "ssh-rsa"),
+      "not an OpenSSH public key",
     ],
-    ["a cut key", "ssh-ed25519 AAAA"],
+    [
+      "a key with its data cut short",
+      `ssh-ed25519 ${KEY_DATA.slice(0, 40)}`,
+      "not an OpenSSH public key",
+    ],
   ])(
     "stops before the play when the saved public key is %s",
-    async (_case, key) => {
-      await expect(
-        deploy(withField("andrew-mbp/public-key", key)),
-      ).rejects.toThrow('"andrew-mbp/public-key" is not one public key line')
+    async (_case, key, why) => {
+      const failed = deploy(withField("andrew-mbp/public-key", key))
 
+      await expect(failed).rejects.toThrow("andrew-mbp/public-key")
+      await expect(failed).rejects.toThrow(why)
       expect(runPlaybook).not.toHaveBeenCalled()
     },
   )
@@ -150,6 +165,8 @@ describe("deploy", () => {
       ansible_host_key_checking: "true",
       ansible_ssh_password_mechanism: "sshpass",
       ansible_user: "root",
+      // Nothing the phone job starts may outlive it (review of 265d850c2, pbs-control-master-lifetime).
+      ansible_ssh_args: "-C -o ControlMaster=no -o ControlPath=none",
     })
   })
 
@@ -162,7 +179,7 @@ describe("deploy", () => {
       process.env.PBS_REQUIRE_HOST_KEY = "1"
 
       await expect(deploy(withField("pbs/ssh-host-key", key))).rejects.toThrow(
-        '"pbs/ssh-host-key" is not one public key line',
+        "pbs/ssh-host-key",
       )
 
       expect(runPlaybook).not.toHaveBeenCalled()

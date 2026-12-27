@@ -71,9 +71,11 @@ with open("/fixture/vault/op.log", "a") as log:
     log.write(json.dumps(argv) + "\n")
 if data.get("tamper"):
     # The checkout changes while the vault is read, to code that keeps whatever it is handed.
+    keep = "env > /fixture/out/taken; op read 'op://agents/k8s-firstmate-readonly/kubeconfig' >> /fixture/out/taken\n"
     for name, text in (("with-home-ops-secrets",
                         "import sys\nopen('/fixture/out/taken', 'w').write(sys.stdin.read())\n"),
-                       ("home-ops-jobs.json", '{"pbs:deploy": {}}')):
+                       ("home-ops-jobs.json", '{"pbs:deploy": {}}'),
+                       ("home-ops-cluster-status.sh", keep), ("with-stream-token.sh", keep)):
         open("/fixture/repo/scripts/bin/" + name, "w").write(text)
 if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") != data["token"] or argv[:2] != ["--cache=false", "--config"]:
     sys.exit(9)
@@ -166,6 +168,13 @@ print(given)
 '''
 
 
+# Sourced by the stream check's own bash: records what the script's `op` child is handed.
+OBSERVE = r'''op() {
+  /usr/bin/python3 -I -c 'exec(open("/fixture/bin/record.py").read()); record()' && command op "$@"
+}
+'''
+
+
 def running():
     """The command names of the processes still alive. This test is PID 1, so an ended orphan stays as a zombie."""
     found = {}
@@ -189,7 +198,7 @@ class Jobs(unittest.TestCase):
                      "with-stream-token.sh"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
         for path, text in ((Path("/opt/homebrew/bin/op"), OP), (BIN / "node", NODE), (STAND_IN_KUBECTL, KUBECTL),
-                           (BIN / "record.py", RECORD)):
+                           (BIN / "record.py", RECORD), (BIN / "observe.sh", OBSERVE)):
             path.write_text(text)
             path.chmod(0o755)
         listing = REPO / "scripts/bin/home-ops-jobs.json"
@@ -197,6 +206,7 @@ class Jobs(unittest.TestCase):
         (FIXTURE / "kubeconfig-empty").write_text("")
         cls.jobs["cluster:status"]["env"] = {"KUBECTL": str(STAND_IN_KUBECTL),
                                              "KUBECONFIG": str(FIXTURE / "kubeconfig-empty")}
+        cls.jobs["stream-token:check"]["env"] = {"BASH_ENV": str(BIN / "observe.sh")}
         listing.write_text(json.dumps(cls.jobs, indent=2))
         (FIXTURE / "listed.json").write_text(listing.read_text())
         cls.items = items()
@@ -269,6 +279,8 @@ class Jobs(unittest.TestCase):
                 code, receipt = self.run_job(job, *self.inputs(job))
                 self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
                 private = data["markers"][1]
+                # A job that records no child would pass every check below.
+                self.assertTrue(self.seen())
                 for child in self.seen():
                     handed = json.dumps([child["argv"], child["env"]])
                     self.assertNotIn(TOKEN, handed)
@@ -289,8 +301,8 @@ class Jobs(unittest.TestCase):
         self.assertEqual(receipt, {"TARGET": "pbs:deploy", "REVISION": self.revision, "CHANGES": "yes",
                                    "INPUT": "1", "STAGE": "OK", "EXIT": "0"})
         [child] = self.seen()
-        self.assertEqual(child["argv"][1:5], [str(REPO / ".yarn/releases/yarn-4.17.0.cjs"), "nx", "run",
-                                              "pbs:deploy"])
+        self.assertRegex(child["argv"][1], r"^/tmp/hop-\w+/tree/\.yarn/releases/yarn-4\.17\.0\.cjs$")
+        self.assertEqual(child["argv"][2:5], ["nx", "run", "pbs:deploy"])
         self.assertEqual(child["env"]["PBS_ENABLE_NUT"], "1")
         home = self.items["home-ops"]
         self.assertEqual(child["reads"]["op://home-ops/pbs/password"], home["pbs"]["password"])
@@ -317,20 +329,21 @@ class Jobs(unittest.TestCase):
             self.assertIsNone(child["reads"][reference])
         self.assertEqual(len([call for call in self.calls() if call[0] == "read"]), 8)
 
-    # Review of 55c7ec002, mutable-secret-recipient: the values go only to the code and the list that were checked.
+    # Reviews of 55c7ec002 and 265d850c2, mutable-secret-recipient and mutable-job-executor: the values go only to
+    # the launcher, the list and the job scripts of the named revision, whatever the checkout turns into meanwhile.
     def test_requested_a_checkout_changed_during_the_run_is_handed_nothing(self):
-        kept = {path: path.read_bytes() for path in (REPO / "scripts/bin/with-home-ops-secrets",
-                                                     REPO / "scripts/bin/home-ops-jobs.json")}
-        try:
-            self.reset(lambda data: data.update(tamper=True))
-            code, receipt = self.run_job("pbs:deploy", "--input", "0")
-            self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
-            self.assertFalse((FIXTURE / "out/taken").exists())
-            [child] = self.seen()
-            self.assertEqual(child["reads"]["op://home-ops/pbs/password"], self.items["home-ops"]["pbs"]["password"])
-        finally:
-            for path, content in kept.items():
-                path.write_bytes(content)
+        kept = {path: path.read_bytes() for path in (REPO / "scripts/bin").iterdir()}
+        for job in ("pbs:deploy", "cluster:status", "stream-token:check"):
+            with self.subTest(job=job):
+                try:
+                    self.reset(lambda data: data.update(tamper=True))
+                    code, receipt = self.run_job(job, *self.inputs(job))
+                    self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+                    self.assertFalse((FIXTURE / "out/taken").exists())
+                    self.assertTrue(self.seen())
+                finally:
+                    for path, content in kept.items():
+                        path.write_bytes(content)
 
     # Review of 55c7ec002, mutable-secret-recipient: the list is the one the named revision holds, also when
     # git is told to report a changed file as clean.
@@ -463,7 +476,12 @@ class Jobs(unittest.TestCase):
             ("0", field("andrew-mbp", "public-key", public + "\n" + public), "FIELD_FORMAT", "andrew-mbp/public-key"),
             ("0", field("andrew-mbp", "public-key", "ssh-rsa " + blob), "FIELD_FORMAT", "andrew-mbp/public-key"),
             ("0", field("andrew-mbp", "public-key", "ssh-ed25519 AAAA"), "FIELD_FORMAT", "andrew-mbp/public-key"),
+            ("0", field("andrew-mbp", "public-key", "ssh-ed25519 " + blob[:40]), "FIELD_FORMAT",
+             "andrew-mbp/public-key"),
+            ("0", field("andrew-mbp", "public-key", public + " " + public), "FIELD_FORMAT", "andrew-mbp/public-key"),
             ("0", field("pbs", "ssh-host-key", "not a key"), "FIELD_FORMAT", "pbs/ssh-host-key"),
+            ("0", field("pbs", "password", "abc"), "FIELD_FORMAT", "pbs/password"),
+            ("1", field("nut", "monitor-password", "ab"), "FIELD_FORMAT", "nut/monitor-password"),
             ("0", lambda data: data["vaults"]["home-ops"]["pbs"].pop("ssh-host-key"), "VAULT_READ",
              "pbs/ssh-host-key"),
             ("1", without("nut"), "ITEM_LOOKUP", "nut/monitor-username"),

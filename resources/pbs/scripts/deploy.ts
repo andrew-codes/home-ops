@@ -2,7 +2,10 @@ import path from "path"
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { parseHostKey, withPinnedPasswordLogin } from "@ha/ssh-public-keys"
+import {
+  parseSshPublicKeys,
+  withPinnedPasswordLogin,
+} from "@ha/ssh-public-keys"
 
 type Nut = {
   serverHost: string
@@ -23,27 +26,15 @@ const getNut = async (
   monitorPassword: await configurationApi.get("nut/monitor-password"),
 })
 
-/** The value when it is one public key line of the type it names, which the play can install. */
+/** The field's one public key. The play changes the host before it installs a key, so a bad one stops here. */
 const onePublicKey = (name: string, value: string): string => {
-  const key = value.trim()
-  let usable = false
-  try {
-    const [type, blob] = parseHostKey(key).split(" ")
-    const bytes = Buffer.from(blob!, "base64")
-    usable =
-      !/[\r\n]/.test(key) &&
-      bytes.length > 4 + type!.length &&
-      bytes.readUInt32BE(0) === type!.length &&
-      bytes.subarray(4, 4 + type!.length).toString() === type
-  } catch {
-    // Not a key line at all, which the error below says without quoting the field.
-  }
-  if (!usable) {
+  const keys = parseSshPublicKeys(name, value)
+  if (keys.length !== 1) {
     throw new Error(
-      `Configuration value "${name}" is not one public key line (ssh-ed25519 AAAA...). Save the public key in that item of OP_VAULT.`,
+      `${name}: holds more than one public key. Save one in that item of OP_VAULT.`,
     )
   }
-  return key
+  return keys[0]!
 }
 
 /**
@@ -98,6 +89,10 @@ const run = async (
         // leaves that segment until the computer restarts.
         ansible_ssh_password_mechanism: "sshpass",
         ...pinned,
+        // A shared connection ssh keeps open can outlive the phone job, so the pinned login opens none.
+        ...(pinned && {
+          ansible_ssh_args: "-C -o ControlMaster=no -o ControlPath=none",
+        }),
         pbs_backup_username: backupUsername,
         observability_host: observabilityHost,
         pbs_nut_enabled: nut !== undefined,

@@ -20,6 +20,8 @@ Everything is found by name or by switch MAC, never by position. Names that are 
 
 ## Run order
 
+The commands in this README are the owner's, typed at a terminal with his own 1Password sign-in. An agent does not run them as written: it runs the reads as jobs of the [reviewed list](../../scripts/bin/home-ops-jobs.md), which saves what each printed.
+
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 ```bash

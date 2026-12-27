@@ -67,8 +67,9 @@ class ScopeTest(unittest.TestCase):
         self.assertNotIn(token, str(env))
 
     # HOO-1105: "no secret in arguments, output or files". Rule: from any cut on, the saved output is what was
-    # printed without any character of an occurrence of a supplied value, however the occurrences overlap. An
-    # occurrence of a value shorter than four characters is one that stands alone, not inside a longer word.
+    # printed without any character of an occurrence of a supplied value, however the occurrences overlap. A value
+    # shorter than four characters is a setting, since a credential that short is refused before the job: its
+    # occurrences are the ones that stand alone.
     def test_requested_no_supplied_value_survives_redaction(self):
         randomizer = random.Random(1105)
         # The shapes vault fields take: passwords with shell and JSON characters, short names, addresses,
@@ -124,6 +125,31 @@ class ScopeTest(unittest.TestCase):
         output = b"TASK [install nut-client]\nok: [192.0.2.50]\nadmin 2001\n"
         self.assertEqual(module.redact(output, ["s3cret pass", "monitor", "in", "20"]), output)
         self.assertEqual(module.redact(b"user in: 20, ok", ["in", "20"]), b"user [redacted]: [redacted], ok")
+
+    # HOO-1105: "no secret in arguments, output or files" (review of 265d850c2, saved-output-redaction): a
+    # credential the run accepts is replaced wherever it appears, also inside a longer word, so one too short for
+    # that is refused before the job. A short setting, such as a user name, is no credential.
+    def test_requested_a_credential_the_run_accepts_is_redacted_in_every_context(self):
+        for field, value, accepted in (
+                ("password", "ab", False), ("monitor-password", " abc\n", False), ("stream-api-token", "x", False),
+                ("kubeconfig", "abc", False), ("credential", "abc", False), ("password", "abcd", True),
+                ("monitor-password", "a1b2c3", True), ("username", "pi", True), ("backup-username", "bk", True),
+                ("ip", "::1", True), ("host", "pi", True), ("hostname", "n1", True)):
+            def op(*words, stage="VAULT_SCOPE"):
+                if words[0] == "vault":
+                    return json.dumps([{"name": "home-ops", "id": "h"}, {"name": "agents", "id": "a"}]).encode()
+                return b'[{"title": "item", "id": "i"}]' if words[0] == "item" else value.encode()
+            job = {"reads": ["op://home-ops/item/" + field]}
+            with self.subTest(field=field, value=value):
+                if not accepted:
+                    with self.assertRaises(module.Stop) as stopped:
+                        module.read_values(job, None, op)
+                    self.assertEqual((stopped.exception.stage, stopped.exception.field),
+                                     ("FIELD_FORMAT", "item/" + field))
+                    continue
+                [held] = module.read_values(job, None, op).values()
+                if not field.endswith(("username", "ip", "host", "hostname")):
+                    self.assertEqual(module.redact(("x%sy" % held).encode(), [held]), b"x[redacted]y")
 
     # HOO-1105: each entry names "vault fields ... it may load": the job's op reads those and nothing else.
     def test_requested_job_op_answers_only_its_fields(self):
