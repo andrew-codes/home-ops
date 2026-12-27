@@ -102,6 +102,12 @@ Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API from i
 [`packages/kubectl`](../../packages/kubectl) reads for env `ci`. Git ignores it, and no task prints
 it.
 
+`deploy` waits up to six minutes for the machine to answer over SSH before its first step, and stops
+with a plain message if it does not. When the connection drops during the play, `deploy` runs the play
+again, up to three tries in all, closing the lost connection first. A step that ran and failed is not
+run again. Every step of the play is safe to run twice; the k3s step restarts k3s again only when its
+start record is missing.
+
 ## Upgrades
 
 Change `k3s_version` and `k3s_sha256` (or the Flux pins), then run `deploy` and `verify`. k3s moves
