@@ -47,4 +47,4 @@ const closeConnections = (dir: string): void => {
   }
 }
 
-export { withSshSession }
+export { closeConnections, withSshSession }

@@ -1,13 +1,33 @@
 ---
 - name: Deploy the CI cluster
   hosts: all
-  gather_facts: true
+  # Facts are gathered after the wait: gathering them first would stop the play at once on a silent machine.
+  gather_facts: false
   remote_user: root
   vars_files:
     - vars/main.yml
     - ../ssh.yml
   vars:
     node_name: k8s-ci
+    # Windows in which the machine stops answering last up to about 4 minutes; this waits a little longer.
+    connection_wait_seconds: 360
+
+  pre_tasks:
+    - name: Wait for the machine to answer over SSH
+      block:
+        - name: Wait for an SSH login
+          ansible.builtin.wait_for_connection:
+            timeout: "{{ connection_wait_seconds }}"
+            sleep: 5
+      rescue:
+        - name: Stop when the machine does not answer in time
+          ansible.builtin.fail:
+            msg: >-
+              The CI machine did not answer over SSH within {{ connection_wait_seconds }} seconds.
+              Nothing was changed. Run the deploy again when it answers.
+
+    - name: Gather facts
+      ansible.builtin.setup:
 
   tasks:
     - name: Require Ubuntu 24.04 on x86_64
