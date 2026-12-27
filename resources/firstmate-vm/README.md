@@ -691,9 +691,9 @@ The dashboard's **Projects and Control4 drivers** row reads what the home cost e
 `infinitary_attributed_cost_usd{project, driver, bucket_kind}` and the heartbeat
 `infinitary_cost_export_confirmed_through_seconds`. One sample is one minute, timestamped at the minute's end.
 `bucket_kind` is `regular`, or `late` for a cost posted after its minute was sealed. `project` is a listed project
-key, `other`, `firstmate` or `unattributed` (cost with no task). `driver` is `unattributed` for the `COD` project and
-`not_applicable` for every other, until Infinitary publishes the driver tags view (INA-22); the driver panel then
-gets `shared` and named drivers without a change here. A resent minute can sit in the store twice, so the panels
+key, `other`, `firstmate` or `unattributed` (cost with no task). Driver labels identify Control4 work in any
+project, including Scratch: a single `driver:` tag gives its name, `shared` is separate, and no or multiple tags
+are `unattributed`. Other work is `not_applicable`. A resent minute can sit in the store twice, so the panels
 take one value per minute and label set, `max_over_time(...[1m])` inside a one-minute subquery, before they sum,
 and count `regular` and `late` together.
 
@@ -701,12 +701,19 @@ and count `regular` and `late` together.
   minutes after it ends, so a lag of ten to fifteen minutes is normal. A longer lag turns the stat orange, then
   red, and means the totals below are low, not that spend stopped. No heartbeat for a day reads "No heartbeat":
   the exporter is stopped, held or has never run.
-- **Spend by project** and **Spend by Control4 driver** cover the 7 days before the end of the dashboard's range
-  (the window is in the query, so a longer or absolute range changes neither). The driver panel is the `COD` project.
+- **Spend by project** covers the 7 days before the end of the dashboard's range. **Spend by Control4 driver**
+  covers the selected range and its rows add to **Control4 spend in selected range**. Driver labels start at
+  10:22 AM EST on December 27, 2026. Earlier COD spend stays unattributed; earlier Scratch spend is not in the
+  driver breakdown. Each minute keeps the label it had when exported.
+- The separate **All-time spend by Control4 driver** uses current tags across the whole ledger, with Scratch,
+  shared and unattributed included. Its rows add to **Control4 spend, all time**. Do not add this snapshot to
+  the selected-range total. Unpriced calls are counted separately; every dollar figure is a list-price estimate,
+  not a bill. The cost and unpriced-call panels read only the latest complete snapshot. They show no data after an
+  hour without one; **All-time snapshot age** shows how old the latest snapshot is.
 - **Project spend, rolling 24 hours** has the same collapse over a 24-hour window at every point, and about one
   point a day on a year's range. It follows the dashboard's range, so its right edge lines up with the stats, and draws stacked
   bands with no outline.
-- All five panels use the **victoriametrics-cost** data source ([`helm-release.yaml`](../../deployments/base/grafana/helm-release.yaml)),
+- The exporter panels use the **victoriametrics-cost** data source ([`helm-release.yaml`](../../deployments/base/grafana/helm-release.yaml)),
   the same store with `nocache=1`, so a late cost posted into a window already drawn shows on the next read. The
   other panels keep the store's cache.
 

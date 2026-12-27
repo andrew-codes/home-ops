@@ -64,7 +64,7 @@ CLUSTER_STORE = {
 }
 # The panels that read the home exporter's series (HOO-522 exporter-panels). The provider panels' tests read
 # 30 days and a year, and a year of one-minute subqueries is past the store's query memory.
-EXPORTER_PANELS = {"Exporter confirmed through", "Exporter lag", "Spend by project", "Spend by Control4 driver", "Project spend, rolling 24 hours"}
+EXPORTER_PANELS = {"Exporter confirmed through", "Exporter lag", "Spend by project", "Spend by Control4 driver", "Control4 spend in selected range", "All-time spend by Control4 driver", "All-time unpriced calls by Control4 driver", "Control4 spend, all time", "Control4 unpriced calls, all time", "All-time snapshot age", "Project spend, rolling 24 hours"}
 # The panels that read the home exporter's task and pull request totals; the provider tests have no such series.
 TASK_PANELS = {"Tasks completed", "Pull requests merged", "Tasks completed per day", "Pull requests merged per day"}
 
@@ -838,14 +838,15 @@ class ExporterPanelsTests(GrafanaPanelReads, unittest.TestCase):
         end = cls.END
         cod = {"project": "COD"}
         cls.samples = [
-            # What the exporter sends today: Control4 spend under driver unattributed.
             (dict(cod, driver="unattributed", bucket_kind="regular"), 1.25, end - 3600),
             # The same minute holds a regular and a late bucket; both count.
             (dict(cod, driver="unattributed", bucket_kind="late"), 0.25, end - 3600),
-            # What the driver rows show once the tags view exists (INA-22): named drivers, one shared row.
             (dict(cod, driver="steam", bucket_kind="regular"), 2.0, end - 7200),
             (dict(cod, driver="playstation", bucket_kind="regular"), 2.2, end - 7200),
             (dict(cod, driver="shared", bucket_kind="regular"), 0.5, end - 5400),
+            # PERS-13 found Control4 driver work in Scratch, alongside unrelated Scratch work.
+            ({"project": "SCR", "driver": "steam", "bucket_kind": "regular"}, 3.5, end - 5400),
+            ({"project": "SCR", "driver": "not_applicable", "bucket_kind": "regular"}, 2.0, end - 5400),
             # Older than 24 hours, inside 7 days.
             (dict(cod, driver="steam", bucket_kind="regular"), 4.0, end - 30 * 3600),
             ({"project": "HOO", "driver": "not_applicable", "bucket_kind": "regular"}, 3.0, end - 5400),
@@ -862,6 +863,14 @@ class ExporterPanelsTests(GrafanaPanelReads, unittest.TestCase):
         # A resend of the same minutes: the store keeps both copies, so a raw sum would count them twice.
         cls.stack.import_samples(cls.samples)
         cls.stack.import_gauge("infinitary_cost_export_confirmed_through_seconds", end - 900, end)
+        # PERS-13: the marker follows a complete snapshot; an unfinished later retag must not leak into it.
+        cls.stack.import_samples([({"driver": "steam"}, 315.30, end - 300), ({"driver": "shared"}, 135.76, end - 300),
+                                  ({"driver": "unattributed"}, 2.0, end - 300), ({"driver": "playstation"}, 52.70, end - 60)],
+                                 "infinitary_control4_driver_cost_all_time_usd")
+        cls.stack.import_samples([({"driver": "steam"}, 8, end - 300), ({"driver": "shared"}, 19, end - 300),
+                                  ({"driver": "unattributed"}, 1, end - 300), ({"driver": "playstation"}, 2, end - 60)],
+                                 "infinitary_control4_driver_unpriced_calls_all_time")
+        cls.stack.import_gauge("infinitary_control4_driver_cost_all_time_as_of_seconds", end - 300, end - 300)
         cls.stack.start_grafana()
         # Older samples become searchable a little after newer ones, and the replay doubles the raw total.
         raw = 2 * sum(value for _, value, _ in cls.samples)
@@ -898,18 +907,65 @@ class ExporterPanelsTests(GrafanaPanelReads, unittest.TestCase):
 
     def test_spend_by_project_counts_each_minute_once_and_covers_exactly_the_last_7_days(self):
         # The 4.0 sample is in; the 9.0 sample at the window's start minute is out; the 0.5 one after it is in.
-        self.approx(self.last("Spend by project"), {"COD": 1.25 + 0.25 + 2.0 + 2.2 + 0.5 + 4.0 + 0.5, "HOO": 3.0, "firstmate": 1.4, "unattributed": 0.7})
+        self.approx(self.last("Spend by project"), {"COD": 1.25 + 0.25 + 2.0 + 2.2 + 0.5 + 4.0 + 0.5, "SCR": 5.5, "HOO": 3.0, "firstmate": 1.4, "unattributed": 0.7})
 
-    def test_spend_by_driver_adds_up_to_the_control4_project_with_shared_and_unattributed_apart(self):
+    def test_driver_range_includes_scratch_and_reconciles_to_its_own_total(self):
+        # HOO-1060: Scratch Control4 work counts, unrelated Scratch work does not.
         found = self.last("Spend by Control4 driver")
-        self.approx(found, {"unattributed": 1.5, "steam": 2.0 + 4.0 + 0.5, "playstation": 2.2, "shared": 0.5})
-        self.assertAlmostEqual(sum(found.values()), self.last("Spend by project")["COD"])
+        self.approx(found, {"unattributed": 1.5, "steam": 10.0, "playstation": 2.2, "shared": 0.5})
+        self.assertAlmostEqual(self.only_value("Control4 spend in selected range"), 14.2)
+        self.assertAlmostEqual(sum(found.values()), self.only_value("Control4 spend in selected range"))
 
-    def test_a_dashboard_range_longer_than_7_days_changes_neither_bar_total(self):
-        for start in (self.END - 30 * DAY, self.END - 365 * DAY):
-            with self.subTest(days=(self.END - start) // DAY):
-                self.assertEqual(self.last("Spend by project", start=start), self.last("Spend by project"))
-                self.assertEqual(self.last("Spend by Control4 driver", start=start), self.last("Spend by Control4 driver"))
+    def test_driver_range_follows_the_selected_range_but_project_stays_on_seven_days(self):
+        found = self.last("Spend by Control4 driver", start=self.END - 30 * DAY)
+        self.approx(found, {"unattributed": 1.5, "steam": 19.0, "playstation": 2.2, "shared": 0.5})
+        self.assertAlmostEqual(self.only_value("Control4 spend in selected range", start=self.END - 30 * DAY), 23.2)
+        self.assertEqual(self.last("Spend by project", start=self.END - 30 * DAY), self.last("Spend by project"))
+
+    def test_all_time_driver_snapshot_and_unpriced_calls_ignore_an_incomplete_retag(self):
+        # PERS-13: the later sample has no completion marker and must not enter either total.
+        costs = self.last("All-time spend by Control4 driver")
+        calls = self.last("All-time unpriced calls by Control4 driver")
+        self.approx(costs, {"steam": 315.30, "shared": 135.76, "unattributed": 2.0})
+        self.approx(calls, {"steam": 8, "shared": 19, "unattributed": 1})
+        self.assertAlmostEqual(self.only_value("Control4 spend, all time"), 453.06)
+        self.assertEqual(self.only_value("Control4 unpriced calls, all time"), 28)
+        self.assertAlmostEqual(sum(costs.values()), 453.06)
+        self.assertEqual(sum(calls.values()), 28)
+        self.assertEqual(self.only_value("All-time snapshot age"), 300)
+        self.assertEqual(self.frames("All-time spend by Control4 driver", end=self.END + 3600), {})
+        self.assertEqual(self.frames("All-time unpriced calls by Control4 driver", end=self.END + 3600), {})
+        self.assertEqual(self.only_value("All-time snapshot age", end=self.END + 3600), 3900)
+
+    def test_all_time_rows_reconcile_for_each_subset_of_named_shared_and_unattributed(self):
+        # HOO-1060: every subset of these three Control4 categories reconciles independently.
+        categories = (("steam", 315.30), ("shared", 135.76), ("unattributed", 1.5))
+        origin = self.END - 4 * DAY
+        for mask in range(8):
+            at = origin + mask * 600
+            rows = {name: value for bit, (name, value) in enumerate(categories) if mask & (1 << bit)}
+            self.stack.import_samples([({"driver": name}, value, at) for name, value in rows.items()],
+                                      "infinitary_control4_driver_cost_all_time_usd")
+            self.stack.import_gauge("infinitary_control4_driver_cost_all_time_as_of_seconds", at, at)
+        def snapshots_readable():
+            for metric, expected in (("infinitary_control4_driver_cost_all_time_as_of_seconds", 9),
+                                     ("infinitary_control4_driver_cost_all_time_usd", 16)):
+                result = self.stack.get('/api/v1/query', query=f'sum(count_over_time({metric}[5d]))',
+                                        time=str(self.END), nocache='1')['data']['result']
+                if not result or float(result[0]['value'][1]) != expected:
+                    return False
+            return True
+        self.stack.wait_for(snapshots_readable, "the snapshot markers and costs to be readable")
+        for mask in range(8):
+            with self.subTest(mask=mask):
+                at = origin + mask * 600
+                rows = {name: value for bit, (name, value) in enumerate(categories) if mask & (1 << bit)}
+                self.approx(self.last("All-time spend by Control4 driver", start=at - 3600, end=at), rows)
+                totals = self.last("Control4 spend, all time", start=at - 3600, end=at)
+                if rows:
+                    self.assertAlmostEqual(next(iter(totals.values())), sum(rows.values()))
+                else:
+                    self.assertEqual(totals, {})
 
     def test_the_rolling_chart_answers_over_a_year_with_a_point_a_day_at_most_and_the_store_refuses_ranges_past_its_limit(self):
         # The archive project has a sample a day, so every day's 24-hour window has one whatever the minute the run starts at.
