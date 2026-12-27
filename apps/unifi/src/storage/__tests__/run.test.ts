@@ -45,6 +45,8 @@ const fakeController = (version = "11.1.61") => {
     clients: [] as Array<Record<string, unknown>>,
     writes: [] as string[],
     nextId: 1,
+    /** True while the switch has not applied the config the controller saved. */
+    applyPending: false,
   }
   const deviceState = (
     device: Record<string, unknown>,
@@ -55,14 +57,19 @@ const fakeController = (version = "11.1.61") => {
       port_idx: number
       portconf_id?: string
     }>
+    // While applyPending, the switch still runs its old config: its port table and apply report say so.
+    const pending = state.applyPending
     return {
       ...device,
       ...base,
+      state: pending ? 5 : 1,
+      last_config_applied_successfully: !pending,
+      last_successful_config_application_time: "2026-12-27T10:28:27",
       port_table: (base.port_table ?? []).map((port) => ({
         ...port,
-        portconf_id:
-          overrides.find((o) => o.port_idx === port.port_idx)?.portconf_id ??
-          port.portconf_id,
+        portconf_id: pending
+          ? port.portconf_id
+          : (overrides.find((o) => o.port_idx === port.port_idx)?.portconf_id ?? port.portconf_id),
       })),
     }
   }
@@ -365,6 +372,21 @@ describe("verify", () => {
     expect(ok).toBe(true)
     expect(text).not.toContain("FAIL")
     expect(text).toContain("link speed 1000 Mbit/s")
+  })
+
+  test("fails while the switch has not applied the saved profile, even though the controller shows it", async () => {
+    const controller = fakeController()
+    await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+    await go(controller, "apply", {
+      UNIFI_STORAGE: "apply",
+      STORAGE_LINKS_CABLED: "confirmed",
+    })
+    controller.state.applyPending = true
+
+    const { ok, text } = await go(controller, "verify", {})
+
+    expect(ok).toBe(false)
+    expect(text).toContain("the switch reports its last configuration applied")
   })
 
   test("fails when the listed switch is not adopted", async () => {

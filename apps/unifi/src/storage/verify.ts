@@ -82,6 +82,18 @@ const verifyStorage = (
         profile !== undefined &&
         currentProfileId(config, state, target.port) === profile._id,
     })
+    // The controller's saved override can be right while the switch has not applied it yet; these checks read the
+    // switch's own report, so verify does not pass in that window.
+    checks.push({
+      name: `${label}: the switch reports its last configuration applied`,
+      ok: state?.state === 1 && state?.last_config_applied_successfully === true,
+    })
+    checks.push({
+      name: `${label}: the switch's own port table has profile "${STORAGE.profileName}"`,
+      ok:
+        profile !== undefined &&
+        state?.port_table?.find((entry) => entry.port_idx === target.port)?.portconf_id === profile._id,
+    })
     checks.push({
       name: `${label}: link is up`,
       ok: port.up === true,
