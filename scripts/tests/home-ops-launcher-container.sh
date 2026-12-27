@@ -127,7 +127,7 @@ cp /fixture/test-key.pub /fixture/admin.pub
 cat > /usr/bin/ssh-keygen <<'EOF'
 #!/bin/sh
 case "$1" in
--F) if [ -e /fixture/missing-host-key ]; then exit 1; fi; printf '%s ' "$2"; cat /fixture/test-key.pub;;
+-F) if [ -e /fixture/missing-host-key ]; then exit 1; fi; printf '%s ' "$2"; cat /fixture/test-key.pub; if [ -e /fixture/revoked-host-key ]; then printf '@revoked %s ' "$2"; cat /fixture/test-key.pub; fi; if [ -e /fixture/revoked-other-key ]; then printf '@revoked %s ' "$2"; cat /fixture/other-key.pub; fi;;
 -Y) [ "$2" = sign ] || exit 1; cat >/dev/null; printf signed > /fixture/admin-signed;;
 *) exit 1;;
 esac
@@ -211,3 +211,21 @@ if env -i HOME=/fixture PATH=/usr/bin:/bin \
 [ "$(cat /fixture/installed)" = installed ]
 grep -qx 'STAGE=KEY_VERIFY' /fixture/setup-receipt
 printf 'Simulated bootstrap: failed read-back reports possible partial setup\n'
+
+rm /fixture/setup-receipt /fixture/fail-verify /fixture/item-created /fixture/installed /fixture/admin-signed /fixture/admin-login
+: > /fixture/revoked-host-key
+if env -i HOME=/fixture PATH=/usr/bin:/bin \
+  scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt; then exit 1; fi
+[ ! -e /fixture/admin-signed ]
+[ ! -e /fixture/item-created ]
+[ ! -e /fixture/installed ]
+grep -qx 'STAGE=HOST_KEY' /fixture/setup-receipt
+printf 'Simulated bootstrap: revoked trusted key rejected before signing or writes\n'
+
+rm /fixture/setup-receipt /fixture/revoked-host-key
+: > /fixture/revoked-other-key
+env -i HOME=/fixture PATH=/usr/bin:/bin \
+  scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt
+[ "$(cat /fixture/verified)" = verified ]
+grep -qx 'STAGE=OK' /fixture/setup-receipt
+printf 'Simulated bootstrap: a different revoked key does not revoke the trusted pin\n'

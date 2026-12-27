@@ -64,11 +64,14 @@ def main():
         known = str(Path(env['HOME']) / '.ssh/known_hosts')
         entries = run(['/usr/bin/ssh-keygen', '-F', host, '-f', known]).decode().splitlines()
         host_keys = set()
+        revoked = set()
         for line in entries:
             parts = line.split()
-            if len(parts) >= 3 and parts[1] == 'ssh-ed25519':
+            if len(parts) >= 4 and parts[0] == '@revoked' and parts[2] == 'ssh-ed25519':
+                revoked.add(tuple(key_parts(' '.join(parts[2:4]))))
+            elif len(parts) >= 3 and parts[1] == 'ssh-ed25519':
                 host_keys.add(tuple(key_parts(' '.join(parts[1:3]))))
-        if len(host_keys) != 1:
+        if len(host_keys) != 1 or host_keys & revoked:
             raise ValueError()
         host_key = next(iter(host_keys))
         config = run(['/usr/bin/ssh', '-G', f'root@{host}']).decode().splitlines()

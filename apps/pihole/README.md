@@ -286,7 +286,9 @@ with each Pi-hole's address set, unset and empty, which must scrape or probe onl
 ## Phone-approved service status
 
 The protected launcher runs only the `pihole:phone-status` target. It checks the
-worktree revision and refuses a dirty worktree. A reviewed, unmerged commit can
+worktree revision and refuses a dirty worktree or a root `.env`, `.env.local` or
+`.local.env` file. Do not add these files during a run: Nx reads them at startup.
+A reviewed, unmerged commit can
 be used by passing its full revision. The launcher checks that the service
 account can see exactly `home-ops` and `agents` before it reads the Pi-hole
 inputs. An approved command holding that service-account token can read both
@@ -338,8 +340,8 @@ The setup reads the Pi-hole 1 address through the existing interactive
 1Password route. It refuses the service-account token. It verifies that the
 selected admin key is in `dev-ssh-key/public` and that the new item does not
 already exist. It uses `ssh-keygen -F` to find exactly one trusted Ed25519 host
-key in the existing `known_hosts` file. It stops if the entry is missing or
-ambiguous. It does not accept a key from a network scan.
+key in the existing `known_hosts` file. It stops if the entry is missing,
+ambiguous or explicitly revoked. It does not accept a key from a network scan.
 
 The setup sends a signing request for the selected admin identity before SSH.
 It pins the trusted host key and checks the existing admin login. It then creates
