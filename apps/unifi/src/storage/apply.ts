@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, writeFileSync } from "node:fs"
 import { isDeepStrictEqual } from "node:util"
 
 import type { PortOverride, UnifiSession } from "@ha/unifi-client"

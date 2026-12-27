@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import type { UnifiSession } from "@ha/unifi-client"
 
+import { undoPort16 } from "../apply"
 import { type PortTarget, loadPortTargets } from "../config"
 import { run } from "../run"
 import {
@@ -25,7 +26,6 @@ const committed = loadPortTargets().map((target) => ({
   ...target,
   switchMac: target.switchMac === COMMITTED_MAIN_SWITCH ? MAIN_SWITCH : SWITCH,
 }))
-
 
 /** An in-memory controller: the endpoints the client calls, with real writes. */
 const fakeController = (version = "11.1.61") => {
@@ -76,8 +76,11 @@ const fakeController = (version = "11.1.61") => {
       port_table: (base.port_table ?? []).map((port) => {
         const profile = pending
           ? port.portconf_id
-          : (overrides.find((o) => o.port_idx === port.port_idx)?.portconf_id ?? port.portconf_id)
-        return isFlexMini ? { ...port, portconf_id: profile } : { ...port, portconf_id: undefined }
+          : (overrides.find((o) => o.port_idx === port.port_idx)?.portconf_id ??
+            port.portconf_id)
+        return isFlexMini
+          ? { ...port, portconf_id: profile }
+          : { ...port, portconf_id: undefined }
       }),
     }
     if (isFlexMini) return reported
@@ -129,7 +132,9 @@ const fakeController = (version = "11.1.61") => {
         state.device = { ...state.device, ...body }
       } else if (path === `${BASE}/rest/device/dev-2`) {
         state.mainDevice = { ...state.mainDevice, ...body }
-        const kept = state.mainDevice.port_overrides as Array<Record<string, unknown>> | undefined
+        const kept = state.mainDevice.port_overrides as
+          | Array<Record<string, unknown>>
+          | undefined
         if (kept) state.mainDevice.port_overrides = state.saveOverrides(kept)
       } else if (path.startsWith(`${BASE}/rest/portconf/`)) {
         const id = path.split("/").pop()
@@ -160,9 +165,15 @@ const UNDO_FILE = join(UNDO_DIR, "undo.json")
 afterAll(() => rmSync(UNDO_DIR, { recursive: true, force: true }))
 
 /** A port apply needs a fresh undo file, which the port phase refuses to replace. */
-const withUndoFile = (mode: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
+const withUndoFile = (
+  mode: string,
+  env: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv =>
   mode === "apply" && env.UNIFI_STORAGE === "apply"
-    ? { UNIFI_UNDO_FILE: (rmSync(UNDO_FILE, { force: true }), UNDO_FILE), ...env }
+    ? {
+        UNIFI_UNDO_FILE: (rmSync(UNDO_FILE, { force: true }), UNDO_FILE),
+        ...env,
+      }
     : env
 
 const go = async (
@@ -605,7 +616,6 @@ describe("remove on a controller without an All profile", () => {
  * as they were.
  */
 describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
-
   test("a plan changes only port 16", async () => {
     const { controller } = await liveSetup()
 
@@ -784,34 +794,114 @@ describe("the undo of the port step", () => {
     const { ok, text } = await go(controller, "apply", UNDO, true, committed)
     expect(ok).toBe(true)
     expect(text).toContain("has no override now")
-    expect(controller.state.mainDevice.port_overrides).toEqual([...EXISTING, later])
+    expect(controller.state.mainDevice.port_overrides).toEqual([
+      ...EXISTING,
+      later,
+    ])
   })
 
   test("the undo never writes the Flex Mini switch", async () => {
     const controller = await applyPortStep()
-    const flexBefore = JSON.stringify(controller.state.device.port_overrides ?? null)
+    const flexBefore = JSON.stringify(
+      controller.state.device.port_overrides ?? null,
+    )
 
     await go(controller, "apply", UNDO, true, committed)
-    expect(JSON.stringify(controller.state.device.port_overrides ?? null)).toBe(flexBefore)
+    expect(JSON.stringify(controller.state.device.port_overrides ?? null)).toBe(
+      flexBefore,
+    )
   })
 
   test("the undo reads back a switch that adds fields to its overrides on save", async () => {
     const controller = await applyPortStep()
-    controller.state.saveOverrides = (list) => list.map((entry) => ({ ...entry, poe_mode: "auto" }))
+    controller.state.saveOverrides = (list) =>
+      list.map((entry) => ({ ...entry, poe_mode: "auto" }))
 
     const { ok } = await go(controller, "apply", UNDO, true, committed)
     expect(ok).toBe(true)
-    expect(controller.state.mainDevice.port_overrides).toEqual([{ ...EXISTING[0], poe_mode: "auto" }])
+    expect(controller.state.mainDevice.port_overrides).toEqual([
+      { ...EXISTING[0], poe_mode: "auto" },
+    ])
   })
 
   test("the undo reports a switch that drops another entry on save, and does not retry", async () => {
     const controller = await applyPortStep()
-    controller.state.saveOverrides = (list) => list.filter((entry) => entry.port_idx !== 1)
+    controller.state.saveOverrides = (list) =>
+      list.filter((entry) => entry.port_idx !== 1)
 
-    await expect(go(controller, "apply", UNDO, true, committed)).rejects.toThrow(
-      "did not read back the list that was sent",
+    await expect(
+      go(controller, "apply", UNDO, true, committed),
+    ).rejects.toThrow("did not read back the list that was sent")
+    expect(
+      controller.state.writes.filter((write) => write.startsWith("PUT")).length,
+    ).toBe(2)
+  })
+
+  test("the undo says so and writes nothing when port 16 has no override", async () => {
+    const { controller } = await liveSetup()
+    controller.state.mainDevice.port_overrides = [...EXISTING]
+    const putsBefore = controller.state.writes.filter((write) =>
+      write.startsWith("PUT"),
+    ).length
+
+    const { ok, text } = await go(controller, "apply", UNDO, true, committed)
+    expect(ok).toBe(true)
+    expect(text).toContain("nothing to undo: port 16 has no override")
+    expect(
+      controller.state.writes.filter((write) => write.startsWith("PUT")).length,
+    ).toBe(putsBefore)
+  })
+
+  test("the undo reports a switch that still has port 16 after the write, and does not retry", async () => {
+    const controller = await applyPortStep()
+    controller.state.saveOverrides = (list) => [
+      ...list,
+      { port_idx: 16, portconf_id: "stuck" },
+    ]
+
+    await expect(
+      go(controller, "apply", UNDO, true, committed),
+    ).rejects.toThrow("did not read back the list that was sent")
+    expect(
+      controller.state.writes.filter((write) => write.startsWith("PUT")).length,
+    ).toBe(2)
+  })
+
+  test("the undo refuses when no pve-node-2 spare port is configured", async () => {
+    const { controller } = await liveSetup()
+    await expect(undoPort16(controller.session, [])).rejects.toThrow(
+      "No pve-node-2-spare port is configured",
     )
-    expect(controller.state.writes.filter((write) => write.startsWith("PUT")).length).toBe(2)
+  })
+
+  test("the undo refuses when the spare port's switch is not on the controller", async () => {
+    const { controller } = await liveSetup()
+    const elsewhere = committed.map((target) =>
+      target.role === "pve-node-2-spare"
+        ? { ...target, switchMac: "00:00:00:00:00:99" }
+        : target,
+    )
+    await expect(undoPort16(controller.session, elsewhere)).rejects.toThrow(
+      "is not on the controller",
+    )
+  })
+
+  test("a port step refuses to replace an undo record that already exists and changes no switch", async () => {
+    const { controller } = await liveSetup()
+    writeFileSync(UNDO_FILE, "[]\n")
+
+    await expect(
+      run("apply", {
+        session: controller.session,
+        targets: committed,
+        env: { ...CABLED, UNIFI_UNDO_FILE: UNDO_FILE },
+        out: () => undefined,
+      }),
+    ).rejects.toThrow("already exists; move it aside first")
+    expect(
+      controller.state.writes.filter((write) => write.startsWith("PUT")),
+    ).toEqual([])
+    expect(controller.state.mainDevice.port_overrides).toEqual([])
   })
 
   test("a port step refuses to run without an undo file and changes no switch", async () => {
