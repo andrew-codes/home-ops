@@ -323,8 +323,8 @@ cannot run. The launcher finds what it runs at these locations instead, never on
 
 Each program, and every folder and link on the way to it, must belong to root or
 you and must not be writable by group or others. The one exception is a folder
-writable by the macOS `admin` group, as Homebrew installs its folders; admins can
-already replace these programs with `sudo`. A link must stay under `/usr` or
+in `/opt/homebrew` on macOS that the `admin` group may write, as Homebrew
+installs its folders; admins can already replace `op` with `sudo`. A link must stay under `/usr` or
 `/opt/homebrew`, and Node must not be a link. The launcher searches no `PATH`, and
 the Nx target runs `/usr/bin/python3`.
 

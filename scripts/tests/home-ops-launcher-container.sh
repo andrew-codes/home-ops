@@ -156,10 +156,21 @@ for name in git node op python3 ssh-add ssh-agent; do
   printf '#!/bin/sh\nprintf %%s\\\\n %s >> /fixture/path-used\nexit 1\n' "$name" > "/fixture/bin/$name"
   chmod 755 "/fixture/bin/$name"
 done
+as_linux() {
+  env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+    scripts/bin/with-home-ops-secrets "$@"
+}
+# The one exception to the write rule holds on macOS only, so here the launcher is told it runs there.
+as_macos() {
+  env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+    /usr/bin/python3 -I -c 'import runpy, sys
+sys.platform, sys.argv[0] = "darwin", "scripts/bin/with-home-ops-secrets"
+runpy.run_path(sys.argv[0], run_name="__main__")' "$@"
+}
+start=as_linux
 refused() { # <stage> <what is wrong>
   rm -f /fixture/receipt /fixture/op-ran
-  if env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-    scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt; then echo "accepted: $2"; exit 1; fi
+  if $start --revision "$revision" --receipt /fixture/receipt; then echo "accepted: $2"; exit 1; fi
   [ ! -e /fixture/child-ran ] && [ ! -e /fixture/op-ran ] && [ ! -e /fixture/path-used ] || { echo "ran: $2"; exit 1; }
   grep -qx "STAGE=$1" /fixture/receipt || { echo "$2"; cat /fixture/receipt; exit 1; }
 }
@@ -174,6 +185,9 @@ for case in 'NODE_VERSION:/root/.volta/tools/image/node/26.15.1/bin/node' 'START
   refused "$stage" "missing $program"
   # A sound program in a sound folder, so only where the link leads can refuse it.
   ln -s /root/elsewhere/kept "$program"; refused "$stage" "$program leading elsewhere"; rm "$program"
+  # The system refuses to step back out of a file, so this link reaches nothing.
+  ln -s "$(basename "$program").away/../$(basename "$program").away" "$program"
+  refused "$stage" "$program linked through a file"; rm "$program"
   mv "$program.away" "$program"
   printf 'Refused at %s before any vault read: every unsafe state of %s\n' "$stage" "$program"
 done
@@ -194,20 +208,29 @@ ln -s ../Caskroom/1password-cli/2.31.0/op /opt/homebrew/bin/op
 chgrp -R 80 /opt/homebrew
 chmod 775 /opt/homebrew /opt/homebrew/bin /opt/homebrew/Caskroom /opt/homebrew/Caskroom/1password-cli "$cask"
 rm -f /fixture/receipt
-env -i HOME=/fixture TMPDIR=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt
+as_macos --revision "$revision" --receipt /fixture/receipt
 grep -qx 'STAGE=OK' /fixture/receipt
-printf 'Homebrew cask link in admin-writable folders: accepted\n'
 rm /fixture/child-ran /fixture/item-reads
+printf 'Homebrew cask link in admin-writable folders on macOS: accepted\n'
+refused START 'admin-writable Homebrew folders away from macOS'
+start=as_macos
 # The link's folder decides where op leads, though the program it reaches is sound.
 chgrp 0 /opt/homebrew/bin; refused START 'link folder writable by another group'; chgrp 80 /opt/homebrew/bin
 chmod 775 "$cask/op"; refused START 'program writable by the admin group'; chmod 755 "$cask/op"
+for folder in /opt /usr /usr/bin /root/.volta "$(dirname "$node")"; do
+  case "$folder" in /root*) stage=NODE_VERSION;; *) stage=START;; esac
+  mode="$(stat -c %a "$folder")"
+  chgrp 80 "$folder"; chmod g+w "$folder"
+  refused "$stage" "admin-writable $folder, outside Homebrew"
+  chmod "$mode" "$folder"; chgrp 0 "$folder"
+done
+start=as_linux
 rm /opt/homebrew/bin/op
 mv "$cask/op" /opt/homebrew/bin/op
 rm -r /opt/homebrew/Caskroom
 chgrp -R 0 /opt/homebrew
 chmod 755 /opt/homebrew /opt/homebrew/bin
-printf 'Loose link folder and admin-writable program: refused\n'
+printf 'Refused: a loose link folder or program, and the admin group outside Homebrew on macOS\n'
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/ok-receipt
 [ ! -e /fixture/path-used ]
