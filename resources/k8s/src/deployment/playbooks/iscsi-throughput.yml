@@ -33,7 +33,7 @@
         msg: No iSCSI disk is attached to this node, so there is nothing to read. Run this with a volume attached.
       when: iscsi_disk | length == 0
 
-    # dd writes its statistics to stderr; the last line holds the elapsed seconds.
+    # dd writes its statistics to stderr: the bytes it copied and the elapsed seconds.
     - name: Read the disk with direct I/O
       ansible.builtin.shell: >-
         dd if=/dev/{{ iscsi_disk }} of=/dev/null bs=1M count={{ throughput_sample_mib }} iflag=direct 2>&1 >/dev/null
@@ -43,18 +43,20 @@
       changed_when: false
       check_mode: false
 
-    - name: Work out the rate of the read
+    - name: Read the bytes and the time dd reports
       ansible.builtin.set_fact:
+        read_bytes: "{{ read_result.stdout | regex_findall('(?m)^([0-9]+) bytes') | first | default('', true) }}"
         read_seconds: "{{ read_result.stdout | regex_findall('copied, ([0-9.]+) s') | first | default('', true) }}"
 
-    - name: Refuse when dd did not report a time
+    # A volume under throughput_sample_mib ends the read early, so the rate uses the bytes dd copied.
+    - name: Refuse when dd did not report the bytes and a time
       ansible.builtin.fail:
-        msg: dd did not report a time for /dev/{{ iscsi_disk }}. Output - {{ read_result.stdout }}
-      when: read_seconds | length == 0
+        msg: dd did not report the bytes and the time for /dev/{{ iscsi_disk }}. Output - {{ read_result.stdout }}
+      when: read_seconds | length == 0 or read_bytes | length == 0 or (read_bytes | int) == 0
 
     - name: Work out the rate in MiB/s
       ansible.builtin.set_fact:
-        throughput_mib_s: "{{ ((throughput_sample_mib | float) / (read_seconds | float)) | round(1) }}"
+        throughput_mib_s: "{{ ((read_bytes | float) / 1048576 / (read_seconds | float)) | round(1) }}"
 
     - name: Check the rate against the minimum
       ansible.builtin.assert:

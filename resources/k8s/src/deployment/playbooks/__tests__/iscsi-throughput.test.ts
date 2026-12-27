@@ -17,7 +17,7 @@ const SAMPLE_MIB = 1024
 // Stand-ins for the two commands the play runs. lsblk prints the block devices and their
 // transports as `lsblk -dn -o NAME,TRAN` does; dd writes its last statistics line to stderr
 // as GNU dd does, with the elapsed time the test chooses, and logs that it ran.
-const run = (lsblkOut: string, ddSeconds: string) => {
+const run = (lsblkOut: string, ddSeconds: string, ddBytes = "1073741824") => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-iscsi-throughput-"))
   tmpDirs.push(dir)
   const bin = path.join(dir, "bin")
@@ -29,7 +29,7 @@ const run = (lsblkOut: string, ddSeconds: string) => {
   )
   fs.writeFileSync(
     path.join(bin, "dd"),
-    `#!/bin/sh\necho "$*" >> "$STANDIN_LOG"\necho "1073741824 bytes (1.1 GB, 1.0 GiB) copied, $STANDIN_DD_SECONDS s, 119 MB/s" >&2\n`,
+    `#!/bin/sh\necho "$*" >> "$STANDIN_LOG"\necho "$STANDIN_DD_BYTES bytes (1.1 GB, 1.0 GiB) copied, $STANDIN_DD_SECONDS s, 119 MB/s" >&2\n`,
     { mode: 0o755 },
   )
   const log = path.join(dir, "dd.log")
@@ -55,6 +55,7 @@ const run = (lsblkOut: string, ddSeconds: string) => {
         ANSIBLE_LOCAL_TEMP: path.join(dir, "ansible"),
         STANDIN_LSBLK: lsblkOut,
         STANDIN_DD_SECONDS: ddSeconds,
+        STANDIN_DD_BYTES: ddBytes,
         STANDIN_LOG: log,
       },
     },
@@ -86,6 +87,14 @@ describe("iscsi-throughput.yml", () => {
     expect(result.output).toContain(
       `FAIL: /dev/sdb read 34.1 MiB/s, under the ${MINIMUM_MIB_PER_S} MiB/s minimum.`,
     )
+  })
+
+  it("rates a volume under 1 GiB by the bytes dd copied, not by 1 GiB", () => {
+    // 512 MiB in 9.0 s is 56.9 MiB/s. Taking the sample size as 1 GiB would say 113.8.
+    const result = run("sdb iscsi\n", "9.0", "536870912")
+
+    expect(result.status).toBe(0)
+    expect(result.output).toContain("PASS: /dev/sdb read 56.9 MiB/s")
   })
 
   it("fails without reading when no iSCSI disk is attached", () => {
