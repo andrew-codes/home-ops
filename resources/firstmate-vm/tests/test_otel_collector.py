@@ -948,12 +948,23 @@ class ExporterPanelsTests(GrafanaPanelReads, unittest.TestCase):
                                       "infinitary_control4_driver_cost_all_time_usd")
             self.stack.import_gauge("infinitary_control4_driver_cost_all_time_as_of_seconds", at, at)
         def snapshots_readable():
-            for metric, expected in (("infinitary_control4_driver_cost_all_time_as_of_seconds", 9),
-                                     ("infinitary_control4_driver_cost_all_time_usd", 16)):
-                result = self.stack.get('/api/v1/query', query=f'sum(count_over_time({metric}[5d]))',
-                                        time=str(self.END), nocache='1')['data']['result']
-                if not result or float(result[0]['value'][1]) != expected:
+            # A wider read can find this marker by its index entry on a different UTC day.
+            # Wait for each case to be searchable on its own before asking Grafana.
+            for mask in range(8):
+                at = origin + mask * 600
+                marker = self.stack.get(
+                    "/api/v1/query", query="last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1s])",
+                    time=str(at), nocache="1",
+                )["data"]["result"]
+                if len(marker) != 1 or float(marker[0]["value"][1]) != at:
                     return False
+                if mask:
+                    costs = self.stack.get(
+                        "/api/v1/query", query="count(last_over_time(infinitary_control4_driver_cost_all_time_usd[1s]))",
+                        time=str(at), nocache="1",
+                    )["data"]["result"]
+                    if len(costs) != 1 or float(costs[0]["value"][1]) != mask.bit_count():
+                        return False
             return True
         self.stack.wait_for(snapshots_readable, "the snapshot markers and costs to be readable")
         for mask in range(8):

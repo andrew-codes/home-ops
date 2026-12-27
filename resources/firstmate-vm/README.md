@@ -709,7 +709,8 @@ and count `regular` and `late` together.
   shared and unattributed included. Its rows add to **Control4 spend, all time**. Do not add this snapshot to
   the selected-range total. Unpriced calls are counted separately; every dollar figure is a list-price estimate,
   not a bill. The cost and unpriced-call panels read only the latest complete snapshot. They show no data after an
-  hour without one; **All-time snapshot age** shows how old the latest snapshot is.
+  hour without one; **All-time snapshot age** shows how old the latest snapshot is. A selected range can also
+  show no snapshot for a few seconds just after a gap or a backfill, while the store makes the marker searchable.
 - **Project spend, rolling 24 hours** has the same collapse over a 24-hour window at every point, and about one
   point a day on a year's range. It follows the dashboard's range, so its right edge lines up with the stats, and draws stacked
   bands with no outline.
