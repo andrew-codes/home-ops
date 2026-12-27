@@ -285,26 +285,11 @@ with each Pi-hole's address set, unset and empty, which must scrape or probe onl
 
 ## Phone-approved service status
 
-The protected launcher runs only the `pihole:phone-status` target. It checks the
-worktree revision and refuses a dirty worktree or a root `.env`, `.env.local` or
-`.local.env` file. Do not add these files during a run: Nx reads them at startup.
-A reviewed, unmerged commit can
-be used by passing its full revision. The launcher checks that the service
-account can see exactly `home-ops` and `agents` before it reads the Pi-hole
-inputs. An approved command holding that service-account token can read both
-vaults. A task-wide approval does not limit the token to one item. Request one
-app approval per task.
+`pihole:phone-status` is the default job of the protected launcher, which also runs other jobs.
+[scripts/bin/home-ops-jobs.md](../../scripts/bin/home-ops-jobs.md) has its arguments, receipt and
+rules.
 
-The vault listing was checked against those two names. The owner stated that the
-service account was created read-only. Write access was not tested, and whether
-the token may share items is not shown. Other vaults and item writes keep their
-existing access routes. The launcher does not fall back to desktop sign-in.
-
-After the SSH setup below, start the launcher through Infinitary Secrets with
-`home-ops-1password-token`. Approve with `Only this time` or
-`Allow for this task`, never `Always allowed`. Node 26.15.1 must already be in
-place (below).
-Pass an absolute path in the task evidence directory for a new receipt:
+After the SSH setup below, start it through Infinitary Secrets:
 
 ```sh
 scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-receipt-path>
@@ -335,18 +320,14 @@ and leaves your default Node version as it is:
 volta fetch node@26.15.1
 ```
 
-The receipt contains only the target, revision, stage and exit result. It is an
-unsigned log written by the same user, not proof against tampering. Infinitary
-records the approval and use separately. The locked-app proof matches the two
-records by task, time and exit code. If the Secrets status command does not show the approving device, the owner
-checks it in Secrets history.
+The job reads `pihole/ip` and the `pihole-phone-ssh` item's `host-key`, `public key` and
+`private key` fields from `home-ops`. It keeps the private key out of files and passes it to a
+short-lived OpenSSH agent through standard input. The SSH client uses the pinned host key and the
+dedicated identity. It runs only `/usr/bin/systemctl is-active --quiet pihole-FTL`.
 
-The launcher reads `pihole/ip` and the `pihole-phone-ssh` item's `host-key`,
-`public key` and `private key` fields from `home-ops`. It keeps the private key
-out of files and passes it to a short-lived OpenSSH agent through standard
-input. It drops the service token before the agent and Nx start. The SSH client
-uses the pinned host key and the dedicated identity. It runs only
-`/usr/bin/systemctl is-active --quiet pihole-FTL`.
+The locked-app proof matches the receipt and Infinitary's record of the use by task, time and exit
+code. If the Secrets status command does not show the approving device, the owner checks it in
+Secrets history.
 
 ### Prepare the one-time SSH setup
 

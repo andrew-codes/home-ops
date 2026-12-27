@@ -1,18 +1,12 @@
 import { runPlaybook } from "@ha/ansible"
+import { toOnePasswordReference } from "@ha/configuration-1password"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { execFile } from "child_process"
 import fs from "fs"
 import path from "path"
 import deploy from "../deploy"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
-jest.mock("child_process", () => ({ execFile: jest.fn() }))
-
-type Callback = (
-  error: Error | null,
-  result?: { stdout: string; stderr: string },
-) => void
 
 const PASSWORD = `login pa$$word 'q"$(touch x){{ 7*7 }}`
 const BACKUP_PASSWORD = `backup pa$$word 'q"{{ 7*7 }}`
@@ -29,6 +23,7 @@ const values: Record<string, string> = {
   "pbs/backup-username": "backup",
   "pbs/backup-password": BACKUP_PASSWORD,
   "k8s/ip": "10.2.0.10",
+  "andrew-mbp/public-key": ANDREW_KEY,
   "truenas/ip": "10.2.0.20",
   "nut/monitor-username": "monitor",
   "nut/monitor-password": NUT_PASSWORD,
@@ -47,14 +42,6 @@ const configurationApi = () =>
 
 beforeEach(() => {
   delete process.env.PBS_ENABLE_NUT
-  // A stand-in op that answers only the read of Andrew's public key.
-  ;(execFile as unknown as jest.Mock).mockImplementation(
-    (file: string, args: string[], callback: Callback) =>
-      file === "op" &&
-      args.join(" ") === "read --no-newline op://Private/andrew-mbp/public key"
-        ? callback(null, { stdout: ANDREW_KEY, stderr: "" })
-        : callback(new Error(`unexpected ${file} ${args.join(" ")}`)),
-  )
 })
 
 // Every file in the project, except these tests, which spell the values out.
@@ -102,6 +89,38 @@ describe("deploy", () => {
     for (const secret of SECRETS) {
       expect(JSON.stringify(vars)).not.toContain(secret)
     }
+  })
+
+  // Intent: the deploy runs from the phone, whose service account reads home-ops and not Private.
+  it("stops before the play when the saved public key is empty", async () => {
+    const api = configurationApi()
+    ;(api.get as jest.Mock).mockImplementation(async (name: string) =>
+      name === "andrew-mbp/public-key" ? "" : values[name],
+    )
+
+    await expect(deploy(api)).rejects.toThrow("andrew-mbp/public-key")
+
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+
+  // Intent: the phone job's list entry names the vault fields the deploy may load, so the job answers
+  // for exactly what the deploy reads.
+  it("reads exactly the fields its phone job names", async () => {
+    process.env.PBS_ENABLE_NUT = "1"
+    const api = configurationApi()
+
+    await deploy(api)
+
+    const { reads, optionalReads } = JSON.parse(
+      fs.readFileSync(
+        path.join(__dirname, "../../../../scripts/bin/home-ops-jobs.json"),
+        "utf8",
+      ),
+    )["pbs:deploy"]
+    const read = (api.get as jest.Mock).mock.calls.map(([name]) =>
+      toOnePasswordReference(name, "home-ops"),
+    )
+    expect(read.sort()).toEqual([...reads, ...optionalReads].sort())
   })
 
   it("adds the NUT server and account when PBS_ENABLE_NUT=1, its password as a secret variable", async () => {

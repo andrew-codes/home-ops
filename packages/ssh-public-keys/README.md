@@ -10,7 +10,7 @@ A field with a single key, with or without a trailing newline, behaves as it alw
 
 The fields that take a list: `proxmox-ssh-key/public`, `proxmox/ssh-key/public`, `dev/ssh-key/public`, `home-assistant/ssh-key-public`, `firstmate-vm/public` and `windows-dev/public`.
 Each deploy keeps reading the same fields as before, so a host is never authorized from a field it did not use.
-`resources/pbs` is unchanged: it reads one key from `op://Private/andrew-mbp/public key`.
+`resources/pbs` reads one key from `andrew-mbp/public-key` and does not use the parser.
 
 ## What the parser does
 

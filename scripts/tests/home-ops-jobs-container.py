@@ -1,0 +1,417 @@
+"""Runs inside home-ops-jobs.test.sh's container: it writes to /opt, /fixture and /tmp as it likes."""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import unittest
+
+FIXTURE = Path("/fixture")
+REPO = FIXTURE / "repo"
+BIN = FIXTURE / "bin"
+# Outside everything a job is scanned for, since it holds the stand-in vaults.
+VAULT = FIXTURE / "vault"
+SEEN = FIXTURE / "seen"
+TOKEN = "ops_eyJzaWduSW5BZGRyZXNzIjoic3RhbmQtaW4uMXBhc3N3b3JkLmNvbSJ9"
+RATE_LIMIT = ("[ERROR] 2026/12/27 10:00:00 could not read secret: (429) Too Many Requests. Your client has been "
+              "rate-limited.\n")
+
+KUBECONFIG = """apiVersion: v1
+kind: Config
+clusters:
+  - name: home
+    cluster: {server: "https://192.0.2.30:6443"}
+users:
+  - name: firstmate-readonly
+    user:
+      token: eyJhbGciOiJSUzI1NiJ9.c3RhbmQtaW4ta3ViZWNvbmZpZy10b2tlbg.c2lnbmF0dXJl
+"""
+
+
+def key_pair():
+    path = FIXTURE / "key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "phone", "-f", str(path)], check=True)
+    private, public = path.read_text(), Path(str(path) + ".pub").read_text().strip()
+    path.unlink()
+    Path(str(path) + ".pub").unlink()
+    return private, public
+
+
+def items():
+    private, public = key_pair()
+    return {
+        "home-ops": {
+            "pihole": {"ip": "192.0.2.10"},
+            "pihole-phone-ssh": {"host-key": public, "public key": public, "private key": private},
+            "unifi": {"ip": "192.0.2.1", "username": "home-ops-reader", "password": 'Harbor $7 "quoted" lamp',
+                      "tls-fingerprint": ":".join(["AB"] * 32)},
+            "k8s": {"ip": "192.0.2.30"},
+            "pve-node-2": {"host": "192.0.2.42", "hostname": "node-two"},
+            "cloudflare": {"stream-api-token": "cfut_St4ndInStreamToken0123456789", "account-id": "0f" * 16},
+            "pbs": {"ip": "192.0.2.50", "username": "root", "password": "correct horse {{ 7*7 }} battery",
+                    "backup-username": "backup", "backup-password": "staple'd-$(touch x)-forever"},
+            "andrew-mbp": {"public-key": public},
+            "truenas": {"ip": "192.0.2.20"},
+            "nut": {"monitor-username": "monitor", "monitor-password": "ups-watcher-9931"},
+        },
+        "agents": {"k8s-firstmate-readonly": {"kubeconfig": KUBECONFIG}},
+    }
+
+
+OP = r'''#!/usr/bin/python3 -I
+import json, os, sys
+argv = sys.argv[1:]
+data = json.load(open("/fixture/vault/items.json"))
+with open("/fixture/vault/op.log", "a") as log:
+    log.write(json.dumps(argv) + "\n")
+if os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") != data["token"] or argv[:2] != ["--cache=false", "--config"]:
+    sys.exit(9)
+argv = argv[3:]
+count = sum(1 for _ in open("/fixture/vault/op.log"))
+if count == data.get("fail_at"):
+    sys.stderr.write(data["error"])
+    sys.exit(1)
+vaults = data["vaults"]
+if argv == ["vault", "list", "--format=json"]:
+    print(json.dumps([{"id": "id-" + name, "name": name} for name in vaults]))
+elif argv[:3] == ["item", "list", "--vault"]:
+    name = argv[3][3:]
+    print(json.dumps([{"id": "id-%s-%d" % (name, number), "title": title}
+                      for number, title in enumerate(data["titles"][name])]))
+elif argv[0] == "read":
+    vault, item, field = argv[-1][len("op://"):].split("?")[0].split("/")
+    name = vault[3:]
+    value = vaults[name][data["titles"][name][int(item.rsplit("-", 1)[1])]].get(field)
+    if value is None:
+        sys.stderr.write("[ERROR] the field does not exist\n")
+        sys.exit(1)
+    sys.stdout.write(value if "--no-newline" in argv or value.endswith("\n") else value + "\n")
+else:
+    sys.exit(8)
+'''
+
+# What a job's child sees: everything it was handed, and every file under the folders a run writes to that holds
+# a secret while it runs.
+RECORD = r'''
+import json, os, subprocess, sys, time
+def record(**more):
+    data = json.load(open("/fixture/vault/items.json"))
+    held = []
+    for top in ("/tmp", "/fixture/repo", "/fixture/out"):
+        for folder, _, names in os.walk(top):
+            for name in names:
+                try:
+                    text = open(os.path.join(folder, name), errors="replace").read()
+                except OSError:
+                    continue
+                held += [[os.path.join(folder, name), secret] for secret in data["markers"] if secret in text]
+    agent = None
+    if "SSH_AUTH_SOCK" in os.environ:
+        agent = subprocess.run(["ssh-add", "-L"], capture_output=True, text=True).stdout
+    entry = dict(argv=sys.argv, env=dict(os.environ), held=held, agent=agent, **more)
+    with open("/fixture/seen/%d-%f" % (os.getpid(), time.time()), "w") as out:
+        json.dump(entry, out)
+'''
+
+NODE = r'''#!/usr/bin/python3 -I
+import json, os, signal, subprocess, sys, time
+exec(open("/fixture/bin/record.py").read())
+if sys.argv[1:] == ["--version"]:
+    print("v26.15.1")
+    sys.exit(0)
+target = sys.argv[4]
+job = json.load(open("/fixture/repo/scripts/bin/home-ops-jobs.json"))[target]
+behaviour = json.load(open("/fixture/vault/behaviour.json"))
+reads = {}
+for reference in job.get("reads", []) + job.get("optionalReads", []) + behaviour.get("also_read", []):
+    result = subprocess.run(["op", "read", "--no-newline", reference], capture_output=True, text=True)
+    reads[reference] = result.stdout if result.returncode == 0 else None
+    print(reference, reads[reference])
+listed = subprocess.run(["op", "item", "list"], capture_output=True, text=True).returncode
+files = {name: open(value).read() for name, value in os.environ.items()
+         if name.startswith("HOME_OPS_") and os.path.isfile(value)}
+left = None
+if behaviour.get("leave_running"):
+    left = subprocess.Popen(["sleep", "300"]).pid
+record(reads=reads, listed=listed, files=files, left=left)
+sys.stdout.flush()
+time.sleep(behaviour.get("sleep", 0))
+sys.exit(behaviour.get("exit", 0))
+'''
+
+KUBECTL = r'''#!/usr/bin/python3 -I
+exec(open("/fixture/bin/record.py").read())
+path = sys.argv[sys.argv.index("--kubeconfig") + 1]
+given = open(path).read()
+record(kubeconfig=given, path=path, pipe=not os.path.isfile(path))
+print("NAME READY STATUS")
+print(given)
+'''
+
+
+def running():
+    """The command names of the processes still alive. This test is PID 1, so an ended orphan stays as a zombie."""
+    found = {}
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            text = path.read_text()
+        except OSError:
+            continue
+        if text.rsplit(")", 1)[1].split()[0] != "Z":
+            found[int(path.parent.name)] = text[text.index("(") + 1:text.rindex(")")]
+    return found
+
+
+class Jobs(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for folder in (REPO / "scripts/bin", BIN, VAULT, SEEN, FIXTURE / "out", Path("/opt/homebrew/bin")):
+            folder.mkdir(parents=True, exist_ok=True)
+        for name in ("with-home-ops-secrets", "home-ops-jobs.json", "home-ops-cluster-status.sh",
+                     "with-stream-token.sh"):
+            shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
+        for path, text in ((Path("/opt/homebrew/bin/op"), OP), (BIN / "node", NODE), (BIN / "kubectl", KUBECTL),
+                           (BIN / "record.py", RECORD)):
+            path.write_text(text)
+            path.chmod(0o755)
+        cls.jobs = json.loads((REPO / "scripts/bin/home-ops-jobs.json").read_text())
+        cls.items = items()
+        git = ["git", "-C", str(REPO), "-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "fixture"], check=True)
+        cls.revision = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                                      check=True).stdout.strip()
+
+    def setUp(self):
+        self.reset()
+
+    def reset(self, change=None, **behaviour):
+        """Fresh stand-in vaults and records. `change` edits the vaults first."""
+        vaults = json.loads(json.dumps(self.items))
+        titles = {name: list(found) for name, found in vaults.items()}
+        private = vaults["home-ops"]["pihole-phone-ssh"]["private key"].splitlines()[1]
+        data = {"token": TOKEN, "vaults": vaults, "titles": titles,
+                "markers": [TOKEN, private, "c3RhbmQtaW4ta3ViZWNvbmZpZy10b2tlbg", "Harbor $7", "correct horse"]}
+        if change:
+            change(data)
+        (VAULT / "items.json").write_text(json.dumps(data))
+        (VAULT / "behaviour.json").write_text(json.dumps(behaviour))
+        (VAULT / "op.log").write_text("")
+        for path in list(SEEN.iterdir()) + list((FIXTURE / "out").iterdir()):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        return data
+
+    def command(self, job, *extra, token=True):
+        env = {"PATH": "%s:/usr/bin:/bin" % BIN, "HOME": str(FIXTURE), "OP_CONNECT_TOKEN": TOKEN}
+        if token:
+            env["OP_SERVICE_ACCOUNT_TOKEN"] = TOKEN
+        return [str(REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision, "--node",
+                str(BIN / "node"), "--receipt", str(FIXTURE / "out/receipt"), "--job", job, *extra], env
+
+    def inputs(self, job):
+        extra = []
+        wanted = self.jobs[job].get("input")
+        if wanted:
+            extra += ["--input", "1" if job == "pbs:deploy" else "192.0.2.10,192.0.2.11"]
+        if self.jobs[job].get("output"):
+            extra += ["--output", str(FIXTURE / "out/output")]
+        return extra
+
+    def run_job(self, job, *extra):
+        command, env = self.command(job, *extra)
+        done = subprocess.run(command, cwd=REPO, env=env, capture_output=True, text=True, timeout=120)
+        receipt = dict(line.split("=", 1) for line in (FIXTURE / "out/receipt").read_text().splitlines())
+        self.assertEqual(done.stdout + done.stderr, "")
+        return done.returncode, receipt
+
+    def seen(self):
+        return [json.loads(path.read_text()) for path in sorted(SEEN.iterdir())]
+
+    def calls(self):
+        return [json.loads(line)[3:] for line in (VAULT / "op.log").read_text().splitlines()]
+
+    def assertNoAgent(self):
+        self.assertNotIn("ssh-agent", running().values())
+        self.assertEqual(list(Path("/tmp").glob("hop*")), [])
+
+    # HOO-1056: "token removed from child environments, no secret in arguments, output or files".
+    # Rule, checked on every job of the list: nothing a job starts is handed the service token or a private key
+    # that was loaded into its agent.
+    def test_requested_no_job_is_handed_the_token_or_a_loaded_key(self):
+        for job, entry in self.jobs.items():
+            with self.subTest(job=job):
+                data = self.reset()
+                code, receipt = self.run_job(job, *self.inputs(job))
+                self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+                private = data["markers"][1]
+                for child in self.seen():
+                    handed = json.dumps([child["argv"], child["env"]])
+                    self.assertNotIn(TOKEN, handed)
+                    self.assertNotIn(private, handed)
+                    self.assertEqual([hit for hit in child["held"] if hit[1] in (TOKEN, private)], [])
+                    keys = data["vaults"]["home-ops"]["pihole-phone-ssh"]["public key"].split()[1]
+                    if entry.get("sshKeys"):
+                        self.assertEqual([line.split()[1] for line in child["agent"].splitlines()], [keys])
+                    else:
+                        self.assertIsNone(child["agent"])
+                self.assertNoAgent()
+
+    # HOO-1105: each entry names its "Nx target or script" and the "vault fields and SSH keys it may load".
+    def test_requested_pbs_deploy_gets_its_fields_and_no_others(self):
+        self.reset(also_read=["op://home-ops/unifi/password", "op://Private/andrew-mbp/public key"])
+        code, receipt = self.run_job("pbs:deploy", "--input", "1")
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(receipt, {"TARGET": "pbs:deploy", "REVISION": self.revision, "CHANGES": "yes",
+                                   "INPUT": "1", "STAGE": "OK", "EXIT": "0"})
+        [child] = self.seen()
+        self.assertEqual(child["argv"][1:5], [str(REPO / ".yarn/releases/yarn-4.17.0.cjs"), "nx", "run",
+                                              "pbs:deploy"])
+        self.assertEqual(child["env"]["PBS_ENABLE_NUT"], "1")
+        home = self.items["home-ops"]
+        self.assertEqual(child["reads"]["op://home-ops/pbs/password"], home["pbs"]["password"])
+        self.assertEqual(child["reads"]["op://home-ops/andrew-mbp/public-key"], home["andrew-mbp"]["public-key"])
+        self.assertEqual(child["reads"]["op://home-ops/nut/monitor-password"], home["nut"]["monitor-password"])
+        self.assertIsNone(child["reads"]["op://home-ops/unifi/password"])
+        self.assertIsNone(child["reads"]["op://Private/andrew-mbp/public key"])
+        self.assertNotEqual(child["listed"], 0)
+        # "Read by vault and item ID": one request each, none by name, none twice.
+        reads = [call[-1] for call in self.calls() if call[0] == "read"]
+        self.assertEqual(len(reads), len(set(reads)))
+        self.assertEqual(len(reads), 10)
+        for reference in reads:
+            self.assertRegex(reference, r"^op://id-home-ops/id-home-ops-\d+/")
+
+    # HOO-1105: "Keep HOO-1056's rules"; the phone status job is the one the launcher already ran.
+    def test_requested_phone_status_job_gets_its_address_host_key_and_identity(self):
+        code, receipt = self.run_job("pihole:phone-status")
+        self.assertEqual(code, 0, receipt)
+        [child] = self.seen()
+        public = self.items["home-ops"]["pihole-phone-ssh"]["public key"].rsplit(" ", 1)[0]
+        self.assertEqual(child["env"]["HOME_OPS_PIHOLE_HOST"], "192.0.2.10")
+        self.assertEqual(child["files"], {"HOME_OPS_KNOWN_HOSTS": "192.0.2.10 %s\n" % public,
+                                          "HOME_OPS_IDENTITY": public + "\n"})
+
+    # HOO-1105: the kubeconfig is "kept inside --kubeconfig <(op read ...) and never saved or shown".
+    def test_requested_cluster_status_never_saves_or_shows_the_kubeconfig(self):
+        code, receipt = self.run_job("cluster:status", "--output", str(FIXTURE / "out/output"))
+        self.assertEqual(code, 0, receipt)
+        children = self.seen()
+        self.assertEqual([child["argv"][4:7] for child in children],
+                         [["get", "pods", "-A"], ["get", "events", "-A"],
+                          ["get", "kustomizations.kustomize.toolkit.fluxcd.io", "-A"],
+                          ["get", "helmreleases.helm.toolkit.fluxcd.io", "-A"]])
+        for child in children:
+            self.assertEqual(child["kubeconfig"].strip(), KUBECONFIG.strip())
+            self.assertTrue(child["pipe"], child["path"])
+            self.assertEqual(child["held"], [])
+        output = (FIXTURE / "out/output").read_text()
+        self.assertIn("NAME READY STATUS", output)
+        self.assertNotIn("c3RhbmQtaW4ta3ViZWNvbmZpZy10b2tlbg", output)
+        self.assertIn("[redacted]", output)
+        self.assertEqual((FIXTURE / "out/output").stat().st_mode & 0o777, 0o600)
+
+    # HOO-1105: "no secret in arguments, output or files".
+    def test_requested_saved_output_holds_no_value_of_a_field(self):
+        code, receipt = self.run_job("unifi:ci-verify", *self.inputs("unifi:ci-verify"))
+        self.assertEqual(code, 0, receipt)
+        output = (FIXTURE / "out/output").read_text()
+        self.assertIn("op://home-ops/unifi/password [redacted]", output)
+        for item, field in (("unifi", "password"), ("unifi", "username"), ("unifi", "ip"), ("pve-node-2", "host")):
+            self.assertNotIn(self.items["home-ops"][item][field], output)
+        [child] = self.seen()
+        self.assertEqual(child["env"]["CI_MACBOOK_IPS"], "192.0.2.10,192.0.2.11")
+        self.assertEqual(child["env"]["UNIFI_TLS_FINGERPRINT"], ":".join(["AB"] * 32))
+
+    # HOO-1105: "Give a rate limit its own code; never retry in a loop."
+    # Rule, checked at every 1Password request of every job: a rate limit ends the run with exit 75 and STAGE
+    # RATE_LIMIT, no further request follows, and the job never starts.
+    def test_requested_a_rate_limit_at_any_request_stops_the_run_without_a_retry(self):
+        for job in self.jobs:
+            self.reset()
+            self.assertEqual(self.run_job(job, *self.inputs(job))[0], 0)
+            total = len(self.calls())
+            self.assertGreaterEqual(total, 3)
+            for number in range(1, total + 1):
+                with self.subTest(job=job, request=number):
+                    self.reset(lambda data: data.update(fail_at=number, error=RATE_LIMIT))
+                    code, receipt = self.run_job(job, *self.inputs(job))
+                    self.assertEqual((code, receipt["STAGE"], receipt["EXIT"]), (75, "RATE_LIMIT", "75"))
+                    self.assertEqual(len(self.calls()), number)
+                    self.assertEqual(self.seen(), [])
+
+    # HOO-1056: a "fixed-code receipt"; a refused or failed read is not a rate limit.
+    def test_requested_each_refusal_names_its_stage(self):
+        def duplicate(data):
+            data["titles"]["home-ops"].append("pbs")
+
+        def without(title):
+            return lambda data: data["titles"]["home-ops"].__setitem__(
+                data["titles"]["home-ops"].index(title), title + "-renamed")
+
+        output = str(FIXTURE / "out/output")
+        cases = [
+            ("no:such-job", [], None, "JOB_LIST"),
+            ("pbs:deploy", [], None, "INPUT"),
+            ("pbs:deploy", ["--input", "2"], None, "INPUT"),
+            ("pbs:deploy", ["--input", "1\nSTAGE=OK"], None, "INPUT"),
+            ("unifi:ci-plan", ["--input", "192.0.2.10; reboot"], None, "INPUT"),
+            ("unifi:probe", ["--input", "1"], None, "INPUT"),
+            ("pbs:deploy", ["--input", "0", "--output", output], None, "INPUT"),
+            ("pbs:deploy", ["--input", "0"], duplicate, "ITEM_LOOKUP"),
+            ("pbs:deploy", ["--input", "0"], without("andrew-mbp"), "ITEM_LOOKUP"),
+            ("pbs:deploy", ["--input", "0"], lambda data: data["vaults"]["home-ops"]["pbs"].pop("password"),
+             "VAULT_READ"),
+            ("pbs:deploy", ["--input", "0"], lambda data: data["vaults"].update(Private={}), "VAULT_SCOPE"),
+            ("pbs:deploy", ["--input", "0"], lambda data: data.update(fail_at=2, error="[ERROR] (500)\n"),
+             "ITEM_LOOKUP"),
+        ]
+        for job, extra, change, stage in cases:
+            with self.subTest(job=job, extra=extra, stage=stage):
+                self.reset(change)
+                code, receipt = self.run_job(job, *extra)
+                self.assertEqual((code, receipt["STAGE"]), (1, stage))
+                self.assertEqual(self.seen(), [])
+        with self.subTest("the NUT items may be absent"):
+            self.reset(without("nut"))
+            code, receipt = self.run_job("pbs:deploy", "--input", "0")
+            self.assertEqual((code, receipt["STAGE"]), (0, "OK"))
+
+    # HOO-1105: each entry names its "time limit".
+    def test_requested_a_failed_or_overdue_job_leaves_nothing_running(self):
+        for behaviour, stage in (({"exit": 1, "leave_running": True}, "JOB"),
+                                 ({"sleep": 90, "leave_running": True}, "TIMEOUT")):
+            with self.subTest(stage=stage):
+                self.reset(**behaviour)
+                started = time.monotonic()
+                code, receipt = self.run_job("pihole:phone-status")
+                self.assertEqual((code, receipt["STAGE"]), (1, stage))
+                if stage == "TIMEOUT":
+                    self.assertGreaterEqual(time.monotonic() - started, 60)
+                    self.assertLess(time.monotonic() - started, 80)
+                [child] = self.seen()
+                self.assertNotIn(child["left"], running())
+                self.assertNoAgent()
+
+    # HOO-1056: the private agent lives no longer than its run, also when the run is cancelled.
+    def test_requested_a_cancelled_run_stops_its_job_and_agent(self):
+        self.reset(sleep=60, leave_running=True)
+        command, env = self.command("pihole:phone-status")
+        launcher = subprocess.Popen(command, cwd=REPO, env=env)
+        deadline = time.monotonic() + 30
+        while not list(SEEN.iterdir()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.2)
+        launcher.send_signal(signal.SIGTERM)
+        self.assertEqual(launcher.wait(timeout=30), 1)
+        [child] = self.seen()
+        self.assertNotIn(child["left"], running())
+        self.assertIn("EXIT=1", (FIXTURE / "out/receipt").read_text())
+        self.assertNoAgent()
+
+
+if __name__ == "__main__":
+    unittest.main()

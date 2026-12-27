@@ -1,0 +1,95 @@
+# Home Ops jobs from a phone
+
+[`with-home-ops-secrets`](with-home-ops-secrets) runs one job of the reviewed list,
+[`home-ops-jobs.json`](home-ops-jobs.json), with the Home Ops service account token. The run is
+approved once in Infinitary Secrets, from a phone, so no 1Password prompt waits on Andrew's
+MacBook Pro. It does not fall back to the 1Password app.
+
+## Run a job
+
+Start it through Infinitary Secrets with `home-ops-1password-token` mapped to
+`OP_SERVICE_ACCOUNT_TOKEN`. Use `Allow for this task`, not `Always allowed`. Prepare Node 26.15.1
+first: the launcher checks its version.
+
+```sh
+scripts/bin/with-home-ops-secrets --revision <full-commit-id> --node <absolute-node-26.15.1-path> \
+  --receipt <absolute-new-receipt-path> [--job <job>] [--input <value>] [--output <absolute-new-output-path>]
+```
+
+`--job` defaults to `pihole:phone-status`. The worktree must be clean at `--revision`, with no root
+`.env`, `.env.local` or `.local.env` file, and none may be added during a run, since Nx reads them at
+startup. A reviewed, unmerged commit can be run by passing its full revision.
+
+| Job                                          | Changes anything | `--input`                               | `--output` |
+| -------------------------------------------- | ---------------- | --------------------------------------- | ---------- |
+| `pihole:phone-status`                        | no               |                                         | no         |
+| `unifi:probe`, `unifi:ci-probe`              | no               |                                         | yes        |
+| `unifi:storage-plan`, `unifi:storage-verify` | no               |                                         | yes        |
+| `unifi:ci-plan`, `unifi:ci-verify`           | no               | `CI_MACBOOK_IPS`, such as `192.0.2.10`  | yes        |
+| `stream-token:check`                         | no               |                                         | yes        |
+| `cluster:status`                             | no               |                                         | yes        |
+| `pbs:deploy`                                 | yes              | `PBS_ENABLE_NUT`, `0` or `1` (required) | no         |
+
+`--output` saves what a read job printed, with the values it was given replaced by `[redacted]`.
+A job that changes something returns only its receipt.
+
+The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage
+and the exit status. It is an unsigned log written by the same user, not proof against tampering;
+Infinitary records the approval and use separately.
+
+| `STAGE`                                         | What stopped the run                                                        |
+| ----------------------------------------------- | --------------------------------------------------------------------------- |
+| `OK`                                            | Nothing                                                                     |
+| `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above               |
+| `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                           |
+| `VAULT_SCOPE`, `ITEM_LOOKUP`, `VAULT_READ`      | The account's vaults are not `home-ops` and `agents`, or a field is missing |
+| `RATE_LIMIT` (exit 75)                          | 1Password's rate limit. Wait; the launcher never retries                    |
+| `JOB`, `TIMEOUT`, `CLEANUP`                     | The job failed, ran out of time, or left its SSH agent running              |
+
+A service account on a personal or family plan gets 1,000 requests a day. The launcher reads each
+field once, by vault and item ID. Two items with one title in a vault stop the run.
+
+## What a job gets
+
+The token stays in the launcher and is dropped before the job starts.
+
+- `op` in the job is a stand-in that answers only `op read` of the fields the entry names, from
+  memory. Every other `op` command fails.
+- An entry with `sshKeys` gets a private `ssh-agent` holding only those keys, which is stopped after
+  the job. `ssh`, `scp` and `sftp` in the job use that agent, or none, whatever `IdentityAgent` the
+  user's SSH configuration names.
+- Everything the job starts is stopped with it.
+
+The launcher checks that the account sees exactly `home-ops` and `agents`. An approved run holding
+that token can read both vaults, so approving a task does not limit the token to one job. The owner
+stated that the account was created read-only; write access was not tested.
+
+## Add a job
+
+A job is one entry of [`home-ops-jobs.json`](home-ops-jobs.json), added in the change that adds its
+code, and reviewed like code: what it names is what it can read.
+
+| Key                | Meaning                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------ |
+| `changes`          | Required. Whether the job changes anything                                                       |
+| `timeoutSeconds`   | Required. At most 1800                                                                           |
+| `target`/`command` | One of them: an Nx target, or a command run from the repository root                             |
+| `reads`            | `op://` references the job may `op read`                                                         |
+| `optionalReads`    | The same, for items that may be absent                                                           |
+| `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                 |
+| `env`              | Environment variables. `{field:op://...}`, `{file:name}` and `{agent}` are filled in             |
+| `files`            | Public files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts) |
+| `args`             | Arguments. `{file:name}`, `{agent}`, `{input}` and `{evidence}` are filled in, never a field     |
+| `stdin`            | Fields written to the job's stdin as one JSON line                                               |
+| `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                |
+| `output`           | Allow `--output`. Only with `changes` false                                                      |
+
+`{evidence}` is a new owner-only folder beside the receipt. References name items by title; the
+launcher turns them into IDs.
+
+## Tests
+
+`yarn nx test scripts` runs `scripts/tests/home-ops-jobs.test.sh`, `home-ops-ssh.test.sh` and the
+launcher tests in containers with stand-in 1Password items and no network.
+`scripts/tests/home-ops-launcher-journey.sh` checks the real Yarn and Nx path; run it when the
+launcher or its coverage changes.

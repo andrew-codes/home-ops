@@ -2,7 +2,7 @@ This project creates the storage VLAN on the UDM and assigns the storage ports, 
 
 # Never Run `unifi:storage-apply`, `unifi:ci-apply` Or `unifi:node-address-apply` From An Agent Session
 
-They write to the live UDM with the captain's login, and a wrong port assignment or firewall policy can cut a link or open a network to traffic it must not reach; a wrong reservation can move a hypervisor off the address its cluster recorded. The captain runs them. Even `probe`, `storage-plan`, `storage-verify` and the `ci-*` read modes log in to the UDM, so leave those to the captain too. Validate with the tests only:
+They write to the live UDM with the captain's login, and a wrong port assignment or firewall policy can cut a link or open a network to traffic it must not reach; a wrong reservation can move a hypervisor off the address its cluster recorded. The captain runs them. `probe`, `storage-plan`, `storage-verify` and the `ci-probe`, `ci-plan` and `ci-verify` reads log in to the UDM too: run them only as jobs of [`scripts/bin/with-home-ops-secrets`](../../scripts/bin/home-ops-jobs.md), which asks the captain to approve the run, never directly. Validate changes with the tests:
 
 ```bash
 yarn nx run unifi:test

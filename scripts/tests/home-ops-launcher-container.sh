@@ -21,8 +21,7 @@ cat > "$node" <<'EOF'
 if [ "${1:-}" = --version ]; then if [ -e /fixture/bad-node ]; then echo v26.13.1; else echo v26.15.1; fi; exit 0; fi
 [ -S "$SSH_AUTH_SOCK" ] && [ "${OP_VAULT:-}" = home-ops ] && [ "${NX_DAEMON:-}" = false ] || exit 1
 [ "${NX_LOAD_DOT_ENV_FILES:-}" = false ] && [ "${YARN_INJECT_ENVIRONMENT_FILES:-}" = /dev/null ] || exit 1
-printf '%s\n' "$SSH_AGENT_PID" > /fixture/agent-pid
-printf '%s\n' "$PATH" > /fixture/child-path
+printf '%s\n' "$SSH_AUTH_SOCK" > /fixture/agent-sock
 printf '%s\n' invoked > /fixture/child-ran
 EOF
 cat > /opt/homebrew/bin/op <<'EOF'
@@ -32,9 +31,10 @@ printf op >> /fixture/op-ran
 case "$*" in *' read '*) printf read >> /fixture/item-reads;; esac
 case "$*" in
 *'vault list'*) cat /fixture/scope;;
-*'op://home-ops/pihole/ip'*) printf '%s\n' 192.0.2.10;;
-*'op://home-ops/pihole-phone-ssh/host-key'*|*'op://home-ops/pihole-phone-ssh/public key'*) cat /fixture/test-key.pub;;
-*'op://home-ops/pihole-phone-ssh/private key'*) cat /fixture/test-key;;
+*'item list --vault vhomeops '*) printf '%s\n' '[{"id":"ipihole","title":"pihole"},{"id":"iphonessh","title":"pihole-phone-ssh"}]';;
+*'op://vhomeops/ipihole/ip'*) printf '%s\n' 192.0.2.10;;
+*'op://vhomeops/iphonessh/host-key'*|*'op://vhomeops/iphonessh/public key'*) cat /fixture/test-key.pub;;
+*'op://vhomeops/iphonessh/private key'*) cat /fixture/test-key;;
 *) exit 1;;
 esac
 EOF
@@ -116,10 +116,10 @@ for root_matches in yes no; do
 done
 rm -f /fixture/git-root /fixture/git-head /fixture/git-dirty
 mkdir -p /fixture/reviewed/scripts/bin /fixture/reviewed/scripts/lib
-cp /source/scripts/bin/with-home-ops-secrets /fixture/reviewed/scripts/bin/
+cp /source/scripts/bin/with-home-ops-secrets /source/scripts/bin/home-ops-jobs.json /fixture/reviewed/scripts/bin/
 cp /fixture/untrusted/scripts/lib/home_ops_scope.py /fixture/reviewed/scripts/lib/
 printf '%s\n' /fixture/reviewed > /fixture/git-root
-printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
+printf '%s\n' '[{"name":"home-ops","id":"vhomeops"},{"name":"agents","id":"vagents"}]' > /fixture/scope
 cd /fixture/reviewed
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /fixture/reviewed-receipt
@@ -128,14 +128,14 @@ grep -qx 'STAGE=OK' /fixture/reviewed-receipt
 rm /fixture/git-root /fixture/child-ran /fixture/item-reads
 printf 'Clean pinned worktree: ignored helper code was not imported\n'
 cd /source
-printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
+printf '%s\n' '[{"name":"home-ops","id":"vhomeops"},{"name":"agents","id":"vagents"}]' > /fixture/scope
 revision=0123456789012345678901234567890123456789
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt
 [ "$(cat /fixture/child-ran)" = invoked ]
-if kill -0 "$(cat /fixture/agent-pid)" 2>/dev/null; then exit 1; fi
+[ ! -e "$(cat /fixture/agent-sock)" ]
 [ "$(stat -c %a /fixture/receipt)" = 600 ]
-printf 'TARGET=pihole:phone-status\nREVISION=%s\nSTAGE=OK\nEXIT=0\n' "$revision" > /fixture/expected
+printf 'TARGET=pihole:phone-status\nREVISION=%s\nCHANGES=no\nSTAGE=OK\nEXIT=0\n' "$revision" > /fixture/expected
 cmp /fixture/receipt /fixture/expected
 printf "Simulated allowed scope:\n"
 cat /fixture/receipt

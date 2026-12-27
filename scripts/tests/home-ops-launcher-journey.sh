@@ -8,7 +8,7 @@ mkdir -p "$w/.yarn/releases" "$w/apps/pihole/scripts" "$w/scripts/bin"
 cp .yarn/releases/yarn-4.17.0.cjs "$w/.yarn/releases/"
 cp apps/pihole/project.json "$w/apps/pihole/"
 cp apps/pihole/scripts/phone-status.py "$w/apps/pihole/scripts/"
-cp scripts/bin/with-home-ops-secrets "$w/scripts/bin/"
+cp scripts/bin/with-home-ops-secrets scripts/bin/home-ops-jobs.json "$w/scripts/bin/"
 printf '%s\n' '{"name":"phone-status-check","private":true,"packageManager":"yarn@4.17.0","dependencies":{"nx":"24.1.1"}}' > "$w/package.json"
 printf '%s\n' '{"nxCloudId":null}' > "$w/nx.json"
 printf '%s\n' 'nodeLinker: node-modules' 'enableGlobalCache: false' > "$w/.yarnrc.yml"
@@ -20,9 +20,8 @@ docker run --rm -v "$w:/source:ro" -v "$workspace:/workspace" -w /workspace node
 cat > "$w/run.sh" <<'INNER'
 #!/bin/sh
 set -eu
-node=/root/.volta/tools/image/node/26.15.1/bin/node
-mkdir -p /opt/homebrew/bin "$(dirname "$node")"
-rm -f /workspace/test-key /workspace/test-key.pub /workspace/receipt /workspace/result /workspace/agent-pid /workspace/node-entered /workspace/op-entered /workspace/.env /workspace/.env.local /workspace/.local.env
+mkdir -p /opt/homebrew/bin
+rm -f /workspace/test-key /workspace/test-key.pub /workspace/receipt /workspace/result /workspace/agent-sock /workspace/node-entered /workspace/op-entered /workspace/.env /workspace/.env.local /workspace/.local.env
 ssh-keygen -q -t ed25519 -N '' -f /workspace/test-key
 rm /usr/bin/git
 cat > /usr/bin/git <<'CMD'
@@ -38,10 +37,11 @@ cat > /opt/homebrew/bin/op <<'CMD'
 #!/bin/sh
 [ "${OP_SERVICE_ACCOUNT_TOKEN:-}" = disposable-token-marker ] || exit 9
 case "$*" in
-*'vault list'*) printf entered > /workspace/op-entered; echo '[{"name":"home-ops"},{"name":"agents"}]';;
-*'op://home-ops/pihole/ip'*) echo 192.0.2.10;;
-*'op://home-ops/pihole-phone-ssh/host-key'*|*'op://home-ops/pihole-phone-ssh/public key'*) cat /workspace/test-key.pub;;
-*'op://home-ops/pihole-phone-ssh/private key'*) cat /workspace/test-key;;
+*'vault list'*) printf entered > /workspace/op-entered; echo '[{"name":"home-ops","id":"vhomeops"},{"name":"agents","id":"vagents"}]';;
+*'item list --vault vhomeops '*) echo '[{"id":"ipihole","title":"pihole"},{"id":"iphonessh","title":"pihole-phone-ssh"}]';;
+*'op://vhomeops/ipihole/ip'*) echo 192.0.2.10;;
+*'op://vhomeops/iphonessh/host-key'*|*'op://vhomeops/iphonessh/public key'*) cat /workspace/test-key.pub;;
+*'op://vhomeops/iphonessh/private key'*) cat /workspace/test-key;;
 *) exit 1;; esac
 CMD
 cat > /usr/bin/ssh <<'CMD'
@@ -50,7 +50,7 @@ if [ -n "${OP_SERVICE_ACCOUNT_TOKEN+x}" ]; then echo 'TOKEN_REACHED_TARGET' > /w
 if [ -n "${YARN_MARKER+x}" ]; then echo 'YARN_DOTENV_REACHED_TARGET' > /workspace/result; exit 10; fi
 if [ -n "${NX_ROOT_MARKER+x}${NX_PROJECT_MARKER+x}" ]; then echo 'NX_DOTENV_REACHED_TARGET' > /workspace/result; exit 10; fi
 case "$*" in *'GlobalKnownHostsFile=/dev/null'*'root@192.0.2.10 /usr/bin/systemctl is-active --quiet pihole-FTL') :;; *) exit 11;; esac
-printf '%s\n' "$SSH_AGENT_PID" > /workspace/agent-pid
+printf '%s\n' "$SSH_AUTH_SOCK" > /workspace/agent-sock
 printf 'real Yarn and Nx reached the fixed target without markers\n' > /workspace/result
 CMD
 chmod 755 /usr/bin/git "$node" /opt/homebrew/bin/op /usr/bin/ssh
@@ -87,7 +87,7 @@ fi
 [ -e /workspace/node-entered ]
 if [ -e /workspace/python-decoy ]; then echo 'The target ran a python3 it found on PATH'; exit 1; fi
 cat /workspace/result
-if kill -0 "$(cat /workspace/agent-pid)" 2>/dev/null; then exit 1; fi
+[ ! -e "$(cat /workspace/agent-sock)" ]
 cat /workspace/receipt
 INNER
 chmod +x "$w/run.sh"

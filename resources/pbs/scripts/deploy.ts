@@ -1,26 +1,7 @@
-import { execFile as execFileCb } from "child_process"
 import path from "path"
-import { promisify } from "util"
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-
-const execFile = promisify(execFileCb)
-
-/**
- * Andrew's personal SSH key lives in the "Private" 1Password vault as
- * the "andrew-mbp" item, independent of OP_VAULT (the shared infra-secrets
- * vault every other configurationApi.get() call reads from), so it is read
- * directly here rather than through configurationApi/secretNames.
- */
-const getAndrewSshPublicKey = async (): Promise<string> => {
-  const { stdout } = await execFile("op", [
-    "read",
-    "--no-newline",
-    "op://Private/andrew-mbp/public key",
-  ])
-  return stdout
-}
 
 type Nut = {
   serverHost: string
@@ -57,7 +38,14 @@ const run = async (
   const backupUsername = await configurationApi.get("pbs/backup-username")
   const backupPassword = await configurationApi.get("pbs/backup-password")
   const observabilityHost = await configurationApi.get("k8s/ip")
-  const andrewSshPublicKey = await getAndrewSshPublicKey()
+  const andrewSshPublicKey = (
+    await configurationApi.get("andrew-mbp/public-key")
+  ).trim()
+  if (!andrewSshPublicKey) {
+    throw new Error(
+      'Configuration value "andrew-mbp/public-key" is empty. Save the public key in the andrew-mbp item of OP_VAULT.',
+    )
+  }
   const nut =
     process.env["PBS_ENABLE_NUT"] === "1"
       ? await getNut(configurationApi)
