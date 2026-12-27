@@ -8,17 +8,27 @@ MacBook Pro. It does not fall back to the 1Password app.
 ## Run a job
 
 Start it through Infinitary Secrets with `home-ops-1password-token` mapped to
-`OP_SERVICE_ACCOUNT_TOKEN`. Use `Allow for this task`, not `Always allowed`. Prepare Node 26.15.1
-first: the launcher checks its version.
+`OP_SERVICE_ACCOUNT_TOKEN`. Approve with `Only this time` or `Allow for this task`, never
+`Always allowed`.
 
 ```sh
-scripts/bin/with-home-ops-secrets --revision <full-commit-id> --node <absolute-node-26.15.1-path> \
+scripts/bin/with-home-ops-secrets --revision <full-commit-id> \
   --receipt <absolute-new-receipt-path> [--job <job>] [--input <value>] [--output <absolute-new-output-path>]
 ```
 
 `--job` defaults to `pihole:phone-status`. The worktree must be clean at `--revision`, with no root
 `.env`, `.env.local` or `.local.env` file, and none may be added during a run, since Nx reads them at
 startup. A reviewed, unmerged commit can be run by passing its full revision.
+
+The command takes no program as an argument. The launcher finds what it runs at fixed locations,
+never on `PATH`, and refuses one that others can write or that leads elsewhere.
+[The Pi-hole README](../../apps/pihole/README.md#phone-approved-service-status) lists them and how to
+put Node 26.15.1 in place. A job that needs more than macOS ships names it in `tools`:
+
+| Tool                                            | Location                                                |
+| ----------------------------------------------- | ------------------------------------------------------- |
+| `ansible-playbook`, `ansible-galaxy`, `kubectl` | `/etc/profiles/per-user/<account>/bin`, in `/nix/store` |
+| `sshpass`                                       | `/opt/homebrew/bin`                                     |
 
 | Job                                          | Changes anything | `--input`                               | `--output` |
 | -------------------------------------------- | ---------------- | --------------------------------------- | ---------- |
@@ -42,7 +52,7 @@ key line: `andrew-mbp/public-key` ([why](../../resources/pbs/README.md#andrews-s
 only to the machine holding that key.
 
 The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage,
-the `FIELD` (`item/field`) that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
+the `FIELD` (`item/field`) or `TOOL` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
 Infinitary records the approval and use separately.
 
 | `STAGE`                                         | What stopped the run                                                        |
@@ -50,6 +60,7 @@ Infinitary records the approval and use separately.
 | `OK`                                            | Nothing                                                                     |
 | `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above               |
 | `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                           |
+| `TOOL`                                          | The program the `TOOL` line names is missing from its location or unsafe    |
 | `CHECKOUT_COPY`                                 | The private copy of `--revision` or its packages could not be made          |
 | `VAULT_SCOPE`, `ITEM_LOOKUP`, `VAULT_READ`      | The account's vaults are not `home-ops` and `agents`, or a field is missing |
 | `FIELD_FORMAT`                                  | A public key field OpenSSH cannot read as one key, or a too short field     |
@@ -97,6 +108,7 @@ code, and reviewed like code: what it names is what it can read.
 | `publicKeys`       | References among those that must hold one public key line, checked before the job starts         |
 | `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                 |
 | `env`              | Environment variables. `{field:op://...}`, `{file:name}` and `{agent}` are filled in             |
+| `tools`            | Programs from the table above, which the job finds on its `PATH`                                 |
 | `files`            | Public files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts) |
 | `args`             | Arguments. `{file:name}`, `{agent}` and `{input}` are filled in, never a field                   |
 | `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                |

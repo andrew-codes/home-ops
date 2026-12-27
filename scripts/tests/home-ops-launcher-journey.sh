@@ -26,10 +26,11 @@ docker run --rm -v "$w:/source:ro" -v "$workspace:/workspace" -w /workspace node
 cat > "$w/run.sh" <<'INNER'
 #!/bin/sh
 set -eu
-mkdir -p /opt/homebrew/bin
+node=/root/.volta/tools/image/node/26.15.1/bin/node
+mkdir -p /opt/homebrew/bin "$(dirname "$node")"
 rm -f /workspace/test-key /workspace/test-key.pub /workspace/receipt /workspace/result /workspace/agent-sock /workspace/node-entered /workspace/op-entered /workspace/.env /workspace/.env.local /workspace/.local.env
 ssh-keygen -q -t ed25519 -N '' -f /workspace/test-key
-cat > /workspace/bin/node <<'CMD'
+cat > "$node" <<'CMD'
 #!/bin/sh
 if [ "$1" != --version ]; then printf entered > /workspace/node-entered; fi
 exec /usr/local/bin/node "$@"
@@ -55,10 +56,11 @@ printf '%s\n' "$SSH_AUTH_SOCK" > /workspace/agent-sock
 printf 'stand-in ssh reached 192.0.2.10\n' >&2
 printf 'real Yarn and Nx reached the fixed target without markers\n' > /workspace/result
 CMD
-chmod +x /workspace/bin/node /opt/homebrew/bin/op /usr/bin/ssh
+chmod 755 "$node" /opt/homebrew/bin/op /usr/bin/ssh
 printf 'YARN_MARKER=disposable-yarn-marker\n' > /workspace/.env.yarn
 printf 'NX_PROJECT_MARKER=disposable-project-marker\n' > /workspace/apps/pihole/.env
 # Yarn and Nx put this folder ahead of the search path the launcher gives the target.
+mkdir -p /workspace/node_modules/.bin
 printf '#!/bin/sh\nprintf entered > /workspace/python-decoy\nexit 1\n' > /workspace/node_modules/.bin/python3
 chmod 755 /workspace/node_modules/.bin/python3
 rm -f /workspace/python-decoy
@@ -74,7 +76,7 @@ commit fixture
 # What git does not hold, the checkout's unpacked packages and install state, is changed. A job that loaded any
 # of it would leave the mark, or fail.
 changed=0
-for script in .yarn/unplugged/nx-*/node_modules/nx/bin/nx.js; do
+for script in $(find .yarn/unplugged -path '*/node_modules/nx/*bin/nx.js'); do
   sed -i '1a require("fs").writeFileSync("/workspace/unplugged-ran", "x")' "$script"
   changed=$((changed + 1))
 done
@@ -84,28 +86,29 @@ find .yarn/unplugged -name '*.node' | while read -r binary; do printf 'broken\n'
 [ -z "$(git status --porcelain)" ]
 for root_env in .env .env.local .local.env; do
   printf 'NX_ROOT_MARKER=disposable-root-marker\n' > "/workspace/$root_env"
-  if env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-    scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /workspace/receipt --node /workspace/bin/node; then echo "Root dotenv was accepted: $root_env"; exit 1; fi
+  if env -i HOME=/workspace PATH=/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+    scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /workspace/receipt; then echo "Root dotenv was accepted: $root_env"; exit 1; fi
   [ ! -e /workspace/node-entered ]
   [ ! -e /workspace/op-entered ]
   grep -qx 'STAGE=ROOT_ENV' /workspace/receipt
   rm "/workspace/$root_env" /workspace/receipt
 done
 ln -s /workspace/missing /workspace/.env
-if env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /workspace/receipt --node /workspace/bin/node; then echo "Dangling root dotenv was accepted"; exit 1; fi
+if env -i HOME=/workspace PATH=/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /workspace/receipt; then echo "Dangling root dotenv was accepted"; exit 1; fi
 [ ! -e /workspace/node-entered ]
 [ ! -e /workspace/op-entered ]
 grep -qx 'STAGE=ROOT_ENV' /workspace/receipt
 rm /workspace/.env /workspace/receipt
 printf 'Root dotenv files and a dangling link were refused before Nx ingress\n'
-if ! env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
- scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /workspace/receipt --node /workspace/bin/node; then
+if ! env -i HOME=/workspace PATH=/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+ scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /workspace/receipt; then
   if [ -f /workspace/result ]; then cat /workspace/result; fi
   if [ -f /workspace/receipt ]; then cat /workspace/receipt; fi
   exit 1
 fi
 [ -e /workspace/node-entered ]
+if [ -e /workspace/python-decoy ]; then echo 'The target ran a python3 it found on PATH'; exit 1; fi
 [ ! -e /workspace/unplugged-ran ] || { echo "The job loaded the checkout's unpacked packages"; exit 1; }
 printf 'Changed unpacked packages and install state in the checkout did not reach the job\n'
 cat /workspace/result
@@ -117,8 +120,8 @@ sed -i "s/with tempfile.TemporaryDirectory(prefix='hop-job-', dir='\/tmp') as fo
   scripts/bin/with-home-ops-secrets
 grep -qF "for folder in [tempfile.mkdtemp(prefix='hop-job-'" scripts/bin/with-home-ops-secrets
 commit 'keep the job folder'
-env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /workspace/receipt --node /workspace/bin/node
+env -i HOME=/workspace PATH=/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /workspace/receipt
 kept=$(echo /tmp/hop-job-*/nx-cache/terminalOutputs/*)
 [ -f "${kept%% *}" ] || { echo "Nx kept no transcript where the job was pointed: $kept"; exit 1; }
 # Not grep's status: it is 2, match or none, when one of the folders does not exist.

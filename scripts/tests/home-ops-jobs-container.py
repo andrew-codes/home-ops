@@ -15,8 +15,14 @@ BIN = FIXTURE / "bin"
 # Outside everything a job is scanned for, since it holds the stand-in vaults.
 VAULT = FIXTURE / "vault"
 SEEN = FIXTURE / "seen"
-# Not on PATH: the cluster job is given its full path, so a job that misses it reaches no real kubectl.
-STAND_IN_KUBECTL = FIXTURE / "stand-in/kubectl"
+NODE_PROGRAM = Path("/root/.volta/tools/image/node/26.15.1/bin/node")
+# Where nix-darwin and Homebrew put the programs a job names in `tools`.
+PROFILE = Path("/etc/profiles/per-user/root/bin")
+STORE = Path("/nix/store/stand-in/bin")
+SSHPASS = Path("/opt/homebrew/bin/sshpass")
+TOOLS = ("ansible-galaxy", "ansible-playbook", "kubectl", "sshpass")
+# The cluster job is also given its full path, so a job that misses it reaches no real kubectl.
+STAND_IN_KUBECTL = STORE / "kubectl"
 TOKEN = "ops_eyJzaWduSW5BZGRyZXNzIjoic3RhbmQtaW4uMXBhc3N3b3JkLmNvbSJ9"
 RATE_LIMIT = ("[ERROR] 2026/12/27 10:00:00 could not read secret: (429) Too Many Requests. Your client has been "
               "rate-limited.\n")
@@ -127,7 +133,7 @@ def record(**more):
 '''
 
 NODE = r'''#!/usr/bin/python3 -I
-import json, os, signal, subprocess, sys, time
+import json, os, shutil, signal, subprocess, sys, time
 exec(open("/fixture/bin/record.py").read())
 if sys.argv[1:] == ["--version"]:
     print("v26.15.1")
@@ -152,7 +158,8 @@ files = {name: open(value).read() for name, value in os.environ.items()
 left = None
 if behaviour.get("leave_running"):
     left = subprocess.Popen(["sleep", "300"]).pid
-record(reads=reads, listed=listed, files=files, left=left)
+found = {name: shutil.which(name) for name in ("ansible-galaxy", "ansible-playbook", "kubectl", "sshpass")}
+record(reads=reads, listed=listed, files=files, left=left, found=found)
 if behaviour.get("flood"):
     # The password, then enough output that the launcher's limit falls in the middle of it.
     password = reads["op://home-ops/unifi/password"]
@@ -203,16 +210,20 @@ def running():
 class Jobs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for folder in (REPO / "scripts/bin", BIN, VAULT, SEEN, FIXTURE / "out", STAND_IN_KUBECTL.parent,
-                       Path("/opt/homebrew/bin")):
+        for folder in (REPO / "scripts/bin", BIN, VAULT, SEEN, FIXTURE / "out", STORE, PROFILE, SSHPASS.parent,
+                       NODE_PROGRAM.parent):
             folder.mkdir(parents=True, exist_ok=True)
         for name in ("with-home-ops-secrets", "home-ops-jobs.json", "home-ops-cluster-status.sh",
                      "with-stream-token.sh"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
-        for path, text in ((Path("/opt/homebrew/bin/op"), OP), (BIN / "node", NODE), (STAND_IN_KUBECTL, KUBECTL),
-                           (BIN / "record.py", RECORD), (BIN / "observe.sh", OBSERVE)):
+        unused = "#!/bin/sh\nexit 1\n"
+        for path, text in ((Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
+                           (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused),
+                           (SSHPASS, unused), (BIN / "record.py", RECORD), (BIN / "observe.sh", OBSERVE)):
             path.write_text(text)
             path.chmod(0o755)
+        for name in TOOLS[:3]:
+            (PROFILE / name).symlink_to(STORE / name)
         listing = REPO / "scripts/bin/home-ops-jobs.json"
         cls.jobs = json.loads(listing.read_text())
         (FIXTURE / "kubeconfig-empty").write_text("")
@@ -255,12 +266,12 @@ class Jobs(unittest.TestCase):
         return data
 
     def command(self, job, *extra, token=True):
-        env = {"PATH": "%s:/usr/bin:/bin" % BIN, "HOME": str(FIXTURE), "OP_CONNECT_TOKEN": TOKEN,
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(FIXTURE), "OP_CONNECT_TOKEN": TOKEN,
                "OTHER_SERVICE_CREDENTIAL": "unrelated-credential-marker"}
         if token:
             env["OP_SERVICE_ACCOUNT_TOKEN"] = TOKEN
-        return [str(REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision, "--node",
-                str(BIN / "node"), "--receipt", str(FIXTURE / "out/receipt"), "--job", job, *extra], env
+        return [str(REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision,
+                "--receipt", str(FIXTURE / "out/receipt"), "--job", job, *extra], env
 
     def inputs(self, job):
         extra = []
@@ -271,8 +282,12 @@ class Jobs(unittest.TestCase):
             extra += ["--output", str(FIXTURE / "out/output")]
         return extra
 
-    def run_job(self, job, *extra):
+    def run_job(self, job, *extra, platform=None):
         command, env = self.command(job, *extra)
+        if platform:
+            # Only the launcher itself, which checks the programs, is told where it runs.
+            command = ["/usr/bin/python3", "-I", "-c", "import runpy, sys\nsys.platform, sys.argv = sys.argv[1], "
+                       "sys.argv[2:]\nrunpy.run_path(sys.argv[0], run_name='__main__')", platform, *command]
         done = subprocess.run(command, cwd=REPO, env=env, capture_output=True, text=True, timeout=120)
         receipt = dict(line.split("=", 1) for line in (FIXTURE / "out/receipt").read_text().splitlines())
         self.assertEqual(done.stdout + done.stderr, "")
@@ -540,6 +555,64 @@ class Jobs(unittest.TestCase):
             self.reset(without("nut"))
             code, receipt = self.run_job("pbs:deploy", "--input", "0")
             self.assertEqual((code, receipt["STAGE"]), (0, "OK"))
+
+    # HOO-1132, "keeping HOO-1132's fixed locations and checks": a job's own programs come from fixed places too.
+    def test_requested_a_job_finds_only_the_tools_its_entry_names(self):
+        for job, named in (("pbs:deploy", {"ansible-galaxy", "ansible-playbook", "sshpass"}), ("unifi:probe", set())):
+            with self.subTest(job=job):
+                self.reset()
+                code, receipt = self.run_job(job, *self.inputs(job))
+                self.assertEqual(code, 0, receipt)
+                [found] = [child["found"] for child in self.seen()]
+                self.assertEqual({name for name, path in found.items() if path}, named)
+                for name in named:
+                    self.assertRegex(found[name], r"^/tmp/hop-job-\w+/bin/%s$" % name)
+
+    def test_requested_a_missing_or_loosely_held_tool_stops_before_any_vault_request(self):
+        def refused(name, platform=None):
+            self.reset()
+            code, receipt = self.run_job("pbs:deploy", "--input", "0", platform=platform)
+            self.assertEqual((code, receipt["STAGE"], receipt.get("TOOL")), (1, "TOOL", name), receipt)
+            self.assertEqual((self.calls(), self.seen()), ([], []))
+
+        for path, name in ((SSHPASS, "sshpass"), (STORE / "ansible-playbook", "ansible-playbook")):
+            with self.subTest(tool=name):
+                path.chmod(0o775)
+                try:
+                    refused(name)
+                finally:
+                    path.chmod(0o755)
+                path.rename(path.with_name(name + ".away"))
+                try:
+                    refused(name)
+                finally:
+                    path.with_name(name + ".away").rename(path)
+        link = PROFILE / "ansible-galaxy"
+        link.unlink()
+        link.symlink_to(SSHPASS)
+        try:
+            with self.subTest("a profile program leading out of the Nix store"):
+                refused("ansible-galaxy")
+        finally:
+            link.unlink()
+            link.symlink_to(STORE / "ansible-galaxy")
+        # As the Nix installer leaves the store on a Mac: its build users may add to it, and it is sticky.
+        store = Path("/nix/store")
+        os.chown(store, 0, 30000)
+        try:
+            for mode, platform, held in ((0o1775, "darwin", True), (0o1775, None, False),
+                                         (0o775, "darwin", False), (0o1777, "darwin", False)):
+                with self.subTest("the Nix store", mode=oct(mode), platform=platform):
+                    store.chmod(mode)
+                    if held:
+                        self.reset()
+                        code, receipt = self.run_job("pbs:deploy", "--input", "0", platform=platform)
+                        self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+                    else:
+                        refused("ansible-galaxy", platform)
+        finally:
+            os.chown(store, 0, 0)
+            store.chmod(0o755)
 
     # HOO-1105: each entry names its "time limit".
     def test_requested_a_failed_or_overdue_job_leaves_nothing_running(self):

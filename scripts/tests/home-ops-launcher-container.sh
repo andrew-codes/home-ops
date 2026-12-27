@@ -25,6 +25,7 @@ if [ "${1:-}" = --version ]; then if [ -e /fixture/bad-node ]; then echo v26.13.
 [ -S "$SSH_AUTH_SOCK" ] && [ "${OP_VAULT:-}" = home-ops ] && [ "${NX_DAEMON:-}" = false ] || exit 1
 [ "${NX_LOAD_DOT_ENV_FILES:-}" = false ] && [ "${YARN_INJECT_ENVIRONMENT_FILES:-}" = /dev/null ] || exit 1
 printf '%s\n' "$SSH_AUTH_SOCK" > /fixture/agent-sock
+printf '%s\n' "$PATH" > /fixture/child-path
 printf '%s\n' invoked > /fixture/child-ran
 EOF
 cat > /opt/homebrew/bin/op <<'EOF'
@@ -44,7 +45,7 @@ EOF
 chmod 755 /usr/bin/git "$node" /opt/homebrew/bin/op
 # HOO-1132: the documented command starts under a one-time approval and under a task approval.
 revision=0123456789012345678901234567890123456789
-printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
+printf '%s\n' '[{"name":"home-ops","id":"vhomeops"},{"name":"agents","id":"vagents"}]' > /fixture/scope
 # What Infinitary 0.8.22 does for a one-time approval (src/core/secrets/recipient.ts): the script runs from a
 # private 0500 copy through its #! interpreter, and each argument naming a file becomes a private 0400 copy.
 one_time() {
@@ -237,7 +238,8 @@ printf 'Refused: a loose link folder or program, and the admin group outside Hom
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/ok-receipt
 [ ! -e /fixture/path-used ]
-[ "$(cat /fixture/child-path)" = "$(dirname "$node"):/usr/bin:/bin" ]
+# The job's stand-ins come first, in its own folder.
+case "$(cat /fixture/child-path)" in "/tmp/hop-job-"*"/bin:$(dirname "$node"):/usr/bin:/bin") :;; *) cat /fixture/child-path; exit 1;; esac
 rm -r /fixture/child-ran /fixture/item-reads /fixture/bin
 printf 'Programs on PATH: never used, and the target search path is fixed\n'
 for scope in '[{"name":"home-ops"},{"name":"agents"},{"name":"extra"}]' '[{"name":"home-ops"}]' '[{"name":"home-ops"},{"name":"home-ops"}]' '[null]' 'null'; do

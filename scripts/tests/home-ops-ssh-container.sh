@@ -3,7 +3,8 @@
 # HOO-1105: "load one machine's key into a private short-lived agent and override the 1Password IdentityAgent
 # for ssh and Ansible".
 set -eu
-mkdir -p /opt/homebrew/bin /fixture/bin /fixture/repo/scripts/bin /run/sshd /root/.ssh /etc/ssh
+node=/root/.volta/tools/image/node/26.15.1/bin/node
+mkdir -p /opt/homebrew/bin "$(dirname "$node")" /fixture/repo/scripts/bin /run/sshd /root/.ssh /etc/ssh
 ssh-keygen -q -t ed25519 -N '' -f /fixture/phone-key
 ssh-keygen -q -t ed25519 -N '' -f /fixture/host-key
 cp /fixture/phone-key.pub /root/.ssh/authorized_keys
@@ -25,8 +26,8 @@ case "$*" in
 *) exit 1;;
 esac
 OP
-printf '#!/bin/sh\necho v26.15.1\n' > /fixture/bin/node
-chmod +x /opt/homebrew/bin/op /fixture/bin/node
+printf '#!/bin/sh\necho v26.15.1\n' > "$node"
+chmod 755 /opt/homebrew/bin/op "$node"
 
 cd /fixture/repo
 cp /source/bin/with-home-ops-secrets scripts/bin/
@@ -69,8 +70,8 @@ unset SSH_AUTH_SOCK SSH_AGENT_PID
 echo 'Control: the user configuration alone cannot log in with the key in an agent'
 
 run() {
-  env -i HOME=/root PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-    scripts/bin/with-home-ops-secrets --revision "$revision" --node /fixture/bin/node --job "$1" \
+  env -i HOME=/root PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+    scripts/bin/with-home-ops-secrets --revision "$revision" --job "$1" \
     --receipt "/fixture/$1.receipt" --output "/fixture/$1.output" || { cat "/fixture/$1.receipt" "/fixture/$1.output"; exit 1; }
 }
 run machine:check

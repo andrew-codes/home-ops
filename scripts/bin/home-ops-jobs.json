@@ -134,6 +134,7 @@
     "changes": false,
     "timeoutSeconds": 300,
     "command": ["bash", "scripts/bin/home-ops-cluster-status.sh"],
+    "tools": ["kubectl"],
     "reads": ["op://agents/k8s-firstmate-readonly/kubeconfig"],
     "output": true
   },
@@ -141,6 +142,7 @@
     "changes": true,
     "timeoutSeconds": 1800,
     "target": "pbs:deploy",
+    "tools": ["ansible-galaxy", "ansible-playbook", "sshpass"],
     "reads": [
       "op://home-ops/pbs/ip",
       "op://home-ops/pbs/username",
