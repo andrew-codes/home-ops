@@ -41,6 +41,10 @@ function Get-NetConnectionProfile { [pscustomobject]@{ InterfaceAlias = 'Etherne
 # on how fast this computer runs PowerShell, so on a running clock a slow computer decides the result.
 GUEST_CLOCK = "$now = Get-Date; function Get-Date { $now }\n"
 
+# Seconds until a copy that does not end is stopped. While the guest's clock stands still, a copy waits
+# forever for a lock it can never open. It is long, because a copy that is only slow must not reach it.
+GUEST_LIMIT = 300
+
 
 def install(bin_dir):
     for command in ("qm", "pvesh"):
@@ -65,6 +69,16 @@ def in_guest_temp(text, temp, script):
     text, count = PAYLOAD.subn(lambda m: m[1] + base64.b64encode(script.encode()).decode() + m[3], text)
     assert count == 1, "the wrapper carries enable-ssh.ps1 once"
     return text.replace(GUEST_TEMP, f"{temp}/")
+
+
+def run_in_guest(done, *command):
+    """Runs one start to its end and marks it done, because the reads wait for that mark."""
+    try:
+        subprocess.run(command, timeout=GUEST_LIMIT)
+    except subprocess.TimeoutExpired:
+        pathlib.Path(done).with_suffix(".stopped").touch()
+    finally:
+        pathlib.Path(done).touch()
 
 
 def no_answer(command):
@@ -100,7 +114,7 @@ def main(name, argv):
             done = vm / f"start-{number}.done"
             (vm / f"start-{number}.running").touch()
             subprocess.Popen(
-                ["sh", "-c", '"$@"; touch "$0"', str(done), shutil.which("pwsh"), "-NoProfile", "-Command", argv[-1]],
+                [sys.executable, __file__, "guest", str(done), shutil.which("pwsh"), "-NoProfile", "-Command", argv[-1]],
                 stdin=wrapper.open(),
                 stdout=subprocess.DEVNULL,
                 stderr=(vm / f"start-{number}.err").open("w"),
@@ -127,6 +141,9 @@ def main(name, argv):
     # PowerShell starts.
     while any(not mark.with_suffix(".done").exists() for mark in vm.glob("start-*.running")):
         time.sleep(0.05)
+    stopped = sorted(mark.stem for mark in vm.glob("start-*.stopped"))
+    if stopped:
+        sys.exit(f"The stand-in guest stopped {', '.join(stopped)}, still running after {GUEST_LIMIT} seconds.")
     result = pathlib.Path(argv[argv.index("--file") + 1].replace(GUEST_TEMP, f"{temp}/"))
     if not result.exists():
         sys.exit("Agent error: failed to open file: The system cannot find the file specified.")
@@ -135,4 +152,4 @@ def main(name, argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2:])
+    run_in_guest(*sys.argv[2:]) if sys.argv[1] == "guest" else main(sys.argv[1], sys.argv[2:])
