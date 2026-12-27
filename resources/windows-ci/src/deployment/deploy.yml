@@ -18,6 +18,8 @@
     - name: Wait for the guest to answer over SSH
       ansible.builtin.wait_for_connection:
         timeout: 600
+        # Each failed try is a new connection, and the guest's network allows few.
+        sleep: 45
 
     - name: Install Windows updates
       ansible.windows.win_updates:
@@ -51,7 +53,7 @@
           GitId: "{{ git_winget_id }}"
           Update: "{{ 'yes' if update_windows | bool else 'no' }}"
       async: 3600
-      poll: 15
+      poll: 30
 
     - name: Set up the jobs' user and the runner
       ansible.windows.win_powershell:
@@ -75,7 +77,7 @@
           User: "{{ runner_user }}"
           Root: "{{ runner_root }}"
       async: 1800
-      poll: 15
+      poll: 30
 
     # The reset service starts each job's runner from a scheduled task with this user's
     # password, which needs the batch logon right.

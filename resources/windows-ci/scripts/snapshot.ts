@@ -2,6 +2,7 @@ import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
+import { withGuestSession } from "./guest-session"
 import { deploymentDir } from "./paths"
 import { whileResetIsHeld } from "./reset"
 import { loadNode } from "./settings"
@@ -26,7 +27,7 @@ const guestConnection = {
  *  1. start.yml starts the VM; with `fromClean` it first rolls back to the newest
  *     clean snapshot, and without it refuses when one exists.
  *  2. deploy.yml installs everything, stops unless Windows is activated, and shuts
- *     Windows down.
+ *     Windows down, over one shared connection (guest-session.ts).
  *  3. snapshot.yml snapshots the stopped VM, then removes the older clean ones.
  *
  * The node's reset service, once installed, is held for all of it: it rolls the VM back
@@ -52,11 +53,15 @@ const saveCleanSnapshot = async (
       ...nodeVars,
       from_clean: fromClean,
       guest_ip: network.address,
+      // A check of the port is a new connection, and deploy.yml waits by itself.
+      wait_for_ssh: false,
     })
-    await runPlaybook(
-      path.join(deploymentDir, "deploy.yml"),
-      [network.address],
-      { ...guestConnection, update_windows: fromClean },
+    await withGuestSession((session) =>
+      runPlaybook(path.join(deploymentDir, "deploy.yml"), [network.address], {
+        ...guestConnection,
+        ...session,
+        update_windows: fromClean,
+      }),
     )
     const snapshot = cleanSnapshotName(new Date())
     await runPlaybook(path.join(deploymentDir, "snapshot.yml"), [nodeHost], {

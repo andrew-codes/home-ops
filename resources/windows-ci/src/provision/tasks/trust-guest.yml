@@ -46,3 +46,5 @@
     timeout: 600
   delegate_to: localhost
   become: false
+  # deploy and refresh turn it off: it counts against their limit of new connections.
+  when: wait_for_ssh | default(true) | bool
