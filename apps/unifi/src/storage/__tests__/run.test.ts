@@ -31,7 +31,9 @@ const committed = loadPortTargets().map((target) => ({
 const fakeController = (version = "11.1.61") => {
   const state = {
     networks: [{ ...defaultNetwork }] as Array<Record<string, unknown>>,
-    profiles: [{ ...allProfile }] as Array<Record<string, unknown>>,
+    profiles: [{ ...allProfile }] as Array<
+      Record<string, unknown> & { _id?: string; name?: string }
+    >,
     device: switchConfig() as Record<string, unknown>,
     ports: [
       { idx: 6, up: true, speed: 1000 },
