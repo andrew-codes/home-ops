@@ -4,11 +4,29 @@ import { kubectl } from "@ha/kubectl"
 import fs from "fs/promises"
 import path from "path"
 
+// The environment picks both the cluster that is read and the file that is
+// written, so a value that names neither cluster stops here, before any read.
+const selectEnvironment = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  option: unknown,
+): Promise<string> => {
+  if (option === undefined) {
+    return configurationApi.get("env")
+  }
+  if (option !== "ci" && option !== "production") {
+    throw new Error(
+      `Unknown sealing environment: "${option}". Use --env=ci or --env=production.`,
+    )
+  }
+  return option
+}
+
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
   context,
+  options?: { env?: unknown },
 ): Promise<void> => {
-  const env = await configurationApi.get("env")
+  const env = await selectEnvironment(configurationApi, options?.env)
   const kube = kubectl(env)
 
   const publicKey = await kube.exec(`kubeseal --fetch-cert \

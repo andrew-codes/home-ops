@@ -124,8 +124,9 @@ this VM out. The job on the Proxmox host changes at the next `deploy` of pve-nex
 `yarn nx run resource-k8s-ci:destroy` removes the VM and its kubeconfig. It stops if the Terraform state
 (key `k8s-ci/terraform.tfstate`) tracks anything else, or if its destroy plan reaches any other guest. The template stays for the next `provision`.
 
-The disk is the only copy of the cluster's data. After a rebuild, seal every sealed secret of this
-cluster again, because the sealing key is new.
+The disk is the only copy of the cluster's data. A rebuilt cluster has a new sealing key. After a
+rebuild, save its certificate with `yarn nx run resource-sealed-secrets:provision --env=ci`, then
+seal every sealed secret of this cluster again.
 
 `provision` refuses a plan that deletes or replaces the VM. To rebuild, run `destroy` first.
 
