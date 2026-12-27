@@ -301,7 +301,9 @@ the token may share items is not shown. Other vaults and item writes keep their
 existing access routes. The launcher does not fall back to desktop sign-in.
 
 After the SSH setup below, start the launcher through Infinitary Secrets with
-`home-ops-1password-token`. Use `Allow for this task`, not `Always allowed`.
+`home-ops-1password-token`. Approve with `Only this time` or
+`Allow for this task`, never `Always allowed`. Node 26.15.1 must already be in
+place (below).
 Pass an absolute path in the task evidence directory for a new receipt:
 
 ```sh
@@ -319,10 +321,12 @@ cannot run. The launcher finds what it runs at these locations instead, never on
 | `git`, `python3`, `ssh`, `ssh-add`, `ssh-agent` | `/usr/bin`                                   |
 | `op`                                            | `/opt/homebrew/bin/op`                       |
 
-Each one, and the folder holding it, must belong to root or you and must not be
-writable by group or others. A link must stay under `/usr` or `/opt/homebrew`,
-and Node must not be a link. The Nx target searches only Node's folder,
-`/usr/bin` and `/bin`.
+Each program, and every folder and link on the way to it, must belong to root or
+you and must not be writable by group or others. The one exception is a folder
+writable by the macOS `admin` group, as Homebrew installs its folders; admins can
+already replace these programs with `sudo`. A link must stay under `/usr` or
+`/opt/homebrew`, and Node must not be a link. The launcher searches no `PATH`, and
+the Nx target runs `/usr/bin/python3`.
 
 Put Node 26.15.1 in place once, before the first protected run. This downloads it
 and leaves your default Node version as it is:

@@ -56,6 +56,10 @@ CMD
 chmod 755 /usr/bin/git "$node" /opt/homebrew/bin/op /usr/bin/ssh
 printf 'YARN_MARKER=disposable-yarn-marker\n' > /workspace/.env.yarn
 printf 'NX_PROJECT_MARKER=disposable-project-marker\n' > /workspace/apps/pihole/.env
+# Yarn and Nx put this folder ahead of the search path the launcher gives the target.
+printf '#!/bin/sh\nprintf entered > /workspace/python-decoy\nexit 1\n' > /workspace/node_modules/.bin/python3
+chmod 755 /workspace/node_modules/.bin/python3
+rm -f /workspace/python-decoy
 cd /workspace
 for root_env in .env .env.local .local.env; do
   printf 'NX_ROOT_MARKER=disposable-root-marker\n' > "/workspace/$root_env"
@@ -81,6 +85,7 @@ if ! env -i HOME=/workspace PATH=/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT
   exit 1
 fi
 [ -e /workspace/node-entered ]
+if [ -e /workspace/python-decoy ]; then echo 'The target ran a python3 it found on PATH'; exit 1; fi
 cat /workspace/result
 if kill -0 "$(cat /workspace/agent-pid)" 2>/dev/null; then exit 1; fi
 cat /workspace/receipt

@@ -28,6 +28,7 @@ EOF
 cat > /opt/homebrew/bin/op <<'EOF'
 #!/bin/sh
 [ "${OP_SERVICE_ACCOUNT_TOKEN:-}" = disposable-token-marker ] || exit 9
+printf op >> /fixture/op-ran
 case "$*" in *' read '*) printf read >> /fixture/item-reads;; esac
 case "$*" in
 *'vault list'*) cat /fixture/scope;;
@@ -140,11 +141,12 @@ printf "Simulated allowed scope:\n"
 cat /fixture/receipt
 if grep -q 'disposable-token-marker' /fixture/receipt; then exit 1; fi
 rm /fixture/child-ran /fixture/receipt /fixture/item-reads
+rm /fixture/op-ran
 : > /fixture/bad-node
 if env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt; then exit 1; fi
 [ ! -e /fixture/child-ran ]
-[ ! -e /fixture/item-reads ]
+[ ! -e /fixture/op-ran ]
 if ! grep -qx 'STAGE=NODE_VERSION' /fixture/receipt; then cat /fixture/receipt; exit 1; fi
 grep -qx 'EXIT=1' /fixture/receipt
 rm /fixture/bad-node /fixture/receipt
@@ -155,10 +157,10 @@ for name in git node op python3 ssh-add ssh-agent; do
   chmod 755 "/fixture/bin/$name"
 done
 refused() { # <stage> <what is wrong>
-  rm -f /fixture/receipt
+  rm -f /fixture/receipt /fixture/op-ran
   if env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
     scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt; then echo "accepted: $2"; exit 1; fi
-  [ ! -e /fixture/child-ran ] && [ ! -e /fixture/item-reads ] && [ ! -e /fixture/path-used ] || { echo "ran: $2"; exit 1; }
+  [ ! -e /fixture/child-ran ] && [ ! -e /fixture/op-ran ] && [ ! -e /fixture/path-used ] || { echo "ran: $2"; exit 1; }
   grep -qx "STAGE=$1" /fixture/receipt || { echo "$2"; cat /fixture/receipt; exit 1; }
 }
 for case in 'NODE_VERSION:/root/.volta/tools/image/node/26.15.1/bin/node' 'START:/usr/bin/git' 'START:/opt/homebrew/bin/op'; do
@@ -176,6 +178,36 @@ for case in 'NODE_VERSION:/root/.volta/tools/image/node/26.15.1/bin/node' 'START
   printf 'Refused at %s before any vault read: every unsafe state of %s\n' "$stage" "$program"
 done
 rm -r /root/elsewhere
+# Every folder that decides which program is reached counts, not only the one holding it.
+for folder in /opt/homebrew /opt /root/.volta/tools/image /root/.volta /root /usr; do
+  case "$folder" in /opt*) stage=START;; /usr) stage=START;; *) stage=NODE_VERSION;; esac
+  mode="$(stat -c %a "$folder")"
+  chmod o+w "$folder"; refused "$stage" "world-writable $folder"; chmod "$mode" "$folder"
+  chmod g+w "$folder"; refused "$stage" "group-writable $folder"; chmod "$mode" "$folder"
+done
+printf 'Refused before any vault read: a loosely held folder anywhere above a program\n'
+# A Homebrew cask as Homebrew installs it: op is a link into Caskroom, in folders the admin group (80) may write.
+cask=/opt/homebrew/Caskroom/1password-cli/2.31.0
+mkdir -p "$cask"
+mv /opt/homebrew/bin/op "$cask/op"
+ln -s ../Caskroom/1password-cli/2.31.0/op /opt/homebrew/bin/op
+chgrp -R 80 /opt/homebrew
+chmod 775 /opt/homebrew /opt/homebrew/bin /opt/homebrew/Caskroom /opt/homebrew/Caskroom/1password-cli "$cask"
+rm -f /fixture/receipt
+env -i HOME=/fixture TMPDIR=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt
+grep -qx 'STAGE=OK' /fixture/receipt
+printf 'Homebrew cask link in admin-writable folders: accepted\n'
+rm /fixture/child-ran /fixture/item-reads
+# The link's folder decides where op leads, though the program it reaches is sound.
+chgrp 0 /opt/homebrew/bin; refused START 'link folder writable by another group'; chgrp 80 /opt/homebrew/bin
+chmod 775 "$cask/op"; refused START 'program writable by the admin group'; chmod 755 "$cask/op"
+rm /opt/homebrew/bin/op
+mv "$cask/op" /opt/homebrew/bin/op
+rm -r /opt/homebrew/Caskroom
+chgrp -R 0 /opt/homebrew
+chmod 755 /opt/homebrew /opt/homebrew/bin
+printf 'Loose link folder and admin-writable program: refused\n'
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/ok-receipt
 [ ! -e /fixture/path-used ]
