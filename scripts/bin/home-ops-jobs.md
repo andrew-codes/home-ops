@@ -5,6 +5,9 @@
 approved once in Infinitary Secrets, from a phone, so no 1Password prompt waits on Andrew's
 MacBook Pro. It does not fall back to the 1Password app.
 
+Where jobs run is being changed under HOO-1065. The locations on this page are those of a Mac, and are
+not the settled place for crew jobs.
+
 ## Run a job
 
 Start it through Infinitary Secrets with `home-ops-1password-token` mapped to
@@ -68,10 +71,14 @@ Infinitary records the approval and use separately.
 | `JOB`, `TIMEOUT`, `CLEANUP`                     | The job failed, ran out of time, or left its SSH agent running              |
 
 The launcher reads the list as `--revision` holds it, and runs the job from a private copy of that
-revision, where Yarn installs the packages from the committed cache, without network or build
-scripts. The checkout needs no install of its own, and nothing in it reaches the job, during the run
-or left from before. The committed cache holds macOS on Apple silicon; on another platform the run
-stops at `CHECKOUT_COPY`. What a job writes in its copy is deleted with it.
+revision. For an Nx target, Yarn installs the packages there from the committed cache, without network
+or build scripts. The checkout needs no install of its own, and nothing in it reaches the job, during
+the run or left from before. The committed cache holds macOS on Apple silicon; on another platform an
+Nx target stops at `CHECKOUT_COPY`. What a job writes in its copy is deleted with it.
+
+The install and the job get an empty `HOME` of their own, so Yarn, Ansible and curl take no settings or
+plugins from the account's home folder. Yarn reads only the revision's `.yarnrc.yml`. Ansible reads only
+[`home-ops-ansible.cfg`](home-ops-ansible.cfg), with the collections installed with Ansible itself.
 
 A service account on a personal or family plan gets 1,000 requests a day. The launcher reads each
 field once, by vault and item ID. Two items with one title in a vault stop the run.

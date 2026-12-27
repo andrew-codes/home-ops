@@ -91,7 +91,9 @@ const run = async (
         ...pinned,
         // A shared connection ssh keeps open can outlive the phone job, so the pinned login opens none.
         ...(pinned && {
-          ansible_ssh_args: "-C -o ControlMaster=no -o ControlPath=none",
+          // -F keeps out the ssh settings of the account, which can run programs.
+          ansible_ssh_args:
+            "-F /dev/null -C -o ControlMaster=no -o ControlPath=none",
         }),
         pbs_backup_username: backupUsername,
         observability_host: observabilityHost,

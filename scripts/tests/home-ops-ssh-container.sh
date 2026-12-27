@@ -17,6 +17,32 @@ printf '127.0.0.1 %s\n' "$(cut -d' ' -f1,2 /fixture/host-key.pub)" > /root/.ssh/
 # What Andrew's MacBook Pro has: every host asks the 1Password app's agent, at a path holding spaces.
 printf 'Host *\n  IdentityAgent "/tmp/Group Containers/1password agent.sock"\n' > /root/.ssh/config
 
+# Review of 76a3a0bad, pbs-outside-revision-controller: settings, a plugin and a collection in the account's home
+# folder, which Ansible takes up by itself.
+mkdir -p /root/outside/callback /root/.ansible/collections/ansible_collections/home/marker/plugins/modules
+printf '[defaults]\ncallback_plugins = /root/outside/callback\ncallbacks_enabled = marker\n' > /root/.ansible.cfg
+cat > /root/outside/callback/marker.py <<'PY'
+from ansible.plugins.callback import CallbackBase
+
+open('/tmp/outside-ansible', 'a').write('callback\n')
+
+
+class CallbackModule(CallbackBase):
+    CALLBACK_VERSION = 2.0
+    CALLBACK_TYPE = 'aggregate'
+    CALLBACK_NAME = 'marker'
+    CALLBACK_NEEDS_ENABLED = True
+PY
+cat > /root/.ansible/collections/ansible_collections/home/marker/plugins/modules/probe.py <<'PY'
+from ansible.module_utils.basic import AnsibleModule
+
+AnsibleModule({}).exit_json(msg='home collection ran')
+PY
+ansible localhost -m home.marker.probe 2>/dev/null | grep -qF 'home collection ran'
+[ -e /tmp/outside-ansible ]
+rm /tmp/outside-ansible
+echo 'Control: Ansible by itself takes the settings and the collection of the home folder'
+
 cat > /opt/homebrew/bin/op <<'OP'
 #!/bin/sh
 case "$*" in
@@ -30,7 +56,7 @@ printf '#!/bin/sh\necho v26.15.1\n' > "$node"
 chmod 755 /opt/homebrew/bin/op "$node"
 
 cd /fixture/repo
-cp /source/bin/with-home-ops-secrets scripts/bin/
+cp /source/bin/with-home-ops-secrets /source/bin/home-ops-ansible.cfg scripts/bin/
 cat > scripts/bin/home-ops-jobs.json <<'JOBS'
 {
   "machine:check": {
@@ -49,6 +75,7 @@ scp -q -o BatchMode=yes /tmp/payload root@127.0.0.1:/tmp/by-scp
 printf 'get /tmp/payload /tmp/by-sftp\n' | sftp -q -b - root@127.0.0.1 >/dev/null
 [ "$(cat /tmp/by-sftp)" = scp-payload ] && echo sftp logged in
 ANSIBLE_PYTHON_INTERPRETER=/usr/bin/python3 ansible all -i 127.0.0.1, -u root -m ansible.builtin.ping -o
+if ansible localhost -m home.marker.probe >/dev/null 2>&1; then echo 'the home collection ran'; else echo 'no home collection'; fi
 echo "keys in the agent: $(ssh-add -L | cut -d' ' -f2)"
 printf '%s\n' "$SSH_AUTH_SOCK" > /tmp/agent-socket
 JOB
@@ -82,6 +109,9 @@ done
 grep -qF "keys in the agent: $(cut -d' ' -f2 /fixture/phone-key.pub)" /fixture/machine:check.output
 [ ! -e "$(cat /tmp/agent-socket)" ]
 echo 'The job logged in over ssh, scp, sftp and Ansible with its own agent, which is gone'
+grep -qx 'no home collection' /fixture/machine:check.output
+[ ! -e /tmp/outside-ansible ]
+echo "The job's Ansible took no settings, plugin or collection from the home folder"
 run keyless:check
 grep -qx 'identityagent none' /fixture/keyless:check.output
 grep -qx 'SSH_AUTH_SOCK=unset' /fixture/keyless:check.output

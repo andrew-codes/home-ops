@@ -166,7 +166,8 @@ describe("deploy", () => {
       ansible_ssh_password_mechanism: "sshpass",
       ansible_user: "root",
       // Nothing the phone job starts may outlive it (review of 265d850c2, pbs-control-master-lifetime).
-      ansible_ssh_args: "-C -o ControlMaster=no -o ControlPath=none",
+      ansible_ssh_args:
+        "-F /dev/null -C -o ControlMaster=no -o ControlPath=none",
     })
   })
 

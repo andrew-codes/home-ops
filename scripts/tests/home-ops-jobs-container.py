@@ -214,7 +214,7 @@ class Jobs(unittest.TestCase):
                        NODE_PROGRAM.parent):
             folder.mkdir(parents=True, exist_ok=True)
         for name in ("with-home-ops-secrets", "home-ops-jobs.json", "home-ops-cluster-status.sh",
-                     "with-stream-token.sh"):
+                     "with-stream-token.sh", "home-ops-ansible.cfg"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
         unused = "#!/bin/sh\nexit 1\n"
         for path, text in ((Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
@@ -364,9 +364,29 @@ class Jobs(unittest.TestCase):
                                            "--immutable", "--immutable-cache", "--mode=skip-build"])
         keys = [json.loads(line) for line in (VAULT / "keygen.log").read_text().splitlines()]
         self.assertEqual(len(keys), 2)
+        self.assertEqual(install["env"]["YARN_ENABLE_NETWORK"], "false")
+        # Review of 76a3a0bad, yarn-outside-revision-config and pbs-outside-revision-controller: the job keeps
+        # to the settings its install had, and Ansible to the revision's, not the home folder's.
+        [child] = self.seen()
+        self.assertRegex(child["env"]["YARN_RC_FILENAME"], r"^\.yarnrc-[0-9a-f]{32}\.yml$")
+        for name in ("YARN_RC_FILENAME", "YARN_GLOBAL_FOLDER"):
+            self.assertEqual(child["env"][name], install["env"][name])
+        self.assertEqual(child["env"]["ANSIBLE_CONFIG"], install["cwd"] + "/scripts/bin/home-ops-ansible.cfg")
+        self.assertRegex(child["env"]["HOME"], r"^/tmp/hop-job-\w+/home$")
+        self.assertRegex(install["env"]["HOME"], r"^/tmp/hop-\w+/home$")
         for handed in keys + [install["env"]]:
             self.assertNotIn(TOKEN, handed.values())
             self.assertNotIn("unrelated-credential-marker", handed.values())
+
+    # Review of 76a3a0bad, shell-jobs-install-yarn: a job that runs no Nx target neither waits for packages nor
+    # fails with them.
+    def test_requested_a_shell_job_installs_no_packages(self):
+        for job in ("cluster:status", "stream-token:check"):
+            with self.subTest(job=job):
+                self.reset(install_exit=1)
+                code, receipt = self.run_job(job, *self.inputs(job))
+                self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+                self.assertEqual((VAULT / "install.log").read_text(), "")
 
     def test_requested_a_failed_install_stops_before_any_vault_request(self):
         self.reset(install_exit=1)
