@@ -21,6 +21,7 @@ cat > "$node" <<'EOF'
 #!/bin/sh
 [ -z "${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 9
 if [ "${1:-}" = --version ]; then if [ -e /fixture/bad-node ]; then echo v26.13.1; else echo v26.15.1; fi; exit 0; fi
+[ "${2:-}" != install ] || exit 0
 [ -S "$SSH_AUTH_SOCK" ] && [ "${OP_VAULT:-}" = home-ops ] && [ "${NX_DAEMON:-}" = false ] || exit 1
 [ "${NX_LOAD_DOT_ENV_FILES:-}" = false ] && [ "${YARN_INJECT_ENVIRONMENT_FILES:-}" = /dev/null ] || exit 1
 printf '%s\n' "$SSH_AUTH_SOCK" > /fixture/agent-sock

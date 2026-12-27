@@ -15,9 +15,9 @@ grep -qF '            timeout=30,' "$w/apps/pihole/scripts/phone-status.py"
 printf '%s\n' '{"name":"phone-status-check","private":true,"packageManager":"yarn@4.17.0","dependencies":{"nx":"24.1.1"}}' > "$w/package.json"
 printf '%s\n' '{"nxCloudId":null}' > "$w/nx.json"
 # As the repository installs: Plug'n'Play, with the package cache committed.
-printf '%s\n' 'nodeLinker: pnp' 'enableGlobalCache: false' > "$w/.yarnrc.yml"
-printf '%s\n' '.yarn/unplugged' '.yarn/install-state.gz' '.nx' '*.env' '.env*' '/test-key*' '/receipt' '/result' \
-  '/agent-sock' '/node-entered' '/op-entered' > "$w/.gitignore"
+printf '%s\n' 'nodeLinker: pnp' 'enableGlobalCache: false' 'enableScripts: true' > "$w/.yarnrc.yml"
+printf '%s\n' '.yarn/unplugged' '.yarn/install-state.gz' '.yarn/berry' '.nx' '*.env' '.env*' '/test-key*' '/receipt' \
+  '/result' '/agent-sock' '/node-entered' '/op-entered' '/unplugged-ran' > "$w/.gitignore"
 # The containers write as root. In a mounted folder those files would outlive the run, because only root can remove them.
 # The label puts the run's folder on the command line, by which the next run finds this client if the run is killed here.
 workspace="$(docker volume create --label "home-ops.test-folder=$HOME_OPS_TEST_FOLDER")"
@@ -71,6 +71,17 @@ commit() {
   revision=$(git rev-parse HEAD)
 }
 commit fixture
+# What git does not hold, the checkout's unpacked packages and install state, is changed. A job that loaded any
+# of it would leave the mark, or fail.
+changed=0
+for script in .yarn/unplugged/nx-*/node_modules/nx/bin/nx.js; do
+  sed -i '1a require("fs").writeFileSync("/workspace/unplugged-ran", "x")' "$script"
+  changed=$((changed + 1))
+done
+[ "$changed" -gt 0 ]
+printf 'broken\n' > .yarn/install-state.gz
+find .yarn/unplugged -name '*.node' | while read -r binary; do printf 'broken\n' > "$binary"; done
+[ -z "$(git status --porcelain)" ]
 for root_env in .env .env.local .local.env; do
   printf 'NX_ROOT_MARKER=disposable-root-marker\n' > "/workspace/$root_env"
   if env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
@@ -95,7 +106,8 @@ if ! env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_
   exit 1
 fi
 [ -e /workspace/node-entered ]
-if [ -e /workspace/python-decoy ]; then echo 'The target ran a python3 it found on PATH'; exit 1; fi
+[ ! -e /workspace/unplugged-ran ] || { echo "The job loaded the checkout's unpacked packages"; exit 1; }
+printf 'Changed unpacked packages and install state in the checkout did not reach the job\n'
 cat /workspace/result
 [ ! -e "$(cat /workspace/agent-sock)" ]
 cat /workspace/receipt

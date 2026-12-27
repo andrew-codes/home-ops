@@ -50,16 +50,17 @@ Infinitary records the approval and use separately.
 | `OK`                                            | Nothing                                                                     |
 | `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above               |
 | `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                           |
-| `CHECKOUT_COPY`                                 | The private copy of `--revision` could not be made                          |
+| `CHECKOUT_COPY`                                 | The private copy of `--revision` or its packages could not be made          |
 | `VAULT_SCOPE`, `ITEM_LOOKUP`, `VAULT_READ`      | The account's vaults are not `home-ops` and `agents`, or a field is missing |
 | `FIELD_FORMAT`                                  | A public key field OpenSSH cannot read as one key, or a too short field     |
 | `RATE_LIMIT` (exit 75)                          | 1Password's rate limit. Wait; the launcher never retries                    |
 | `JOB`, `TIMEOUT`, `CLEANUP`                     | The job failed, ran out of time, or left its SSH agent running              |
 
 The launcher reads the list as `--revision` holds it, and runs the job from a private copy of that
-revision, with Yarn's unpacked packages copied from the checkout. What changes the checkout during a
-run does not reach the job. A job sees no untracked or ignored file of the checkout, and what it
-writes in its copy is deleted with it.
+revision, where Yarn installs the packages from the committed cache, without network or build
+scripts. The checkout needs no install of its own, and nothing in it reaches the job, during the run
+or left from before. The committed cache holds macOS on Apple silicon; on another platform the run
+stops at `CHECKOUT_COPY`. What a job writes in its copy is deleted with it.
 
 A service account on a personal or family plan gets 1,000 requests a day. The launcher reads each
 field once, by vault and item ID. Two items with one title in a vault stop the run.

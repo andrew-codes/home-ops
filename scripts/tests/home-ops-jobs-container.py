@@ -132,10 +132,14 @@ exec(open("/fixture/bin/record.py").read())
 if sys.argv[1:] == ["--version"]:
     print("v26.15.1")
     sys.exit(0)
+behaviour = json.load(open("/fixture/vault/behaviour.json"))
+if sys.argv[2] == "install":
+    with open("/fixture/vault/install.log", "a") as log:
+        log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": dict(os.environ)}) + "\n")
+    sys.exit(behaviour.get("install_exit", 0))
 target = sys.argv[4]
 # A copy of the committed list, which a test may not change under the job.
 job = json.load(open("/fixture/listed.json"))[target]
-behaviour = json.load(open("/fixture/vault/behaviour.json"))
 reads = {}
 wanted = job.get("reads", []) + [one for more in job.get("inputReads", {}).values() for one in more]
 for reference in wanted + behaviour.get("also_read", []):
@@ -175,6 +179,14 @@ OBSERVE = r'''op() {
 '''
 
 
+KEYGEN = r'''#!/usr/bin/python3 -I
+import json, os, sys
+with open("/fixture/vault/keygen.log", "a") as log:
+    log.write(json.dumps(dict(os.environ)) + "\n")
+os.execv("/usr/bin/ssh-keygen.real", ["ssh-keygen"] + sys.argv[1:])
+'''
+
+
 def running():
     """The command names of the processes still alive. This test is PID 1, so an ended orphan stays as a zombie."""
     found = {}
@@ -210,6 +222,10 @@ class Jobs(unittest.TestCase):
         listing.write_text(json.dumps(cls.jobs, indent=2))
         (FIXTURE / "listed.json").write_text(listing.read_text())
         cls.items = items()
+        # Records what the launcher's key check is handed, then lets the real ssh-keygen answer it.
+        shutil.move("/usr/bin/ssh-keygen", "/usr/bin/ssh-keygen.real")
+        Path("/usr/bin/ssh-keygen").write_text(KEYGEN)
+        os.chmod("/usr/bin/ssh-keygen", 0o755)
         git = ["git", "-C", str(REPO), "-c", "user.name=test", "-c", "user.email=test@example.invalid"]
         subprocess.run(git + ["init", "-q"], check=True)
         subprocess.run(git + ["add", "-A"], check=True)
@@ -232,12 +248,15 @@ class Jobs(unittest.TestCase):
         (VAULT / "items.json").write_text(json.dumps(data))
         (VAULT / "behaviour.json").write_text(json.dumps(behaviour))
         (VAULT / "op.log").write_text("")
+        (VAULT / "install.log").write_text("")
+        (VAULT / "keygen.log").write_text("")
         for path in list(SEEN.iterdir()) + list((FIXTURE / "out").iterdir()):
             shutil.rmtree(path) if path.is_dir() else path.unlink()
         return data
 
     def command(self, job, *extra, token=True):
-        env = {"PATH": "%s:/usr/bin:/bin" % BIN, "HOME": str(FIXTURE), "OP_CONNECT_TOKEN": TOKEN}
+        env = {"PATH": "%s:/usr/bin:/bin" % BIN, "HOME": str(FIXTURE), "OP_CONNECT_TOKEN": TOKEN,
+               "OTHER_SERVICE_CREDENTIAL": "unrelated-credential-marker"}
         if token:
             env["OP_SERVICE_ACCOUNT_TOKEN"] = TOKEN
         return [str(REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision, "--node",
@@ -317,6 +336,29 @@ class Jobs(unittest.TestCase):
         self.assertEqual(len(reads), 11)
         for reference in reads:
             self.assertRegex(reference, r"^op://id-home-ops/id-home-ops-\d+/")
+
+    # Review of defad8114, unreviewed-yarn-executables and key-preflight-environment: what runs before the job
+    # is handed no credential, and the packages are installed in the private copy from its committed cache.
+    def test_requested_what_runs_before_the_job_is_handed_no_credential(self):
+        self.reset()
+        code, receipt = self.run_job("pbs:deploy", "--input", "0")
+        self.assertEqual(code, 0, receipt)
+        [install] = [json.loads(line) for line in (VAULT / "install.log").read_text().splitlines()]
+        self.assertRegex(install["cwd"], r"^/tmp/hop-\w+/tree$")
+        self.assertEqual(install["argv"], [install["cwd"] + "/.yarn/releases/yarn-4.17.0.cjs", "install",
+                                           "--immutable", "--immutable-cache", "--mode=skip-build"])
+        keys = [json.loads(line) for line in (VAULT / "keygen.log").read_text().splitlines()]
+        self.assertEqual(len(keys), 2)
+        for handed in keys + [install["env"]]:
+            self.assertNotIn(TOKEN, handed.values())
+            self.assertNotIn("unrelated-credential-marker", handed.values())
+
+    def test_requested_a_failed_install_stops_before_any_vault_request(self):
+        self.reset(install_exit=1)
+        code, receipt = self.run_job("pbs:deploy", "--input", "0")
+        self.assertEqual((code, receipt["STAGE"]), (1, "CHECKOUT_COPY"), receipt)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.seen(), [])
 
     # Review of 55c7ec002, pbs-nut-prefetch: "skip these reads when off".
     def test_requested_pbs_deploy_without_the_ups_monitor_reads_none_of_its_fields(self):
