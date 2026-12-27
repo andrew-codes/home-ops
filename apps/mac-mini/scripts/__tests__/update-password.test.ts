@@ -119,14 +119,15 @@ esac
   // The deployed task looks for any softwareupdate on the computer, and a test run beside this one
   // has stand-ins of that name. This pgrep asks the real one and keeps the processes whose command
   // line names this test's folder, as every stand-in's does. One that ended between the two looks
-  // is not listed. A look that fails exits 3, because 1 would say that none runs.
+  // is not listed. A look that fails or lists nothing exits 3, because 1 would say that none runs.
+  // ps takes -A because macOS's legacy command mode reads -e as "show environments".
   writeFileSync(
     path.join(bin, "pgrep"),
     `#!/bin/sh
 own=\${0%/bin/pgrep}
 PATH=\${PATH#"$own/bin:"}
 found=$(pgrep "$@") || exit
-processes=$(ps -eww -o pid= -o command=) || exit 3
+processes=$(ps -Aww -o pid= -o command=) && test -n "$processes" || exit 3
 kept=$(printf '%s\\n' "$processes" | while read -r pid command; do
   case "$command" in *"$own/"*) printf '%s\\n' "$found" | grep -x "$pid" ;; esac
 done)
@@ -762,18 +763,21 @@ suite("the macOS update task and the admin password", () => {
   })
 
   // Intent: the review finding that a look that failed read as "none runs", which would let a test
-  // pass while its own installer runs.
-  it("reports a failure, not an absence, when the processes cannot be read", () => {
-    withOtherInstaller((directory) => {
-      const failing = path.join(directory, "failing")
-      mkdirSync(failing)
-      writeFileSync(path.join(failing, "ps"), "#!/bin/sh\nexit 1\n", {
-        mode: 0o755,
+  // pass while its own installer runs. macOS's ps can also fail with status 0 and no rows.
+  it.each([1, 0])(
+    "reports a failure, not an absence, when ps lists nothing and exits %i",
+    (exit) => {
+      withOtherInstaller((directory) => {
+        const failing = path.join(directory, "failing")
+        mkdirSync(failing)
+        writeFileSync(path.join(failing, "ps"), `#!/bin/sh\nexit ${exit}\n`, {
+          mode: 0o755,
+        })
+        const { status, stdout } = lookForInstallers(directory, `${failing}:`)
+        expect({ status, stdout }).toEqual({ status: 3, stdout: "" })
       })
-      const { status, stdout } = lookForInstallers(directory, `${failing}:`)
-      expect({ status, stdout }).toEqual({ status: 3, stdout: "" })
-    })
-  })
+    },
+  )
 
   // Intent: the deploy never restarts the Mac under a softwareupdate it did not start; the state keeps
   // the restart for the next deploy.
