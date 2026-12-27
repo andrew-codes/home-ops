@@ -3,6 +3,8 @@ kind: Kustomization
 namespace: default
 resources:
   - ../../base/metrics
+components:
+  - ci-monitoring
 patches:
   # The gaming PC's sensors and FPS (apps/gaming-pc). The job lives in
   # gaming-pc-scrape.yaml so the scrape config stays readable as YAML.
