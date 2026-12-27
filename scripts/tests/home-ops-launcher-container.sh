@@ -2,6 +2,7 @@
 set -eu
 mkdir -p /opt/homebrew/bin /fixture/bin
 ssh-keygen -q -t ed25519 -N '' -f /fixture/test-key
+ssh-keygen -q -t ed25519 -N '' -f /fixture/other-key
 cat > /fixture/bin/git <<'EOF'
 #!/bin/sh
 [ -z "${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 9
@@ -17,11 +18,14 @@ cat > /fixture/bin/node <<'EOF'
 [ -z "${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 9
 if [ "${1:-}" = --version ]; then echo v26.15.1; exit 0; fi
 [ -S "$SSH_AUTH_SOCK" ] && [ "${OP_VAULT:-}" = home-ops ] && [ "${NX_DAEMON:-}" = false ] || exit 1
+[ "${NX_LOAD_DOT_ENV_FILES:-}" = false ] && [ "${YARN_INJECT_ENVIRONMENT_FILES:-}" = /dev/null ] || exit 1
+printf '%s\n' "$SSH_AGENT_PID" > /fixture/agent-pid
 printf '%s\n' invoked > /fixture/child-ran
 EOF
 cat > /opt/homebrew/bin/op <<'EOF'
 #!/bin/sh
 [ "${OP_SERVICE_ACCOUNT_TOKEN:-}" = disposable-token-marker ] || exit 9
+case "$*" in *' read '*) printf read >> /fixture/item-reads;; esac
 case "$*" in
 *'vault list'*) cat /fixture/scope;;
 *'op://home-ops/pihole/ip'*) printf '%s\n' 192.0.2.10;;
@@ -64,32 +68,48 @@ for root_matches in yes no; do
   done
 done
 rm -f /fixture/git-root /fixture/git-head /fixture/git-dirty
+mkdir -p /fixture/reviewed/scripts/bin /fixture/reviewed/scripts/lib
+cp /source/scripts/bin/with-home-ops-secrets /fixture/reviewed/scripts/bin/
+cp /fixture/untrusted/scripts/lib/home_ops_scope.py /fixture/reviewed/scripts/lib/
+printf '%s\n' /fixture/reviewed > /fixture/git-root
+printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
+cd /fixture/reviewed
+env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+  scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /fixture/reviewed-receipt --node /fixture/bin/node
+[ ! -e /fixture/untrusted-imported ]
+grep -qx 'STAGE=OK' /fixture/reviewed-receipt
+rm /fixture/git-root /fixture/child-ran /fixture/item-reads
+printf 'Clean pinned worktree: ignored helper code was not imported\n'
 cd /source
 printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
 revision=0123456789012345678901234567890123456789
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt --node /fixture/bin/node
 [ "$(cat /fixture/child-ran)" = invoked ]
+if kill -0 "$(cat /fixture/agent-pid)" 2>/dev/null; then exit 1; fi
 [ "$(stat -c %a /fixture/receipt)" = 600 ]
 printf 'TARGET=pihole:phone-status\nREVISION=%s\nSTAGE=OK\nEXIT=0\n' "$revision" > /fixture/expected
 cmp /fixture/receipt /fixture/expected
 printf "Simulated allowed scope:\n"
 cat /fixture/receipt
 if grep -q 'disposable-token-marker' /fixture/receipt; then exit 1; fi
-rm /fixture/child-ran /fixture/receipt
-printf '%s\n' '[{"name":"home-ops"},{"name":"agents"},{"name":"extra"}]' > /fixture/scope
-if env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt --node /fixture/bin/node; then exit 1; fi
-[ ! -e /fixture/child-ran ]
-grep -qx 'STAGE=VAULT_SCOPE' /fixture/receipt
-grep -qx 'EXIT=1' /fixture/receipt
-printf 'Simulated extra vault:\n'
-cat /fixture/receipt
-if grep -q 'disposable-token-marker' /fixture/receipt; then exit 1; fi
+rm /fixture/child-ran /fixture/receipt /fixture/item-reads
+for scope in '[{"name":"home-ops"},{"name":"agents"},{"name":"extra"}]' '[{"name":"home-ops"}]' '[{"name":"home-ops"},{"name":"home-ops"}]' '[null]' 'null'; do
+  printf '%s\n' "$scope" > /fixture/scope
+  rm -f /fixture/receipt
+  if env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+    scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt --node /fixture/bin/node; then exit 1; fi
+  [ ! -e /fixture/child-ran ]
+  [ ! -e /fixture/item-reads ]
+  grep -qx 'STAGE=VAULT_SCOPE' /fixture/receipt
+  grep -qx 'EXIT=1' /fixture/receipt
+  if grep -q 'disposable-token-marker' /fixture/receipt; then exit 1; fi
+done
+printf 'Simulated invalid vault scopes: refused before item reads\n'
 cat > /usr/bin/ssh <<'EOF'
 #!/bin/sh
 [ -z "${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 9
-[ "$*" = '-F /dev/null -i /fixture/identity.pub -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/fixture/known_hosts -o IdentityAgent=/fixture/agent.sock root@192.0.2.10 /usr/bin/systemctl is-active --quiet pihole-FTL' ] || exit 8
+[ "$*" = '-F /dev/null -i /fixture/identity.pub -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/fixture/known_hosts -o IdentityAgent=/fixture/agent.sock root@192.0.2.10 /usr/bin/systemctl is-active --quiet pihole-FTL' ] || exit 8
 [ "$(cat /fixture/ssh-result)" = active ]
 EOF
 chmod +x /usr/bin/ssh
@@ -107,7 +127,7 @@ cp /fixture/test-key.pub /fixture/admin.pub
 cat > /usr/bin/ssh-keygen <<'EOF'
 #!/bin/sh
 case "$1" in
--F) printf '%s ' "$2"; cat /fixture/test-key.pub;;
+-F) if [ -e /fixture/missing-host-key ]; then exit 1; fi; printf '%s ' "$2"; cat /fixture/test-key.pub;;
 -Y) [ "$2" = sign ] || exit 1; cat >/dev/null; printf signed > /fixture/admin-signed;;
 *) exit 1;;
 esac
@@ -116,14 +136,14 @@ cat > /usr/bin/ssh <<'EOF'
 #!/bin/sh
 [ -z "${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 9
 if [ "$1" = -G ]; then echo 'identityagent /fixture/admin.sock'; exit 0; fi
-case "$*" in *'-F /dev/null'*'StrictHostKeyChecking=yes'*'IdentityAgent=/fixture/admin.sock'*'root@192.0.2.10'*) :;; *) exit 7;; esac
+case "$*" in *'-F /dev/null'*'StrictHostKeyChecking=yes'*'GlobalKnownHostsFile=/dev/null'*'IdentityAgent=/fixture/admin.sock'*'root@192.0.2.10'*) :;; *) exit 7;; esac
 case "$*" in
 *'root@192.0.2.10 true') [ "$(cat /fixture/admin-signed)" = signed ]; printf login > /fixture/admin-login;;
 *'authorized_keys'*)
   IFS= read -r line
   key="$(cut -d' ' -f1,2 /fixture/test-key.pub)"
   [ "$line" = "restrict,command=\"/usr/bin/systemctl is-active --quiet pihole-FTL\" $key" ] || exit 2
-  case "$*" in *'mkdir -p'*) printf installed > /fixture/installed;; *) [ "$(cat /fixture/installed)" = installed ];; esac;;
+  case "$*" in *'mkdir -p'*) printf installed > /fixture/installed;; *) [ "$(cat /fixture/installed)" = installed ] || exit 1; if [ -e /fixture/fail-verify ]; then exit 1; fi; printf verified > /fixture/verified;; esac;;
 *) exit 1;;
 esac
 EOF
@@ -146,11 +166,12 @@ env -i HOME=/fixture PATH=/usr/bin:/bin \
   scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt
 [ "$(cat /fixture/item-created)" = created ]
 [ "$(cat /fixture/installed)" = installed ]
+[ "$(cat /fixture/verified)" = verified ]
 grep -qx 'STAGE=OK' /fixture/setup-receipt
 [ "$(stat -c %a /fixture/setup-receipt)" = 600 ]
 if grep -q 'disposable-token-marker' /fixture/setup-receipt; then exit 1; fi
 printf 'Simulated bootstrap: restricted key installed and verified\n'
-rm /fixture/item-created /fixture/installed /fixture/setup-receipt /fixture/admin-signed /fixture/admin-login
+rm /fixture/item-created /fixture/installed /fixture/verified /fixture/setup-receipt /fixture/admin-signed /fixture/admin-login
 printf '[{"title":"pihole-phone-ssh"}]' > /fixture/setup-list
 if env -i HOME=/fixture PATH=/usr/bin:/bin \
   scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt; then exit 1; fi
@@ -166,3 +187,27 @@ if env -i HOME=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-t
 [ ! -e /fixture/installed ]
 grep -qx 'STAGE=AUTH_ROUTE' /fixture/setup-receipt
 printf 'Simulated bootstrap: service-token route rejected without fallback\n'
+
+rm /fixture/setup-receipt
+if env -i HOME=/fixture PATH=/usr/bin:/bin \
+  scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/other-key.pub --receipt /fixture/setup-receipt; then exit 1; fi
+[ ! -e /fixture/item-created ]
+[ ! -e /fixture/installed ]
+grep -qx 'STAGE=INPUTS' /fixture/setup-receipt
+printf 'Simulated bootstrap: unlisted admin key rejected before writes\n'
+rm /fixture/setup-receipt
+: > /fixture/missing-host-key
+if env -i HOME=/fixture PATH=/usr/bin:/bin \
+  scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt; then exit 1; fi
+[ ! -e /fixture/item-created ]
+[ ! -e /fixture/installed ]
+grep -qx 'STAGE=HOST_KEY' /fixture/setup-receipt
+printf 'Simulated bootstrap: missing trusted host key rejected before writes\n'
+rm /fixture/setup-receipt /fixture/missing-host-key
+: > /fixture/fail-verify
+if env -i HOME=/fixture PATH=/usr/bin:/bin \
+  scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt; then exit 1; fi
+[ "$(cat /fixture/item-created)" = created ]
+[ "$(cat /fixture/installed)" = installed ]
+grep -qx 'STAGE=KEY_VERIFY' /fixture/setup-receipt
+printf 'Simulated bootstrap: failed read-back reports possible partial setup\n'

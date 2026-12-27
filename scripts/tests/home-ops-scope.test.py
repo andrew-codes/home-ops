@@ -1,4 +1,6 @@
+import importlib.machinery
 import importlib.util
+import io
 import itertools
 import random
 import string
@@ -6,11 +8,13 @@ import subprocess
 import sys
 from pathlib import Path
 import unittest
+from unittest import mock
 
 
-spec = importlib.util.spec_from_file_location(
-    "home_ops_scope", Path(__file__).resolve().parents[1] / "lib/home_ops_scope.py"
+loader = importlib.machinery.SourceFileLoader(
+    "home_ops_scope", str(Path(__file__).resolve().parents[1] / "bin/with-home-ops-secrets")
 )
+spec = importlib.util.spec_from_loader(loader.name, loader)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
@@ -40,6 +44,16 @@ class ScopeTest(unittest.TestCase):
             self.assertNotIn(marker, result.values())
             self.assertNotIn("OP_SERVICE_ACCOUNT_TOKEN", result)
             self.assertNotIn(name, result)
+
+    def test_approved_agent_cleanup_waits_for_socket_removal(self):
+        key = io.TextIOWrapper(io.BytesIO(b"disposable-ssh-key"))
+        completed = subprocess.CompletedProcess([], 0)
+        with mock.patch.object(sys, "stdin", key), \
+             mock.patch.object(module.subprocess, "run", return_value=completed), \
+             mock.patch.object(module.Path, "exists", side_effect=[True, True, False, False]), \
+             mock.patch.object(module.time, "sleep"), \
+             mock.patch.dict(module.os.environ, {"SSH_AUTH_SOCK": "/tmp/disposable-agent.sock"}):
+            self.assertEqual(module.run_agent("/usr/bin/node"), 0)
 
     def test_requested_no_token_in_downstream_children(self):
         token = "disposable-token-marker"

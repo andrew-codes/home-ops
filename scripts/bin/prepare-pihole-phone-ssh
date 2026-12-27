@@ -90,7 +90,8 @@ def main():
             pin.write_text(f'{host} {host_key[0]} {host_key[1]}\n')
             ssh = ['/usr/bin/ssh', '-F', '/dev/null', '-i', args.admin_public_key,
                    '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
-                   '-o', 'StrictHostKeyChecking=yes', '-o', f'UserKnownHostsFile={pin}',
+                   '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
+                   '-o', f'UserKnownHostsFile={pin}',
                    '-o', f'IdentityAgent={agent}', f'root@{host}']
             stage = 'ADMIN_LOGIN'
             run(ssh + ['true'])

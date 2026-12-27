@@ -290,8 +290,8 @@ worktree revision and refuses a dirty worktree. A reviewed, unmerged commit can
 be used by passing its full revision. The launcher checks that the service
 account can see exactly `home-ops` and `agents` before it reads the Pi-hole
 inputs. An approved command holding that service-account token can read both
-vaults. A task-wide approval does not limit the token to one item. Request the
-app approval for every live use.
+vaults. A task-wide approval does not limit the token to one item. Request one
+app approval per task.
 
 The vault listing was checked against those two names. The owner stated that the
 service account was created read-only. Write access was not tested, and whether
@@ -359,3 +359,5 @@ The later locked-app proof is separate from this setup.
 To roll back, remove only the dedicated authorized key and its 1Password item.
 If token exposure is suspected, revoke the service account. Ending an
 Infinitary task allowance does not revoke a copied token.
+
+The protected launcher journey uses a disposable Linux container, downloads Yarn dependencies, and checks the real Yarn and Nx path with marker credentials: `scripts/tests/home-ops-launcher-journey.sh`. Run it when this path or its coverage changes.

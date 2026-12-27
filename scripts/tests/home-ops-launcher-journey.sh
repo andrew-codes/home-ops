@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$ROOT/packages/test-leftovers/leftovers.sh"
+cd "$ROOT"
+w="$(mktemp -d "$TMPDIR/real-nx.XXXXXXXX")"
+mkdir -p "$w/.yarn/releases" "$w/apps/pihole/scripts" "$w/scripts/bin" "$w/bin"
+cp .yarn/releases/yarn-4.17.0.cjs "$w/.yarn/releases/"
+cp apps/pihole/project.json "$w/apps/pihole/"
+cp apps/pihole/scripts/phone-status.py "$w/apps/pihole/scripts/"
+cp scripts/bin/with-home-ops-secrets "$w/scripts/bin/"
+printf '%s\n' '{"name":"phone-status-check","private":true,"packageManager":"yarn@4.17.0","dependencies":{"nx":"24.1.1"}}' > "$w/package.json"
+printf '%s\n' '{"nxCloudId":null}' > "$w/nx.json"
+printf '%s\n' 'nodeLinker: node-modules' 'enableGlobalCache: false' > "$w/.yarnrc.yml"
+docker run --rm -v "$w:/workspace" -w /workspace node:26.15.1-bookworm node .yarn/releases/yarn-4.17.0.cjs install
+cat > "$w/run.sh" <<'INNER'
+#!/bin/sh
+set -eu
+mkdir -p /opt/homebrew/bin
+rm -f /workspace/test-key /workspace/test-key.pub /workspace/receipt /workspace/result /workspace/agent-pid
+ssh-keygen -q -t ed25519 -N '' -f /workspace/test-key
+cat > /workspace/bin/git <<'CMD'
+#!/bin/sh
+case "$1 $2" in 'rev-parse --show-toplevel') echo /workspace;; 'rev-parse HEAD') echo 0123456789012345678901234567890123456789;; 'status --porcelain') :;; *) exit 1;; esac
+CMD
+cat > /opt/homebrew/bin/op <<'CMD'
+#!/bin/sh
+[ "${OP_SERVICE_ACCOUNT_TOKEN:-}" = disposable-token-marker ] || exit 9
+case "$*" in
+*'vault list'*) echo '[{"name":"home-ops"},{"name":"agents"}]';;
+*'op://home-ops/pihole/ip'*) echo 192.0.2.10;;
+*'op://home-ops/pihole-phone-ssh/host-key'*|*'op://home-ops/pihole-phone-ssh/public key'*) cat /workspace/test-key.pub;;
+*'op://home-ops/pihole-phone-ssh/private key'*) cat /workspace/test-key;;
+*) exit 1;; esac
+CMD
+cat > /usr/bin/ssh <<'CMD'
+#!/bin/sh
+if [ -n "${OP_SERVICE_ACCOUNT_TOKEN+x}" ]; then echo 'TOKEN_REACHED_TARGET' > /workspace/result; exit 9; fi
+if [ -n "${YARN_MARKER+x}" ]; then echo 'YARN_DOTENV_REACHED_TARGET' > /workspace/result; exit 10; fi
+if [ -n "${NX_ROOT_MARKER+x}${NX_PROJECT_MARKER+x}" ]; then echo 'NX_DOTENV_REACHED_TARGET' > /workspace/result; exit 10; fi
+case "$*" in *'GlobalKnownHostsFile=/dev/null'*'root@192.0.2.10 /usr/bin/systemctl is-active --quiet pihole-FTL') :;; *) exit 11;; esac
+printf '%s\n' "$SSH_AGENT_PID" > /workspace/agent-pid
+printf 'real Yarn and Nx reached the fixed target without markers\n' > /workspace/result
+CMD
+chmod +x /workspace/bin/git /opt/homebrew/bin/op /usr/bin/ssh
+printf 'YARN_MARKER=disposable-yarn-marker\n' > /workspace/.env.yarn
+printf 'NX_ROOT_MARKER=disposable-root-marker\n' > /workspace/.env
+printf 'NX_PROJECT_MARKER=disposable-project-marker\n' > /workspace/apps/pihole/.env
+cd /workspace
+if ! env -i HOME=/workspace PATH=/workspace/bin:/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+ scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /workspace/receipt --node /usr/local/bin/node; then
+  if [ -f /workspace/result ]; then cat /workspace/result; fi
+  if [ -f /workspace/receipt ]; then cat /workspace/receipt; fi
+  exit 1
+fi
+cat /workspace/result
+if kill -0 "$(cat /workspace/agent-pid)" 2>/dev/null; then exit 1; fi
+cat /workspace/receipt
+INNER
+chmod +x "$w/run.sh"
+for ((round=1; round<=${REPEAT:-1}; round++)); do
+  docker run --rm --network none -v "$w:/workspace" -w /workspace node:26.15.1-bookworm sh /workspace/run.sh
+  printf 'Journey round %s passed\n' "$round"
+done
+printf 'Real Yarn 4.17.0 and Nx 24.1.1 ran under Node 26.15.1 in a disposable Linux workspace.\n'
