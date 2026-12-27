@@ -31,6 +31,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "snippet-node": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/snippet-node.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "deploy": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -107,6 +114,7 @@
         "commands": [
           "ansible-playbook --syntax-check src/provision/pve-prepare.yml </dev/null",
           "ansible-playbook --syntax-check src/provision/provision.yml </dev/null",
+          "ansible-playbook --syntax-check src/provision/snippet-node.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/deploy.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/iscsi.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/verify-iscsi.yml </dev/null",

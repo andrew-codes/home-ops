@@ -1,5 +1,5 @@
 ---
-# Prints every physical port of pve-next with its link, speed, address and bridge, and the
+# Prints every physical port of the selected node with its link, speed, address and bridge, and the
 # bridges with their ports, so the captain can choose the spare port (PVE_STORAGE_NIC) and
 # check that it is free. Read-only: nothing here writes. See README.md.
 - name: Read the physical ports and bridges
@@ -8,7 +8,7 @@
 - name: Report each physical port
   ansible.builtin.debug:
     msg: >-
-      {{ item.name }}: {{ item.mac | default('no mac') }},
+      {{ item.name }}: {{ item.mac | default('no mac') }}, chip {{ (item.pci_vendor | default('?')) ~ ':' ~ (item.pci_device | default('?')) }},
       link {{ 'up' if item.carrier else ('down' if item.carrier == false else 'unknown') }}{{ ' at ' ~ item.speed_mbps ~ ' Mbit/s' if item.speed_mbps else '' }},
       {{ 'port of ' ~ item.master if item.master else 'in no bridge' }},
       {{ 'address ' ~ item.addresses | join(', ') if item.addresses else 'no address' }}{{ ', configured as a port of ' ~ item.configured_in | join(', ') if item.configured_in else '' }}

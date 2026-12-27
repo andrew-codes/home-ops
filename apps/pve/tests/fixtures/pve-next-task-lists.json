@@ -237,6 +237,8 @@
  ],
  "storage-guard.yml": [
   "Require the name of the storage port and the metrics address\tTAGS: [storage-guard]",
+  "Read the vendor and device ids of the storage port\tTAGS: [storage-guard]",
+  "Require the storage port to be the Intel I226-V the guard repairs\tTAGS: [storage-guard]",
   "Check whether the storage guard timer was enabled before this run\tTAGS: [storage-guard]",
   "Check whether the storage guard timer was running before this run\tTAGS: [storage-guard]",
   "Check whether systemd knows the storage guard timer\tTAGS: [storage-guard]",
@@ -266,6 +268,9 @@
   "Collect the facts the checks need\tTAGS: [storage]",
   "Collect the results\tTAGS: [storage]",
   "Add the link check once the cable is confirmed\tTAGS: [storage]",
+  "Look at the snippet k8s-main boots with\tTAGS: [storage]",
+  "Add the snippet check\tTAGS: [storage]",
+  "Print the negotiated link speed of each port\tTAGS: [storage]",
   "Report each check\tTAGS: [storage]",
   "Say that the link check is waiting for the cable\tTAGS: [storage]",
   "Fail when a check failed\tTAGS: [storage]"

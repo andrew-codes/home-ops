@@ -17,9 +17,16 @@ const STORAGE = {
  * must also show a link that is up.
  */
 const CABLES_ENV = "STORAGE_LINKS_CABLED"
+
+/**
+ * The file the port phase saves each switch's overrides to before it writes, as a record
+ * for the evidence folder. Nothing reads it back: the undo reads the switch fresh. Required
+ * for any port step; it must not exist yet.
+ */
+const UNDO_ENV = "UNIFI_UNDO_FILE"
 const CABLES_CONFIRMED = "confirmed"
 
 const linksCabled = (env: NodeJS.ProcessEnv): boolean =>
   env[CABLES_ENV] === CABLES_CONFIRMED
 
-export { CABLES_CONFIRMED, CABLES_ENV, STORAGE, linksCabled }
+export { CABLES_CONFIRMED, CABLES_ENV, STORAGE, UNDO_ENV, linksCabled }

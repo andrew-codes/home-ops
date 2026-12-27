@@ -19,6 +19,29 @@
       `yarn nx run pve:probe-storage`). Nothing changed.
     quiet: true
 
+# The guard repairs one chip only, the Intel I226-V (storage-guard.py CHIP_ID). Checked from the
+# NIC's sysfs ids before anything is written, so a node whose port is another chip is refused here
+# and no guard is installed on it. The ids are read through storage_guard_sys_root, as the guard reads them.
+- name: Read the vendor and device ids of the storage port
+  ansible.builtin.command:
+    argv:
+      - cat
+      - "{{ storage_guard_sys_root }}/class/net/{{ pve_storage_nic }}/device/vendor"
+      - "{{ storage_guard_sys_root }}/class/net/{{ pve_storage_nic }}/device/device"
+  register: storage_chip_ids
+  changed_when: false
+  failed_when: false
+
+- name: Require the storage port to be the Intel I226-V the guard repairs
+  ansible.builtin.assert:
+    that:
+      - storage_chip_ids.rc == 0
+      - storage_chip_ids.stdout_lines | map('trim') | list == ['0x8086', '0x125c']
+    fail_msg: >-
+      {{ pve_storage_nic }} is not the Intel I226-V (0x8086:0x125c) the storage guard repairs, or its ids cannot be read.
+      Nothing changed; the guard is not installed on this port.
+    quiet: true
+
 # Read before anything is installed: a failed first install disarms the timer it started,
 # but never a timer that was already enabled or running before this run.
 - name: Check whether the storage guard timer was enabled before this run

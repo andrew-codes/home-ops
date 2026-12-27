@@ -2,8 +2,10 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { parse } from "yaml"
 
 const playbook = path.join(__dirname, "..", "pve-prepare.yml")
+const snippetNodePlaybook = path.join(__dirname, "..", "snippet-node.yml")
 const tmpDirs: string[] = []
 
 afterAll(() => {
@@ -63,6 +65,7 @@ const run = (
   setup: (dir: string, vmState: string) => void = () => undefined,
   vars: Record<string, unknown> = {},
   guestExists = false,
+  file = playbook,
 ): Run => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "k8s-pve-prepare-"))
   tmpDirs.push(dir)
@@ -97,7 +100,7 @@ const run = (
   }
   const result = spawnSync(
     "ansible-playbook",
-    ["-i", "localhost,", playbook, "-e", JSON.stringify(extra)],
+    ["-i", "localhost,", file, "-e", JSON.stringify(extra)],
     {
       encoding: "utf8",
       env: {
@@ -218,3 +221,34 @@ describe("pve-prepare.yml", () => {
     ])
   })
 })
+
+// HOO-544: the node that takes k8s-main needs the same snippet the move checks for. The node
+// play writes it, and nothing else: no template, no VM and no state check.
+// The play's own login, read from the file: the run overrides the connection, so no other test sees it. A node
+// of its own has only root (as storage-bridge.yml, storage-verify.yml and storage-probe.yml connect).
+const playLogin = (file: string): unknown => {
+  const [play] = parse(fs.readFileSync(file, "utf8")) as Array<Record<string, unknown>>
+  return { remote_user: play?.remote_user, become: play?.become }
+}
+
+describe("snippet-node.yml login", () => {
+  it("connects to pve-node-2 as root, without sudo", () => {
+    expect(playLogin(snippetNodePlaybook)).toEqual({ remote_user: "root", become: false })
+  })
+})
+
+describe("snippet-node.yml", () => {
+  it("writes the k8s-main snippet on the node and enables snippets there, touching no VM", () => {
+    const result = run(undefined, {}, false, snippetNodePlaybook)
+
+    expect(result.output).toContain("failed=0")
+    const snippet = path.join(result.storage, "snippets", "k8s-main-user.yaml")
+    expect(fs.readFileSync(snippet, "utf8")).toContain("hostname: k8s-main")
+    expect(readKeys(snippet)).toEqual(KEYS)
+    expect(result.calls).toContain(
+      "pvesm set local --content iso,vztmpl,backup,snippets",
+    )
+    expect(result.calls.filter((call) => call.startsWith("qm "))).toEqual([])
+  })
+})
+

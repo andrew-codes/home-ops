@@ -1,5 +1,5 @@
 ---
-# Checks, read-only, that the storage bridge is live on pve-next. Prints PASS or FAIL per
+# Checks, read-only, that the storage bridge is live on the selected node. Prints PASS or FAIL per
 # check and fails when any check fails. Changes nothing. The link check needs the cable, so
 # it runs only with STORAGE_LINKS_CABLED=confirmed (pve_links_cabled) and is reported as
 # PAUSED otherwise; the rest is checked either way. See README.md.
@@ -55,6 +55,38 @@
         'ok': storage_nic_found | length == 1 and storage_nic_found[0].carrier == true
       }] }}
   when: pve_links_cabled | bool
+
+# Only the ready check of a node that is not pve-next (verify-node-ready) names a snippet; the
+# storage checks of pve-next do not, and their results stay as they were.
+- name: Look at the snippet k8s-main boots with
+  ansible.builtin.stat:
+    path: "{{ pve_snippet_dir }}/{{ pve_ready_snippet }}"
+    follow: false
+  register: ready_snippet_stat
+  check_mode: false
+  when: pve_ready_snippet is defined
+
+- name: Add the snippet check
+  ansible.builtin.set_fact:
+    storage_results: >-
+      {{ storage_results + [{
+        'name': pve_ready_snippet ~ ' is a file in ' ~ pve_snippet_dir,
+        'ok': ready_snippet_stat.stat.exists | default(false) and ready_snippet_stat.stat.isreg | default(false)
+      }] }}
+  when: pve_ready_snippet is defined
+
+# Negotiated speed only: a throughput measurement between the two nodes is a timed transfer,
+# which this check does not run.
+- name: Print the negotiated link speed of each port
+  ansible.builtin.debug:
+    msg: >-
+      INFO - {{ item.name }}: link {{ 'up' if item.carrier else ('down' if item.carrier == false else 'unknown') }},
+      negotiated {{ (item.speed_mbps | string) ~ ' Mbit/s' if item.speed_mbps else 'speed unknown' }}
+      {{ '(the storage port)' if item.name == pve_storage_nic else '' }}
+  loop: "{{ storage_state.nics }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: pve_ready_snippet is defined
 
 - name: Report each check
   ansible.builtin.debug:

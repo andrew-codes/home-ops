@@ -4,6 +4,11 @@ import type { Check, Observed } from "./plan"
 import { currentProfileId } from "./plan"
 import { STORAGE } from "./settings"
 
+// Switch models whose captured records (switch-raw-dump.json) lack a field the others send. The model is the
+// switch's own; the MAC is not, since a test controller has none of the real ones.
+const NO_APPLY_FIELD = new Set(["USMINI"]) // USW Flex Mini
+const NO_PORT_PROFILE = new Set(["USL48P"]) // Main Switch
+
 /**
  * Read-only PASS/FAIL checks of what the storage setup looks like on the
  * controller. The link speed of each port is reported, not assumed: it reads
@@ -82,6 +87,32 @@ const verifyStorage = (
         profile !== undefined &&
         currentProfileId(config, state, target.port) === profile._id,
     })
+    // The controller's saved override can be right while the switch has not applied it yet, so verify also reads the
+    // switch's own report. The captured records (switch-raw-dump.json) fix which field each switch sends: the USW
+    // Flex Mini never sends last_config_applied_successfully, so for it only a false value fails; every other switch
+    // must send it as true. The Main Switch never sends portconf_id on its port table, so its profile is read from
+    // the controller alone, and a note says so.
+    const sendsApplyField = !NO_APPLY_FIELD.has(state?.model ?? "")
+    const applyReport = state?.last_config_applied_successfully
+    checks.push({
+      name: `${label}: the switch reports its last configuration applied`,
+      ok:
+        state?.state === 1 &&
+        (sendsApplyField ? applyReport === true : applyReport !== false),
+    })
+    if (NO_PORT_PROFILE.has(state?.model ?? "")) {
+      checks.push({
+        name: `${label}: the switch's port table does not report profiles; the profile is checked from the controller only`,
+        ok: true,
+      })
+    } else {
+      checks.push({
+        name: `${label}: the switch's own port table has profile "${STORAGE.profileName}"`,
+        ok:
+          profile !== undefined &&
+          state?.port_table?.find((entry) => entry.port_idx === target.port)?.portconf_id === profile._id,
+      })
+    }
     checks.push({
       name: `${label}: link is up`,
       ok: port.up === true,

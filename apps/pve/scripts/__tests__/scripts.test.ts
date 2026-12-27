@@ -11,6 +11,7 @@ import deployStorage from "../deploy-storage"
 import deployStorageGuard from "../deploy-storage-guard"
 import probeStorage from "../probe-storage"
 import verifyGpu from "../verify-gpu"
+import verifyNodeReady from "../verify-node-ready"
 import verifyStorage from "../verify-storage"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
@@ -36,6 +37,7 @@ const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b\n",
   "pve-node-2/host": "192.0.2.6",
   "pve-node-2/password": "\tnode two root password ",
+  "pve-node-2/ssh-host-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPNODETWOHOSTKEYVALUE node-b\n",
   "proxmox-ssh-key/public": `${KEY}\n`,
   "truenas/ip": "192.0.2.20",
   "pve-next-iso/share": "isos",
@@ -92,8 +94,12 @@ const nodeTargets = [
 const pveNextOnlyTargets = [
   ["deploy-gpu", deployGpu],
   ["verify-gpu", verifyGpu],
+] as const
+
+// The storage bridge targets act on pve-next or on a node of its own (pve-node-2), so the
+// bridge can be added to the node that takes k8s-main. Their pve-next run is unchanged.
+const storageTargets = [
   ["deploy-storage", deployStorage],
-  ["deploy-storage-guard", deployStorageGuard],
   ["probe-storage", probeStorage],
   ["verify-storage", verifyStorage],
 ] as const
@@ -196,6 +202,92 @@ describe.each(pveNextOnlyTargets)("%s", (_name, target) => {
       const api = configuration()
       await expect(target(api)).rejects.toThrow()
       expect(api.get).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
+})
+
+// Intent: the storage guard is pve-next's only. pve-node-2's storage port is not the I226-V, so the
+// play refuses that node before it reads a host, and pve-next keeps its login as before.
+describe("deploy-storage-guard", () => {
+  it("installs on pve-next without PVE_NODE with its login as before, and no host key pinned", async () => {
+    await deployStorageGuard(configuration())
+    expect(hostsPlayed()).toEqual([["192.0.2.5"]])
+    expect(run.mock.calls[0][2]).not.toHaveProperty("storage_guard_login")
+    expect(identity).not.toHaveBeenCalled()
+  })
+
+  it("refuses pve-node-2 before it reads a host or runs a play", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    await expect(deployStorageGuard(configuration())).rejects.toThrow(
+      "deploy-storage-guard only configures pve-next",
+    )
+    expect(run).not.toHaveBeenCalled()
+    expect(identity).not.toHaveBeenCalled()
+  })
+})
+
+describe.each(storageTargets)("%s on a node of its own", (_name, target) => {
+  it("acts on pve-next without PVE_NODE, with no host key pinned, as before", async () => {
+    await target(configuration())
+    const [, hosts, vars, , secretVars] = run.mock.calls[0]
+    expect(hosts).toEqual(["192.0.2.5"])
+    expect(vars).not.toHaveProperty("pve_node_name")
+    expect(secretVars).toMatchObject({ ansible_password: " next root password\n" })
+    expect(identity.mock.calls[0][3]).toEqual({
+      destination: "root@192.0.2.5",
+      hostKey: undefined,
+    })
+  })
+
+  it("acts on pve-node-2 at the address of its item, with the node's own host key pinned", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    await target(configuration())
+    const [, hosts, vars, , secretVars] = run.mock.calls[0]
+    expect(hosts).toEqual(["192.0.2.6"])
+    expect(vars).toMatchObject({
+      pve_node_profile: "member",
+      pve_node_name: "node-b",
+      pve_node_item: "pve-node-2",
+      pve_storage_nic: "nic1",
+    })
+    expect(secretVars).toMatchObject({
+      ansible_password: "\tnode two root password ",
+    })
+    expect(identity.mock.calls[0][3]).toEqual({
+      destination: "root@192.0.2.6",
+      hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPNODETWOHOSTKEYVALUE node-b",
+    })
+  })
+
+  it("refuses an unknown node before it reads a host or runs a play", async () => {
+    process.env.PVE_NODE = "pve-node-9"
+    const api = configuration()
+    await expect(target(api)).rejects.toThrow("is not a node this repository reads")
+    expect(run).not.toHaveBeenCalled()
+  })
+})
+
+describe("verify-node-ready", () => {
+  it("checks pve-node-2 with the snippet k8s-main boots with", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    await verifyNodeReady(configuration())
+    const [, hosts, vars] = run.mock.calls[0]
+    expect(hosts).toEqual(["192.0.2.6"])
+    expect(run.mock.calls[0][0]).toMatch(/storage-verify\.yml$/)
+    expect(vars).toMatchObject({
+      pve_ready_snippet: "k8s-main-user.yaml",
+      pve_node_name: "node-b",
+    })
+  })
+
+  it.each([undefined, "pve-next"])(
+    "refuses pve-next (PVE_NODE=%j), whose readiness is verify-storage's, before any play",
+    async (selector) => {
+      if (selector) process.env.PVE_NODE = selector
+      await expect(verifyNodeReady(configuration())).rejects.toThrow(
+        "checks a node other than pve-next",
+      )
       expect(run).not.toHaveBeenCalled()
     },
   )

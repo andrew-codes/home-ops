@@ -44,32 +44,8 @@
           terraform-state item in 1Password holds the key above, and see the recovery steps in packages/terraform/README.md.
       when: vm_config.rc == 0 and not (vm_in_state | bool)
 
-    - name: Read the content types of the snippet storage
-      command: pvesh get /storage/{{ snippet_storage }} --output-format json
-      register: snippet_storage_config
-      changed_when: false
-
-    - name: Enable snippets on the snippet storage
-      command: >-
-        pvesm set {{ snippet_storage }} --content
-        {{ ((snippet_storage_config.stdout | from_json).content.split(',') + ['snippets']) | unique | join(',') }}
-      when: "'snippets' not in (snippet_storage_config.stdout | from_json).content.split(',')"
-
-    - name: Create the snippets directory
-      file:
-        path: "{{ snippet_dir }}"
-        state: directory
-        owner: "{{ snippet_owner }}"
-        group: "{{ snippet_group }}"
-        mode: "0755"
-
-    - name: Write the cloud-init user-data snippet
-      copy:
-        content: "{{ lookup('template', 'templates/cloud-init-user.yaml.j2') }}"
-        dest: "{{ snippet_dir }}/{{ hostname }}-user.yaml"
-        owner: "{{ snippet_owner }}"
-        group: "{{ snippet_group }}"
-        mode: "0644"
+    - name: Write the k8s-main snippet on the node
+      ansible.builtin.import_tasks: tasks/snippet.yml
 
     - name: Look for the template
       command: qm config {{ template_id }}

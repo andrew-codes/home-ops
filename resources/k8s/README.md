@@ -29,6 +29,11 @@ The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERV
 2. Terraform (`src/provision/provision.tf`): clones the template into the VM.
 3. `src/provision/provision.yml`: waits for SSH.
 
+For the node that takes the VM after the move (pve-node-2), `yarn nx run resource-k8s:snippet-node` writes the same
+`k8s-main-user.yaml` on that node (`src/provision/snippet-node.yml`, the same tasks as step 1 through
+`src/provision/tasks/snippet.yml`). It creates no VM, template or state. `apps/pve`'s `verify-node-ready` checks that the
+file is there.
+
 4. `yarn nx run resource-k8s:deploy` (`scripts/deploy.ts`): `reset-k8s` (`kubeadm reset`, skipped on a fresh VM with no kubeadm, and
    [detaching the iSCSI volumes](#deploy-on-a-node-that-has-volumes)), `prepare` (packages, containerd, kubeadm, iSCSI,
    multipath), `restore-state` (only with `--restore`), `setup-k8s` (kubeadm init,

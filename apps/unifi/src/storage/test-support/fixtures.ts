@@ -10,6 +10,8 @@ import type { PortTarget } from "../config"
 import type { Observed } from "../plan"
 
 const SWITCH = "ac:8b:a9:00:00:01"
+/** The second switch, where pve-node-2's storage port sits (port 16). */
+const MAIN_SWITCH = "ac:8b:a9:00:00:02"
 
 const defaultNetwork: UnifiNetwork = {
   _id: "net-default",
@@ -51,9 +53,10 @@ const targets: PortTarget[] = [
 
 const switchConfig = (
   overrides: UnifiDeviceConfig["port_overrides"] = [],
+  mac: string = SWITCH,
 ): UnifiDeviceConfig => ({
-  _id: "dev-1",
-  mac: SWITCH,
+  _id: mac === SWITCH ? "dev-1" : "dev-2",
+  mac,
   name: "Rack switch",
   model: "USW-Pro-XG-10-PoE",
   type: "usw",
@@ -63,8 +66,9 @@ const switchConfig = (
 
 const switchState = (
   ports: Array<{ idx: number; up: boolean; speed: number; profile?: string }>,
+  mac: string = SWITCH,
 ): UnifiDeviceState => ({
-  mac: SWITCH,
+  mac,
   name: "Rack switch",
   model: "USW-Pro-XG-10-PoE",
   type: "usw",
@@ -93,6 +97,7 @@ const observed = (partial: Partial<Observed> = {}): Observed => ({
 })
 
 export {
+  MAIN_SWITCH,
   SWITCH,
   allProfile,
   defaultNetwork,

@@ -84,3 +84,8 @@ pve_interfaces_files: []
 storage_guard_script: /usr/local/lib/storage-guard/storage-guard.py
 storage_guard_state_dir: /var/lib/storage-guard
 storage_guard_sys_root: /sys
+
+# The directory k8s-main's cloud-init snippet is written to on a node: `local` storage's
+# snippets directory, as resources/k8s (pve-prepare.yml) writes it. verify-node-ready checks
+# the snippet there; it is not read on pve-next's own checks.
+pve_snippet_dir: /var/lib/vz/snippets

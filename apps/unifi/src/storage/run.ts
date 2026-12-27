@@ -7,19 +7,22 @@ import {
   observe,
   portPhaseGate,
   removeStorage,
+  undoPort16,
 } from "./apply"
 import type { PortTarget } from "./config"
 import type { Plan } from "./plan"
 import { buildPlan, failed } from "./plan"
 import { describeController } from "./probe"
-import { CABLES_ENV, linksCabled } from "./settings"
+import { CABLES_ENV, UNDO_ENV, linksCabled } from "./settings"
 import { verifyStorage } from "./verify"
 
 type Mode = "probe" | "plan" | "apply" | "verify"
 
 /**
- * Set to "apply" to write, or to "remove" to take the setup out. Without it
- * every mode only reads, like TRUENAS_ISCSI_EXPOSURE does for the NAS play.
+ * Set to "apply" to write, to "undo-port16" to take pve-node-2's port override off
+ * its switch, or to "remove" to take the whole setup out. The remove is not an undo: it
+ * strips Storage access from every port, so it cuts live iSCSI. Without it every mode
+ * only reads, like TRUENAS_ISCSI_EXPOSURE does for the NAS play.
  */
 const APPLY_ENV = "UNIFI_STORAGE"
 
@@ -107,6 +110,12 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     ;(await removeStorage(session)).forEach(out)
     return true
   }
+  if (action === "undo-port16" && mode === "apply") {
+    assertKnownVersion(info)
+    ;(await undoPort16(session, targets)).forEach(out)
+    return true
+  }
+  const undoFile = env[UNDO_ENV]
 
   const plan = buildPlan(observed, targets, { cabled: linksCabled(env) })
   out(`Network application ${info.version}`)
@@ -127,6 +136,10 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     out("REFUSED: a network check failed, so nothing was changed.")
     return false
   }
+  if (plan.portSteps.length > 0 && undoFile === undefined) {
+    out(`REFUSED: a port step needs ${UNDO_ENV}, the file the undo record is saved to, so nothing was changed.`)
+    return false
+  }
   ;(await applyNetworkSteps(session, plan, observed)).forEach(out)
 
   const gate = portPhaseGate(plan)
@@ -135,7 +148,7 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     if (plan.portSteps.length === 0 && plan.portChecks.length > 0) {
       out("Ports already assigned.")
     } else if (plan.portSteps.length > 0) {
-      ;(await applyPortSteps(session, plan)).forEach(out)
+      ;(await applyPortSteps(session, plan, undoFile)).forEach(out)
     }
   } else if (plan.portsHeld.length === 0) {
     return false

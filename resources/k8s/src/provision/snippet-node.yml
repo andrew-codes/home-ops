@@ -1,0 +1,24 @@
+---
+# Writes k8s-main's cloud-init snippet on the node that takes the VM (pve-node-2), and nothing
+# else: no template, no VM, no state check. The snippet is the one pve-prepare.yml writes on
+# pve-next, so the move's check that it is on the target finds the same file. Logs in as root
+# with the operator's key, as the other pve-node-2 playbooks do: a node of its own has no admin
+# user and no sudo. See tasks/snippet.yml.
+- name: Write the k8s-main snippet on the node
+  hosts: all
+  become: false
+  gather_facts: false
+  connection: ssh
+  remote_user: root
+
+  vars:
+    snippet_storage: local
+    # As in pve-prepare.yml: the storage's own path, with the snippets directory created here.
+    snippet_dir: "{{ (snippet_storage_config.stdout | from_json)['path'] | default('/var/lib/vz') }}/snippets"
+    # Overridable so the tests can run the play as an unprivileged user.
+    snippet_owner: root
+    snippet_group: root
+
+  tasks:
+    - name: Write the k8s-main snippet on the node
+      ansible.builtin.import_tasks: tasks/snippet.yml

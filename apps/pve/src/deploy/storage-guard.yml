@@ -1,9 +1,9 @@
 ---
-# Installs the storage port guard on pve-next, and nothing else: the network, storage
-# bridge, GPU, metrics and backup steps are not run. Same login as observability.yml
-# (the admin user with the operator's SSH key, then sudo). Ends by printing whether the
-# guard runs and power saving is off. See tasks/storage-guard.yml and README.md.
-- name: Install the storage port guard on pve-next
+# Installs the storage port guard on pve-next, and nothing else: the network, storage bridge,
+# GPU, metrics and backup steps are not run. pve-next logs in as the admin user (observability.yml's
+# login, then sudo). Ends by printing whether the guard runs and power saving is off.
+# See tasks/storage-guard.yml and README.md.
+- name: Install the storage port guard on the selected Proxmox node
   hosts: all
   become: yes
   become_method: ansible.builtin.sudo
