@@ -1,0 +1,119 @@
+#!/usr/bin/python3
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+TITLE = 'pihole-phone-ssh'
+FORCED_COMMAND = '/usr/bin/systemctl is-active --quiet pihole-FTL'
+APPEND = '''umask 077; mkdir -p "$HOME/.ssh" || exit 1
+f="$HOME/.ssh/authorized_keys"; touch "$f" || exit 1
+IFS= read -r line || exit 1
+if grep -Fqx -- "$line" "$f"; then exit 0; else r=$?; [ "$r" -eq 1 ] || exit "$r"; fi
+printf '\\n%s\\n' "$line" >> "$f"'''
+VERIFY = 'IFS= read -r line && grep -Fqx -- "$line" "$HOME/.ssh/authorized_keys"'
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--admin-public-key', required=True)
+    parser.add_argument('--receipt', required=True)
+    args = parser.parse_args()
+    if not Path(args.receipt).is_absolute() or not Path(args.admin_public_key).is_absolute():
+        return 2
+    try:
+        fd = os.open(args.receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    except OSError:
+        return 2
+    stage = 'START'
+    code = 1
+    env = {k: v for k, v in os.environ.items() if k in ('HOME', 'PATH', 'USER', 'LOGNAME', 'LANG', 'TMPDIR', 'TZ', 'SSH_AUTH_SOCK')}
+    env['OP_CACHE'] = 'false'
+    try:
+        stage = 'AUTH_ROUTE'
+        if os.environ.get('OP_SERVICE_ACCOUNT_TOKEN'):
+            raise ValueError()
+        def run(command, **kwargs):
+            return subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  timeout=90, check=True, **kwargs).stdout
+        def op(*words):
+            return run(['/opt/homebrew/bin/op', *words])
+        def key_parts(value):
+            parts = value.strip().split()
+            algorithms = ('ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256',
+                          'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521')
+            if len(parts) < 2 or parts[0] not in algorithms or not re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', parts[1]):
+                raise ValueError()
+            return parts[:2]
+        stage = 'INPUTS'
+        host = str(ipaddress.ip_address(op('read', 'op://home-ops/pihole/ip').decode().strip()))
+        admin_key = key_parts(Path(args.admin_public_key).read_text())
+        configured = op('read', 'op://home-ops/dev-ssh-key/public').decode().splitlines()
+        if admin_key not in [key_parts(line) for line in configured if line.strip()]:
+            raise ValueError()
+        listing = json.loads(op('item', 'list', '--vault', 'home-ops', '--format=json'))
+        if not isinstance(listing, list) or any(item.get('title') == TITLE for item in listing):
+            raise ValueError()
+        stage = 'HOST_KEY'
+        known = str(Path(env['HOME']) / '.ssh/known_hosts')
+        entries = run(['/usr/bin/ssh-keygen', '-F', host, '-f', known]).decode().splitlines()
+        host_keys = set()
+        for line in entries:
+            parts = line.split()
+            if len(parts) >= 3 and parts[1] == 'ssh-ed25519':
+                host_keys.add(tuple(key_parts(' '.join(parts[1:3]))))
+        if len(host_keys) != 1:
+            raise ValueError()
+        host_key = next(iter(host_keys))
+        config = run(['/usr/bin/ssh', '-G', f'root@{host}']).decode().splitlines()
+        agents = [line.split(None, 1)[1] for line in config if line.startswith('identityagent ')]
+        agent = agents[0] if agents else env.get('SSH_AUTH_SOCK', '')
+        if agent == 'SSH_AUTH_SOCK':
+            agent = env.get('SSH_AUTH_SOCK', '')
+        elif agent.startswith('$'):
+            agent = env.get(agent[1:], '')
+        agent = os.path.expanduser(agent)
+        if not os.path.isabs(agent):
+            raise ValueError()
+        env['SSH_AUTH_SOCK'] = agent
+        stage = 'ADMIN_SIGN'
+        run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', args.admin_public_key, '-n', 'home-ops'],
+            input=b'home-ops pihole bootstrap\n')
+        with tempfile.TemporaryDirectory(prefix='hop-setup-', dir='/tmp') as temp:
+            pin = Path(temp) / 'known_hosts'
+            pin.write_text(f'{host} {host_key[0]} {host_key[1]}\n')
+            ssh = ['/usr/bin/ssh', '-F', '/dev/null', '-i', args.admin_public_key,
+                   '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
+                   '-o', 'StrictHostKeyChecking=yes', '-o', f'UserKnownHostsFile={pin}',
+                   '-o', f'IdentityAgent={agent}', f'root@{host}']
+            stage = 'ADMIN_LOGIN'
+            run(ssh + ['true'])
+            stage = 'ITEM_CREATE'
+            op('item', 'create', '--vault', 'home-ops', '--category', 'SSH Key', '--title', TITLE,
+               '--ssh-generate-key', 'ed25519', f'host-key[text]={host_key[0]} {host_key[1]}')
+            public = key_parts(op('read', f'op://home-ops/{TITLE}/public key').decode())
+            if public[0] != 'ssh-ed25519':
+                raise ValueError()
+            line = f'restrict,command="{FORCED_COMMAND}" {public[0]} {public[1]}\n'.encode()
+            stage = 'KEY_INSTALL'
+            run(ssh + [APPEND], input=line)
+            stage = 'KEY_VERIFY'
+            run(ssh + [VERIFY], input=line)
+        stage = 'OK'
+        code = 0
+    except Exception:
+        code = 1
+    finally:
+        with os.fdopen(fd, 'w') as receipt:
+            receipt.write(f'TARGET=pihole-1-ssh-setup\nSTAGE={stage}\nEXIT={code}\n')
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

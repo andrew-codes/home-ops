@@ -3,6 +3,13 @@
   "sourceRoot": "{projectRoot}/src",
   "projectType": "application",
   "targets": {
+    "phone-status": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "python3 scripts/phone-status.py",
+        "cwd": "{projectRoot}"
+      }
+    },
     "clean/provision": {
       "executor": "nx:run-commands",
       "options": {
