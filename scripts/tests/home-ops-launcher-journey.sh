@@ -12,7 +12,10 @@ cp scripts/bin/with-home-ops-secrets "$w/scripts/bin/"
 printf '%s\n' '{"name":"phone-status-check","private":true,"packageManager":"yarn@4.17.0","dependencies":{"nx":"24.1.1"}}' > "$w/package.json"
 printf '%s\n' '{"nxCloudId":null}' > "$w/nx.json"
 printf '%s\n' 'nodeLinker: node-modules' 'enableGlobalCache: false' > "$w/.yarnrc.yml"
-docker run --rm -v "$w:/workspace" -w /workspace node:26.15.1-bookworm node .yarn/releases/yarn-4.17.0.cjs install
+# The containers write as root. In a mounted folder those files would outlive the run, because only root can remove them.
+workspace="$(docker volume create)"
+docker run --rm -v "$w:/source:ro" -v "$workspace:/workspace" -w /workspace node:26.15.1-bookworm \
+  sh -c 'cp -R /source/. . && exec node .yarn/releases/yarn-4.17.0.cjs install'
 cat > "$w/run.sh" <<'INNER'
 #!/bin/sh
 set -eu
@@ -81,7 +84,7 @@ cat /workspace/receipt
 INNER
 chmod +x "$w/run.sh"
 for ((round=1; round<=${REPEAT:-1}; round++)); do
-  docker run --rm --network none -v "$w:/workspace" -w /workspace node:26.15.1-bookworm sh /workspace/run.sh
+  docker run --rm --network none -v "$w/run.sh:/run.sh:ro" -v "$workspace:/workspace" -w /workspace node:26.15.1-bookworm sh /run.sh
   printf 'Journey round %s passed\n' "$round"
 done
 printf 'Real Yarn 4.17.0 and Nx 24.1.1 ran under Node 26.15.1 in a disposable Linux workspace.\n'
