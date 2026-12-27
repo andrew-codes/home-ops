@@ -125,7 +125,7 @@ A few new connections close together stop the MacBook Pro reaching the VM for at
 probably the router's doing. So `deploy`, `refresh`, `probe` and `verify` each use one shared SSH
 connection, made under the host key check, and together open at most three new ones in any two
 minutes, also after a lost connection or a reboot
-([`scripts/connection_limit.py`](scripts/connection_limit.py)). A fourth waits until it is allowed,
+([`scripts/connection_limit.py`](scripts/connection_limit.py)). A fourth waits until it is allowed, and the target says so,
 so a target can stand still for two minutes, and fails if other runs leave it no turn in three.
 The count is kept in `~/.ssh/windows-ci-connections`.
 `provision` and your own `ssh` are not counted: wait two minutes after them. A command that a lost

@@ -1,3 +1,5 @@
+import { logger } from "@ha/logger"
+import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { withSshSession } from "../../k8s-ci/scripts/ssh-session"
@@ -14,19 +16,35 @@ const withGuestSession = <T>(
   run: (vars: Record<string, string>) => Promise<T>,
 ): Promise<T> => {
   const log = path.join(os.homedir(), ".ssh", "windows-ci-connections")
-  // Ansible splits these as a shell would. No single quote: runPlaybook quotes the
-  // extra vars with them.
-  const limit = `-o ProxyUseFdpass=yes -o "ProxyCommand=python3 \\"${connectionLimit}\\" \\"${log}\\" %h %p"`
-  return withSshSession((ssh) =>
-    run({
-      ...ssh,
-      ansible_ssh_extra_args: limit,
-      ansible_sftp_extra_args: limit,
-      ansible_scp_extra_args: limit,
-      connection_limit: connectionLimit,
-      connection_log: log,
-    }),
-  )
+  return withSshSession(async (ssh) => {
+    // In the session's own folder, so another run's notices stay out.
+    const notices = path.join(path.dirname(ssh.ssh_control_path), "notices")
+    // Ansible splits these as a shell would. No single quote: runPlaybook quotes the
+    // extra vars with them.
+    const limit = `-o ProxyUseFdpass=yes -o "ProxyCommand=python3 \\"${connectionLimit}\\" \\"${log}\\" %h %p \\"${notices}\\""`
+    let shown = 0
+    const show = () => {
+      if (!fs.existsSync(notices)) return
+      const lines = fs.readFileSync(notices, "utf8").split("\n").slice(0, -1)
+      lines.slice(shown).forEach((line) => logger.info(line))
+      shown = lines.length
+    }
+    const timer = setInterval(show, 1000)
+    try {
+      return await run({
+        ...ssh,
+        ansible_ssh_extra_args: limit,
+        ansible_sftp_extra_args: limit,
+        ansible_scp_extra_args: limit,
+        connection_limit: connectionLimit,
+        connection_log: log,
+        connection_notices: notices,
+      })
+    } finally {
+      clearInterval(timer)
+      show()
+    }
+  })
 }
 
 export { withGuestSession }

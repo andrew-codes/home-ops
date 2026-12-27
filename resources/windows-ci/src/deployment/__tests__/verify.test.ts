@@ -110,6 +110,7 @@ describeWithPwsh("verify.yml", () => {
       "../../../scripts/connection_limit.py",
     ),
     connection_log: path.join(temporaryDirectory(), "connections"),
+    connection_notices: path.join(temporaryDirectory(), "notices"),
   })
   const listening = () => ({
     ...limit(),

@@ -191,7 +191,13 @@ test("connects nothing when the log cannot be read", () => {
 
   const done = spawnSync(
     "python3",
-    [path.join(scripts, "connection_limit.py"), log, "127.0.0.1", "1"],
+    [
+      path.join(scripts, "connection_limit.py"),
+      log,
+      "127.0.0.1",
+      "1",
+      `${log}.notices`,
+    ],
     { encoding: "utf8" },
   )
 
@@ -208,7 +214,7 @@ test("a check asks again while the guest starts, each try counted", () => {
 import json, subprocess, sys, time, socket
 script, log = sys.argv[1], sys.argv[2]
 def check(port):
-    return subprocess.Popen([sys.executable, script, log, "127.0.0.1", str(port), "--check"],
+    return subprocess.Popen([sys.executable, script, log, "127.0.0.1", str(port), log + ".notices", "--check"],
                             stderr=subprocess.DEVNULL)
 free = socket.create_server(("127.0.0.1", 0))
 port = free.getsockname()[1]
@@ -237,7 +243,7 @@ import json, subprocess, sys, time, socket
 script, log = sys.argv[1], sys.argv[2]
 server = socket.create_server(("127.0.0.1", 0), backlog=16)
 port = str(server.getsockname()[1])
-runs = [subprocess.Popen([sys.executable, script, log, "127.0.0.1", port, "--check"],
+runs = [subprocess.Popen([sys.executable, script, log, "127.0.0.1", port, log + ".notices", "--check"],
                          stderr=subprocess.DEVNULL) for _ in range(8)]
 end = time.monotonic() + 10
 while time.monotonic() < end and sum(run.poll() is not None for run in runs) < 3:

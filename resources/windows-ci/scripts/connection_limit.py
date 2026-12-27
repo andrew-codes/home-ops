@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Waits for a slot, then connects to the Windows CI guest.
 
-    connection_limit.py <log> <host> <port>          ssh's ProxyCommand, with ProxyUseFdpass
-    connection_limit.py <log> <host> <port> --check  exit 0 when the port answers, 69 when not
+    connection_limit.py <log> <host> <port> <notices>          ssh's ProxyCommand, with ProxyUseFdpass
+    connection_limit.py <log> <host> <port> <notices> --check  exit 0 when the port answers, 69 when not
+
+What the operator has to know, such as a wait, is also added to <notices>, which
+guest-session.ts shows: ssh discards a ProxyCommand's stderr while it keeps a connection open
+(ControlPersist), and Ansible holds a task's output until it ends.
 
 Any other status is a fault here, not an answer about the guest.
 
@@ -65,7 +69,7 @@ def locked(lock, give_up, clock, sleep):
     return False
 
 
-def dial_within_limit(log, dial, clock=monotonic, sleep=time.sleep):
+def dial_within_limit(log, dial, clock=monotonic, sleep=time.sleep, say=lambda message: None):
     """Calls `dial` once that leaves LIMIT or fewer connections in any WINDOW, and returns its result.
 
     Returns None, having dialed nothing, when that does not come within DEADLINE. Any error
@@ -90,7 +94,7 @@ def dial_within_limit(log, dial, clock=monotonic, sleep=time.sleep):
             free = min(recent) + WINDOW
             if free >= give_up:
                 return None
-            print("Waiting for a free slot to connect to the guest.", file=sys.stderr, flush=True)
+            say(f"Waiting {free - now:.0f} s for a free slot to connect to the guest.")
             # Just past it: a connection exactly WINDOW old still counts.
             sleep(free - now + 0.1)
         write(log, recent + [PENDING])
@@ -102,8 +106,13 @@ def dial_within_limit(log, dial, clock=monotonic, sleep=time.sleep):
 
 
 def main(arguments):
-    log, host, port = arguments[:3]
-    check = arguments[3:] == ["--check"]
+    log, host, port, notices = arguments[:4]
+    check = arguments[4:] == ["--check"]
+
+    def say(message):
+        print(message, file=sys.stderr, flush=True)
+        with open(notices, "a") as file:
+            file.write(f"{message}\n")
 
     def dial():
         try:
@@ -114,12 +123,13 @@ def main(arguments):
 
     # A check asks again, as the guest may still be starting. Each try is a connection.
     for retry_at in [monotonic() + GRACE, None] if check else [None]:
-        result = dial_within_limit(log, dial)
+        try:
+            result = dial_within_limit(log, dial, say=say)
+        except Exception as error:
+            say(f"Could not count the connection, so none was made: {error}")
+            raise
         if result is None:
-            print(
-                "No free slot: other runs keep connecting to the guest. Try again in a few minutes.",
-                file=sys.stderr,
-            )
+            say("No free slot: other runs keep connecting to the guest. Try again in a few minutes.")
             return NO_SLOT
         if isinstance(result, socket.socket):
             break

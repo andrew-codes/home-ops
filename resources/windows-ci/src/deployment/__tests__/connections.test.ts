@@ -7,6 +7,7 @@
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
 import {
   ChildProcess,
   execFileSync,
@@ -354,7 +355,7 @@ const stop = async (server: ChildProcess) => {
         "- ansible.builtin.set_fact:",
         "    closed: >-",
         "      {{ lookup('ansible.builtin.pipe', 'for socket in \"' ~ (ssh_control_path | dirname) ~ '\"/*;",
-        '      do ssh -S "$socket" -O exit guest; done 2>&1\') }}',
+        '      do [ ! -S "$socket" ] || ssh -S "$socket" -O exit guest; done 2>&1\') }}',
         "",
       ].join("\n"),
     )
@@ -367,6 +368,10 @@ const stop = async (server: ChildProcess) => {
 
     expect(run).toMatchObject({ status: 0 })
     expect(server.connections()).toBe(3)
+    // ssh and Ansible show the operator nothing of the wait, so the script does.
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.stringMatching(/^Waiting \d+ s for a free slot/),
+    )
     expect(Date.now() - began).toBeGreaterThan(19_000)
   }, 120_000)
 
@@ -429,7 +434,7 @@ const stop = async (server: ChildProcess) => {
       run = server.play(play, {
         ...vars,
         // The connection ends with the guest, as at a reboot.
-        reboot: `for socket in "${path.dirname(String(vars.ssh_control_path))}"/*; do ssh -S "$socket" -O exit guest; done 2>&1; ${server.reboot(10)}`,
+        reboot: `for socket in "${path.dirname(String(vars.ssh_control_path))}"/*; do [ ! -S "$socket" ] || ssh -S "$socket" -O exit guest; done 2>&1; ${server.reboot(10)}`,
       })
     })
 

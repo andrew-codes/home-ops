@@ -16,7 +16,7 @@
         ssh_port: >-
           {{ lookup('ansible.builtin.pipe',
              (['python3', connection_limit, connection_log, inventory_hostname, ansible_port | default(22) | string,
-               '--check'] | map('quote') | join(' ')) ~ ' >&2; echo $?') | int }}
+               connection_notices, '--check'] | map('quote') | join(' ')) ~ ' >&2; echo $?') | int }}
 
     # 69: no answer. Anything else is not an answer about the VM, such as no free slot.
     - name: Require an answer about the port
