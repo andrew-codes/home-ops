@@ -20,7 +20,7 @@
     "--host-identity",
     "--host-known-hosts"
   ],
-  "authorization": "The router read is allowed only when the captain approves this one phone run.",
+  "authorization": "The reviewed router-read route must first be authorized under the current UniFi project rule, and the captain must separately approve this one phone run.",
   "effects": [
     "Read the router configuration and make bounded TCP connection attempts",
     "Create and delete one CI runner-template probe pod",

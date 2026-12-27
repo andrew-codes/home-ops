@@ -1,6 +1,6 @@
 # Phone-approved CI isolation job
 
-This job reads the router and runs the existing runner and host isolation checks. It is not available until the reviewed home-ops job launcher includes its entry and both machine keys are installed. The router read is allowed only when the captain approves this one phone run. The job never changes `C4_RUNNER_LINUX`.
+This job reads the router and runs the existing runner and host isolation checks. It is not available until the reviewed home-ops job launcher includes its entry and both machine keys are installed. The reviewed router-read route must first be authorized under the current UniFi project rule. The captain must also approve this one phone run. The job never changes `C4_RUNNER_LINUX`.
 
 [`job-entry.json`](job-entry.json) is the proposed entry for the reviewed list. Its SSH key names are logical machine names, not vault item IDs. The key setup and launcher own the final item IDs and must load both keys into one private, short-lived agent. The launcher removes the service token from the job environment, passes only those six fields on standard input, and supplies the agent socket, the retained router pin file and an evidence directory as arguments. No password or private key belongs in an argument, output or file.
 
