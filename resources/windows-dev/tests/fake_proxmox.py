@@ -4,8 +4,8 @@
 id has a folder of its own under STUB_ROOT: `calls.jsonl` records each call, `temp` is the
 guest's C:\\Windows\\Temp, and `plan.json` says what goes wrong. What the agent is asked to run
 runs for real in PowerShell; only the payload of enable-ssh.ps1 is replaced, by the plan's
-`script`, the clock the wrapper reads stands still, and two network commands are functions,
-because the real ones need Windows.
+`script`, the clock the wrapper reads stands still at first, and two network commands are
+functions, because the real ones need Windows.
 
 plan.json:
   ping_rc  exit code of `qm guest cmd <id> ping`
@@ -39,11 +39,14 @@ function Get-NetConnectionProfile { [pscustomobject]@{ InterfaceAlias = 'Etherne
 
 # A copy that waits for the lock gives up at a deadline. How long another copy holds the lock depends
 # on how fast this computer runs PowerShell, so on a running clock a slow computer decides the result.
-GUEST_CLOCK = "$now = Get-Date; function Get-Date { $now }\n"
-
-# Seconds until a copy that does not end is stopped. While the guest's clock stands still, a copy waits
-# forever for a lock it can never open. It is long, because a copy that is only slow must not reach it.
-GUEST_LIMIT = 300
+# The clock runs again after 300 seconds, so a copy that can never open the lock still gives up.
+GUEST_CLOCK = """
+$began = Get-Date
+function Get-Date {
+  $now = Microsoft.PowerShell.Utility\\Get-Date
+  if ($now -lt $began.AddSeconds(300)) { $began } else { $now }
+}
+"""
 
 
 def install(bin_dir):
@@ -69,16 +72,6 @@ def in_guest_temp(text, temp, script):
     text, count = PAYLOAD.subn(lambda m: m[1] + base64.b64encode(script.encode()).decode() + m[3], text)
     assert count == 1, "the wrapper carries enable-ssh.ps1 once"
     return text.replace(GUEST_TEMP, f"{temp}/")
-
-
-def run_in_guest(done, *command):
-    """Runs one start to its end and marks it done, because the reads wait for that mark."""
-    try:
-        subprocess.run(command, timeout=GUEST_LIMIT)
-    except subprocess.TimeoutExpired:
-        pathlib.Path(done).with_suffix(".stopped").touch()
-    finally:
-        pathlib.Path(done).touch()
 
 
 def no_answer(command):
@@ -113,8 +106,10 @@ def main(name, argv):
             wrapper.write_text(GUEST_CLOCK + in_guest_temp(stdin, temp, plan.get("script", "exit 0")))
             done = vm / f"start-{number}.done"
             (vm / f"start-{number}.running").touch()
+            # The comment names the run's folder, so that leftovers.py finds PowerShell when the run is killed.
+            command = f"{argv[-1]} # {wrapper}"
             subprocess.Popen(
-                [sys.executable, __file__, "guest", str(done), shutil.which("pwsh"), "-NoProfile", "-Command", argv[-1]],
+                ["sh", "-c", '"$@"; touch "$0"', str(done), shutil.which("pwsh"), "-NoProfile", "-Command", command],
                 stdin=wrapper.open(),
                 stdout=subprocess.DEVNULL,
                 stderr=(vm / f"start-{number}.err").open("w"),
@@ -141,9 +136,6 @@ def main(name, argv):
     # PowerShell starts.
     while any(not mark.with_suffix(".done").exists() for mark in vm.glob("start-*.running")):
         time.sleep(0.05)
-    stopped = sorted(mark.stem for mark in vm.glob("start-*.stopped"))
-    if stopped:
-        sys.exit(f"The stand-in guest stopped {', '.join(stopped)}, still running after {GUEST_LIMIT} seconds.")
     result = pathlib.Path(argv[argv.index("--file") + 1].replace(GUEST_TEMP, f"{temp}/"))
     if not result.exists():
         sys.exit("Agent error: failed to open file: The system cannot find the file specified.")
@@ -152,4 +144,4 @@ def main(name, argv):
 
 
 if __name__ == "__main__":
-    run_in_guest(*sys.argv[2:]) if sys.argv[1] == "guest" else main(sys.argv[1], sys.argv[2:])
+    main(sys.argv[1], sys.argv[2:])
