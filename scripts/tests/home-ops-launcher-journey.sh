@@ -13,7 +13,8 @@ printf '%s\n' '{"name":"phone-status-check","private":true,"packageManager":"yar
 printf '%s\n' '{"nxCloudId":null}' > "$w/nx.json"
 printf '%s\n' 'nodeLinker: node-modules' 'enableGlobalCache: false' > "$w/.yarnrc.yml"
 # The containers write as root. In a mounted folder those files would outlive the run, because only root can remove them.
-workspace="$(docker volume create)"
+# The label puts the run's folder on the command line, by which the next run finds this client if the run is killed here.
+workspace="$(docker volume create --label "home-ops.test-folder=$HOME_OPS_TEST_FOLDER")"
 docker run --rm -v "$w:/source:ro" -v "$workspace:/workspace" -w /workspace node:26.15.1-bookworm \
   sh -c 'cp -R /source/. . && exec node .yarn/releases/yarn-4.17.0.cjs install'
 cat > "$w/run.sh" <<'INNER'
