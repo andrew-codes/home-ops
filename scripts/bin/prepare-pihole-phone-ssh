@@ -112,7 +112,7 @@ def main():
                                      f'op://home-ops/{TITLE}/private key?ssh-format=openssh'],
                                     env=token_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     timeout=90, check=True)
-            if not result.stdout:
+            if not result.stdout.strip():
                 raise ValueError()
             del result, token_env, token
             line = f'restrict,command="{FORCED_COMMAND}" {public[0]} {public[1]}\n'.encode()
