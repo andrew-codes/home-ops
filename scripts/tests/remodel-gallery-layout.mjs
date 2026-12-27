@@ -43,12 +43,21 @@ const chrome = spawn(
     "--headless",
     "--remote-debugging-pipe",
     "--no-first-run",
+    // Leaves out Chrome's routine errors, which every run has, so that a fatal one stands out.
+    "--log-level=3",
     `--user-data-dir=${profile}`,
     // Keeps the run off the network: the video's player and thumbnail are on Cloudflare Stream.
     "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
     "about:blank",
   ],
-  { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], timeout: 120_000 },
+  {
+    // Chrome binds a socket in its temporary folder and aborts when the path is over 107
+    // characters. Relative to the folder it runs in, the path fits under a TMPDIR of any length.
+    cwd: tmpdir(),
+    env: { ...process.env, TMPDIR: "." },
+    stdio: ["ignore", "ignore", "inherit", "pipe", "pipe"],
+    timeout: 120_000,
+  },
 )
 const exited = new Promise((resolve) => chrome.on("exit", resolve))
 const pending = new Map()
