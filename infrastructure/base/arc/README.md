@@ -6,7 +6,7 @@ The CI VM is planned for the new 128 GB, 16-core Proxmox node: 12 vCPUs at half 
 
 ## Deployment and secrets
 
-Flux on the CI VM reads `clusters/ci` from the public `default-oci` artifact. It installs sealed-secrets and ARC 0.15.1. The cluster generates its own sealing key. After the cluster starts, save its public certificate as `resources/sealed-secrets/keys/ci.pub`; do not copy the production private key.
+Flux on the CI VM reads `clusters/ci` from the public `default-oci` artifact. It installs sealed-secrets and ARC 0.15.1. The cluster generates its own sealing key. After the cluster starts, run `yarn nx run resource-sealed-secrets:provision --env=ci` to save its public certificate as `resources/sealed-secrets/keys/ci.pub`; do not copy the production private key.
 
 Once the CI key exists, use `OP_VAULT=home-ops yarn nx g @ha/secrets:seal ci --secret=arc-github-app`. Commit the resulting seal and the updated `infrastructure/ci/arc/kustomization.yaml`. The production generator excludes the App; the CI generator selects only the App. The listener cannot sign in until the App seal exists and is unsealed. Do not switch `C4_RUNNER_LINUX` until the network probe passes.
 
