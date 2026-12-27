@@ -350,13 +350,13 @@ a network scan.
 
 The setup sends a signing request for the selected admin identity before SSH.
 It pins the trusted host key and checks the existing admin login. Unless an
-earlier run left the item, it then creates an SSH Key item named `pihole-phone-ssh` in `home-ops` and saves the verified
-host key in its `host-key` field. Before installation, it uses the service token
-in an isolated 1Password CLI session to read the item's private-key field without
-printing or saving it. This read proves the item is visible to the token. A
-failed or empty read stops before installing anything on Pi-hole 1; the new item
-remains for inspection. Only after a successful read does it install the new
-public key:
+earlier run left the item, it then creates an SSH Key item named
+`pihole-phone-ssh` in `home-ops` and saves the verified host key in its
+`host-key` field. Before installation, it uses the service token in an isolated
+1Password CLI session to read the item's private-key field without printing or
+saving it. This read proves the item is visible to the token. A failed or empty
+read stops before installing anything on Pi-hole 1; the item remains for the
+next run. Only after a successful read does it install the new public key:
 
 ```text
 restrict,command="/usr/bin/systemctl is-active --quiet pihole-FTL" ssh-ed25519 <public-key-data>
