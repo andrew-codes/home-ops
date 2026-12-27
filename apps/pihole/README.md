@@ -305,10 +305,32 @@ After the SSH setup below, start the launcher through Infinitary Secrets with
 Pass an absolute path in the task evidence directory for a new receipt:
 
 ```sh
-scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-receipt-path> --node <absolute-node-26.15.1-path>
+scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-receipt-path>
 ```
 
-Prepare Node 26.15.1 before starting the protected run. The launcher checks its version.
+The command takes no program as an argument. A one-time approval gives the
+launcher a read-only copy of every file an argument names, and a copied program
+cannot run. The launcher finds what it runs at these locations instead, never on
+`PATH`:
+
+| Program                                         | Location                                     |
+| ----------------------------------------------- | -------------------------------------------- |
+| Node 26.15.1                                    | `~/.volta/tools/image/node/26.15.1/bin/node` |
+| `git`, `python3`, `ssh`, `ssh-add`, `ssh-agent` | `/usr/bin`                                   |
+| `op`                                            | `/opt/homebrew/bin/op`                       |
+
+Each one, and the folder holding it, must belong to root or you and must not be
+writable by group or others. A link must stay under `/usr` or `/opt/homebrew`,
+and Node must not be a link. The Nx target searches only Node's folder,
+`/usr/bin` and `/bin`.
+
+Put Node 26.15.1 in place once, before the first protected run. This downloads it
+and leaves your default Node version as it is:
+
+```sh
+volta fetch node@26.15.1
+```
+
 The receipt contains only the target, revision, stage and exit result. It is an
 unsigned log written by the same user, not proof against tampering. Infinitary
 records the approval and use separately. The locked-app proof matches the two

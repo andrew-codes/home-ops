@@ -1,9 +1,11 @@
 #!/bin/sh
 set -eu
-mkdir -p /opt/homebrew/bin /fixture/bin
+node=/root/.volta/tools/image/node/26.15.1/bin/node
+mkdir -p /opt/homebrew/bin /fixture/bin "$(dirname "$node")"
 ssh-keygen -q -t ed25519 -N '' -f /fixture/test-key
 ssh-keygen -q -t ed25519 -N '' -f /fixture/other-key
-cat > /fixture/bin/git <<'EOF'
+rm /usr/bin/git
+cat > /usr/bin/git <<'EOF'
 #!/bin/sh
 [ -z "${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 9
 case "$1 $2" in
@@ -13,13 +15,14 @@ case "$1 $2" in
 *) exit 1;;
 esac
 EOF
-cat > /fixture/bin/node <<'EOF'
+cat > "$node" <<'EOF'
 #!/bin/sh
 [ -z "${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 9
 if [ "${1:-}" = --version ]; then if [ -e /fixture/bad-node ]; then echo v26.13.1; else echo v26.15.1; fi; exit 0; fi
 [ -S "$SSH_AUTH_SOCK" ] && [ "${OP_VAULT:-}" = home-ops ] && [ "${NX_DAEMON:-}" = false ] || exit 1
 [ "${NX_LOAD_DOT_ENV_FILES:-}" = false ] && [ "${YARN_INJECT_ENVIRONMENT_FILES:-}" = /dev/null ] || exit 1
 printf '%s\n' "$SSH_AGENT_PID" > /fixture/agent-pid
+printf '%s\n' "$PATH" > /fixture/child-path
 printf '%s\n' invoked > /fixture/child-ran
 EOF
 cat > /opt/homebrew/bin/op <<'EOF'
@@ -34,7 +37,50 @@ case "$*" in
 *) exit 1;;
 esac
 EOF
-chmod +x /fixture/bin/git /fixture/bin/node /opt/homebrew/bin/op
+chmod 755 /usr/bin/git "$node" /opt/homebrew/bin/op
+# HOO-1132: the documented command starts under a one-time approval and under a task approval.
+revision=0123456789012345678901234567890123456789
+printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
+# What Infinitary 0.8.22 does for a one-time approval (src/core/secrets/recipient.ts): the script runs from a
+# private 0500 copy through its #! interpreter, and each argument naming a file becomes a private 0400 copy.
+one_time() {
+  rm -rf /fixture/private
+  mkdir -p /fixture/private/program
+  cp scripts/bin/with-home-ops-secrets /fixture/private/program/
+  chmod 500 /fixture/private/program/with-home-ops-secrets
+  count=$#
+  index=0
+  for arg; do
+    index=$((index + 1))
+    if [ -f "$arg" ]; then
+      mkdir "/fixture/private/$index"
+      cp "$arg" "/fixture/private/$index/"
+      arg="/fixture/private/$index/$(basename "$arg")"
+      chmod 400 "$arg"
+    fi
+    set -- "$@" "$arg"
+  done
+  shift "$count"
+  env -i HOME=/fixture TMPDIR=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+    /usr/bin/python3 -I /fixture/private/program/with-home-ops-secrets "$@"
+}
+in_place() {
+  env -i HOME=/fixture TMPDIR=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+    scripts/bin/with-home-ops-secrets "$@"
+}
+cd /source
+# A documented --node is filled in too, so a command that names a program again is tried as written.
+arguments="$(sed -n 's|^scripts/bin/with-home-ops-secrets \(--revision .*\)$|\1|p' apps/pihole/README.md |
+  sed -e "s|<full-commit-id>|$revision|" -e "s|<absolute-receipt-path>|/fixture/receipt|" -e "s|<absolute-node-26.15.1-path>|$node|")"
+case "$arguments" in ''|*'<'*) echo "unreadable documented command: $arguments"; exit 1;; esac
+for approval in one_time in_place; do
+  rm -f /fixture/receipt /fixture/child-ran
+  # The documented arguments are plain words and paths without spaces.
+  if ! $approval $arguments || ! grep -qx 'STAGE=OK' /fixture/receipt; then cat /fixture/receipt; exit 1; fi
+  [ "$(cat /fixture/child-ran)" = invoked ]
+  printf 'Documented command under %s: passed\n' "$approval"
+done
+rm /fixture/receipt /fixture/child-ran /fixture/item-reads /fixture/scope
 mkdir -p /fixture/injected
 cat > /fixture/injected/sitecustomize.py <<'EOF'
 from pathlib import Path
@@ -59,7 +105,7 @@ for root_matches in yes no; do
       if [ "$head_matches" = no ]; then printf '%040d\n' 1 > /fixture/git-head; fi
       if [ "$clean" = no ]; then : > /fixture/git-dirty; fi
       if env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin PYTHONPATH=/fixture/injected OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-        /source/scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /fixture/untrusted-receipt --node /fixture/bin/node; then exit 1; fi
+        /source/scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /fixture/untrusted-receipt; then exit 1; fi
       [ ! -e /fixture/untrusted-imported ]
       [ ! -e /fixture/startup-injected ]
       grep -qx 'STAGE=WORKTREE' /fixture/untrusted-receipt
@@ -75,7 +121,7 @@ printf '%s\n' /fixture/reviewed > /fixture/git-root
 printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
 cd /fixture/reviewed
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-  scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /fixture/reviewed-receipt --node /fixture/bin/node
+  scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /fixture/reviewed-receipt
 [ ! -e /fixture/untrusted-imported ]
 grep -qx 'STAGE=OK' /fixture/reviewed-receipt
 rm /fixture/git-root /fixture/child-ran /fixture/item-reads
@@ -84,7 +130,7 @@ cd /source
 printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
 revision=0123456789012345678901234567890123456789
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt --node /fixture/bin/node
+  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt
 [ "$(cat /fixture/child-ran)" = invoked ]
 if kill -0 "$(cat /fixture/agent-pid)" 2>/dev/null; then exit 1; fi
 [ "$(stat -c %a /fixture/receipt)" = 600 ]
@@ -96,18 +142,51 @@ if grep -q 'disposable-token-marker' /fixture/receipt; then exit 1; fi
 rm /fixture/child-ran /fixture/receipt /fixture/item-reads
 : > /fixture/bad-node
 if env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt --node /fixture/bin/node; then exit 1; fi
+  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt; then exit 1; fi
 [ ! -e /fixture/child-ran ]
 [ ! -e /fixture/item-reads ]
 if ! grep -qx 'STAGE=NODE_VERSION' /fixture/receipt; then cat /fixture/receipt; exit 1; fi
 grep -qx 'EXIT=1' /fixture/receipt
 rm /fixture/bad-node /fixture/receipt
 printf 'Unsupported Node version: reported before vault reads\n'
+# HOO-1132: programs come from fixed locations, checked, never from PATH. Each decoy on PATH records its use.
+for name in git node op python3 ssh-add ssh-agent; do
+  printf '#!/bin/sh\nprintf %%s\\\\n %s >> /fixture/path-used\nexit 1\n' "$name" > "/fixture/bin/$name"
+  chmod 755 "/fixture/bin/$name"
+done
+refused() { # <stage> <what is wrong>
+  rm -f /fixture/receipt
+  if env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+    scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt; then echo "accepted: $2"; exit 1; fi
+  [ ! -e /fixture/child-ran ] && [ ! -e /fixture/item-reads ] && [ ! -e /fixture/path-used ] || { echo "ran: $2"; exit 1; }
+  grep -qx "STAGE=$1" /fixture/receipt || { echo "$2"; cat /fixture/receipt; exit 1; }
+}
+for case in 'NODE_VERSION:/root/.volta/tools/image/node/26.15.1/bin/node' 'START:/usr/bin/git' 'START:/opt/homebrew/bin/op'; do
+  stage="${case%%:*}" program="${case#*:}"
+  install -D -m 755 "$program" /root/elsewhere/kept
+  chmod 775 "$program"; refused "$stage" "group-writable $program"; chmod 755 "$program"
+  chmod 757 "$program"; refused "$stage" "world-writable $program"; chmod 755 "$program"
+  chown nobody "$program"; refused "$stage" "foreign-owned $program"; chown root "$program"
+  chmod 775 "$(dirname "$program")"; refused "$stage" "group-writable folder of $program"; chmod 755 "$(dirname "$program")"
+  mv "$program" "$program.away"
+  refused "$stage" "missing $program"
+  # A sound program in a sound folder, so only where the link leads can refuse it.
+  ln -s /root/elsewhere/kept "$program"; refused "$stage" "$program leading elsewhere"; rm "$program"
+  mv "$program.away" "$program"
+  printf 'Refused at %s before any vault read: every unsafe state of %s\n' "$stage" "$program"
+done
+rm -r /root/elsewhere
+env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+  scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/ok-receipt
+[ ! -e /fixture/path-used ]
+[ "$(cat /fixture/child-path)" = "$(dirname "$node"):/usr/bin:/bin" ]
+rm -r /fixture/child-ran /fixture/item-reads /fixture/bin
+printf 'Programs on PATH: never used, and the target search path is fixed\n'
 for scope in '[{"name":"home-ops"},{"name":"agents"},{"name":"extra"}]' '[{"name":"home-ops"}]' '[{"name":"home-ops"},{"name":"home-ops"}]' '[null]' 'null'; do
   printf '%s\n' "$scope" > /fixture/scope
   rm -f /fixture/receipt
   if env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
-    scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt --node /fixture/bin/node; then exit 1; fi
+    scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt; then exit 1; fi
   [ ! -e /fixture/child-ran ]
   [ ! -e /fixture/item-reads ]
   grep -qx 'STAGE=VAULT_SCOPE' /fixture/receipt
