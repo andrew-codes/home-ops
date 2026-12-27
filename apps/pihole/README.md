@@ -341,20 +341,22 @@ scripts/bin/prepare-pihole-phone-ssh --admin-public-key <absolute-public-key-pat
 
 The setup reads the Pi-hole 1 address through the existing interactive
 1Password route, without passing the service token to it. It verifies that the
-selected admin key is in `dev-ssh-key/public` and that the new item does not
-already exist. It uses `ssh-keygen -F` to find exactly one trusted Ed25519 host
-key in the existing `known_hosts` file. It stops if the entry is missing,
-ambiguous or explicitly revoked. It does not accept a key from a network scan.
+selected admin key is in `dev-ssh-key/public`. A `pihole-phone-ssh` item that
+already exists is used only when an earlier run on the same Mac created it; see
+"Run the setup again" below. The setup uses `ssh-keygen -F` to find exactly one
+trusted Ed25519 host key in the existing `known_hosts` file. It stops if the
+entry is missing, ambiguous or explicitly revoked. It does not accept a key from
+a network scan.
 
 The setup sends a signing request for the selected admin identity before SSH.
-It pins the trusted host key and checks the existing admin login. It then creates
-an SSH Key item named `pihole-phone-ssh` in `home-ops` and saves the verified
-host key in its `host-key` field. Before installation, it uses the service token
-in an isolated 1Password CLI session to read the new private-key field without
-printing or saving it. This read proves the item is visible to the token. A
-failed or empty read stops before installing anything on Pi-hole 1; the new item
-remains for inspection. Only after a successful read does it install the new
-public key:
+It pins the trusted host key and checks the existing admin login. Unless an
+earlier run left the item, it then creates an SSH Key item named
+`pihole-phone-ssh` in `home-ops` and saves the verified host key in its
+`host-key` field. Before installation, it uses the service token in an isolated
+1Password CLI session to read the item's private-key field without printing or
+saving it. This read proves the item is visible to the token. A failed or empty
+read stops before installing anything on Pi-hole 1; the item remains for the
+next run. Only after a successful read does it install the new public key:
 
 ```text
 restrict,command="/usr/bin/systemctl is-active --quiet pihole-FTL" ssh-ed25519 <public-key-data>
@@ -362,9 +364,57 @@ restrict,command="/usr/bin/systemctl is-active --quiet pihole-FTL" ssh-ed25519 <
 
 The setup reads back that exact line. It does not deploy Pi-hole, alter DNS or
 add the key to another host. If any stage fails, stop and inspect the receipt
-before a new attempt. An item or key created before the failure can remain.
+before a new attempt.
 If the setup ends without a receipt, treat its outcome as unknown and do not retry.
 The later locked-app proof is separate from this setup.
+
+The receipt records `STAGE` and `CLASS`, never an address, name or secret:
+
+| `CLASS`                 | Meaning                                                    |
+| ----------------------- | ---------------------------------------------------------- |
+| `none`                  | the setup finished                                         |
+| `options-refused`       | OpenSSH rejected an option before connecting               |
+| `no-agent`              | nothing answers on the SSH agent socket                    |
+| `agent-refused`         | the agent declined to sign                                 |
+| `key-refused`           | the login or signing key was not accepted                  |
+| `host-key`              | the host key is missing or does not match                  |
+| `timeout`               | a command or connection timed out                          |
+| `unreachable`           | SSH could not connect                                      |
+| `remote-command-failed` | the login worked and the command on Pi-hole 1 failed       |
+| `command-failed`        | a 1Password or SSH command failed for another reason       |
+| `check-failed`          | one of the setup's own checks refused an input or a result |
+| `os-error`              | a program or file could not be opened                      |
+| `unexpected`            | anything else                                              |
+
+### Run the setup again
+
+A failure at `KEY_INSTALL` or `KEY_VERIFY` adds `LEFTOVER=possible` to the
+receipt: the phone key may be in root's `authorized_keys` on Pi-hole 1. The setup
+never removes a line there, because rewriting the file can lose a key that
+someone else is adding. Running the setup again uses the same item, does not add
+the line twice and reads it back.
+
+To remove the leftover instead, have the removal reviewed on its own before it
+runs. The undo is to delete only this line, where the public key is the second and
+third fields of `~/.ssh/pihole-phone-ssh.item`:
+
+```text
+restrict,command="/usr/bin/systemctl is-active --quiet pihole-FTL" ssh-ed25519 <public-key-data>
+```
+
+Delete it while nothing else is changing the file, then check that the line is
+gone and the admin login still works.
+
+A failure after `ITEM_CREATE` can leave the `pihole-phone-ssh` item. When the
+setup creates the item, it records the item ID and the public key that creation
+returned in `~/.ssh/pihole-phone-ssh.item`. The next run uses that item and does not
+create another. It stops at `INPUTS`, `ITEM_CHECK` or `PUBLIC_KEY_READ`, without
+changing anything, when the item and the record do not match. That includes an
+item with no complete record, and a recorded item that was renamed or removed.
+
+When it stops this way, do not delete or rename anything. Inspect the item and
+the record first, and have it confirmed which run made the item. Removing the
+item or the record needs its own approval.
 
 To roll back, remove only the dedicated authorized key and its 1Password item.
 If token exposure is suspected, revoke the service account. Ending an

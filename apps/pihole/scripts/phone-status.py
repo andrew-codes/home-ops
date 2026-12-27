@@ -17,8 +17,8 @@ def main():
             ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity,
              '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
              '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
-             '-o', f'UserKnownHostsFile={known_hosts}',
-             '-o', f'IdentityAgent={socket}', f'root@{host}',
+             '-o', f'UserKnownHostsFile="{known_hosts}"',
+             '-o', f'IdentityAgent="{socket}"', f'root@{host}',
              '/usr/bin/systemctl is-active --quiet pihole-FTL'],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
         )

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,54 @@ IFS= read -r line || exit 1
 if grep -Fqx -- "$line" "$f"; then exit 0; else r=$?; [ "$r" -eq 1 ] || exit "$r"; fi
 printf '\\n%s\\n' "$line" >> "$f"'''
 VERIFY = 'IFS= read -r line && grep -Fqx -- "$line" "$HOME/.ssh/authorized_keys"'
+
+# The receipt carries only these names, never a child's own words, which can hold addresses or secrets.
+SSH_FAILURES = (
+    ('options-refused', r'Bad configuration option|extra arguments at end of line|command-line(:)? line \d+:'),
+    ('host-key', r'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED'),
+    ('agent-refused', r'agent refused operation'),
+    ('key-refused', r'Permission denied \(|No private key found for public key'),
+    ('timeout', r'timed out'),
+    ('unreachable', r'ssh: connect to host'),
+)
+
+
+def agent_class(path, answering):
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(5)
+            client.connect(path)
+    # A full backlog fails at once as "would block" once a timeout is set.
+    except (socket.timeout, BlockingIOError):
+        return 'timeout'
+    except OSError:
+        return 'no-agent'
+    return answering
+
+
+def failure_class(error, agent):
+    if isinstance(error, subprocess.TimeoutExpired):
+        return 'timeout'
+    if isinstance(error, OSError):
+        return 'os-error'
+    if isinstance(error, ValueError):
+        return 'check-failed'
+    if not isinstance(error, subprocess.CalledProcessError):
+        return 'unexpected'
+    program = error.cmd[0]
+    if program == '/usr/bin/ssh-keygen' and error.cmd[1] == '-F':
+        return 'host-key'
+    if program not in ('/usr/bin/ssh', '/usr/bin/ssh-keygen'):
+        return 'command-failed'
+    # ssh keeps 255 for its own failures; any other status is the remote command's.
+    if program == '/usr/bin/ssh' and error.returncode != 255:
+        return 'remote-command-failed'
+    words = error.stderr.decode(errors='replace')
+    name = next((name for name, pattern in SSH_FAILURES if re.search(pattern, words)), 'command-failed')
+    # OpenSSH reports an unreachable agent as a refused key.
+    if name == 'key-refused':
+        return agent_class(agent, name)
+    return name
 
 
 def main():
@@ -33,6 +82,8 @@ def main():
         return 2
     stage = 'START'
     code = 1
+    failure = 'none'
+    agent = ''
     token = os.environ.pop('OP_SERVICE_ACCOUNT_TOKEN', '')
     env = {k: v for k, v in os.environ.items() if k in ('HOME', 'PATH', 'USER', 'LOGNAME', 'LANG', 'TMPDIR', 'TZ', 'SSH_AUTH_SOCK')}
     env['OP_CACHE'] = 'false'
@@ -59,8 +110,21 @@ def main():
         if admin_key not in [key_parts(line) for line in configured if line.strip()]:
             raise ValueError()
         listing = json.loads(op('item', 'list', '--vault', 'home-ops', '--format=json'))
-        if not isinstance(listing, list) or any(item.get('title') == TITLE for item in listing):
+        if not isinstance(listing, list):
             raise ValueError()
+        # A run that stopped late leaves the item. A rerun continues only with the item and public half this
+        # computer recorded at creation, since a title and type do not show who made one.
+        existing = [item for item in listing if item.get('title') == TITLE]
+        record = Path(env['HOME']) / '.ssh/pihole-phone-ssh.item'
+        recorded = record.read_text().split() if os.path.lexists(record) else None
+        if recorded is None:
+            if existing:
+                raise ValueError()
+        # A recorded item that was renamed or removed is refused too, so that no second one is made.
+        elif (len(recorded) != 3 or len(existing) != 1 or existing[0].get('category') != 'SSH_KEY'
+              or existing[0].get('id') != recorded[0]):
+            raise ValueError()
+        item_id = recorded[0] if recorded else None
         stage = 'HOST_KEY'
         known = str(Path(env['HOME']) / '.ssh/known_hosts')
         entries = run(['/usr/bin/ssh-keygen', '-F', host, '-f', known]).decode().splitlines()
@@ -75,6 +139,11 @@ def main():
         if len(host_keys) != 1 or host_keys & revoked:
             raise ValueError()
         host_key = next(iter(host_keys))
+        if recorded:
+            stage = 'ITEM_CHECK'
+            if tuple(key_parts(op('read', f'op://home-ops/{item_id}/host-key').decode())) != host_key:
+                raise ValueError()
+        stage = 'SSH_CONFIG'
         config = run(['/usr/bin/ssh', '-G', f'root@{host}']).decode().splitlines()
         agents = [line.split(None, 1)[1] for line in config if line.startswith('identityagent ')]
         agent = agents[0] if agents else env.get('SSH_AUTH_SOCK', '')
@@ -95,21 +164,39 @@ def main():
             ssh = ['/usr/bin/ssh', '-F', '/dev/null', '-i', args.admin_public_key,
                    '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
                    '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
-                   '-o', f'UserKnownHostsFile={pin}',
-                   '-o', f'IdentityAgent={agent}', f'root@{host}']
+                   # ssh reads an -o value as a config line, which splits at spaces unless quoted.
+                   '-o', f'UserKnownHostsFile="{pin}"',
+                   '-o', f'IdentityAgent="{agent}"', f'root@{host}']
             stage = 'ADMIN_LOGIN'
             run(ssh + ['true'])
-            stage = 'ITEM_CREATE'
-            op('item', 'create', '--vault', 'home-ops', '--category', 'SSH Key', '--title', TITLE,
-               '--ssh-generate-key', 'ed25519', f'host-key[text]={host_key[0]} {host_key[1]}')
-            public = key_parts(op('read', f'op://home-ops/{TITLE}/public key').decode())
-            if public[0] != 'ssh-ed25519':
+            if not recorded:
+                stage = 'ITEM_CREATE'
+                created = op('item', 'create', '--vault', 'home-ops', '--category', 'SSH Key', '--title', TITLE,
+                             '--ssh-generate-key', 'ed25519', f'host-key[text]={host_key[0]} {host_key[1]}',
+                             '--format=json')
+                item = json.loads(created)
+                del created
+                item_id = item['id']
+                if not re.fullmatch(r'[a-z0-9]+', item_id):
+                    raise ValueError()
+                generated = next((field.get('value', '') for field in item.get('fields', [])
+                                  if field.get('id') == 'public_key'), '')
+                del item
+                recorded = [item_id, *key_parts(generated)]
+                # Renamed into place, so a record is either whole or absent.
+                fd_record, staged = tempfile.mkstemp(dir=record.parent)
+                with os.fdopen(fd_record, 'w') as out:
+                    out.write(' '.join(recorded) + '\n')
+                os.replace(staged, record)
+            stage = 'PUBLIC_KEY_READ'
+            public = key_parts(op('read', f'op://home-ops/{item_id}/public key').decode())
+            if public[0] != 'ssh-ed25519' or public != recorded[1:]:
                 raise ValueError()
             stage = 'TOKEN_READ'
             token_env = {'HOME': temp, 'PATH': '/usr/bin:/bin', 'OP_SERVICE_ACCOUNT_TOKEN': token,
                          'OP_BIOMETRIC_UNLOCK_ENABLED': 'false', 'OP_CACHE': 'false'}
             result = subprocess.run(['/opt/homebrew/bin/op', '--cache=false', '--config', temp, 'read',
-                                     f'op://home-ops/{TITLE}/private key?ssh-format=openssh'],
+                                     f'op://home-ops/{item_id}/private key?ssh-format=openssh'],
                                     env=token_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     timeout=90, check=True)
             if not result.stdout.strip():
@@ -122,11 +209,14 @@ def main():
             run(ssh + [VERIFY], input=line)
         stage = 'OK'
         code = 0
-    except Exception:
+    except Exception as error:
         code = 1
+        failure = failure_class(error, agent)
     finally:
         with os.fdopen(fd, 'w') as receipt:
-            receipt.write(f'TARGET=pihole-1-ssh-setup\nSTAGE={stage}\nEXIT={code}\n')
+            # Never removed here: rewriting authorized_keys can lose a key someone else is adding.
+            left = 'LEFTOVER=possible\n' if code and stage in ('KEY_INSTALL', 'KEY_VERIFY') else ''
+            receipt.write(f'TARGET=pihole-1-ssh-setup\nSTAGE={stage}\nCLASS={failure}\n{left}EXIT={code}\n')
     return code
 
 
