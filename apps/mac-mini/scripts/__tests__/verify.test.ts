@@ -97,6 +97,7 @@ const expectedItems = [
   "the Xcode command line tools are installed and compile",
   "/Users/andrew is closed to other accounts (mode 700)",
   "Homebrew is installed",
+  "1Password CLI (op) returns a version",
   "devtools is applied",
   "andrew runs devtools' Node.js",
   "andrew runs devtools' Python",
@@ -308,6 +309,16 @@ suite("verify.yml", () => {
   })
 
   // Intent: the captain's Screen Sharing request.
+  // The CLI rollout requires FAIL for a missing command or one that reports no version.
+  it.each([
+    { out: "", rc: 127 },
+    { out: " \n", rc: 0 },
+  ])("fails the CLI check for %j", (op_version) => {
+    const { status, lines } = verify({ ...readings, op_version })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual(["1Password CLI (op) returns a version"])
+  })
+
   it("fails when nothing answers on the Screen Sharing port", () => {
     const { status, lines } = verify({ ...readings, screen_port: { out: "" } })
     expect(status).not.toBe(0)

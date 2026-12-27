@@ -1,0 +1,9 @@
+---
+- name: Ask the 1Password CLI for its version as the admin user
+  ansible.builtin.command:
+    argv: ["{{ op_login_shell | default('/bin/zsh') }}", -l, -c, "{{ op_version_shell }}"]
+  become: false
+  register: op_version
+  changed_when: false
+  failed_when: false
+  check_mode: false

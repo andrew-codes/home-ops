@@ -11,6 +11,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "deploy-part": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/deploy-part.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "verify": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -23,6 +30,7 @@
       "options": {
         "commands": [
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, --extra-vars mac_mini_part=op src/deployment/part.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null"
         ],
         "parallel": false,

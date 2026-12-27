@@ -47,6 +47,21 @@ You may keep the password in your own vault (by-hand step 3), but no deploy read
 
 `verify` prints PASS or FAIL for each item and exits non-zero when any fails. It changes nothing (its compile check builds in a temporary folder it removes again) and needs no password.
 
+## 1Password CLI
+
+Deploy keeps a working `op`. If it is missing, Homebrew installs only the `1password-cli` cask.
+Verify runs `op --version` in the admin account's login shell and reports PASS or FAIL.
+
+With approval, run `yarn nx run mac-mini:deploy-part --part=op` from Andrew's MacBook Pro to install and check only the CLI.
+It uses the existing SSH access and Homebrew, needs no admin password, and restarts nothing.
+It does not install the 1Password app, configure an account, or allow the Mac mini to run live Home Ops commands.
+
+## Adding a deploy part
+
+Add the task file under `src/deployment/tasks/parts/<name>.yml` and register its name in
+`scripts/deploy-part.ts`. If the full deploy also needs it, import that same task file in `deploy.yml`.
+Test the task list for the new part. Do not import any machine setup or macOS update tasks into a part.
+
 ## By-hand first steps, and after a wipe
 
 Apple's first screens cannot be answered by Ansible, so a person at a display and keyboard does them once, and again after every wipe:
