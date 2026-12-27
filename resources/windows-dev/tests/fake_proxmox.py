@@ -4,7 +4,8 @@
 id has a folder of its own under STUB_ROOT: `calls.jsonl` records each call, `temp` is the
 guest's C:\\Windows\\Temp, and `plan.json` says what goes wrong. What the agent is asked to run
 runs for real in PowerShell; only the payload of enable-ssh.ps1 is replaced, by the plan's
-`script`, and two network commands are functions, because the real ones need Windows.
+`script`, the clock the wrapper reads stands still, and two network commands are functions,
+because the real ones need Windows.
 
 plan.json:
   ping_rc  exit code of `qm guest cmd <id> ping`
@@ -35,6 +36,10 @@ function Get-NetFirewallRule { [CmdletBinding()] param($Name)
   if ($Name -eq 'OpenSSH-Server-In-TCP') { [pscustomobject]@{ Enabled = 'True'; Profile = 'Private' } } }
 function Get-NetConnectionProfile { [pscustomobject]@{ InterfaceAlias = 'Ethernet'; NetworkCategory = 'Public' } }
 """
+
+# A copy that waits for the lock gives up at a deadline. How long another copy holds the lock depends
+# on how fast this computer runs PowerShell, so on a running clock a slow computer decides the result.
+GUEST_CLOCK = "$now = Get-Date; function Get-Date { $now }\n"
 
 
 def install(bin_dir):
@@ -91,7 +96,7 @@ def main(name, argv):
         fault = faults[number] if number < len(faults) else None
         if fault != "refused":
             wrapper = vm / f"start-{number}.ps1"
-            wrapper.write_text(in_guest_temp(stdin, temp, plan.get("script", "exit 0")))
+            wrapper.write_text(GUEST_CLOCK + in_guest_temp(stdin, temp, plan.get("script", "exit 0")))
             done = vm / f"start-{number}.done"
             (vm / f"start-{number}.running").touch()
             subprocess.Popen(
