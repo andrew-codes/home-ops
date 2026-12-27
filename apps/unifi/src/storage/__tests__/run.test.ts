@@ -49,10 +49,13 @@ const fakeController = (version = "11.1.61") => {
     nextId: 1,
     /** True while the switch has not applied the config the controller saved. */
     applyPending: false,
+    /** True when the Main Switch sends no apply field at all, which the real one never does: verify must fail on it. */
+    mainOmitsApply: false,
   }
   const deviceState = (
     device: Record<string, unknown>,
     ports: Array<{ idx: number; up: boolean; speed: number }>,
+    shape: "flex" | "main",
   ) => {
     const base = switchState(ports, device.mac as string)
     const overrides = (device.port_overrides ?? []) as Array<{
@@ -62,12 +65,13 @@ const fakeController = (version = "11.1.61") => {
     // The shapes the real switches send (switch-raw-dump.json): the USW Flex Mini reports its apply state but no
     // last_config_applied_successfully and does report portconf_id per port; the Main Switch (USL48P) reports the
     // apply fields and no portconf_id on any port.
-    const isFlexMini = String(device.mac).toLowerCase() === "78:45:58:47:1e:3f"
+    const isFlexMini = shape === "flex"
     // While applyPending, the switch still runs its old config: its apply report says so.
     const pending = state.applyPending
     const reported = {
       ...device,
       ...base,
+      model: isFlexMini ? "USMINI" : "USL48P",
       state: pending ? 5 : 1,
       port_table: (base.port_table ?? []).map((port) => {
         const profile = pending
@@ -77,6 +81,7 @@ const fakeController = (version = "11.1.61") => {
       }),
     }
     if (isFlexMini) return reported
+    if (state.mainOmitsApply) return reported
     return {
       ...reported,
       last_config_applied_successfully: !pending,
@@ -101,8 +106,8 @@ const fakeController = (version = "11.1.61") => {
         case `${BASE}/stat/device`:
           return {
             data: [
-              deviceState(state.device, state.ports),
-              deviceState(state.mainDevice, state.mainPorts),
+              deviceState(state.device, state.ports, "flex"),
+              deviceState(state.mainDevice, state.mainPorts, "main"),
             ],
           }
         case `${BASE}/stat/sta`:
@@ -644,6 +649,25 @@ describe("the pve-node-2 spare port beside the NAS and pve-next ports", () => {
       { port_idx: 16, portconf_id: storage?._id },
     ])
     expect(controller.state.writes).toEqual([`PUT ${BASE}/rest/device/dev-2`])
+  })
+
+  test("the verify fails when the Main Switch sends no apply field: only the Flex Mini may omit it", async () => {
+    const { controller } = await liveSetup()
+    await go(
+      controller,
+      "apply",
+      { UNIFI_STORAGE: "apply", STORAGE_LINKS_CABLED: "confirmed" },
+      true,
+      committed,
+    )
+    controller.state.mainOmitsApply = true
+
+    const { ok, text } = await go(controller, "verify", {}, true, committed)
+
+    expect(ok).toBe(false)
+    expect(text).toContain(
+      `FAIL - pve-node-2-spare (${MAIN_SWITCH} port 16): the switch reports its last configuration applied`,
+    )
   })
 
   test("the verify passes for all three ends after the apply", async () => {
