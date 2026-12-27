@@ -341,9 +341,10 @@ scripts/bin/prepare-pihole-phone-ssh --admin-public-key <absolute-public-key-pat
 
 The setup reads the Pi-hole 1 address through the existing interactive
 1Password route, without passing the service token to it. It verifies that the
-selected admin key is in `dev-ssh-key/public` and that the new item does not
-already exist. It uses `ssh-keygen -F` to find exactly one trusted Ed25519 host
-key in the existing `known_hosts` file. It stops if the entry is missing,
+selected admin key is in `dev-ssh-key/public`. A `pihole-phone-ssh` item that
+already exists must be the only one with that title and an SSH Key item whose
+`host-key` field matches the trusted host key. It uses `ssh-keygen -F` to find
+exactly one trusted Ed25519 host key in the existing `known_hosts` file. It stops if the entry is missing,
 ambiguous or explicitly revoked. It does not accept a key from a network scan.
 
 The setup sends a signing request for the selected admin identity before SSH.
@@ -362,9 +363,38 @@ restrict,command="/usr/bin/systemctl is-active --quiet pihole-FTL" ssh-ed25519 <
 
 The setup reads back that exact line. It does not deploy Pi-hole, alter DNS or
 add the key to another host. If any stage fails, stop and inspect the receipt
-before a new attempt. An item or key created before the failure can remain.
+before a new attempt.
 If the setup ends without a receipt, treat its outcome as unknown and do not retry.
 The later locked-app proof is separate from this setup.
+
+The receipt records `STAGE` and `CLASS`, never an address, name or secret:
+
+| `CLASS` | Meaning |
+| --- | --- |
+| `none` | the setup finished |
+| `options-refused` | OpenSSH rejected an option before connecting |
+| `no-agent` | nothing answers on the SSH agent socket |
+| `agent-refused` | the agent declined to sign |
+| `key-refused` | the login or signing key was not accepted |
+| `host-key` | the host key is missing or does not match |
+| `timeout` | a command or connection timed out |
+| `unreachable` | SSH could not connect |
+| `remote-command-failed` | the login worked and the command on Pi-hole 1 failed |
+| `command-failed` | a 1Password or SSH command failed for another reason |
+| `check-failed` | one of the setup's own checks refused an input or a result |
+| `os-error` | a program or file could not be opened |
+| `unexpected` | anything else |
+
+### Run the setup again
+
+A failure at `KEY_INSTALL` or `KEY_VERIFY` makes the setup remove the line for
+this key from `authorized_keys`, through the same admin login. The receipt then
+has `ROLLBACK=removed`. `ROLLBACK=failed` means the line may still be there:
+remove the `pihole-FTL` status line by hand, or run the setup again.
+
+A failure after `ITEM_CREATE` can leave the `pihole-phone-ssh` item. The next run
+uses that item and does not create another. It stops at `INPUTS` or `ITEM_CHECK`
+if the item is not the one the setup would make, and never changes it.
 
 To roll back, remove only the dedicated authorized key and its 1Password item.
 If token exposure is suspected, revoke the service account. Ending an
