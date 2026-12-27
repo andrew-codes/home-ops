@@ -3,6 +3,7 @@ import {
   assertIpv4,
   devtoolsGate,
   tailnetJoined,
+  withHost,
 } from "../host"
 import { runPlaybook } from "../playbook"
 
@@ -10,17 +11,7 @@ jest.mock("../playbook", () => ({ runPlaybook: jest.fn() }))
 jest.mock("../host", () => ({
   ...jest.requireActual("../host"),
   tailnetJoined: jest.fn().mockResolvedValue(true),
-  withHost: async (_api: unknown, _options: unknown, use: any) =>
-    use({
-      ip: "192.0.2.10",
-      username: "admin",
-      hostVars: { ansible_user: "admin", admin_username: "admin" },
-      secretVars: {
-        admin_ssh_public_keys: [
-          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl laptop",
-        ],
-      },
-    }),
+  withHost: jest.fn(),
 }))
 
 const api = {
@@ -30,6 +21,18 @@ const api = {
 describe("deploy and verify", () => {
   beforeEach(() => {
     jest.mocked(runPlaybook).mockClear()
+    jest.mocked(withHost).mockImplementation(async (_api, _options, use) =>
+      use({
+        ip: "192.0.2.10",
+        username: "admin",
+        hostVars: { ansible_user: "admin", admin_username: "admin" },
+        secretVars: {
+          admin_ssh_public_keys: [
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl laptop",
+          ],
+        },
+      }),
+    )
     jest.mocked(tailnetJoined).mockClear().mockResolvedValue(true)
   })
 
@@ -71,6 +74,12 @@ describe("deploy and verify", () => {
   it("runs only the named CLI part over the existing SSH connection", async () => {
     const { default: deployPart } = await import("../deploy-part")
     await deployPart(api, undefined, { part: "op" })
+    expect(withHost).toHaveBeenCalledWith(
+      api,
+      { part: "op" },
+      expect.any(Function),
+      { knownHostOnly: true },
+    )
     expect(runPlaybook).toHaveBeenCalledTimes(1)
     expect(runPlaybook).toHaveBeenCalledWith(
       expect.stringMatching(/deployment\/part\.yml$/),

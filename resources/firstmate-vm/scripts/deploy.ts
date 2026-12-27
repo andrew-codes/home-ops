@@ -40,7 +40,7 @@ const run = async (
           [guest.ip],
           guest.guestVars,
         ),
-      { observability: false },
+      { observability: false, knownHostOnly: true },
     )
     return
   }

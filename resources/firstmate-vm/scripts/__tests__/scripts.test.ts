@@ -759,8 +759,13 @@ describe("deploy", () => {
     await deploy(api, undefined, options)
 
     expect(runPlaybook).toHaveBeenCalledTimes(1)
-    const [playbook, , , , secrets] = (runPlaybook as jest.Mock).mock.calls[0]
+    const [playbook, , vars, , secrets] = (runPlaybook as jest.Mock).mock
+      .calls[0]
     expect(playbook).toMatch(/src\/deployment\/op\.yml$/)
+    expect(vars.ansible_host_key_checking).toBe("true")
+    expect(vars.ansible_ssh_common_args).toMatch(
+      /^-o HostName=\S+ .* -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\S+\/known_hosts /,
+    )
     expect(secrets).toBeUndefined()
     expect(get.mock.calls.flat()).toEqual([
       "firstmate-vm/ip",

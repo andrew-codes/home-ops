@@ -3,6 +3,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import {
   ansibleKeyList,
+  existingHostKeyArgs,
   parseSshPublicKeys,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
@@ -37,7 +38,10 @@ type Guest = {
 const withGuest = async <T>(
   configurationApi: ConfigurationApi<Configuration>,
   use: (guest: Guest) => Promise<T>,
-  { observability = true }: { observability?: boolean } = {},
+  {
+    observability = true,
+    knownHostOnly = false,
+  }: { observability?: boolean; knownHostOnly?: boolean } = {},
 ): Promise<T> => {
   const ip = assertIpv4(
     await requireConfig(configurationApi, "firstmate-vm/ip"),
@@ -62,6 +66,11 @@ const withGuest = async <T>(
       const login = (args: string) => canLogin(ip, username, args)
       let identity = await select(login)
       if (!identity.found) {
+        if (knownHostOnly) {
+          throw new Error(
+            "SSH to firstmate failed. The scoped deploy requires an already verified server key and does not change SSH trust.",
+          )
+        }
         logger.info(
           `${username}@${ip} does not accept an operator key yet; waiting for SSH.`,
         )
@@ -97,7 +106,10 @@ const withGuest = async <T>(
         },
       })
     },
-    { destination: `${username}@${ip}` },
+    {
+      destination: `${username}@${ip}`,
+      ...(knownHostOnly ? { hostKeyArgs: existingHostKeyArgs(ip) } : {}),
+    },
   )
 }
 

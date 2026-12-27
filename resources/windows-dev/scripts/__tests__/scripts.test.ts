@@ -387,13 +387,17 @@ describe("deploy", () => {
       if (sshWorks) {
         await run
         expect(runPlaybook).toHaveBeenCalledTimes(1)
-        const [playbook, , , , secrets] = (runPlaybook as jest.Mock).mock
+        const [playbook, , vars, , secrets] = (runPlaybook as jest.Mock).mock
           .calls[0]
         expect(playbook).toMatch(/src\/deployment\/op\.yml$/)
+        expect(vars.ansible_host_key_checking).toBe("true")
+        expect(vars.ansible_ssh_common_args).toMatch(
+          /^-o HostName=\S+ .* -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\S+\/known_hosts /,
+        )
         expect(secrets).toBeUndefined()
       } else {
         await expect(run).rejects.toThrow(
-          "The CLI-only deploy does not change SSH setup",
+          "The CLI-only deploy requires an already verified server key and does not change SSH setup",
         )
         expect(runPlaybook).not.toHaveBeenCalled()
       }

@@ -60,7 +60,11 @@ const connections = ({ dir, port, me, wrapper }: SshLab) => {
       child.on("close", (status) => resolve({ status, stderr }))
     })
   const keys = [readFileSync(path.join(dir, "operator.pub"), "utf8").trim()]
-  const connect = (knownHostsFile: string, legacyKnownHostsFile?: string) =>
+  const connect = (
+    knownHostsFile: string,
+    legacyKnownHostsFile?: string,
+    knownHostOnly = false,
+  ) =>
     connectHost(
       {
         ip: "127.0.0.1",
@@ -68,6 +72,7 @@ const connections = ({ dir, port, me, wrapper }: SshLab) => {
         username: me,
         keys,
         knownHostsFile,
+        knownHostOnly,
         earlierKnownHostsFile: path.join(dir, "earlier_known_hosts"),
         legacyKnownHostsFile:
           legacyKnownHostsFile ?? path.join(dir, "no_legacy_known_hosts"),
@@ -316,6 +321,42 @@ jest.setTimeout(120_000)
           await expect(connect(file)).rejects.toThrow(
             /holds no host key for 127\.0\.0\.1, so the deploy stops before any connection/,
           )
+        }
+      },
+    ),
+)
+
+// HOO-1064: The scoped deploy uses only an already verified server key and never changes trust.
+;(available ? test : test.skip)(
+  "the scoped deploy accepts the saved server key and leaves missing or changed trust untouched",
+  () =>
+    withLab(
+      "mac-mini-part-trust-",
+      async ({ dir, keygen, publicKey, startDaemon, connect }) => {
+        keygen("hostA")
+        keygen("hostB")
+        const file = path.join(dir, "known_hosts")
+        await startDaemon("hostA")
+        await expect(connect(file, undefined, true)).rejects.toThrow(
+          /requires an already verified server key/,
+        )
+        expect(existsSync(file)).toBe(false)
+        for (const [name, matches] of [
+          ["hostA", true],
+          ["hostB", false],
+        ] as const) {
+          const saved = `127.0.0.1 ${publicKey(name)}\n`
+          writeFileSync(file, saved)
+          if (matches)
+            expect(await connect(file, undefined, true)).toEqual({
+              reconnected: true,
+              log: "",
+            })
+          else
+            await expect(connect(file, undefined, true)).rejects.toThrow(
+              /requires an already verified server key/,
+            )
+          expect(readFileSync(file, "utf8")).toBe(saved)
         }
       },
     ),

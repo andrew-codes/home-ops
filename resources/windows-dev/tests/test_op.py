@@ -86,7 +86,7 @@ $fixtureSha = '{digest}'
              "-e", json.dumps({"op_install": {"result": {"directory": "1Password CLI"}}})],
             text=True, capture_output=True, stdin=subprocess.DEVNULL, check=True,
         )
-        path_entry = json.loads(render.stdout.split("=>", 1)[1])["msg"]
+        path_entry = json.loads(render.stdout.split("=>", 1)[1]).get("msg", "")
         self.assertEqual(path_args["scope"], "machine")
         done = self.pwsh(f"""
 $install = {{ {install} }}

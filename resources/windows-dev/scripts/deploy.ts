@@ -4,6 +4,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
 import {
+  existingHostKeyArgs,
   parseSshPublicKeys,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
@@ -80,7 +81,7 @@ const run = async (
       if (!identity.found) {
         if (cliOnly) {
           throw new Error(
-            "SSH to windows-dev failed. The CLI-only deploy does not change SSH setup.",
+            "SSH to windows-dev failed. The CLI-only deploy requires an already verified server key and does not change SSH setup.",
           )
         }
         logger.info(
@@ -124,7 +125,10 @@ const run = async (
         if (!cliOnly) delete process.env.TAILSCALE_AUTH_KEY
       }
     },
-    { destination: `${username}@${ip}` },
+    {
+      destination: `${username}@${ip}`,
+      ...(cliOnly ? { hostKeyArgs: existingHostKeyArgs(ip) } : {}),
+    },
   )
 }
 

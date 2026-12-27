@@ -57,7 +57,8 @@ Deploy leaves an existing working `op` in place. Otherwise it installs only the 
 checksum-checked release archive. Verify runs `op --version` as the admin user and reports PASS or FAIL.
 
 For a CLI-only install and version check, run `OP_VAULT=home-ops yarn nx run firstmate-vm:deploy-op`
-from Andrew's MacBook Pro with approval. This target restarts nothing. It does not install the app,
+from Andrew's MacBook Pro with approval. It needs an already verified server key in `~/.ssh/known_hosts`
+and does not change SSH trust. This target restarts nothing. It does not install the app,
 configure a 1Password account, or allow firstmate to run live Home Ops commands.
 
 For live verification, compare `/proc/sys/kernel/random/boot_id`, the LightDM start timestamp and

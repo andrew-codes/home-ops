@@ -3,7 +3,7 @@ import { createHash, createPublicKey } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import net from "node:net"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
-import { tmpdir, userInfo } from "node:os"
+import { homedir, tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
 
 /**
@@ -606,6 +606,42 @@ const openConnection = async (
   return { close }
 }
 
+/** Check only the saved server key for this address. Even a successful login must not update it. */
+const existingHostKeyArgs = (
+  host: string,
+  file = join(homedir(), ".ssh", "known_hosts"),
+  port = 22,
+): string[] => {
+  if (!net.isIP(host))
+    throw new Error("The verified SSH destination must be an IP address.")
+  return [
+    "-o",
+    `HostName=${host}`,
+    "-o",
+    `HostKeyAlias=${host}`,
+    "-o",
+    `Port=${port}`,
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    `UserKnownHostsFile=${file}`,
+    "-o",
+    "GlobalKnownHostsFile=/dev/null",
+    "-o",
+    "KnownHostsCommand=none",
+    "-o",
+    "VerifyHostKeyDNS=no",
+    "-o",
+    "UpdateHostKeys=no",
+    "-o",
+    "CheckHostIP=no",
+    "-o",
+    "HashKnownHosts=no",
+    "-o",
+    "HostKeyAlgorithms=-*-cert-v01@openssh.com",
+  ]
+}
+
 const hostOf = (destination: string): string =>
   destination.slice(destination.lastIndexOf("@") + 1)
 
@@ -876,6 +912,7 @@ const withPinnedPasswordLogin = async <T>(
   )
 
 export {
+  existingHostKeyArgs,
   withPinnedPasswordLogin,
   parseHostKey,
   probeSshLogin,

@@ -247,13 +247,14 @@ Microsoft Store package (Raycast) and Dia's own installer. See devtools'
 
 ## 1Password CLI
 
-Deploy leaves an existing `op.exe` in place. Otherwise it installs `AgileBits.1Password.CLI`
+Deploy leaves a working `op.exe` in place. Otherwise it installs `AgileBits.1Password.CLI`
 with WinGet's machine scope. If WinGet is missing or cannot open its sources, deploy checks
 and unpacks the pinned vendor ZIP. The fallback adds its install directory to the machine PATH,
 not to a shell profile. Deploy runs `op --version` and reports PASS or FAIL.
 
 For only this install and version check, run `OP_VAULT=home-ops yarn nx run windows-dev:deploy-op`
-from Andrew's MacBook Pro with approval. It needs working SSH and does not repair it or restart Windows.
+from Andrew's MacBook Pro with approval. It needs working SSH and an already verified server key in
+`~/.ssh/known_hosts`. It does not change SSH trust or setup, or restart Windows.
 It does not install the app, configure a 1Password account, or allow windows-dev to run live Home Ops commands.
 
 ## C++ tools

@@ -22,13 +22,17 @@ const run = async (
     )
   }
   process.env.OP_VAULT ||= defaultOnePasswordVault
-  await withHost(configurationApi, options, (host) =>
-    runPlaybook(
-      path.join(__dirname, "..", "src", "deployment", "part.yml"),
-      host.ip,
-      { ...host.hostVars, mac_mini_part: part },
-      {},
-    ),
+  await withHost(
+    configurationApi,
+    options,
+    (host) =>
+      runPlaybook(
+        path.join(__dirname, "..", "src", "deployment", "part.yml"),
+        host.ip,
+        { ...host.hostVars, mac_mini_part: part },
+        {},
+      ),
+    { knownHostOnly: true },
   )
 }
 

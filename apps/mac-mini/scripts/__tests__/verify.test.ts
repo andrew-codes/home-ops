@@ -308,7 +308,6 @@ suite("verify.yml", () => {
     expect(failing(lines)).toEqual([row])
   })
 
-  // Intent: the captain's Screen Sharing request.
   // The CLI rollout requires FAIL for a missing command or one that reports no version.
   it.each([
     { out: "", rc: 127 },
@@ -319,6 +318,7 @@ suite("verify.yml", () => {
     expect(failing(lines)).toEqual(["1Password CLI (op) returns a version"])
   })
 
+  // Intent: the captain's Screen Sharing request.
   it("fails when nothing answers on the Screen Sharing port", () => {
     const { status, lines } = verify({ ...readings, screen_port: { out: "" } })
     expect(status).not.toBe(0)
