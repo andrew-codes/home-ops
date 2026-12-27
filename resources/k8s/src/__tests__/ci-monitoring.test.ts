@@ -1,6 +1,4 @@
 import { spawnSync } from "node:child_process"
-import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { parseAllDocuments } from "yaml"
 
@@ -36,38 +34,20 @@ const jobsAndAlerts = (documents: Document[]) => {
   }
 }
 
-test("HOO-706 monitoring is absent until the single CI component is enabled", () => {
-  const original = path.join(root, "deployments/production/metrics")
-  expect(jobsAndAlerts(render(original))).toEqual({ jobs: [], alerts: [] })
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "ci-monitoring-"))
-  try {
-    const base = path.join(scratch, "deployments/base/metrics")
-    const production = path.join(scratch, "deployments/production/metrics")
-    fs.mkdirSync(path.dirname(base), { recursive: true })
-    fs.mkdirSync(path.dirname(production), { recursive: true })
-    fs.cpSync(path.join(root, "deployments/base/metrics"), base, {
-      recursive: true,
-    })
-    fs.cpSync(original, production, { recursive: true })
-    fs.appendFileSync(
-      path.join(production, "kustomization.yaml"),
-      "\ncomponents:\n  - ci-monitoring\n",
-    )
-    const enabled = jobsAndAlerts(render(production))
-    expect(enabled.jobs.map((job: Document) => job.job_name)).toEqual([
-      "ci-node",
-      "ci-listener",
-    ])
-    expect(
-      enabled.jobs.map((job: Document) => job.static_configs[0].targets),
-    ).toEqual([["192.168.50.10"], ["192.168.50.10"]])
-    expect(
-      enabled.jobs.map((job: Document) => job.relabel_configs[0].replacement),
-    ).toEqual(["${1}:9100", "${1}:30080"])
-    expect(enabled.alerts).toEqual(["CIVMDown", "CIRunnerListenerDown"])
-  } finally {
-    fs.rmSync(scratch, { recursive: true, force: true })
-  }
+test("HOO-706 enables CI scrapes and alerts in production", () => {
+  const production = path.join(root, "deployments/production/metrics")
+  const enabled = jobsAndAlerts(render(production))
+  expect(enabled.jobs.map((job: Document) => job.job_name)).toEqual([
+    "ci-node",
+    "ci-listener",
+  ])
+  expect(
+    enabled.jobs.map((job: Document) => job.static_configs[0].targets),
+  ).toEqual([["192.168.50.10"], ["192.168.50.10"]])
+  expect(
+    enabled.jobs.map((job: Document) => job.relabel_configs[0].replacement),
+  ).toEqual(["${1}:9100", "${1}:30080"])
+  expect(enabled.alerts).toEqual(["CIVMDown", "CIRunnerListenerDown"])
 })
 
 test("HOO-706 listener metrics service selects the configured listener over TCP", () => {
