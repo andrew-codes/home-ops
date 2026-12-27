@@ -66,8 +66,8 @@ Not from an agent session ([AGENTS.md](AGENTS.md)). Without `PVE_NODE`, or with 
 each of the three targets configures `pve-next` from the `pve-next` item as before. Any other value
 is refused, so a typo never deploys to `pve-next`, and so is a blank `PVE_NODE`. `deploy-gpu` and `verify-gpu`
 are `pve-next`'s: they refuse a `PVE_NODE` other than `pve-next` before they read a host, instead of ignoring it
-and acting on `pve-next`. `probe-storage`, `deploy-storage`, `verify-storage` and `deploy-storage-guard` act on the
-node `PVE_NODE` names as well, and without it on `pve-next` exactly as before. `verify-node-ready` is the check that
+and acting on `pve-next`. `probe-storage`, `deploy-storage` and `verify-storage` act on the
+node `PVE_NODE` names as well, and without it on `pve-next` exactly as before. `deploy-storage-guard` is `pve-next`'s only: it refuses a `PVE_NODE` other than `pve-next` before it reads a host, since the guard repairs the I226-V alone. `verify-node-ready` is the check that
 a node other than `pve-next` can take k8s-main: it runs `verify-storage`'s checks, the snippet k8s-main boots with,
 and prints the negotiated speed of each port. It refuses `pve-next`. `deploy-observability` and `deploy-metrics`
 check the host name the same way `deploy` does.
@@ -97,7 +97,7 @@ check the host name the same way `deploy` does.
 6. **Run `deploy`** with `PVE_NODE=pve-node-2` and `PVE_NODE_RESERVATION=confirmed`. The play first checks
    that the machine at `host` is named `hostname`, so an address that reaches another machine, `pve-next`
    included, stops it before it changes anything.
-7. **Storage for k8s-main.** Give the node its storage bridge, its storage port guard and the check that it is ready for k8s-main, in the order of [the storage bridge](#12-storage-bridge-tasksstorage-bridgeyml) and [the storage port guard](#13-storage-port-guard-tasksstorage-guardyml): `probe-storage` (read-only) to choose the spare port, `deploy-storage` with `PVE_STORAGE_BRIDGE=apply`, `deploy-storage-guard` with the same port, then `verify-node-ready`. The snippet k8s-main boots with is written on the node by `resources/k8s`'s `snippet-node` target, and `verify-node-ready` checks that it is there.
+7. **Storage for k8s-main.** Give the node its storage bridge and the check that it is ready for k8s-main, in the order of [the storage bridge](#12-storage-bridge-tasksstorage-bridgeyml): `probe-storage` (read-only) to choose the spare port, `deploy-storage` with `PVE_STORAGE_BRIDGE=apply`, then `verify-node-ready`. The snippet k8s-main boots with is written on the node by `resources/k8s`'s `snippet-node` target, and `verify-node-ready` checks that it is there.
 
 **Read-only checks.** Before the first deploy, these confirm what the node will depend on. The read-back of both rules and the `pve:expected_node` record in step 4 (c) is one of them, read-only as that step describes:
 the router's reservation for the node's port equals the item's `host`; the NAS answers as the UPS (NUT)
@@ -129,8 +129,8 @@ Joining a cluster replaces the joining node's `/etc/pve` with the cluster's, so 
 are managed from `pve-next` only: a node's `deploy` does not create its own copies. The metric server is
 a datacenter object too: `deploy-metrics` and `deploy-observability` manage it from `pve-next`, and from
 a node only while the node is on its own, before it joins. A joined node leaves the shared entry to
-`pve-next`, whose run always has it as the first host of its cluster. The storage bridge and its port guard have no setting:
-their own targets act on the node `PVE_NODE` names, and on `pve-next` without it. Forming the cluster is its own step, [below](#joining-the-cluster).
+`pve-next`, whose run always has it as the first host of its cluster. The storage bridge has no setting:
+its own targets act on the node `PVE_NODE` names, and on `pve-next` without it. The port guard is `pve-next`'s only. Forming the cluster is its own step, [below](#joining-the-cluster).
 
 **Addresses.** A node keeps DHCP with a router reservation, which is what `pve-next` does. The deploy
 never writes a fixed address, so the reservation is what keeps the node's address.
@@ -1111,7 +1111,7 @@ On Dec 21 the storage port (nic1, an Intel I226-V chip) lost its PCIe link to th
 PVE_STORAGE_NIC=<port> OP_VAULT=home-ops yarn nx run pve:deploy-storage-guard  # installs the guard, touches nothing else
 ```
 
-It is a separate playbook, not part of `deploy` and not run from an agent session. It logs in as the admin user, installs the script and two systemd units, runs the guard once, turns the power saving off and ends by printing whether the guard runs and power saving is off, plus the NIC's driver and firmware version from `ethtool -i` (read-only; nobody has read it on this host yet, and no firmware or BIOS is changed). The play always prints the state it found, and fails when the guard does not run or a setting is on or cannot be read. When the play fails, including during the install steps, it tries to disarm the timer only when this run reached the step that arms it and systemd showed the timer as inactive and either disabled or not loaded at all, as on a clean host with no timer unit yet (an already installed guard, or one whose state could not be read, is never stopped), then reads back what systemd says about the timer (enabled and active) and prints it with the verdict, so the output shows whether the guard is still armed. A failed re-run leaves the installed guard running. It is safe to run again.
+It is a separate playbook, not part of `deploy` and not run from an agent session. It runs on `pve-next` only: a node's port is not the I226-V, so the play refuses any other `PVE_NODE`. It logs in as the admin user, installs the script and two systemd units, runs the guard once, turns the power saving off and ends by printing whether the guard runs and power saving is off, plus the NIC's driver and firmware version from `ethtool -i` (read-only; nobody has read it on this host yet, and no firmware or BIOS is changed). The play always prints the state it found, and fails when the guard does not run or a setting is on or cannot be read. When the play fails, including during the install steps, it tries to disarm the timer only when this run reached the step that arms it and systemd showed the timer as inactive and either disabled or not loaded at all, as on a clean host with no timer unit yet (an already installed guard, or one whose state could not be read, is never stopped), then reads back what systemd says about the timer (enabled and active) and prints it with the verdict, so the output shows whether the guard is still armed. A failed re-run leaves the installed guard running. It is safe to run again.
 
 On the host (as root):
 
