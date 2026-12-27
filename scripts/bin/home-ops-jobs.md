@@ -58,7 +58,9 @@ The token stays in the launcher and is dropped before the job starts.
 - An entry with `sshKeys` gets a private `ssh-agent` holding only those keys, which is stopped after
   the job. `ssh`, `scp` and `sftp` in the job use that agent, or none, whatever `IdentityAgent` the
   user's SSH configuration names.
-- Everything the job starts is stopped with it.
+- The job and every program in its process group are stopped when it ends, runs out of time or the run
+  is cancelled. A program that leaves the group, such as a playbook run with its own stop signal, is left
+  to the job to stop.
 
 The launcher checks that the account sees exactly `home-ops` and `agents`. An approved run holding
 that token can read both vaults, so approving a task does not limit the token to one job. The owner
