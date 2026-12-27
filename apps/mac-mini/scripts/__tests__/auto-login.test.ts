@@ -54,7 +54,7 @@ esac
   // The wrapper records what the writer was given: its arguments, and whether the password is in its
   // environment. WRITES_FILE=no makes it stop before writing, the gap the deploy must catch.
   writer: `#!/bin/bash
-echo "writer file=$3 owner=$4 group=$5" >> "$STATE/calls"
+echo "writer program=$1 file=$3 owner=$4 group=$5" >> "$STATE/calls"
 echo "writer-env-holds-password $(env | grep -c pw-typed-in-test)" >> "$STATE/calls"
 [ "$WRITES_FILE" = "no" ] && exit 0
 exec /usr/bin/perl "$@"
@@ -214,7 +214,7 @@ suite("automatic login for andrew", () => {
       (run, state) => {
         expect(run().rc).toBe(0)
         const calls = callsOf(state)
-        expect(calls).toMatch(/^writer file=/m)
+        expect(calls).toMatch(/^writer program=-e file=/m)
         expect(calls).not.toMatch(/kcpassword\.pl/)
         expect(calls).not.toMatch(/deployment/)
       },
