@@ -13,8 +13,7 @@ const sshHash = "0123456789abcdef0123456789abcdef01234567"
 const macOsSocketLimit = 104
 
 // Ansible renders ssh.yml itself, so its filters and quoting are the ones a run gets. The
-// rendered arguments are then split the way Ansible splits them: a single-quoted part is one
-// word without its quotes, and everything else stays as written.
+// rendered arguments are then split the way Ansible splits them.
 const expandedSshOptions = (controlPath: string): string[] => {
   const sshYml = path.join(__dirname, "..", "..", "src", "ssh.yml")
   const renderedVar = (name: string): string => {
