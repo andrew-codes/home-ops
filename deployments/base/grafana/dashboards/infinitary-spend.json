@@ -1083,7 +1083,7 @@
       "type": "bargauge",
       "title": "Spend by Control4 driver",
       "id": 22,
-      "description": "List-price estimate for the selected range, not a bill. Includes Control4 work in Scratch. Driver labels start at 10:22 AM EST on December 27, 2026. Earlier COD minutes remain unattributed; earlier Scratch minutes are not in this breakdown. Each minute keeps the driver label it had when first exported. Shared and unattributed are separate rows.",
+      "description": "List-price estimate for the selected range, not a bill. Includes Control4 work in Scratch. Driver labels start at 10:22 AM EST on December 27, 2026. Earlier COD minutes remain unattributed; earlier Scratch minutes are not in this breakdown. Each minute keeps the driver label it had when first exported. Shared and unattributed are separate rows. Tested up to one year; longer ranges can exceed the store query limit.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1139,14 +1139,15 @@
         "minVizWidth": 8,
         "legend": {
           "showLegend": false
-        }
+        },
+        "textMode": "value_and_name"
       }
     },
     {
       "type": "stat",
       "title": "Control4 spend in selected range",
       "id": 29,
-      "description": "The sum of the selected-range driver rows, including shared and unattributed and Control4 work in Scratch. This is not the all-time total.",
+      "description": "The sum of the selected-range driver rows, including shared and unattributed and Control4 work in Scratch. This is not the all-time total. Tested up to one year; longer ranges can exceed the store query limit.",
       "gridPos": {
         "h": 4,
         "w": 8,
@@ -1244,7 +1245,7 @@
             "uid": "victoriametrics-cost"
           },
           "editorMode": "code",
-          "expr": "last_over_time(infinitary_control4_driver_cost_all_time_usd[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h]) or vector(0)))",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) last_over_time(infinitary_control4_driver_cost_all_time_usd[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0)))",
           "legendFormat": "{{driver}}",
           "refId": "A",
           "instant": true,
@@ -1282,7 +1283,8 @@
         "minVizWidth": 8,
         "legend": {
           "showLegend": false
-        }
+        },
+        "textMode": "value_and_name"
       }
     },
     {
@@ -1307,7 +1309,7 @@
             "uid": "victoriametrics-cost"
           },
           "editorMode": "code",
-          "expr": "last_over_time(infinitary_control4_driver_unpriced_calls_all_time[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h]) or vector(0)))",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) last_over_time(infinitary_control4_driver_unpriced_calls_all_time[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0)))",
           "legendFormat": "{{driver}}",
           "refId": "A",
           "instant": true,
@@ -1345,7 +1347,8 @@
         "minVizWidth": 8,
         "legend": {
           "showLegend": false
-        }
+        },
+        "textMode": "value_and_name"
       }
     },
     {
@@ -1370,7 +1373,7 @@
             "uid": "victoriametrics-cost"
           },
           "editorMode": "code",
-          "expr": "sum(last_over_time(infinitary_control4_driver_cost_all_time_usd[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h]) or vector(0))))",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) sum(last_over_time(infinitary_control4_driver_cost_all_time_usd[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0))))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1435,7 +1438,7 @@
             "uid": "victoriametrics-cost"
           },
           "editorMode": "code",
-          "expr": "sum(last_over_time(infinitary_control4_driver_unpriced_calls_all_time[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h]) or vector(0))))",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) sum(last_over_time(infinitary_control4_driver_unpriced_calls_all_time[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0))))",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -1482,7 +1485,7 @@
       "type": "stat",
       "title": "All-time snapshot age",
       "id": 35,
-      "description": "Age of the latest complete all-time snapshot at the end of the selected range. The all-time panels show no data after one hour without a complete snapshot.",
+      "description": "Age of the latest complete all-time snapshot at the earlier of now and the end of the selected range. The all-time panels show no data after one hour without a complete snapshot.",
       "gridPos": {
         "h": 4,
         "w": 8,
@@ -1500,7 +1503,7 @@
             "uid": "victoriametrics-cost"
           },
           "editorMode": "code",
-          "expr": "time() - last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[7d])",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) toE - last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[7d] @ toE)",
           "legendFormat": "",
           "refId": "A",
           "instant": true,

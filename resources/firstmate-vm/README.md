@@ -718,9 +718,9 @@ and count `regular` and `late` together.
   the same store with `nocache=1`, so a late cost posted into a window already drawn shows on the next read. The
   other panels keep the store's cache.
 
-The chart's range is the one limit the query cannot hold: the store evaluates the one-minute subquery across the
-whole range. It answers a year in the tests, with the cluster's point limit and memory limit, and refuses a range
-past that limit (about 763 days) with an error rather than a partial chart.
+The rolling chart and both selected-range driver panels evaluate a one-minute subquery across the whole range.
+They answer a year in the tests with the cluster's point and memory limits. Longer ranges can exceed the store's
+point limit (about 763 days) and return an error rather than partial results.
 
 The ExporterPanelsTests in `tests/test_otel_collector.py` write samples in that shape, with a resend of each, into a
 VictoriaMetrics run with the cluster's query cache, point limit and memory limit, provision the dashboard and the

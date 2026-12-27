@@ -561,7 +561,7 @@ class SpendPipelineTests(unittest.TestCase):
         failure = {"Failed points", "Failed points over time"}
         self.assertTrue(failure <= set(self.panels()))
         for title, panel in self.panels().items():
-            if title in EXPORTER_PANELS | TASK_PANELS:
+            if panel["type"] == "text" or title in EXPORTER_PANELS | TASK_PANELS:
                 continue
             for days in (30, 365):
                 (target,) = panel["targets"]
@@ -725,7 +725,7 @@ class ProvisionedDashboardTests(unittest.TestCase):
         failure = {"Failed points", "Failed points over time"}
         spend = sum(c["usd"] for c in self.kept)
         for panel in panels:
-            if panel["title"] in EXPORTER_PANELS | TASK_PANELS:
+            if panel["type"] == "text" or panel["title"] in EXPORTER_PANELS | TASK_PANELS:
                 continue
             for days in (30, 365):
                 (target,) = panel["targets"]
@@ -876,7 +876,9 @@ class ExporterPanelsTests(GrafanaPanelReads, unittest.TestCase):
         raw = 2 * sum(value for _, value, _ in cls.samples)
         cls.stack.wait_for(
             lambda: [round(v, 6) for v in cls.stack.query("sum(sum_over_time(infinitary_attributed_cost_usd[400d]))", end).values()] == [round(raw, 6)]
-            and cls.stack.query("count(infinitary_cost_export_confirmed_through_seconds)", end) != {},
+            and cls.stack.query("count(infinitary_cost_export_confirmed_through_seconds)", end) != {}
+            and cls.stack.query('infinitary_control4_driver_cost_all_time_usd{driver="playstation"}', end) == {(('driver', 'playstation'),): 52.70}
+            and cls.stack.query('infinitary_control4_driver_unpriced_calls_all_time{driver="playstation"}', end) == {(('driver', 'playstation'),): 2.0},
             "the samples to be readable",
         )
 
@@ -936,6 +938,24 @@ class ExporterPanelsTests(GrafanaPanelReads, unittest.TestCase):
         self.assertEqual(self.frames("All-time spend by Control4 driver", end=self.END + 3600), {})
         self.assertEqual(self.frames("All-time unpriced calls by Control4 driver", end=self.END + 3600), {})
         self.assertEqual(self.only_value("All-time snapshot age", end=self.END + 3600), 3900)
+
+    def test_all_time_panels_use_now_when_the_selected_end_is_in_the_future(self):
+        # HOO-1060: a future range end must not make a fresh snapshot look stale.
+        window = {"end": self.END + DAY, "now": self.END}
+        self.approx(self.last("All-time spend by Control4 driver", **window), {"steam": 315.30, "shared": 135.76, "unattributed": 2.0})
+        self.approx(self.last("All-time unpriced calls by Control4 driver", **window), {"steam": 8, "shared": 19, "unattributed": 1})
+        self.assertAlmostEqual(self.only_value("Control4 spend, all time", **window), 453.06)
+        self.assertEqual(self.only_value("Control4 unpriced calls, all time", **window), 28)
+        self.assertEqual(self.only_value("All-time snapshot age", **window), 300)
+
+    def test_driver_range_panels_answer_a_year_and_refuse_800_days(self):
+        # HOO-1060: both selected-range queries have the same bounded store limit.
+        for title in ("Spend by Control4 driver", "Control4 spend in selected range"):
+            with self.subTest(panel=title, days=365):
+                self.assertTrue(self.last(title, start=self.END - 365 * DAY))
+            with self.subTest(panel=title, days=800):
+                with self.assertRaisesRegex(AssertionError, "too many points"):
+                    self.frames(title, start=self.END - 800 * DAY)
 
     def test_all_time_rows_reconcile_for_each_subset_of_named_shared_and_unattributed(self):
         # HOO-1060: every subset of these three Control4 categories reconciles independently.
