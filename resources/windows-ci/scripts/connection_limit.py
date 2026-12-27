@@ -51,12 +51,21 @@ def read(log):
 
 
 def write(log, entries):
-    # Replaced whole: a run killed midway leaves the earlier count, never a part of it.
+    # Replaced whole, so a run killed midway leaves the earlier count and never a part of it,
+    # and on the disk before this returns, so a computer that stops then keeps it.
     with open(f"{log}.new", "w") as file:
         file.write("".join(f"{entry}\n" for entry in entries))
         file.flush()
         os.fsync(file.fileno())
-    os.replace(f"{log}.new", log)
+        os.replace(f"{log}.new", log)
+        folder = os.open(os.path.dirname(log), os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+        # macOS's fsync stops at the drive's cache, which this empties.
+        if hasattr(fcntl, "F_FULLFSYNC"):
+            fcntl.fcntl(file.fileno(), fcntl.F_FULLFSYNC)
 
 
 def locked(lock, give_up, clock, sleep):
@@ -98,6 +107,9 @@ def dial_within_limit(log, dial, clock=monotonic, sleep=time.sleep, say=lambda m
             # Just past it: a connection exactly WINDOW old still counts.
             sleep(free - now + 0.1)
         write(log, recent + [PENDING])
+        if clock() >= give_up:
+            write(log, recent)
+            return None
         try:
             return dial()
         finally:
@@ -114,7 +126,10 @@ def main(arguments):
         with open(notices, "a") as file:
             file.write(f"{message}\n")
 
+    began = []
+
     def dial():
+        began.append(monotonic())
         try:
             # ssh's ConnectTimeout does not reach a ProxyCommand's connect.
             return socket.create_connection((host, int(port)), timeout=10)
@@ -122,7 +137,7 @@ def main(arguments):
             return error
 
     # A check asks again, as the guest may still be starting. Each try is a connection.
-    for retry_at in [monotonic() + GRACE, None] if check else [None]:
+    for last in [False, True] if check else [True]:
         try:
             result = dial_within_limit(log, dial, say=say)
         except Exception as error:
@@ -134,9 +149,10 @@ def main(arguments):
         if isinstance(result, socket.socket):
             break
         print(f"Could not connect to {host} port {port}: {result}", file=sys.stderr)
-        if retry_at is None:
+        if last:
             return NO_ANSWER
-        time.sleep(max(0, retry_at - monotonic()))
+        # Counted from the first try, which may itself have waited for its slot.
+        time.sleep(max(0, began[0] + GRACE - monotonic()))
     with result as connection:
         if not check:
             connection.settimeout(None)

@@ -144,6 +144,26 @@ print(json.dumps([kept, round(now, 1)]))
   expect(result).toEqual([3, 110.1])
 })
 
+test("has the pending entry on the disk before it dials", () => {
+  const result = scenario(`
+import stat
+done = []
+replace, fsync = os.replace, os.fsync
+def replaced(*paths):
+    replace(*paths)
+    done.append("replaced")
+def synced(fd):
+    fsync(fd)
+    if stat.S_ISDIR(os.fstat(fd).st_mode):
+        done.append("folder synced")
+os.replace, os.fsync = replaced, synced
+ask(lambda: done.append("dialed") or True)
+print(json.dumps(done[:3]))
+`)
+
+  expect(result).toEqual(["replaced", "folder synced", "dialed"])
+})
+
 test.each([
   [
     "another run takes each slot as it frees",
@@ -167,6 +187,20 @@ fcntl.flock(holder, fcntl.LOCK_EX)
 got = ask()
 `,
     [null, 180.1],
+  ],
+  [
+    "recording the connection takes past the deadline",
+    `
+fsync = os.fsync
+def slow(fd):
+    global now
+    fsync(fd)
+    now += 200
+os.fsync = slow
+got = ask(dial=lambda: "dialed")
+assert entries() == []
+`,
+    [null, 800],
   ],
   [
     "this run wakes too late",
@@ -204,6 +238,37 @@ test("connects nothing when the log cannot be read", () => {
   // Not the status of a guest that does not answer, which verify reads as off.
   expect(done.status).toBe(1)
   expect(done.stderr).not.toContain("Could not connect")
+})
+
+test("a check gives a starting guest its time from the first try, not from before a wait", () => {
+  const log = temporaryLog()
+
+  // All three slots are taken until two minutes in; nothing answers.
+  const result = python(
+    `
+import json, socket, sys, time
+now = 0.0
+def sleep(seconds):
+    global now
+    now += seconds
+time.sleep, time.clock_gettime = sleep, lambda clock: now
+dialed = []
+def refused(address, timeout):
+    dialed.append(round(now, 1))
+    raise ConnectionRefusedError
+socket.create_connection = refused
+import connection_limit
+log = sys.argv[1]
+with open(log, "w") as file:
+    file.write("0.0\\n" * 3)
+sys.stderr = open(log + ".stderr", "w")
+status = connection_limit.main([log, "guest", "22", log + ".notices", "--check"])
+print(json.dumps([status, dialed]))
+`,
+    log,
+  )
+
+  expect(result).toEqual([69, [120.1, 135.1]])
 })
 
 test("a check asks again while the guest starts, each try counted", () => {

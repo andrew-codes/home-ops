@@ -60,6 +60,56 @@ const freePort = (): Promise<number> =>
 
 type Vars = Record<string, unknown>
 
+/** Where the installed ansible.windows is, if it is. */
+const windowsCollection = (() => {
+  const listed = spawnSync(
+    "ansible-galaxy",
+    ["collection", "list", "ansible.windows", "--format", "json"],
+    { encoding: "utf8" },
+  )
+  if (listed.status !== 0) return undefined
+  const [installed] = Object.keys(JSON.parse(listed.stdout))
+  return installed && path.join(installed, "ansible/windows")
+})()
+
+// win_updates that finds it has to reboot, and reboots as the real one does.
+const rebootingAction = `
+from ansible.plugins.action import ActionBase
+from ansible_collections.ansible.windows.plugins.plugin_utils._reboot import reboot_host
+
+class ActionModule(ActionBase):
+    def run(self, tmp=None, task_vars=None):
+        return reboot_host(self._task.action, self._connection,
+                           reboot_timeout=self._task.args["reboot_timeout"])
+`
+
+/** What Windows PowerShell answers the commands of that reboot. */
+const powershell = (at: {
+  boot: string
+  pid: string
+  rebooted: string
+  sockets: string
+  command: string[]
+}) => `#!/usr/bin/env python3
+import base64, glob, json, os, re, signal, subprocess, sys
+at = json.loads(${JSON.stringify(JSON.stringify(at))})
+script = base64.b64decode(sys.argv[-1]).decode("utf-16-le")
+if "shutdown.exe /r" in script:
+    os.kill(int(open(at["pid"]).read()), signal.SIGTERM)
+    back = subprocess.Popen(["sh", "-c", 'sleep 10; exec "$0" "$@"', *at["command"]], start_new_session=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    open(at["rebooted"], "w").write(str(back.pid))
+    boot = int(open(at["boot"]).read()) + 1
+    open(at["boot"], "w").write(str(boot))
+    print(json.dumps({"rc": 0, "stdout": "", "stderr": ""}), flush=True)
+    for socket in glob.glob(open(at["sockets"]).read() + "/*"):
+        subprocess.run(["ssh", "-S", socket, "-O", "exit", "guest"], capture_output=True)
+elif "success-" in script:
+    print(re.search(r"success-[0-9a-f-]+", script).group())
+else:
+    print(open(at["boot"]).read())
+`
+
 // The server is the stand-in Windows: each session gets the stand-ins' environment.
 const lab = async () => {
   const dir = temporaryDirectory()
@@ -80,7 +130,9 @@ const lab = async () => {
   keygen("operator")
   keygen("another_host")
   const port = await freePort()
-  const environment = { ...guest.env, PATH: process.env.PATH }
+  const bin = file("bin")
+  fs.mkdirSync(bin)
+  const environment = { ...guest.env, PATH: `${bin}:${process.env.PATH}` }
   fs.writeFileSync(
     file("sshd_config"),
     [
@@ -163,12 +215,45 @@ const lab = async () => {
       stdio: "ignore",
     })
   }
-  /** Shell that does as `restartAfter` from inside a play, for the guest's reboot. */
-  const reboot = (seconds: number) =>
-    [
-      `kill "$(cat '${file("sshd.pid")}')"`,
-      `(sleep ${seconds}; exec ${command.map((word) => `'${word}'`).join(" ")}) >/dev/null 2>&1 & echo $! > '${file("rebooted.pid")}'`,
-    ].join("; ")
+  /**
+   * Gives the stand-in win_updates the real reboot of ansible.windows, and the server a
+   * PowerShell that answers it. Its shutdown stops the server, which comes back ten seconds
+   * later, and ends the connection the command came over.
+   */
+  const rebootsForUpdates = (collection: string) => {
+    const plugins = path.join(
+      standInCollection(guest),
+      "ansible_collections/ansible/windows/plugins",
+    )
+    for (const [folder, names] of [
+      ["plugin_utils", ["_reboot.py", "_quote.py"]],
+    ] as const) {
+      fs.mkdirSync(path.join(plugins, folder), { recursive: true })
+      for (const name of names) {
+        fs.copyFileSync(
+          path.join(collection, "plugins", folder, name),
+          path.join(plugins, folder, name),
+        )
+      }
+    }
+    fs.mkdirSync(path.join(plugins, "action"), { recursive: true })
+    fs.writeFileSync(
+      path.join(plugins, "action/win_updates.py"),
+      rebootingAction,
+    )
+  }
+  fs.writeFileSync(file("boot"), "0")
+  fs.writeFileSync(
+    path.join(bin, "PowerShell"),
+    powershell({
+      boot: file("boot"),
+      pid: file("sshd.pid"),
+      rebooted: file("rebooted.pid"),
+      sockets: file("sockets"),
+      command,
+    }),
+    { mode: 0o755 },
+  )
   /** Runs `playbook` on the guest with the script's `vars`, pointed at this sshd. */
   const play = (playbook: string, vars: Vars) => {
     const result = spawnSync(
@@ -214,7 +299,8 @@ const lab = async () => {
     trust,
     openUncheckedConnection,
     restartAfter,
-    reboot,
+    rebootsForUpdates,
+    boots: () => Number(fs.readFileSync(file("boot"), "utf8")),
     connections: () => log().match(/Connection from /g)?.length ?? 0,
     logins: () => log().match(/Accepted publickey/g)?.length ?? 0,
     stop: async () => {
@@ -239,6 +325,7 @@ const stop = async (server: ChildProcess) => {
   let server: Awaited<ReturnType<typeof lab>>
   beforeEach(async () => {
     server = await lab()
+    jest.mocked(logger.info).mockClear()
     // The count of new connections is kept in the user's home: a new one for each test.
     jest.spyOn(os, "homedir").mockReturnValue(server.dir)
   })
@@ -401,48 +488,48 @@ const stop = async (server: ChildProcess) => {
     expect(counted()[2]).toBeGreaterThan(seeded + 90)
   }, 300_000)
 
-  test("deploy waits out a guest that is not up yet when the limit is full", async () => {
-    connectedAlready(2, 100)
-    await server.restartAfter(5)
-    let deployed = { status: null as number | null, output: "" }
+  // Without the real collection there is no real reboot to run.
+  ;(windowsCollection ? test : test.skip)(
+    "refresh waits out a full limit at startup and at Windows Update's reboot",
+    async () => {
+      // Two of the three are taken until ninety seconds from now, past the second try.
+      connectedAlready(2, 30)
+      await server.restartAfter(5)
+      const sockets = path.join(server.dir, "sockets")
+      let deployed = { status: null as number | null, output: "" }
+      jest
+        .mocked(runPlaybook)
+        .mockImplementation(async (playbook, _hosts, vars) => {
+          if (playName(playbook) === "deployment/deploy.yml") {
+            fs.writeFileSync(
+              sockets,
+              path.dirname(String(vars?.ssh_control_path)),
+            )
+            server.rebootsForUpdates(windowsCollection as string)
+            deployed = server.play(playbook, vars ?? {})
+          }
+        })
 
-    // The first try, refused, takes the last slot; the next comes when two have freed.
-    await deploy((playbook, vars) => {
-      deployed = server.play(playbook, vars)
-    })
+      await saveCleanSnapshot(configurationApi, { fromClean: true })
 
-    expect(deployed).toMatchObject({ status: 0 })
-    // The refused try and the one that got in.
-    expect(counted()).toHaveLength(2)
-  }, 300_000)
-
-  test("reconnects to a guest that restarts when the limit is full", async () => {
-    connectedAlready(1, 100)
-    // The first task takes the second slot and the refused try after the restart the third.
-    const play = playOf(
-      "- ansible.builtin.raw: 'true'",
-      "- ansible.builtin.set_fact:",
-      `    restarted: "{{ lookup('ansible.builtin.pipe', reboot) }}"`,
-      "- ansible.builtin.wait_for_connection:",
-      "    timeout: 300",
-      "    sleep: 45",
-      "- ansible.builtin.raw: 'true'",
-    )
-    let run = { status: null as number | null, output: "" }
-
-    await deploy((_playbook, vars) => {
-      run = server.play(play, {
-        ...vars,
-        // The connection ends with the guest, as at a reboot.
-        reboot: `for socket in "${path.dirname(String(vars.ssh_control_path))}"/*; do [ ! -S "$socket" ] || ssh -S "$socket" -O exit guest; done 2>&1; ${server.reboot(10)}`,
-      })
-    })
-
-    expect(run).toMatchObject({ status: 0 })
-    expect(server.connections()).toBe(2)
-    // Those two and the refused try between them.
-    expect(counted()).toHaveLength(3)
-  }, 300_000)
+      expect(deployed).toMatchObject({ status: 0 })
+      expect(server.boots()).toBe(1)
+      // The count drops what has expired: by the end, the first try, refused just after
+      // `seeded`, is gone.
+      const [startup, refused, back] = counted()
+      // At startup the second try waited for the slots taken before.
+      expect(startup).toBeGreaterThan(seeded + 90)
+      // At the reboot the third connection was refused, and the next waited for the first.
+      expect(refused).toBeLessThan(seeded + 120)
+      expect(back).toBeGreaterThan(seeded + 120)
+      expect(counted()).toHaveLength(3)
+      const waits = jest
+        .mocked(logger.info)
+        .mock.calls.filter(([line]) => /for a free slot/.test(String(line)))
+      expect(waits).toHaveLength(2)
+    },
+    600_000,
+  )
 
   test("probe.yml keeps what the guest saw on this computer, over the shared connection", async () => {
     fs.mkdirSync(server.guest.runnerRoot, { recursive: true })
