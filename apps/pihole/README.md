@@ -330,14 +330,17 @@ before scheduling it.
 
 Select an existing Pi-hole admin public key from the configured
 `dev-ssh-key/public` list. Prepare an absolute path to that public key and
-an absolute path for a new owner-only receipt. At the approved sitting, run:
+an absolute path for a new owner-only receipt. At the approved sitting, use
+Infinitary Secrets to run the following command with the saved service token
+mapped to `OP_SERVICE_ACCOUNT_TOKEN`. The separate token approval must name
+the read of the new item's private-key field.
 
 ```sh
 scripts/bin/prepare-pihole-phone-ssh --admin-public-key <absolute-public-key-path> --receipt <absolute-receipt-path>
 ```
 
 The setup reads the Pi-hole 1 address through the existing interactive
-1Password route. It refuses the service-account token. It verifies that the
+1Password route, without passing the service token to it. It verifies that the
 selected admin key is in `dev-ssh-key/public` and that the new item does not
 already exist. It uses `ssh-keygen -F` to find exactly one trusted Ed25519 host
 key in the existing `known_hosts` file. It stops if the entry is missing,
@@ -345,8 +348,13 @@ ambiguous or explicitly revoked. It does not accept a key from a network scan.
 
 The setup sends a signing request for the selected admin identity before SSH.
 It pins the trusted host key and checks the existing admin login. It then creates
-an SSH Key item named `pihole-phone-ssh` in `home-ops`, saves the verified host
-key in its `host-key` field and installs only the new public key on Pi-hole 1:
+an SSH Key item named `pihole-phone-ssh` in `home-ops` and saves the verified
+host key in its `host-key` field. Before installation, it uses the service token
+in an isolated 1Password CLI session to read the new private-key field without
+printing or saving it. This read proves the item is visible to the token. A
+failed or empty read stops before installing anything on Pi-hole 1; the new item
+remains for inspection. Only after a successful read does it install the new
+public key:
 
 ```text
 restrict,command="/usr/bin/systemctl is-active --quiet pihole-FTL" ssh-ed25519 <public-key-data>

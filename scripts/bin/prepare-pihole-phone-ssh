@@ -33,11 +33,12 @@ def main():
         return 2
     stage = 'START'
     code = 1
+    token = os.environ.pop('OP_SERVICE_ACCOUNT_TOKEN', '')
     env = {k: v for k, v in os.environ.items() if k in ('HOME', 'PATH', 'USER', 'LOGNAME', 'LANG', 'TMPDIR', 'TZ', 'SSH_AUTH_SOCK')}
     env['OP_CACHE'] = 'false'
     try:
         stage = 'AUTH_ROUTE'
-        if os.environ.get('OP_SERVICE_ACCOUNT_TOKEN'):
+        if not token:
             raise ValueError()
         def run(command, **kwargs):
             return subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -104,6 +105,16 @@ def main():
             public = key_parts(op('read', f'op://home-ops/{TITLE}/public key').decode())
             if public[0] != 'ssh-ed25519':
                 raise ValueError()
+            stage = 'TOKEN_READ'
+            token_env = {'HOME': temp, 'PATH': '/usr/bin:/bin', 'OP_SERVICE_ACCOUNT_TOKEN': token,
+                         'OP_BIOMETRIC_UNLOCK_ENABLED': 'false', 'OP_CACHE': 'false'}
+            result = subprocess.run(['/opt/homebrew/bin/op', '--cache=false', '--config', temp, 'read',
+                                     f'op://home-ops/{TITLE}/private key?ssh-format=openssh'],
+                                    env=token_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=90, check=True)
+            if not result.stdout:
+                raise ValueError()
+            del result, token_env, token
             line = f'restrict,command="{FORCED_COMMAND}" {public[0]} {public[1]}\n'.encode()
             stage = 'KEY_INSTALL'
             run(ssh + [APPEND], input=line)

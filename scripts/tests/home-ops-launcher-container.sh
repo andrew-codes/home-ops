@@ -152,13 +152,23 @@ case "$*" in
   IFS= read -r line
   key="$(cut -d' ' -f1,2 /fixture/test-key.pub)"
   [ "$line" = "restrict,command=\"/usr/bin/systemctl is-active --quiet pihole-FTL\" $key" ] || exit 2
-  case "$*" in *'mkdir -p'*) printf installed > /fixture/installed;; *) [ "$(cat /fixture/installed)" = installed ] || exit 1; if [ -e /fixture/fail-verify ]; then exit 1; fi; printf verified > /fixture/verified;; esac;;
+  case "$*" in *'mkdir -p'*) printf 'install\n' >> /fixture/setup-order; printf installed > /fixture/installed;; *) [ "$(cat /fixture/installed)" = installed ] || exit 1; if [ -e /fixture/fail-verify ]; then exit 1; fi; printf verified > /fixture/verified;; esac;;
 *) exit 1;;
 esac
 EOF
 cat > /opt/homebrew/bin/op <<'EOF'
 #!/bin/sh
-[ -z "${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 9
+if [ -n "${OP_SERVICE_ACCOUNT_TOKEN+x}" ]; then
+  [ "$OP_SERVICE_ACCOUNT_TOKEN" = disposable-token-marker ] || exit 9
+  case "$*" in *'--cache=false --config '*'/private key?ssh-format=openssh') :;; *) exit 8;; esac
+  [ "$(cat /fixture/item-created)" = created ] || exit 7
+  printf 'token-read\n' >> /fixture/setup-order
+  if [ -e /fixture/token-denied-data ]; then printf 'disposable-private-key-marker'; exit 1; fi
+  [ ! -e /fixture/token-denied ] || exit 1
+  [ ! -e /fixture/token-empty ] || exit 0
+  printf 'disposable-private-key-marker'
+  exit 0
+fi
 case "$*" in
 *'item list'*) cat /fixture/setup-list;;
 *'item create'*) [ "$(cat /fixture/admin-login)" = login ] || exit 8; case "$*" in *'--vault home-ops'*'--title pihole-phone-ssh'*'--ssh-generate-key ed25519'*'host-key[text]=ssh-ed25519 '*) :;; *) exit 7;; esac; printf created > /fixture/item-created;;
@@ -171,18 +181,33 @@ chmod +x /usr/bin/ssh-keygen /usr/bin/ssh /opt/homebrew/bin/op
 mkdir -p /fixture/.ssh
 touch /fixture/.ssh/known_hosts
 printf '[]' > /fixture/setup-list
-env -i HOME=/fixture PATH=/usr/bin:/bin \
-  scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt
+env -i HOME=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+  scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt > /fixture/setup-output 2>&1
+[ ! -s /fixture/setup-output ]
 [ "$(cat /fixture/item-created)" = created ]
+[ "$(cat /fixture/setup-order)" = "$(printf 'token-read\ninstall')" ]
 [ "$(cat /fixture/installed)" = installed ]
 [ "$(cat /fixture/verified)" = verified ]
 grep -qx 'STAGE=OK' /fixture/setup-receipt
 [ "$(stat -c %a /fixture/setup-receipt)" = 600 ]
-if grep -q 'disposable-token-marker' /fixture/setup-receipt; then exit 1; fi
-printf 'Simulated bootstrap: restricted key installed and verified\n'
-rm /fixture/item-created /fixture/installed /fixture/verified /fixture/setup-receipt /fixture/admin-signed /fixture/admin-login
+if grep -Eq 'disposable-(token|private-key)-marker' /fixture/setup-receipt; then exit 1; fi
+printf 'Simulated bootstrap: token read precedes restricted key installation and verification\n'
+rm /fixture/item-created /fixture/installed /fixture/verified /fixture/setup-receipt /fixture/admin-signed /fixture/admin-login /fixture/setup-order
+for result in denied empty denied-data; do
+  : > "/fixture/token-$result"
+  if env -i HOME=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+    scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt > /fixture/setup-output 2>&1; then exit 1; fi
+  [ ! -s /fixture/setup-output ]
+  [ "$(cat /fixture/item-created)" = created ]
+  [ ! -e /fixture/installed ]
+  [ "$(cat /fixture/setup-order)" = token-read ]
+  grep -qx 'STAGE=TOKEN_READ' /fixture/setup-receipt
+  if grep -Eq 'disposable-(token|private-key)-marker' /fixture/setup-receipt; then exit 1; fi
+  rm "/fixture/token-$result" /fixture/item-created /fixture/setup-receipt /fixture/admin-signed /fixture/admin-login /fixture/setup-order
+done
+printf 'Simulated bootstrap: failed and empty token reads stop before key installation\n'
 printf '[{"title":"pihole-phone-ssh"}]' > /fixture/setup-list
-if env -i HOME=/fixture PATH=/usr/bin:/bin \
+if env -i HOME=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt; then exit 1; fi
 [ ! -e /fixture/item-created ]
 [ ! -e /fixture/installed ]
@@ -190,15 +215,15 @@ grep -qx 'STAGE=INPUTS' /fixture/setup-receipt
 printf 'Simulated bootstrap: existing item rejected before writes\n'
 rm /fixture/setup-receipt
 printf '[]' > /fixture/setup-list
-if env -i HOME=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
+if env -i HOME=/fixture PATH=/usr/bin:/bin \
   scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt; then exit 1; fi
 [ ! -e /fixture/item-created ]
 [ ! -e /fixture/installed ]
 grep -qx 'STAGE=AUTH_ROUTE' /fixture/setup-receipt
-printf 'Simulated bootstrap: service-token route rejected without fallback\n'
+printf 'Simulated bootstrap: missing service token rejected before writes\n'
 
 rm /fixture/setup-receipt
-if env -i HOME=/fixture PATH=/usr/bin:/bin \
+if env -i HOME=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/other-key.pub --receipt /fixture/setup-receipt; then exit 1; fi
 [ ! -e /fixture/item-created ]
 [ ! -e /fixture/installed ]
@@ -206,7 +231,7 @@ grep -qx 'STAGE=INPUTS' /fixture/setup-receipt
 printf 'Simulated bootstrap: unlisted admin key rejected before writes\n'
 rm /fixture/setup-receipt
 : > /fixture/missing-host-key
-if env -i HOME=/fixture PATH=/usr/bin:/bin \
+if env -i HOME=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt; then exit 1; fi
 [ ! -e /fixture/item-created ]
 [ ! -e /fixture/installed ]
@@ -214,7 +239,7 @@ grep -qx 'STAGE=HOST_KEY' /fixture/setup-receipt
 printf 'Simulated bootstrap: missing trusted host key rejected before writes\n'
 rm /fixture/setup-receipt /fixture/missing-host-key
 : > /fixture/fail-verify
-if env -i HOME=/fixture PATH=/usr/bin:/bin \
+if env -i HOME=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt; then exit 1; fi
 [ "$(cat /fixture/item-created)" = created ]
 [ "$(cat /fixture/installed)" = installed ]
@@ -223,7 +248,7 @@ printf 'Simulated bootstrap: failed read-back reports possible partial setup\n'
 
 rm /fixture/setup-receipt /fixture/fail-verify /fixture/item-created /fixture/installed /fixture/admin-signed /fixture/admin-login
 : > /fixture/revoked-host-key
-if env -i HOME=/fixture PATH=/usr/bin:/bin \
+if env -i HOME=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt; then exit 1; fi
 [ ! -e /fixture/admin-signed ]
 [ ! -e /fixture/item-created ]
@@ -233,7 +258,7 @@ printf 'Simulated bootstrap: revoked trusted key rejected before signing or writ
 
 rm /fixture/setup-receipt /fixture/revoked-host-key
 : > /fixture/revoked-other-key
-env -i HOME=/fixture PATH=/usr/bin:/bin \
+env -i HOME=/fixture PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/prepare-pihole-phone-ssh --admin-public-key /fixture/admin.pub --receipt /fixture/setup-receipt
 [ "$(cat /fixture/verified)" = verified ]
 grep -qx 'STAGE=OK' /fixture/setup-receipt
