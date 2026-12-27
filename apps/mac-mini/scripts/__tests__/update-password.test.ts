@@ -116,6 +116,26 @@ esac
 `,
   )
   chmodSync(path.join(bin, "softwareupdate"), 0o755)
+  // The deployed task looks for any softwareupdate on the computer, and a test run beside this one
+  // has stand-ins of that name. This pgrep asks the real one and keeps the processes whose command
+  // line names this test's folder, as every stand-in's does. One that ended between the two looks
+  // is not listed. A look that fails or lists nothing exits 3, because 1 would say that none runs.
+  // ps takes -A because macOS's legacy command mode reads -e as "show environments". The case
+  // pattern opens with "(" because macOS's sh is bash 3.2, where a lone ")" ends the "$(" around it.
+  writeFileSync(
+    path.join(bin, "pgrep"),
+    `#!/bin/sh
+own=\${0%/bin/pgrep}
+PATH=\${PATH#"$own/bin:"}
+found=$(pgrep "$@") || exit
+processes=$(ps -Aww -o pid= -o command=) && test -n "$processes" || exit 3
+kept=$(printf '%s\\n' "$processes" | while read -r pid command; do
+  case "$command" in (*"$own/"*) printf '%s\\n' "$found" | grep -x "$pid" ;; esac
+done)
+test -n "$kept" && echo "$kept"
+`,
+    { mode: 0o755 },
+  )
   // An installer another process started. pgrep finds a process by the name it was started under.
   // On macOS a link gives sleep that name, and a script runs under its interpreter's name. On Linux a
   // script runs under its own name, and a link to sleep does not run where sleep is the Rust coreutils
@@ -167,9 +187,8 @@ const isGone = (pid: number) => {
   }
 }
 
-// The stand-in installer sleeps in the hanging case; it must not outlive its test, because the
-// update task refuses to start beside a softwareupdate it did not start. A killed process counts as
-// ended only once it is reaped: on Linux pgrep still finds an unreaped one under its name.
+// The stand-in installer sleeps in the hanging case; it must not outlive its test. A killed process
+// counts as ended only once it is reaped.
 const stopInstaller = (directory: string) => {
   for (const pidFile of ["installer.pid", "other.pid"].map((name) =>
     path.join(directory, name),
@@ -310,6 +329,58 @@ const waitUntil = (done: () => boolean, what: string) => {
   throw new Error(`${what} did not happen within 20 seconds`)
 }
 
+const startOtherInstaller = (directory: string) => {
+  // Started from a shell that exits at once, so the system reaps it once it is killed. This test's
+  // own process would not reap it while stopInstaller waits for its end, because that wait blocks.
+  // Its 120 seconds outlast a run's 90-second deadline.
+  const started = spawnSync(
+    "sh",
+    [
+      "-c",
+      '"$1" 120 </dev/null >/dev/null 2>&1 & echo $!',
+      "other",
+      path.join(directory, "other", "softwareupdate"),
+    ],
+    { encoding: "utf8" },
+  )
+  const other = Number(started.stdout.trim())
+  if (started.status !== 0 || !(other > 0))
+    throw new Error(`the other installer did not start: ${started.stderr}`)
+  writeFileSync(path.join(directory, "other.pid"), `${other}\n`)
+  waitUntil(
+    () =>
+      spawnSync("ps", ["-p", String(other), "-o", "comm="], {
+        encoding: "utf8",
+      })
+        .stdout.trim()
+        .endsWith("softwareupdate"),
+    "the other installer's start under softwareupdate's name",
+  )
+  return other
+}
+
+const withOtherInstaller = (
+  look: (directory: string, installer: number) => void,
+) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "mac-mini-update-"))
+  try {
+    stub(directory, "installs")
+    look(directory, startOtherInstaller(directory))
+  } finally {
+    stopInstaller(directory)
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+/** The deployed task's look (tasks/macos-update.yml), from the test that owns the folder. */
+const lookForInstallers = (directory: string, first = "") => {
+  const bin = path.join(directory, "bin")
+  return spawnSync(path.join(bin, "pgrep"), ["-x", "softwareupdate"], {
+    encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${first}${process.env.PATH}` },
+  })
+}
+
 const updateOnce = (
   mode: Mode,
   {
@@ -338,32 +409,7 @@ const updateOnce = (
       mode === "resume-beside-another-installer" ||
       mode === "another-installer-before-start"
     ) {
-      // Started from a shell that exits at once, so the system reaps it once it is killed. This
-      // test's own process would not reap it while the next test's deploy runs, because the tests
-      // run synchronously.
-      const started = spawnSync(
-        "sh",
-        [
-          "-c",
-          '"$1" 60 </dev/null >/dev/null 2>&1 & echo $!',
-          "other",
-          path.join(directory, "other", "softwareupdate"),
-        ],
-        { encoding: "utf8" },
-      )
-      const other = Number(started.stdout.trim())
-      if (started.status !== 0 || !(other > 0))
-        throw new Error(`the other installer did not start: ${started.stderr}`)
-      writeFileSync(path.join(directory, "other.pid"), `${other}\n`)
-      waitUntil(
-        () =>
-          spawnSync("ps", ["-p", String(other), "-o", "comm="], {
-            encoding: "utf8",
-          })
-            .stdout.trim()
-            .endsWith("softwareupdate"),
-        "the other installer's start under softwareupdate's name",
-      )
+      startOtherInstaller(directory)
     }
     // An earlier run stopped while its installer ran: the listing still shows the update and the
     // state names this boot and the wrapper, with no exit status. That installer, under
@@ -684,6 +730,55 @@ suite("the macOS update task and the admin password", () => {
       stateLeft: false,
     })
   })
+
+  // Intent: two runs of this suite on one computer both pass, although the deployed task finds any
+  // softwareupdate and each run starts stand-ins of that name.
+  it("does not see the installer of a test run beside it", () => {
+    withOtherInstaller((_, installer) => {
+      const result = updateOnce("installs")
+      expect({
+        status: result.status,
+        boot: result.boot,
+        installerBesideRuns: !isGone(installer),
+        why: result.status === 0 ? "" : result.output,
+      }).toEqual({
+        status: 0,
+        boot: "2000",
+        installerBesideRuns: true,
+        why: "",
+      })
+    })
+  })
+
+  // Intent: the same: an installer belongs to the test whose folder its command line names.
+  it("finds its own installer alone while a test run beside it has one too", () => {
+    withOtherInstaller((directory, installer) =>
+      withOtherInstaller(() => {
+        const { status, stdout } = lookForInstallers(directory)
+        expect({ status, stdout }).toEqual({
+          status: 0,
+          stdout: `${installer}\n`,
+        })
+      }),
+    )
+  })
+
+  // Intent: the review finding that a look that failed read as "none runs", which would let a test
+  // pass while its own installer runs. macOS's ps can also fail with status 0 and no rows.
+  it.each([1, 0])(
+    "reports a failure, not an absence, when ps lists nothing and exits %i",
+    (exit) => {
+      withOtherInstaller((directory) => {
+        const failing = path.join(directory, "failing")
+        mkdirSync(failing)
+        writeFileSync(path.join(failing, "ps"), `#!/bin/sh\nexit ${exit}\n`, {
+          mode: 0o755,
+        })
+        const { status, stdout } = lookForInstallers(directory, `${failing}:`)
+        expect({ status, stdout }).toEqual({ status: 3, stdout: "" })
+      })
+    },
+  )
 
   // Intent: the deploy never restarts the Mac under a softwareupdate it did not start; the state keeps
   // the restart for the next deploy.
