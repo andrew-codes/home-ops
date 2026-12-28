@@ -117,3 +117,6 @@
         group: root
         mode: '0755'
         timeout: 60
+
+    - name: Git LFS
+      ansible.builtin.import_tasks: tasks/git-lfs.yml

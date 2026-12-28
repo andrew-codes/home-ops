@@ -469,6 +469,17 @@
       failed_when: false
       check_mode: false
 
+    # On the PATH, where another copy could come before the one deploy installs.
+    - name: Ask Git LFS for its version as the admin user
+      ansible.builtin.command: git-lfs version
+      environment:
+        PATH: "{{ devtools_path }}"
+      register: git_lfs_answer
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     - name: Check the 1Password CLI
       ansible.builtin.import_tasks: tasks/op-version.yml
 
@@ -892,6 +903,10 @@
             ok: "{{ powershell_version.rc | default(1) == 0 }}"
           - name: "yarn starts for {{ admin_username }}, for the repository's tests"
             ok: "{{ yarn_version.rc | default(1) == 0 }}"
+          - name: "Git LFS {{ git_lfs_version }} starts for {{ admin_username }}, for the repository's tests"
+            ok: >-
+              {{ git_lfs_answer.rc | default(1) == 0 and
+                 (git_lfs_answer.stdout | default('')) is match('git-lfs/' ~ (git_lfs_version | regex_escape) ~ ' ') }}
           - name: "1Password CLI (op) starts for {{ admin_username }}"
             ok: "{{ op_version.rc == 0 and op_version.stdout | trim | length > 0 }}"
           - name: "the VM has {{ expected_cores }} CPUs"

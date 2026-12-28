@@ -1,0 +1,56 @@
+---
+# Git LFS, for the tests that push and clone a repository with LFS files. It is the release's own
+# binary, because apt installs the version Ubuntu serves on the day of the deploy. `git lfs install`
+# is left out on purpose: it writes LFS filters to the admin user's Git configuration, which every
+# repository then uses, and the tests set them up in their own.
+#
+# Asked by its path, not through the PATH: only the copy that deploy owns says whether to install.
+- name: Read the installed Git LFS version
+  ansible.builtin.command: "{{ git_lfs_install_dir }}/git-lfs version"
+  register: git_lfs_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Install the pinned Git LFS unless it is the installed one
+  when: >-
+    (git_lfs_installed.rc | default(1) != 0
+    or (git_lfs_installed.stdout | default('')) is not match('git-lfs/' ~ (git_lfs_version | regex_escape) ~ ' '))
+    and not ansible_check_mode
+  block:
+    - name: Stage the Git LFS archive
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: firstmate-git-lfs-
+      register: git_lfs_stage
+
+    - name: Download the pinned Git LFS archive
+      ansible.builtin.get_url:
+        url: "{{ git_lfs_archive_url }}"
+        dest: "{{ git_lfs_stage.path }}/git-lfs.tar.gz"
+        checksum: "sha256:{{ git_lfs_archive_sha256 }}"
+        mode: "0600"
+        timeout: 60
+
+    # Not into the install folder: tar removes the installed binary before it writes the new one, so a
+    # deploy that stopped there would leave none that works. copy renames a finished file into place.
+    - name: Unpack the Git LFS archive
+      ansible.builtin.unarchive:
+        src: "{{ git_lfs_stage.path }}/git-lfs.tar.gz"
+        dest: "{{ git_lfs_stage.path }}"
+        remote_src: true
+
+    - name: Install only the git-lfs binary
+      ansible.builtin.copy:
+        src: "{{ git_lfs_stage.path }}/git-lfs-{{ git_lfs_version }}/git-lfs"
+        dest: "{{ git_lfs_install_dir }}/git-lfs"
+        remote_src: true
+        owner: "{{ system_file_owner }}"
+        group: "{{ system_file_group }}"
+        mode: "0755"
+  always:
+    - name: Remove the Git LFS staging directory
+      ansible.builtin.file:
+        path: "{{ git_lfs_stage.path }}"
+        state: absent
+      when: (git_lfs_stage | default({})).path is defined
