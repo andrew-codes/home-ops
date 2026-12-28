@@ -255,36 +255,32 @@
       become: false
       check_mode: false
 
-    # After an update systemd waits 10 seconds before it starts the app again, and the service is
-    # not active in that time, so is-active is asked again for a minute. Waiting does not change
-    # whether the service is enabled.
-    - name: Ask the admin's user manager about Infinitary's boot service
-      ansible.builtin.command: "systemctl --user {{ item }} {{ infinitary_service }}"
-      loop:
-        - is-enabled
-        - is-active
-      register: infinitary_service_checks
-      until: item == 'is-enabled' or infinitary_service_checks.rc | default(1) == 0
-      retries: 6
-      delay: "{{ infinitary_status_delay | default(10) }}"
+    - name: Ask the admin's user manager whether Infinitary's boot service is enabled
+      ansible.builtin.command: "systemctl --user is-enabled {{ infinitary_service }}"
+      register: infinitary_service_enabled
       become: false
       changed_when: false
       failed_when: false
       check_mode: false
 
+    # After an update systemd waits 10 seconds before it starts the app again, and the service is
+    # not active in that time, so this is read again for a minute.
+    #
     # The record (tasks/infinitary-path.yml) stays when a later start writes none, so it counts only
     # with the id of the start that is running. Infinitary can restart during this read, and systemd
-    # gives a start its id before the start writes its record. So the read counts only when that start
-    # was active before it and is still the running one after it. Otherwise verify reads again.
-    - name: Read the PATH that the running start of Infinitary recorded
+    # gives a start its id before the start writes its record. So the read succeeds only when that
+    # start was active before it and is still the running one after it. A read that does not succeed
+    # can still print a PATH.
+    - name: Read whether Infinitary's boot service is active and the PATH that its running start recorded
       ansible.builtin.shell: |
         start() { systemctl --user show --property=InvocationID --value {{ infinitary_service }}; }
         running="$(start)"
         active="$(systemctl --user is-active {{ infinitary_service }})"
+        echo "$active"
         sed -n "s/^$running //p" "$XDG_RUNTIME_DIR/{{ infinitary_path_record }}"
         [ "$active" = active ] && [ "$(start)" = "$running" ]
-      register: infinitary_path_recorded
-      until: infinitary_path_recorded.rc | default(1) == 0
+      register: infinitary_running
+      until: infinitary_running.rc | default(1) == 0
       retries: 6
       delay: "{{ infinitary_status_delay | default(10) }}"
       become: false
@@ -789,14 +785,16 @@
             ok: >-
               {{ infinitary_boot_files.results[1].stat.islnk | default(false) and
                  infinitary_boot_files.results[2].stat.inode | default(0) == infinitary_boot_files.results[0].stat.inode | default(-1) and
-                 (infinitary_service_checks.results[0].stdout | default('') | trim) == 'enabled' and
-                 (infinitary_service_checks.results[1].stdout | default('') | trim) == 'active' }}
+                 (infinitary_service_enabled.stdout | default('') | trim) == 'enabled' and
+                 (infinitary_running.stdout_lines | default([]) | first | default('')) == 'active' }}
           - name: systemd starts Infinitary with the crew's tool folders, the Nix profile among them, on its PATH
             ok: >-
               {{ (infinitary_path_state.results[0].stdout | default('') | trim) == 'no' and
                  ('PATH=' ~ infinitary_path) in (infinitary_path_state.results[1].stdout | default('')).split() }}
           - name: "the running Infinitary was started with the crew's tool folders on its PATH (if not, restart {{ infinitary_service }} once)"
-            ok: "{{ (infinitary_path_recorded.stdout | default('') | trim) == 'PATH=' ~ infinitary_path }}"
+            ok: >-
+              {{ infinitary_running.rc | default(1) == 0 and
+                 infinitary_running.stdout_lines | default([]) == ['active', 'PATH=' ~ infinitary_path] }}
           - name: xrdp keeps disconnected sessions running (a disconnect must not end work in the desktop)
             ok: "{{ (sesman_kill_values | last | default('false')) in ['false', '0', 'no'] }}"
           - name: xrdp reattaches a reconnect to the user's session whatever the window size or address (Policy=Default)

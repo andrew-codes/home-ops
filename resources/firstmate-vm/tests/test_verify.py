@@ -927,8 +927,19 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(any("user service" in line for line in failing), failing)
 
     def test_reports_infinitarys_user_service_not_running(self):
+        """The record of its last start is still there, but it says nothing of a running one (HOO-1168)."""
         self.answers[SERVICE_ACTIVE] = {"stdout": "inactive\n", "rc": 3}
-        self.only_failure("user service")
+        self.profile.write_text("personal\n")
+        failing = self.failing(self.run_play())
+        self.assertEqual(len(failing), 2, failing)
+        self.assertIn("user service", failing[0])
+        self.assertIn("restart com.getinfinitary.infinitary.run.service once", failing[1])
+
+    def test_reports_an_infinitary_that_restarts_during_every_read(self):
+        """HOO-1168: each read prints the PATH of a start that is no longer the running one."""
+        ids = [HEALTHY[SHOW_SERVICE.format("InvocationID")], {"stdout": "b07d2e6f4a9c4d1893e5f6a7b8c9d0e1\n"}]
+        self.answers[SHOW_SERVICE.format("InvocationID")] = ids * 7
+        self.only_failure("restart com.getinfinitary.infinitary.run.service once")
 
     # Intent of the next two: HOO-1168, crew shells find the Nix profile after every start of Infinitary.
     def test_reports_a_service_that_systemd_starts_without_the_crews_tool_folders(self):
@@ -1066,11 +1077,11 @@ class VerifyTests(unittest.TestCase):
         # What systemd 255 says in the 10 seconds before it starts the app again.
         activating = {"stdout": "activating\n", "rc": 3}
         active = HEALTHY[SERVICE_ACTIVE]
-        # The start from before deploy recorded nothing. It ends during the first read of the record;
-        # during the second, the new start has its id but has not written its record.
+        # The start from before deploy recorded nothing. It ends during the first read; during the
+        # second, the new start has its id but has not written its record.
         self.start_record.unlink()
         record = {str(self.start_record): f"{INFINITARY_START} PATH={INFINITARY_PATH}\n"}
-        self.answers[SERVICE_ACTIVE] = [activating, active, active, activating, {**active, "writes": record}]
+        self.answers[SERVICE_ACTIVE] = [active, activating, {**active, "writes": record}]
         self.answers[SHOW_SERVICE.format("InvocationID")] = [
             {"stdout": "b07d2e6f4a9c4d1893e5f6a7b8c9d0e1\n"},
             HEALTHY[SHOW_SERVICE.format("InvocationID")],
