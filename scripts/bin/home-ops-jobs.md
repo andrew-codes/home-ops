@@ -61,12 +61,14 @@ reach the machines today. In order, it:
    mini already has), `pbs/ssh-host-key` and `andrew-mbp/public-key`;
 2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
    terminal and no forwarding. It reaches the Proxmox guests through their node. Old logins stay. A
-   machine that refuses the line is left without a key, with what it had;
+   machine that refuses the line is left without a key, with what it had. The two Proxmox nodes share root's
+   key file, so a refusal on either leaves both as they were. The command names any account it could not
+   confirm it put back;
 3. lets firstmate into the CI network beside the MacBook Pro (`unifi:ci-apply`), once `ci-verify` shows
    that the router admits the MacBook Pro's address it was given;
 4. removes the crew's commit signing key from the MacBook Pro, its files and its block in
-   `~/.gitconfig.local`. It leaves them while a process still works in a folder that signs with that key,
-   so quit Infinitary on the MacBook Pro first.
+   `~/.gitconfig.local`. It leaves them while Infinitary runs there, or a process still works in a folder
+   that signs with that key, so quit Infinitary on the MacBook Pro first.
 
 It signs a request before it first uses each 1Password SSH key, so the approval prompt shows at once. A
 machine that is off is skipped and named, a rerun does only what is left, and a run that ends with `DONE`

@@ -1,6 +1,8 @@
-# Adds one restricted key line to a TrueNAS account through the middleware, which owns authorized_keys and
-# overwrites a direct edit. The caller sets account, line and marker above this text.
-# Exit 3 means TrueNAS has no such account, and 4 that the old keys could not be put back.
+# Makes the given lines a TrueNAS account's only marked lines through the middleware, which owns authorized_keys
+# and overwrites a direct edit. The caller sets account, line and marker above this text. line holds the wanted
+# lines, one for an install and any number to put back what was there. With mode 'read', nothing is written and
+# each marked line is printed after WAS. Exit 3 means TrueNAS has no such account, and 4 that the old keys could
+# not be put back.
 import json
 import subprocess
 import sys
@@ -22,23 +24,32 @@ def store(keys):
     call('user.update', str(user_id), json.dumps({'sshpubkey': keys}))
 
 
+def same(text, wanted):
+    """Whether the middleware holds exactly these keys, whatever it does with blank lines and the last newline."""
+    return [entry for entry in text.splitlines() if entry.strip()] == [entry for entry in wanted if entry.strip()]
+
+
 user_id, before = saved()
 lines = before.splitlines()
 mine = [entry for entry in lines if entry.split()[-1:] == [marker]]
-if mine == [line]:
+wanted = [entry for entry in line.split('\n') if entry]
+if globals().get('mode') == 'read':
+    print(''.join(f'WAS {entry}\n' for entry in mine) + 'READ')
+    sys.exit(0)
+if mine == wanted:
     print('PRESENT')
     sys.exit(0)
-kept = [entry for entry in lines if entry.split()[-1:] != [marker]] + [line]
+kept = [entry for entry in lines if entry.split()[-1:] != [marker]] + wanted
 try:
-    store('\n'.join(kept) + '\n')
-    taken = line in saved()[1].splitlines()
+    store(''.join(f'{entry}\n' for entry in kept))
+    taken = same(saved()[1], kept)
 except subprocess.CalledProcessError:
     taken = False
 if not taken:
     try:
-        if saved()[1] != before:
+        if not same(saved()[1], lines):
             store(before)
-        if saved()[1] != before:
+        if not same(saved()[1], lines):
             sys.exit(4)
     except subprocess.CalledProcessError:
         sys.exit(4)

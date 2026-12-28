@@ -15,7 +15,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[1]
@@ -66,6 +68,17 @@ class Installing(unittest.TestCase):
                 first = install(folder)
                 self.assertEqual(first.returncode, 0, first.stderr)
                 after = load(folder).splitlines()
+                # What the command read before writing puts the marked lines back, however many there were.
+                prior = [line for line in lines if line.split()[-1:] == [MARKER]]
+                held = install(folder, '', mode='read')
+                self.assertEqual([entry[4:] for entry in held.stdout.splitlines() if entry.startswith('WAS ')], [LINE])
+                self.assertEqual(install(folder, '\n'.join(prior)).returncode, 0)
+                restored = load(folder).splitlines()
+                self.assertEqual([line for line in restored if line.split()[-1:] == [MARKER]], prior)
+                self.assertEqual([line for line in restored if line.split()[-1:] != [MARKER]], others)
+                again = install(folder, '', mode='read')
+                self.assertEqual([entry[4:] for entry in again.stdout.splitlines() if entry.startswith('WAS ')], prior)
+                self.assertEqual(install(folder).returncode, 0)
                 # The one case that rewrites nothing: the right line is already the only one of this machine's.
                 already = [line for line in lines if line.split()[-1:] == [MARKER]] == [LINE]
                 self.assertEqual(after, lines if already else others + [LINE])
@@ -74,20 +87,22 @@ class Installing(unittest.TestCase):
                 second = install(folder)
                 self.assertEqual((second.returncode, second.stdout.split()[-1], load(folder)), (0, 'PRESENT', stored))
 
-    def script(self, system, name, account, line=LINE):
-        values = set_up.assignments(system, {'account': account, 'line': line, 'marker': MARKER})
+    def script(self, system, name, account, line=LINE, mode=None):
+        values = set_up.assignments(system, {'account': account, 'line': line, 'marker': MARKER,
+                                             **({'mode': mode} if mode else {})})
         return values + (ROOT / 'scripts/bin/firstmate-keys' / name).read_text()
 
-    def unix(self, folder, line=LINE, **options):
+    def unix(self, folder, line=LINE, mode=None, **options):
         account = subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
-        return subprocess.run(['sh', '-s'], input=self.script('unix', 'authorize.sh', account, line),
+        return subprocess.run(['sh', '-s'], input=self.script('unix', 'authorize.sh', account, line, mode),
                               env={**os.environ, 'HOME': str(folder)}, capture_output=True, text=True, **options)
 
-    def windows(self, folder, env=(), **options):
+    def windows(self, folder, line=LINE, mode=None, env=(), **options):
         # The command line the set-up command sends, with the script on standard input.
         return subprocess.run(
             [shutil.which('pwsh'), *set_up.POWERSHELL[1:]],
-            input=self.script('windows', 'authorize.ps1', 'ciadmin'), capture_output=True, text=True, **options,
+            input=self.script('windows', 'authorize.ps1', 'ciadmin', line, mode),
+            capture_output=True, text=True, **options,
             env={**os.environ, **dict(env), 'ProgramData': str(folder / 'ProgramData'),
                  'PUBLIC': str(folder / 'Users/Public')})
 
@@ -135,20 +150,6 @@ class Installing(unittest.TestCase):
                 self.assertEqual(path.read_text(), old)
                 self.assertEqual(sorted(entry.name for entry in path.parent.iterdir() if 'firstmate' in entry.name), [])
 
-    # Intent: a system that refuses is left out, so the accounts already written get back what they had.
-    def test_a_written_account_can_be_put_back(self):
-        stale = f'restrict,from="10.0.0.4" {KEY}OldKey {MARKER}'
-        for before in ([f'{KEY}PlainOperator andrew@mbp'], [f'{KEY}PlainOperator andrew@mbp', stale]):
-            with self.subTest(before=before), tempfile.TemporaryDirectory() as folder:
-                path = Path(folder) / '.ssh/authorized_keys'
-                path.parent.mkdir()
-                path.write_text('\n'.join(before) + '\n')
-                done = self.unix(Path(folder))
-                was = [line[4:] for line in done.stdout.splitlines() if line.startswith('WAS ')]
-                self.assertEqual(was, before[1:])
-                self.assertEqual(self.unix(Path(folder), line=was[-1] if was else '').returncode, 0)
-                self.assertEqual(path.read_text(), '\n'.join(before) + '\n')
-
     # Intent: the same, for TrueNAS, whose middleware can store something other than what it was given.
     def test_truenas_gets_its_keys_back_after_a_bad_update(self):
         before = f'{KEY}PlainOperator andrew@mbp\n{KEY}Last phone\n'
@@ -170,15 +171,148 @@ class Installing(unittest.TestCase):
         (folder / 'midclt.json').write_text(json.dumps(
             {'users': [{'id': 70, 'username': 'admin', 'home': str(folder), 'sshpubkey': text}]}))
 
-    def truenas(self, folder):
+    def truenas(self, folder, line=LINE, mode=None):
         return subprocess.run(
-            [sys.executable, '-'], input=self.script('truenas', 'authorize-truenas.py', 'admin'), capture_output=True,
+            [sys.executable, '-'], input=self.script('truenas', 'authorize-truenas.py', 'admin', line, mode),
+            capture_output=True,
             text=True, env={**os.environ, 'MIDCLT_FOLDER': str(folder),
                             'PATH': f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}"})
 
     def test_through_truenas_middleware(self):
         self.check(self.truenas, self.truenas_save,
                    lambda folder: (folder / '.ssh/authorized_keys').read_text())
+
+
+class UndoingAnInstall(unittest.TestCase):
+    """A system that does not take the key keeps what it had: every account written is put back, or named."""
+
+    OLD = f'{KEY}PlainOperator andrew@mbp\n'
+    OWN = f'{KEY}ThisComputer'
+
+    def nodes(self, folder):
+        """Two nodes with their own accounts and one root file between them, as a Proxmox cluster holds it."""
+        cluster = folder / 'cluster'
+        cluster.mkdir()
+        files = {'root': cluster / 'authorized_keys'}
+        files['root'].write_text(self.OLD)
+        for node in ('one', 'two'):
+            for account in ('shared', 'admin'):
+                (folder / node / account / '.ssh').mkdir(parents=True)
+            (folder / node / 'shared/.ssh/authorized_keys').symlink_to(files['root'])
+            files[f'admin on {node}'] = folder / node / 'admin/.ssh/authorized_keys'
+            files[f'admin on {node}'].write_text(f'{self.OLD}restrict,from="10.0.0.4" {KEY}OldKey {MARKER}\n')
+        (folder / 'bin').mkdir()
+        (folder / 'bin/getent').write_text('#!/bin/sh\necho "$2:x:0:0::$STAND_IN_HOMES/$2:/bin/sh"\n')
+        (folder / 'bin/getent').chmod(0o755)
+        return files
+
+    def install(self, folder, fail_at=None, how=None):
+        """install_on against the real script, with one call that fails as `how` says."""
+        calls = []
+
+        def node(name):
+            def run_script(_, script):
+                index = len(calls)
+                calls.append(name)
+                if how == 'gone' and index > fail_at:
+                    raise set_up.Failed('ssh failed: no answer')
+                if how == 'refused' and index == fail_at:
+                    return 1, ''
+                done = subprocess.run(
+                    ['sh', '-s'], input=script, capture_output=True, text=True,
+                    env={**os.environ, 'PATH': f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                         'STAND_IN_HOMES': str(folder / name), 'HOME': str(folder / 'nobody')})
+                if index == fail_at:
+                    # The script ran and its answer never came.
+                    raise set_up.Failed('ssh failed: no answer')
+                return done.returncode, done.stdout
+            return run_script
+
+        machine = SimpleNamespace(label='nodes', system='unix', route='ssh', accounts=['shared', 'admin'],
+                                  entry={'also': 'andrew-mbp/public-key'}, snapshot=lambda: None)
+        setup = set_up.Setup(SimpleNamespace(get=lambda _: self.OWN), SimpleNamespace(readable=lambda _: True))
+        with mock.patch('builtins.print'):
+            try:
+                setup.install_on(machine, [('one', node('one')), ('two', node('two'))], LINE, MARKER)
+            except (set_up.Failed, set_up.Refused) as error:
+                return len(calls), error
+        return len(calls), None
+
+    # Intent: the review finding "restore all earlier changes on every later failure, including an unknown
+    # result after dispatch, and report any state that cannot be confirmed", and the one on the shared root file.
+    def test_every_failure_at_every_call_leaves_each_account_as_it_was_or_names_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            files = self.nodes(Path(folder))
+            total, error = self.install(Path(folder))
+            self.assertIsNone(error)
+            for path in files.values():
+                self.assertIn(LINE, path.read_text().splitlines())
+            # This computer's own key goes to the first account alone.
+            self.assertIn(self.OWN, files['root'].read_text().splitlines())
+        for fail_at in range(total):
+            for how in ('refused', 'lost', 'gone'):
+                with self.subTest(fail_at=fail_at, how=how), tempfile.TemporaryDirectory() as folder:
+                    files = self.nodes(Path(folder))
+                    before = {name: path.read_text() for name, path in files.items()}
+                    _, error = self.install(Path(folder), fail_at, how)
+                    self.assertIsNotNone(error)
+                    changed = [name for name, path in files.items() if path.read_text() != before[name]]
+                    for name in changed:
+                        # Root's one file is named by whichever node's write could not be confirmed.
+                        self.assertIn('shared on' if name == 'root' else name, str(error))
+                    if how != 'gone':
+                        self.assertEqual(changed, [], error)
+
+
+class RemovingTheCrewKey(unittest.TestCase):
+    """The crew's signing files go only when nothing here can still sign with them."""
+
+    CONFIG = f'[user]\n\tname = Andrew Smith\n{set_up.CREW_BEGIN}\n[includeIf "gitdir:~/work/"]\n{set_up.CREW_END}\n'
+
+    def remove(self, home, programs):
+        """remove_crew_key in a stand-in home, with ps printing these programs and lsof this process alone."""
+        (home / 'bin').mkdir()
+        for tool, script in (('ps', f"cat '{home}/programs'"), ('lsof', 'printf "p$PPID\\nn/\\n"')):
+            (home / 'bin' / tool).write_text(f'#!/bin/sh\n{script}\n')
+            (home / 'bin' / tool).chmod(0o755)
+        (home / 'programs').write_text(''.join(f'{program}\n' for program in programs))
+        with mock.patch.dict(os.environ, {'HOME': str(home), 'PATH': f"{home / 'bin'}{os.pathsep}{os.environ['PATH']}"}), \
+                mock.patch('builtins.print'):
+            set_up.remove_crew_key(set_up.Setup(None, None))
+
+    def made(self, home):
+        (home / '.ssh').mkdir()
+        (home / set_up.CREW_KEY).write_text('stand-in\n')
+        (home / '.gitconfig.local').write_text(self.CONFIG)
+
+    # Intent: the review finding that an idle task has no process, so the README's "quit Infinitary first" is
+    # enforced. The paths are those macOS and Linux list for the app.
+    def test_nothing_is_removed_while_infinitary_runs(self):
+        for program in ('/Applications/Infinitary.app/Contents/MacOS/Infinitary', 'infinitary'):
+            with self.subTest(program=program), tempfile.TemporaryDirectory() as folder:
+                home = Path(folder)
+                self.made(home)
+                with self.assertRaisesRegex(set_up.Skip, 'quit Infinitary'):
+                    self.remove(home, ['/sbin/launchd', program])
+                self.assertTrue((home / set_up.CREW_KEY).exists())
+                self.assertEqual((home / '.gitconfig.local').read_text(), self.CONFIG)
+
+    # Intent: the review finding "do not unlink the config lock after a successful rename": git may hold a new one.
+    def test_a_lock_another_writer_takes_after_the_rename_stays(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            self.made(home)
+            replace = os.replace
+
+            def then_git_locks(source, target):
+                replace(source, target)
+                Path(source).write_text('held by git\n')
+
+            with mock.patch.object(set_up.os, 'replace', then_git_locks):
+                self.remove(home, ['/sbin/launchd'])
+            self.assertFalse((home / set_up.CREW_KEY).exists())
+            self.assertEqual((home / '.gitconfig.local').read_text(), '[user]\n\tname = Andrew Smith\n')
+            self.assertEqual((home / '.gitconfig.local.lock').read_text(), 'held by git\n')
 
 
 class RemovingTheCrewBlock(unittest.TestCase):

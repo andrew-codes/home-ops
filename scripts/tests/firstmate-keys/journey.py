@@ -84,9 +84,12 @@ def expect(what, condition, detail=''):
 
 def start_network():
     docker('network', 'create', '--internal', RUN)
+    # The two Proxmox nodes hold root's keys in one file, on the cluster filesystem.
+    docker('volume', 'create', f'{RUN}-cluster')
     for host in HOSTS:
+        cluster = ['-v', f'{RUN}-cluster:/etc/pve/priv'] if host.startswith('pve-') else []
         docker('run', '-d', '--init', '--name', name(host), '--network', RUN, '--hostname', host,
-               '-v', f'{REPOSITORY}:/repo:ro', IMAGE, 'sleep', '3600')
+               '-v', f'{REPOSITORY}:/repo:ro', *cluster, IMAGE, 'sleep', '3600')
     for host in HOSTS:
         address[host] = docker('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',
                                name(host)).stdout.strip()
@@ -140,6 +143,7 @@ def prepare():
     # approves, and records each key it was first asked about: 1Password then holds that key approved.
     write('mac', '/stand-ins/askpass', '''#!/bin/sh
 key=$(printf '%s' "$1" | grep -o 'SHA256:[A-Za-z0-9+/]*')
+echo "request $key" >> /tmp/requests
 grep -qx "prompt $key" /tmp/approvals 2>/dev/null || { echo "prompt $key" >> /tmp/approvals; echo "prompt $key" >> /tmp/tools.log; }''', '755')
     sh('mac', 'SSH_ASKPASS=/stand-ins/askpass SSH_ASKPASS_REQUIRE=force DISPLAY=:0 ssh-agent -a /tmp/agent.sock >/dev/null; '
               'for name in unused second agent; do SSH_AUTH_SOCK=/tmp/agent.sock ssh-add -q -c /root/${name}_key; '
@@ -222,6 +226,19 @@ mkdir -p /stand-ins/op; cp {STAND_INS}/op.py /stand-ins/op/op; chmod +x /stand-i
 for tool in ssh ssh-keygen; do
   printf '#!/bin/sh\\necho "%s $*" >> /tmp/tools.log\\nexec /usr/bin/%s "$@"\\n' $tool $tool > /stand-ins/bin/$tool
 done
+# Each signing request the command itself makes, by key: a second one for a key shows here.
+cat > /stand-ins/bin/ssh-keygen <<'WRAPPER'
+#!/bin/sh
+echo "ssh-keygen $*" >> /tmp/tools.log
+if [ "$1 $2" = "-Y sign" ]; then
+  previous=
+  for word; do
+    [ "$previous" != -f ] || /usr/bin/ssh-keygen -lf "$word" | awk '{{ print "explicit " $2 }}' >> /tmp/approvals
+    previous=$word
+  done
+fi
+exec /usr/bin/ssh-keygen "$@"
+WRAPPER
 printf '#!/bin/sh\\n' > /stand-ins/bin/node
 chmod +x /stand-ins/bin/*''')
 
@@ -305,22 +322,26 @@ def rehearse():
     place_guests(guests)
     stop_sshd('pihole2')
     write('truenas', '/etc/stand-in/refuse', '1')
-    # pve-node-2 takes the key for root and then refuses it for the second account.
-    sh('pve-node-2', 'f=/home/andrew/.ssh/authorized_keys; mv $f /tmp/held; mkdir $f')
+    # pve-node-2 refuses the key for its second account, after both nodes have taken it for root: its file there
+    # reads, and cannot be written.
+    sh('pve-node-2', 'f=/home/andrew/.ssh/authorized_keys; mv $f /tmp/held; ln -s /repo/README.md $f')
     docker('exec', '-d', '-w', f'{WORK}/worktrees/abc', name('mac'), 'sh', '-c', 'echo $$ > /tmp/crew.pid; exec sleep 3000')
 
     print('\n=== first run ===')
     code, output = set_up()
     expect('first run ends with DONE', code == 0 and output.rstrip().endswith('DONE'), output)
-    reached = ['pve-next', 'windows-dev', 'mac-mini', 'k8s-main', 'tailscale', 'gaming-pc', 'pbs']
+    reached = ['windows-dev', 'mac-mini', 'k8s-main', 'tailscale', 'gaming-pc', 'pbs']
     for machine in reached:
         expect(f'{machine}: one restricted line per account', installed(machine),
                [read(machine, path) for _, path in ACCOUNTS[machine]])
     for machine, why in (('pihole2', 'off or unreachable'), ('k8s-ci', 'it is off'), ('windows-ci', 'snapshot clean-20261101'),
-                         ('truenas', 'refused the restricted key'), ('pve-node-2', 'refused the restricted key')):
+                         ('truenas', 'refused the restricted key'),
+                         ('pve-node-2', 'installing for andrew on pve-node-2'), ('pve-next', 'refused the restricted key')):
         expect(f'{machine}: left without a key and named', not_installed(machine) and why in output, output)
-    expect('the account written before the refusal has its old keys back, byte for byte',
-           read('pve-node-2', '/etc/pve/priv/authorized_keys') == before['pve-node-2', 'root'],
+    expect('the accounts written before the refusal have their old keys back, byte for byte',
+           all(read(node, path) == before[node, account] for node, account, path in
+               (('pve-next', 'andrew', '/home/andrew/.ssh/authorized_keys'),
+                ('pve-node-2', 'root', '/etc/pve/priv/authorized_keys'))),
            read('pve-node-2', '/etc/pve/priv/authorized_keys'))
     expect('the crew signing key stays while a crew task works here',
            read('mac', '/root/.ssh/infinitary_crew_signing_ed25519') != '' and 'a crew task still works' in output, output)
@@ -345,10 +366,16 @@ def rehearse():
            and 'PRIVATE KEY' not in op_log and 'PRIVATE KEY' not in read('mac', '/tmp/tools.log'))
     expect('1Password is asked without the job token', '"token": true' not in op_log)
     tools = read('mac', '/tmp/tools.log').splitlines()
-    asked = [line.split()[1] for line in read('mac', '/tmp/approvals').splitlines()]
+    logged = [line.split() for line in read('mac', '/tmp/approvals').splitlines()]
+    asked = [key for kind, key in logged if kind == 'prompt']
+    explicit = [key for kind, key in logged if kind == 'explicit']
     used = [read_command('mac', f"echo '{agent_key(name)}' | ssh-keygen -lf -").split()[1]
             for name in ('andrew-agent', 'second')]
-    print(f'     {len(asked)} approvals asked for in this run')
+    requests = len(read('mac', '/tmp/requests').splitlines())
+    print(f'     {len(asked)} approvals held, {len(explicit)} signing requests made, '
+          f'{requests} signatures by the stand-in agent')
+    expect('one signing request for each key that signs in, and no second one', sorted(explicit) == sorted(used),
+           explicit)
     expect('an approval is asked for each agent key that signs in somewhere, and for no other', sorted(asked) == sorted(used),
            asked)
     expect('each approval is asked by a signing request, before the sign-in that would wait on it',
@@ -364,7 +391,7 @@ def rehearse():
     place_guests(guests)
     sh('pihole2', '/usr/sbin/sshd')
     sh('truenas', 'rm /etc/stand-in/refuse')
-    sh('pve-node-2', 'f=/home/andrew/.ssh/authorized_keys; rmdir $f; mv /tmp/held $f')
+    sh('pve-node-2', 'f=/home/andrew/.ssh/authorized_keys; rm $f; mv /tmp/held $f')
     # The first task ends, and another works under the second folder that signs with the crew key.
     sh('mac', 'kill "$(cat /tmp/crew.pid)"')
     docker('exec', '-d', '-w', '/root/.config/infinitary/worktrees/def', name('mac'), 'sh', '-c',
@@ -458,8 +485,6 @@ def pbs_deploy():
         content: "{{ who.stdout }} {{ pbs_backup_username }}"
         dest: /tmp/pbs-probe''')
     done = sh('mac', '''cd /work && git init -q . && export OP_VAULT=home-ops HOME=/root PATH=/stand-ins/op:/usr/local/bin:/usr/bin:/bin NX_DAEMON=false NX_TUI=false
-# The committed cache holds a Mac's packages; the job launcher puts these Linux ones in their place.
-rm .yarn/cache/*-darwin-*.zip .yarn/cache/fsevents-patch-*.zip && cp .yarn/linux-x64/*.zip .yarn/cache/
 node .yarn/releases/yarn-*.cjs install --immutable --immutable-cache --mode=skip-build >/tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
 node .yarn/releases/yarn-*.cjs nx run pbs:deploy --output-style=stream''', check=False)
     expect("pbs:deploy signs in with this computer's key and runs its play",

@@ -248,12 +248,14 @@ suite("verify.yml", () => {
             {
               hosts: "localhost",
               gather_facts: false,
-              tasks: [{ "ansible.builtin.include_tasks": tasks }],
+              tasks: [{ "ansible.builtin.import_tasks": tasks }],
             },
           ]),
         )
-        // The task after the file turns passwords off as root, which only a Mac allows here.
-        spawnSync("ansible-playbook", [
+        // The tag keeps the run to the key file: the tasks after it change this computer's own SSH policy.
+        const run = spawnSync("ansible-playbook", [
+          "--tags",
+          "authorized_keys",
           "--connection",
           "local",
           "--inventory",
@@ -263,10 +265,12 @@ suite("verify.yml", () => {
             admin_home: home,
             admin_username: userInfo().username,
             admin_ssh_public_keys: [oldKey, line],
-            sshd_dropin: path.join(home, "sshd-dropin"),
           }),
           play,
         ])
+        expect({ status: run.status, output: `${run.stdout}` }).toMatchObject({
+          status: 0,
+        })
         const written = readFileSync(
           path.join(home, ".ssh", "authorized_keys"),
           "utf8",

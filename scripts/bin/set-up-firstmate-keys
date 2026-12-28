@@ -334,10 +334,48 @@ SCRIPT = {'unix': 'authorize.sh', 'windows': 'authorize.ps1', 'truenas': 'author
 
 def assignments(system, values):
     for value in values.values():
-        if not re.fullmatch(r'[A-Za-z0-9 ._+/=:,"@-]*', value):
+        if not re.fullmatch(r'[A-Za-z0-9 ._+/=:,"@\n-]*', value):
             raise Failed('an account name or key holds a character no script is given')
-    shape = "${} = '{}'\n" if system == 'windows' else "{} = '{}'\n" if system == 'truenas' else "{}='{}'\n"
+    # A shell or PowerShell string in single quotes may span lines; a Python one may not.
+    if system == 'truenas':
+        return ''.join(f'{name} = {value!r}\n' for name, value in values.items())
+    shape = "${} = '{}'\n" if system == 'windows' else "{}='{}'\n"
     return ''.join(shape.format(name, value) for name, value in values.items())
+
+
+class Write:
+    """One account's marked lines on one machine, as they are before the command writes them."""
+
+    def __init__(self, run_script, system, where, account, line, marker):
+        self.run_script = run_script
+        self.system = system
+        self.where = where
+        self.account = account
+        self.line = line
+        self.marker = marker
+        self.prior = None
+
+    def run(self, line, **mode):
+        values = {'account': self.account, 'line': line, 'marker': self.marker, **mode}
+        script = assignments(self.system, values) + (HERE / 'firstmate-keys' / SCRIPT[self.system]).read_text()
+        status, output = self.run_script(self.system, script)
+        return status, output.split()[-1] if output.split() else '', output
+
+    def read(self):
+        """The marked lines, as (exit status, lines or None when the machine did not give them)."""
+        status, outcome, output = self.run('', mode='read')
+        if status or outcome != 'READ':
+            return status, None
+        return status, [text[4:] for text in output.splitlines() if text.startswith('WAS ')]
+
+    def put_back(self):
+        """Whether the account is seen to hold what it held before."""
+        try:
+            if self.read()[1] == self.prior:
+                return True
+            return self.run('\n'.join(self.prior))[0] == 0 and self.read()[1] == self.prior
+        except Exception:
+            return False
 
 
 class Machine:
@@ -601,71 +639,115 @@ class Setup:
             raise Failed(f'the vault item {machine.item} holds no readable ed25519 public key')
         marker = MARKER + machine.name
         line = f'restrict,from="{source}" {public} {marker}'
+        places = []
         for target in machine.targets:
             label = target.get('node', machine.label)
             host_key = key_data(fields.get(target['field']))
             if not host_key:
                 self.say('SKIP', label, 'no host key is saved for it, so no key was installed')
                 continue
-            self.step(label, lambda: self.install_on(machine, target, label, host_key, line, marker))
+            self.step(label, lambda: places.append((label, self.runner(machine, target, host_key))))
+        if places:
+            # The Proxmox nodes share root's key file, so what either refuses is taken back from both.
+            self.step(machine.label, lambda: self.install_on(machine, places, line, marker))
 
-    def install_on(self, machine, target, label, host_key, line, marker):
-        address = target['address']
-        route = None
-        if machine.route == 'ssh':
-            route = self.ssh.connect(machine.login, address, host_key,
-                                     password=machine.entry.get('password'))
+    def runner(self, machine, target, host_key):
+        """A call that runs a script of one system on the machine, as (exit status, output)."""
+        if machine.route != 'ssh':
+            def through_node(_, script):
+                status, output = machine.execute(script)
+                return status, output.decode(errors='replace')
+            return through_node
+        route = self.ssh.connect(machine.login, target['address'], host_key, password=machine.entry.get('password'))
+
+        def direct(system, script):
+            # Joined without quoting: cmd.exe would keep the quotes, and no word here holds a space.
+            done = remote(route, ' '.join(INTERPRETER[system]), script.encode())
+            return done.returncode, done.stdout.decode(errors='replace')
+        return direct
+
+    def install_on(self, machine, places, line, marker):
         snapshot = machine.snapshot()
-        added, changed = [], []
-
-        def authorize(account, wanted):
-            values = {'account': account, 'line': wanted, 'marker': marker}
-            script = assignments(machine.system, values) + (HERE / 'firstmate-keys' / SCRIPT[machine.system]).read_text()
-            if route:
-                # Joined without quoting: cmd.exe would keep the quotes, and no word here holds a space.
-                done = remote(route, ' '.join(INTERPRETER[machine.system]), script.encode())
-                return done.returncode, done.stdout.decode(errors='replace')
-            status, output = machine.execute(script)
-            return status, output.decode(errors='replace')
-
-        for position, account in enumerate(machine.accounts):
-            if snapshot:
-                # A rollback drops anything written now, so only a key already in the snapshot counts.
-                if self.holds(machine, account, line):
-                    self.say('OK', label, f'{account} already has the key')
-                    continue
-                raise Skip(f'it rolls back to its snapshot {snapshot}, so its next deploy from clean adds the key')
-            status, output = authorize(account, line)
-            if status == 3:
-                if position:
-                    continue
-                raise Failed(f'it has no account {account}')
-            if status == 4:
-                raise Failed(f'installing for {account} failed and its old keys could not be put back; check them')
-            if status or output.strip().split()[-1:] not in (['ADDED'], ['PRESENT']):
-                # A system that refuses is left out whole: the accounts written in this run get back what they had.
-                for earlier, before in changed:
-                    if authorize(earlier, before)[0]:
-                        raise Failed(f'it refused the key for {account}, and it could not be taken back from {earlier}')
-                raise Refused(f'installing for {account} ended with status {status}')
-            present = output.strip().split()[-1] == 'PRESENT'
-            if not present:
-                was = [text[4:] for text in output.splitlines() if text.startswith('WAS ')]
-                changed.append((account, was[-1] if was else ''))
-            added.append(account + (' (already there)' if present else ''))
+        if snapshot:
+            # A rollback drops anything written now, so only a key already in the snapshot counts.
+            for account in machine.accounts:
+                if not self.holds(machine, account, line):
+                    raise Skip(f'it rolls back to its snapshot {snapshot}, so its next deploy from clean adds the key')
+                self.say('OK', machine.label, f'{account} already has the key')
+            return
+        own = None
         extra = machine.entry.get('also')
-        if route and extra:
+        if machine.route == 'ssh' and extra:
             # This computer's own key, unrestricted as its deploy expects it.
             own = key_data(self.vault.get(extra))
             if own and not self.ssh.readable(own):
                 raise Failed(f'{extra} holds no readable public key')
+        # Everything that will be written is read first, so that any later failure can restore it.
+        writes = []
+        for where, run_script in places:
+            for position, account in enumerate(machine.accounts):
+                write = Write(run_script, machine.system, where, account, line, marker)
+                if self.look(write, optional=position > 0):
+                    writes.append(write)
             if own:
-                script = assignments('unix', {'account': machine.accounts[0], 'line': own, 'marker': own.split()[1]})
-                if remote(route, 'sh -s', (script + (HERE / 'firstmate-keys/authorize.sh').read_text()).encode()
-                          ).returncode:
-                    raise Failed('this computer\'s key could not be added')
-        if added:
-            self.say('OK', label, 'key installed for ' + ', '.join(added))
+                write = Write(run_script, 'unix', where, machine.accounts[0], own, own.split()[1])
+                if self.look(write):
+                    writes.append(write)
+        added = self.write_all(writes)
+        for where, _ in places:
+            accounts = [account + (' (already there)' if present else '')
+                        for place, account, marked, present in added if place == where and marked == marker]
+            if accounts:
+                self.say('OK', where, 'key installed for ' + ', '.join(accounts))
+
+    def look(self, write, optional=False):
+        """Read what the account holds now. False when it is an optional account the machine lacks."""
+        status, write.prior = write.read()
+        if status == 3:
+            if optional:
+                return False
+            raise Failed(f'it has no account {write.account}')
+        if write.prior is None:
+            raise Refused(f'reading the keys of {write.account} on {write.where} ended with status {status}')
+        try:
+            assignments(write.system, {'line': '\n'.join(write.prior)})
+        except Failed:
+            raise Failed(f'{write.account} on {write.where} has a marked line that could not be put back; '
+                         'nothing was written') from None
+        return True
+
+    def write_all(self, writes):
+        """Write every account, or give each one written back what it had."""
+        tried, unanswered, done = [], None, []
+        try:
+            for write in writes:
+                tried.append(write)
+                try:
+                    status, outcome, _ = write.run(write.line)
+                except BaseException:
+                    unanswered = write
+                    raise
+                if status == 4:
+                    raise Failed(f'installing for {write.account} failed and its old keys could not be put back; '
+                                 'check them')
+                if status or outcome not in ('ADDED', 'PRESENT'):
+                    if not write.marker.startswith(MARKER):
+                        raise Failed(f'the key of this computer could not be added for {write.account}')
+                    raise Refused(f'installing for {write.account} on {write.where} ended with status {status}')
+                done.append((write.where, write.account, write.marker, outcome == 'PRESENT'))
+        except BaseException as error:
+            unsure = [f'{write.account} on {write.where}' for write in reversed(tried) if not write.put_back()]
+            if unanswered:
+                # With no answer, its write may still be running, whatever a reading shows now.
+                name = f'{unanswered.account} on {unanswered.where}'
+                unsure = [name] + [other for other in unsure if other != name]
+            if unsure:
+                message = f'{error}; check the keys of {", ".join(unsure)}, which could not be confirmed as they were'
+                if isinstance(error, Exception):
+                    raise Failed(message) from error
+                print(message, flush=True)
+            raise
+        return done
 
     def holds(self, machine, account, line):
         script = assignments('windows', {'account': account, 'line': line}) + (
@@ -745,6 +827,14 @@ def working_crew():
     return [process for process, folder in folders.items() if process != own and folder.startswith(roots)]
 
 
+def infinitary_runs():
+    """Whether Infinitary is running here. A task it holds idle has no process, and would resume unable to sign."""
+    ps = shutil.which('ps') or '/bin/ps'
+    names = checked([ps, '-axo', 'comm='], what='listing the running programs').decode(errors='replace').splitlines()
+    # macOS gives the program's path, Linux its name.
+    return any(re.search(r'(^|/)infinitary$|/Infinitary[^/]*\.app/', name.strip(), re.IGNORECASE) for name in names)
+
+
 def without_crew_block(text):
     """The text without the marked block, or None when it has no whole block."""
     lines = text.splitlines(keepends=True)
@@ -782,7 +872,10 @@ def remove_crew_key(setup):
     busy = working_crew()
     if busy:
         raise Skip(f'a crew task still works on this computer (process {", ".join(busy[:5])}), so nothing was '
-                   'removed; run this again when it has finished, or with Infinitary quit here')
+                   'removed; run this again when it has finished and with Infinitary quit here')
+    if infinitary_runs():
+        raise Skip('Infinitary is running on this computer, and a task it holds idle would lose its signing key, so '
+                   'nothing was removed; quit Infinitary here and run this again')
     if block:
         target = config.resolve()
         lock = Path(f'{target}.lock')
@@ -793,10 +886,11 @@ def remove_crew_key(setup):
         try:
             with os.fdopen(descriptor, 'wb') as out:
                 out.write(without_crew_block(target.read_bytes().decode()).encode())
+            # The rename releases the lock: a file at that path afterwards is another writer's.
             os.replace(lock, target)
-        finally:
-            if lock.exists():
-                lock.unlink()
+        except BaseException:
+            lock.unlink()
+            raise
     for path in present:
         path.unlink()
     if staging.is_dir():

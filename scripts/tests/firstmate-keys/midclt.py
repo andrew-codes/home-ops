@@ -17,10 +17,10 @@ elif method == 'user.update':
         sys.exit('[EINVAL] user_update.sshpubkey: the key was not accepted')
     user = next(user for user in state['users'] if user['id'] == int(sys.argv[3]))
     user['sshpubkey'] = json.loads(sys.argv[4])['sshpubkey']
-    # As a middleware that keeps less than it was given, once or every time.
+    # As a middleware that keeps what is new and drops the first login it was given, once or every time.
     drop = next((name for name in ('drop-once', 'drop-always') if os.path.exists(f'{FOLDER}/{name}')), None)
     if drop:
-        user['sshpubkey'] = ''.join(user['sshpubkey'].splitlines(keepends=True)[1:-1])
+        user['sshpubkey'] = ''.join(user['sshpubkey'].splitlines(keepends=True)[1:])
     if drop == 'drop-once':
         os.remove(f'{FOLDER}/drop-once')
     with open(STATE, 'w') as handle:

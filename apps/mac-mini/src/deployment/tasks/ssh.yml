@@ -9,6 +9,7 @@
       - admin_ssh_public_keys | length > 0
     fail_msg: No operator SSH public keys reached the play.
     quiet: true
+  tags: authorized_keys
 
 - name: Make sure the .ssh directory is private
   ansible.builtin.file:
@@ -17,6 +18,7 @@
     owner: "{{ admin_username }}"
     mode: "0700"
   become: false
+  tags: authorized_keys
 
 - name: Make the operator's keys the authorised keys
   ansible.builtin.copy:
@@ -25,6 +27,7 @@
     owner: "{{ admin_username }}"
     mode: "0600"
   become: false
+  tags: authorized_keys
 
 # sshd parses the file before the Mac keeps it, and the drop-in goes in place only when it passes.
 - name: Turn the password sign-in off

@@ -1,7 +1,8 @@
-# Adds one restricted key line for one account and leaves every other line as it is.
+# Makes the given lines one account's only marked lines and leaves every other line as it is.
 # The caller sets account, line and marker above this text. The marker is the line's comment, so that a
-# replaced key takes the place of the old one. An empty line takes the marked line out. A replaced line is
-# printed after WAS, so that the caller can put it back. Exit 3 means the machine has no such account.
+# replaced key takes the place of the old one. line holds the wanted lines, one for an install and any number
+# to put back what was there; empty takes the marked lines out. With mode=read, nothing is written and each
+# marked line is printed after WAS. Exit 3 means the machine has no such account.
 set -eu
 if [ "$(id -un)" = "$account" ]; then
   home=$HOME
@@ -11,6 +12,16 @@ else
 fi
 dir=$home/.ssh
 file=$dir/authorized_keys
+marked() { awk -v m="$marker" '$NF == m' "$1"; }
+if [ "${mode:-}" = read ]; then
+  # Assigned on its own, so that a file that cannot be read ends the script.
+  if [ -e "$file" ]; then
+    held=$(marked "$file")
+    [ -z "$held" ] || printf '%s\n' "$held" | sed 's/^/WAS /'
+  fi
+  echo READ
+  exit 0
+fi
 made=
 [ -d "$dir" ] || { mkdir -m 700 "$dir"; made="$dir"; }
 # Never chmod an existing file: on a Proxmox node it is a link into the cluster filesystem, which refuses it.
@@ -18,8 +29,8 @@ made=
 if [ -n "$made" ] && [ "$(id -u)" -eq 0 ] && [ "$account" != root ]; then
   for path in $made; do chown "$account:" "$path"; done
 fi
-mine=$(awk -v m="$marker" '$NF == m { n++ } END { print n + 0 }' "$file")
-if [ -n "$line" ] && [ "$mine" -eq 1 ] && grep -Fqx -- "$line" "$file"; then
+held=$(marked "$file")
+if [ "$held" = "$line" ]; then
   echo PRESENT
   exit 0
 fi
@@ -32,10 +43,7 @@ trap 'rm -f "$new"' EXIT
 # A copy first keeps the mode and owner; Proxmox's cluster filesystem refuses to set them.
 cp -p "$target" "$new" 2>/dev/null || cp "$target" "$new"
 awk -v m="$marker" '$NF != m' "$target" > "$new"
-if [ -n "$line" ]; then
-  printf '%s\n' "$line" >> "$new"
-  grep -Fqx -- "$line" "$new"
-fi
-awk -v m="$marker" '$NF == m { print "WAS " $0 }' "$target"
+[ -z "$line" ] || printf '%s\n' "$line" >> "$new"
+[ "$(marked "$new")" = "$line" ]
 mv -f "$new" "$target"
 echo ADDED

@@ -695,4 +695,14 @@ describe("firstmateKeyLine", () => {
       SshPublicKeyError,
     )
   })
+
+  // Intent: the same limit; a vault value that is no address must not reach the from option.
+  it("refuses an address that is not IPv4, naming the item", async () => {
+    const get = async (name: string) =>
+      name === "firstmate-vm/ip" ? "firstmate.local" : ED
+
+    await expect(firstmateKeyLine(get, "mac-mini")).rejects.toThrow(
+      "firstmate-vm/ip: must be an IPv4 address",
+    )
+  })
 })

@@ -1001,7 +1001,11 @@ const firstmateKeyLine = async (
   }
   const source = (await get("firstmate-vm/ip")).trim()
   if (!isIPv4(source)) {
-    throw new SshPublicKeyError("firstmate-vm/ip must be an IPv4 address.")
+    throw new SshPublicKeyError(
+      "firstmate-vm/ip",
+      undefined,
+      "must be an IPv4 address",
+    )
   }
   return `restrict,from="${source}" ${type} ${data} home-ops-firstmate:${machine}`
 }
