@@ -52,11 +52,12 @@ crew_tools_shell: /bin/zsh
 crew_tools_check_seconds: 120
 corepack_version: 0.37.0
 # Corepack makes a folder in its cache before it finds that its network is off, and leaves it there. The Yarn and
-# pnpm checks give it a cache in their own folder that links to the releases of the real one.
+# pnpm checks give it a cache in their own folder that links to the releases of the real one, which Corepack looks
+# for in this order.
 corepack_read_only: >-
+  cache="${COREPACK_HOME-${XDG_CACHE_HOME-$HOME/.cache}/node/corepack}" &&
   export COREPACK_ENABLE_NETWORK=0 COREPACK_HOME="$PWD/corepack" && mkdir -p corepack/v1 &&
-  ln -s "$HOME/.cache/node/corepack/v1/"* corepack/v1 &&
-  cp "$HOME/.cache/node/corepack/lastKnownGood.json" corepack
+  ln -s "$cache/v1/"* corepack/v1 && cp "$cache/lastKnownGood.json" corepack
 # The versions the projects pin: Cypress for andrew-codes-site, Playwright for infinitary-apps. A project that
 # moves on fetches its new version into the same cache, so an older version here breaks nothing.
 cypress_version: 16.1.0
@@ -97,7 +98,7 @@ crew_tools:
       {{ devtools_homebrew }} install --formula goimports
   - name: Cypress {{ cypress_version }}'s browser starts
     check: >-
-      "$HOME/Library/Caches/Cypress/{{ cypress_version }}/Cypress.app/Contents/MacOS/Cypress"
+      "${CYPRESS_CACHE_FOLDER:-$HOME/Library/Caches/Cypress}/{{ cypress_version }}/Cypress.app/Contents/MacOS/Cypress"
       --smoke-test --ping=417 | grep -Fx 417
     install: npx --yes --ignore-scripts -- cypress@{{ cypress_version }} install
   # Not Firefox: Playwright {{ playwright_version }}'s build never answers on macOS 27.3. Chromium brings its
@@ -123,12 +124,15 @@ crew_tools:
 
 docker_desktop_label: com.mac-mini.docker-desktop
 docker_desktop_open: [/usr/bin/open, -g, -a, /Applications/Docker.app]
-docker_desktop_turned_off: >-
-  launchctl print-disabled "gui/$(id -u)" | grep -F '"{{ docker_desktop_label }}" => disabled'
+# Exits 0 when launchd says that the item is not turned off, prints its line when it is, and fails with nothing
+# printed when launchd cannot say.
+docker_desktop_item_on: >-
+  off="$(launchctl print-disabled "gui/$(id -u)")" &&
+  ! printf '%s\n' "$off" | grep -F '"{{ docker_desktop_label }}" => disabled'
 # launchd keeps the item as it was when it was loaded, so the item it holds is compared too, not only the file. It
 # also keeps an item loaded that was turned off for the next sign-in.
 docker_desktop_item_check: >-
-  ! {{ docker_desktop_turned_off }} &&
+  {{ docker_desktop_item_on }} &&
   [ "$(cat "$HOME/Library/LaunchAgents/{{ docker_desktop_label }}.plist")" =
   {{ lookup('ansible.builtin.template', 'docker-desktop.plist.j2') | trim | quote }} ] &&
   item="$(launchctl print "gui/$(id -u)/{{ docker_desktop_label }}")" &&

@@ -74,7 +74,7 @@ Corepack runs Yarn because Volta does not read `packageManager`. Volta runs its 
 
 Playwright's own command is in `~/.local/share/mac-mini/playwright`. Playwright deletes a browser when the copy of Playwright that installed it is gone, and npm can clear a copy that `npx` fetched.
 
-One Docker engine serves every task on the Mac. A task uses the running engine and does not quit or restart Docker Desktop, because another task can be using it. Docker Desktop's engine needs a signed-in session. The Docker checks read Docker Desktop's own socket and the start-up item that macOS has loaded. Deploy loads the item again when it differs from the one in this repository. If the item is turned off in launchd, deploy leaves it off, stops and says so, and `verify` fails its row. If nobody is signed in, the deploy installs the other tools, then stops and says so.
+One Docker engine serves every task on the Mac. A task uses the running engine and does not quit or restart Docker Desktop, because another task can be using it. Docker Desktop's engine needs a signed-in session. The Docker checks read Docker Desktop's own socket and the start-up item that macOS has loaded. Deploy loads the item again when it differs from the one in this repository. If the item is turned off, or launchd does not say, deploy leaves it as it is, stops and says so, and `verify` fails its row. If nobody is signed in, the deploy installs the other tools, then stops and says so.
 
 These stay out of the deploy:
 

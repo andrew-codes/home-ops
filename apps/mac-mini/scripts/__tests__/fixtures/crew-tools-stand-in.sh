@@ -15,8 +15,14 @@ if [ "${1:-}" = setup ]; then
     "$root/home/Library/LaunchAgents" "$root/bin"
   touch "$root/state/calls"
   for program in brew docker launchctl npm npx; do ln -s "$self" "$root/bin/$program"; done
-  printf '#!/bin/bash\n[ "$1 $2" = "-l -c" ] || exit 64\nexport HOME=%q CREW_TOOLS_STAND_IN=%q PATH=%q\nexec /bin/bash -c "$3"\n' \
-    "$root/home" "$root/state" "$root/home/.local/bin:$root/home/.volta/bin:$root/bin:/usr/bin:/bin" > "$root/shell"
+  # A login shell: nothing of the caller's environment, and then what the admin's own profile sets.
+  cat > "$root/shell" <<SHELL
+#!/bin/bash
+[ "\$1 \$2" = "-l -c" ] || exit 64
+exec env -i HOME="$root/home" CREW_TOOLS_STAND_IN="$root/state" TMPDIR="\${TMPDIR:-/tmp}" \\
+  PATH="$root/home/.local/bin:$root/home/.volta/bin:$root/bin:/usr/bin:/bin" \\
+  /bin/bash -c '[ ! -e ~/.profile ] || . ~/.profile; eval "\$0"' "\$3"
+SHELL
   chmod 755 "$root/shell"
   exit 0
 fi
@@ -25,7 +31,7 @@ record() { echo "$name $*" >> "$S/calls"; }
 
 # Corepack 0.37.0 downloads a release it does not hold. With its network off it refuses, after it made a folder
 # in its cache that it leaves there.
-corepack_home="${COREPACK_HOME:-${HOME:-}/.cache/node/corepack}"
+corepack_home="${COREPACK_HOME-${XDG_CACHE_HOME-${HOME:-}/.cache}/node/corepack}"
 fetch() {
   local release="$corepack_home/v1/${1%@*}/${1#*@}" folder="$corepack_home/v1/corepack-$$"
   [ -e "$release" ] && return
@@ -68,7 +74,7 @@ case "$name $*" in
   "npx --yes --ignore-scripts -- cypress@"*" install")
     record "$*"
     version="${4#cypress@}"
-    app="$HOME/Library/Caches/Cypress/$version/Cypress.app/Contents/MacOS"
+    app="${CYPRESS_CACHE_FOLDER:-$HOME/Library/Caches/Cypress}/$version/Cypress.app/Contents/MacOS"
     mkdir -p "$app" && ln -sf "$0" "$app/Cypress" ;;
   "Cypress --smoke-test --ping="*) echo "${2#--ping=}" ;;
   "npm install --prefix $HOME/.local/share/mac-mini/playwright --ignore-scripts --no-audit --no-fund playwright@"*)
@@ -98,6 +104,7 @@ case "$name $*" in
   # the real one it keeps the item it loaded ($S/loaded-item) when the file changes later or the item is turned
   # off ($S/turned-off), loads no item that is off, and prints in the form of macOS 27.3.
   "launchctl print-disabled gui/"*)
+    if [ -e "$S/off-list-unreadable" ]; then echo "Could not find domain for user gui: 501" >&2; exit 112; fi
     printf '\tdisabled services = {\n\t\t"com.docker.helper" => enabled\n'
     [ ! -e "$S/turned-off" ] || printf '\t\t"com.mac-mini.docker-desktop" => disabled\n'
     printf '\t}\n' ;;

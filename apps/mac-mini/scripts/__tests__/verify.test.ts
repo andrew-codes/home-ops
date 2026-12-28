@@ -9,6 +9,12 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import {
+  crewToolsEnvironment,
+  deployCrewTools,
+  inheritedCache,
+  itemFile,
+} from "../../test-support/crew-tools-mac"
 import healthy from "./fixtures/healthy-readings.json"
 import sshdPolicies from "./fixtures/sshd-policy-readings.json"
 import sudoPolicies from "./fixtures/sudo-policy-readings.json"
@@ -28,7 +34,6 @@ const crewToolsStandIn = path.join(
   "fixtures",
   "crew-tools-stand-in.sh",
 )
-const itemFile = "home/Library/LaunchAgents/com.mac-mini.docker-desktop.plist"
 const hasAnsible =
   spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
@@ -55,7 +60,10 @@ const verify = (
     )
     // The crew tools' own checks run against stand-in programs, and only in the tests that read their rows.
     if (crewTools) {
-      provisionCrewTools(directory)
+      execFileSync(crewToolsStandIn, ["setup", directory])
+      // The part itself puts the tools in place, so verify reads what a deploy leaves.
+      expect(deployCrewTools(directory).status).toBe(0)
+      writeFileSync(path.join(directory, "state", "calls"), "")
       for (const file of crewTools.missing ?? [])
         rmSync(path.join(directory, file), { recursive: true })
       for (const file of crewTools.present ?? [])
@@ -100,11 +108,9 @@ const verify = (
       ],
       {
         encoding: "utf8",
-        env: {
-          ...(crewTools ? crewToolsEnvironment(directory) : process.env),
-          ANSIBLE_NOCOLOR: "1",
-          ANSIBLE_FORCE_COLOR: "0",
-        },
+        env: crewTools
+          ? crewToolsEnvironment(directory)
+          : { ...process.env, ANSIBLE_NOCOLOR: "1", ANSIBLE_FORCE_COLOR: "0" },
       },
     )
     const lines = [
@@ -122,45 +128,11 @@ const verify = (
         : "",
       homeBefore,
       homeAfter: homeEntries(),
+      wroteInheritedCache: existsSync(path.join(directory, inheritedCache)),
     }
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
-}
-
-// The whole play gets the test's home and stand-ins, so a check that skips the login shell still never reads the
-// home or the Docker socket of the computer that runs the test.
-const crewToolsEnvironment = (root: string) => ({
-  ...process.env,
-  HOME: path.join(root, "home"),
-  CREW_TOOLS_STAND_IN: path.join(root, "state"),
-  PATH: `${path.join(root, "bin")}:${process.env.PATH}`,
-})
-
-// The part itself puts the tools in place, so verify reads what a deploy leaves.
-const provisionCrewTools = (root: string) => {
-  execFileSync(crewToolsStandIn, ["setup", root])
-  execFileSync(
-    "ansible-playbook",
-    [
-      "--connection",
-      "local",
-      "--inventory",
-      "localhost,",
-      "--extra-vars",
-      JSON.stringify({
-        mac_mini_part: "crew-tools",
-        admin_username: "andrew",
-        admin_home: path.join(root, "home"),
-        crew_tools_shell: path.join(root, "shell"),
-        devtools_homebrew: path.join(root, "bin", "brew"),
-        ansible_remote_tmp: path.join(root, "remote"),
-      }),
-      path.join(path.dirname(playbook), "part.yml"),
-    ],
-    { stdio: "pipe", env: crewToolsEnvironment(root) },
-  )
-  writeFileSync(path.join(root, "state", "calls"), "")
 }
 
 jest.setTimeout(180_000)
@@ -439,14 +411,19 @@ suite("verify.yml", () => {
     ])
     expect(crewToolCalls).toBe("")
     expect(homeAfter).toEqual(homeBefore)
+    expect(run.wroteInheritedCache).toBe(false)
   })
 
   // Intent (HOO-1160): Docker Desktop opens at each sign-in, so a running engine must not hide an item that
-  // launchd does not hold, a file that is gone, or an item that is turned off for the next sign-in.
+  // launchd does not hold, a file that is gone, or an item that is, or can be, off for the next sign-in.
   it.each([
     ["launchd does not hold it", { missing: ["state/loaded-item"] }],
     ["its file is gone", { missing: [itemFile] }],
     ["it is turned off", { present: ["state/turned-off"] }],
+    [
+      "launchd does not say whether it is off",
+      { present: ["state/off-list-unreadable"] },
+    ],
   ])(
     "fails the start-up item's row, and not the engine's, when %s",
     (_, change) => {

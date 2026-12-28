@@ -1,12 +1,22 @@
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import {
+  deployCrewTools,
+  inheritedCache,
+  itemFile,
+} from "../../test-support/crew-tools-mac"
 
 // Intent (HOO-1160): the deploy installs and checks the build tools crew tasks on the Mac mini lacked: Yarn and
 // pnpm that follow a project's pin, goimports, and the Cypress and Playwright browsers, with Docker Desktop
 // running. The real tasks and the real checks run; fixtures/crew-tools-stand-in.sh stands in for the programs.
-const part = path.join(__dirname, "..", "..", "src", "deployment", "part.yml")
 const standIn = path.join(__dirname, "fixtures", "crew-tools-stand-in.sh")
 const hasAnsible =
   spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
@@ -34,7 +44,6 @@ const everyInstall = [
   "npm install playwright@1.62.1",
   "playwright install chromium webkit",
 ]
-const itemFile = "home/Library/LaunchAgents/com.mac-mini.docker-desktop.plist"
 const loadDocker = "launchctl bootstrap com.mac-mini.docker-desktop.plist"
 
 type Mac = {
@@ -54,36 +63,7 @@ const withMac = (use: (mac: Mac) => void) => {
     execFileSync(standIn, ["setup", root])
     const state = (name: string) => path.join(root, "state", name)
     const deploy = () => {
-      writeFileSync(state("calls"), "")
-      const result = spawnSync(
-        "ansible-playbook",
-        [
-          "-c",
-          "local",
-          "-i",
-          "localhost,",
-          "-e",
-          JSON.stringify({
-            mac_mini_part: "crew-tools",
-            admin_username: "andrew",
-            admin_home: path.join(root, "home"),
-            crew_tools_shell: path.join(root, "shell"),
-            devtools_homebrew: path.join(root, "bin", "brew"),
-            ansible_remote_tmp: path.join(root, "remote"),
-          }),
-          part,
-        ],
-        {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            ANSIBLE_NOCOLOR: "1",
-            HOME: path.join(root, "home"),
-            CREW_TOOLS_STAND_IN: path.join(root, "state"),
-            PATH: `${path.join(root, "bin")}:${process.env.PATH}`,
-          },
-        },
-      )
+      const result = deployCrewTools(root)
       const output = `${result.stdout}${result.stderr}`
       return {
         rc: result.status ?? -1,
@@ -104,7 +84,7 @@ jest.setTimeout(120_000)
 const suite = hasAnsible ? describe : describe.skip
 suite("the crew-tools part", () => {
   it("installs every missing tool and starts Docker, and a second run changes nothing", () => {
-    withMac(({ deploy }) => {
+    withMac(({ root, deploy }) => {
       const first = deploy()
       expect(first.calls).toEqual([...everyInstall, loadDocker])
       expect(first.reported).toEqual(tools.map((tool) => `PASS - ${tool}`))
@@ -114,8 +94,31 @@ suite("the crew-tools part", () => {
       expect(second.calls).toEqual([])
       expect(second.output).toMatch(/changed=0\b/)
       expect(second.rc).toBe(0)
+      expect(existsSync(path.join(root, inheritedCache))).toBe(false)
     })
   })
+
+  // The admin's shell can name another cache. Corepack and Cypress install there, so the checks read there, and
+  // the tools in the usual cache do not count.
+  it.each([
+    ["COREPACK_HOME", "caches/node/corepack", everyInstall.slice(1, 7)],
+    ["XDG_CACHE_HOME", "caches", everyInstall.slice(1, 7)],
+    ["CYPRESS_CACHE_FOLDER", "caches", everyInstall.slice(8, 9)],
+  ])(
+    "installs into the cache that %s names and checks it there",
+    (name, folder, installs) => {
+      withMac(({ root, deploy }) => {
+        deploy()
+        writeFileSync(
+          path.join(root, "home", ".profile"),
+          `export ${name}="$HOME/${folder}"\n`,
+        )
+        const result = deploy()
+        expect(result.calls).toEqual(installs)
+        expect(result.rc).toBe(0)
+      })
+    },
+  )
 
   // ps5-mqtt pins Yarn 4.16.0 and carries no release of its own; Volta's one default Yarn (4.19.0) wanted to
   // rewrite its lockfile.
@@ -168,17 +171,24 @@ suite("the crew-tools part", () => {
     })
   })
 
-  // Somebody can turn the item off for the next sign-in while it stays loaded. The deploy leaves that as it is.
-  it("fails on a start-up item that was turned off, and neither unloads nor loads it", () => {
-    withMac(({ state, deploy }) => {
-      deploy()
-      writeFileSync(state("turned-off"), "")
-      const result = deploy()
-      expect(result.rc).not.toBe(0)
-      expect(result.calls).toEqual([])
-      expect(result.output).toContain("is turned off on the Mac")
-    })
-  })
+  // Somebody can turn the item off for the next sign-in while it stays loaded. The deploy leaves that as it is,
+  // also when it cannot read whether the item is off.
+  it.each([
+    ["turned-off", "its start-up item is turned off"],
+    ["off-list-unreadable", "Could not find domain for user gui: 501"],
+  ])(
+    "fails with launchd's answer %s, and neither unloads nor loads the start-up item",
+    (answer, message) => {
+      withMac(({ state, deploy }) => {
+        deploy()
+        writeFileSync(state(answer), "")
+        const result = deploy()
+        expect(result.rc).not.toBe(0)
+        expect(result.calls).toEqual([])
+        expect(result.output).toContain(message)
+      })
+    },
+  )
 
   // macOS starts apps only in a signed-in session, so the deploy says what to do instead of waiting for Docker.
   it("installs the other tools and says to sign in when nobody is signed in at the Mac", () => {
