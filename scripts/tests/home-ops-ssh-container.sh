@@ -4,7 +4,7 @@
 # for ssh and Ansible".
 set -eu
 node=/root/.volta/tools/image/node/26.15.1/bin/node
-mkdir -p /opt/homebrew/bin "$(dirname "$node")" /fixture/repo/scripts/bin /run/sshd /root/.ssh /etc/ssh
+mkdir -p /nix/store/stand-in/bin /root/.nix-profile/bin "$(dirname "$node")" /fixture/repo/scripts/bin /run/sshd /root/.ssh /etc/ssh
 ssh-keygen -q -t ed25519 -N '' -f /fixture/phone-key
 ssh-keygen -q -t ed25519 -N '' -f /fixture/host-key
 cp /fixture/phone-key.pub /root/.ssh/authorized_keys
@@ -43,7 +43,9 @@ ansible localhost -m home.marker.probe 2>/dev/null | grep -qF 'home collection r
 rm /tmp/outside-ansible
 echo 'Control: Ansible by itself takes the settings and the collection of the home folder'
 
-cat > /opt/homebrew/bin/op <<'OP'
+# op where the launcher looks on Linux.
+ln -s /nix/store/stand-in/bin/op /root/.nix-profile/bin/op
+cat > /nix/store/stand-in/bin/op <<'OP'
 #!/bin/sh
 case "$*" in
 *'vault list'*) echo '[{"name":"home-ops","id":"vhomeops"},{"name":"agents","id":"vagents"}]';;
@@ -53,17 +55,17 @@ case "$*" in
 esac
 OP
 printf '#!/bin/sh\necho v26.15.1\n' > "$node"
-chmod 755 /opt/homebrew/bin/op "$node"
+chmod 755 /nix/store/stand-in/bin/op "$node"
 
 cd /fixture/repo
 cp /source/bin/with-home-ops-secrets /source/bin/home-ops-ansible.cfg scripts/bin/
 cat > scripts/bin/home-ops-jobs.json <<'JOBS'
 {
   "machine:check": {
-    "changes": false, "timeoutSeconds": 120, "command": ["sh", "job.sh"], "output": true,
+    "changes": false, "firstmate": true, "timeoutSeconds": 120, "command": ["sh", "job.sh"], "output": true,
     "sshKeys": ["op://home-ops/machine/private key?ssh-format=openssh"]
   },
-  "keyless:check": { "changes": false, "timeoutSeconds": 60, "command": ["sh", "keyless.sh"], "output": true }
+  "keyless:check": { "changes": false, "firstmate": true, "timeoutSeconds": 60, "command": ["sh", "keyless.sh"], "output": true }
 }
 JOBS
 cat > job.sh <<'JOB'

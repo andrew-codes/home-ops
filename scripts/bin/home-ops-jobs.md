@@ -49,11 +49,11 @@ never on `PATH`, and refuses one that others can write or that leads elsewhere.
 [The Pi-hole README](../../apps/pihole/README.md#phone-approved-service-status) lists them and how to
 put Node 26.15.1 in place. A job that needs more than macOS ships names it in `tools`:
 
-| Program                                               | macOS                                  | Linux (firstmate)     |
-| ----------------------------------------------------- | -------------------------------------- | --------------------- |
-| `op`                                                  | `/opt/homebrew/bin`                    | `~/.nix-profile/bin`  |
-| `ansible-playbook`, `ansible-galaxy`, `kubectl` tools | `/etc/profiles/per-user/<account>/bin` | `~/.nix-profile/bin`  |
-| `sshpass` tool                                        | `/opt/homebrew/bin`                    | not available         |
+| Program                                               | macOS                                  | Linux (firstmate)    |
+| ----------------------------------------------------- | -------------------------------------- | -------------------- |
+| `op`                                                  | `/opt/homebrew/bin`                    | `~/.nix-profile/bin` |
+| `ansible-playbook`, `ansible-galaxy`, `kubectl` tools | `/etc/profiles/per-user/<account>/bin` | `~/.nix-profile/bin` |
+| `sshpass` tool                                        | `/opt/homebrew/bin`                    | not available        |
 
 The programs of a Nix profile must lead into `/nix/store`. `~` is the account's home folder
 as the system records it, not `HOME`.
