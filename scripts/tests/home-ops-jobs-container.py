@@ -2,6 +2,7 @@
 
 `Harness` is also what home-ops-changing-jobs-container.py runs on."""
 import hashlib
+from importlib.machinery import SourceFileLoader
 import json
 import os
 from pathlib import Path
@@ -236,40 +237,15 @@ with open("/fixture/vault/keygen.log", "a") as log:
 os.execv("/usr/bin/ssh-keygen.real", ["ssh-keygen"] + sys.argv[1:])
 '''
 
-# HOO-1147: "Mark each list entry that may run on firstmate. A test refuses the classes that never run there:
-# pve-next and settings both Proxmox nodes share, firstmate's own machine, router and switch changes, TrueNAS
-# deploys and upgrades, deleting or restoring backups." What a job does is in what it runs, not in what its entry
-# says of itself, so these are the routes read and found to be of none of those classes. A new or changed route
-# belongs here only once it has been read too.
-ROUTE = ("changes", "target", "command", "args", "input")
-# An entry's variables reach the job after the launcher's own, so a name such as BASH_ENV or PATH changes what a
-# reviewed command runs.
-PIHOLE = ("HOME_OPS_IDENTITY", "HOME_OPS_KNOWN_HOSTS", "HOME_OPS_PIHOLE_HOST")
-UNIFI = ("UNIFI_TLS_FINGERPRINT",)
-MAC = ("HOME_OPS_IDENTITY", "HOME_OPS_KNOWN_HOSTS")
-CI_ADDRESSES = {"pattern": r"(?:\d{1,3}\.){3}\d{1,3}(,(?:\d{1,3}\.){3}\d{1,3}){0,3}", "env": "CI_MACBOOK_IPS"}
-# Each route with the names of the variables its entry may set.
-REVIEWED_FOR_FIRSTMATE = {
-    "pihole:phone-status": ({"changes": False, "target": "pihole:phone-status"}, PIHOLE),
-    "unifi:probe": ({"changes": False, "target": "unifi:probe"}, UNIFI),
-    "unifi:storage-plan": ({"changes": False, "target": "unifi:storage-plan"}, UNIFI),
-    "unifi:storage-verify": ({"changes": False, "target": "unifi:storage-verify"}, UNIFI),
-    "unifi:ci-probe": ({"changes": False, "target": "unifi:ci-probe"}, UNIFI),
-    "unifi:ci-plan": ({"changes": False, "target": "unifi:ci-plan", "input": CI_ADDRESSES}, UNIFI),
-    "unifi:ci-verify": ({"changes": False, "target": "unifi:ci-verify", "input": CI_ADDRESSES}, UNIFI),
-    "stream-token:check": ({"changes": False, "command": ["bash", "scripts/bin/with-stream-token.sh", "--check"]}, ()),
-    "cluster:status": ({"changes": False, "command": ["bash", "scripts/bin/home-ops-cluster-status.sh"]}, ()),
-    "mac-mini:deploy-crew-tools": ({"changes": True, "target": "mac-mini:deploy-part", "args": ["--part=crew-tools"]},
-                                   MAC),
-    "mac-mini:verify": ({"changes": False, "target": "mac-mini:verify"}, MAC),
-}
+LAUNCHER = SourceFileLoader("launcher", str(Path(__file__).parents[1] / "bin/with-home-ops-secrets")).load_module()
 
 
-def never_on_firstmate(listing):
-    """The jobs of the list that are marked for firstmate and do not run a reviewed route."""
-    return [name for name, job in listing.items() if job.get("firstmate")
-            and ({key: job[key] for key in ROUTE if key in job}, tuple(sorted(job.get("env", {}))))
-            != REVIEWED_FOR_FIRSTMATE.get(name)]
+def add_routes(launcher, jobs):
+    """Gives a fixture's copy of the launcher the routes of the fixture's own jobs, as a review of them would."""
+    main = "\nif __name__ == '__main__':\n"
+    before, after = launcher.read_text().split(main)
+    rows = {name: LAUNCHER.route(job) for name, job in jobs.items()}
+    launcher.write_text("%s\nFIRSTMATE_ROUTES.update(%r)\n%s%s" % (before, rows, main, after))
 
 
 def running():
@@ -338,6 +314,8 @@ class Harness(unittest.TestCase):
                                              "KUBECONFIG": str(FIXTURE / "kubeconfig-empty")}
         cls.jobs["stream-token:check"]["env"] = {"BASH_ENV": str(BIN / "observe.sh")}
         cls.jobs.update(cls.stand_ins)
+        add_routes(REPO / "scripts/bin/with-home-ops-secrets",
+                   {name: cls.jobs[name] for name in ("cluster:status", "stream-token:check", *cls.stand_ins)})
         listing.write_text(json.dumps(cls.jobs, indent=2))
         (FIXTURE / "listed.json").write_text(listing.read_text())
         cls.items = items()
@@ -446,9 +424,11 @@ def main():
     sys.exit(not tests or not unittest.TextTestRunner().run(unittest.TestSuite(tests)).wasSuccessful())
 
 
-# What another task handed over: a public key, and host keys as a Windows machine writes them.
+HOST_KEY = b"192.0.2.70 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBvWl0Yk7Yy6lSmzRrX2m9rYJQnq3sB1Zp0tXo5cVd2E\r\n"
+# What another task handed over: a public key, and host keys as a Windows machine writes them, with a comment that
+# makes the file as long as the launcher takes, 64 KiB.
 HANDED = {"machine_key": b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl operator@mac\n",
-          "host_keys": b"192.0.2.70 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBvWl0Yk7Yy6lSmzRrX2m9rYJQnq3sB1Zp0tXo5cVd2E\r\n"}
+          "host_keys": HOST_KEY + b"#".ljust(65536 - len(HOST_KEY) - 2, b" ") + b"\r\n"}
 
 
 class Jobs(Harness):
@@ -533,7 +513,7 @@ class Jobs(Harness):
         for name in ("YARN_RC_FILENAME", "YARN_GLOBAL_FOLDER"):
             self.assertEqual(child["env"][name], install["env"][name])
         self.assertEqual(child["env"]["ANSIBLE_CONFIG"], install["cwd"] + "/scripts/bin/home-ops-ansible.cfg")
-        self.assertRegex(child["env"]["HOME"], r"^/tmp/hop-job-\w+/home$")
+        self.assertRegex(child["env"]["HOME"], r"^/tmp/hop-\w+/job-\w+/home$")
         self.assertRegex(install["env"]["HOME"], r"^/tmp/hop-\w+/home$")
         for handed in keys + [install["env"]]:
             self.assertNotIn(TOKEN, handed.values())
@@ -663,6 +643,8 @@ class Jobs(Harness):
             ("a line added", lambda: path.write_bytes(content * 2), both, "machine_key"),
             ("the last line break gone", lambda: path.write_bytes(content.rstrip()), both, "machine_key"),
             ("empty", lambda: path.write_bytes(b""), both, "machine_key"),
+            ("a host key added past the 64 KiB", lambda: path.with_name("host_keys").write_bytes(
+                HANDED["host_keys"] + HOST_KEY.replace(b".70", b".71")), both, "host_keys"),
             ("a folder", lambda: replaced(path.mkdir), both, "machine_key"),
             ("a pipe nobody writes to", lambda: replaced(lambda: os.mkfifo(path)), both, "machine_key"),
             ("a file the entry does not name", lambda: None, both + ["--handed", "other", str(path)], None),
@@ -811,7 +793,7 @@ class Jobs(Harness):
                 [found] = [child["found"] for child in self.seen()]
                 self.assertEqual({name for name, path in found.items() if path}, named)
                 for name in named:
-                    self.assertRegex(found[name], r"^/tmp/hop-job-\w+/bin/%s$" % name)
+                    self.assertRegex(found[name], r"^/tmp/hop-\w+/job-\w+/bin/%s$" % name)
 
     def test_requested_a_missing_or_loosely_held_tool_stops_before_any_vault_request(self):
         # Only the Mac runs the deploy, so firstmate's tool checks are those of the read that names a tool.
@@ -921,31 +903,46 @@ class Jobs(Harness):
                 finally:
                     path.with_name("op.away").rename(path)
 
-    # HOO-1147: "A test refuses the classes that never run there". Checked on every entry of the committed list.
-    def test_requested_no_job_marked_for_firstmate_is_of_a_class_that_never_runs_there(self):
-        self.assertEqual(never_on_firstmate(json.loads(self.listed)), [])
+    # HOO-1147: "Mark each list entry that may run on firstmate", which is only one whose route was read. Checked on
+    # every entry of the committed list.
+    def test_requested_each_job_marked_for_firstmate_runs_the_route_that_was_reviewed(self):
+        marked = {name: job for name, job in json.loads(self.listed).items() if job.get("firstmate")}
+        self.assertEqual([name for name, job in marked.items() if not LAUNCHER.runs_on_firstmate(name, job)], [])
 
-    # The same list check refuses a job of one of those classes, also one that says of itself that it only reads.
-    def test_requested_a_disguised_job_of_a_class_that_never_runs_there_is_refused(self):
-        listed = json.loads(self.listed)
+    # HOO-1147: "refuses the classes that never run there: pve-next and settings both Proxmox nodes share, firstmate's
+    # own machine, router and switch changes, TrueNAS deploys and upgrades, deleting or restoring backups", also a job
+    # that says of itself that it only reads.
+    def test_requested_a_marked_job_of_a_class_that_never_runs_on_firstmate_stops_before_its_tools_and_the_vault(self):
         reads = {"changes": False, "firstmate": True, "timeoutSeconds": 60}
-        probe, status = listed["unifi:probe"], listed["cluster:status"]
+        probe, status, crew = (self.jobs[name] for name in ("unifi:probe", "cluster:status", "mac-mini:deploy-crew-tools"))
         disguised = {
             "a command that deploys, listed as a read": ("pve:status", dict(reads, command=["bash", "deploy.sh"])),
             "a change under a read's target name": ("pbs:deploy-probe", dict(reads, target="pbs:deploy-probe")),
             "a router change under a reviewed name": ("unifi:probe", dict(probe, target="unifi:storage-apply")),
             "a restore under a reviewed name": ("cluster:status", dict(status, command=["bash", "restore.sh"])),
             "an argument added to a reviewed command": ("cluster:status", dict(status, args=["--apply"])),
-            "a reviewed route that now says it changes": ("unifi:probe", dict(probe, changes=True)),
+            "a reviewed route that now says it changes": ("unifi:probe", {**probe, "changes": True, "output": False}),
             "a variable that changes what a reviewed command runs":
-                ("cluster:status", dict(status, env={"BASH_ENV": "scripts/bin/restore.sh"})),
+                ("cluster:status", dict(status, env=dict(status["env"], BASH_ENV="scripts/bin/restore.sh"))),
             "another part of the Mac mini's deploy under a reviewed name":
-                ("mac-mini:deploy-crew-tools", dict(listed["mac-mini:deploy-crew-tools"], args=["--part=op"])),
-            "the backup server's deploy, marked": ("pbs:deploy", dict(listed["pbs:deploy"], firstmate=True)),
+                ("mac-mini:deploy-crew-tools", dict(crew, args=["--part=op"])),
+            "the backup server's deploy": ("pbs:deploy", dict(self.jobs["pbs:deploy"], firstmate=True)),
         }
-        for what, (name, job) in disguised.items():
-            with self.subTest(what):
-                self.assertEqual(never_on_firstmate(dict(listed, **{name: job})), [name])
+        # No job finds its tools, so a stop at this stage comes before they are looked for.
+        PROFILE.rename(PROFILE.with_name("away"))
+        PROFILE.mkdir()
+        (PROFILE / "op").symlink_to(STORE / "op")
+        try:
+            for what, (name, job) in disguised.items():
+                with self.subTest(what):
+                    self.reset()
+                    self.commit(json.dumps(dict(self.jobs, **{name: job})))
+                    code, receipt = self.run_job(name, platform="linux")
+                    self.assertEqual((code, receipt["STAGE"]), (1, "NOT_ON_FIRSTMATE"), receipt)
+                    self.assertEqual((self.calls(), self.seen()), ([], []))
+        finally:
+            shutil.rmtree(PROFILE)
+            PROFILE.with_name("away").rename(PROFILE)
 
     # HOO-1147: "Keep pbs:deploy off on firstmate", and no unmarked entry runs there. Checked on every entry of the
     # committed list, with and without its mark.

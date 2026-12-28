@@ -11,17 +11,21 @@ names the job and needs Andrew's `Allow for this task`.
 
 ## What runs on firstmate
 
-On Linux the launcher runs only an entry that is marked `"firstmate": true`. One with `"changes": true` runs
-inside a systemd user unit of a fixed name, `home-ops-changing-job.service`. The unit keeps two rules, also when
-the launcher or any other process that watches the job is killed or hangs:
+On Linux the launcher runs only an entry that is marked `"firstmate": true` and whose route is the one in the
+launcher's own table, `FIRSTMATE_ROUTES`: its target or command, its arguments and input, whether it changes
+anything, and the names of the variables it sets. Any other entry stops with `NOT_ON_FIRSTMATE`, before the
+launcher looks for a tool or asks 1Password for anything.
+
+An entry with `"changes": true` runs inside a systemd user unit of a fixed name, `home-ops-changing-job.service`.
+The unit keeps two rules, also when the launcher or any other process that watches the job is killed or hangs:
 
 - **One changing job at a time.** systemd starts no second unit of that name until every program of the first
   has ended. A second changing job stops with `BUSY`. A job that only reads is not held back.
 - **None runs into the 11:00 PM [nightly Infinitary update](../../resources/firstmate-vm/README.md).** A changing
-  job starts only when its time limit, plus the 100 seconds its unit may need to end, is over before 11:00 PM in New
-  York. Otherwise it stops with `UPDATE_WINDOW`, also from 11:00 PM to midnight. The latest start of a 30-minute job
-  is 10:28 PM. 40 seconds after the limit systemd ends whatever is left of the job, and up to 60 seconds later it
-  kills what did not stop.
+  job starts only when its time limit, plus 10 seconds for its unit to end, is over before 11:00 PM in New York.
+  Otherwise it stops with `UPDATE_WINDOW`, also from 11:00 PM to midnight. The latest start of a 30-minute job is
+  just before 10:30 PM. At the limit, counted from the start of the unit, systemd kills every program of the job at
+  once. The 10 seconds are for systemd to see them gone. No program of the job works in them.
 
 The rules hold on firstmate alone. They do not see a deploy Andrew runs on his MacBook Pro, and ending a job ends
 its connection, not a program it already started on the other machine. `systemctl --user status
@@ -107,7 +111,7 @@ Infinitary records the approval and use separately.
 | `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above                                 |
 | `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                                             |
 | `HANDED_FILE`                                   | The `FILE` line's file is missing or is not the reviewed one, or the entry names no such file |
-| `NOT_ON_FIRSTMATE`                              | On firstmate, the entry is not marked for it                                                  |
+| `NOT_ON_FIRSTMATE`                              | On firstmate, the entry is not marked for it or runs another route than the reviewed one      |
 | `BUSY`                                          | On firstmate, another changing job is running or still ending                                 |
 | `UPDATE_WINDOW`                                 | On firstmate, the changing job could still be running at 11:00 PM                             |
 | `UNIT`                                          | On firstmate, the account's systemd did not answer or did not start the job                   |
@@ -156,15 +160,22 @@ runs. It turns off core dumps and tracing for itself first, before its other imp
 copy in memory that the account can run but not read, so `op` is protected the same way. It ends every process
 `op` left running as soon as the fields are read.
 
+The fields and the SSH keys then go from the launcher to the process that runs the job over a socket. The launcher
+answers only that process, which has turned off tracing for itself by then. No pipe, argument, environment or file
+holds them on the way, and neither does `systemd-run`, which starts a changing job's unit.
+
 One window remains. Until Python has started and read the launcher, its environment, the token included, can be
 read by any program of the same account. That took 10 to 15 milliseconds in 30 measured runs on firstmate. A
 program that watches for the launcher at that moment could take the token.
 
+This protection ends where the job begins. The job's own programs, such as Node and Ansible, are ordinary programs
+of the account, and while the job runs another program of the account can use the job's `op` and its SSH agent.
+
 - `op` in the job is a stand-in that answers only `op read` of the fields the entry names, from
   memory. Every other `op` command fails.
 - An entry with `sshKeys` gets a private `ssh-agent` holding only those keys, which is stopped after
-  the job. `ssh`, `scp` and `sftp` in the job use that agent, or none, whatever `IdentityAgent` the
-  user's SSH configuration names.
+  the job. `ssh`, `scp` and `sftp` in the job read no SSH configuration of the account or the computer, and offer no
+  key of the account's `~/.ssh`. They use that agent, or none, and the identity files their command names.
 - The job and every program in its process group are stopped when it ends, runs out of time or the run
   is cancelled. A program that leaves the group, such as a playbook run with its own stop signal, is left
   to the job to stop. On firstmate, the unit of a changing job ends those programs too.
@@ -181,7 +192,7 @@ code, and reviewed like code: what it names is what it can read.
 | Key                | Meaning                                                                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `changes`          | Required. Whether the job changes anything                                                                                           |
-| `firstmate`        | Whether it may run on firstmate. Never for the classes above                                                                         |
+| `firstmate`        | Whether it may run on firstmate. Never for the classes above. Needs a row in `FIRSTMATE_ROUTES`                                      |
 | `timeoutSeconds`   | Required. At most 1800                                                                                                               |
 | `target`/`command` | One of them: an Nx target, or a command run from the repository root                                                                 |
 | `reads`            | `op://` references the job may `op read`                                                                                             |
@@ -196,6 +207,10 @@ code, and reviewed like code: what it names is what it can read.
 | `output`           | Allow `--output`. Only with `changes` false                                                                                          |
 
 References name items by title; the launcher turns them into IDs.
+
+An entry for firstmate also needs its row in `FIRSTMATE_ROUTES` in [`with-home-ops-secrets`](with-home-ops-secrets).
+Add or change a row only after reading what the route runs and finding that it changes none of the machines and
+settings above.
 
 A job that logs in to the Mac mini or to windows-dev sets `HOME_OPS_KNOWN_HOSTS` to its `host` and `hostKey` file
 and `HOME_OPS_IDENTITY` to its `publicKey` file. With both set, those targets check the machine's host key in that

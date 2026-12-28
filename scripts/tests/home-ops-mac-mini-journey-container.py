@@ -12,6 +12,7 @@ harness = SourceFileLoader("harness", str(Path(__file__).with_name("home-ops-job
 MAC = Path("/mac")
 CALLS = MAC / "state/calls"
 SSHD_LOG = harness.FIXTURE / "sshd.log"
+ACCOUNT = Path("/root/.ssh")
 STAND_IN = harness.REPO / "apps/mac-mini/scripts/__tests__/fixtures/crew-tools-stand-in.sh"
 # Ansible and the rest of the container keep the real time.
 LAUNCHER_CLOCK = """
@@ -25,7 +26,11 @@ def run(*command, **options):
     return subprocess.run(command, check=True, capture_output=True, text=True, **options).stdout
 
 
-def start_mac(host_key, accepted_key):
+def let_in(*public_keys):
+    (MAC / "home/.ssh/authorized_keys").write_text("".join(key + "\n" for key in public_keys))
+
+
+def start_mac(host_key):
     """A stand-in for the Mac at 127.0.0.1: OpenSSH's own server, and an account whose tools are the ones the crew-tools
     tests stand in for."""
     run("bash", str(STAND_IN), "setup", str(MAC))
@@ -36,9 +41,8 @@ def start_mac(host_key, accepted_key):
     Path("/bin/zsh").symlink_to(MAC / "shell")
     Path("/opt/homebrew/bin").mkdir(parents=True, exist_ok=True)
     Path("/opt/homebrew/bin/brew").symlink_to(STAND_IN)
-    keys = MAC / "home/.ssh"
-    keys.mkdir()
-    (keys / "authorized_keys").write_text(accepted_key + "\n")
+    (MAC / "home/.ssh").mkdir()
+    let_in()
     run("chown", "-R", "operator", str(MAC))
     key = harness.FIXTURE / "mac_host_key"
     key.write_text(host_key)
@@ -68,12 +72,22 @@ class Journey(unittest.TestCase):
         cls.host_private, cls.host_public = harness.key_pair("mac")
         cls.job_private, cls.job_public = harness.key_pair("job")
         cls.other_public = harness.key_pair("another machine")[1]
-        start_mac(cls.host_private, cls.job_public)
+        start_mac(cls.host_private)
+        # A key of the account's own, where ssh looks by itself and where the account's configuration names it.
+        account_private, cls.account_public = harness.key_pair("account")
+        cls.account = {"id_ed25519": account_private, "config": "Host *\n  IdentityFile %s/id_ed25519\n" % ACCOUNT}
+        ACCOUNT.mkdir(mode=0o700, exist_ok=True)
+        for name, text in cls.account.items():
+            (ACCOUNT / name).write_text(text)
+            (ACCOUNT / name).chmod(0o600)
         git = ["git", "-C", str(harness.REPO), "-c", "user.name=test", "-c", "user.email=test@example.invalid"]
         run(*git, "init", "-q")
         run(*git, "add", "-A")
         run(*git, "commit", "-qm", "fixture")
         cls.revision = run(*git, "rev-parse", "HEAD").strip()
+
+    def setUp(self):
+        let_in(self.job_public, self.account_public)
 
     def run_job(self, job, *extra, host_key):
         vault = {"mac-mini": {"ip": "127.0.0.1", "username": "operator"},
@@ -93,8 +107,8 @@ class Journey(unittest.TestCase):
                               env={"PATH": "/usr/bin:/bin", "HOME": "/root", "OP_SERVICE_ACCOUNT_TOKEN": harness.TOKEN},
                               capture_output=True, text=True)
         self.assertEqual(done.stdout + done.stderr, "")
-        # "The launcher writes a pinned known_hosts beside its empty job home": the account's own folder stays empty.
-        self.assertEqual(list(Path("/root/.ssh").glob("*")), [])
+        # "The launcher writes a pinned known_hosts beside its empty job home": the account's own folder gets nothing.
+        self.assertEqual({path.name: path.read_text() for path in ACCOUNT.iterdir()}, self.account)
         self.assertEqual(list(Path("/tmp").glob("hop*")), [])
         return done.returncode, dict(line.split("=", 1) for line in receipt.read_text().splitlines())
 
@@ -118,6 +132,20 @@ class Journey(unittest.TestCase):
         for job, extra in (("mac-mini:deploy-crew-tools", []), ("mac-mini:verify", [])):
             with self.subTest(job=job):
                 code, receipt = self.run_job(job, *extra, host_key=self.other_public)
+                self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
+                self.assertIn("Connection", SSHD_LOG.read_text())
+                self.assertEqual((self.accepted(), CALLS.read_text()), (set(), ""))
+
+    # HOO-1276, reviewed-ssh-config: keep the account's ssh configuration, which "can offer its additional IdentityFile
+    # keys", out of a job's connections. This Mac knows a key of the account's and not the job's.
+    def test_requested_a_job_never_logs_in_with_a_key_of_the_account(self):
+        let_in(self.account_public)
+        run("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            "operator@127.0.0.1", "true")
+        self.assertEqual(len(self.accepted()), 1)
+        for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify"):
+            with self.subTest(job=job):
+                code, receipt = self.run_job(job, host_key=self.host_public)
                 self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
                 self.assertIn("Connection", SSHD_LOG.read_text())
                 self.assertEqual((self.accepted(), CALLS.read_text()), (set(), ""))

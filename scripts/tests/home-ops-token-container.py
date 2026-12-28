@@ -236,10 +236,14 @@ def arrange():
     Path("/tmp/op.c").write_text(OP)
     subprocess.run(["gcc", "-o", "/nix/store/stand-in/bin/op", "/tmp/op.c"], check=True)
     (HOME / ".nix-profile/bin/op").symlink_to("/nix/store/stand-in/bin/op")
-    shutil.copy("/source/bin/with-home-ops-secrets", REPO / "scripts/bin/")
-    (REPO / "scripts/bin/home-ops-jobs.json").write_text(json.dumps(
-        {"stand-in:hold": JOB, "stand-in:absent": dict(JOB, reads=["op://home-ops/absent/password"]),
-         "stand-in:detached": DETACHED}))
+    jobs = {"stand-in:hold": JOB, "stand-in:absent": dict(JOB, reads=["op://home-ops/absent/password"]),
+            "stand-in:detached": DETACHED}
+    (REPO / "scripts/bin/home-ops-jobs.json").write_text(json.dumps(jobs))
+    # The fixture's copy of the launcher takes these jobs' own routes as reviewed.
+    launcher = Path(shutil.copy("/source/bin/with-home-ops-secrets", REPO / "scripts/bin/"))
+    routes = {name: ({"changes": False, "command": job["command"]}, []) for name, job in jobs.items()}
+    before, after = launcher.read_text().split("\nif __name__ == '__main__':\n")
+    launcher.write_text("%s\nFIRSTMATE_ROUTES.update(%r)\n\nif __name__ == '__main__':\n%s" % (before, routes, after))
     subprocess.run(["chown", "-R", "%d:%d" % (ACCOUNT, ACCOUNT), str(HOME), str(SEEN)], check=True)
     git = ["setpriv", "--reuid=%d" % ACCOUNT, "--regid=%d" % ACCOUNT, "--clear-groups", "git", "-C", str(REPO)]
     for words in (["init", "-q"], ["add", "-A"],

@@ -133,18 +133,18 @@ cat /workspace/result
 cat /workspace/receipt
 rm /workspace/receipt
 # A second revision whose launcher leaves the job's folder behind, so that what Nx kept there can be read.
-sed -i "s/with tempfile.TemporaryDirectory(prefix='hop-job-', dir='\/tmp') as folder:/for folder in [tempfile.mkdtemp(prefix='hop-job-', dir='\/tmp')]:/" \
+sed -i -E "s/with tempfile.TemporaryDirectory\((prefix='(hop|job)-', dir=.*)\) as (temp|folder):/for \3 in [tempfile.mkdtemp(\1)]:/" \
   scripts/bin/with-home-ops-secrets
-grep -qF "for folder in [tempfile.mkdtemp(prefix='hop-job-'" scripts/bin/with-home-ops-secrets
+[ "$(grep -cE "for (temp|folder) in \[tempfile.mkdtemp\(prefix='(hop|job)-'" scripts/bin/with-home-ops-secrets)" = 2 ]
 commit 'keep the job folder'
 env -i HOME=/workspace PATH=/usr/local/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /workspace/receipt
-kept=$(echo /tmp/hop-job-*/nx-cache/terminalOutputs/*)
+kept=$(echo /tmp/hop-*/job-*/nx-cache/terminalOutputs/*)
 [ -f "${kept%% *}" ] || { echo "Nx kept no transcript where the job was pointed: $kept"; exit 1; }
 # Not grep's status: it is 2, match or none, when one of the folders does not exist.
-found=$(grep -rl 'stand-in ssh reached' /tmp/hop-job-* /workspace/.nx /workspace/apps 2>/dev/null || true)
+found=$(grep -rl 'stand-in ssh reached' /tmp/hop-*/job-* /workspace/.nx /workspace/apps 2>/dev/null || true)
 [ -z "$found" ] || { echo "Nx kept what the job printed: $found"; exit 1; }
-rm -rf /tmp/hop-job-*
+rm -rf /tmp/hop-*
 printf 'Nx kept no copy of what the job printed\n'
 # The next round starts from the launcher as it ships.
 git reset -q --hard HEAD~1
