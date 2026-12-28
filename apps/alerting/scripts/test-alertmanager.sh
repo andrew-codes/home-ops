@@ -70,30 +70,37 @@ route "jira-incidents,home-assistant" severity=critical incident=true alertname=
 route "home-assistant" severity=warning alertname=KubePodCrashLooping
 route "healthchecks" severity=none alertname=Watchdog
 route "jira-incidents,home-assistant" severity=critical alertname=StorageLinkDown
-# The nightly backup warnings, with the labels they carry, push and open no work item.
+# push_only <rule file> <rule> <labels its query returns, as a map>
+# The alert pushes and opens no work item. The query's labels are given here because
+# the rule file does not list them. As in vmalert, the group's labels, the rule's
+# labels and then the two names override them. amtool reads each value as matcher
+# syntax, so the values are quoted. The labels stay in rule_labels for the caller.
+push_only() {
+  local rule_file="$root/../../deployments/production/alerting/$1" alert="$2" query_labels="$3" labels count
+  labels="$(yq -r '.spec.groups[] | . as $group | .rules[] | select(.alert == "'"$alert"'") |
+    ('"$query_labels"' * ($group.labels // {}) * (.labels // {}) * {"alertname": .alert, "alertgroup": $group.name}) |
+    to_entries[] | .key + "=" + (.value | @json)' <"$rule_file")"
+  # Two rules can share a name, and one route test would then read a mix of their labels.
+  count="$(grep -c '^alertname=' <<<"$labels" || true)"
+  [[ "$count" == 1 ]] || fail "expected one rule $alert in $rule_file, found $count"
+  mapfile -t rule_labels <<<"$labels"
+  route "home-assistant" "${rule_labels[@]}"
+}
+# nightly_backup <rule> <labels its query returns, as a map>
+nightly_backup() {
+  push_only nightly-backup-vmrules.yaml "$1" "$2"
+  # A severity such as none reaches the push too, so the route alone does not show it.
+  [[ " ${rule_labels[*]} " == *' severity="warning" '* ]] || fail "$1 is not a warning: ${rule_labels[*]}"
+}
 for name in VeleroBackupStale VeleroBackupMissing; do
-  route "home-assistant" severity=warning alertname="$name" schedule=velero-offsite
+  nightly_backup "$name" '{"schedule": "velero-offsite"}'
 done
 for name in HomeAssistantDatabaseBackupStale HomeAssistantDatabaseBackupMissing; do
-  route "home-assistant" severity=warning alertname="$name" namespace=default cronjob=home-assistant-postgres-backup
+  nightly_backup "$name" '{"namespace": "default", "cronjob": "home-assistant-postgres-backup"}'
 done
-# The PS5 bridge's PlayStation sign-in alerts (logs vmalert) push and open no work
-# item. Their labels come from the rule file: each rule's own labels and the
-# alertgroup label vmalert adds, then the labels its query returns.
-ps5_vmrule="$root/../../deployments/production/alerting/ps5-vmrules.yaml"
-# ps5_route <rule> <labels its query returns...>
-ps5_route() {
-  local alert="$1" labels
-  shift
-  labels="$(yq -r '.spec.groups[] | .name as $group | .rules[] | select(.alert == "'"$alert"'") |
-    (["alertname=" + .alert, "alertgroup=" + $group] + (.labels | to_entries | map(.key + "=" + .value)))[]' <"$ps5_vmrule")"
-  [[ -n "$labels" ]] || fail "no rule $alert in $ps5_vmrule"
-  local -a rule_labels
-  mapfile -t rule_labels <<<"$labels"
-  route "home-assistant" "${rule_labels[@]}" "$@"
-}
-ps5_route PlayStationSignInLost account=ExampleGamer stats_result=lost_sign_ins
-ps5_route PlayStationSignInFailing stats_result=failed_polls
+# The PS5 bridge's PlayStation sign-in alerts (logs vmalert).
+push_only ps5-vmrules.yaml PlayStationSignInLost '{"account": "ExampleGamer", "stats_result": "lost_sign_ins"}'
+push_only ps5-vmrules.yaml PlayStationSignInFailing '{"stats_result": "failed_polls"}'
 
 # The storage link push must not wait in the shared critical group (group_wait
 # 30s, group_interval 5m), which can hold a new member for minutes after another
