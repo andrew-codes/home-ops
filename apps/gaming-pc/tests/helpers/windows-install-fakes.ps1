@@ -17,10 +17,11 @@ param(
     [string]$Tools,
     # The change that fails, by its number, counted from 1, or by its name.
     [string]$FailAt,
-    # When Task Scheduler takes a start of the nightly task of the version before the lock, and when that start begins:
-    # 0 before the script, 1 after its first look at the running processes, 2 after it registered the nightly task,
-    # 3 after its second look, 4 at the driver update, and -1 when it began before an earlier run of the script.
-    # Without them there is none.
+    # When Task Scheduler takes a start of a task of the version before the lock, which runs -EarlierScript, and when that
+    # start begins: 0 before the script, 1 after its first look at the running processes, 2 after it changed that task,
+    # 3 after its second look, 4 at the driver update, 5 when DXL has been stopped to be replaced, and -1 when it began
+    # before an earlier run of the script. Without them there is none.
+    [ValidateSet('update-self.ps1', 'start-dxl.ps1')][string]$EarlierScript = 'update-self.ps1',
     [int]$EarlierQueued = 9,
     [int]$EarlierBegins = 9,
     # What else is so on the PC: only the driver setup of such an earlier update still runs, or a start of DXL of that
@@ -90,7 +91,7 @@ function Stop-Process {
 }
 function Wait-Process {
     [CmdletBinding()] param([Parameter(ValueFromPipeline = $true)]$InputObject, $Timeout)
-    process { Write-Host "stops $($InputObject.Path)"; if ($InputObject.Path -eq $global:FakeDxl) { Set-Content -LiteralPath $global:FakeDxlStopped -Value $null } }
+    process { Write-Host "stops $($InputObject.Path)"; if ($InputObject.Path -eq $global:FakeDxl) { Set-Content -LiteralPath $global:FakeDxlStopped -Value $null; Step-FakeEarlier 5 } }
 }
 function Start-Process {
     param($FilePath, $WorkingDirectory, [switch]$PassThru)
@@ -180,15 +181,22 @@ function New-ScheduledTaskSettingsSet {
 function New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) [pscustomobject]@{ UserId = $UserId; LogonType = $LogonType; RunLevel = $RunLevel } }
 function New-ScheduledTask { param($Action, $Trigger, $Settings, $Principal) [pscustomobject]@{ Actions = @($Action); Triggers = @($Trigger | Where-Object { $_ }); Settings = $Settings; Principal = $Principal } }
 
-# A start of the earlier nightly task: waits, then has begun, or found no script. Registering the task again keeps it,
-# but from then on nothing that Task Scheduler says about the task tells of it.
+# A start of the earlier task: waits, then has begun, or found no script. Changing the task keeps it, but from then on
+# nothing that Task Scheduler says about the task tells of it. A sign-in after the change starts the new script.
 $global:FakeEarlier = if ($EarlierBegins -lt 0) { 'begun' } else { '' }
-$global:FakeEarlierScript = Join-Path $global:FakeFolder 'update-self.ps1'
+$global:FakeEarlierTask = if ($EarlierScript -eq 'start-dxl.ps1') { 'Start-DXL' } else { 'Update-Gaming-PC' }
+$global:FakeEarlierScript = Join-Path $global:FakeFolder $EarlierScript
 function Step-FakeEarlier([int]$Moment) {
-    if (-not $global:FakeEarlier -and $Moment -ge $EarlierQueued) { $global:FakeEarlier = 'waits' }
+    if (-not $global:FakeEarlier -and $Moment -ge $EarlierQueued) {
+        $global:FakeEarlier = 'waits'
+        if ($global:FakeEarlierTask -eq 'Start-DXL' -and -not "$($global:FakeTasks['Start-DXL'].Actions.Arguments)".Contains($global:FakeEarlierScript)) {
+            $global:FakeEarlier = 'is one of the new task'
+            Start-FakeTask 'Start-DXL'
+        }
+    }
     if ($global:FakeEarlier -ne 'waits' -or $Moment -lt $EarlierBegins) { return }
     $global:FakeEarlier = if (Test-Path -LiteralPath $global:FakeEarlierScript) { 'begun' } else { 'found no script' }
-    Write-Host "the earlier update: $($global:FakeEarlier)"
+    Write-Host "the earlier start: $($global:FakeEarlier)"
 }
 $global:FakeHeldStart = "$Tasks.held-start"
 $global:FakeStarts = @()
@@ -222,7 +230,7 @@ function Register-ScheduledTask {
     $InputObject.Principal.UserId = $InputObject.Principal.UserId -replace '^GAMING-PC\\'
     $global:FakeTasks[$TaskName] = $InputObject
     $global:FakeTasks | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $global:FakeTasksFile
-    if ($TaskName -eq 'Update-Gaming-PC') { Step-FakeEarlier 2 }
+    if ($TaskName -eq $global:FakeEarlierTask) { Step-FakeEarlier 2 }
     # Windows does not say whether it keeps a start that it holds back when its task is registered again. This one does not.
     if ((Test-Path -LiteralPath $global:FakeHeldStart) -and (Get-Content -LiteralPath $global:FakeHeldStart -TotalCount 1) -eq $TaskName) { [System.IO.File]::Delete($global:FakeHeldStart) }
 }
@@ -268,7 +276,7 @@ function Get-CimInstance {
             [pscustomobject]@{ CommandLine = 'C:\WINDOWS\Explorer.EXE'; ExecutablePath = 'C:\WINDOWS\Explorer.EXE' }
             # Without rights to it, Windows gives no command line.
             [pscustomobject]@{ CommandLine = $null; ExecutablePath = $null }
-            $scripts = @('nightly-update.ps1'; if ($global:FakeEarlier -eq 'begun') { 'update-self.ps1' }; if ($global:FakeAlso -eq 'earlier DXL start' -or ($global:FakeAlso -eq 'DXL start just before its task was changed' -and "$($global:FakeTasks['Start-DXL'].Actions.Arguments)".Contains('launch-dxl.ps1'))) { 'start-dxl.ps1' })
+            $scripts = @('nightly-update.ps1'; if ($global:FakeEarlier -eq 'begun') { Split-Path -Leaf $global:FakeEarlierScript }; if ($global:FakeAlso -eq 'earlier DXL start' -or ($global:FakeAlso -eq 'DXL start just before its task was changed' -and "$($global:FakeTasks['Start-DXL'].Actions.Arguments)".Contains('launch-dxl.ps1'))) { 'start-dxl.ps1' })
             $scripts | ForEach-Object { [pscustomobject]@{ CommandLine = "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $global:FakeFolder $_)`""; ExecutablePath = 'C:\Program Files\PowerShell\7\pwsh.exe' } }
             if ($global:FakeAlso -eq 'earlier setup') { [pscustomobject]@{ CommandLine = 'setup.exe -passive -clean -noeula -nofinish'; ExecutablePath = Join-Path $global:FakeFolder 'Temp' 'NVIDIA-Driver-Extracted' 'setup.exe' } }
             $global:FakeLooks++

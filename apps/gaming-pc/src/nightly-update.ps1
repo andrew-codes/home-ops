@@ -12,6 +12,19 @@
 try {
     $lock = Enter-UpdateLock $PSScriptRoot -WaitMinutes 720
     Remove-EarlierUpdate $PSScriptRoot | Out-Null
+    # A deploy that stopped between the two tasks leaves Start-DXL with the script that takes no lock. A sign-in could then
+    # start DXL while run.ps1 replaces it. The rest of the task stays, because SYSTEM does not know who signs in here. The
+    # next deploy sets it.
+    $earlier = Join-Path $PSScriptRoot $EarlierScripts['Start-DXL']
+    $task = Get-TaskIfRegistered 'Start-DXL'
+    if ("$($task.Actions.Arguments)".Contains($earlier, 'OrdinalIgnoreCase')) {
+        $arguments = $task.Actions[0].Arguments.Replace($earlier, (Join-Path $PSScriptRoot 'launch-dxl.ps1'), 'OrdinalIgnoreCase')
+        $action = New-ScheduledTaskAction -Execute $task.Actions[0].Execute -Argument $arguments -WorkingDirectory $task.Actions[0].WorkingDirectory
+        $task = New-ScheduledTask -Action $action -Trigger $task.Triggers -Settings $task.Settings -Principal $task.Principal
+        Register-ScheduledTask -TaskName 'Start-DXL' -InputObject $task -Force -ErrorAction Stop | Out-Null
+        Write-Log 'Start-DXL runs launch-dxl.ps1 from now on, which the last deploy did not get to'
+        Remove-EarlierUpdate $PSScriptRoot | Out-Null
+    }
 }
 catch {
     Write-Log "$_"

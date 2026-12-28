@@ -45,7 +45,8 @@ function Assert-NoEarlierUpdate([string]$Tools) {
 # Deletes each of those scripts once its task does not run it any more. Task Scheduler can still begin a start that it
 # took before, such as a nightly run that the PC missed, which it holds back for 10 minutes. Without its script it ends at
 # once, and one that has read the script is a process by now, which the look finds. A deploy can stop between the two
-# tasks, and Start-DXL then keeps the script that it has. It gives the name of each script that it deletes.
+# tasks, and Start-DXL then keeps the script that it has until the next night. It gives the name of each script that it
+# deletes.
 function Remove-EarlierUpdate([string]$Tools) {
     foreach ($earlier in $EarlierScripts.GetEnumerator()) {
         $script = Join-Path $Tools $earlier.Value

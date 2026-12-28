@@ -6,9 +6,10 @@
 # task still installs the latest release on its own schedule. The two can run at the same time, so only one of
 # them changes the scripts in use, the driver or DXL at a time. Windows can begin a start of DXL that they ask for
 # at any later moment: it waits until neither runs, and runs the script of the checkout that asked for it. A deploy
-# that fails leaves the nightly task working, a night that is cut off is made good by the next one, and a deploy
-# leaves a task alone that is right already. Neither goes on when Windows does not say what runs or does not stop
-# DXL, and only the DXL in developer/tools is stopped.
+# that fails leaves the nightly task working, and the next night finishes the change of DXL's start that such a deploy
+# did not get to. A night that is cut off is made good by the next one, and a deploy leaves a task alone that is right
+# already. Neither goes on when Windows does not say what runs or does not stop DXL, and only the DXL in
+# developer/tools is stopped.
 $ErrorActionPreference = 'Stop'
 
 $script:Failures = 0
@@ -55,8 +56,9 @@ function New-Pc([string]$Name, [switch]$Rebuilt) {
         Copy-Item -LiteralPath $before -Destination $tools -Recurse
         Copy-Item -LiteralPath $src -Destination "$tools-before-deploy" -Recurse
         foreach ($task in @('Update-Gaming-PC', 'update-self.ps1'), @('Start-DXL', 'start-dxl.ps1')) {
-            $tasks[$task[0]] = @{ Actions = @(@{ Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $tools $task[1])`"" }) }
+            $tasks[$task[0]] = @{ Actions = @(@{ Execute = 'pwsh.exe'; Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $tools $task[1])`""; WorkingDirectory = $tools }) }
         }
+        $tasks['Start-DXL'] += @{ Triggers = @(@{ Enabled = $true; UserId = 'player' }); Settings = @{ MultipleInstances = 'IgnoreNew' }; Principal = @{ UserId = 'player'; LogonType = 'Interactive'; RunLevel = 'Limited' } }
     }
     $tasks | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $pc 'tasks.json')
     Copy-Item -LiteralPath $src -Destination (Join-Path $pc 'deploy-copy') -Recurse
@@ -295,7 +297,7 @@ try {
         # Only a start that finds its script gone cannot overlap the deploy.
         $expected = if ($order.Queued -eq 0) { '1 1 0' } elseif ($order.Begins -lt 3) { '1 1 1 0' } else { '0' }
         $said = foreach ($run in $order.Runs) {
-            if ($run.ExitCode -eq 0) { if (Get-ChangedFile $after $run.Tools) { 'it ends with other files' } elseif ($run.Output.Contains('the earlier update: begun')) { 'both run' }; continue }
+            if ($run.ExitCode -eq 0) { if (Get-ChangedFile $after $run.Tools) { 'it ends with other files' } elseif ($run.Output.Contains('the earlier start: begun')) { 'both run' }; continue }
             if (-not $run.Output.Contains('Run the deploy again when it has finished.')) { 'it does not say what to do' }
             if (-not $run.SignIn.Contains('start-dxl.ps1 of the latest-release runs')) { 'it changes how DXL starts beside that update' }
             if ($run.Output -match 'Starting NVIDIA|Checking for DXL') { 'it goes on to the driver or DXL' }
@@ -319,11 +321,68 @@ try {
         $pc = New-Pc "late-$failAt"
         $deploy = Invoke-Job $pc 'deploy' $failAt
         $night = & $pwsh @(Get-Job $pc 'Update-Gaming-PC') -EarlierQueued 0 -EarlierBegins 4 2>&1 | Out-String
-        Assert-Equal "$([int][bool]$failAt) 0 found no script" "$($deploy.ExitCode) $LASTEXITCODE $([regex]::Match($night, 'the earlier update: (.*)').Groups[1].Value.Trim())" "it finds no script$(if ($failAt) { ", also when this failed in the deploy: $failAt" })"
+        Assert-Equal "$([int][bool]$failAt) 0 found no script" "$($deploy.ExitCode) $LASTEXITCODE $([regex]::Match($night, 'the earlier start: (.*)').Groups[1].Value.Trim())" "it finds no script$(if ($failAt) { ", also when this failed in the deploy: $failAt" })"
         Set-Content -LiteralPath (Join-Path $pc 'tasks.json.no-dxl-runs') -Value $null
-        $starts = if ($failAt) { 'start-dxl.ps1 of the latest-release runs' } else { "starts $(Join-Path $pc 'tools' 'dxl' 'DXL.exe')" }
-        Assert-Equal $true (Invoke-Job $pc 'Start-DXL').Output.Contains($starts) "and the sign-in task still has a script to run$(if ($failAt) { ', the one it had' })"
+        Assert-Equal $true (Invoke-Job $pc 'Start-DXL').Output.Contains("starts $(Join-Path $pc 'tools' 'dxl' 'DXL.exe')") 'and the sign-in task starts DXL'
     }
+
+    # That deploy left the new nightly task beside the Start-DXL of the version before the lock, and the night finishes the
+    # change. A sign-in can come at each moment of that night. Before the change it starts the script that takes no lock,
+    # which begins then or later, and after it the new one.
+    Write-Host '== every order of that night and a sign-in, after a deploy that did not change Start-DXL'
+    $stopped = New-Pc 'stopped'
+    $deploy = Invoke-Job $stopped 'deploy' 'Register-ScheduledTask Start-DXL'
+    $cases = @(
+        foreach ($queued in 0, 1) { foreach ($begins in $queued..3) { @{ Queued = $queued; Begins = $begins } } }
+        foreach ($queued in 2..5) { @{ Queued = $queued; Begins = $queued } }
+        # Without a sign-in, but Windows does not make the change, or something holds the script.
+        foreach ($what in 'Register-ScheduledTask Start-DXL', 'Remove-Item start-dxl.ps1') { @{ Queued = 9; Begins = 9; FailAt = $what } }
+    )
+    foreach ($case in $cases) {
+        $case.Pc = Copy-Pc $stopped "sign-in-$($case.Queued)-$($case.Begins)$($case.FailAt -replace ' .*')"
+        $case.Night = @(Get-Job $case.Pc 'Update-Gaming-PC')
+    }
+    $cases | ForEach-Object -ThrottleLimit 4 -Parallel {
+        $case, $night, $tasks = $_, $_.Night, $_.Night[8]
+        $case.Runs = @(foreach ($run in 1, 2) {
+                $order = if ($run -eq 1) { '-EarlierScript', 'start-dxl.ps1', '-EarlierQueued', $case.Queued, '-EarlierBegins', $case.Begins, '-FailAt', "$($case.FailAt)" }
+                @{ Output = & $using:pwsh @night @order 2>&1 | Out-String; ExitCode = $LASTEXITCODE }
+                if ($LASTEXITCODE -eq 0) { break }
+                # Someone signs in between the two nights.
+                $signIn = $night.Clone()
+                $signIn[4] = [regex]::Match((Get-Content -LiteralPath $tasks -Raw | ConvertFrom-Json).'Start-DXL'.Actions[0].Arguments, '-File "([^"]+)"').Groups[1].Value
+                $running = "$tasks.no-dxl-runs"
+                Set-Content -LiteralPath $running -Value $null
+                $case.SignIn = & $using:pwsh @signIn 2>&1 | Out-String
+                Remove-Item -LiteralPath $running -ErrorAction Ignore
+            })
+    }
+    $wrong = foreach ($case in $cases) {
+        $tools = Join-Path $case.Pc 'tools'
+        $exe = Join-Path $tools 'dxl' 'DXL.exe'
+        $first, $last = $case.Runs[0, -1]
+        # The night leaves everything alone when it sees the old script run, and when it cannot make the change.
+        $stops = $case.FailAt -or ($case.Queued -lt 2 -and $case.Begins -lt 3)
+        $said = @(
+            if ("$($case.Runs.ExitCode)" -ne $(if ($stops) { '1 0' } else { '0' })) { "exit $($case.Runs.ExitCode)" }
+            if ($stops) {
+                if ($first.Output -match 'Checking for updates|Starting NVIDIA|Checking for DXL') { 'it goes on' }
+                if ($first.Output -notmatch 'takes no lock|failed on purpose') { 'it does not say why it stops' }
+                if ($case.SignIn -notmatch 'start-dxl.ps1 of the latest-release runs|starts .* DXL 1\.0') { 'a sign-in after it starts nothing' }
+            }
+            if ($last.Output.Contains('the earlier start: begun')) { 'both run' }
+            Get-Unlocked $last.Output | Where-Object { $_ }
+            $events = [Collections.Generic.List[string]]("stops $exe", 'stops D:\Trial\DXL\DXL.exe', "starts $exe DXL 1.1")
+            $events.Insert($(if ($case.Queued -in 2..4) { 0 } elseif ($case.Queued -eq 5) { 1 } else { 2 }), "Start-DXL runs $launcher")
+            if ((Get-DxlEvent $last.Output) -ne ($events -join '; ')) { Get-DxlEvent $last.Output }
+            $task = (Get-Task $case.Pc).'Start-DXL'
+            $now = $task.Actions[0].Execute, $task.Actions[0].Arguments, $task.Actions[0].WorkingDirectory, $task.Triggers[0].UserId, $task.Settings.MultipleInstances, $task.Principal.LogonType, $task.Principal.RunLevel -join ' '
+            if ($now -ne "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $tools 'launch-dxl.ps1')`" $tools player IgnoreNew Interactive Limited") { $now }
+            if (Test-Path -LiteralPath (Join-Path $tools 'start-dxl.ps1')) { 'start-dxl.ps1 is still there' }
+        )
+        if ($said) { "queued $($case.Queued), begins $($case.Begins) $($case.FailAt): $($said -join ', ')" }
+    }
+    Assert-Equal '1 13 ' "$($deploy.ExitCode) $($cases.Count) $($wrong -join '; ')" 'the night changes only the script of Start-DXL, before it touches DXL. When the old script runs or the change fails, it stops there and the next night does it. A sign-in after the change waits for the night'
 
     # The next deploy has replaced its own copy of src/ by then. The night installs a release from before the lock.
     Write-Host '== a start of DXL that begins only while the next update runs'

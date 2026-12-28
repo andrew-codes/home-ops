@@ -1314,12 +1314,24 @@ In an earlier version, `Update-Gaming-PC` runs `update-self.ps1` and `Start-DXL`
 When the deploy stops, it says to run it again when that has finished. If it stopped because of
 `update-self.ps1`, or because it could not register a task, `Start-DXL` can still run the
 earlier `start-dxl.ps1`. DXL then starts at a sign-in as it did before the deploy, without the
-lock, until you run the deploy again.
+lock, until you run the deploy again or until the next nightly run of this version.
 
 A nightly run of this version deletes each of the two scripts that no task runs any more. It
-looks for them too, and skips that night if one runs. A release from before the lock still has
-them. The nightly run installs them as `update-self.ps1.retired` and `start-dxl.ps1.retired`,
-so an earlier start never finds them again.
+looks for them too, and skips that night if one runs. If `Start-DXL` still has the earlier
+script, the nightly run then finishes that change, before it downloads the release:
+
+1. It makes `Start-DXL` run `launch-dxl.ps1`, and leaves who starts it and when as they are.
+2. It deletes `start-dxl.ps1` and looks for it again. From then on, a start of DXL
+   [waits for the lock](#how-dxl-starts-after-an-update) until the nightly run ends.
+
+If Windows does not make the change, or `start-dxl.ps1` has started by then, the nightly run logs
+why and stops. It has not changed the driver, DXL or another script then, and the next night
+tries again. A sign-in at the very moment of the change can find no script. DXL then starts when
+that night has updated it, or at the next sign-in.
+
+A release from before the lock still has the two scripts. The nightly run installs them as
+`update-self.ps1.retired` and `start-dxl.ps1.retired`, so an earlier start never finds them
+again.
 
 ## Transport-sensitive tasks
 
