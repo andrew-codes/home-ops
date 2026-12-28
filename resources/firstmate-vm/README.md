@@ -1195,7 +1195,9 @@ It checks everything first, and stops with the reason and `Nothing was changed.`
   the last partition of that disk;
 - the newest finished backup on `pbs-nas` is at most 26 hours old, no `growpart` or `resize2fs` of an earlier run still
   works in the guest, the filesystem has recorded no errors and `growpart` can read the partition table;
-- the thin pool would keep 150 GiB free if this VM filled the whole new disk.
+- the thin pool would keep 150 GiB free if this VM filled the whole new disk. The run that finishes a cut-short one
+  checks this again, because a grown thin disk reserves no space. If it stops there, free some space on `local-lvm`
+  first. Until then the guest does not use the new space.
 
 **`provision` cannot reach the disk.** For a VM that exists, [`provision.tf`](src/provision/provision.tf) tells the
 provider to ignore `scsi0`, so it sends Proxmox no setting for that disk. A resize is safe before, during and after a

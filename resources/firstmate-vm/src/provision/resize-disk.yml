@@ -14,8 +14,9 @@
 #   4. when there is anything to do: the newest backup is at most backup_max_age_hours old, no
 #      growpart or resize2fs of an earlier run still works in the guest, its filesystem has no
 #      recorded errors and growpart can read the partition table;
-#   5. when the Proxmox disk has to grow: the thin pool keeps pool_reserve_gib free even after
-#      this VM has filled its new disk. The disk is thin, so growing it takes no space at once.
+#   5. then too: the thin pool keeps pool_reserve_gib free even after this VM has filled its new
+#      disk. The disk is thin, so growing it takes no space at once and reserves none: a run that
+#      finds the Proxmox disk grown but the guest not using it yet checks the pool again.
 #
 # Two runs can pass these checks at once. Each command that changes the guest therefore takes
 # guest_lock there first and holds it until it ends, also when its run has lost sight of it.
@@ -252,7 +253,6 @@
           ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/storage/{{ disk_storage }}/status --output-format json
           register: pool
           changed_when: false
-          when: disk_must_grow | bool
 
         # Compared in bytes. The messages round the room down and the need up.
         - name: Require room in the thin pool for the full disk
@@ -264,12 +264,11 @@
             that: (free_bytes | int) - (unwritten_bytes | int) >= (pool_reserve_gib | int) * 1073741824
             fail_msg: >-
               {{ disk_storage }} has {{ free_gib }} GiB free. {{ vm_name }} could write {{ unwritten_gib }} GiB more on a disk
-              of {{ disk_gib }} GiB, and {{ pool_reserve_gib }} GiB stay in reserve for the other guests. Free some space first.
-              Nothing was changed.
+              of {{ disk_gib }} GiB, and {{ pool_reserve_gib }} GiB stay in reserve for the other guests. Free some space first,
+              then run this again. Nothing was changed.
             success_msg: >-
               {{ disk_storage }} has {{ free_gib }} GiB free. {{ vm_name }} could write {{ unwritten_gib }} GiB more on a disk of
               {{ disk_gib }} GiB, which leaves the {{ pool_reserve_gib }} GiB in reserve.
-          when: disk_must_grow | bool
 
     # The reads in here are included, not imported: an imported task that is skipped still
     # registers its result, which would empty what the last message shows when nothing was to do.

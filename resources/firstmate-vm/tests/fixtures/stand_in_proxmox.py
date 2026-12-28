@@ -187,7 +187,8 @@ def pvesm():
 
 def lvs():
     record([NAME, *ARGUMENTS], False)
-    print(json.dumps({"report": [{"lv": [{"lv_size": str(STATE["volume_bytes"]), "data_percent": STATE["data_percent"]}]}]}))
+    written = f"{100 * STATE['written_gib'] * GIB / STATE['volume_bytes']:.2f}"
+    print(json.dumps({"report": [{"lv": [{"lv_size": str(STATE["volume_bytes"]), "data_percent": written}]}]}))
 
 
 def hostname():

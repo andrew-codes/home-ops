@@ -4,6 +4,7 @@ Intent, from the request for this play: a one-time resize of the VM that exists,
 has the right VM and disk, only ever grows, changes nothing when a check fails and is safe to run again.
 From the review of it: it never goes on, nor starts again, while a command of a run that was cut off still
 changes the guest, and two runs that both passed the checks never change the guest at the same time.
+A decision on that review: a run that finishes a cut-short one keeps the pool's reserve too.
 
 Each case is one host of a single ansible-playbook run, with its own stand-in commands (`qm`, `pvesh`,
 `pvesm`, `lvs`, `hostname`) that read and change that case's state file: the sizes of the volume, the
@@ -54,7 +55,7 @@ def state(volume=500, disk=None, partition=None, filesystem=None):
         "vm": {"name": "firstmate", "status": "running"},
         "config": {"scsi0": "local-lvm:vm-30100-disk-0,discard=on,size=500G", "digest": "6f1e"},
         "volume_bytes": volume * GIB,
-        "data_percent": "90.37",
+        "written_gib": 451.85,
         "pool_free_gib": 923,
         "backup_ages_hours": [23, 47],
         "guest": {
@@ -117,12 +118,6 @@ UNSAFE = {
     "growpart-missing": (put("guest", "growpart", "missing"), "growpart cannot work on the guest's disk"),
     "earlier-growpart-running": (put("guest", "running", ["growpart"]), "An earlier resize still runs in the guest"),
     "earlier-resize2fs-running": (put("guest", "running", ["resize2fs"]), "An earlier resize still runs in the guest"),
-}
-
-# What must stop a run that would grow the volume. Of 500 GiB, 90.36% (lvs rounds, so one hundredth less than
-# it says) is 451.8 GiB written, which leaves 572.2 GiB of the new disk to write: with 722.2 GiB free that
-# keeps exactly the 150 GiB reserve.
-GROWS_THE_VOLUME = {
     "pool-too-full": (put("pool_free_gib", 722.19), "local-lvm has 722.19 GiB free"),
 }
 
@@ -137,11 +132,6 @@ STEPS_LEFT = {
     "volume-and-disk-grown": GROW_PARTITION,
     "grown": [],
 }
-
-
-def allowed(reasons):
-    """The same things wrong, where they are no reason to stop."""
-    return {what: (change, None) for what, (change, _) in reasons.items()}
 
 
 def sizes(case):
@@ -269,17 +259,16 @@ class ResizeDiskTests(unittest.TestCase):
                 self.assertEqual(outcome.ansible_changed, len(STEPS_LEFT[where]))
 
     def test_grows_a_disk_that_was_never_grown_or_stops_untouched(self):
-        self.check_state("not-grown", {**WRONG_TARGET, **UNSAFE, **GROWS_THE_VOLUME, **SLOW_GUEST})
+        self.check_state("not-grown", {**WRONG_TARGET, **UNSAFE, **SLOW_GUEST})
 
     def test_finishes_a_run_that_stopped_halfway_or_stops_untouched(self):
-        # The volume has its size already, so a full pool is no reason to stop.
-        self.check_state("volume-and-disk-grown", {**WRONG_TARGET, **UNSAFE, **allowed(GROWS_THE_VOLUME), **SLOW_GUEST})
+        self.check_state("volume-and-disk-grown", {**WRONG_TARGET, **UNSAFE, **SLOW_GUEST})
 
     def test_changes_nothing_on_a_disk_that_has_its_size(self):
         # With nothing left to change, nothing that makes a change unsafe is a reason to stop.
         def everything_unsafe(case):
             for what in ("no-backup", "filesystem-errors", "growpart-missing", "pool-too-full"):
-                {**UNSAFE, **GROWS_THE_VOLUME}[what][0](case)
+                UNSAFE[what][0](case)
 
         self.check_state("grown", {**WRONG_TARGET, "everything-unsafe": (everything_unsafe, None)})
 
@@ -291,13 +280,20 @@ class ResizeDiskTests(unittest.TestCase):
             for has in sizes_before:
                 name = f"has-{has}-declared-{wanted}"
                 cases[name], declared[name], grows[name] = state(has), wanted, has <= wanted
-        for name, change, allowed in (
-            ("pool-keeps-150", put("pool_free_gib", 722.21), True),
-            ("pool-keeps-less-than-150", put("pool_free_gib", 722.19), False),
-            ("backup-under-26-hours", put("backup_ages_hours", [25.9]), True),
-            ("backup-over-26-hours", put("backup_ages_hours", [26.1]), False),
+        # lvs rounds the written part to 0.01%, so the play counts 0.01% less. Of the 451.85 GiB written that is
+        # 90.36% of 500 GiB: 572.200 GiB of the new disk are left to write, and 722.200 GiB must be free. On the
+        # grown disk it is 44.12% of 1024 GiB: 572.211 GiB are left, and 722.211 GiB must be free.
+        for name, before, change, allowed in (
+            ("pool-keeps-150", state(500), put("pool_free_gib", 722.21), True),
+            ("pool-keeps-less-than-150", state(500), put("pool_free_gib", 722.19), False),
+            ("partition-left-pool-keeps-150", state(1024, partition=500), put("pool_free_gib", 722.22), True),
+            ("partition-left-pool-keeps-less-than-150", state(1024, partition=500), put("pool_free_gib", 722.20), False),
+            ("filesystem-left-pool-keeps-150", state(1024, filesystem=500), put("pool_free_gib", 722.22), True),
+            ("filesystem-left-pool-keeps-less-than-150", state(1024, filesystem=500), put("pool_free_gib", 722.20), False),
+            ("backup-under-26-hours", state(500), put("backup_ages_hours", [25.9]), True),
+            ("backup-over-26-hours", state(500), put("backup_ages_hours", [26.1]), False),
         ):
-            cases[name], grows[name] = state(500), allowed
+            cases[name], grows[name] = before, allowed
             change(cases[name])
         for name, outcome in self.run_play(cases, declared).items():
             with self.subTest(name):
