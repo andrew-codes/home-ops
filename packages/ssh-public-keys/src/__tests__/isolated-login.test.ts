@@ -1,20 +1,20 @@
 import { probeSshLogin, withSshPublicKeyIdentities } from "../index"
-import { execFile, execFileSync, spawn, spawnSync } from "node:child_process"
-import { promisify } from "node:util"
 import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
+  execFile,
+  execFileSync,
+  spawn,
+  spawnSync,
+  StdioOptions,
+} from "node:child_process"
+import { promisify } from "node:util"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import net from "node:net"
 import { tmpdir, userInfo } from "node:os"
 import { join, relative } from "node:path"
 
 // Intent: the captain's choices on HOO-5 (one key per fresh connection; keep the user's
 // ssh setup and have deploys ignore other keys) and HOO-3's "preserve routing and
-// host verification". Real ssh, ssh-agent and three unprivileged sshds: two targets
+// host verification". Real ssh, ssh-agent and unprivileged sshds for three hosts: two targets
 // behind one jump host that authorizes only the user's own key. The user's agent lists
 // an unlisted authorized key first, their config names that key and a certificate for
 // it for the targets, and one listed key exists only as a file the config names.
@@ -24,14 +24,58 @@ const available =
   spawnSync("ssh-keygen", ["-?"]).error === undefined &&
   spawnSync("ssh-agent", ["-?"]).error === undefined
 
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = net.createServer()
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as net.AddressInfo
-      server.close(() => resolve(port))
+/**
+ * Starts a process that the cleanups stop. One that cannot start fails the test from there too:
+ * spawn reports some of those errors as an event, which nothing else hears, and throws the rest.
+ */
+const launch = (
+  command: string,
+  args: string[],
+  stdio: StdioOptions,
+  cleanups: Array<() => void>,
+): void => {
+  const failed = (error: unknown) => {
+    cleanups.push(() => {
+      throw error
     })
+  }
+  try {
+    const child = spawn(command, args, { stdio })
+    child.on("error", failed)
+    cleanups.push(() => child.kill())
+  } catch (error) {
+    failed(error)
+  }
+}
+
+/**
+ * Listens on a port the system assigns and hands each connection to an sshd of its own (`-i`).
+ * sshd takes no port 0, and a port found free and then closed for sshd to open can go to another
+ * process first: that sshd exits, and every login to it reads as a refused key.
+ */
+const listenForSshd = async (
+  config: string,
+  log: string,
+  cleanups: Array<() => void>,
+): Promise<number> => {
+  // Paused, so that no byte the client sends is read here instead of by sshd.
+  const listener = net.createServer({ pauseOnConnect: true }, (connection) => {
+    launch(
+      SSHD,
+      ["-i", "-f", config, "-E", log],
+      [connection, connection, "ignore"],
+      cleanups,
+    )
+    // sshd has its own copy; with this one open the client would not see sshd hang up.
+    connection.destroy()
   })
+  cleanups.push(() => listener.close())
+  await new Promise<void>((resolve, reject) => {
+    listener.once("error", reject)
+    listener.listen(0, "127.0.0.1", resolve)
+  })
+  return (listener.address() as net.AddressInfo).port
+}
 
 ;(available ? test : test.skip)(
   "two listed keys each log in through the isolated transport, ignoring the configured unlisted key and keeping the jump host's host-key check",
@@ -46,6 +90,9 @@ const freePort = (): Promise<number> =>
         execFileSync(command, args, {
           encoding: "utf8",
           env: { ...process.env, ...env },
+          stdio: "pipe",
+          // Jest's own timeout cannot fire while this call blocks.
+          timeout: 10_000,
         })
       const key = (name: string): string => {
         sh("ssh-keygen", [
@@ -77,18 +124,27 @@ const freePort = (): Promise<number> =>
       const socket = join(dir, "agent.sock")
       // Run in the foreground as a child, so its pid never depends on the shell
       // flavour ssh-agent prints for.
-      const agentProcess = spawn("ssh-agent", ["-D", "-a", socket], {
-        stdio: "ignore",
-      })
-      cleanups.push(() => agentProcess.kill())
-      for (let wait = 0; !existsSync(socket); wait++) {
-        if (wait > 100) throw new Error("ssh-agent did not create its socket")
-        await new Promise((resolve) => setTimeout(resolve, 50))
-      }
+      launch("ssh-agent", ["-D", "-a", socket], "ignore", cleanups)
       const agent = { SSH_AUTH_SOCK: socket }
+      const deadline = Date.now() + 10_000
       // The unlisted key comes first, and k3 is only a file on disk.
       for (const name of ["kx", "k1", "k2"]) {
-        sh("ssh-add", [join(dir, name)], agent)
+        for (;;) {
+          try {
+            sh("ssh-add", [join(dir, name)], agent)
+            break
+          } catch (error) {
+            // ssh-add exits with 2 when it cannot reach the agent, here because the agent is
+            // still starting. Its socket's file appears before it listens there.
+            if (
+              (error as { status?: number | null }).status !== 2 ||
+              Date.now() > deadline
+            ) {
+              throw error
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50))
+          }
+        }
       }
       sh("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "ca")])
       const user = userInfo().username
@@ -102,26 +158,11 @@ const freePort = (): Promise<number> =>
         user,
         join(dir, "kx.pub"),
       ])
-      const ports = {
-        hj: await freePort(),
-        ha: await freePort(),
-        hb: await freePort(),
-      }
-      const authorized: Record<string, string[]> = {
-        hj: [unlisted],
-        ha: [listed[1], unlisted],
-        hb: [listed[2], unlisted],
-      }
-      ;(Object.keys(ports) as Array<keyof typeof ports>).forEach((host) => {
-        writeFileSync(
-          join(dir, `auth-${host}`),
-          `${authorized[host].join("\n")}\n`,
-        )
+      const startSshd = (host: string, authorized: string[]) => {
+        writeFileSync(join(dir, `auth-${host}`), `${authorized.join("\n")}\n`)
         writeFileSync(
           join(dir, `sshd-${host}`),
           [
-            `Port ${ports[host]}`,
-            "ListenAddress 127.0.0.1",
             `HostKey ${join(dir, host)}`,
             `AuthorizedKeysFile ${join(dir, `auth-${host}`)}`,
             "PasswordAuthentication no",
@@ -130,25 +171,21 @@ const freePort = (): Promise<number> =>
             "StrictModes no",
             "MaxAuthTries 8",
             "AllowTcpForwarding yes",
-            `PidFile ${join(dir, `pid-${host}`)}`,
             "LogLevel VERBOSE",
             "",
           ].join("\n"),
         )
-        const daemon = spawn(
-          SSHD,
-          [
-            "-D",
-            "-e",
-            "-f",
-            join(dir, `sshd-${host}`),
-            "-E",
-            join(dir, `log-${host}`),
-          ],
-          { stdio: "ignore" },
+        return listenForSshd(
+          join(dir, `sshd-${host}`),
+          join(dir, `log-${host}`),
+          cleanups,
         )
-        cleanups.push(() => daemon.kill())
-      })
+      }
+      const ports = {
+        hj: await startSshd("hj", [unlisted]),
+        ha: await startSshd("ha", [listed[1], unlisted]),
+        hb: await startSshd("hb", [listed[2], unlisted]),
+      }
       const knownHosts = join(dir, "known_hosts")
       writeFileSync(
         knownHosts,
@@ -194,7 +231,6 @@ const freePort = (): Promise<number> =>
       writeFileSync(wrapper, `#!/bin/sh\nexec ssh -F ${config} "$@"\n`, {
         mode: 0o755,
       })
-      await new Promise((resolve) => setTimeout(resolve, 1500))
       {
         const fingerprint = (name: string): string =>
           sh("ssh-keygen", ["-lf", join(dir, `${name}.pub`)]).split(" ")[1]
@@ -229,17 +265,15 @@ const freePort = (): Promise<number> =>
               // A command over the deploy's options rides the connection that logged in
               // with the selected key; it opens no login of its own.
               const before = accepted(host).length
-              const output = execFileSync(
-                wrapper,
-                [
-                  ...identity.sshCommonArgs.split(" "),
-                  `${user}@${name}`,
-                  "echo",
-                  "over-master",
-                ],
-                { encoding: "utf8" },
-              )
-              expect(output.trim()).toBe("over-master")
+              // Not execFileSync, here and below: this process runs the key agent and
+              // accepts the connections for sshd.
+              const { stdout } = await promisify(execFile)(wrapper, [
+                ...identity.sshCommonArgs.split(" "),
+                `${user}@${name}`,
+                "echo",
+                "over-master",
+              ])
+              expect(stdout.trim()).toBe("over-master")
               expect(accepted(host)).toHaveLength(before)
               // The newest login on the target is the master's: the selected key.
               expect(accepted(host).at(-1)).toBe(
@@ -252,7 +286,6 @@ const freePort = (): Promise<number> =>
               const fresh = identity.sshCommonArgs
                 .replace(/-o ControlPath=\S+/, "-o ControlPath=none")
                 .split(" ")
-              // Not execFileSync: the key agent runs in this process.
               await promisify(execFile)(wrapper, [
                 ...fresh,
                 `${user}@${name}`,
@@ -293,7 +326,10 @@ const freePort = (): Promise<number> =>
         }
       }
       if (failures.length > 0) {
-        throw new AggregateError(failures, "fixture cleanup failed")
+        throw new AggregateError(
+          failures,
+          `the fixture failed: ${failures.join("; ")}`,
+        )
       }
     }
   },
