@@ -822,9 +822,12 @@ const withSshPublicKeyIdentities = async <T>(
       ]
     }
     const verifyHostKey = pinArgs.length > 0
+    // `ssh -G` runs what the account's configuration says to run, and with no key nothing it names is used.
     const configured = direct
       ? await directSshConfiguration(destination, pinArgs, sshCommand)
-      : await configuredFor(sshCommand, destination)
+      : keys.length === 0
+        ? { agent: undefined, identityFiles: [] }
+        : await configuredFor(sshCommand, destination)
     // Keep the route direct if the configuration changes after this read.
     if (direct) pinArgs.push("-o", "ProxyJump=none", "-o", "ProxyCommand=none")
     const pinned = pinArgs.join(" ")

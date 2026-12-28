@@ -249,6 +249,30 @@ const freePort = (): Promise<number> =>
   60_000,
 )
 
+// Review of 397162f1, pbs-ssh-config-probe: the account's ssh settings can run commands, so a password
+// login asks ssh nothing about them.
+test("a pinned password login runs no ssh before the deploy does", async () => {
+  const dir = mkdtempSync(join(os.tmpdir(), "password-login-"))
+  const previousPath = process.env.PATH
+  try {
+    const ran = join(dir, "ran")
+    writeFileSync(join(dir, "ssh"), `#!/bin/sh\necho "$@" >> '${ran}'\n`, {
+      mode: 0o755,
+    })
+    process.env.PATH = `${dir}:${previousPath}`
+    execFileSync("ssh-keygen", [
+      ...["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "host")],
+    ])
+    const hostKey = readFileSync(join(dir, "host.pub"), "utf8").trim()
+    await withPinnedPasswordLogin("root@192.0.2.50", hostKey, async () => {
+      expect(existsSync(ran)).toBe(false)
+    })
+  } finally {
+    process.env.PATH = previousPath
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("a host key that is not one public key line is refused before any connection", async () => {
   await expect(
     withSshPublicKeyIdentities(

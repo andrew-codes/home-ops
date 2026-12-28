@@ -5,14 +5,13 @@
 approved once in Infinitary Secrets, from a phone, so no 1Password prompt waits on Andrew's
 MacBook Pro. It does not fall back to the 1Password app.
 
-Where jobs run is being changed under HOO-1065. The locations on this page are those of a Mac, and are
-not the settled place for crew jobs.
+Crew jobs are to run on firstmate, and live crew runs wait until the launcher supports it: until then, a
+crew requests no live run. The locations on this page are those of a Mac.
 
 ## Run a job
 
 Start it through Infinitary Secrets with `home-ops-1password-token` mapped to
-`OP_SERVICE_ACCOUNT_TOKEN`. Approve with `Only this time` or `Allow for this task`, never
-`Always allowed`.
+`OP_SERVICE_ACCOUNT_TOKEN`. Approve with `Allow for this task`, never `Always allowed`.
 
 ```sh
 scripts/bin/with-home-ops-secrets --revision <full-commit-id> \
