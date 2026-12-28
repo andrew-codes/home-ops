@@ -958,7 +958,7 @@ yarn install
 yarn run test/all
 ```
 
-On Linux `install` swaps the macOS packages in the checked-in `.yarn/cache` for Linux ones; do not commit that.
+The checked-in `.yarn/cache` holds the macOS and the Linux packages, so `install` leaves it unchanged.
 
 ## kind for throwaway cluster checks
 
