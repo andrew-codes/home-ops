@@ -1,5 +1,11 @@
 import { probeSshLogin, withSshPublicKeyIdentities } from "../index"
-import { execFile, execFileSync, spawn, spawnSync } from "node:child_process"
+import {
+  execFile,
+  execFileSync,
+  spawn,
+  spawnSync,
+  StdioOptions,
+} from "node:child_process"
 import { promisify } from "node:util"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import net from "node:net"
@@ -19,6 +25,30 @@ const available =
   spawnSync("ssh-agent", ["-?"]).error === undefined
 
 /**
+ * Starts a process that the cleanups stop. One that cannot start fails the test from there too:
+ * spawn reports some of those errors as an event, which nothing else hears, and throws the rest.
+ */
+const launch = (
+  command: string,
+  args: string[],
+  stdio: StdioOptions,
+  cleanups: Array<() => void>,
+): void => {
+  const failed = (error: unknown) => {
+    cleanups.push(() => {
+      throw error
+    })
+  }
+  try {
+    const child = spawn(command, args, { stdio })
+    child.on("error", failed)
+    cleanups.push(() => child.kill())
+  } catch (error) {
+    failed(error)
+  }
+}
+
+/**
  * Listens on a port the system assigns and hands each connection to an sshd of its own (`-i`).
  * sshd takes no port 0, and a port found free and then closed for sshd to open can go to another
  * process first: that sshd exits, and every login to it reads as a refused key.
@@ -30,10 +60,12 @@ const listenForSshd = async (
 ): Promise<number> => {
   // Paused, so that no byte the client sends is read here instead of by sshd.
   const listener = net.createServer({ pauseOnConnect: true }, (connection) => {
-    const sshd = spawn(SSHD, ["-i", "-f", config, "-E", log], {
-      stdio: [connection, connection, "ignore"],
-    })
-    cleanups.push(() => sshd.kill())
+    launch(
+      SSHD,
+      ["-i", "-f", config, "-E", log],
+      [connection, connection, "ignore"],
+      cleanups,
+    )
     // sshd has its own copy; with this one open the client would not see sshd hang up.
     connection.destroy()
   })
@@ -58,6 +90,9 @@ const listenForSshd = async (
         execFileSync(command, args, {
           encoding: "utf8",
           env: { ...process.env, ...env },
+          stdio: "pipe",
+          // Jest's own timeout cannot fire while this call blocks.
+          timeout: 10_000,
         })
       const key = (name: string): string => {
         sh("ssh-keygen", [
@@ -89,23 +124,27 @@ const listenForSshd = async (
       const socket = join(dir, "agent.sock")
       // Run in the foreground as a child, so its pid never depends on the shell
       // flavour ssh-agent prints for.
-      const agentProcess = spawn("ssh-agent", ["-D", "-a", socket], {
-        stdio: "ignore",
-      })
-      cleanups.push(() => agentProcess.kill())
+      launch("ssh-agent", ["-D", "-a", socket], "ignore", cleanups)
       const agent = { SSH_AUTH_SOCK: socket }
-      // ssh-add exits with 2 while no agent answers. The socket's file appears before the
-      // agent listens on it.
-      const agentAnswers = () =>
-        spawnSync("ssh-add", ["-l"], { env: { ...process.env, ...agent } })
-          .status !== 2
-      for (let wait = 0; !agentAnswers(); wait++) {
-        if (wait > 100) throw new Error("ssh-agent did not answer")
-        await new Promise((resolve) => setTimeout(resolve, 50))
-      }
+      const deadline = Date.now() + 10_000
       // The unlisted key comes first, and k3 is only a file on disk.
       for (const name of ["kx", "k1", "k2"]) {
-        sh("ssh-add", [join(dir, name)], agent)
+        for (;;) {
+          try {
+            sh("ssh-add", [join(dir, name)], agent)
+            break
+          } catch (error) {
+            // ssh-add exits with 2 when it cannot reach the agent, here because the agent is
+            // still starting. Its socket's file appears before it listens there.
+            if (
+              (error as { status?: number | null }).status !== 2 ||
+              Date.now() > deadline
+            ) {
+              throw error
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50))
+          }
+        }
       }
       sh("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "ca")])
       const user = userInfo().username
@@ -287,7 +326,10 @@ const listenForSshd = async (
         }
       }
       if (failures.length > 0) {
-        throw new AggregateError(failures, "fixture cleanup failed")
+        throw new AggregateError(
+          failures,
+          `the fixture failed: ${failures.join("; ")}`,
+        )
       }
     }
   },
