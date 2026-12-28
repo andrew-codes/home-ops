@@ -8,7 +8,7 @@ metadata:
 spec:
   interval: 1m0s
   ref:
-    branch: main
+    branch: flux-manifests
   secretRef:
     name: flux-system
   url: ssh://git@github.com/andrew-codes/home-ops

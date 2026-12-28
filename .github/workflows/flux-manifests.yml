@@ -1,0 +1,36 @@
+name: "Publish Flux manifests"
+
+# Copies the cluster config to the branch flux-manifests, which Flux's own GitRepository clones. It does
+# not wait for the tests: Flux's default Kustomization applies clusters/production without them.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  publish:
+    name: Copy cluster config to flux-manifests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # One at a time. A newer waiting run replaces an older one, which loses nothing: each takes the newest main.
+    concurrency:
+      group: flux-manifests
+      cancel-in-progress: false
+    env:
+      GIT_AUTHOR_NAME: github-actions[bot]
+      GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+      GIT_COMMITTER_NAME: github-actions[bot]
+      GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Not the pushed commit: a run that starts late must not publish older manifests.
+          ref: main
+          # The script compares commits, so it needs the history but no old files.
+          fetch-depth: 0
+          filter: blob:none
+      - name: Publish the manifests
+        run: scripts/bin/publish-flux-manifests.sh

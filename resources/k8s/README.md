@@ -267,6 +267,7 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 8. Restore the postgres directory onto the VM before the pod starts it empty: `rsync -a <source>/ root@<k8s/ip>:/mnt/data/home-assistant-postgres/`,
    then `chown -R` to the uid the pod runs as if the copy changed it, and scale the StatefulSet back to 1.
 9. Reconnect Flux: `OP_VAULT=home-ops yarn nx run resource-fluxcd:provision` (idempotent, re-applies the controllers from git).
+   It reads the branch [`flux-manifests`](../../README.md#flux-manifests-branch), not `main`.
    Always pass `-n default` to `flux` commands; see [resources/fluxcd/AGENTS.md](../fluxcd/AGENTS.md).
 10. Run `yarn nx run pve:deploy-observability`, `yarn nx run pve:deploy-metrics` and `yarn nx run pve:deploy-guest-observability`
     so the host and the guest send logs and metrics to the new node.
@@ -274,7 +275,8 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 ### Verify
 
 - `kubectl get nodes` shows `k8s-main` `Ready`, with the same `kubectl get pvc -A` as before (all `Bound`).
-- `flux get kustomizations -n default` and `flux get sources git -n default` are `Ready` at the current commit.
+- `flux get kustomizations -n default` and `flux get sources git -n default` are `Ready`. The Git revision is the newest
+  commit of `flux-manifests`, whose `Source-Commit:` names the `main` commit it copies.
 - `kubectl get pods -A` settles.
 - `kubectl get sealedsecrets -A` shows no `Unseal` errors (the controller found its old key in etcd).
 - On the VM: `systemctl is-active iscsid multipathd` is `active`, `cat /etc/iscsi/initiatorname.iscsi` prints the
