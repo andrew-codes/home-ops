@@ -21,7 +21,16 @@ rule_path = sys.argv[2]
 # kustomize-controller) come from the December 24
 # scans (Home Assistant 2026.12.2, 2026.12.3 and dev; kustomize v1.9.5),
 # not from the live metric. They use the tag the other pairs of their image use, so each image keeps one tag here.
+# CVE-2025-22871 and the imgproxy findings come from the December 28 scans (HOO-1226): the operator's
+# severity-source order rates them Critical, and Trivy's own choice of source rates them Medium.
 PAIRS = [
+    ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2025-22871", "1.23.8, 1.24.2"),
+    ("ghcr.io", "flannel-io/flannel-cni-plugin", "v1.6.2-flannel1", "CVE-2025-22871", "1.23.8, 1.24.2"),
+    ("registry.k8s.io", "coredns/coredns", "v1.11.3", "CVE-2025-22871", "1.23.8, 1.24.2"),
+    ("registry.k8s.io", "sig-storage/nfs-subdir-external-provisioner", "v4.0.2", "CVE-2025-22871", "1.23.8, 1.24.2"),
+    ("index.docker.io", "darthsim/imgproxy", "v3.31.4", "CVE-2026-8376", "5.38.2-3.2ubuntu0.3"),
+    ("index.docker.io", "darthsim/imgproxy", "v3.31.4", "CVE-2026-13221", "5.38.2-3.2ubuntu0.4"),
+    ("index.docker.io", "darthsim/imgproxy", "v3.31.4", "CVE-2026-42496", "5.38.2-3.2ubuntu0.3"),
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2025-68121", "1.24.13, 1.25.7, 1.26.0-rc.3"),
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2026-111497", "1.2.1-r0"),
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2026-31789", "3.5.6-r0"),
