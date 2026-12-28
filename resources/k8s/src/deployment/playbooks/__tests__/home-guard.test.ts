@@ -17,7 +17,8 @@ const rendered = spawnSync(
   ["kustomize", path.join(repo, "infrastructure", "production", "home-guard")],
   { encoding: "utf8" },
 )
-if (rendered.status !== 0) throw new Error(`kubectl kustomize: ${rendered.stderr}`)
+if (rendered.status !== 0)
+  throw new Error(`kubectl kustomize: ${rendered.stderr}`)
 const docs = parseAllDocuments(rendered.stdout).map((d) => d.toJS())
 const kind = (k: string) => docs.filter((d) => d.kind === k)
 const ds = kind("DaemonSet")[0]
@@ -27,7 +28,9 @@ const maps = Object.fromEntries(
   kind("ConfigMap").map((c) => [c.metadata.name, c.data]),
 )
 const mounted = (volume: string): Record<string, string> =>
-  maps[pod.volumes.find((v: { name: string }) => v.name === volume).configMap.name]
+  maps[
+    pod.volumes.find((v: { name: string }) => v.name === volume).configMap.name
+  ]
 
 // The lab runs in the image the DaemonSet runs, so it carries nft, ip, nsenter and bash and
 // follows an image update. It has no network and its own process tree: a timeout removes the
@@ -54,14 +57,36 @@ const run = (mode: string, rules: string): string => {
   const r = spawnSync(
     "docker",
     [
-      "run", "--rm", "--init", "--name", name, "--network", "none",
+      "run",
+      "--rm",
+      "--init",
+      "--name",
+      name,
+      "--network",
+      "none",
       // Root and these two capabilities exist inside this container only.
-      "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN",
-      "--sysctl", "net.ipv4.ip_forward=1",
-      "--sysctl", "net.ipv4.conf.all.rp_filter=0",
-      "--sysctl", "net.ipv4.conf.default.rp_filter=0",
-      "-v", `${base}:${labBase}:ro`, "-v", `${out}:${labOut}:ro`, "-e", `IN=${labOut}`,
-      "--entrypoint", "bash", labImage, inLab(lab), mode, inLab(rules),
+      "--cap-add",
+      "NET_ADMIN",
+      "--cap-add",
+      "SYS_ADMIN",
+      "--sysctl",
+      "net.ipv4.ip_forward=1",
+      "--sysctl",
+      "net.ipv4.conf.all.rp_filter=0",
+      "--sysctl",
+      "net.ipv4.conf.default.rp_filter=0",
+      "-v",
+      `${base}:${labBase}:ro`,
+      "-v",
+      `${out}:${labOut}:ro`,
+      "-e",
+      `IN=${labOut}`,
+      "--entrypoint",
+      "bash",
+      labImage,
+      inLab(lab),
+      mode,
+      inLab(rules),
     ],
     { encoding: "utf8", timeout: 90_000 },
   )
@@ -115,7 +140,8 @@ const passed = [
 describe("guard.nft in a throwaway network namespace", () => {
   it("reaches every path when no rule is loaded, so a drop below is the rule's", () => {
     const seen = reach("none")
-    for (const p of [...dropped, ...passed]) expect([p, seen[p]]).toEqual([p, 1])
+    for (const p of [...dropped, ...passed])
+      expect([p, seen[p]]).toEqual([p, 1])
   })
 
   it("drops every non-local address from the home and storage networks and port 8472", () => {
@@ -143,7 +169,9 @@ describe("start.sh in a throwaway network namespace", () => {
     expect(result).toContain("running table=1 ready=1")
     expect(result).toContain("lifting it to check again")
     expect(result).toContain("table at each registry check: 1 0 1 \n")
-    expect(result).toContain("rule loaded (registry answered before: yes, after: yes)")
+    expect(result).toContain(
+      "rule loaded (registry answered before: yes, after: yes)",
+    )
   })
 
   it("keeps a retained rule that lets the registry answer in effect through both checks", () => {
@@ -212,19 +240,32 @@ describe("the rendered production overlay", () => {
   it("pins the image by digest and checks the table every 10 seconds", () => {
     expect(container.image).toMatch(/@sha256:[0-9a-f]{64}$/)
     expect(container.livenessProbe.exec.command).toEqual([
-      "nft", "list", "table", "ip", "home_guard",
+      "nft",
+      "list",
+      "table",
+      "ip",
+      "home_guard",
     ])
     expect(container.livenessProbe.periodSeconds).toBe(10)
   })
 
   it("is not ready, and not under liveness, until startup has loaded the rule", () => {
-    expect(container.startupProbe.exec.command).toEqual(["test", "-e", "/dev/home-guard-ready"])
-    expect(container.readinessProbe.exec.command.join(" ")).toContain("/dev/home-guard-ready")
+    expect(container.startupProbe.exec.command).toEqual([
+      "test",
+      "-e",
+      "/dev/home-guard-ready",
+    ])
+    expect(container.readinessProbe.exec.command.join(" ")).toContain(
+      "/dev/home-guard-ready",
+    )
   })
 
   it("has a Flux Kustomization on the production overlay", () => {
     const flux = parseAllDocuments(
-      fs.readFileSync(path.join(repo, "clusters", "production", "infrastructure.yaml"), "utf8"),
+      fs.readFileSync(
+        path.join(repo, "clusters", "production", "infrastructure.yaml"),
+        "utf8",
+      ),
     )
       .map((d) => d.toJS())
       .find((d) => d?.metadata?.name === "home-guard")
@@ -250,35 +291,66 @@ describe("the rendered production overlay", () => {
       write("rules", mounted("rules"))
       write("guard", mounted("guard"))
       const started = docker(
-        "run", "-d", "--name", name, "--network", "none", "--read-only",
-        "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN",
-        "-v", `${path.join(files, "rules")}:/rules:ro`,
-        "-v", `${path.join(files, "guard")}:/guard:ro`,
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--network",
+        "none",
+        "--read-only",
+        "--user",
+        "0",
+        "--cap-drop",
+        "ALL",
+        "--cap-add",
+        "NET_ADMIN",
+        "-v",
+        `${path.join(files, "rules")}:/rules:ro`,
+        "-v",
+        `${path.join(files, "guard")}:/guard:ro`,
         // A pod's command replaces the image's entrypoint, as docker's does.
-        "--entrypoint", container.command[0],
-        container.image, ...container.command.slice(1),
+        "--entrypoint",
+        container.command[0],
+        container.image,
+        ...container.command.slice(1),
       )
       expect(started.status).toBe(0)
       let ready = false
       for (let i = 0; i < 40 && !ready; i++) {
-        ready = docker("exec", name, "test", "-e", "/dev/home-guard-ready").status === 0
+        ready =
+          docker("exec", name, "test", "-e", "/dev/home-guard-ready").status ===
+          0
         if (!ready) spawnSync("sleep", ["0.5"])
       }
       expect(ready).toBe(true)
-      expect(docker("exec", name, "nft", "list", "table", "ip", "home_guard").status).toBe(0)
+      expect(
+        docker("exec", name, "nft", "list", "table", "ip", "home_guard").status,
+      ).toBe(0)
 
       // The liveness probe fails when the table is gone; a restart then loads it again.
-      expect(docker("exec", name, "nft", "delete", "table", "ip", "home_guard").status).toBe(0)
+      expect(
+        docker("exec", name, "nft", "delete", "table", "ip", "home_guard")
+          .status,
+      ).toBe(0)
       docker("restart", "-t", "5", name)
       let back = false
       for (let i = 0; i < 40 && !back; i++) {
-        back = docker("exec", name, "nft", "list", "table", "ip", "home_guard").status === 0
+        back =
+          docker("exec", name, "nft", "list", "table", "ip", "home_guard")
+            .status === 0
         if (!back) spawnSync("sleep", ["0.5"])
       }
       expect(back).toBe(true)
 
       docker("stop", "-t", "5", name)
-      expect(docker("inspect", name, "--format", "{{.State.ExitCode}}").stdout.trim()).toBe("0")
+      expect(
+        docker(
+          "inspect",
+          name,
+          "--format",
+          "{{.State.ExitCode}}",
+        ).stdout.trim(),
+      ).toBe("0")
     })
   })
 })
