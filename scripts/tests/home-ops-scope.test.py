@@ -268,7 +268,8 @@ class ScopeTest(unittest.TestCase):
                 slug += lines["version"] + "-"
             if {"os=linux", "cpu=x64"} <= terms and "libc=musl" not in terms:
                 linux.append(slug)
-            if "os=darwin" in terms:
+            # Yarn fetches what has a checksum on every computer, and the launcher has to leave that in place.
+            if "os=darwin" in terms and "checksum" not in lines:
                 darwin.append(slug)
         folder = ROOT / ".yarn/linux-x64"
         archives = sorted(path.name for path in folder.glob("*.zip"))
@@ -280,7 +281,7 @@ class ScopeTest(unittest.TestCase):
         recorded = dict(reversed(line.split("  ", 1)) for line in (folder / "checksums.sha512").read_text().splitlines())
         self.assertEqual(recorded, {name: hashlib.sha512((folder / name).read_bytes()).hexdigest()
                                     for name in archives})
-        # What the launcher takes out of the cache on Linux is what only a Mac installs.
+        # What the launcher takes out of the cache on Linux is what only a Mac fetches.
         cache = ROOT / ".yarn/cache"
         removed = {path.name for pattern in module.MAC_PACKAGES for path in cache.glob(pattern)}
         self.assertTrue(removed)
