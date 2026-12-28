@@ -107,7 +107,7 @@ spec:
               memory: 128Mi
         # Resizes captures on demand. Listens on loopback only, so Caddy is the only way in.
         - name: imgproxy
-          image: darthsim/imgproxy:v3.31.4
+          image: darthsim/imgproxy:v4.0.28
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
@@ -141,13 +141,13 @@ spec:
               value: "104857600"
             - name: IMGPROXY_MAX_ANIMATION_FRAMES
               value: "1"
-            - name: IMGPROXY_CONCURRENCY
+            - name: IMGPROXY_WORKERS
               value: "4"
             - name: IMGPROXY_TIMEOUT
               value: "30"
             - name: IMGPROXY_TTL
               value: "31536000"
-            - name: IMGPROXY_ETAG_ENABLED
+            - name: IMGPROXY_USE_ETAG
               value: "true"
             - name: IMGPROXY_DEVELOPMENT_ERRORS_MODE
               value: "false"
