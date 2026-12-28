@@ -17,7 +17,8 @@
 #   with the matching key and compare the owner password with the vault's.
 #
 # The old and new owner passwords here are fixtures the test makes up. The real
-# item is never read. The test needs kubeseal; without it the test is skipped.
+# item is never read. The test needs kubeseal; without it the test is skipped,
+# or fails when CI is set.
 #
 # Run it after any change to the script:
 #
@@ -26,6 +27,11 @@
 set -uo pipefail
 
 if ! command -v kubeseal >/dev/null 2>&1; then
+  # GitHub's runners set CI. A skip there would hide in a passing check, and nothing else tests the rotation.
+  if [ -n "${CI:-}" ]; then
+    echo "FAIL  kubeseal is not installed; the rotation test seals with the real kubeseal" >&2
+    exit 1
+  fi
   echo "skip  kubeseal is not installed; the rotation test seals with the real kubeseal"
   exit 0
 fi
