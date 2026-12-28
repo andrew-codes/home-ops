@@ -181,6 +181,7 @@
     - name: Wait for node exporter to answer
       ansible.builtin.uri:
         url: http://127.0.0.1:9100/metrics
+        use_proxy: false
         return_content: no
       register: pihole_node_exporter
       retries: 6

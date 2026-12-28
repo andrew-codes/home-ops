@@ -1,3 +1,7 @@
+import type { ConfigurationApi } from "@ha/configuration-api"
+import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
+
 // The friendly names that resolve to the home gateway on the tailnet.
 // Each becomes one exact-name A record in Pi-hole's `dns.hosts`. Never a
 // wildcard: `*.smith-simms.family` would also capture `remodel`, `home` and
@@ -50,10 +54,37 @@ const isMissingKeyError = (error: unknown): boolean =>
     error.message,
   )
 
+// The records for the address in 1Password, or undefined when 1Password has
+// none yet: the caller then leaves the Pi-holes' records as they are.
+const readDnsHosts = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<Array<string> | undefined> => {
+  let gatewayIp: string
+  try {
+    gatewayIp = await configurationApi.get("home-gateway/ip")
+  } catch (error) {
+    if (isMissingKeyError(error)) {
+      logger.info(
+        "The 1Password key home-gateway/ip does not exist, so the DNS records are left as they are.",
+      )
+      return undefined
+    }
+    throw error
+  }
+  if (!gatewayIp.trim()) {
+    logger.info(
+      "The 1Password key home-gateway/ip is empty, so the DNS records are left as they are.",
+    )
+    return undefined
+  }
+  return buildDnsHosts(gatewayIp)
+}
+
 export {
   buildDnsHosts,
   gatewayHostnames,
   isMissingKeyError,
   isTailnetAddress,
+  readDnsHosts,
   zone,
 }
