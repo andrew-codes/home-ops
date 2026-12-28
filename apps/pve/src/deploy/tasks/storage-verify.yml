@@ -14,10 +14,25 @@
 - name: Read the physical ports, the bridges and the default route
   ansible.builtin.import_tasks: storage-facts.yml
 
+# Only a regular file is opened. Opening a FIFO waits for something to write to it, so the run would
+# hang and print no verdict. A link fails the file check too, because tasks/storage-bridge.yml
+# refuses to write through one. The get_* extras are off because stat opens the path to gather them.
+- name: Look at the storage interfaces file
+  ansible.builtin.stat:
+    path: "{{ pve_storage_interfaces_file }}"
+    follow: false
+    get_attributes: false
+    get_checksum: false
+    get_mime: false
+  register: storage_file_stat
+  failed_when: false
+  check_mode: false
+
 - name: Read the storage interfaces file
   ansible.builtin.slurp:
     src: "{{ pve_storage_interfaces_file }}"
   register: storage_file_current
+  when: storage_file_stat.stat.isreg | default(false)
   failed_when: false
   check_mode: false
 

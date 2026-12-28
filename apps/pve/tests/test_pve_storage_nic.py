@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -306,10 +307,10 @@ class StorageTaskTests(unittest.TestCase):
     def writes(self):
         return [c for c in self.calls() if c[0] in ("ifup", "ifreload") and c[1:] != ["--all", "--syntax-check"]]
 
-    def run_tasks(self, task_file, variables=None, timeout=None):
+    def run_tasks(self, task_file, variables=None, timeout=None, inventory="localhost,"):
         playbook = self.root / "play.yml"
         playbook.write_text(
-            "- hosts: localhost\n"
+            "- hosts: all\n"
             "  connection: local\n"
             "  gather_facts: no\n"
             f"  vars_files: ['{DEPLOY / 'vars' / 'pve-next.yml'}']\n"
@@ -332,7 +333,7 @@ class StorageTaskTests(unittest.TestCase):
         if self.calls_file.exists():
             self.calls_file.unlink()
         return subprocess.run(
-            [ANSIBLE, "-i", "localhost,", "-e", f"@{extra}", str(playbook)],
+            [ANSIBLE, "-i", inventory, "-e", f"@{extra}", str(playbook)],
             env=self.env,
             capture_output=True,
             text=True,
@@ -783,6 +784,80 @@ class StorageTaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("k8s-main-user.yaml", result.stdout)
         self.assertNotIn("INFO - ", result.stdout)
+
+    def python_that_records_opens_of(self, paths):
+        """An interpreter for the modules that logs each open of `paths`, and refuses it for a FIFO.
+
+        Refusing it lets a run that opens the FIFO end and fail the test, where the real open
+        would block for good.
+        """
+        hook = self.root / "hook"
+        hook.mkdir()
+        log = self.root / "opens.jsonl"
+        log.touch()
+        (hook / "sitecustomize.py").write_text(
+            "import json, os, stat, sys\n"
+            f"paths = {[str(path) for path in paths]!r}\n"
+            "def record(event, args):\n"
+            "    if event != 'open' or not isinstance(args[0], (str, bytes)) or os.fsdecode(args[0]) not in paths:\n"
+            "        return\n"
+            f"    with open({str(log)!r}, 'a') as handle:\n"
+            "        handle.write(json.dumps(os.fsdecode(args[0])) + '\\n')\n"
+            "    if os.path.exists(args[0]) and stat.S_ISFIFO(os.stat(args[0]).st_mode):\n"
+            "        raise BlockingIOError('this open would block')\n"
+            "sys.addaudithook(record)\n"
+        )
+        python = self.root / "python"
+        python.write_text(f'#!/bin/sh\nPYTHONPATH={shlex.quote(str(hook))} exec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o755)
+        return python, lambda: [json.loads(line) for line in log.read_text().splitlines()]
+
+    # Rule, from the request to fail promptly on a FIFO or another non-regular file without trying
+    # to read it: the file check passes only for a regular file with the text deploy-storage
+    # writes, opens nothing else at the path, and always gives its verdict. Bounded check: every
+    # kind of thing an unprivileged account can have at a path, directly and behind a link, each
+    # as one host of a single run through the real task file. A block device needs root to make.
+    # The port scan opens interfaces files too; its own FIFO test is in HelperTests.
+    def test_verify_opens_only_a_regular_storage_file_and_gives_a_verdict_for_every_kind_of_path(self):
+        self.verified_host()
+        right = self.storage_file.read_text()
+        things = self.root / "things"
+        things.mkdir()
+        (things / "right-text").write_text(right)
+        (things / "other-text").write_text(right.replace(SPARE, MANAGEMENT))
+        os.mkfifo(things / "fifo")
+        (things / "directory").mkdir()
+        # Bound by its relative name: a socket's path has a length limit that a temporary folder can exceed.
+        subprocess.run(
+            [sys.executable, "-c", "import socket; socket.socket(socket.AF_UNIX).bind('socket')"], cwd=things, check=True
+        )
+        direct = {name: things / name for name in ("right-text", "other-text", "fifo", "directory", "socket", "nothing")}
+        direct["character-device"] = pathlib.Path(os.devnull)
+        paths = {**direct, "below-a-file": things / "right-text" / "storage"}
+        for name, thing in direct.items():
+            paths[f"link-to-{name}"] = things / f"link-to-{name}"
+            paths[f"link-to-{name}"].symlink_to(thing)
+        python, opens = self.python_that_records_opens_of(paths.values())
+
+        result = self.run_tasks(
+            "storage-verify.yml",
+            {
+                "pve_storage_nic": SPARE,
+                "ansible_python_interpreter": str(python),
+                "paths": {name: str(path) for name, path in paths.items()},
+                "pve_storage_interfaces_file": "{{ paths[inventory_hostname] }}",
+            },
+            timeout=120,
+            inventory=",".join(paths) + ",",
+        )
+
+        for name, path in paths.items():
+            with self.subTest(at_the_path=name):
+                passes = name == "right-text"
+                self.assertIn(f'"{"PASS" if passes else "FAIL"} - {path} is what apps/pve writes"', result.stdout)
+                self.assertRegex(result.stdout, rf"(?m)^{name}\s+: .*\bfailed={0 if passes else 1}\b")
+        self.assertEqual(sorted(opens()), sorted(str(paths[name]) for name in ("right-text", "other-text")))
+        self.assertEqual(result.stdout.count('"FAIL - '), len(paths) - 1, "a check other than the file check failed")
 
     def test_verify_changes_nothing(self):
         self.verified_host()
