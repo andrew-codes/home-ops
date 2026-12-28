@@ -857,7 +857,7 @@ class StorageTaskTests(unittest.TestCase):
                 self.assertIn(f'"{"PASS" if passes else "FAIL"} - {path} is what apps/pve writes"', result.stdout)
                 self.assertRegex(result.stdout, rf"(?m)^{name}\s+: .*\bfailed={0 if passes else 1}\b")
         self.assertEqual(sorted(opens()), sorted(str(paths[name]) for name in ("right-text", "other-text")))
-        self.assertEqual(result.stdout.count('"FAIL - '), len(paths) - 1, "a check other than the file check failed")
+        self.assertEqual(result.stdout.count('"FAIL - '), len(paths) - 1, "each path but the right text fails the file check alone")
 
     def test_verify_changes_nothing(self):
         self.verified_host()
