@@ -584,6 +584,10 @@ Over SSH, idempotently, with at most one reboot:
 
 ### Nx targets
 
+On Windows, run Python discovery directly from `resources/windows-dev` with
+`python -m unittest discover -s tests`. The shared cleanup does not require Git symlinks.
+Ansible tests need a POSIX control machine. Some other fixtures also use POSIX tools or paths.
+
 | Target              | What it does                                                                                                                                                                           |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test`              | Python unit tests (the card discovery, and the prepare playbook against stand-in `pvesh`, `qm`, `xorriso` and `apt-get` and a fake sysfs), then Jest for the scripts. No host contact. |

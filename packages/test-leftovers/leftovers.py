@@ -21,12 +21,14 @@ A beginning run first removes whatever belongs to a process that has ended. A ru
 its own. A read-only Docker server architecture check can run first. Otherwise, begin a run before
 anything makes a temporary folder or looks docker up:
 
-    import leftovers                                a Python test module, beside a link to this file
+    import leftovers                                a Python test module, beside a link or import bridge to this file
     leftovers.begin()
     . packages/test-leftovers/leftovers.sh          a shell test
     @ha/configure-jest                              does it for every jest project
 
 A run that begins inside another one, such as a script a test starts, belongs to the outer one.
+On native Windows, pass a full run path as an argument or as the value of an option. The Docker
+shell shim is for POSIX tests; the native Windows tests use process and folder cleanup.
 """
 
 import atexit
@@ -38,10 +40,16 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+
+if os.name == "nt":
+    import windows_processes
+else:
+    windows_processes = None
 
 LABEL = "home-ops.test-run"
 # Docker takes the last of two labels with one name, so this one wins over the run's own.
@@ -88,13 +96,15 @@ def output(*command, **options):
 
 def started(pid):
     """When the process started, in a form that differs for every later process with its id, or None once it has ended."""
+    if windows_processes:
+        return windows_processes.started(pid)
     if sys.platform == "linux":
         try:
-            stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+            status = pathlib.Path(f"/proc/{pid}/stat").read_text()
         except (FileNotFoundError, ProcessLookupError):
             return None
         # The name, in parentheses, can hold spaces and parentheses itself.
-        state, *fields = stat.rpartition(")")[2].split()
+        state, *fields = status.rpartition(")")[2].split()
         start = fields[18]
     else:
         # ps prints the start in the caller's language and time zone.
@@ -110,7 +120,9 @@ def started(pid):
 @functools.lru_cache(maxsize=None)
 def here():
     """What a process id is unique in: this boot, and on Linux this process namespace too."""
-    if sys.platform == "linux":
+    if windows_processes:
+        place = windows_processes.boot_id()
+    elif sys.platform == "linux":
         place = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text() + os.readlink("/proc/self/ns/pid")
     else:
         place = output("sysctl", "-n", "kern.bootsessionuuid", check=True).stdout
@@ -118,7 +130,10 @@ def here():
 
 
 def owner_of(pid):
-    return f"{here()}.{pid}.{started(pid)}.{int(time.time())}"
+    start = started(pid)
+    if windows_processes and (start is None or start is windows_processes.UNKNOWN):
+        raise RuntimeError(f"leftovers: could not identify the Windows test owner {pid}")
+    return f"{here()}.{pid}.{start}.{int(time.time())}"
 
 
 def ended(owner):
@@ -128,12 +143,17 @@ def ended(owner):
         return False
     place, pid, start, began = parts.groups()
     if place == here():
-        return started(pid) != start
+        current = started(int(pid))
+        if windows_processes and current is windows_processes.UNKNOWN:
+            return False
+        return current != start
     return time.time() - int(began) > DAY
 
 
 def real_docker():
-    """The docker that PATH has apart from a run's own."""
+    """The docker that PATH has apart from a run's own POSIX shim."""
+    if windows_processes:
+        return None
     folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
     return shutil.which("docker", path=os.pathsep.join(f for f in folders if not pathlib.Path(f).parent.name.startswith(PREFIX)))
 
@@ -174,8 +194,16 @@ def remove_from_docker(chosen):
         print(f"leftovers: docker did not answer, so its leftovers stay: {error}", file=sys.stderr)
 
 
-def stop_processes(folders, spared):
-    """Stops each process whose command line names one of the folders or a path in it, except the spared and what started them."""
+def stop_processes(folders, spared, live_owners):
+    """Stops processes whose command lines name a run path, without stopping a live run."""
+    if windows_processes:
+        for _ in range(10):
+            found = windows_processes.stop_owned_processes(folders, {*spared, *live_owners}, live_owners)
+            if not found:
+                return
+            time.sleep(0.05)
+        print(f"leftovers: still running: {found}", file=sys.stderr)
+        return
     # By name, because a path can reach the folder through a link: on macOS /tmp is one.
     names = {folder.name for folder in folders}
     # Again, because a process can start another one before it is stopped.
@@ -185,7 +213,7 @@ def stop_processes(folders, spared):
         rows = re.findall(r"^ *(\d+) +(\d+) +(\d+)(.*)$", listed.stdout, re.MULTILINE)
         parents = {int(pid): int(parent) for pid, parent, _, _ in rows}
         kept = set()
-        for pid in spared:
+        for pid in (*spared, *live_owners):
             while pid in parents and pid not in kept:
                 kept.add(pid)
                 pid = parents[pid]
@@ -211,41 +239,65 @@ def owner_of_folder(folder):
 
 
 def remove_folder(folder):
-    # A test may take a folder's write permission away, which stops its files from being removed.
-    for parent, folders, _ in os.walk(folder):
-        for name in folders:
-            path = os.path.join(parent, name)
-            if not os.path.islink(path):
-                try:
-                    os.chmod(path, 0o700)
-                except OSError:
-                    pass
-    shutil.rmtree(folder, ignore_errors=True)
+    if windows_processes:
+        # rmtree skips junction targets; an os.walk permission pass can enter them.
+        shutil.rmtree(folder, onerror=retry_readonly)
+    else:
+        # A test may take a folder's write permission away, which stops its files from being removed.
+        for parent, folders, _ in os.walk(folder):
+            for name in folders:
+                path = os.path.join(parent, name)
+                if not os.path.islink(path):
+                    try:
+                        os.chmod(path, 0o700)
+                    except OSError:
+                        pass
+        shutil.rmtree(folder, ignore_errors=True)
     if folder.exists():
         print(f"leftovers: {folder} could not be removed whole", file=sys.stderr)
+
+
+def retry_readonly(remove_entry, path, exc):
+    if not isinstance(exc[1], PermissionError) or remove_entry not in (os.rmdir, os.unlink):
+        return
+    try:
+        info = os.lstat(path)
+        if (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
+            return
+        os.chmod(path, stat.S_IWRITE)
+        remove_entry(path)
+    except OSError:
+        pass
 
 
 def remove(chosen, temporary):
     """Removes what belongs to each owner that `chosen` accepts."""
     folders = []
     # A shell can name an ended run's folder and then start a run: stopping it would stop that run's work.
-    going = [os.getpid()]
+    going = set()
     for folder in pathlib.Path(temporary).glob(f"{PREFIX}*"):
         try:
-            about = folder.stat()
-            if about.st_uid != os.getuid():
-                continue
+            if windows_processes:
+                about = folder.lstat()
+                if (not stat.S_ISDIR(about.st_mode) or about.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                        or not windows_processes.owns_folder(folder)):
+                    continue
+            else:
+                about = folder.stat()
+                if about.st_uid != os.getuid():
+                    continue
             owner = owner_of_folder(folder)
         except FileNotFoundError:
             continue  # Another run removed it first.
         if chosen(owner) if owner else time.time() - about.st_mtime > DAY:
             folders.append(folder)
         elif owner and not ended(owner):
-            going += map(int, re.findall(rf"^{here()}\.(\d+)\.", owner))
+            going.update(map(int, re.findall(rf"^{here()}\.(\d+)\.", owner)))
     # First, because a script the run left can still make containers and files. The folders go last: they are what
     # the next run finds the processes by, should this one be killed on the way.
     if folders:
-        stop_processes(folders, going)
+        stop_processes(folders, {os.getpid()}, going)
     remove_from_docker(chosen)
     for folder in folders:
         remove_folder(folder)
@@ -263,6 +315,8 @@ def new_run(pid):
     folder = pathlib.Path(tempfile.mkdtemp(prefix=PREFIX, dir=temporary))
     (folder / "owner").write_text(owner)
     environment = {OWNER: owner, FOLDER: str(folder), "TMPDIR": str(folder)}
+    if windows_processes:
+        environment.update(TEMP=str(folder), TMP=str(folder))
     docker = real_docker()
     if docker:
         shim = folder / "bin" / "docker"

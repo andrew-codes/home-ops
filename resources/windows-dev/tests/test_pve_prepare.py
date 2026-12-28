@@ -13,7 +13,6 @@ import json
 import re
 import os
 import pathlib
-import pwd
 import shutil
 import subprocess
 import sys
@@ -57,7 +56,7 @@ VIRTIO_ISO = "nas-iso:iso/virtio-win-0.1.266.iso"
 OTHER_ISO = "nas-iso:iso/ubuntu-24.04.iso"
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@unittest.skipUnless(ANSIBLE and os.name != "nt", "ansible-playbook needs a POSIX control machine")
 class PvePrepareTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -119,6 +118,8 @@ class PvePrepareTests(unittest.TestCase):
         return [c for c in self.calls() if c[:2] == ["pvesh", "create"] or c[0] in ("xorriso", "apt-get")]
 
     def run_play(self, variables=None):
+        import pwd
+
         extra = self.root / "vars.json"
         extra.write_text(
             json.dumps(
