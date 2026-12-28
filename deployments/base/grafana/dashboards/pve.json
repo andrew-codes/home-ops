@@ -157,7 +157,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 60
+                "value": 52
               },
               {
                 "id": "custom.wrapText",
@@ -312,7 +312,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 60
+                "value": 52
               },
               {
                 "id": "custom.wrapText",
@@ -467,7 +467,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 60
+                "value": 52
               },
               {
                 "id": "custom.wrapText",
@@ -2171,7 +2171,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 60
+                "value": 52
               },
               {
                 "id": "custom.wrapText",
@@ -3217,7 +3217,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max by (host) (last_over_time(pve_trim_last_success_timestamp_seconds{host=~\"$node\"}[30d]))",
+          "expr": "(time() - max by (host) (last_over_time(pve_trim_last_success_timestamp_seconds{host=~\"$node\"}[30d]))) / 86400",
           "refId": "A",
           "instant": true,
           "range": false,
@@ -3261,7 +3261,7 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "s"
+                "value": "suffix:d"
               },
               {
                 "id": "decimals",
@@ -3273,7 +3273,7 @@
               },
               {
                 "id": "custom.width",
-                "value": 82
+                "value": 52
               },
               {
                 "id": "custom.wrapText",
@@ -3302,11 +3302,11 @@
                     },
                     {
                       "color": "orange",
-                      "value": 604800
+                      "value": 7
                     },
                     {
                       "color": "red",
-                      "value": 864000
+                      "value": 10
                     }
                   ]
                 }

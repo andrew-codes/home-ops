@@ -278,14 +278,29 @@ def silence(state, tile):
 
 
 def current_values(node, reading):
-    """What the tiles that keep this node at reading must show for it, and the lines it sent before reading:
-    the last minute of the metric stream, every 10 seconds, and the one push of its last clean trim."""
-    state, cpu, memory, lvm = CURRENT_VALUES[node]
+    """What the tiles that keep this node at reading must show for it, and the lines it sent before reading: the last
+    minute of the metric stream, every 10 seconds, and the pushes of its last two clean trims, a week apart.
+    Only the last reading and the last trim carry the values above. The earlier ones are lower for some nodes and
+    higher for others, so that the average, the highest or the lowest of a tile's window is not its value."""
+    state, *percents = CURRENT_VALUES[node]
     if state == "never sent one":
         return {}, []
+    cpu, memory, lvm = percents
+    last, trimmed = reading - silence(state, "CPU usage"), reading - silence(state, "Trim age")
+    lines = [f"{series} {value} {last * 1000}" for series, value in host_stream(node, *percents).items()]
+    for series, value in host_stream(node, *((100 - percent) / 2 for percent in percents)).items():
+        lines += [f"{series} {value} {sent * 1000}" for sent in range(last - 60, last, 10)]
+    lines += [f'pve_trim_last_success_timestamp_seconds{{host="{node}"}} {trim} {trim * 1000}' for trim in (trimmed - 7 * DAY, trimmed)]
+    if state == "silent, dropped":
+        return {}, lines
+    return {"CPU usage": cpu, "Memory used": memory, "Guest disk": lvm, "local-lvm used": lvm, "Trim age": round((reading - trimmed) / DAY, 6)}, lines
+
+
+def host_stream(node, cpu, memory, lvm):
+    """The series of one reading of the metric stream, for these percents of CPU, memory and local-lvm use."""
     host, storage = f'object="nodes",host="{node}"', f'object="storages",nodename="{node}"'
     total, pool = 132607143936, 1836111101952
-    stream = {
+    return {
         f"cpustat_cpu{{{host}}}": cpu / 100,
         f"memory_memtotal{{{host}}}": total,
         f"memory_memavailable{{{host}}}": total * (1 - memory / 100),
@@ -295,12 +310,6 @@ def current_values(node, reading):
         f'system_used{{{storage},host="local",type="dir"}}': 23198197145,
         f'system_total{{{storage},host="local",type="dir"}}': 100861726720,
     }
-    last, trimmed = reading - silence(state, "CPU usage"), reading - silence(state, "Trim age")
-    lines = [f"{series} {value} {sent * 1000}" for series, value in stream.items() for sent in range(last - 60, last + 1, 10)]
-    lines.append(f'pve_trim_last_success_timestamp_seconds{{host="{node}"}} {trimmed} {trimmed * 1000}')
-    if state == "silent, dropped":
-        return {}, lines
-    return {"CPU usage": cpu, "Memory used": memory, "Guest disk": lvm, "local-lvm used": lvm, "Trim age": reading - trimmed}, lines
 
 
 def table_rows(panel, grafana, reading, picked):
@@ -316,10 +325,10 @@ class CurrentValueTiles(unittest.TestCase):
     def test_each_picked_node_with_a_value_has_one_row_of_its_name_and_value(self):
         """The ask: these tiles name every node beside its value with four or more nodes picked. For every choice
         of one to eight of the nodes above, each tile has exactly one row for each picked node with a reading in
-        the tile's window, with that node's own value, and no other row. A row has no column beside Node and the
+        the tile's window, with that node's own last value, and no other row. A row has no column beside Node and the
         value, because a table shows every label of its query as a column, which takes the room the name needs."""
         store = Store(self.addCleanup)
-        # Later than FIRST_READING, which leaves no room for a trim more than 15 days before it.
+        # Later than FIRST_READING: a trim more than 15 days before that falls below 2^31 milliseconds.
         reading = FIRST_READING + CURRENT_VALUE_TILES["Trim age"]
         sent = {node: current_values(node, reading) for node in CURRENT_VALUES}
         store.push([line for _, lines in sent.values() for line in lines])
