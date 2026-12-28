@@ -10,7 +10,8 @@
         "default",
         "{workspaceRoot}/packages/configure-jest/src/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
-        "{workspaceRoot}/deployments/production/license-db-backup/**/*"
+        "{workspaceRoot}/deployments/production/license-db-backup/**/*",
+        "{workspaceRoot}/apps/truenas/src/deploy/vars/*.yml"
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {

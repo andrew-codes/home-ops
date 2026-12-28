@@ -55,6 +55,10 @@ export const ENVIRONMENT_SECRETS: Record<string, string> = {
   // The D1 Edit token of the nightly license database export
   // (deployments/production/license-db-backup), kept in Infinitary Secrets.
   "license-db-backup/api-token": "CLOUDFLARE_D1_EXPORT_TOKEN",
+  // The read-only Backblaze key of that export's offsite check, kept in Infinitary Secrets.
+  "license-db-backup-offsite/key-id": "LICENSE_BACKUP_B2_KEY_ID",
+  "license-db-backup-offsite/application-key":
+    "LICENSE_BACKUP_B2_APPLICATION_KEY",
 }
 
 // Thrown when a 1Password value cannot be sealed. The message names the field

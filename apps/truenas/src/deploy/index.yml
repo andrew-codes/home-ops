@@ -12,6 +12,8 @@
     - vars/exposure.yml
     - vars/storage-network.yml
     - ../vars/health-cron.yml
+    - vars/version.yml
+    - vars/license-backup.yml
   vars:
     # Where VictoriaMetrics (Graphite) and VictoriaLogs (syslog) are published
     # on the Kubernetes node. observability_host is passed in by
@@ -31,9 +33,6 @@
       dom: "*"
       month: "*"
       dow: "*"
-    # The oldest TrueNAS release the middleware calls in tasks/ are written and
-    # checked against; tasks/version.yml fails the play on anything older.
-    truenas_deploy_min_version: "27.0"
     health_script: "{{ playbook_dir }}/../health/truenas-health.py"
 
   tasks:
@@ -74,6 +73,10 @@
     - name: Home Assistant config volume (NFS for the cluster, SMB for the captain)
       ansible.builtin.import_tasks: tasks/home-assistant-config.yml
       tags: [home-assistant-config, k8s-volumes]
+
+    - name: NFS share for the license database backup
+      ansible.builtin.import_tasks: tasks/license-backup-share.yml
+      tags: [license-backup]
 
     - name: Limit the isos NFS export to the Proxmox host
       ansible.builtin.import_tasks: tasks/isos-nfs.yml

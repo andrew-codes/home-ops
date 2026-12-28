@@ -12,6 +12,8 @@
 # path or a description, when two live tasks share a description, when the live
 # task with a description has another path, or when a live task with another
 # description already has the path (adopt or rename it by hand first).
+# With truenas_cloudsync_create_only set (license-backup.yml) an existing task
+# that differs fails the play instead of being updated.
 # A task's snapshot value is its own snapshot var when it sets one, else the
 # default; TrueNAS refuses a snapshot on a path whose dataset has child
 # datasets, so such a task sets snapshot: false in the vars. A path that
@@ -28,7 +30,7 @@
       - call
       - cloudsync.query
       - "[]"
-      - '{"select": ["id", "description", "path", "credentials", "attributes", "schedule", "direction", "transfer_mode", "snapshot", "enabled", "transfers", "follow_symlinks", "create_empty_src_dirs", "args"]}'
+      - '{"select": ["id", "description", "path", "credentials", "attributes", "schedule", "direction", "transfer_mode", "snapshot", "enabled", "transfers", "follow_symlinks", "create_empty_src_dirs", "args", "exclude"]}'
   register: truenas_cloudsync_query
   changed_when: false
   check_mode: false
@@ -96,6 +98,12 @@
       {%- set fields.update = fields.update | combine({name: want[name]}) -%}
       {%- endif -%}
       {%- endfor -%}
+      {%- if want.exclude is not none -%}
+      {%- set excluded = current.exclude + (want.exclude | reject('in', current.exclude) | list) -%}
+      {%- if excluded != current.exclude -%}
+      {%- set fields.update = fields.update | combine({'exclude': excluded}) -%}
+      {%- endif -%}
+      {%- endif -%}
       {%- if current.snapshot != snapshot -%}
       {%- set fields.update = fields.update | combine({'snapshot': snapshot}) -%}
       {%- endif -%}
@@ -131,6 +139,12 @@
           } -%}
       {%- if want.transfers is not none -%}
       {%- set create = create | combine({'transfers': want.transfers}) -%}
+      {%- endif -%}
+      {%- if want.exclude is not none -%}
+      {%- set create = create | combine({'exclude': want.exclude}) -%}
+      {%- endif -%}
+      {%- if current is not none and fields.update | length > 0 and truenas_cloudsync_create_only | default(false) -%}
+      {%- set ns.problems = ns.problems + [task.description ~ ' exists and differs in ' ~ (fields.update.keys() | list | sort | join(', ')) ~ ', and this run only creates'] -%}
       {%- endif -%}
       {%- if current is none and want.folder is none -%}
       {%- set ns.problems = ns.problems + [task.description ~ ' has to be created but has no folder in the vars'] -%}
@@ -188,8 +202,8 @@
   ansible.builtin.debug:
     msg: >-
       {{ item.path }}: {{
-        'created' if item.action == 'create'
-        else 'updated (' ~ (item.fields.keys() | list | sort | join(', ')) ~ ')' if item.action == 'update'
+        ('would be created' if truenas_dry_run | default(ansible_check_mode) else 'created') if item.action == 'create'
+        else ('would be updated' if truenas_dry_run | default(ansible_check_mode) else 'updated') ~ ' (' ~ (item.fields.keys() | list | sort | join(', ')) ~ ')' if item.action == 'update'
         else 'unchanged'
       }}
   loop: "{{ truenas_cloudsync_plan }}"

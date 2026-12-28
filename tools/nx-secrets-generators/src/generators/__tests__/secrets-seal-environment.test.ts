@@ -69,6 +69,8 @@ beforeEach(() => {
   bin = mkdtempSync(path.join(tmpdir(), "seal-environment-"))
   oldEnv = { ...process.env }
   delete process.env.CLOUDFLARE_D1_EXPORT_TOKEN
+  delete process.env.LICENSE_BACKUP_B2_KEY_ID
+  delete process.env.LICENSE_BACKUP_B2_APPLICATION_KEY
   process.env.STAND_IN = bin
   process.env.PATH = `${bin}:${process.env.PATH}`
   // Stands in for kubeseal: keeps what it was handed and answers a sealed file.
@@ -174,4 +176,35 @@ test("The CI cluster's seal never holds the token.", async () => {
       secret: "license-db-backup",
     }),
   ).rejects.toThrow("No registered field belongs to a Secret named")
+})
+
+// Intent (the review's answered question, "check Backblaze directly; maintain
+// read-only access"): the check's key reaches the cluster sealed, from Infinitary
+// Secrets and not from 1Password.
+test("Naming the Backblaze check's Secret seals both halves of its key from the environment.", async () => {
+  process.env.LICENSE_BACKUP_B2_KEY_ID = "disposable-key-id"
+  process.env.LICENSE_BACKUP_B2_APPLICATION_KEY = "disposable-application-key"
+  const repository = tree()
+
+  await secretsSealGenerator(repository, {
+    env: "production",
+    secret: "license-db-backup-offsite",
+  })
+
+  expect(references).toEqual([])
+  expect(JSON.parse(sealedInput())).toEqual({
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: { name: "license-db-backup-offsite", namespace: "default" },
+    data: {
+      "key-id": Buffer.from("disposable-key-id").toString("base64"),
+      "application-key": Buffer.from("disposable-application-key").toString(
+        "base64",
+      ),
+    },
+  })
+  expect(output.join("\n")).not.toContain("disposable-application-key")
+  expect(repository.read(index, "utf8")).toContain(
+    "license-db-backup-offsite-sealed.yaml",
+  )
 })

@@ -1,0 +1,68 @@
+---
+# Makes only what the license database backup needs: its dataset, its NFS share
+# and its Backblaze sync task, run by scripts/license-backup.ts. Not the tags of
+# index.yml: its cloudsync tag converges every sync task and the credential.
+# It first reads all three and says what would change, and fails before any
+# write when one of them exists and differs. It never updates or deletes.
+# truenas_license_backup_apply=true then creates what is missing.
+- name: License database backup on TrueNAS
+  hosts: all
+  become: no
+  gather_facts: no
+  connection: ssh
+  vars_files:
+    - vars/version.yml
+    - vars/cloudsync.yml
+    - vars/license-backup.yml
+  tasks:
+    - name: TrueNAS release this play supports
+      ansible.builtin.import_tasks: tasks/version.yml
+
+    - name: Read the NFS service
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - service.query
+          - '[["service", "=", "nfs"]]'
+          - '{"select": ["service", "enable", "state"]}'
+      register: truenas_license_backup_nfs_service
+      changed_when: false
+      check_mode: false
+
+    - name: Require the NFS service the other shares already use
+      ansible.builtin.assert:
+        that:
+          - (truenas_license_backup_nfs_service.stdout | from_json | first).enable
+          - (truenas_license_backup_nfs_service.stdout | from_json | first).state == 'RUNNING'
+        fail_msg: The NFS service is not running and enabled. Nothing was changed; the whole play's nfs tag sets it up.
+
+    - name: Limit the run to the license backup
+      ansible.builtin.set_fact:
+        truenas_datasets: ["{{ truenas_license_backup_dataset }}"]
+        truenas_datasets_retired: []
+        truenas_cloudsync_tasks: "{{ truenas_cloudsync_tasks | selectattr('path', 'equalto', truenas_license_backup_path) | list }}"
+        truenas_cloudsync_create_only: true
+        truenas_license_backup_strict: true
+
+    - name: Require the sync task in vars/cloudsync.yml
+      ansible.builtin.assert:
+        that: truenas_cloudsync_tasks | length == 1
+
+    - name: What would change (nothing is written)
+      check_mode: true
+      vars:
+        truenas_dry_run: true
+      block:
+        - ansible.builtin.import_tasks: tasks/datasets.yml
+        - ansible.builtin.import_tasks: tasks/license-backup-share.yml
+        - ansible.builtin.import_tasks: tasks/cloudsync.yml
+
+    - name: Make what is missing
+      when: truenas_license_backup_apply | default(false) | bool
+      vars:
+        truenas_dry_run: false
+      block:
+        - ansible.builtin.import_tasks: tasks/datasets.yml
+        - ansible.builtin.import_tasks: tasks/license-backup-share.yml
+        - ansible.builtin.import_tasks: tasks/cloudsync.yml

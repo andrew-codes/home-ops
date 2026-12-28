@@ -145,7 +145,7 @@ beforeEach(async () => {
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "license-db-backup-"))
-  backups = path.join(root, "license-service")
+  backups = path.join(root, "license-db")
   temporary = path.join(root, "tmp")
   fs.mkdirSync(temporary)
   fs.writeFileSync(path.join(root, "public.pem"), keys.publicKey)
@@ -538,6 +538,13 @@ test.each([
     says: "is not dated between the run due",
   },
   {
+    name: "a copy dated 31 November, which reads as 1 December",
+    nights: [scheduled("2026-11-31")],
+    now: "2026-12-01T10:30:00Z",
+    damage: () => {},
+    says: "is not dated between the run due",
+  },
+  {
     name: "a newest copy that lost its data file",
     nights: [MONDAY, TUESDAY],
     damage: (folder: string) => fs.rmSync(file(folder, "data.sql.enc")),
@@ -563,19 +570,172 @@ test.each([
       fs.truncateSync(file(folder, "schema.sql.enc"), 600),
     says: "do not match its SHA256SUMS",
   },
-])("The check fails on $name.", async ({ nights, damage, says }) => {
+])("The check fails on $name.", async ({ nights, now, damage, says }) => {
   fs.mkdirSync(backups)
   const folders = nights.length > 0 ? await keepNights(nights) : []
   if (folders.length > 0) {
     damage(folders[folders.length - 1])
   }
 
-  const { status, output } = await run({}, ["check"], "2026-12-29T10:30:00Z")
+  const { status, output } = await run(
+    {},
+    ["check"],
+    now ?? "2026-12-29T10:30:00Z",
+  )
 
   expect(output).toContain("License database copy check failed: ")
   expect(output).toContain(says)
   expect(status).toBe(1)
   expectPrivate(output)
+})
+
+// Intent (the review's answered question, "check Backblaze directly"): a warning when the nightly copy is missing only
+// from Backblaze. The stand-in answers as the B2 native API's v4 documentation shows.
+const B2_KEY = "application-key-that-must-not-be-printed"
+// The folder the NAS sync task uploads into, from its definition.
+const nasVars = (name: string) =>
+  fs.readFileSync(
+    path.resolve(
+      path.dirname(script),
+      "../../../apps/truenas/src/deploy/vars",
+      `${name}.yml`,
+    ),
+    "utf8",
+  )
+const PREFIX = `${/path: \/mnt\/tank\/backups\/license-db\n\s+folder: (\S+)/.exec(nasVars("cloudsync"))![1]}/`
+
+type Bucket = {
+  // Names under the prefix, as the cloud sync uploads them.
+  files: string[]
+  capabilities?: string[]
+  namePrefix?: string | null
+  refuses?: boolean
+}
+
+const offsite = async (bucket: Bucket, at = "2026-12-29T16:45:00Z") => {
+  const b2 = http.createServer((request: any, response: any) => {
+    const url = new URL(request.url, "http://b2")
+    response.setHeader("content-type", "application/json")
+    if (bucket.refuses) {
+      response.statusCode = 401
+      response.end(
+        JSON.stringify({ code: "bad_auth_token", message: `not ${B2_KEY}` }),
+      )
+    } else if (url.pathname === "/b2api/v4/b2_authorize_account") {
+      response.end(
+        JSON.stringify({
+          authorizationToken: "session",
+          apiInfo: {
+            storageApi: {
+              apiUrl: `http://127.0.0.1:${b2.address().port}`,
+              allowed: {
+                buckets: [{ id: "bucket", name: "backups" }],
+                capabilities: bucket.capabilities ?? ["listFiles", "readFiles"],
+                namePrefix:
+                  bucket.namePrefix === undefined ? PREFIX : bucket.namePrefix,
+              },
+            },
+          },
+        }),
+      )
+    } else {
+      response.end(
+        JSON.stringify({
+          files: bucket.files
+            .map((name) => `${PREFIX}${name}`)
+            .filter((name) =>
+              name.startsWith(url.searchParams.get("prefix") ?? ""),
+            )
+            .map((fileName) => ({ fileName, contentLength: 512 })),
+          nextFileName: null,
+        }),
+      )
+    }
+  })
+  await new Promise<void>((resolve) => b2.listen(0, "127.0.0.1", resolve))
+  const result = await run(
+    {
+      BACKUP_DIR: "",
+      CLOUDFLARE_API_TOKEN: "",
+      B2_API_BASE: `http://127.0.0.1:${b2.address().port}`,
+      B2_KEY_ID: "key-id",
+      B2_APPLICATION_KEY: B2_KEY,
+    },
+    ["offsite"],
+    at,
+  )
+  await new Promise((resolve) => b2.close(resolve))
+  expect(result.output).not.toContain(B2_KEY)
+  return result
+}
+
+const copyOf = (stamp: string, names = FILES) =>
+  names.map((name) => `${stamp}/${name}`)
+
+test.each([
+  { at: "2026-12-29T16:45:00Z", files: copyOf(TUESDAY) },
+  // The sync may still be running, so Monday's copy is the one due.
+  { at: "2026-12-29T15:45:00Z", files: copyOf(MONDAY) },
+])(
+  "The Backblaze check passes at $at with the copy due then.",
+  async ({ at, files }) => {
+    const { status, output } = await offsite({ files }, at)
+
+    expect(output).toContain("is in Backblaze.")
+    expect(status).toBe(0)
+  },
+)
+
+test.each([
+  {
+    name: "an empty bucket",
+    bucket: { files: [] },
+    says: "Backblaze holds no copy",
+  },
+  {
+    name: "only the night before's copy",
+    bucket: { files: copyOf(MONDAY) },
+    says: "is not dated between the run due 2026-12-29T08:00:00.000Z and now",
+  },
+  {
+    name: "a newest copy without its data file",
+    bucket: {
+      files: [
+        ...copyOf(MONDAY),
+        ...copyOf(TUESDAY, ["SHA256SUMS", "schema.sql.enc"]),
+      ],
+    },
+    says: "Backblaze lacks data.sql.enc of",
+  },
+  {
+    name: "a key that can write",
+    bucket: {
+      files: copyOf(TUESDAY),
+      capabilities: ["listFiles", "writeFiles"],
+    },
+    says: "wider than this check needs",
+  },
+  {
+    name: "a key for the whole bucket",
+    bucket: { files: copyOf(TUESDAY), namePrefix: null },
+    says: "wider than this check needs",
+  },
+  {
+    name: "a key for a same-named folder elsewhere",
+    bucket: { files: copyOf(TUESDAY), namePrefix: `other/${PREFIX}` },
+    says: "wider than this check needs",
+  },
+  {
+    name: "a key Backblaze refuses",
+    bucket: { files: [], refuses: true },
+    says: "Backblaze sign-in answered HTTP 401, bad_auth_token",
+  },
+])("The Backblaze check fails on $name.", async ({ bucket, says }) => {
+  const { status, output } = await offsite(bucket)
+
+  expect(output).toContain("License database Backblaze check failed: ")
+  expect(output).toContain(says)
+  expect(status).toBe(1)
 })
 
 test("A copy whose encrypted file was altered does not open.", async () => {
@@ -603,4 +763,20 @@ test("A run without a usable public key fails before it asks Cloudflare for anyt
 
   expect(status).toBe(1)
   expect(requests).toEqual([])
+})
+
+// Intent (the captain's choice, a separate backup folder): the jobs use the
+// folder the NAS deploy makes and no other.
+test("The jobs mount the folder the NAS deploy makes.", () => {
+  const dataset = /truenas_license_backup_dataset: (\S+)/.exec(
+    nasVars("license-backup"),
+  )![1]
+  const manifest = fs.readFileSync(
+    path.join(path.dirname(script), "backup-cronjob.yaml"),
+    "utf8",
+  )
+
+  expect(
+    [...manifest.matchAll(/^\s+path: (\/mnt\S*)$/gm)].map((found) => found[1]),
+  ).toEqual([`/mnt/${dataset}`, `/mnt/${dataset}`])
 })

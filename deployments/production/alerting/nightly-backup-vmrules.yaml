@@ -114,3 +114,23 @@ spec:
           annotations:
             summary: "License database copy check last-success reporting unavailable"
             description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob license-db-backup-check. The CronJob is gone or has never found a good copy. Check that it exists (`kubectl get cronjob license-db-backup-check -n default`) and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: LicenseDatabaseCopyUnverified judges its age."
+        # license-db-backup-offsite-check lists Backblaze every hour, so these
+        # judge the copy there, which neither the share nor the cloud sync shows.
+        - alert: LicenseDatabaseOffsiteUnverified
+          expr: >-
+            time() - max by (namespace, cronjob) (max_over_time(kube_cronjob_status_last_successful_time{namespace="default",cronjob="license-db-backup-offsite-check"}[2d])) > 3 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The license database copy has not been seen in Backblaze for 3 hours"
+            description: "The last successful run of the CronJob license-db-backup-offsite-check finished {{ $value | humanizeDuration }} ago. The last nightly copy is not in Backblaze, the check's key or Backblaze fails, or the check is not running. Read the logs of its Jobs' pods (`kubectl logs -n default -l app=license-db-backup-offsite-check`)."
+        - alert: LicenseDatabaseOffsiteCheckMissing
+          expr: >-
+            absent(kube_cronjob_status_last_successful_time{namespace="default",cronjob="license-db-backup-offsite-check"})
+          for: 26h
+          labels:
+            severity: warning
+          annotations:
+            summary: "License database Backblaze check last-success reporting unavailable"
+            description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob license-db-backup-offsite-check. The CronJob is gone or has never found a copy in Backblaze. Check that it exists (`kubectl get cronjob license-db-backup-offsite-check -n default`) and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: LicenseDatabaseOffsiteUnverified judges its age."
