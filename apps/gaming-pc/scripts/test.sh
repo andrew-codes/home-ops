@@ -13,6 +13,11 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Begin the run before the PowerShell tests make their fixtures, so a killed run's folders are found.
 . "$root/../../packages/test-leftovers/leftovers.sh"
 
+# .NET keeps one startup profile per user. Every pwsh reads it before it runs a script and writes it when it ends.
+# A damaged one can abort each start with code 134. Many that end side by side, as in install.test.ps1, are a likely
+# way to damage it. .NET uses no profile on a computer with fewer processors than this hexadecimal number.
+export DOTNET_MultiCoreJitMinNumCpus=7FFFFFFF
+
 pwsh -NoProfile -File "$root/tests/fps-summary.test.ps1"
 pwsh -NoProfile -File "$root/tests/ohmgraphite-config.test.ps1"
 pwsh -NoProfile -File "$root/tests/drive-health.test.ps1"

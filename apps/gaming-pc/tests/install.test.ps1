@@ -1,6 +1,6 @@
 # Tests for whose scripts developer/tools holds, the deploy's or the release's, and for the one update at a time
-# that changes them, the NVIDIA driver and DXL. Run with:
-#   pwsh -NoProfile -File apps/gaming-pc/tests/install.test.ps1
+# that changes them, the NVIDIA driver and DXL. Run with (scripts/test.sh says what the variable is for):
+#   DOTNET_MultiCoreJitMinNumCpus=7FFFFFFF pwsh -NoProfile -File apps/gaming-pc/tests/install.test.ps1
 #
 # The ask: a deploy runs the scripts from the checkout it was started from, and the nightly Update-Gaming-PC
 # task still installs the latest release on its own schedule. The two can run at the same time, so only one of
@@ -10,11 +10,6 @@
 # leaves a task alone that is right already. Neither goes on when Windows does not say what runs or does not stop
 # DXL, and only the DXL in developer/tools is stopped.
 $ErrorActionPreference = 'Stop'
-
-# .NET keeps one startup profile per user, StartupProfileData-*, and a PowerShell that ends writes it again. When two end
-# at the same moment they can damage it, and then every start aborts with code 134 until another one writes it. This test
-# ends many side by side. .NET uses no profile on a computer with fewer processors than this hexadecimal number.
-$env:DOTNET_MultiCoreJitMinNumCpus = '7FFFFFFF'
 
 $script:Failures = 0
 function Assert-Equal {
