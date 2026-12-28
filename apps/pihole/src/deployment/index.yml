@@ -7,13 +7,19 @@
 #     host, a working Pi-hole, or a half installed one (it stops on that one).
 #   - It runs Pi-hole's installer only on a fresh host, or when the caller asks
 #     for a reinstall with `-e pihole_reinstall=true`. On a host that already
-#     has Pi-hole it never runs basic-install.sh and never writes
-#     /etc/pihole/setupVars.conf.
+#     has Pi-hole it never runs basic-install.sh, and it deletes a leftover
+#     /etc/pihole/setupVars.conf (settings.yml says why).
+#   - It brings every setting it owns to the repository's value (settings.yml),
+#     so one run restores a Pi-hole that was reset to its defaults. On a host
+#     that has Pi-hole it does so before anything that needs the internet: a
+#     reset Pi-hole can have no upstream DNS server, and the host may resolve
+#     names through itself.
 #   - It never stops or disables pihole-FTL. If pihole-FTL is stopped or
 #     disabled on a host that has Pi-hole, the play enables and starts it first.
 #     If any later step fails on such a host, the rescue leaves pihole-FTL
 #     enabled and running, and says so.
-#   - Every setting is read first and written only when it differs.
+#   - Every FTL setting is read first and written only when it differs. The web
+#     password is written every time: Pi-hole keeps only its hash.
 #
 # Steps that can touch the running resolver (the only ones that can):
 #   - pihole-FTL --config <key> <value>: FTL restarts its resolver in process
@@ -66,20 +72,49 @@
     pihole_os_release_file: /etc/os-release
     pihole_dns_port: 53
     pihole_web_port: 80
+    # The DNS servers Pi-hole forwards to. A fresh install gets them through
+    # setupVars.conf, and pihole_ftl_settings keeps them after that.
+    # Cloudflare's and Google's, so DNS works while one of the two is down.
+    pihole_dns_upstreams: ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"]
     # Seconds to let a fresh install settle before the port checks, and how
     # often to look at the gravity run.
     pihole_settle_seconds: 10
     pihole_gravity_poll_seconds: 15
-    # FTL settings this play owns: key, the value it wants. Keys are the leaf
-    # settings of Pi-hole v6 (pihole-FTL --config cannot set a table such as
-    # dns.domain). The DNS domain, dns.domain.name, is the caller's: it is set
-    # only when the caller passes pihole_dns_domain ("" for no local domain),
-    # so a host keeps the domain it has, "lan" by default.
+    # FTL settings this play owns: key, the value it wants, a string or a list
+    # of strings. Keys are the leaf settings of Pi-hole v6 (pihole-FTL --config
+    # cannot set a table such as dns.domain). A setting in here is set back when
+    # someone changes it in the web UI. Two belong to the caller, so a host keeps
+    # what it has when the caller does not pass them:
+    #   - pihole_dns_hosts, the whole list of local DNS records ("IP NAME").
+    #   - pihole_dns_domain, the DNS domain ("" for no local domain).
+    #
+    # webserver.port is Pi-hole's own default with pihole_web_port in it. The "o"
+    # makes a port optional: FTL starts without one it cannot open. It is owned
+    # because Pi-hole's migration moves it to 8080 when port 80 looks in use.
+    #
+    # dns.rateLimit.count 0 turns the limit off. Pi-hole's own 1000 queries a
+    # minute per client refuses every query of a client that asks more.
     pihole_ftl_settings: >-
       {{ [
+        { 'key': 'webserver.port', 'value': '%(p)so,443os,[::]:%(p)so,[::]:443os' | format(p=pihole_web_port) },
+        { 'key': 'dns.upstreams', 'value': pihole_dns_upstreams },
+        { 'key': 'dns.rateLimit.count', 'value': '0' },
         { 'key': 'misc.etc_dnsmasq_d', 'value': 'true' },
         { 'key': 'ntp.sync.active', 'value': 'false' },
-      ] + ([{ 'key': 'dns.domain.name', 'value': pihole_dns_domain | string }] if pihole_dns_domain is defined else []) }}
+      ] + ([{ 'key': 'dns.hosts', 'value': pihole_dns_hosts }] if pihole_dns_hosts is defined else [])
+        + ([{ 'key': 'dns.domain.name', 'value': pihole_dns_domain | string }] if pihole_dns_domain is defined else []) }}
+    # Whether the setting in `item`, a result of `pihole-FTL --config <key>`,
+    # differs from the value this play wants. pihole-FTL prints a leaf key's bare
+    # value. Given a table it prints one "key = value" line per setting, so the
+    # line of the key is taken when there is one. A list prints as `[ a, b ]`,
+    # with or without quotes, so it is compared by its entries. Their order does
+    # not count: FTL asks every upstream, and a DNS record stands on its own.
+    pihole_ftl_differs: >-
+      {{ (pihole_ftl_printed | lower != item.item.value) if item.item.value is string
+        else (pihole_ftl_printed | trim('[]') | split(',') | map('trim', ' "') | select | sort != item.item.value | sort) }}
+    pihole_ftl_printed: >-
+      {{ item.stdout_lines | select('match', '^' ~ (item.item.key | regex_escape) ~ ' = ')
+        | map('regex_replace', '^.*? = ', '') | first | default(item.stdout) | trim | string }}
     # Exact domains Pi-hole must never block (domainlist type 0, an exact
     # allow), each with the reason it is here. Added with INSERT OR IGNORE, like
     # the block lists.
@@ -180,7 +215,7 @@
       ansible.builtin.debug:
         msg: >-
           {{ inventory_hostname }}:
-          {% if pihole_installed and not (pihole_reinstall | bool) %}Pi-hole is already installed, so the installer and setupVars.conf are left alone and pihole-FTL is kept enabled and running.
+          {% if pihole_installed and not (pihole_reinstall | bool) %}Pi-hole is already installed, so the installer does not run, pihole-FTL is kept enabled and running, and its settings are brought to the repository's values.
           {% elif pihole_installed %}Pi-hole is installed and pihole_reinstall is set, so the installer runs again.
           {% elif pihole_fresh %}no Pi-hole yet ({{ pihole_os_id }} {{ pihole_os_version }}), so Pi-hole is installed.
           {% else %}half installed Pi-hole, pihole_reinstall is set, so the installer runs.
@@ -199,6 +234,12 @@
           when: pihole_installed
           # A reinstall may be the fix for an FTL that cannot start.
           ignore_errors: "{{ pihole_reinstall | bool }}"
+
+        # Before the apt steps, which need DNS (see the top of this file). A host
+        # that runs the installer gets its settings after it.
+        - name: Bring the settings to the repository's values
+          ansible.builtin.include_tasks: settings.yml
+          when: not (pihole_needs_install | bool)
 
         - name: Disable password SSH access
           ansible.builtin.lineinfile:
@@ -262,8 +303,9 @@
                   QUERY_LOGGING=true
                   INSTALL_WEB_SERVER=true
                   INSTALL_WEB_INTERFACE=true
-                  PIHOLE_DNS_1=1.1.1.1
-                  PIHOLE_DNS_2=1.0.0.1
+                  {% for server in pihole_dns_upstreams %}
+                  PIHOLE_DNS_{{ loop.index }}={{ server }}
+                  {% endfor %}
                 owner: root
                 mode: "0644"
                 backup: yes
@@ -280,42 +322,9 @@
                 chdir: "{{ pihole_installer_dir }}/automated install"
               changed_when: true
 
-        - name: Set password
-          ansible.builtin.shell: pihole setpassword "$PIHOLE_PASSWORD"
-          environment:
-            PIHOLE_PASSWORD: "{{ pihole_password }}"
-          no_log: true
-          changed_when: true
-
-        - name: Read the FTL settings this play owns
-          ansible.builtin.command:
-            argv: [pihole-FTL, --config, "{{ item.key }}"]
-          loop: "{{ pihole_ftl_settings }}"
-          loop_control:
-            label: "{{ item.key }}"
-          register: pihole_ftl_current
-          changed_when: false
-          check_mode: false
-
-        - name: Set the FTL settings that differ
-          ansible.builtin.command:
-            argv:
-              [
-                pihole-FTL,
-                --config,
-                "{{ item.item.key }}",
-                "{{ item.item.value }}",
-              ]
-          loop: "{{ pihole_ftl_current.results }}"
-          loop_control:
-            label: "{{ item.item.key }}"
-          # A leaf key prints its bare value. Given a table, pihole-FTL prints
-          # one "key = value" line per setting, so take the line of the key when
-          # there is one.
-          when: >-
-            ((item.stdout_lines | select('match', '^' ~ (item.item.key | regex_escape) ~ ' = ') | map('regex_replace', '^.*? = ', '') | first)
-            | default(item.stdout | trim) | trim | lower) != item.item.value
-          register: pihole_ftl_set
+        - name: Bring the settings of the new install to the repository's values
+          ansible.builtin.include_tasks: settings.yml
+          when: pihole_needs_install | bool
 
         - name: Add pihole blocklists
           ansible.builtin.shell: >
@@ -342,7 +351,7 @@
           ansible.builtin.set_fact:
             pihole_added_allowlist: "{{ pihole_allowed.results | selectattr('stdout', 'defined') | map(attribute='stdout') | map('trim') | select('equalto', '1') | list | length > 0 }}"
             pihole_added_blocklist: "{{ pihole_adlists.results | selectattr('stdout', 'defined') | map(attribute='stdout') | map('trim') | select('equalto', '1') | list | length > 0 }}"
-            pihole_changed_ftl_setting: "{{ pihole_ftl_set.results | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0 }}"
+            pihole_changed_ftl_setting: "{{ pihole_ftl_rounds | default(0) | int > 0 }}"
 
         - name: Update pihole gravity
           ansible.builtin.shell: pihole -g
@@ -370,6 +379,13 @@
             delay: "{{ pihole_settle_seconds if pihole_needs_install else 0 }}"
             timeout: 300
 
+        # 401 is Pi-hole's answer to someone who is not signed in. It answers 200
+        # when no password is set.
+        - name: Check the web interface asks for a password
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:{{ pihole_web_port }}/api/auth"
+            status_code: 401
+
         - name: Wait for pihole DNS server to be available
           ansible.builtin.wait_for:
             port: "{{ pihole_dns_port }}"
@@ -394,6 +410,15 @@
             timeout: 30
           when: pihole_installed
           register: pihole_rescue_dns
+          ignore_errors: true
+
+        # A reinstall that failed leaves the file it wrote (settings.yml says what
+        # that file does). A host without pihole.toml never had Pi-hole v6.
+        - name: Delete the setupVars.conf a failed reinstall left
+          ansible.builtin.file:
+            path: "{{ pihole_config_dir }}/setupVars.conf"
+            state: absent
+          when: pihole_toml.stat.exists
           ignore_errors: true
 
         # A step that loops reports only "One or more items failed". Say which

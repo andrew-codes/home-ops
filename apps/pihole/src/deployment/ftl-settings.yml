@@ -1,0 +1,51 @@
+---
+# Reads the FTL settings this play owns, writes the ones that differ, and then
+# includes itself to read them again, until a reading finds nothing to write.
+#
+# One write is not enough. `pihole-FTL --config` writes pihole.toml and exits 0,
+# and the running FTL then restarts its resolver in process and writes the file
+# too, from what it had in memory. A setting written in that second is lost: on
+# Pi-hole FTL v6.9.1, 1 of 30 quick rounds of five writes lost one.
+- name: Read the FTL settings this play owns
+  ansible.builtin.command:
+    argv: [pihole-FTL, --config, "{{ item.key }}"]
+  loop: "{{ pihole_ftl_settings }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: pihole_ftl_current
+  changed_when: false
+  check_mode: false
+
+- name: Stop when Pi-hole does not keep a setting
+  ansible.builtin.fail:
+    msg: "still {{ pihole_ftl_printed | default('empty', true) }} after {{ pihole_ftl_rounds }} writes"
+  loop: "{{ pihole_ftl_current.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+  when:
+    - pihole_ftl_rounds | default(0) | int >= 5
+    - pihole_ftl_differs | bool
+
+# The label shows the value Pi-hole had, so a DNS record someone added by hand
+# can be read back from the run's output.
+- name: Set the FTL settings that differ
+  ansible.builtin.command:
+    argv:
+      - pihole-FTL
+      - --config
+      - "{{ item.item.key }}"
+      - "{{ item.item.value if item.item.value is string else (item.item.value | to_json) }}"
+  loop: "{{ pihole_ftl_current.results }}"
+  loop_control:
+    label: "{{ item.item.key }} (had {{ pihole_ftl_printed | default('no value', true) }})"
+  when: pihole_ftl_differs | bool
+  register: pihole_ftl_set
+
+- name: Count the rounds that wrote a setting
+  ansible.builtin.set_fact:
+    pihole_ftl_rounds: "{{ pihole_ftl_rounds | default(0) | int + 1 }}"
+  when: pihole_ftl_set is changed
+
+- name: Read the FTL settings again after a write
+  ansible.builtin.include_tasks: ftl-settings.yml
+  when: pihole_ftl_set is changed

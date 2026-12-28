@@ -1,0 +1,29 @@
+---
+# Brings every setting this deploy owns to the repository's value: the FTL
+# settings in `pihole_ftl_settings` and the web password. A Pi-hole that lost
+# some or all of them gets them back in one run. index.yml includes this file,
+# and holds the variables.
+
+# Pi-hole's updater takes this file for the settings of a Pi-hole v5 that was
+# never migrated: it resets pihole.toml to the defaults and then imports the few
+# values in here, so the password, the home names and the FTL settings are gone.
+# Pi-hole's own installer moves the file away when it succeeds, so one that is
+# still here was left by a run that failed. On a Pi-hole v5 it is the real
+# configuration, so it goes only once the host has v6's pihole.toml.
+- name: Delete a leftover setupVars.conf, which would reset Pi-hole at its next update
+  ansible.builtin.file:
+    path: "{{ pihole_config_dir }}/setupVars.conf"
+    state: absent
+  when: pihole_toml.stat.exists or pihole_needs_install
+
+- name: Bring the FTL settings to the repository's values
+  ansible.builtin.include_tasks: ftl-settings.yml
+
+# After the FTL settings: by now FTL has finished the restarts they caused, and
+# a restart can drop a write (ftl-settings.yml says how).
+- name: Set password
+  ansible.builtin.shell: pihole setpassword "$PIHOLE_PASSWORD"
+  environment:
+    PIHOLE_PASSWORD: "{{ pihole_password }}"
+  no_log: true
+  changed_when: true

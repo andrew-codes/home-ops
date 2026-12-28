@@ -1,9 +1,12 @@
-import { spawnSync } from "node:child_process"
+import { type ChildProcess, spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { parse, stringify } from "yaml"
+import { buildDnsHosts } from "../dns-hosts"
 
-const playbook = path.join(__dirname, "..", "deployment", "index.yml")
+const deployment = path.join(__dirname, "..", "deployment")
 
 const tmpDirs: string[] = []
 
@@ -26,12 +29,16 @@ type Options = {
   newBlocklists?: boolean
   // the SELECT changes() of the allowlist insert: an entry was added
   newAllowlist?: boolean
-  // FTL settings the host already has
+  // FTL settings the host already has, as pihole-FTL prints them
   ftlSettings?: Record<string, string>
+  // a setupVars.conf an earlier failed run left behind
+  leftoverSetupVars?: boolean
   // pihole-FTL prints "key = value" lines instead of the bare value
   ftlPrintsPairs?: boolean
   // an FTL setting whose write pihole-FTL rejects, like an invalid value
   ftlRejects?: string
+  // an FTL setting whose first writes exit 0 and do not stay, and how many
+  ftlLoses?: { key: string; writes: number }
   // extra vars of the caller
   vars?: Record<string, unknown>
 }
@@ -42,6 +49,8 @@ type Result = {
   // every call the stand-in commands saw, in order
   calls: string[]
   setupVars: string | undefined
+  // the FTL settings after the run, as pihole-FTL prints them
+  settings: Record<string, string>
   ftl: { active: boolean; enabled: boolean }
   configDir: string
   installerDir: string
@@ -50,19 +59,97 @@ type Result = {
 
 const originalSetupVars = "PIHOLE_INTERFACE=eth0\nQUERY_LOGGING=true\n"
 
-// Runs the whole play (index.yml's tasks) against stand-in commands that keep
-// their state in files, so a start or an install behaves like the host. The
-// play's own paths and ports are variables, so nothing here touches /etc. It
-// needs ansible-playbook. The apt and sshd tasks are tagged `os` and skipped.
-const runPlay = (options: Options): Result => {
+// The local DNS records apps/pihole/scripts/deploy.ts passes, for a stand-in address.
+const homeNames = buildDnsHosts("100.64.0.10")
+
+// Every FTL setting the deploy owns: the value the repository wants and the one
+// a Pi-hole has after its updater reset it, both as pihole-FTL v6.9.1 prints them.
+// The web port of the test takes the place of port 80.
+const ownedSettings = (webPort: number) => ({
+  "webserver.port": {
+    right: `${webPort}o,443os,[::]:${webPort}o,[::]:443os`,
+    reset: "8080o,443os,[::]:8080o,[::]:443os",
+  },
+  "dns.upstreams": {
+    right: "[ 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 ]",
+    reset: "[]",
+  },
+  "dns.rateLimit.count": { right: "0", reset: "1000" },
+  "misc.etc_dnsmasq_d": { right: "true", reset: "false" },
+  "ntp.sync.active": { right: "false", reset: "true" },
+  "dns.hosts": { right: `[ ${homeNames.join(", ")} ]`, reset: "[]" },
+})
+type OwnedSetting = keyof ReturnType<typeof ownedSettings>
+const ownedKeys = Object.keys(ownedSettings(80)) as OwnedSetting[]
+
+const freePort = (): number => {
+  const out = spawnSync("python3", [
+    "-I",
+    "-c",
+    "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])",
+  ])
+  return Number(String(out.stdout).trim())
+}
+
+// What listens during every run, like pihole-FTL: a DNS port, a web port that asks
+// for a password, and one that does not, as Pi-hole's does when none is set.
+const dnsPort = freePort()
+const webPort = freePort()
+const openWebPort = freePort()
+let listener: ChildProcess
+
+beforeAll(async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pihole-deploy-"))
+  tmpDirs.push(dir)
+  const script = path.join(dir, "listener.py")
+  fs.writeFileSync(
+    script,
+    `import http.server, sys, threading
+def serve(port, status):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.end_headers()
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=server.serve_forever).start()
+for port, status in zip(sys.argv[1:], (200, 401, 200)):
+    serve(int(port), status)
+print("listening", flush=True)
+`,
+  )
+  listener = spawn("python3", [
+    "-I",
+    script,
+    String(dnsPort),
+    String(webPort),
+    String(openWebPort),
+  ])
+  const [said] = await once(listener.stdout!, "data")
+  expect(String(said)).toBe("listening\n")
+})
+
+afterAll(() => {
+  listener.kill()
+})
+
+const settingsWith = (value: "right" | "reset"): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(ownedSettings(webPort)).map(([key, v]) => [key, v[value]]),
+  )
+
+type Host = { dir: string; result: () => Omit<Result, "status" | "output"> }
+
+// Makes one stand-in host: commands that keep their state in files, so a start
+// or an install behaves like the host.
+const makeHost = (options: Options): Host => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pihole-deploy-"))
   tmpDirs.push(dir)
   const bin = path.join(dir, "bin")
   const commands = path.join(dir, "commands")
   const state = path.join(dir, "state")
   const configDir = path.join(dir, "etc-pihole")
-  const installerDir = path.join(dir, "etc-pi-hole")
-  const installerRepo = path.join(dir, "installer-src")
   const log = path.join(dir, "calls.log")
   ;[bin, commands, state, configDir].forEach((d) => fs.mkdirSync(d))
   fs.writeFileSync(log, "")
@@ -74,9 +161,6 @@ const runPlay = (options: Options): Result => {
   // folder with one (Infinitary's own, under Application Support) fails. Put a git
   // on `bin`, which is first on the PATH, that hands over to the real one. The real
   // path travels in the environment, so no quoting of it is needed.
-  const found = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" })
-  const realGit = found.stdout.trim()
-  if (found.status !== 0 || !realGit) throw new Error("git is not installed")
   write(path.join(bin, "git"), `exec "$PIHOLE_TEST_REAL_GIT" "$@"\n`)
 
   // The Pi-hole commands, in `commands`. A host that has Pi-hole has them on
@@ -98,7 +182,8 @@ exit 0
   // pihole-FTL --config <key> [value]: reads and writes a settings file. Like
   // the real one it only sets leaf keys: Pi-hole v6 has dns.domain.name, and
   // dns.domain is the table that holds it. Reading a table prints one
-  // "key = value" line per setting in it; setting one fails.
+  // "key = value" line per setting in it; setting one fails. A list is written as
+  // JSON and printed as `[ a, b ]`, without the quotes.
   write(
     path.join(commands, "pihole-FTL"),
     `echo "pihole-FTL $*" >> '${log}'
@@ -107,8 +192,10 @@ key=$2
 if [ $# -ge 3 ]; then
   grep -q "^$key=" '${state}/settings' || { echo "Unknown config option: $key" >&2; exit 2; }
   ${options.ftlRejects ? `[ "$key" != '${options.ftlRejects}' ] || { echo "Invalid value for $key: $3" >&2; exit 3; }` : ":"}
+  ${options.ftlLoses ? `[ "$key" != '${options.ftlLoses.key}' ] || [ "$(grep -c "^pihole-FTL --config $key ." '${log}')" -gt ${options.ftlLoses.writes} ] || exit 0` : ":"}
+  printed=$(printf '%s' "$3" | sed 's/^\\["/[ /; s/"]$/ ]/; s/", *"/, /g')
   grep -v "^$key=" '${state}/settings' > '${state}/settings.new'
-  echo "$key=$3" >> '${state}/settings.new'
+  echo "$key=$printed" >> '${state}/settings.new'
   mv '${state}/settings.new' '${state}/settings'
 elif grep -q "^$key=" '${state}/settings'; then
   ${options.ftlPrintsPairs ? `echo "$key = $(grep "^$key=" '${state}/settings' | cut -d= -f2-)"` : `grep "^$key=" '${state}/settings' | cut -d= -f2-`}
@@ -122,9 +209,8 @@ fi
   fs.writeFileSync(
     path.join(state, "settings"),
     Object.entries({
-      "misc.etc_dnsmasq_d": "false",
+      ...settingsWith("reset"),
       "dns.domain.name": "lan",
-      "ntp.sync.active": "true",
       ...options.ftlSettings,
     })
       .map(([k, v]) => `${k}=${v}`)
@@ -139,7 +225,11 @@ fi
   if (options.host === "installed") {
     install("pihole", "pihole-FTL")
     fs.writeFileSync(path.join(configDir, "pihole.toml"), "# pihole\n")
-    fs.writeFileSync(path.join(configDir, "setupVars.conf"), originalSetupVars)
+    if (options.leftoverSetupVars)
+      fs.writeFileSync(
+        path.join(configDir, "setupVars.conf"),
+        originalSetupVars,
+      )
     if (ftl.active) fs.writeFileSync(path.join(state, "active"), "")
     if (ftl.enabled) fs.writeFileSync(path.join(state, "enabled"), "")
   }
@@ -176,18 +266,64 @@ ${options.failing === "sqlite3" ? 'echo "database is locked" >&2; exit 1' : `cas
 `,
   )
 
-  // The installer is a git repository, as the play clones it. Its stand-in
-  // logs, and leaves a working Pi-hole behind.
+  return {
+    dir,
+    result: () => {
+      const calls = fs
+        .readFileSync(log, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+      const setupVarsPath = path.join(configDir, "setupVars.conf")
+      return {
+        calls,
+        setupVars: fs.existsSync(setupVarsPath)
+          ? fs.readFileSync(setupVarsPath, "utf8")
+          : undefined,
+        settings: Object.fromEntries(
+          fs
+            .readFileSync(path.join(state, "settings"), "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => {
+              const at = line.indexOf("=")
+              return [line.slice(0, at), line.slice(at + 1)]
+            }),
+        ),
+        ftl: {
+          active: fs.existsSync(path.join(state, "active")),
+          enabled: fs.existsSync(path.join(state, "enabled")),
+        },
+        configDir,
+        installerDir: path.join(dir, "etc-pi-hole"),
+        installerRan: () => calls.some((c) => c.startsWith("basic-install.sh")),
+      }
+    },
+  }
+}
+
+// The installer is a git repository, as the play clones it. Its stand-in logs,
+// and leaves a working Pi-hole behind. Like the real one it moves setupVars.conf
+// away when it has read it.
+const makeInstaller = (dir: string, options: Options): string => {
+  const installerRepo = path.join(dir, "installer-src")
+  const [bin, commands, state] = ["bin", "commands", "state"].map((d) =>
+    path.join(dir, d),
+  )
   fs.mkdirSync(path.join(installerRepo, "automated install"), {
     recursive: true,
   })
-  write(
+  fs.writeFileSync(
     path.join(installerRepo, "automated install", "basic-install.sh"),
-    `echo "basic-install.sh $* skip=\${PIHOLE_SKIP_OS_CHECK:-unset}" >> '${log}'
+    `#!/bin/sh
+echo "basic-install.sh $* skip=\${PIHOLE_SKIP_OS_CHECK:-unset}" >> '${dir}/calls.log'
 ${options.failing === "install" ? 'echo "Error: Unable to install Pi-hole dependency package." >&2; exit 1' : ""}
 cp '${commands}/pihole' '${commands}/pihole-FTL' '${bin}/'
-touch '${state}/active' '${state}/enabled'
+touch '${state}/active' '${state}/enabled' '${dir}/etc-pihole/pihole.toml'
+mkdir -p '${dir}/etc-pihole/migration_backup_v6'
+[ ! -e '${dir}/etc-pihole/setupVars.conf' ] || mv '${dir}/etc-pihole/setupVars.conf' '${dir}/etc-pihole/migration_backup_v6/'
 `,
+    { mode: 0o755 },
   )
   // Signing is off: git settings that sign commits or tags can have no key for a
   // temporary folder, and then the repository has no v6.0.4 tag to check out.
@@ -211,7 +347,115 @@ touch '${state}/active' '${state}/enabled'
   git("add", ".")
   git("commit", "-qm", "installer")
   git("tag", "v6.0.4")
+  return installerRepo
+}
 
+// Where the play runs in a test: on this computer, with a host's own commands.
+const here = {
+  hosts: "all",
+  connection: "local",
+  environment: { PATH: "{{ test_dir }}/bin:{{ test_path }}" },
+}
+const readPlay = () =>
+  parse(fs.readFileSync(path.join(deployment, "index.yml"), "utf8"))[0]
+
+// The whole play, as it is in index.yml.
+const wholePlay = () => ({ ...readPlay(), ...here })
+
+// Only what brings the settings back on a host that has Pi-hole: settings.yml,
+// with index.yml's variables. The whole play takes too long for many hosts.
+const settingsPlay = () => ({
+  ...here,
+  gather_facts: false,
+  vars: {
+    ...readPlay().vars,
+    pihole_toml: { stat: { exists: true } },
+    pihole_needs_install: false,
+  },
+  tasks: [{ "ansible.builtin.include_tasks": "settings.yml" }],
+})
+
+// Runs a play once against the hosts. The play's own paths and ports are
+// variables, so nothing here touches /etc. It needs ansible-playbook. The apt
+// and sshd tasks are tagged `os` and skipped.
+const runHosts = (
+  play: object,
+  hosts: Host[],
+  vars: Record<string, unknown>,
+) => {
+  const { dir } = hosts[0]
+
+  const realPlaybook = path.join(dir, "real.yml")
+  fs.writeFileSync(
+    realPlaybook,
+    stringify([play])
+      // the test does not run as root, so it cannot chown
+      .replace(/^\s*owner: root\n/m, ""),
+  )
+  for (const file of ["settings.yml", "ftl-settings.yml"])
+    fs.copyFileSync(path.join(deployment, file), path.join(dir, file))
+  const inventory = path.join(dir, "inventory.json")
+  fs.writeFileSync(
+    inventory,
+    JSON.stringify({
+      all: {
+        hosts: Object.fromEntries(
+          hosts.map((h, i) => [`host-${i}`, { test_dir: h.dir }]),
+        ),
+      },
+    }),
+  )
+
+  const git = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" })
+  const realGit = git.stdout.trim()
+  if (git.status !== 0 || !realGit) throw new Error("git is not installed")
+  const result = spawnSync(
+    "ansible-playbook",
+    [
+      realPlaybook,
+      "--inventory",
+      inventory,
+      "--skip-tags",
+      "os",
+      "--forks",
+      "16",
+      "--extra-vars",
+      JSON.stringify({
+        test_path: process.env.PATH,
+        pihole_password: "hunter2",
+        ansible_host: "10.2.0.131",
+        ansible_become: false,
+        pihole_installer_dir: "{{ test_dir }}/etc-pi-hole",
+        pihole_config_dir: "{{ test_dir }}/etc-pihole",
+        pihole_dns_port: dnsPort,
+        pihole_web_port: webPort,
+        pihole_settle_seconds: 0,
+        pihole_gravity_poll_seconds: 1,
+        ...vars,
+      }),
+    ],
+    {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      env: {
+        ...process.env,
+        PIHOLE_TEST_REAL_GIT: realGit,
+        ANSIBLE_NOCOLOR: "1",
+        ANSIBLE_PIPELINING: "1",
+        ANSIBLE_HOME: path.join(dir, "ansible-home"),
+        ANSIBLE_LOCAL_TEMP: path.join(dir, "tmp"),
+      },
+    },
+  )
+  return {
+    status: result.status,
+    output: `${result.stdout}${result.stderr}`,
+  }
+}
+
+const runPlay = (options: Options): Result => {
+  const host = makeHost(options)
+  const { dir } = host
   const osInfo = options.os ?? { id: "debian", versionId: "12" }
   const osRelease = path.join(dir, "os-release")
   fs.writeFileSync(
@@ -219,126 +463,46 @@ touch '${state}/active' '${state}/enabled'
     `PRETTY_NAME="x"\nID=${osInfo.id}\nVERSION_ID="${osInfo.versionId}"\n`,
   )
 
-  // The DNS and web ports: something listening on both, like pihole-FTL.
-  const dnsPort = freePort()
-  const webPort = freePort()
-  fs.writeFileSync(
-    path.join(dir, "listener.py"),
-    `import os, socket, sys, time
-if os.fork():
-    raise SystemExit
-os.setsid()
-null = os.open(os.devnull, os.O_RDWR)
-for fd in (0, 1, 2):
-    os.dup2(null, fd)
-socks = []
-for p in sys.argv[1:]:
-    s = socket.socket()
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind(("127.0.0.1", int(p)))
-    s.listen(5)
-    socks.append(s)
-time.sleep(60)
-`,
-  )
-  const listener = spawnSync(
-    "python3",
-    ["-I", path.join(dir, "listener.py"), String(dnsPort), String(webPort)],
-    { encoding: "utf8" },
-  )
-  expect(listener.status).toBe(0)
-
-  // Reuse the real play by running it against localhost.
-  const play = fs
-    .readFileSync(playbook, "utf8")
-    .replace("connection: ssh", "connection: local")
-    .replace("hosts: all", "hosts: localhost")
-    // the test does not run as root, so it cannot chown
-    .replace(/^\s*owner: root\n/m, "")
-  const realPlaybook = path.join(dir, "real.yml")
-  fs.writeFileSync(realPlaybook, play)
-  const vars = {
-    pihole_password: "hunter2",
-    ansible_host: "10.2.0.131",
-    ansible_become: false,
-    pihole_installer_repo: installerRepo,
-    pihole_installer_dir: installerDir,
-    pihole_config_dir: configDir,
+  const run = runHosts(wholePlay(), [host], {
+    pihole_installer_repo: makeInstaller(dir, options),
     pihole_os_release_file: osRelease,
-    pihole_dns_port: dnsPort,
-    pihole_web_port: webPort,
-    pihole_settle_seconds: 0,
-    pihole_gravity_poll_seconds: 1,
     ...options.vars,
-  }
-  const result = spawnSync(
-    "ansible-playbook",
-    [
-      realPlaybook,
-      "--inventory",
-      "localhost,",
-      "--skip-tags",
-      "os",
-      "--extra-vars",
-      JSON.stringify(vars),
-    ],
-    {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        PIHOLE_TEST_REAL_GIT: realGit,
-        ANSIBLE_NOCOLOR: "1",
-        ANSIBLE_HOME: path.join(dir, "ansible-home"),
-        ANSIBLE_LOCAL_TEMP: path.join(dir, "tmp"),
-      },
-    },
-  )
-  const calls = fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean)
-  const setupVarsPath = path.join(configDir, "setupVars.conf")
+  })
+  return { ...run, ...host.result() }
+}
+
+// Runs only the settings steps, on a host that has Pi-hole.
+const runSettings = (options: Omit<Options, "host">): Result => {
+  const host = makeHost({ ...options, host: "installed" })
   return {
-    status: result.status,
-    output: `${result.stdout}${result.stderr}`,
-    calls,
-    setupVars: fs.existsSync(setupVarsPath)
-      ? fs.readFileSync(setupVarsPath, "utf8")
-      : undefined,
-    ftl: {
-      active: fs.existsSync(path.join(state, "active")),
-      enabled: fs.existsSync(path.join(state, "enabled")),
-    },
-    configDir,
-    installerDir,
-    installerRan: () => calls.some((c) => c.startsWith("basic-install.sh")),
+    ...runHosts(settingsPlay(), [host], options.vars ?? {}),
+    ...host.result(),
   }
 }
 
-const freePort = (): number => {
-  const out = spawnSync("python3", [
-    "-I",
-    "-c",
-    "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])",
-  ])
-  return Number(String(out.stdout).trim())
-}
+// setupVars.conf as the installer read it: the installer moves it here.
+const installerRead = (result: Result) =>
+  fs.readFileSync(
+    path.join(result.configDir, "migration_backup_v6", "setupVars.conf"),
+    "utf8",
+  )
 
 const stopsFtl = (calls: string[]) =>
   calls.filter((c) => /^systemctl .*\b(stop|disable|restart)\b/.test(c))
 
 describe("a host that already has a working Pi-hole", () => {
-  it("never runs the installer or touches setupVars.conf", () => {
+  it("never runs the installer or writes setupVars.conf", () => {
     const result = runPlay({ host: "installed" })
 
     expect(result.output).toContain("failed=0")
     expect(result.status).toBe(0)
     expect(result.output).toContain("Pi-hole is already installed")
     expect(result.installerRan()).toBe(false)
-    expect(result.setupVars).toBe(originalSetupVars)
     // the installer's source is not even cloned
     expect(fs.existsSync(result.installerDir)).toBe(false)
     expect(
       fs.readdirSync(result.configDir).filter((f) => f.includes("setupVars")),
-    ).toEqual(["setupVars.conf"])
+    ).toEqual([])
   })
 
   it("never stops, disables or restarts pihole-FTL", () => {
@@ -352,11 +516,7 @@ describe("a host that already has a working Pi-hole", () => {
   it("does not rewrite FTL settings it already has, or run gravity", () => {
     const result = runPlay({
       host: "installed",
-      ftlSettings: {
-        "misc.etc_dnsmasq_d": "true",
-        "dns.domain.name": "",
-        "ntp.sync.active": "false",
-      },
+      ftlSettings: { ...settingsWith("right"), "dns.domain.name": "" },
       vars: { pihole_dns_domain: "" },
     })
 
@@ -396,11 +556,7 @@ describe("a host that already has a working Pi-hole", () => {
     const result = runPlay({
       host: "installed",
       ftlPrintsPairs: true,
-      ftlSettings: {
-        "misc.etc_dnsmasq_d": "true",
-        "dns.domain.name": "",
-        "ntp.sync.active": "false",
-      },
+      ftlSettings: { ...settingsWith("right"), "dns.domain.name": "" },
       vars: { pihole_dns_domain: "" },
     })
 
@@ -413,7 +569,7 @@ describe("a host that already has a working Pi-hole", () => {
   it("sets only the FTL settings that differ", () => {
     const result = runPlay({
       host: "installed",
-      ftlSettings: { "misc.etc_dnsmasq_d": "true" },
+      ftlSettings: { ...settingsWith("right"), "ntp.sync.active": "true" },
     })
 
     expect(result.status).toBe(0)
@@ -480,7 +636,6 @@ describe("a host that already has a working Pi-hole", () => {
     expect(result.status).toBe(0)
     expect(result.ftl).toEqual({ active: true, enabled: true })
     expect(result.installerRan()).toBe(false)
-    expect(result.setupVars).toBe(originalSetupVars)
   })
 
   it("applies the password without putting it in the output", () => {
@@ -516,7 +671,6 @@ describe("a host that already has a working Pi-hole", () => {
     )
     expect(result.ftl).toEqual({ active: true, enabled: true })
     expect(result.installerRan()).toBe(false)
-    expect(result.setupVars).toBe(originalSetupVars)
   })
 
   it("leaves pihole-FTL running when the block list database fails", () => {
@@ -540,11 +694,7 @@ describe("a host that already has a working Pi-hole", () => {
   it("leaves Pi-hole alone when the allowlist is already there", () => {
     const result = runPlay({
       host: "installed",
-      ftlSettings: {
-        "misc.etc_dnsmasq_d": "true",
-        "dns.domain": "",
-        "ntp.sync.active": "false",
-      },
+      ftlSettings: settingsWith("right"),
     })
 
     expect(result.status).toBe(0)
@@ -563,6 +713,7 @@ describe("a host that already has a working Pi-hole", () => {
   it("reinstalls only when asked, and backs setupVars.conf up first", () => {
     const result = runPlay({
       host: "installed",
+      leftoverSetupVars: true,
       vars: { pihole_reinstall: true },
     })
 
@@ -571,7 +722,7 @@ describe("a host that already has a working Pi-hole", () => {
     expect(result.calls).toContain(
       "basic-install.sh --unattended --reconfigure skip=unset",
     )
-    expect(result.setupVars).toContain("IPV4_ADDRESS=10.2.0.131/8")
+    expect(installerRead(result)).toContain("IPV4_ADDRESS=10.2.0.131/8")
     const backups = fs
       .readdirSync(result.configDir)
       .filter((f) => /^setupVars\.conf\..*~$/.test(f))
@@ -591,6 +742,150 @@ describe("a host that already has a working Pi-hole", () => {
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("Unable to install Pi-hole dependency")
     expect(result.ftl).toEqual({ active: true, enabled: true })
+    // Pi-hole's next update would take the file for a v5 configuration
+    expect(result.setupVars).toBeUndefined()
+  })
+})
+
+// The rule, from the ask and the README: whatever a Pi-hole lost, one deploy ends
+// with every setting it owns at the repository's value, and it writes only the
+// wrong ones. A leftover setupVars.conf, which would reset it again, is gone.
+describe("a Pi-hole that lost any of its settings", () => {
+  // Every combination of settings that are right or reset. Half of the hosts
+  // have the leftover file. On every third one the right lists are in the order
+  // and with the quotes another writer can give them.
+  const starts = Array.from({ length: 2 ** ownedKeys.length }, (_, n) => {
+    const lost = ownedKeys.filter((_key, bit) => n & (1 << bit))
+    return {
+      lost,
+      leftoverSetupVars: lost.length % 2 === 0,
+      otherForm: n % 3 === 0,
+    }
+  })
+
+  it(`has them all back after one deploy, from each of ${starts.length} start states`, () => {
+    const right = settingsWith("right")
+    const otherForm = {
+      "dns.upstreams": '[ "8.8.4.4", "8.8.8.8", "1.0.0.1", "1.1.1.1" ]',
+      "dns.hosts": `[ ${[...homeNames].reverse().join(", ")} ]`,
+    }
+    const hosts = starts.map((start) =>
+      makeHost({
+        host: "installed",
+        leftoverSetupVars: start.leftoverSetupVars,
+        ftlSettings: {
+          ...right,
+          ...(start.otherForm && otherForm),
+          ...Object.fromEntries(
+            start.lost.map((key) => [key, settingsWith("reset")[key]]),
+          ),
+        },
+      }),
+    )
+    const run = runHosts(settingsPlay(), hosts, {
+      pihole_dns_hosts: homeNames,
+    })
+
+    expect(run.output).not.toMatch(/(failed|unreachable)=[1-9]/)
+    expect(run.status).toBe(0)
+    const ends = hosts.map((host) => host.result())
+    expect(
+      ends.map((end, i) => ({
+        start: starts[i],
+        written: end.calls
+          .filter((c) => /^pihole-FTL --config \S+ ./.test(c))
+          .map((c) => c.split(" ")[2])
+          .sort(),
+        settings: end.settings,
+        setupVars: end.setupVars,
+      })),
+    ).toEqual(
+      starts.map((start) => ({
+        start,
+        written: [...start.lost].sort(),
+        settings: {
+          "dns.domain.name": "lan",
+          ...right,
+          ...(start.otherForm &&
+            Object.fromEntries(
+              Object.entries(otherForm).filter(
+                ([key]) => !start.lost.includes(key as OwnedSetting),
+              ),
+            )),
+        },
+        setupVars: undefined,
+      })),
+    )
+  })
+
+  it("has them all back after one run of the whole play, without the installer", () => {
+    const result = runPlay({
+      host: "installed",
+      leftoverSetupVars: true,
+      vars: { pihole_dns_hosts: homeNames },
+    })
+
+    expect(result.output).toContain("failed=0")
+    expect(result.status).toBe(0)
+    expect(result.settings).toEqual({
+      "dns.domain.name": "lan",
+      ...settingsWith("right"),
+    })
+    expect(result.calls).toContain("pihole setpassword")
+    expect(result.setupVars).toBeUndefined()
+    expect(result.installerRan()).toBe(false)
+  })
+
+  // Seen on Pi-hole FTL v6.9.1: a restart caused by one write drops the next.
+  it("has a setting back that Pi-hole dropped after the first write", () => {
+    const result = runSettings({
+      ftlLoses: { key: "ntp.sync.active", writes: 1 },
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.settings["ntp.sync.active"]).toBe("false")
+  })
+
+  it("fails, naming the setting, when Pi-hole never keeps it", () => {
+    const result = runPlay({
+      host: "installed",
+      ftlLoses: { key: "ntp.sync.active", writes: 100 },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toMatch(
+      /the step "Stop when Pi-hole does not keep a setting" failed:[^\n]*ntp\.sync\.active: still true after 5 writes/,
+    )
+  })
+
+  it("fails when the web interface asks for no password after the run", () => {
+    const result = runPlay({
+      host: "installed",
+      vars: { pihole_web_port: openWebPort },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain(
+      'the step "Check the web interface asks for a password" failed: Status code was 200 and not [401]',
+    )
+  })
+
+  it("keeps its home names when the caller passes none", () => {
+    const names = "[ 100.64.0.10 ha.smith-simms.family, 10.0.0.9 printer.lan ]"
+    const result = runSettings({ ftlSettings: { "dns.hosts": names } })
+
+    expect(result.status).toBe(0)
+    expect(result.settings["dns.hosts"]).toBe(names)
+  })
+
+  it("prints the home names it replaces", () => {
+    const result = runSettings({
+      ftlSettings: { "dns.hosts": "[ 10.0.0.9 printer.lan ]" },
+      vars: { pihole_dns_hosts: homeNames },
+    })
+
+    expect(result.status).toBe(0)
+    expect(result.output).toContain("(had [ 10.0.0.9 printer.lan ])")
   })
 })
 
@@ -601,8 +896,12 @@ describe("a fresh host", () => {
     expect(result.output).toContain("failed=0")
     expect(result.status).toBe(0)
     expect(result.calls).toContain("basic-install.sh --unattended skip=unset")
-    expect(result.setupVars).toContain("IPV4_ADDRESS=10.2.0.131/8")
-    expect(result.setupVars).toContain("PIHOLE_DNS_1=1.1.1.1")
+    expect(installerRead(result)).toContain("IPV4_ADDRESS=10.2.0.131/8")
+    expect(installerRead(result)).toMatch(
+      /\nPIHOLE_DNS_1=1\.1\.1\.1\nPIHOLE_DNS_2=1\.0\.0\.1\nPIHOLE_DNS_3=8\.8\.8\.8\nPIHOLE_DNS_4=8\.8\.4\.4\n?$/,
+    )
+    const { "dns.hosts": _homeNames, ...right } = settingsWith("right")
+    expect(result.settings).toMatchObject(right)
     expect(result.calls).toContain("pihole -g")
     expect(result.ftl).toEqual({ active: true, enabled: true })
   })
