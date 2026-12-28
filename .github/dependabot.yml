@@ -12,3 +12,10 @@ updates:
     # The cap of ten is also described on the HA page Deploy Apps & Services,
     # Dependabot pull requests section. Change both together.
     open-pull-requests-limit: 10
+    ignore:
+      # TypeScript 6 and 7 need work here first. Yarn 4.17.0 cannot patch 7.x, and ts-jest and
+      # typescript-eslint do not accept it. On 6.x, Jest stops on baseUrl and moduleResolution in
+      # tsconfig.base.json. The failed 7.x update reports an unrelated peer dependency warning as
+      # its cause. Remove this entry in the change that moves the repository to a new major version.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
