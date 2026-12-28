@@ -12,7 +12,6 @@ const script = process.versions.pnp
 
 /** Begins or ends the test run that this process owns, and returns what the script prints. */
 const leftovers = (action) => {
-  // The script reads process start times from /proc or ps, which Windows does not have.
   if (process.platform === "win32") return ""
   const { error, status, stdout, stderr } = spawnSync(
     "python3",
