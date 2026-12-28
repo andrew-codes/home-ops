@@ -141,8 +141,8 @@ GIT_IDENTITY = {
     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
 }
 INFINITARY_PATH = re.search(r'(?m)^infinitary_path: "(.+)"$', VARS_FILE).group(1).replace("{{ admin_home }}", "/home/dev")
-INFINITARY_STARTED = 1798424662
-SHOW_SERVICE = "systemctl --user show --timestamp=unix --property={} --value com.getinfinitary.infinitary.run.service"
+INFINITARY_START = "3f1c9a52e7d84b06a1f2c4d5e6f70819"
+SHOW_SERVICE = "systemctl --user show --property={} --value com.getinfinitary.infinitary.run.service"
 HEALTHY = {
     "systemctl is-active qemu-guest-agent": {"stdout": "active\n"},
     "systemctl is-active lightdm": {"stdout": "active\n"},
@@ -189,7 +189,7 @@ HEALTHY = {
     SHOW_SERVICE.format("Environment"): {
         "stdout": f"INFINITARY_RUN_AGENT=com.getinfinitary.infinitary.run PATH={INFINITARY_PATH}\n"
     },
-    SHOW_SERVICE.format("ExecMainStartTimestamp"): {"stdout": f"@{INFINITARY_STARTED}\n"},
+    SHOW_SERVICE.format("InvocationID"): {"stdout": f"{INFINITARY_START}\n"},
     "loginctl list-sessions": {"stdout": "c1 1000 dev seat0 tty7\n2 1000 dev - -\n"},
     "loginctl show-session c1": {"stdout": "lightdm-autologin\n"},
     "dpkg-query --show --showformat=${Status} cifs-utils": {"stdout": "install ok installed"},
@@ -249,6 +249,7 @@ class VerifyTests(unittest.TestCase):
             os.environ,
             PATH=f"{bin_dir}:{os.environ['PATH']}",
             STUB_ANSWERS=str(self.root / "answers.json"),
+            XDG_RUNTIME_DIR=str(self.root / "runtime"),
             ANSIBLE_LOCAL_TEMP=str(self.root / "tmp"),
             ANSIBLE_HOME=str(self.root / "home"),
             MODULE_CODE_CACHE=str(MODULE_CODE_CACHE),
@@ -289,10 +290,9 @@ class VerifyTests(unittest.TestCase):
         self.unit.write_text("[Service]\n")
         self.unit_link = self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service"
         self.unit_link.symlink_to(self.unit)
-        self.path_dropin = self.unit_dir / "com.getinfinitary.infinitary.run.service.d" / "firstmate-path.conf"
-        self.path_dropin.parent.mkdir()
-        self.path_dropin.write_text(f'[Service]\nEnvironment="PATH={INFINITARY_PATH}"\n')
-        os.utime(self.path_dropin, (INFINITARY_STARTED - 60, INFINITARY_STARTED - 60))
+        self.start_record = self.root / "runtime" / "firstmate-infinitary-path"
+        self.start_record.parent.mkdir(mode=0o700)
+        self.start_record.write_text(f"{INFINITARY_START} PATH={INFINITARY_PATH}\n")
         self.update = self.root / "infinitary-update"
         self.update.mkdir()
         for name in ("infinitary-update", "infinitary-update-needrestart.conf", "infinitary-update.timer"):
@@ -934,9 +934,25 @@ class VerifyTests(unittest.TestCase):
                 self.answers = {**HEALTHY, SHOW_SERVICE.format(prop): answer}
                 self.only_failure("systemd starts Infinitary with the crew's tool folders")
 
-    def test_reports_a_running_infinitary_that_started_before_deploy_set_the_path(self):
-        os.utime(self.path_dropin, (INFINITARY_STARTED + 60, INFINITARY_STARTED + 60))
-        self.only_failure("restart com.getinfinitary.infinitary.run.service once")
+    def test_reports_a_running_infinitary_that_was_started_without_the_crews_tool_folders(self):
+        """Every other state of the record; the one that passes is setUp's (test_passes_completely...).
+
+        systemd's own settings are current in each, as after a start between deploy's write and
+        systemd's reload: that start ran with what systemd read before.
+        """
+        earlier = "b07d2e6f4a9c4d1893e5f6a7b8c9d0e1"
+        system = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
+        for name, record in (
+            ("no start recorded", None),
+            ("this start, another PATH", f"{INFINITARY_START} PATH={system}\n"),
+            ("an earlier start, this PATH", f"{earlier} PATH={INFINITARY_PATH}\n"),
+            ("an earlier start, another PATH", f"{earlier} PATH={system}\n"),
+        ):
+            with self.subTest(name):
+                self.start_record.unlink(missing_ok=True)
+                if record:
+                    self.start_record.write_text(record)
+                self.only_failure("restart com.getinfinitary.infinitary.run.service once")
 
     # The nightly Infinitary update has to be shown broken here, or a night that never
     # updates would pass verify ("Make a failed or missed update visible").

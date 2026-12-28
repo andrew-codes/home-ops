@@ -169,8 +169,11 @@ infinitary_user_unit_link: "{{ admin_home }}/.config/systemd/user/default.target
 
 # The PATH Infinitary's user service starts with (tasks/infinitary-path.yml). It replaces the one
 # from /etc/environment, whose folders are the ones after go/bin. The order is the one the admin's
-# interactive zsh gives, so the crew gets the same program for a name whichever shell answered.
+# interactive zsh gives. A login shell that is not interactive moves ~/.local/bin, ~/.volta/bin and
+# ~/go/bin ahead of the two Nix folders, so a name that is in both groups gives the crew another
+# program there. The record is a file in the user's runtime folder with the last start's id and PATH.
 infinitary_path_dropin: "{{ infinitary_user_unit }}.d/firstmate-path.conf"
+infinitary_path_record: firstmate-infinitary-path
 infinitary_path: "{{ admin_home }}/.nix-profile/bin:/nix/var/nix/profiles/default/bin:{{ admin_home }}/.local/bin:{{ admin_home }}/.volta/bin:{{ admin_home }}/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
 
 # The nightly Infinitary update (tasks/infinitary-update.yml). Its result goes to the same

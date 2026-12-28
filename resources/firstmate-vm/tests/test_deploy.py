@@ -14,6 +14,7 @@ import os
 import pathlib
 import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -457,18 +458,35 @@ class InfinitaryPathTaskTests(TaskFileTests):
     def changes(self, calls):
         return [call for call in calls if " show " not in call]
 
+    def service_lines(self):
+        lines = [line for line in self.dropin.read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual(lines.pop(0), "[Service]")
+        return lines
+
     def test_the_service_starts_with_the_nix_profile_before_the_system_folders(self):
         self.run_tasks()
-        lines = [line for line in self.dropin.read_text().splitlines() if not line.startswith("#")]
         self.assertEqual(
-            lines,
+            [line for line in self.service_lines() if line.startswith("Environment=")],
             [
-                "[Service]",
                 'Environment="PATH=/home/dev/.nix-profile/bin:/nix/var/nix/profiles/default/bin:'
                 "/home/dev/.local/bin:/home/dev/.volta/bin:/home/dev/go/bin:"
                 "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:"
                 '/usr/games:/usr/local/games:/snap/bin"',
             ],
+        )
+
+    def test_each_start_records_its_id_and_the_path_it_got(self):
+        self.run_tasks()
+        [line] = [line for line in self.service_lines() if line.startswith("ExecStartPre=")]
+        # A start program without the "-" that fails, as with a full disk, keeps Infinitary down.
+        self.assertTrue(line.startswith("ExecStartPre=-/"), line)
+        # systemd's own replacements in a command line (systemd.unit and systemd.service).
+        command = line.removeprefix("ExecStartPre=-").replace("$$", "$").replace("%t", str(self.root))
+        start = {"INVOCATION_ID": "3f1c9a52e7d84b06a1f2c4d5e6f70819", "PATH": "/home/dev/.nix-profile/bin:/usr/bin"}
+        subprocess.run(shlex.split(command), env=start, check=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(
+            (self.root / "firstmate-infinitary-path").read_text(),
+            "3f1c9a52e7d84b06a1f2c4d5e6f70819 PATH=/home/dev/.nix-profile/bin:/usr/bin\n",
         )
 
     def test_systemd_reads_it_and_the_running_infinitary_is_left_alone(self):

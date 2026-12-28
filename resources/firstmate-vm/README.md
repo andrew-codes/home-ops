@@ -568,17 +568,25 @@ Sign in to Infinitary and your AI accounts by hand after the first deploy.
 [`vars/main.yml`](src/deployment/vars/main.yml)). It names the Nix profile, which holds `ansible-playbook`, and
 the other folders of the admin's interactive zsh, in the same order.
 
-Without it, a slow start hides those tools from the crew. At each start Infinitary asks the interactive zsh for
-its PATH and waits 3 seconds. On a busy VM zsh can take longer. Infinitary then asks a login shell that is not
-interactive and keeps that answer until it stops. That shell does not read `/etc/zsh/zshrc`, where the Nix
-installer adds its folders. Tests that need `ansible-playbook` then skip and do not fail. The first start after a
-restart of the VM did this on Dec 27, 2026.
+Without it, a slow start hides those tools from the crew. At each start Infinitary asks two shells for their
+PATH at the same time: the interactive zsh, and a login shell that is not interactive. It waits 3 seconds for the
+interactive one. On a busy VM zsh can take longer, and Infinitary then uses the other answer until it stops. That
+shell does not read `/etc/zsh/zshrc`, where the Nix installer adds its folders. Tests that need
+`ansible-playbook` then skip and do not fail. The first start after a restart of the VM did this on Dec 27, 2026.
+
+With it, both answers hold the same folders. The order differs: the login shell puts `~/.local/bin`,
+`~/.volta/bin` and `~/go/bin` ahead of the two Nix folders. If a program is in both groups, the crew gets the
+one from the first group after a slow start.
 
 The setting is a drop-in beside the unit, `com.getinfinitary.infinitary.run.service.d/firstmate-path.conf`, because
-`infinitary start-at-boot` writes the unit itself. `deploy` has systemd read it and never restarts Infinitary, so
-the running app takes it at its next start. Until then `verify` fails with **the running Infinitary started after
-deploy set that PATH**. To take it at once, pick a moment when a restart of the crew is fine, then run this in the
-guest:
+`infinitary start-at-boot` writes the unit itself. The tasks that set it have systemd read it and do not restart
+Infinitary, so the running app takes it at its next start. Other parts of `deploy` can restart Infinitary: a new
+package version (see [Infinitary](#infinitary)) and the repair of its boot link (see
+[After a restart](#after-a-restart)).
+
+Each start writes its id and its PATH to `$XDG_RUNTIME_DIR/firstmate-infinitary-path`. Until the running start has
+the setting, `verify` fails with **the running Infinitary was started with the crew's tool folders on its PATH**.
+To take it at once, pick a moment when a restart of the crew is fine, then run this in the guest:
 
 ```sh
 systemctl --user restart com.getinfinitary.infinitary.run.service

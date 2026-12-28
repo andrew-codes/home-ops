@@ -1,10 +1,15 @@
 ---
 # The folders Infinitary's crew finds its tools in, among them the Nix profile with
-# ansible-playbook. When Infinitary starts, it asks the admin's interactive shell for its
-# PATH and waits 3 seconds. On a busy machine zsh needs longer. Infinitary then asks a login
-# shell that is not interactive, and on Ubuntu that shell does not read /etc/zsh/zshrc, where
-# the Nix installer adds its folders. Infinitary keeps the answer until it stops. Both shells
-# start from the PATH of Infinitary's own service, so the folders are set there.
+# ansible-playbook. When Infinitary starts, it asks two of the admin's shells for their PATH at
+# the same time: an interactive one, and a login shell that is not interactive. It waits 3
+# seconds for the interactive one. On a busy machine zsh needs longer, and Infinitary then uses
+# the other answer until it stops. On Ubuntu that shell does not read /etc/zsh/zshrc, where the
+# Nix installer adds its folders. Both shells start from the PATH of Infinitary's own service,
+# so the folders are set there.
+#
+# Each start also writes its id and its PATH to a file in the runtime folder, for verify: Chromium
+# clears the environment that Linux keeps for Infinitary's process, so /proc does not show it.
+# The "-" lets Infinitary start when that write fails.
 #
 # A drop-in, because `infinitary start-at-boot` writes the unit itself. Kept in its own file so
 # the tests can run exactly these tasks against stand-ins (tests/test_deploy.py).
@@ -21,6 +26,7 @@
       # Managed by the firstmate-vm deploy (src/deployment/tasks/infinitary-path.yml). Do not edit by hand.
       [Service]
       Environment="PATH={{ infinitary_path }}"
+      ExecStartPre=-/bin/sh -c 'echo "$$INVOCATION_ID PATH=$$PATH" > "%t/{{ infinitary_path_record }}"'
     dest: "{{ infinitary_path_dropin }}"
     owner: "{{ admin_username }}"
     group: "{{ admin_group }}"
