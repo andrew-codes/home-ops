@@ -22,9 +22,11 @@ Harness, FIXTURE, REPO, SEEN, VAULT, CLOCK, NOON, running = (
 UNIT = "home-ops-changing-job.service"
 SYSTEMD = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": "/run/user/%d" % os.getuid()}
 LOGIN = {"sshKeys": ["op://home-ops/mac-mini-firstmate-ssh/private key?ssh-format=openssh"]}
-# The limit of the job whose watcher is lost. What the launcher adds to it is 40 seconds until systemd ends the unit,
-# then 30 more until it kills what is left.
-LIMIT, LONGEST = 3, 3 + 40 + 30
+# The limit of the job whose watcher is lost, and the time by which the launcher counts on systemd having ended it all.
+# That count keeps a job clear of the update, so what systemd really does has to stay within it.
+LIMIT = 3
+LONGEST = SourceFileLoader("launcher", "/source/bin/with-home-ops-secrets").load_module().longest_run(
+    {"timeoutSeconds": LIMIT})
 
 # Moves the clock on while the job's key loads, as a slow preparation would.
 SSH_ADD = r'''#!/usr/bin/python3 -I
@@ -191,7 +193,7 @@ class ChangingJobs(Harness):
         self.assertEqual(self.child(set(SEEN.iterdir()) - {self.newest()})["earlier"], [])
         self.assertNotIn(below["run"], running())
         watching.join(10)
-        self.assertLess(ended[0], LONGEST + 5)
+        self.assertLess(ended[0], LONGEST)
         return first
 
     def newest(self):
@@ -241,10 +243,10 @@ class ChangingJobs(Harness):
         self.assertEqual({first.job["pid"], first.job["left"]} & set(running()), set())
         self.assertNoAgent()
 
-    # The Mac mini's deploy may run for 30 minutes, and the unit's end takes up to 70 seconds more.
+    # The Mac mini's deploy may run for 30 minutes, and the unit's end takes up to 100 seconds more.
     def test_requested_no_changing_job_starts_that_may_run_into_the_update(self):
         half = 10 * 3600 + 28 * 60
-        for after_noon, stage in ((half + 49, "OK"), (half + 50, "UPDATE_WINDOW"), (11 * 3600, "UPDATE_WINDOW"),
+        for after_noon, stage in ((half + 19, "OK"), (half + 20, "UPDATE_WINDOW"), (11 * 3600, "UPDATE_WINDOW"),
                                   (12 * 3600 - 1, "UPDATE_WINDOW"), (12 * 3600, "OK")):
             with self.subTest(after_noon=after_noon):
                 self.reset()
@@ -252,7 +254,7 @@ class ChangingJobs(Harness):
                 ran = stage == "OK"
                 self.assertEqual(self.second("mac-mini:deploy-crew-tools"), (0 if ran else 1, stage, ran, ran))
         # This job may run for one minute. The clock passes its last safe start while its key loads.
-        for prepared, stage in ((11 * 3600 - 131, "OK"), (11 * 3600 - 130, "UPDATE_WINDOW")):
+        for prepared, stage in ((11 * 3600 - 161, "OK"), (11 * 3600 - 160, "UPDATE_WINDOW")):
             with self.subTest(prepared_after_noon=prepared):
                 self.reset(prepared_at=NOON + prepared)
                 ran = stage == "OK"

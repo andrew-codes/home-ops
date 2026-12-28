@@ -18,10 +18,10 @@ the launcher or any other process that watches the job is killed or hangs:
 - **One changing job at a time.** systemd starts no second unit of that name until every program of the first
   has ended. A second changing job stops with `BUSY`. A job that only reads is not held back.
 - **None runs into the 11:00 PM [nightly Infinitary update](../../resources/firstmate-vm/README.md).** A changing
-  job starts only when its time limit, plus the 70 seconds its unit may need to end, is over before 11:00 PM in New
+  job starts only when its time limit, plus the 100 seconds its unit may need to end, is over before 11:00 PM in New
   York. Otherwise it stops with `UPDATE_WINDOW`, also from 11:00 PM to midnight. The latest start of a 30-minute job
-  is 10:28 PM. 40 seconds after the limit systemd ends whatever is left of the job, and 30 seconds later it kills
-  what did not stop.
+  is 10:28 PM. 40 seconds after the limit systemd ends whatever is left of the job, and up to 60 seconds later it
+  kills what did not stop.
 
 The rules hold on firstmate alone. They do not see a deploy Andrew runs on his MacBook Pro, and ending a job ends
 its connection, not a program it already started on the other machine. `systemctl --user status
