@@ -517,9 +517,9 @@ function Install-MoonDeckBuddy {
 # for MoonDeck Buddy. The version is pinned, and the installer is checked
 # against the SHA256SUMS the same release publishes. Bump it deliberately.
 # Rubylight also updates itself from its console, so an installed version at or
-# above the pin is left alone (its installer refuses downgrades anyway).
+# above the pin keeps its version (its installer refuses downgrades anyway).
 $script:RubylightVersion = '7.8.5'
-$script:RubylightReleaseUrl = "https://github.com/RamazanKara/Rubylight/releases/download/v$($script:RubylightVersion)"
+$script:RubylightReleasesUrl = 'https://github.com/RamazanKara/Rubylight/releases/download'
 
 # The installer registers itself under this HKLM uninstall key. The product was
 # called Butterpollo until October 2026 and the key, butterpollo.exe and the
@@ -534,54 +534,101 @@ function Get-RubylightInstalledVersion {
     return $null
 }
 
+function Get-RubylightInstallFolder {
+    $entry = Get-ItemProperty -Path $script:RubylightUninstallKey -ErrorAction SilentlyContinue
+    return "$($entry.InstallLocation)".TrimEnd('\')
+}
+
+function Get-RubylightMissingPart {
+    <#
+    .SYNOPSIS
+        Names each part of a full Rubylight install that Windows does not have:
+        the running service and the three drivers.
+    .DESCRIPTION
+        Setup still exits 0 when a driver fails to install (it only notes it in
+        its log), so its exit code cannot answer this.
+    #>
+    $program = "$(Get-RubylightInstallFolder)\butterpollo-service.exe"
+    $service = Get-CimInstance -ClassName Win32_Service | Where-Object { "$($_.PathName)".Trim('"') -eq $program }
+    if ($service.State -ne 'Running') { 'running Windows service' }
+
+    # A driver someone switched off in Device Manager is installed, and setup
+    # leaves it switched off.
+    $devices = @(Get-PnpDevice -PresentOnly | Where-Object { $_.Status -eq 'OK' -or $_.Problem -eq 'CM_PROB_DISABLED' })
+    if ($devices.HardwareID -notcontains 'Root\RubylightVDisplay') { 'virtual display driver' }
+    if ($devices.HardwareID -notcontains 'Root\RubylightVirtualGamepad') { 'virtual gamepad driver' }
+    if ($devices.HardwareID -notcontains 'ROOT\USBIP_WIN2\UDE') { 'USB/IP audio and haptics driver' }
+}
+
 function Install-Rubylight {
     <#
     .SYNOPSIS
-        Installs Rubylight from its pinned release installer.
+        Installs Rubylight in full from its release installer: the Windows
+        service and all three drivers, never the portable zip.
     .DESCRIPTION
         `--quiet` installs without the setup window. When Apollo is on the PC, a
         quiet install replaces it by default: it imports Apollo's settings and
         paired devices (so clients stay paired) and uninstalls it. That is why
-        this runs before Remove-Apollo. It sets up the Windows service, the
-        virtual display and gamepad drivers and the Windows Firewall rule for
-        butterpollo.exe, and serves the same default ports Apollo did (base
-        port 47989, console 47990), so nothing else is opened here. It refuses
-        to end a running stream, which fails the step rather than the stream.
-        Exit code 3010 only means a restart is wanted.
+        this runs before Remove-Apollo. It always sets up the Windows service and
+        the Windows Firewall rule for butterpollo.exe, and serves the same
+        default ports Apollo did (base port 47989, console 47990), so nothing
+        else is opened here. It refuses to end a running stream, which fails the
+        step rather than the stream. Exit code 3010 only means a restart is
+        wanted.
+
+        `--usbip-driver` selects the one driver setup leaves out by default. The
+        virtual display and gamepad drivers have no option that selects them:
+        they are on unless an earlier install left them out, which setup keeps in
+        driver-repair.json. Removing that record selects them again. It holds no
+        settings or paired devices.
     .OUTPUTS
-        'Present' when already installed at the pinned version or later,
-        'Installed' otherwise.
+        'Present' when the pinned version or later is installed with every part,
+        'Installed' otherwise. Throws when a part is still missing after setup.
     #>
+    $folder = Get-RubylightInstallFolder
+    $portable = Get-CimInstance -ClassName Win32_Process -Filter "Name='butterpollo.exe'" |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath -notlike "$folder\*" } | Select-Object -First 1
+    if ($portable) {
+        # Setup would end it, along with any stream it is serving.
+        throw "a portable copy is running from $($portable.ExecutablePath); close it and deploy again (its settings and paired devices are left alone)"
+    }
+
+    $version = $script:RubylightVersion
     $installedRaw = Get-RubylightInstalledVersion
     $installed = ConvertTo-ComparableVersion $installedRaw
     $wanted = ConvertTo-ComparableVersion $script:RubylightVersion
 
     if ($installed -and $installed -ge $wanted) {
-        Write-Log "  Rubylight: already on $installedRaw (pinned $($script:RubylightVersion))"
-        return 'Present'
+        $missing = @(Get-RubylightMissingPart)
+        if ($missing.Count -eq 0) {
+            Write-Log "  Rubylight: already on $installedRaw with every part (pinned $($script:RubylightVersion))"
+            return 'Present'
+        }
+        # Setup refuses downgrades, so a newer version needs its own installer.
+        $version = $installedRaw
+        Write-Log "  Rubylight: $installedRaw has no $($missing -join ', '); running its setup again..."
     }
-
-    if ($installedRaw) {
+    elseif ($installedRaw) {
         Write-Log "  Rubylight: $installedRaw installed, $($script:RubylightVersion) wanted; updating..."
     }
     else {
         Write-Log "  Rubylight: not installed; installing $($script:RubylightVersion)..."
     }
 
-    $name = "rubylight-setup-$($script:RubylightVersion).exe"
+    $name = "rubylight-setup-$version.exe"
     $downloadDir = Join-Path $env:TEMP 'gaming-pc-software'
     New-Item -ItemType Directory -Path $downloadDir -Force | Out-Null
     $installer = Join-Path $downloadDir $name
 
     try {
         $headers = @{ 'User-Agent' = 'home-ops-gaming-pc' }
-        Invoke-WebRequest -Uri "$($script:RubylightReleaseUrl)/$name" -OutFile $installer -Headers $headers
+        Invoke-WebRequest -Uri "$($script:RubylightReleasesUrl)/v$version/$name" -OutFile $installer -Headers $headers
 
         # GitHub serves release assets as application/octet-stream, and for that
         # content type Invoke-WebRequest's .Content is a byte array, not text.
         # RawContentStream holds the body's bytes whatever the content type, so
         # decoding them gives the file's text either way.
-        $response = Invoke-WebRequest -Uri "$($script:RubylightReleaseUrl)/SHA256SUMS" -Headers $headers
+        $response = Invoke-WebRequest -Uri "$($script:RubylightReleasesUrl)/v$version/SHA256SUMS" -Headers $headers
         $sums = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray())
         $line = @($sums -split "`r?`n" | Where-Object { $_ -match "\s\*?$([regex]::Escape($name))\s*$" }) | Select-Object -First 1
         if (-not $line) {
@@ -593,7 +640,8 @@ function Install-Rubylight {
             throw "$name has SHA256 $actual, expected $expected"
         }
 
-        $process = Start-Process -FilePath $installer -ArgumentList '--quiet' -Wait -PassThru
+        Remove-Item "$env:ProgramData\Butterpollo\config\driver-repair.json" -Force -ErrorAction SilentlyContinue
+        $process = Start-Process -FilePath $installer -ArgumentList '--quiet', '--usbip-driver' -Wait -PassThru
         if ($process.ExitCode -notin @(0, 3010)) {
             throw "the installer exited with code $($process.ExitCode)"
         }
@@ -605,7 +653,13 @@ function Install-Rubylight {
         Remove-Item $installer -Force -ErrorAction SilentlyContinue
     }
 
-    Write-Log "  Rubylight: installed $($script:RubylightVersion)"
+    $missing = @(Get-RubylightMissingPart)
+    if ($missing.Count -gt 0) {
+        $next = if ($process.ExitCode -eq 3010) { 'restart the PC and deploy again' } else { "see the newest butterpollo-setup-*.log in $env:TEMP" }
+        throw "setup finished with no $($missing -join ', '); $next"
+    }
+
+    Write-Log "  Rubylight: installed $version with its service and every driver"
     return 'Installed'
 }
 
@@ -619,8 +673,8 @@ function Remove-Apollo {
         installed, so a failed install never leaves the PC with no streaming
         host (Apollo's settings and paired devices stay put until Rubylight has
         imported them). Rubylight's own Windows service is also called
-        ApolloService, so the service is only removed when it does not run
-        butterpollo.exe.
+        ApolloService and runs butterpollo-service.exe, so the service is only
+        removed when it runs something else.
     .OUTPUTS
         'Absent' when nothing was done, 'Removed' otherwise.
     #>
@@ -635,7 +689,7 @@ function Remove-Apollo {
     }
 
     $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='ApolloService'" -ErrorAction SilentlyContinue
-    if ($service -and $service.PathName -notmatch 'butterpollo\.exe') {
+    if ($service -and $service.PathName -notmatch 'butterpollo(-service)?\.exe') {
         Write-Log "  Apollo: removing its leftover ApolloService ($($service.PathName))"
         if ($service.State -ne 'Stopped') {
             Stop-Service -Name 'ApolloService' -Force -ErrorAction SilentlyContinue
