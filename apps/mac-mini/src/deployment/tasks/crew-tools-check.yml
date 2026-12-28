@@ -1,0 +1,24 @@
+---
+# Runs each crew tool's own check (crew_tools in vars/main.yml), for deploy before and after it installs, and for
+# verify. A browser that never answers is ended after two minutes, so it reads as missing.
+- name: Run each crew tool's check as the admin user
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - -k
+      - "5"
+      - "120"
+      - "{{ crew_tools_shell }}"
+      - -l
+      - -c
+      - 'd="$(mktemp -d)" && cd "$d" && ( {{ item.check }} ); rc=$?; cd / && rm -rf "$d"; exit $rc'
+    # The login shell's own $HOME and variables, not the ones Ansible would fill in first.
+    expand_argument_vars: false
+  become: false
+  loop: "{{ crew_tools }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: crew_tools_check
+  changed_when: false
+  failed_when: false
+  check_mode: false

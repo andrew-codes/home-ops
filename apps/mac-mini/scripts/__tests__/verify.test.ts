@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -16,6 +16,11 @@ const playbook = path.join(
   "deployment",
   "verify.yml",
 )
+const crewToolsStandIn = path.join(
+  __dirname,
+  "fixtures",
+  "crew-tools-stand-in.sh",
+)
 const hasAnsible =
   spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
@@ -26,6 +31,7 @@ const operatorKey =
 const verify = (
   readings: Record<string, Reading>,
   expectedKeys: string[] = [operatorKey],
+  crewTools?: { missing: string[] },
 ) => {
   const directory = mkdtempSync(path.join(tmpdir(), "mac-mini-verify-"))
   try {
@@ -35,6 +41,12 @@ const verify = (
         `printf '%s' '${out.replace(/'/g, `'\\''`)}'; exit ${rc}`,
       ]),
     )
+    // The crew tools' own checks run against stand-in programs, and only in the tests about them.
+    if (crewTools) {
+      execFileSync(crewToolsStandIn, ["setup", directory])
+      execFileSync(crewToolsStandIn, ["provision", directory])
+      for (const file of crewTools.missing) rmSync(path.join(directory, file))
+    }
     const vars = path.join(directory, "vars.json")
     writeFileSync(
       vars,
@@ -44,6 +56,9 @@ const verify = (
         admin_ssh_public_keys: expectedKeys,
         // The tailnet address is reached only from a computer on the tailnet, which a test is not.
         tailnet_check_from_here: false,
+        ...(crewTools
+          ? { crew_tools_shell: path.join(directory, "shell") }
+          : { crew_tools: [] }),
       }),
     )
     const run = spawnSync(
@@ -119,6 +134,13 @@ const expectedItems = [
   "Screen Sharing answers on port 5900",
   "macOS lets Screen Sharing read the screen and take clicks",
   "only andrew may share the screen",
+  "Corepack 0.37.0 answers",
+  "Yarn is the release a project names, and Yarn 4 outside a project",
+  "pnpm is the release a project names, and pnpm 11 outside a project",
+  "goimports is on the path and adds a missing import",
+  "Cypress 16.1.0's browser starts",
+  "Playwright 1.62.1's Chromium and WebKit draw a page, and its FFmpeg starts",
+  "Docker Desktop's engine answers",
 ]
 
 // Intent: the captain's "Done when verify prints PASS for every item". The ansible suite is
@@ -126,7 +148,9 @@ const expectedItems = [
 const suite = hasAnsible ? describe : describe.skip
 suite("verify.yml", () => {
   it("prints PASS for every item on a healthy Mac and exits 0", () => {
-    const { status, lines, output } = verify(readings)
+    const { status, lines, output } = verify(readings, undefined, {
+      missing: [],
+    })
     expect({
       status,
       failing: failing(lines),
@@ -316,6 +340,23 @@ suite("verify.yml", () => {
     const { status, lines } = verify({ ...readings, op_version })
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual(["1Password CLI (op) returns a version"])
+  })
+
+  // Intent (HOO-1160): the deployment checks the tools crew tasks need, and names each one that is missing.
+  it("fails the row of each crew tool that is missing, and no other", () => {
+    const { status, lines } = verify(readings, undefined, {
+      missing: [
+        "home/.local/bin/pnpm",
+        "state/browsers/webkit",
+        "state/docker-running",
+      ],
+    })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual([
+      "pnpm is the release a project names, and pnpm 11 outside a project",
+      "Playwright 1.62.1's Chromium and WebKit draw a page, and its FFmpeg starts",
+      "Docker Desktop's engine answers",
+    ])
   })
 
   // Intent: the captain's Screen Sharing request.
@@ -534,10 +575,14 @@ suite("verify.yml", () => {
 
   // Intent: verify prints FAIL for an item it cannot read, rather than stopping with a template error.
   it("prints FAIL, not an error, when Tailscale's status cannot be read", () => {
-    const { lines, status, output } = verify({
-      ...readings,
-      tailscale_status: { out: "Tailscale is stopped.\n", rc: 1 },
-    })
+    const { lines, status, output } = verify(
+      {
+        ...readings,
+        tailscale_status: { out: "Tailscale is stopped.\n", rc: 1 },
+      },
+      undefined,
+      { missing: [] },
+    )
     expect(status).not.toBe(0)
     expect(output).toContain(
       `2 of ${expectedItems.length} Mac mini checks failed`,

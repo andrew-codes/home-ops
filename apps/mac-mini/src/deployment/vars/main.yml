@@ -45,6 +45,60 @@ devtools_homebrew: /opt/homebrew/bin/brew
 op_version_shell: cd / && op --version
 infinitary_app: /Applications/Infinitary.app
 
+# The build tools crew tasks need that devtools does not set up (tasks/parts/crew-tools.yml), in install order.
+# `check` exits 0 only when the tool works; deploy and verify run it in the admin's login shell, in an empty
+# folder of its own. `install` runs, in the same shell, when the check failed.
+crew_tools_shell: /bin/zsh
+corepack_version: 0.37.0
+# The versions the projects pin: Cypress for andrew-codes-site, Playwright for infinitary-apps. A project that
+# moves on fetches its new version into the same cache, so an older version here breaks nothing.
+cypress_version: 16.1.0
+playwright_version: 1.62.1
+crew_tools:
+  - name: Corepack {{ corepack_version }} answers
+    check: corepack --version | grep -Fx {{ corepack_version }}
+    install: npm install --global --ignore-scripts corepack@{{ corepack_version }}
+  # Volta ignores a project's packageManager and runs its own default Yarn, which rewrites the lockfile of a
+  # project that pins an older release and carries none, as ps5-mqtt does. ~/.local/bin comes before Volta's
+  # folder on devtools' path, so Corepack's commands answer there.
+  - name: Yarn is the release a project names, and Yarn 4 outside a project
+    check: >-
+      yarn --version | grep '^4[.]' &&
+      echo '{"packageManager":"yarn@4.16.0"}' > package.json &&
+      yarn --version | grep -Fx 4.16.0
+    install: corepack enable --install-directory "$HOME/.local/bin" yarn && corepack install --global yarn@4
+  - name: pnpm is the release a project names, and pnpm 11 outside a project
+    check: >-
+      pnpm --version | grep '^11[.]' &&
+      echo '{"packageManager":"pnpm@11.1.2"}' > package.json &&
+      pnpm --version | grep -Fx 11.1.2
+    install: corepack enable --install-directory "$HOME/.local/bin" pnpm && corepack install --global pnpm@11
+  - name: goimports is on the path and adds a missing import
+    check: printf 'package a\n\nfunc f() { fmt.Println() }\n' | goimports | grep -F 'import "fmt"'
+    install: >-
+      HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
+      {{ devtools_homebrew }} install --formula goimports
+  - name: Cypress {{ cypress_version }}'s browser starts
+    check: >-
+      "$HOME/Library/Caches/Cypress/{{ cypress_version }}/Cypress.app/Contents/MacOS/Cypress"
+      --smoke-test --ping=417 | grep -Fx 417
+    install: npx --yes --ignore-scripts -- cypress@{{ cypress_version }} install
+  # Not Firefox: Playwright {{ playwright_version }}'s build never answers on macOS 27.3. Chromium brings its
+  # headless build and the FFmpeg that records a page.
+  - name: Playwright {{ playwright_version }}'s Chromium and WebKit draw a page, and its FFmpeg starts
+    check: >-
+      npx --no -- playwright@{{ playwright_version }} screenshot --browser chromium about:blank chromium.png &&
+      npx --no -- playwright@{{ playwright_version }} screenshot --browser webkit about:blank webkit.png &&
+      test -s chromium.png && test -s webkit.png &&
+      "$(npx --no -- playwright@{{ playwright_version }} install --dry-run ffmpeg |
+      sed -n 's/^ *Install location: *//p')/ffmpeg-mac" -version
+    install: npx --yes -- playwright@{{ playwright_version }} install chromium webkit
+  # Installed by devtools and started by the part's own tasks, so it has no install command here.
+  - name: Docker Desktop's engine answers
+    check: "{{ docker_desktop_check }}"
+docker_desktop_check: timeout 20 docker info | grep 'Server Version'
+docker_desktop_label: com.mac-mini.docker-desktop
+
 admin_home: "/Users/{{ admin_username }}"
 
 # The CI accounts this repository created and the cleanup deletes (tasks/cleanup.yml). Nothing else

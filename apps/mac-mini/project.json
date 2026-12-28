@@ -31,6 +31,7 @@
         "commands": [
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, --extra-vars mac_mini_part=op src/deployment/part.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, --extra-vars mac_mini_part=crew-tools src/deployment/part.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null"
         ],
         "parallel": false,

@@ -104,6 +104,9 @@
       failed_when: false
       check_mode: false
 
+    - name: Check the crew tools
+      ansible.builtin.import_tasks: tasks/crew-tools-check.yml
+
     # The Mac's tailnet address, read from this computer: SSH and Screen Sharing answer there. Only a
     # check run from the tailnet can prove it, so verify runs it from the operator's Mac (vars: tailnet_check_from_here).
     - name: Reach the Mac at its tailnet address from here
@@ -287,6 +290,13 @@
           {{ results + ([{'name': 'the Mac answers SSH and Screen Sharing at its tailnet address from here',
                           'ok': tailnet_reach is defined and tailnet_reach.rc == 0}]
                         if tailnet_check_from_here | bool else []) }}
+
+    - name: Add the crew tools
+      ansible.builtin.set_fact:
+        results: "{{ results + [{'name': item.item.name, 'ok': item.rc == 0}] }}"
+      loop: "{{ crew_tools_check.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
 
     - name: Report each check
       ansible.builtin.debug:

@@ -5,7 +5,7 @@ import { defaultOnePasswordVault } from "./config"
 import { withHost } from "./host"
 import { runPlaybook } from "./playbook"
 
-const parts = ["op"]
+const parts = ["op", "crew-tools"]
 
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,

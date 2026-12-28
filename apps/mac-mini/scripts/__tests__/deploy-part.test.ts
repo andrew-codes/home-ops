@@ -56,6 +56,31 @@ suite("the Mac mini deploy-part target", () => {
     expect(full.slice(start, start + opTasks.length)).toEqual(opTasks)
   })
 
+  // HOO-1160: the crew's build tools can be deployed while other work runs on the Mac, so the part holds no
+  // update, restart, account or privilege step. It ends the full deploy, because its Docker step can stop.
+  it("lists only the crew tool tasks and ends the full deploy with the same tasks", () => {
+    const toolTasks = [
+      "Run each crew tool's check as the admin user",
+      "Install the crew tools that are missing",
+      "Make the folder of the admin's start-up items",
+      "Install Docker Desktop's start-up item",
+      "Look for the admin's signed-in session",
+      "Require the admin signed in at the Mac",
+      "Look for Docker Desktop's start-up item",
+      "Unload the start-up item before its file changes",
+      "Load Docker Desktop's start-up item",
+      "Ask Docker's engine for an answer",
+      "Start Docker Desktop",
+      "Wait for Docker's engine",
+      "Run each crew tool's check as the admin user",
+      "Report each crew tool",
+    ]
+    expect(tasks("part.yml", { mac_mini_part: "crew-tools" })).toEqual(
+      toolTasks,
+    )
+    expect(tasks("deploy.yml").slice(-toolTasks.length)).toEqual(toolTasks)
+  })
+
   it("rejects direct and parent-relative names for every machine setup task", () => {
     const machineTasks = readdirSync(path.join(deployment, "tasks"))
       .filter((file) => file.endsWith(".yml"))
