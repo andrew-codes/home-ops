@@ -264,8 +264,6 @@
   "Require the name of the spare port\tTAGS: [storage]",
   "Read the physical ports, the bridges and the default route\tTAGS: [storage]",
   "Record the ports of the host\tTAGS: [storage]",
-  "Look at the storage interfaces file\tTAGS: [storage]",
-  "Read the storage interfaces file\tTAGS: [storage]",
   "Collect the facts the checks need\tTAGS: [storage]",
   "Collect the results\tTAGS: [storage]",
   "Add the link check once the cable is confirmed\tTAGS: [storage]",

@@ -9,11 +9,14 @@ verdict:
                           false, or null when the kernel cannot say), negotiated speed
                           in Mbit/s (null with no link), the bridge or bond it is a port
                           of right now (master), its addresses, and every bridge the
-                          interfaces files configure it as a port of (configured_in)
+                          interfaces files configure it as a port of (configured_in;
+                          null with --regular-file, which leaves those files unread)
   bridges                 every bridge: its physical_ports right now (entries with a
                           `device` link), its other_ports (guest taps, veths, bridges)
                           and its addresses
   default_route_interface the interface that holds the default route
+  regular_file_text       only with --regular-file: the text of that file, or null when the
+                          path is not itself a regular file or cannot be read
 
 The decisions made from these facts (is this port free, is the bridge right, is the link
 up) live in tasks/storage-bridge.yml and tasks/storage-verify.yml. Nothing here is
@@ -25,6 +28,7 @@ import glob
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 
@@ -81,6 +85,24 @@ def bridge_ports_configured(interfaces_files):
     return configured
 
 
+def regular_file_text(path):
+    """The text of `path` when it is itself a regular file, else None. It never waits.
+
+    A FIFO, a link or a device that sits at the path is not opened. The type is read again from
+    the opened file because something else can take the path in between: O_NOFOLLOW refuses a
+    link, and with O_NONBLOCK the open of a FIFO does not wait for a writer.
+    """
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
 def addresses_of(entry):
     return [
         f"{a['local']}/{a['prefixlen']}"
@@ -91,7 +113,7 @@ def addresses_of(entry):
 
 def probe(sys_net, interfaces_files, addr_json, route_json):
     addresses = {e["ifname"]: addresses_of(e) for e in ip_json(["addr", "show"], addr_json)}
-    configured = bridge_ports_configured(interfaces_files)
+    configured = None if interfaces_files is None else bridge_ports_configured(interfaces_files)
     nics = []
     bridges = []
     for name in sorted(os.listdir(sys_net)):
@@ -131,7 +153,7 @@ def probe(sys_net, interfaces_files, addr_json, route_json):
                 "speed_mbps": int(speed) if speed and speed.lstrip("-").isdigit() and int(speed) > 0 else None,
                 "master": os.path.basename(master) if master else None,
                 "addresses": addresses.get(name, []),
-                "configured_in": configured.get(name, []),
+                "configured_in": None if configured is None else configured.get(name, []),
             }
         )
     default = next((r.get("dev") for r in ip_json(["route", "show", "default"], route_json)), None)
@@ -147,18 +169,24 @@ def main(argv):
         default=None,
         help="an interfaces file to read; repeat. Default: /etc/network/interfaces and /etc/network/interfaces.d/*",
     )
+    parser.add_argument(
+        "--regular-file",
+        help="report the text of this one file and read no interfaces file",
+    )
     parser.add_argument("--addr-json", help="a saved `ip -j addr show`, for tests")
     parser.add_argument("--route-json", help="a saved `ip -j route show default`, for tests")
     arguments = parser.parse_args(argv)
-    files = arguments.interfaces_file or [
-        "/etc/network/interfaces",
-        *sorted(glob.glob("/etc/network/interfaces.d/*")),
-    ]
-    json.dump(
-        probe(arguments.sys_net, files, arguments.addr_json, arguments.route_json),
-        sys.stdout,
-        indent=2,
-    )
+    if arguments.regular_file:
+        files = None
+    else:
+        files = arguments.interfaces_file or [
+            "/etc/network/interfaces",
+            *sorted(glob.glob("/etc/network/interfaces.d/*")),
+        ]
+    facts = probe(arguments.sys_net, files, arguments.addr_json, arguments.route_json)
+    if arguments.regular_file:
+        facts["regular_file_text"] = regular_file_text(arguments.regular_file)
+    json.dump(facts, sys.stdout, indent=2)
     sys.stdout.write("\n")
 
 

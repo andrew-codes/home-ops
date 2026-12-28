@@ -11,37 +11,19 @@
     fail_msg: "pve_storage_nic is not set. Pass PVE_STORAGE_NIC (see `yarn nx run pve:probe-storage`)."
     quiet: true
 
+# The script reads the storage file as well, because slurp opens whatever is at the path: a FIFO
+# there would keep the run waiting for a writer, with no verdict. No other interfaces file is
+# read. A link fails the file check too, because tasks/storage-bridge.yml refuses to write through one.
 - name: Read the physical ports, the bridges and the default route
   ansible.builtin.import_tasks: storage-facts.yml
-
-# Only a regular file is opened. Opening a FIFO waits for something to write to it, so the run would
-# hang and print no verdict. A link fails the file check too, because tasks/storage-bridge.yml
-# refuses to write through one. The get_* extras are off because stat opens the path to gather them.
-- name: Look at the storage interfaces file
-  ansible.builtin.stat:
-    path: "{{ pve_storage_interfaces_file }}"
-    follow: false
-    get_attributes: false
-    get_checksum: false
-    get_mime: false
-  register: storage_file_stat
-  failed_when: false
-  check_mode: false
-
-- name: Read the storage interfaces file
-  ansible.builtin.slurp:
-    src: "{{ pve_storage_interfaces_file }}"
-  register: storage_file_current
-  when: storage_file_stat.stat.isreg | default(false)
-  failed_when: false
-  check_mode: false
+  vars:
+    storage_facts_regular_file: "{{ pve_storage_interfaces_file }}"
 
 - name: Collect the facts the checks need
   ansible.builtin.set_fact:
     storage_nic_found: "{{ storage_state.nics | selectattr('name', 'equalto', pve_storage_nic) | list }}"
     storage_bridge_found: "{{ storage_state.bridges | selectattr('name', 'equalto', pve_storage_bridge) | list }}"
     storage_file_wanted: "{{ lookup('ansible.builtin.template', 'storage-bridge.j2') }}"
-    storage_file_current_text: "{{ (storage_file_current.content | b64decode) if storage_file_current.content is defined else '' }}"
 
 - name: Collect the results
   ansible.builtin.set_fact:
@@ -53,7 +35,7 @@
       - name: "{{ pve_storage_bridge }} and {{ pve_storage_nic }} hold no address"
         ok: "{{ storage_bridge_found | length == 1 and storage_bridge_found[0].addresses | length == 0 and storage_nic_found | length == 1 and storage_nic_found[0].addresses | length == 0 }}"
       - name: "{{ pve_storage_interfaces_file }} is what apps/pve writes"
-        ok: "{{ storage_file_current_text == storage_file_wanted }}"
+        ok: "{{ storage_state.regular_file_text == storage_file_wanted }}"
       - name: "the default route is not on {{ pve_storage_bridge }}, and {{ pve_storage_nic }} is not a port of it"
         ok: >-
           {{ storage_state.default_route_interface is not none

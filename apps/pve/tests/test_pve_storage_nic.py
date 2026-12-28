@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 import leftovers
 
@@ -42,7 +43,6 @@ IFUPDOWN2_SOURCE = os.environ.get("IFUPDOWN2_SOURCE")
 def ifupdown2_vmbr1_ports(interfaces_file):
     """The bridge-ports ifupdown2's own parser reads for vmbr1, joined over every imported stanza."""
     import types
-    from unittest import mock
 
     # Its logger imports systemd, which a test machine may not have, and the parser never uses it.
     # The stand-in and every module imported under it are dropped again when the block ends, so
@@ -256,6 +256,40 @@ class HelperTests(unittest.TestCase):
         worker.join(10)
 
         self.assertEqual(result, [{}])
+
+    # Intent, from the review of verify-storage's refusal: the file whose type was checked is the
+    # file that is read. Each case puts something else at the path right after its type is read.
+    def test_a_file_replaced_after_its_type_was_read_is_neither_waited_for_nor_read(self):
+        path = pathlib.Path(self.dir.name) / "storage"
+        other = pathlib.Path(self.dir.name) / "other"
+        other.write_text("another file\n")
+        replacements = {
+            "a FIFO": lambda: os.mkfifo(path),
+            "a link to a file": lambda: path.symlink_to(other),
+            "a directory": path.mkdir,
+            "nothing": lambda: None,
+        }
+        look = os.lstat
+        for name, put in replacements.items():
+            with self.subTest(replaced_by=name):
+                path.write_text("the storage file\n")
+
+                def look_then_replace(looked_at):
+                    seen = look(looked_at)
+                    path.unlink()
+                    put()
+                    return seen
+
+                result = []
+                with mock.patch.object(module.os, "lstat", look_then_replace):
+                    worker = threading.Thread(target=lambda: result.append(module.regular_file_text(str(path))), daemon=True)
+                    worker.start()
+                    worker.join(10)
+                self.assertEqual(result, [None])
+                if name == "a directory":
+                    path.rmdir()
+                else:
+                    path.unlink(missing_ok=True)
 
     def test_the_carrier_is_unknown_when_the_kernel_will_not_say(self):
         (self.fake.net / SPARE / "carrier").unlink()
@@ -817,7 +851,7 @@ class StorageTaskTests(unittest.TestCase):
     # writes, opens nothing else at the path, and always gives its verdict. Bounded check: every
     # kind of thing an unprivileged account can have at a path, directly and behind a link, each
     # as one host of a single run through the real task file. A block device needs root to make.
-    # The port scan opens interfaces files too; its own FIFO test is in HelperTests.
+    # The path is among the interfaces files too, as on a node, so a scan of those would show here.
     def test_verify_opens_only_a_regular_storage_file_and_gives_a_verdict_for_every_kind_of_path(self):
         self.verified_host()
         right = self.storage_file.read_text()
@@ -825,13 +859,15 @@ class StorageTaskTests(unittest.TestCase):
         things.mkdir()
         (things / "right-text").write_text(right)
         (things / "other-text").write_text(right.replace(SPARE, MANAGEMENT))
+        (things / "not-text").write_bytes(b"\xff\xfe\x00")
         os.mkfifo(things / "fifo")
         (things / "directory").mkdir()
         # Bound by its relative name: a socket's path has a length limit that a temporary folder can exceed.
         subprocess.run(
             [sys.executable, "-c", "import socket; socket.socket(socket.AF_UNIX).bind('socket')"], cwd=things, check=True
         )
-        direct = {name: things / name for name in ("right-text", "other-text", "fifo", "directory", "socket", "nothing")}
+        regular = ("right-text", "other-text", "not-text")
+        direct = {name: things / name for name in (*regular, "fifo", "directory", "socket", "nothing")}
         direct["character-device"] = pathlib.Path(os.devnull)
         paths = {**direct, "below-a-file": things / "right-text" / "storage"}
         for name, thing in direct.items():
@@ -846,6 +882,7 @@ class StorageTaskTests(unittest.TestCase):
                 "ansible_python_interpreter": str(python),
                 "paths": {name: str(path) for name, path in paths.items()},
                 "pve_storage_interfaces_file": "{{ paths[inventory_hostname] }}",
+                "pve_interfaces_files": ["{{ paths[inventory_hostname] }}"],
             },
             timeout=120,
             inventory=",".join(paths) + ",",
@@ -856,7 +893,7 @@ class StorageTaskTests(unittest.TestCase):
                 passes = name == "right-text"
                 self.assertIn(f'"{"PASS" if passes else "FAIL"} - {path} is what apps/pve writes"', result.stdout)
                 self.assertRegex(result.stdout, rf"(?m)^{name}\s+: .*\bfailed={0 if passes else 1}\b")
-        self.assertEqual(sorted(opens()), sorted(str(paths[name]) for name in ("right-text", "other-text")))
+        self.assertEqual(sorted(opens()), sorted(str(paths[name]) for name in regular))
         self.assertEqual(result.stdout.count('"FAIL - '), len(paths) - 1, "each path but the right text fails the file check alone")
 
     def test_verify_changes_nothing(self):
