@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Run the CI network checks with configuration and keys supplied by the reviewed job launcher."""
+import argparse
+import base64
+import importlib.util
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
+KUBECTL = shutil.which('kubectl') or ''
+CI_CONFIG = ROOT / 'resources/k8s/._secrets/ci/.kube/config'
+PROBE = ROOT / 'infrastructure/base/arc/probe.py'
+
+class Stop(Exception):
+    pass
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, HERE / path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+inventory = load('ci_inventory', 'inventory.py')
+storage = load('ci_storage', 'storage_source.py')
+runner = load('ci_runner', 'runner.py')
+
+def b64(data):
+    return base64.b64encode(data).decode()
+
+def invoke(args, data=None, timeout=20):
+    try:
+        result = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Stop('A required step failed or timed out') from None
+    if result.returncode:
+        raise Stop('A required step failed')
+    if len(result.stdout) > 4 * 1024 * 1024:
+        raise Stop('A result exceeded its limit')
+    return result.stdout
+
+def config():
+    raw = sys.stdin.buffer.readline(1024 * 1024 + 1)
+    if not raw or len(raw) > 1024 * 1024:
+        raise Stop('Job input is missing or too large')
+    try:
+        value = json.loads(raw)
+        fields = {'host', 'username', 'password', 'k8s', 'nodeHost', 'nodeName'}
+        if not isinstance(value, dict) or set(value) != fields or any((not isinstance(v, str) or not v.strip() for v in value.values())):
+            raise ValueError()
+        ipaddress.IPv4Address(value['k8s'])
+        return value
+    except (ValueError, TypeError):
+        raise Stop('Job input is invalid') from None
+
+def pin(path):
+    value = ''.join(Path(path).read_text().split()).upper()
+    if len(value) != 64 or any((c not in '0123456789ABCDEF' for c in value)):
+        raise Stop('The router pin is invalid')
+    return ':'.join((value[i:i + 2] for i in range(0, 64, 2)))
+
+def get_mac():
+    try:
+        return str(ipaddress.IPv4Address(invoke(['/usr/sbin/ipconfig', 'getifaddr', 'en7']).decode().strip()))
+    except (UnicodeError, ValueError):
+        raise Stop('The wired source address is unavailable') from None
+
+def read_router(cfg, mac, router_pin):
+    payload = {**cfg, 'macbook': mac, 'pin': router_pin}
+    raw = invoke(['yarn', 'tsx', str(HERE / 'router-session.ts')], json.dumps(payload).encode(), 120)
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise Stop('Router output is invalid') from None
+
+def reachable(address, port):
+    try:
+        with socket.create_connection((address, port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+def ci_address():
+    text = (ROOT / 'resources/k8s-ci/scripts/vm.ts').read_text()
+    found = re.findall('^\\s*address: "([0-9.]+)",\\s*$', text, re.M)
+    if len(found) != 1:
+        raise Stop('CI address is ambiguous')
+    return str(ipaddress.IPv4Address(found[0]))
+
+def ssh(agent, address, payload, agentsock, identity, known_hosts):
+    source = (HERE / agent).read_text()
+    marker = '__FIXED_PROBE_BASE64__'
+    if source.count(marker) != 1:
+        raise Stop('The fixed SSH command is invalid')
+    source = source.replace(marker, b64(PROBE.read_bytes()))
+    remote = 'command -v python3 >/dev/null || { printf \'%s\\n\' \'{"ok":false,"python_missing":true}\'; exit 0; }; python3 -u -c ' + shlex.quote(source)
+    if any(not os.path.isabs(path) or '"' in path or '\n' in path for path in (agentsock, identity, known_hosts)):
+        raise Stop('SSH paths are invalid')
+    args = ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ForwardAgent=no', '-o', f'IdentityAgent="{agentsock}"', '-o', 'ConnectTimeout=10', 'root@' + address, remote]
+    try:
+        raw = invoke(args, json.dumps(payload).encode() + b'\n', 150)
+    except Stop:
+        raise Stop('An SSH observation is unproven') from None
+    try:
+        value = json.loads(raw)
+        if value.get('python_missing') is True:
+            raise Stop('Python 3 is missing; the SSH observation is unproven')
+        if value.get('reached') is True:
+            raise Stop('CI host isolation failed: a target answered')
+        if value.get('ok') is not True:
+            raise ValueError()
+        return base64.b64decode(value['result' if agent == 'control_agent.py' else 'host'], validate=True)
+    except (ValueError, KeyError, TypeError):
+        raise Stop('An SSH observation is unproven') from None
+
+def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host_identity, host_hosts):
+    if os.environ.get('OP_SERVICE_ACCOUNT_TOKEN'):
+        raise Stop('The vault token must not reach the job')
+    if not agentsock or os.environ.get('SSH_AUTH_SOCK') != agentsock:
+        raise Stop('The private job agent is unavailable')
+    try:
+        if not stat.S_ISSOCK(os.stat(agentsock).st_mode):
+            raise Stop('The private job agent is invalid')
+    except OSError:
+        raise Stop('The private job agent is invalid') from None
+    ssh_files = (control_identity, control_hosts, host_identity, host_hosts)
+    if any(not os.path.isabs(path) or not Path(path).is_file() for path in ssh_files) or control_identity == host_identity or control_hosts == host_hosts:
+        raise Stop('The destination-specific SSH inputs are invalid')
+    directory = Path(evidence)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or any(directory.iterdir()):
+        raise Stop('The private evidence directory is invalid')
+    raw = read_router(cfg, get_mac(), pin(pinfile))
+    raw.update(storage.read(ROOT))
+
+    def discovery_timeout(_signal, _frame):
+        raise Stop('Target discovery timed out')
+    previous = signal.signal(signal.SIGALRM, discovery_timeout)
+    signal.alarm(90)
+    try:
+        try:
+            inv, udp = inventory.build(raw, reachable)
+        except inventory.UdpUnproven as error:
+            print('UDP forwards:', error.count, 'unproven.', flush=True)
+            raise Stop('UDP forwards require independent evidence') from None
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+    if udp:
+        raise Stop('UDP forwards require independent evidence')
+    payload = json.dumps(inv, sort_keys=True, separators=(',', ':')).encode()
+    print('Inventory counts:', len(inv['home_ranges']), 'home ranges,', len(inv['router_addresses']), 'router addresses,', len(inv['forwards']), 'TCP forwards,', len(inv['targets']), 'targets.', flush=True)
+    probe = PROBE.read_bytes()
+    pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe, evidence)
+    before = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-before', 'inventory': b64(payload)}, agentsock, control_identity, control_hosts)
+    print('Host capture limit: driver and pre-socket receive filtering remain unproven.')
+    host = ssh('host_agent.py', ci_address(), {'inventory': b64(payload), 'before': b64(before)}, agentsock, host_identity, host_hosts)
+    after = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-after', 'inventory': b64(payload), 'before': b64(before), 'host': b64(host)}, agentsock, control_identity, control_hosts)
+    with tempfile.TemporaryDirectory(prefix='ci-verify-') as temp:
+        directory = Path(temp)
+        for name, data in [('inventory', payload), ('pod', pod), ('before', before), ('host', host), ('after', after)]:
+            (directory / name).write_bytes(data)
+        args = [sys.executable, str(PROBE), 'verify', '--inventory', str(directory / 'inventory'), '--before', str(directory / 'before'), '--host-result', str(directory / 'host'), '--after', str(directory / 'after'), '--pod-result', str(directory / 'pod')]
+        out = invoke(args, timeout=20)
+        directory = Path(evidence)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / 'isolation-result.txt').write_bytes(out)
+        for name, data in [('pod', pod), ('before', before), ('host', host), ('after', after)]:
+            (directory / ('isolation-' + name + '.json')).write_bytes(data)
+    print('TCP isolation checks passed; results saved privately.', flush=True)
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--pin-file', required=True)
+    parser.add_argument('--evidence-dir', required=True)
+    parser.add_argument('--agent-socket', required=True)
+    parser.add_argument('--control-identity', required=True)
+    parser.add_argument('--control-known-hosts', required=True)
+    parser.add_argument('--host-identity', required=True)
+    parser.add_argument('--host-known-hosts', required=True)
+    args = parser.parse_args()
+    os.umask(63)
+    os.chdir(ROOT)
+
+    def interrupted(_signal, _frame):
+        raise Stop('The job was interrupted')
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+    try:
+        run(config(), args.pin_file, args.evidence_dir, args.agent_socket, args.control_identity, args.control_known_hosts, args.host_identity, args.host_known_hosts)
+        return 0
+    except runner.Unproven as error:
+        if str(error) == 'Runner pod cleanup is unconfirmed':
+            print('Isolation is unproven; runner pod cleanup is unconfirmed.', file=sys.stderr)
+        else:
+            print('Isolation is unproven; a required step failed.', file=sys.stderr)
+        return 1
+    except (Stop, inventory.Unproven, ValueError, OSError) as error:
+        safe = {'Python 3 is missing; the SSH observation is unproven', 'CI host isolation failed: a target answered'}
+        print(str(error) if str(error) in safe else 'Isolation is unproven; a required step failed.', file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print('Isolation is unproven; the job was interrupted.', file=sys.stderr)
+        return 1
+if __name__ == '__main__':
+    sys.exit(main())
