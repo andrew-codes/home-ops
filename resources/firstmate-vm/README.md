@@ -138,8 +138,9 @@ and windows-dev's 48 GiB still counts.
 ## Admin account and 1Password
 
 Create the item `firstmate-vm` in the vault `OP_VAULT` points to (`home-ops`) with these fields. The
-rest is already there for k8s-main and windows-dev (`pve-next/host`, `pve-next/password`,
-`proxmox/nameserver`, `proxmox/vm-template-id`, `unifi/ip`, and `truenas/ip` for the Home Assistant config share).
+rest is already there for k8s-main, windows-dev and the cluster commands of `apps/pve` (`pve-next/host`,
+`pve-next/password`, `pve-next/ssh-host-key`, `proxmox-ssh-key/public`, `proxmox/nameserver`, `proxmox/vm-template-id`,
+`unifi/ip`, and `truenas/ip` for the Home Assistant config share).
 
 | Field                | Content                                                                                                                                                |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1193,9 +1194,24 @@ It checks everything first, and stops with the reason and `Nothing was changed.`
   `firstmate` too;
 - `scsi0` is that VM's own volume on `local-lvm`, not larger than the declared size, and `/` in the guest is ext4 on
   the last partition of that disk;
-- the newest finished backup on `pbs-nas` is at most 26 hours old, the filesystem has recorded no errors and `growpart`
-  can read the partition table;
-- the thin pool would keep 150 GiB free if this VM filled the whole new disk.
+- the newest finished backup on `pbs-nas` is at most 26 hours old, no `growpart` or `resize2fs` of an earlier run still
+  works in the guest, the filesystem has recorded no errors and `growpart` can read the partition table;
+- the thin pool would keep 150 GiB free if this VM filled the whole new disk;
+- no `provision` run is at work. Its plan holds the size the disk has at that moment, and the provider would replace a
+  disk that grew after the plan with an empty one. So `provision` locks the size from its plan to the end of its apply,
+  and a second `provision` stops too.
+
+The lock is an open connection to `pve-next`, so it ends with the run that holds it, also when that run is killed. After
+a computer lost its power or network in the middle of a `provision`, the lock can stay for about two hours, until
+`pve-next` drops the connection.
+
+**Growing waits for the guest.** `growpart` and `resize2fs` have no time limit, and each must say that it ended well
+before the next step starts. When the run loses sight of one, it stops and says so. That command can still be at work in
+the guest, and the next run changes nothing until it has ended.
+
+**Login.** `resize-disk` and `provision` log in to `pve-next` with a key of `proxmox-ssh-key/public`, and only while it
+answers with the host key saved in `pve-next/ssh-host-key`. They ask the SSH agent for a signature first, so approve the
+1Password prompt when it appears.
 
 **Room in the pool.** The disk is thin, so growing it takes no space by itself. On Dec 27, 2026 `local-lvm` had 923 of
 1710 GiB free, and would keep about 350 GiB if firstmate filled 1024 GiB. All guests' disks on the pool then add up to
@@ -1210,8 +1226,8 @@ but it stores only new data.
 difference, so the provider would detach the grown disk and start the VM's next boot from an empty one. Update the
 clone first.
 
-After a later change of the declared size, `verify` fails its item for the size of the system disk until `resize-disk`
-has run.
+`verify` accepts a root filesystem of at least 90% of the declared size. After a later change of that size, it fails its
+item for the system disk only when the filesystem is smaller than that. `plan` names every difference.
 
 ## Resizing, rebuilding, removing
 
@@ -1265,6 +1281,7 @@ nobody has recorded seeing them there:
 
 - `resize-disk`: this VM was [grown by hand](#growing-the-disk) with the same three commands, so the playbook itself has
   not run on it.
+- The login of `provision` and `resize-disk` with the saved host key, and the lock that keeps the two apart.
 - Whether the host really has one NUMA node and 32 threads (`lscpu`, `numactl -H`), and the free space in
   the thin pool. `pve-prepare.yml` checks the pool.
 - Tailscale: joining the real tailnet with the key on standard input, and the tunnel over the tailnet name.

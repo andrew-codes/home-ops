@@ -2,13 +2,17 @@
 
 Intent, from the request for this play: a one-time resize of the VM that exists, which checks that it
 has the right VM and disk, only ever grows, changes nothing when a check fails and is safe to run again.
+From the review of it: it never grows the disk while provision is at work with a plan of the old size, and
+never goes on, nor starts again, while a command of a run that was cut off still changes the guest.
 
 Each case is one host of a single ansible-playbook run, with its own stand-in commands (`qm`, `pvesh`,
-`pvesm`, `lvs`, `hostname`) that read and change that case's state file: the sizes of the volume, the
+`pvesm`, `lvs`, `hostname`, `flock`) that read and change that case's state file: the sizes of the volume, the
 guest's disk, its partition and its filesystem. The outputs have the shape of real ones, read on a
 Proxmox VE 9 host with an Ubuntu 24.04 guest. Needs `ansible-playbook` (skipped without it).
 """
 
+import contextlib
+import fcntl
 import json
 import os
 import pathlib
@@ -113,11 +117,20 @@ UNSAFE = {
     "backups-unreadable": (put("backup_ages_hours", None), "holds no finished backup of firstmate from the last 26 hours"),
     "filesystem-errors": (put("guest", "errors", 3), "root filesystem has recorded errors"),
     "growpart-missing": (put("guest", "growpart", "missing"), "growpart cannot work on the guest's disk"),
+    "earlier-growpart-running": (put("guest", "running", ["growpart"]), "An earlier resize still runs in the guest"),
+    "earlier-resize2fs-running": (put("guest", "running", ["resize2fs"]), "An earlier resize still runs in the guest"),
 }
 
-# What must stop a run that would grow the volume. With 572 GiB of the new disk still unwritten,
-# 722 GiB free is exactly the 150 GiB reserve.
-POOL_TOO_FULL = {"pool-too-full": (put("pool_free_gib", 721), "local-lvm has 721 GiB free")}
+# What must stop a run that would grow the volume. Of 500 GiB, 90.36% (lvs rounds, so one hundredth less than
+# it says) is 451.8 GiB written, which leaves 572.2 GiB of the new disk to write: with 722.2 GiB free that
+# keeps exactly the 150 GiB reserve.
+GROWS_THE_VOLUME = {
+    "pool-too-full": (put("pool_free_gib", 722.19), "local-lvm has 722.19 GiB free"),
+    "provision-at-work": (put("disk_locked", True), "provision is at work on firstmate"),
+}
+
+# What must stop no run: the disk is slow, so what changes the guest takes longer than any limited wait.
+SLOW_GUEST = {"slow-guest": (put("guest", "slow", True), None)}
 
 
 # The changes each state still needs, in order.
@@ -163,12 +176,16 @@ class ResizeDiskTests(unittest.TestCase):
 
     def run_play(self, cases, declared=None):
         """Runs the play once with every case as a host of its own. Returns each case's Outcome."""
+        with contextlib.ExitStack() as locks:
+            return self.run_play_with(locks, cases, declared)
+
+    def run_play_with(self, locks, cases, declared):
         hosts = {}
         for name, case in cases.items():
             folder = self.root / name
             if not folder.exists():
                 (folder / "bin").mkdir(parents=True)
-                for command in ("qm", "pvesh", "pvesm", "lvs", "hostname"):
+                for command in ("qm", "pvesh", "pvesm", "lvs", "hostname", "flock"):
                     (folder / "bin" / command).symlink_to(STAND_IN)
                 # Ansible starts every module with the host's interpreter, so this is what gives
                 # each host commands of its own.
@@ -178,6 +195,9 @@ class ResizeDiskTests(unittest.TestCase):
                 )
                 interpreter.chmod(0o755)
             (folder / "state.json").write_text(json.dumps(case))
+            if case.get("disk_locked"):
+                lock = locks.enter_context(open(folder / "disk.lock", "w"))
+                fcntl.flock(lock, fcntl.LOCK_EX)
             (folder / "calls.jsonl").write_text("")
             hosts[name] = {
                 "ansible_connection": "local",
@@ -188,6 +208,7 @@ class ResizeDiskTests(unittest.TestCase):
                 "vm_name": "firstmate",
                 "disk_storage": "local-lvm",
                 "disk_gib": (declared or {}).get(name, 1024),
+                "disk_lock_file": str(folder / "disk.lock"),
                 "pool_reserve_gib": 150,
             }
         inventory = self.root / "inventory.json"
@@ -250,17 +271,17 @@ class ResizeDiskTests(unittest.TestCase):
                 self.assertEqual(outcome.ansible_changed, len(STEPS_LEFT[where]))
 
     def test_grows_a_disk_that_was_never_grown_or_stops_untouched(self):
-        self.check_state("not-grown", {**WRONG_TARGET, **UNSAFE, **POOL_TOO_FULL})
+        self.check_state("not-grown", {**WRONG_TARGET, **UNSAFE, **GROWS_THE_VOLUME, **SLOW_GUEST})
 
     def test_finishes_a_run_that_stopped_halfway_or_stops_untouched(self):
-        # The volume has its size already, so a full pool is no reason to stop.
-        self.check_state("volume-and-disk-grown", {**WRONG_TARGET, **UNSAFE, **allowed(POOL_TOO_FULL)})
+        # The volume has its size already, so a full pool is no reason to stop, and neither is provision.
+        self.check_state("volume-and-disk-grown", {**WRONG_TARGET, **UNSAFE, **allowed(GROWS_THE_VOLUME), **SLOW_GUEST})
 
     def test_changes_nothing_on_a_disk_that_has_its_size(self):
         # With nothing left to change, nothing that makes a change unsafe is a reason to stop.
         def everything_unsafe(case):
-            for change, _ in [UNSAFE["no-backup"], UNSAFE["filesystem-errors"], UNSAFE["growpart-missing"], POOL_TOO_FULL["pool-too-full"]]:
-                change(case)
+            for what in ("no-backup", "filesystem-errors", "growpart-missing", "pool-too-full", "provision-at-work"):
+                {**UNSAFE, **GROWS_THE_VOLUME}[what][0](case)
 
         self.check_state("grown", {**WRONG_TARGET, "everything-unsafe": (everything_unsafe, None)})
 
@@ -273,8 +294,8 @@ class ResizeDiskTests(unittest.TestCase):
                 name = f"has-{has}-declared-{wanted}"
                 cases[name], declared[name], grows[name] = state(has), wanted, has <= wanted
         for name, change, allowed in (
-            ("pool-keeps-150", put("pool_free_gib", 722), True),
-            ("pool-keeps-149", put("pool_free_gib", 721), False),
+            ("pool-keeps-150", put("pool_free_gib", 722.21), True),
+            ("pool-keeps-less-than-150", put("pool_free_gib", 722.19), False),
             ("backup-under-26-hours", put("backup_ages_hours", [25.9]), True),
             ("backup-over-26-hours", put("backup_ages_hours", [26.1]), False),
         ):
@@ -295,6 +316,8 @@ class ResizeDiskTests(unittest.TestCase):
             "guest-misses-the-new-size": (put("guest", "needs_restart", True), "This VM needs a restart"),
             "growpart-fails": (put("guest", "growpart", "fails"), "FAILED: failed to resize"),
             "resize2fs-fails": (put("guest", "resize2fs", "fails"), "Permission denied to resize filesystem"),
+            "growpart-out-of-sight": (put("guest", "agent_lost_during", "growpart"), "growpart failed, or did not say that it ended"),
+            "resize2fs-out-of-sight": (put("guest", "agent_lost_during", "resize2fs"), "resize2fs failed, or did not say that it ended"),
         }
         cases = {}
         for name, (change, _) in faults.items():
@@ -307,11 +330,19 @@ class ResizeDiskTests(unittest.TestCase):
                 self.assertIn(faults[name][1], outcome.text)
                 self.assertIn("Run this again: it goes on from here.", outcome.text)
                 self.assertNotIn("Nothing was changed.", outcome.text)
+                if name.startswith("growpart"):
+                    self.assertNotIn("resize2fs", " ".join(call["command"] for call in outcome.writes()))
+
+        still_running = {name: outcome.after for name, outcome in cut_short.items() if name.endswith("out-of-sight")}
+        self.assertEqual(len(still_running), 2)
+        for name, outcome in self.run_play(still_running).items():
+            with self.subTest(name + ", run again while it runs"):
+                self.assert_stopped_untouched(name, outcome, "An earlier resize still runs in the guest")
 
         cleared = {}
         for name, outcome in cut_short.items():
             cleared[name] = outcome.after
-            for fault in ("needs_restart", "growpart", "resize2fs"):
+            for fault in ("needs_restart", "growpart", "resize2fs", "agent_lost_during", "running"):
                 cleared[name]["guest"].pop(fault, None)
         for name, outcome in self.run_play(cleared).items():
             with self.subTest(name + ", run again"):

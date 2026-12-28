@@ -26,6 +26,19 @@ jest.mock("../ssh-probe", () => ({
   canLogin: jest.fn(),
   waitForPort: jest.fn(),
 }))
+// pve-host.test.ts covers the login to the host and its lock.
+jest.mock("../pve-host", () => ({
+  withPveHost: (_api: unknown, use: (host: unknown) => unknown) =>
+    use({
+      host: "pve-next.local",
+      sshVars: { ansible_ssh_common_args: "-o Pinned=yes" },
+      whileDiskLocked: async (locked: (assert: () => unknown) => unknown) => {
+        calls.push("lock")
+        await locked(() => undefined)
+        calls.push("unlock")
+      },
+    }),
+}))
 jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))
@@ -88,36 +101,12 @@ const configurationApi = (overrides: Record<string, string | null> = {}) => {
   }
 }
 
-// A stand-in ssh for the deploy's own connection: it plays a control master that
-// logged in with the identity file it was given, and keeps running until stopped.
-const standInSshDirectory = fsSync.mkdtempSync(
-  path.join(os.tmpdir(), "stand-in-ssh-"),
-)
-fsSync.writeFileSync(
-  path.join(standInSshDirectory, "ssh"),
-  `#!/bin/sh
-[ "$1" = "-G" ] && exit 0
-for a in "$@"; do
-  case "$a" in
-    ControlPath=*) socket="\${a#ControlPath=}" ;;
-    IdentityFile=*) key="\${a#IdentityFile=}" ;;
-  esac
-done
-: > "$socket"
-fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)
-echo "debug1: Server accepts key: $key ED25519 $fingerprint agent" >&2
-echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
-exec sleep 60
-`,
-  { mode: 0o755 },
-)
 const pathBefore = process.env.PATH
 beforeAll(() => {
-  process.env.PATH = `${standInSshDirectory}:${pathBefore}`
+  process.env.PATH = `${path.join(__dirname, "fixtures", "bin")}:${pathBefore}`
 })
 afterAll(() => {
   process.env.PATH = pathBefore
-  fsSync.rmSync(standInSshDirectory, { recursive: true, force: true })
 })
 
 // What `terraform state pull` printed for a key with no state, on Terraform 1.15.3.
@@ -236,7 +225,14 @@ describe("provision", () => {
   it("plans, prepares the host, applies, then waits for the guest", async () => {
     await provision(configurationApi().api)
 
-    expect(calls).toEqual(["plan", "playbook", "apply", "playbook"])
+    expect(calls).toEqual([
+      "lock",
+      "plan",
+      "playbook",
+      "apply",
+      "unlock",
+      "playbook",
+    ])
   })
 
   it.each([["delete"], ["replace"]])(
@@ -490,6 +486,7 @@ describe("provision", () => {
       pool_reserve_gib: 150,
       admin_username: "dev",
       keyring_credential_file: "/var/lib/firstmate-vm/keyring.smbios",
+      ansible_ssh_common_args: "-o Pinned=yes",
     })
     expect(secretVars).toEqual({
       ssh_public_keys: unsafe(KEY),
@@ -701,9 +698,7 @@ describe("provision", () => {
 // Intent, from the request for the 1 TiB disk: a resize of the VM that exists is a run of its own.
 describe("resize-disk", () => {
   it("runs only its own playbook on pve-next, with the VM and the size provision declares", async () => {
-    const { api, get } = configurationApi()
-
-    await resizeDisk(api)
+    await resizeDisk(configurationApi().api)
 
     expect(runPlaybook).toHaveBeenCalledTimes(1)
     const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[0]
@@ -715,9 +710,10 @@ describe("resize-disk", () => {
       vm_name: "firstmate",
       disk_storage: "local-lvm",
       disk_gib: 1024,
+      disk_lock_file: "/run/firstmate-vm-disk.lock",
       pool_reserve_gib: 150,
+      ansible_ssh_common_args: "-o Pinned=yes",
     })
-    expect(get.mock.calls).toEqual([["pve-next/host"]])
     expect(terraform.plan).not.toHaveBeenCalled()
     expect(terraform.applyPlan).not.toHaveBeenCalled()
   })

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Stands in for qm, pvesh, pvesm, lvs and hostname on a Proxmox host with one VM, for test_resize_disk.py.
+"""Stands in for qm, pvesh, pvesm, lvs, hostname and flock on a Proxmox host with one VM, for test_resize_disk.py.
 
 It answers from the state file in STAND_IN_FOLDER, whose sizes the growing commands change as the real
-ones do, and records every call with whether it changes the VM.
+ones do, and records every call with whether it changes the VM. flock takes a real lock, so the tests
+need no util-linux.
 """
 
+import fcntl
 import json
 import os
 import pathlib
@@ -51,6 +53,9 @@ def lsblk():
 
 def guest_run(command):
     """What the command prints in the guest and its exit code."""
+    if command == ["pgrep", "--exact", "--list-name", "growpart|resize2fs"]:
+        running = GUEST.get("running", [])
+        return "".join(f"{4100 + i} {name}\n" for i, name in enumerate(running)), 0 if running else 1
     if command == ["hostname"]:
         return GUEST["name"] + "\n", 0
     if command[0] == "lsblk":
@@ -95,6 +100,18 @@ def qm():
         record(command, command[0] == "resize2fs" or (command[0] == "growpart" and "--dry-run" not in command))
         if GUEST.get("silent"):
             fail("QEMU guest agent is not running")
+        if command[0] in ("growpart", "resize2fs") and "--dry-run" not in command:
+            # qm stops waiting for a command that goes on in the guest: for a slow one after the timeout,
+            # where 0 is none, and for any when the guest agent misses a question.
+            timed_out = GUEST.get("slow") and ARGUMENTS[ARGUMENTS.index("--timeout") + 1] != "0"
+            if timed_out or GUEST.get("agent_lost_during") == command[0]:
+                GUEST["running"] = [command[0]]
+                save()
+                if not timed_out:
+                    fail("VM 30100 qga command 'guest-exec-status' failed - got timeout")
+                sys.stderr.write("timeout reached, returning pid\n")
+                print(json.dumps({"pid": 4100}))
+                return
         output, code = guest_run(command)
         print(json.dumps({"exitcode": code, "exited": 1, **({"out-data": output} if output else {})}))
     elif ARGUMENTS[:4] == ["disk", "resize", "30100", "scsi0"]:
@@ -127,7 +144,7 @@ def pvesh():
         answer = [{"vmid": 30100, "content": "backup", "format": "pbs-vm", "size": size, "ctime": int(time.time() - age * 3600)}
                   for age in STATE["backup_ages_hours"]]
     elif ARGUMENTS[:2] == ["get", node + "/storage/local-lvm/status"]:
-        answer = {"type": "lvmthin", "total": 1710 * GIB, "avail": STATE["pool_free_gib"] * GIB}
+        answer = {"type": "lvmthin", "total": 1710 * GIB, "avail": round(STATE["pool_free_gib"] * GIB)}
     else:
         sys.exit(f"the stand-in pvesh does not know: {ARGUMENTS}")
     print(json.dumps(answer))
@@ -143,9 +160,22 @@ def lvs():
     print(json.dumps({"report": [{"lv": [{"lv_size": str(STATE["volume_bytes"]), "data_percent": STATE["data_percent"]}]}]}))
 
 
+def flock():
+    lock_file = ARGUMENTS[3]
+    if ARGUMENTS[:3] != ["--nonblock", "--conflict-exit-code", "75"]:
+        sys.exit(f"the stand-in flock does not know: {ARGUMENTS}")
+    lock = os.open(lock_file, os.O_CREAT | os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(75)
+    os.set_inheritable(lock, True)
+    os.execvp(ARGUMENTS[4], ARGUMENTS[4:])
+
+
 def hostname():
     record([NAME, *ARGUMENTS], False)
     print(STATE["node"])
 
 
-{"qm": qm, "pvesh": pvesh, "pvesm": pvesm, "lvs": lvs, "hostname": hostname}[NAME]()
+{"qm": qm, "pvesh": pvesh, "pvesm": pvesm, "lvs": lvs, "hostname": hostname, "flock": flock}[NAME]()

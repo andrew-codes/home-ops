@@ -2,9 +2,10 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
-import { requireConfig } from "./config"
+import { withPveHost } from "./pve-host"
 import {
   diskGiB,
+  diskLockFile,
   diskStorage,
   nodeName,
   poolReserveGiB,
@@ -19,22 +20,22 @@ import {
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
-): Promise<void> => {
-  const pveHost = (
-    await requireConfig(configurationApi, "pve-next/host")
-  ).trim()
-  await runPlaybook(
-    path.join(__dirname, "..", "src", "provision", "resize-disk.yml"),
-    [pveHost],
-    {
-      pve_node: nodeName,
-      vm_id: vmId,
-      vm_name: vmName,
-      disk_storage: diskStorage,
-      disk_gib: diskGiB,
-      pool_reserve_gib: poolReserveGiB,
-    },
+): Promise<void> =>
+  withPveHost(configurationApi, ({ host, sshVars }) =>
+    runPlaybook(
+      path.join(__dirname, "..", "src", "provision", "resize-disk.yml"),
+      [host],
+      {
+        ...sshVars,
+        pve_node: nodeName,
+        vm_id: vmId,
+        vm_name: vmName,
+        disk_storage: diskStorage,
+        disk_gib: diskGiB,
+        disk_lock_file: diskLockFile,
+        pool_reserve_gib: poolReserveGiB,
+      },
+    ),
   )
-}
 
 export default run

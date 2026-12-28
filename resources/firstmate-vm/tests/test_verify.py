@@ -574,6 +574,11 @@ class VerifyTests(unittest.TestCase):
         failing = self.failing(self.run_play())
         self.assertTrue(any("32 CPUs" in line for line in failing), failing)
 
+    # Intent, from the request for the 1 TiB disk. 490G is what the guest answered before its disk grew.
+    def test_reports_the_disk_of_500_gib_the_vm_had_before(self):
+        self.answers["df -BG --output=size /"] = {"stdout": "Size\n 490G\n"}
+        self.only_failure("the system disk is about 1024 GiB (found 490)")
+
     def test_reports_tailscale_not_installed(self):
         self.answers["tailscale version"] = {"rc": 127}
         self.answers["tailscale status --json"] = {"rc": 127}

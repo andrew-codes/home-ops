@@ -52,6 +52,13 @@ const balloonMiB = 24576
  */
 const diskGiB = 1024
 
+/**
+ * The file on the Proxmox host whose flock says that a run relies on the size of the VM's
+ * disk or changes it. provision holds it from its plan to the end of its apply: the plan
+ * carries the size, and the provider replaces a disk that has grown since with an empty one.
+ */
+const diskLockFile = "/run/firstmate-vm-disk.lock"
+
 /** Boots after k8s-main, which starts at order 3. */
 const startupOrder = 5
 
@@ -119,6 +126,7 @@ export {
   cores,
   cpuUnits,
   diskGiB,
+  diskLockFile,
   diskStorage,
   hostReserveMiB,
   keyringCredentialFile,

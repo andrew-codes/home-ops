@@ -11,10 +11,13 @@
 #   1. this host is pve_node and the guest vm_id on it is the running VM vm_name, with no lock;
 #   2. its scsi0 is a volume on disk_storage, not larger than disk_gib. It never makes one smaller;
 #   3. the guest calls itself vm_name, and its / is ext4 on the last partition of that disk;
-#   4. when there is anything to do: the newest backup is at most backup_max_age_hours old, the
-#      guest's filesystem has no recorded errors and growpart can read the partition table;
+#   4. when there is anything to do: the newest backup is at most backup_max_age_hours old, no
+#      growpart or resize2fs of an earlier run still works in the guest, its filesystem has no
+#      recorded errors and growpart can read the partition table;
 #   5. when the Proxmox disk has to grow: the thin pool keeps pool_reserve_gib free even after
 #      this VM has filled its new disk. The disk is thin, so growing it takes no space at once.
+#
+# It grows the Proxmox disk only while no provision run holds disk_lock_file (scripts/vm.ts).
 #
 # A run that stopped halfway is finished by running it again, and a run after that changes nothing.
 - name: Grow the firstmate VM's system disk
@@ -32,8 +35,9 @@
     # and the time the backup takes.
     backup_max_age_hours: 26
     guest_exec: qm guest exec {{ vm_id }} --timeout 60 --
-    # Long enough for a slow disk: a timeout here leaves the command running in the guest.
-    guest_exec_slow: qm guest exec {{ vm_id }} --timeout 900 --
+    # For what changes the guest: with 0 it waits as long as the command runs. After any other
+    # time qm would end while the command went on in the guest.
+    guest_change: qm guest exec {{ vm_id }} --timeout 0 --
     change_so_far: Nothing was changed.
 
     # What tasks/read-system-disk.yml registered, as numbers. Each is worked out where it is
@@ -45,6 +49,10 @@
     root_partition: "{{ guest_devices | selectattr('mountpoints', 'contains', '/') | first | default({}) }}"
     system_disk: "{{ guest_devices | selectattr('name', 'equalto', root_partition.pkname | default('', true)) | first | default({}) }}"
     guest_disk_bytes: "{{ system_disk.size | int }}"
+    # What the VM can still write to its grown disk. lvs rounds the part already written to a
+    # hundredth of a percent, so one hundredth less counts as written.
+    unwritten_bytes: >-
+      {{ (target_bytes | int) - ((volume_bytes | int) * ([(volume.data_percent | float) - 0.01, 0] | max) / 100) | int }}
     # lsblk counts a partition's start in 512-byte sectors, whatever the disk's own sectors are.
     bytes_after_partition: "{{ (guest_disk_bytes | int) - (root_partition.start | int) * 512 - (root_partition.size | int) }}"
     filesystem: "{{ (guest_dumpe2fs.stdout | from_json)['out-data'] }}"
@@ -65,9 +73,10 @@
           - vm_name | default('') | length > 0
           - disk_storage | default('') | length > 0
           - disk_gib | default(0) | int > 0
+          - disk_lock_file | default('') | length > 0
           - pool_reserve_gib | default(0) | int > 0
         fail_msg: >-
-          pve_node, vm_id, vm_name, disk_storage, disk_gib and pool_reserve_gib are required
+          pve_node, vm_id, vm_name, disk_storage, disk_gib, disk_lock_file and pool_reserve_gib are required
           (yarn nx run firstmate-vm:resize-disk passes them). Nothing was changed.
         quiet: true
 
@@ -189,6 +198,23 @@
               Backup now in Proxmox. Nothing was changed.
             quiet: true
 
+        # A run that lost its connection leaves the command it started running in the guest.
+        # pgrep ends with 1 when it finds none.
+        - name: Look for an earlier resize that still runs in the guest
+          ansible.builtin.command:
+            argv: "{{ guest_exec.split() + ['pgrep', '--exact', '--list-name', 'growpart|resize2fs'] }}"
+          register: earlier_resize
+          failed_when: false
+          changed_when: false
+
+        - name: Require that no earlier resize runs in the guest
+          ansible.builtin.assert:
+            that: earlier_resize.rc == 0 and (earlier_resize.stdout | from_json).exitcode | default(0) == 1
+            fail_msg: >-
+              An earlier resize still runs in the guest, or the guest did not say: {{ earlier_resize.stdout }}
+              {{ earlier_resize.stderr }} Wait until it ends, then run this again. Nothing was changed.
+            quiet: true
+
         - name: Read the errors the guest's filesystem has recorded
           ansible.builtin.command: "{{ guest_exec }} cat /sys/fs/ext4/{{ root_partition.name }}/errors_count"
           register: filesystem_errors
@@ -224,19 +250,21 @@
           changed_when: false
           when: disk_must_grow | bool
 
+        # Compared in bytes. The messages round the room down and the need up.
         - name: Require room in the thin pool for the full disk
           vars:
-            free_gib: "{{ (pool.stdout | from_json).avail // 1073741824 }}"
-            unused_gib: "{{ ((target_bytes | int) - (volume_bytes | int) * (volume.data_percent | float) / 100) // 1073741824 }}"
+            free_bytes: "{{ (pool.stdout | from_json).avail | int }}"
+            free_gib: "{{ ((free_bytes | int) / 1073741824) | round(2, 'floor') }}"
+            unwritten_gib: "{{ ((unwritten_bytes | int) / 1073741824) | round(2, 'ceil') }}"
           ansible.builtin.assert:
-            that: (free_gib | int) - (unused_gib | int) >= pool_reserve_gib | int
+            that: (free_bytes | int) - (unwritten_bytes | int) >= (pool_reserve_gib | int) * 1073741824
             fail_msg: >-
-              {{ disk_storage }} has {{ free_gib | int }} GiB free. {{ vm_name }} could write {{ unused_gib | int }} GiB more on a disk
+              {{ disk_storage }} has {{ free_gib }} GiB free. {{ vm_name }} could write {{ unwritten_gib }} GiB more on a disk
               of {{ disk_gib }} GiB, and {{ pool_reserve_gib }} GiB stay in reserve for the other guests. Free some space first.
               Nothing was changed.
             success_msg: >-
-              {{ disk_storage }} has {{ free_gib | int }} GiB free, and {{ (free_gib | int) - (unused_gib | int) }} GiB would be
-              left if {{ vm_name }} filled a disk of {{ disk_gib }} GiB.
+              {{ disk_storage }} has {{ free_gib }} GiB free. {{ vm_name }} could write {{ unwritten_gib }} GiB more on a disk of
+              {{ disk_gib }} GiB, which leaves the {{ pool_reserve_gib }} GiB in reserve.
           when: disk_must_grow | bool
 
     # The reads in here are included, not imported: an imported task that is skipped still
@@ -249,10 +277,23 @@
           Run this again: it goes on from here.
       block:
         # The digest makes Proxmox refuse when the VM's settings changed after the checks read them.
+        # flock ends with 75 when provision holds the lock, and qm has then not started.
         - name: Grow the Proxmox disk
           ansible.builtin.command: >-
+            flock --nonblock --conflict-exit-code 75 {{ disk_lock_file }}
             qm disk resize {{ vm_id }} scsi0 {{ disk_gib }}G --digest {{ (vm_config.stdout | from_json).digest }}
-          changed_when: true
+          register: grow_disk
+          failed_when: grow_disk.rc not in [0, 75]
+          changed_when: grow_disk.rc == 0
+          when: disk_must_grow | bool
+
+        - name: Require that provision was not at work
+          ansible.builtin.assert:
+            that: grow_disk.rc == 0
+            fail_msg: >-
+              provision is at work on {{ vm_name }}, with a plan that holds the size the disk has now. Wait until it ends, then
+              run this again. Nothing was changed.
+            quiet: true
           when: disk_must_grow | bool
 
         # The guest hears of the new size from QEMU by itself. The rescan covers one that did not,
@@ -275,23 +316,40 @@
             quiet: true
 
         - name: Grow the root partition
-          ansible.builtin.command: "{{ guest_exec_slow }} growpart /dev/{{ system_disk.name }} {{ root_partition.partn }}"
+          ansible.builtin.command: "{{ guest_change }} growpart /dev/{{ system_disk.name }} {{ root_partition.partn }}"
           register: growpart
           failed_when: false
           changed_when: true
           when: partition_is_short | bool
 
+        # Without an exit code the command can still be at work, even when qm failed: the guest
+        # agent can miss a question while the disk is busy.
+        - name: Require that growpart ended well
+          ansible.builtin.assert:
+            that: growpart is skipped or (growpart.rc == 0 and (growpart.stdout | from_json).exitcode | default(1) == 0)
+            fail_msg: >-
+              growpart failed, or did not say that it ended: {{ growpart.stdout | default('') }} {{ growpart.stderr | default('') }}
+              {{ change_so_far }}
+            quiet: true
+
         # On a filesystem that already fills its partition resize2fs changes nothing.
         - name: Grow the root filesystem
-          ansible.builtin.command: "{{ guest_exec_slow }} resize2fs /dev/{{ root_partition.name }}"
+          ansible.builtin.command: "{{ guest_change }} resize2fs /dev/{{ root_partition.name }}"
           register: resize2fs
           failed_when: false
           changed_when: "'Nothing to do!' not in resize2fs.stdout"
 
+        - name: Require that resize2fs ended well
+          ansible.builtin.assert:
+            that: resize2fs.rc == 0 and (resize2fs.stdout | from_json).exitcode | default(1) == 0
+            fail_msg: >-
+              resize2fs failed, or did not say that it ended: {{ resize2fs.stdout }} {{ resize2fs.stderr }}
+              {{ change_so_far }}
+            quiet: true
+
         - name: Read the system disk after
           ansible.builtin.include_tasks: tasks/read-system-disk.yml
 
-        # Judges the two steps above by what they left, and passes on what they said.
         - name: Require the declared size in every layer
           ansible.builtin.assert:
             that:
