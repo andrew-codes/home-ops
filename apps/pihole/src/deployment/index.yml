@@ -55,6 +55,9 @@
       follow_redirects: none
 
   vars:
+    # Without it Ansible writes each task to a file on the host before it runs it,
+    # and the sign-in has the web password in it.
+    ansible_pipelining: true
     # Run Pi-hole's installer again on a host that already has Pi-hole. Off by
     # default, and off in deploy.ts: a reinstall can fail and leave the host
     # without DNS. Use it by hand, on one host: `ansible-playbook -e
@@ -99,9 +102,9 @@
     # comes every 30 seconds, so together they are longer than that.
     pihole_ftl_round_seconds: 2
     pihole_ftl_max_rounds: 20
-    # A public domain with no records for made-up names, and how often to ask a
-    # Pi-hole for such a name before the next one starts. A try that gets no answer
-    # takes 2 seconds.
+    # A public domain with DNSSEC and no records for made-up names, and how often to
+    # ask a Pi-hole for such a name before the next one starts. A try that gets no
+    # answer takes 2 seconds.
     pihole_dns_check_domain: example.com
     pihole_dns_check_tries: 30
     pihole_dns_check_seconds: 2
@@ -446,15 +449,17 @@
         # Only an upstream's answer counts. Pi-hole answers a known name from its
         # cache, also when no upstream works, and a blocked one with an address. So
         # this asks for a name nobody asked for before. It does not exist, and the
-        # upstream says so with the domain's SOA record, which an answer that
-        # Pi-hole makes itself does not have. Not in check mode: a reset Pi-hole has
-        # no upstream until a run writes one.
+        # upstream says so with the domain's SOA record and its DNSSEC signature.
+        # Pi-hole can send an SOA record of its own (a custom auth-zone line), but it
+        # cannot sign one. Not in check mode: a reset Pi-hole has no upstream until a
+        # run writes one.
         - name: Check that Pi-hole gets answers from an upstream DNS server
           ansible.builtin.command:
             argv:
               - dig
               - +noall
               - +authority
+              - +dnssec
               - +time=2
               - +tries=1
               - "-p"
@@ -464,7 +469,7 @@
               - A
           when: not ansible_check_mode
           register: pihole_dns_answer
-          until: pihole_dns_answer.stdout | default('') is search('\\sIN\\s+SOA\\s')
+          until: pihole_dns_answer.stdout | default('') is search('\\sIN\\s+RRSIG\\s+SOA\\s')
           retries: "{{ pihole_dns_check_tries }}"
           delay: "{{ pihole_dns_check_seconds }}"
           changed_when: false

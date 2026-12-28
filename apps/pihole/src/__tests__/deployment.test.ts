@@ -56,9 +56,9 @@ type Options = {
   webRedirects?: boolean
   // `pihole setpassword` exits 0 and changes nothing
   passwordDropped?: boolean
-  // Pi-hole answers DNS without an upstream: from its cache, or with the address
-  // it gives for a blocked name
-  dnsWithoutUpstream?: "cached" | "blocked"
+  // Pi-hole answers DNS without an upstream: from its cache, with the address it
+  // gives for a blocked name, or as the authority for the name's domain
+  dnsWithoutUpstream?: "cached" | "blocked" | "authoritative"
   // extra vars of the caller
   vars?: Record<string, unknown>
 }
@@ -111,11 +111,38 @@ const customLines = [
   "dhcp-option=3,192.168.1.1",
 ]
 
+// What pihole.toml has besides the settings this play reads from it.
+const storedSecrets = [
+  "$BALLOON-SHA256$v=1$s=1024,t=32$b3RoZXItc2FsdA==$b3RoZXItaGFzaC1vZi1hLXBhc3N3b3Jk",
+  "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+]
+
+// pihole.toml in the form pihole-FTL v6.9.1 writes it: only the headers of the top
+// tables are not indented.
+const piholeToml = (dnsmasqLines: string[]) => `[webserver]
+  threads = 50
+
+  [webserver.api]
+    pwhash = "${storedSecrets[0]}"
+    totp_secret = "${storedSecrets[1]}"
+
+[misc]
+  privacylevel = 0
+  dnsmasq_lines = ${JSON.stringify(dnsmasqLines)}
+
+  [misc.check]
+    load = true
+
+[debug]
+  all = false
+`
+
 // What listens during every run, like pihole-FTL: a DNS port, and a web port for
 // each host with the parts of Pi-hole's API the play uses. The file named after
 // a web port holds the folder of the host it belongs to. The answers follow
 // Pi-hole's src/api/auth.c: with no web password any password gets a 200 and no
-// session. A web request on the DNS port is one that left the Pi-hole, through a
+// session. It says so when the password of a sign-in is in one of the files that
+// Ansible has on the host at that moment. A web request on the DNS port is one that left the Pi-hole, through a
 // proxy or a redirect, and goes to the file `strays`.
 let listenerDir: string
 let dnsPort: number
@@ -189,6 +216,9 @@ class Api(http.server.BaseHTTPRequestHandler):
         options = json.loads((host / "state/api.json").read_text())
         logins = (host / "calls.log").read_text().splitlines().count("api login")
         given = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        files = [f for f in (host / "task-files/host").rglob("*") if f.is_file()]
+        if any(given["password"] in f.read_text() for f in files):
+            self.host("api login: the password is in a file")
         saved = host / "state/web-password"
         password = saved.read_text() if saved.exists() else None
         if logins <= options.get("ftlNotReady", 0):
@@ -306,18 +336,27 @@ const makeHost = (options: Options, number = 0): Host => {
 
   // Prints what a real Pi-hole v6.9.1 made dig print, for example.com, which a
   // Pi-hole can know already, and for any other name in it, which has no records.
-  const digPrints = (answer: string, authority: string) =>
-    `case "$*" in *+short*) echo "${answer}" ;; *) echo "${authority}" ;; esac`
+  const digPrints = (answer: string, authority: string, signature = "") =>
+    `case "$*" in *+short*) echo "${answer}" ;; *) echo "${authority}" ;; esac
+    case "$*" in *+dnssec*) echo "${signature}" ;; esac`
   const noUpstream = 'echo ";; no servers could be reached"; exit 9'
   const soa =
     "example.com. 1800 IN SOA elliott.ns.cloudflare.com. dns.cloudflare.com. 2422151317 10000 2400 604800 1800"
+  const signature =
+    "example.com. 1800 IN RRSIG SOA 13 2 1800 20261229151652 20261227131652 34505 example.com. Ql7eftoMi4mVn9x7n3AmCbrY9Df6SLU9kC+6jEHmL94XEe/LDcd0+5aA JtA9aYNGv6tdVbbiGRp4IJQ9fIqwmw=="
+  const ownSoa =
+    "example.com. 600 IN SOA ns.home.lan. hostmaster.ns.home.lan. 1798467514 1200 180 1209600 600"
   const known = digPrints("104.20.23.154", "")
   const digs = {
-    forwarded: { known, unknown: digPrints("", soa) },
+    forwarded: { known, unknown: digPrints("", soa, signature) },
     cached: { known, unknown: noUpstream },
     blocked: {
       known: digPrints("0.0.0.0", ""),
       unknown: digPrints("0.0.0.0", ""),
+    },
+    authoritative: {
+      known: digPrints("", ownSoa),
+      unknown: digPrints("", ownSoa),
     },
   }[options.dnsWithoutUpstream ?? "forwarded"]
   write(
@@ -351,11 +390,12 @@ exit 0
   // the real one it only sets leaf keys: Pi-hole v6 has dns.domain.name, and
   // dns.domain is the table that holds it. Reading a table prints one
   // "key = value" line per setting in it; setting one fails. A list is written as
-  // JSON and printed as `[ a, b ]`, without the quotes. pihole.toml has only the
-  // custom dnsmasq lines in it, the one setting the play reads from there.
+  // JSON and printed as `[ a, b ]`, without the quotes. In pihole.toml it changes
+  // only the custom dnsmasq lines, the one setting the play reads from there.
   write(
     path.join(commands, "pihole-FTL"),
     `echo "pihole-FTL $*" >> '${log}'
+toml='${configDir}/pihole.toml'
 ${
   options.usedCodes === undefined
     ? `[ "$1" != --totp ] || echo 0`
@@ -370,7 +410,10 @@ if [ $# -ge 3 ]; then
   grep -v "^$key=" '${state}/settings' > '${state}/settings.new'
   echo "$key=$printed" >> '${state}/settings.new'
   mv '${state}/settings.new' '${state}/settings'
-  [ "$key" != misc.dnsmasq_lines ] || printf '[misc]\\ndnsmasq_lines = %s\\n' "$3" > '${configDir}/pihole.toml'
+  if [ "$key" = misc.dnsmasq_lines ]; then
+    { sed '/^  dnsmasq_lines = /,$d' "$toml"; printf '  dnsmasq_lines = %s\\n' "$3"; sed '1,/^  dnsmasq_lines = /d' "$toml"; } > "$toml.new"
+    mv "$toml.new" "$toml"
+  fi
 elif grep -q "^$key=" '${state}/settings'; then
   value=$(grep "^$key=" '${state}/settings' | cut -d= -f2-)
   ${options.ftlPrintsPairs ? `echo "$key = $value"` : `echo "$value"`}
@@ -410,6 +453,8 @@ fi
     path.join(state, "settings.first"),
   )
 
+  fs.writeFileSync(path.join(commands, "pihole.toml"), piholeToml(lines))
+
   const install = (...names: string[]) =>
     names.forEach((n) =>
       fs.copyFileSync(path.join(commands, n), path.join(bin, n)),
@@ -417,9 +462,9 @@ fi
   const ftl = options.ftl ?? { active: true, enabled: true }
   if (options.host === "installed") {
     install("pihole", "pihole-FTL")
-    fs.writeFileSync(
+    fs.copyFileSync(
+      path.join(commands, "pihole.toml"),
       path.join(configDir, "pihole.toml"),
-      `[misc]\ndnsmasq_lines = ${JSON.stringify(lines)}\n`,
     )
     if (options.leftoverSetupVars)
       fs.writeFileSync(
@@ -485,7 +530,7 @@ ${options.failing === "sqlite3" ? 'echo "database is locked" >&2; exit 1' : `cas
             }),
         ),
         dnsmasqLines: JSON.parse(
-          /^dnsmasq_lines = (.*)$/m.exec(
+          /^  dnsmasq_lines = (.*)$/m.exec(
             readIfThere(path.join(configDir, "pihole.toml")) ?? "",
           )?.[1] ?? "[]",
         ),
@@ -519,7 +564,8 @@ const makeInstaller = (dir: string, options: Options): string => {
 echo "basic-install.sh $* skip=\${PIHOLE_SKIP_OS_CHECK:-unset}" >> '${dir}/calls.log'
 ${options.failing === "install" ? 'echo "Error: Unable to install Pi-hole dependency package." >&2; exit 1' : ""}
 cp '${commands}/pihole' '${commands}/pihole-FTL' '${bin}/'
-touch '${state}/active' '${state}/enabled' '${dir}/etc-pihole/pihole.toml'
+touch '${state}/active' '${state}/enabled'
+[ -e '${dir}/etc-pihole/pihole.toml' ] || cp '${commands}/pihole.toml' '${dir}/etc-pihole/'
 mkdir -p '${dir}/etc-pihole/migration_backup_v6'
 [ ! -e '${dir}/etc-pihole/setupVars.conf' ] || mv '${dir}/etc-pihole/setupVars.conf' '${dir}/etc-pihole/migration_backup_v6/'
 `,
@@ -604,7 +650,11 @@ const runHosts = (
         hosts: Object.fromEntries(
           hosts.map((h, i) => [
             `host-${i}`,
-            { test_dir: h.dir, test_web_port: h.webPort },
+            {
+              test_dir: h.dir,
+              test_web_port: h.webPort,
+              ansible_remote_tmp: path.join(h.dir, "task-files/host"),
+            },
           ]),
         ),
       },
@@ -652,9 +702,12 @@ const runHosts = (
         ...process.env,
         PIHOLE_TEST_REAL_GIT: realGit,
         ANSIBLE_NOCOLOR: "1",
-        ANSIBLE_PIPELINING: "1",
+        // Ansible's default, which the household's runs have too.
+        ANSIBLE_PIPELINING: "0",
         ANSIBLE_HOME: path.join(dir, "ansible-home"),
         ANSIBLE_LOCAL_TEMP: path.join(dir, "tmp"),
+        // for the tasks a host leaves to this computer
+        ANSIBLE_REMOTE_TEMP: path.join(dir, "task-files/here"),
         ...env,
       },
     },
@@ -1152,6 +1205,40 @@ describe("a Pi-hole that lost any of its settings", () => {
     },
   )
 
+  // The review of this deploy: without pipelining Ansible puts a task with all it
+  // is given in a file on the host, and for the sign-in that is the web password.
+  it("signs in without putting the web password in a file on the host", () => {
+    const result = runSettings({ webPassword: "hunter2" })
+
+    expect(result.status).toBe(0)
+    expect(result.calls.filter((c) => c.startsWith("api login"))).toEqual([
+      "api login",
+    ])
+  })
+
+  // The review of this deploy: only the custom lines are needed from pihole.toml.
+  // Here Ansible keeps the file with all that a task is given.
+  it("gives no task the password hash and the second factor of a Pi-hole", () => {
+    const host = makeHost({ host: "installed", dnsmasqLines: customLines })
+    const run = runHosts(
+      settingsPlay(),
+      [host],
+      {},
+      { env: { ANSIBLE_KEEP_REMOTE_FILES: "1" } },
+    )
+    const kept = path.join(host.dir, "task-files")
+    const given = fs
+      .readdirSync(kept, { recursive: true, encoding: "utf8" })
+      .map((file) => path.join(kept, file))
+      .filter((file) => fs.statSync(file).isFile())
+      .map((file) => fs.readFileSync(file, "utf8"))
+      .join("\n")
+
+    expect(run.status).toBe(0)
+    expect(given).toContain(customLines[0])
+    storedSecrets.forEach((secret) => expect(given).not.toContain(secret))
+  })
+
   it.each([
     [
       "Pi-hole never keeps it",
@@ -1270,7 +1357,7 @@ describe("two Pi-holes", () => {
   })
 
   // The review of this deploy: such an answer does not show that DNS works.
-  it.each(["cached", "blocked"] as const)(
+  it.each(["cached", "blocked", "authoritative"] as const)(
     "leaves the second alone when the first has only %s answers",
     (dnsWithoutUpstream) => {
       const { status, output, hosts } = deployBoth({ dnsWithoutUpstream })
