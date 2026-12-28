@@ -39,6 +39,47 @@ spec:
         tag: 0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
       storageClassEnabled: false
       ignoreUnfixed: false
+      # Trivy Operator 0.37.0 stores Unknown when neither the package's own source nor NVD rated a
+      # finding (aquasecurity/trivy-operator#3022). With this order Trivy names the first source that
+      # did, so the operator stores that rating. The list must name every source the pinned Trivy knows
+      # (apps/alerting/scripts/test-trivy-severity-sources.sh). Remove it once a release fixes the issue.
+      configFile:
+        vulnerability:
+          severity-source:
+            - ghsa
+            - nvd
+            - redhat
+            - redhat-oval
+            - debian
+            - ubuntu
+            - alpine
+            - amazon
+            - oracle-oval
+            - suse-cvrf
+            - photon
+            - arch-linux
+            - alma
+            - rocky
+            - cbl-mariner
+            - azure
+            - ruby-advisory-db
+            - php-security-advisories
+            - nodejs-security-wg
+            - glad
+            - aqua
+            - osv
+            - k8s
+            - wolfi
+            - chainguard
+            - bitnami
+            - govulndb
+            - julia
+            - bottlerocket
+            - echo
+            - echo-osv
+            - minimos
+            - rootio
+            - rapidfort
       ignoreFileName: .trivyignore.yaml
       ignoreFile:
         vulnerabilities: []
