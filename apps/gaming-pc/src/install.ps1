@@ -2,8 +2,8 @@
 # Automatically elevates to administrator if needed
 #
 # It registers the scripts beside it and never downloads a release. The deploy
-# runs it straight after copying src/ here and runs more of these scripts
-# after it, so a release copied over them would replace what is being deployed.
+# runs it through switch-scripts.ps1 and runs more of these scripts after it, so
+# a release copied over them would replace what is being deployed.
 # Installing the latest release is update-self.ps1's job, each night.
 
 $TaskName = "Update-Gaming-PC"
@@ -24,12 +24,12 @@ if (-not $isAdmin) {
     exit 0
 }
 
-# The first midnight more than 6 hours after the registration, because the deploy
-# runs these scripts for a while after it registers the task, and the self-update
-# would replace them. Never a midnight that has passed: Windows can count that
-# start as missed, and StartWhenAvailable then runs it minutes later.
+# The midnight after next, so more than 24 hours on the clock. The deploy runs these
+# scripts for a while after it registers the task, and the self-update would replace
+# them. Never a midnight that has passed: Windows can count that start as missed,
+# and StartWhenAvailable then runs it minutes later.
 function Get-FirstSelfUpdateStart([datetime]$RegisteredAt) {
-    return $RegisteredAt.AddHours(6).Date.AddDays(1)
+    return $RegisteredAt.Date.AddDays(2)
 }
 
 # Remove existing task if it exists

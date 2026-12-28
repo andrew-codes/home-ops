@@ -945,13 +945,12 @@
         scope: user
         state: present
 
-    # The self-update copies the latest release over developer/tools. If the PC was
-    # off at midnight, Windows starts the missed run about 10 minutes after the PC
-    # starts, which can be in the middle of this deploy. So the task goes before the
-    # scripts it runs do, and install.ps1 registers it again once they are back.
-    - name: Remove the nightly self-update until its scripts are back
-      community.windows.win_scheduled_task:
-        name: Update-Gaming-PC
+    # Not straight into developer/tools: a copy that fails here has changed no script
+    # yet, and the nightly self-update can be writing to that folder. win_copy never
+    # deletes a file, so what an earlier deploy staged goes first.
+    - name: Clear the staging folder
+      win_file:
+        path: C:\Users\{{ user }}\developer\tools-staged
         state: absent
       become: yes
       become_method: runas
@@ -959,36 +958,10 @@
         ansible_become_user: "{{ ansible_user }}"
         ansible_become_password: "{{ windows_password }}"
 
-    # win_copy compares checksums, so it replaces every changed file, but it never
-    # deletes one. Emptying the directory first removes scripts that src/ no
-    # longer has, so the later steps can only find this checkout's.
-    #
-    # `dxl` is the one entry kept: src/dxl.ps1 owns that folder (it installs
-    # and version-checks DXL there), and DXL runs from it all day, so its exe
-    # is locked and deleting it fails the deploy. Nothing in ../src/ writes
-    # into dxl, so keeping it leaves DXL running and untouched, and run.ps1
-    # below still updates it through Update-DXL when a new release is out.
-    - name: Empty developer/tools before copying fresh (keeping dxl)
-      ansible.windows.win_powershell:
-        script: |
-          $ErrorActionPreference = 'Stop'
-          $tools = 'C:\Users\{{ user }}\developer\tools'
-          $stale = @(Get-ChildItem -LiteralPath $tools -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -ne 'dxl' })
-          $Ansible.Changed = $stale.Count -gt 0
-          if (-not $Ansible.CheckMode) {
-            $stale | Remove-Item -Recurse -Force
-          }
-      become: yes
-      become_method: runas
-      vars:
-        ansible_become_user: "{{ ansible_user }}"
-        ansible_become_password: "{{ windows_password }}"
-
-    - name: Copy scripts to developer/tools
+    - name: Copy scripts to the staging folder
       ansible.windows.win_copy:
         src: ../src/
-        dest: C:\Users\{{ user }}\developer\tools\
+        dest: C:\Users\{{ user }}\developer\tools-staged\
       become: yes
       become_method: runas
       vars:
@@ -996,19 +969,20 @@
         ansible_become_password: "{{ windows_password }}"
         ansible_remote_tmp: 'C:\tmp'
 
-    # Straight after the copy, so a deploy that stops at a later step still leaves the
-    # nightly self-update registered. Its first start is more than 6 hours away.
-    - name: Run install.ps1
+    # Waits up to 30 minutes for a nightly self-update that is running, then stops the
+    # deploy with nothing changed. It keeps dxl, whose exe is locked while DXL runs, and
+    # gsync.exe below. It also runs install.ps1, so a deploy that stops at a later step
+    # still leaves the nightly self-update registered. See
+    # README.md#deploying-src-scripts-to-the-machine.
+    - name: Switch developer/tools to this checkout's scripts
       win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\install.ps1"
+        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools-staged\switch-scripts.ps1" -Tools "C:\Users\{{ user }}\developer\tools"
       become: yes
       become_method: runas
       vars:
         ansible_become_user: "{{ ansible_user }}"
         ansible_become_password: "{{ windows_password }}"
 
-    # Downloaded after "Empty developer/tools" above, which would delete
-    # anything fetched into that directory earlier.
     - name: Get latest gsync-toggle release info
       win_uri:
         url: https://api.github.com/repos/FrogTheFrog/gsync-toggle/releases/latest

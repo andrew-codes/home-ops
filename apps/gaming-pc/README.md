@@ -389,8 +389,8 @@ Five of those rows are not plain winget, and each for its own reason:
     SYSTEM-run task cannot reach. [`src/start-dxl.ps1`](src/start-dxl.ps1) is
     also installed for starting DXL by hand; it no-ops if DXL is already running
     and minimizes the window after launch.
-  - The deploy empties `developer\tools` before copying `src/` in, but skips
-    `dxl/`: DXL runs from there, so its exe is locked and deleting it fails the
+  - The deploy replaces the scripts in `developer\tools`, but leaves `dxl/` as it
+    is: DXL runs from there, so its exe is locked and deleting it fails the
     deploy. `dxl.ps1` owns that folder, so DXL keeps running untouched through a
     deploy and still updates through `Update-DXL` when a release is newer.
 
@@ -785,8 +785,8 @@ Where things live: `C:\Program Files\windows_exporter`, `C:\Program Files\OhmGra
 the FPS and drive health scripts, the textfile directory and `fps-exporter.log`). The monitoring directory is locked to
 administrators, because a SYSTEM task runs the scripts in it and windows_exporter
 reads its textfile directory. The scripts are copied there out of
-`developer\tools` because the deploy empties and refills that directory (every entry
-except `dxl`, which stays untouched).
+`developer\tools` because the deploy deletes everything there that is not from `src/`,
+except `dxl` and `gsync.exe`.
 
 ### Drive health
 
@@ -1187,27 +1187,35 @@ which no script can do. Neither delivers one-command setup on a fresh machine.
 
 A deploy runs the scripts from the checkout you start it from, so a merged fix in
 `src/` takes effect on the next deploy. The deploy never downloads this app's
-[release](#the-publish-target). Four tasks in `scripts/deploy.yml` make that so, in
-this order:
+[release](#the-publish-target). These tasks in `scripts/deploy.yml` make that so:
 
-1. **`Remove the nightly self-update until its scripts are back`** removes the
-   `Update-Gaming-PC` scheduled task. If the PC was off at midnight, Windows starts that
-   task's missed run about 10 minutes after the PC starts. A run in the middle of a
-   deploy would copy the latest release over the scripts that the later steps use.
-2. **`Empty developer/tools before copying fresh (keeping dxl)`** clears
-   `C:\Users\<user>\developer\tools\`. `win_copy` replaces a file whose checksum
-   changed, but it never deletes one, so this removes scripts that `src/` no longer
-   has.
-3. **`Copy scripts to developer/tools`** copies `src/` there.
-4. **`Run install.ps1`** registers the `Update-Gaming-PC` and `Start-DXL` scheduled
-   tasks, and leaves the copied scripts as they are. It runs straight after the copy, so
-   a deploy that stops at a later step still leaves the nightly task registered.
+1. **`Clear the staging folder`** and **`Copy scripts to the staging folder`** copy
+   `src/` to `C:\Users\<user>\developer\tools-staged\`. If the copy fails, no script in
+   use has changed.
+2. **`Switch developer/tools to this checkout's scripts`** runs
+   `src/switch-scripts.ps1` from there. It does the rest on the PC, in this order:
+   1. It waits up to 30 minutes for a nightly self-update that is running. If the
+      self-update is still running after that, the deploy stops and nothing has changed.
+      The script does not stop the self-update, which can be installing a graphics driver.
+   2. It removes the `Update-Gaming-PC` scheduled task. If the PC was off at midnight,
+      Windows starts that task's missed run about 10 minutes after the PC starts. A run
+      in the middle of a deploy would copy the latest release over the scripts that the
+      later steps use.
+   3. It makes `C:\Users\<user>\developer\tools\` hold exactly the staged scripts. It
+      keeps `dxl` and `gsync.exe`, which are not from `src/`.
+   4. It runs `install.ps1`, which registers the `Update-Gaming-PC` and `Start-DXL`
+      scheduled tasks.
+
+If a step of the switch fails, the script puts the earlier scripts and scheduled tasks
+back, prints a `FAILED` line with the reason, and the deploy stops. If the PC loses power
+between the removal and the registration, which are seconds apart, the nightly task stays
+off until the next deploy registers it.
 
 Each night `Update-Gaming-PC` runs `update-self.ps1`, which copies the latest release
-over `developer\tools`. Its first start is the first midnight more than 6 hours after the
-deploy registers it, so a deploy that crosses midnight keeps its own scripts to the end.
-A deploy after 6 PM skips that night. The deploy already ran the same `run.ps1`, so the
-skipped night loses no driver or DXL update.
+over `developer\tools`. Its first start is the midnight after next, more than 24 hours
+on the clock after the deploy registers it. Each deploy therefore skips one nightly run.
+The deploy already ran the same `run.ps1`, so the skipped night loses no driver or DXL
+update. A deploy that runs for longer than that can still meet the nightly run.
 
 After a deploy from a commit that is newer than the latest release, the next nightly run
 puts the release's scripts back until the [publish](#the-publish-target) of that commit
