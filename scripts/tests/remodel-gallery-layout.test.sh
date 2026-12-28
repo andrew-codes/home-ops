@@ -11,8 +11,8 @@
 #
 #   scripts/tests/remodel-gallery-layout.test.sh
 #
-# Requires python3, docker, curl, node and Chrome (skips when one of the last four is missing or
-# the daemon is down).
+# Requires python3, docker, curl, node and Chrome. When one of the last four is missing or the
+# daemon is down, the test is skipped, or fails when CI is nonempty.
 # GALLERY_SITE names another copy of the page to test, such as an older version.
 
 set -uo pipefail
@@ -25,7 +25,15 @@ IMAGE="${CADDY_IMAGE:-caddy:2.11.9-alpine}"
 WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 NAME="gallery-layout-test-$$"
 
-skip() { echo "SKIP  remodel-gallery-layout tests: $1"; exit 0; }
+skip() {
+  # GitHub's runners set CI. A skip there would hide in a passing check, and nothing else tests the layout.
+  if [ -n "${CI:-}" ]; then
+    echo "FAIL  remodel-gallery-layout tests: $1" >&2
+    exit 1
+  fi
+  echo "SKIP  remodel-gallery-layout tests: $1"
+  exit 0
+}
 for t in docker curl node; do
   command -v "$t" >/dev/null 2>&1 || skip "$t is not installed"
 done
