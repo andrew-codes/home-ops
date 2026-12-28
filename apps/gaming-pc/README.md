@@ -1320,7 +1320,8 @@ A nightly run of this version deletes each of the two scripts that no task runs 
 looks for them too, and skips that night if one runs. If `Start-DXL` still has the earlier
 script, the nightly run then finishes that change, before it downloads the release:
 
-1. It makes `Start-DXL` run `launch-dxl.ps1`, and leaves everything else in that task as it is.
+1. It makes the action of `Start-DXL` that runs `start-dxl.ps1` run `launch-dxl.ps1`, and leaves
+   everything else in that task as it is, also another action that only names `start-dxl.ps1`.
 2. It deletes `start-dxl.ps1` and looks for it again. From then on, a start of DXL
    [waits for the lock](#how-dxl-starts-after-an-update) until the nightly run ends.
 
@@ -1328,6 +1329,10 @@ If Windows does not make the change, or `start-dxl.ps1` has started by then, the
 why and stops. It has not changed the driver, DXL or another script then, and the next night
 tries again. A sign-in at the very moment of the change can find no script. DXL then starts when
 that night has updated it, or at the next sign-in.
+
+If someone changed how that action runs `start-dxl.ps1`, the nightly run cannot tell what to
+change. It then leaves the task as it is, logs that, and stops in the same way every night until
+you run the deploy, which registers the task again.
 
 A release from before the lock still has the two scripts. The nightly run installs them as
 `update-self.ps1.retired` and `start-dxl.ps1.retired`, so an earlier start never finds them

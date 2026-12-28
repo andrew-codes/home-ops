@@ -15,12 +15,13 @@ try {
     # A deploy that stopped between the two tasks leaves Start-DXL with the script that takes no lock. A sign-in could then
     # start DXL while run.ps1 replaces it. The rest of the task stays, because SYSTEM does not know who signs in here. The
     # next deploy sets it.
-    $earlier = Join-Path $PSScriptRoot $EarlierScripts['Start-DXL']
-    $task = Get-TaskIfRegistered 'Start-DXL'
-    $actions = @($task.Actions)
-    $old = @($actions | Where-Object { "$($_.Arguments)".Contains($earlier, 'OrdinalIgnoreCase') })
-    if ($old) {
-        foreach ($action in $old) { $action.Arguments = $action.Arguments.Replace($earlier, (Join-Path $PSScriptRoot 'launch-dxl.ps1'), 'OrdinalIgnoreCase') }
+    $task = Get-EarlierTask $PSScriptRoot 'Start-DXL'
+    if ($task) {
+        $earlier = Join-Path $PSScriptRoot $EarlierScripts['Start-DXL']
+        $actions = @($task.Actions)
+        $old = @(Get-ScriptAction $actions $earlier)
+        if (-not $old) { throw "Start-DXL names $earlier, but not in the way a deploy sets it, so that task, the driver and DXL were left alone. Run the deploy, which sets the task again." }
+        foreach ($action in $old) { $action.Arguments = $action.Arguments.Replace($earlier, (Join-Path $PSScriptRoot $CurrentScripts['Start-DXL']), 'OrdinalIgnoreCase') }
         $task.Actions = $actions
         Register-ScheduledTask -TaskName 'Start-DXL' -InputObject $task -Force -ErrorAction Stop | Out-Null
         # It reads the task again, and keeps a script that the task still runs.

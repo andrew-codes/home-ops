@@ -30,13 +30,29 @@ function Get-TaskIfRegistered([string]$Name) {
 
 # What these two tasks run in an earlier version. Those scripts take no lock, and nothing of this version runs them.
 $EarlierScripts = [ordered]@{ 'Update-Gaming-PC' = 'update-self.ps1'; 'Start-DXL' = 'start-dxl.ps1' }
+# What they run in this version.
+$CurrentScripts = @{ 'Update-Gaming-PC' = 'nightly-update.ps1'; 'Start-DXL' = 'launch-dxl.ps1' }
+
+# The actions that run a script, in the one form in which every version registers it. Any other action can name the script
+# for another reason, such as to check that file.
+function Get-ScriptAction($Actions, [string]$Script) {
+    $Actions | Where-Object { $_.Execute -eq 'pwsh.exe' -and $_.Arguments -eq "-NoProfile -ExecutionPolicy Bypass -File `"$Script`"" }
+}
+
+# Gives the task while it still needs its script of an earlier version. An action that runs that script in another form
+# counts too, unless one runs the script of this version.
+function Get-EarlierTask([string]$Tools, [string]$Name) {
+    $task = Get-TaskIfRegistered $Name
+    $names = "$($task.Actions.Arguments)".Contains((Join-Path $Tools $EarlierScripts[$Name]), 'OrdinalIgnoreCase')
+    if ($names -and -not (Get-ScriptAction $task.Actions (Join-Path $Tools $CurrentScripts[$Name]))) { $task }
+}
 
 # Holding the lock is not enough while one of them runs, so whoever holds it looks for them before a change.
 function Assert-NoEarlierUpdate([string]$Tools) {
     $scripts = @($EarlierScripts.Values | ForEach-Object { Join-Path $Tools $_ })
-    $running = @(Get-TaskIfRegistered 'Update-Gaming-PC' |
-            Where-Object { $_.State -in 'Running', 'Queued' -and "$($_.Actions.Arguments)".Contains($scripts[0], 'OrdinalIgnoreCase') })
-    # One of those scripts, or the driver setup that the first one started.
+    $running = @(Get-EarlierTask $Tools 'Update-Gaming-PC' | Where-Object { $_.State -in 'Running', 'Queued' })
+    # One of those scripts, or the driver setup that the first one started. A command that only names one of them counts
+    # too: that stops one update, and a start that this does not see would run beside the change.
     $running += Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
         $line = "$($_.CommandLine)"
         ($scripts | Where-Object { $line.Contains($_, 'OrdinalIgnoreCase') }) -or "$($_.ExecutablePath)".StartsWith((Join-Path $Tools 'Temp'), 'OrdinalIgnoreCase')
@@ -52,8 +68,7 @@ function Assert-NoEarlierUpdate([string]$Tools) {
 function Remove-EarlierUpdate([string]$Tools) {
     foreach ($earlier in $EarlierScripts.GetEnumerator()) {
         $script = Join-Path $Tools $earlier.Value
-        $runs = "$((Get-TaskIfRegistered $earlier.Key).Actions.Arguments)".Contains($script, 'OrdinalIgnoreCase')
-        if (-not $runs -and (Test-Path -LiteralPath $script)) { Remove-Item -LiteralPath $script -Force -ErrorAction Stop; $earlier.Value }
+        if (-not (Get-EarlierTask $Tools $earlier.Key) -and (Test-Path -LiteralPath $script)) { Remove-Item -LiteralPath $script -Force -ErrorAction Stop; $earlier.Value }
     }
     Assert-NoEarlierUpdate $Tools
 }

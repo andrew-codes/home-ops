@@ -213,7 +213,7 @@ function Get-FakeTask([string]$TaskName) {
     $task = $global:FakeTasks[$TaskName]
     $state = if ($TaskName -ne 'Update-Gaming-PC') { 'Ready' }
     # A nightly task of this version that runs too waits for the lock.
-    elseif ("$($task.Actions.Arguments)" -notmatch 'update-self') { 'Running' }
+    elseif ("$($task.Actions.Arguments)" -match 'nightly-update') { 'Running' }
     else { switch ($global:FakeEarlier) { 'waits' { 'Queued' } 'begun' { 'Running' } default { 'Ready' } } }
     # A task outside the root has its folder in the key. Like Windows, this gives a copy, so a change to an action is only
     # one to the task when the task is registered with it.
