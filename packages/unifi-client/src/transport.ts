@@ -1,5 +1,5 @@
 import https from "node:https"
-import { buffer } from "node:stream/consumers"
+import { text } from "node:stream/consumers"
 import tls from "node:tls"
 
 interface HttpRequest {
@@ -127,17 +127,21 @@ const createHttpsTransport = (options: HttpsTransportOptions): Transport => {
         (res) => {
           // An answer whose connection closes part way never emits "end", and
           // the request reports no error. Reading it as a whole rejects then.
-          buffer(res).then(
+          text(res.setEncoding("utf8")).then(
             (body) =>
               resolve({
                 status: res.statusCode ?? 0,
                 headers: res.headers,
-                body: body.toString("utf8"),
+                body,
               }),
             (cause) =>
               reject(
                 new Error(
-                  `The connection closed before the whole answer (HTTP ${res.statusCode}) arrived. A write may have taken effect all the same.`,
+                  `The connection closed before the whole answer (HTTP ${res.statusCode}) arrived.${
+                    request.method === "GET"
+                      ? ""
+                      : " A write may have taken effect all the same."
+                  }`,
                   { cause },
                 ),
               ),

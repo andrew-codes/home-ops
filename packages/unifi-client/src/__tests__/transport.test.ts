@@ -6,7 +6,6 @@ import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { json } from "node:stream/consumers"
-import tls from "node:tls"
 import { createNetwork, listNetworks } from "../network"
 import { UnifiSession } from "../session"
 import { createHttpsTransport } from "../transport"
@@ -91,8 +90,9 @@ const get = (fingerprintPin?: string, onCertificate?: (f: string) => void) =>
   })({ method: "GET", path: "/", headers: {} })
 
 // Intent (the review of the first storage apply, and the ruling that no login goes to an
-// unrecognised router): a request is sent only when the certificate matches the pin, a
-// malformed pin never turns that check off, and a silent router does not hang the run.
+// unrecognised router): with a pin set, a request is sent only to the certificate that
+// matches it. A malformed pin never turns that check off, a request without a pin reports
+// the certificate it met, and a silent router does not hang the run.
 describe("createHttpsTransport with a self-signed certificate", () => {
   it("connects when the pin matches and reports the certificate", async () => {
     const seen: string[] = []
@@ -171,6 +171,26 @@ describe("an answer cut off by a closed connection", () => {
     ])
   })
 
+  it.each([
+    ["GET", /arrived\.$/],
+    ["POST", /arrived\. A write may have taken effect all the same\.$/],
+    ["PUT", /arrived\. A write may have taken effect all the same\.$/],
+    ["DELETE", /arrived\. A write may have taken effect all the same\.$/],
+  ])(
+    "says of a cut-off %s whether a write may have taken effect",
+    async (method, message) => {
+      const controller = https.createServer({ key, cert }, (_req, res) => {
+        res.writeHead(200, { "Content-Length": 30 })
+        res.write('{"meta":', () => res.socket?.end())
+      })
+      const transport = await transportTo(controller)
+
+      await expect(
+        transport({ method, path: "/", headers: {} }),
+      ).rejects.toThrow(message)
+    },
+  )
+
   const body = '{"meta":{"rc":"ok"},"data":[]}'
   it.each([
     ["a length", `Content-Length: 30\r\n\r\n${body}`],
@@ -182,12 +202,13 @@ describe("an answer cut off by a closed connection", () => {
     "settles an answer sent with %s wherever it is cut off, and resolves only the whole one",
     async (_framing, rest) => {
       const answer = `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n${rest}`
-      const controller = tls.createServer({ key, cert }, (socket) => {
-        socket.on("error", () => undefined)
-        socket.once("data", (request) => {
-          const [, sent] = /^GET \/(\d+) /.exec(request.toString()) ?? []
-          socket.end(answer.slice(0, Number(sent)))
-        })
+      const controller = https.createServer({ key, cert }, (req, res) => {
+        const [, sent] = /^\/(\d+)$/.exec(req.url ?? "") ?? []
+        if (sent === undefined) {
+          res.writeHead(400).end("no such cut")
+          return
+        }
+        req.socket.end(answer.slice(0, Number(sent)))
       })
       const transport = await transportTo(controller)
 
