@@ -107,7 +107,7 @@ spec:
               memory: 128Mi
         # Resizes captures on demand. Listens on loopback only, so Caddy is the only way in.
         - name: imgproxy
-          image: darthsim/imgproxy:v4.0.28
+          image: darthsim/imgproxy:v4.0.28@sha256:ad2742dd009b8b19d4056b0caa2299ca1f89151edb3a6a8060e2e59555470cae
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
@@ -147,8 +147,12 @@ spec:
               value: "30"
             - name: IMGPROXY_TTL
               value: "31536000"
+            # Off because both come from the source file alone: after a preset or imgproxy
+            # change, a revalidating browser would be told its old preview is still current.
             - name: IMGPROXY_USE_ETAG
-              value: "true"
+              value: "false"
+            - name: IMGPROXY_USE_LAST_MODIFIED
+              value: "false"
             - name: IMGPROXY_DEVELOPMENT_ERRORS_MODE
               value: "false"
           volumeMounts:
