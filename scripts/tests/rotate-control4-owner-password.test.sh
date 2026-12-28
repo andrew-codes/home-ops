@@ -17,7 +17,8 @@
 #   with the matching key and compare the owner password with the vault's.
 #
 # The old and new owner passwords here are fixtures the test makes up. The real
-# item is never read. The test needs kubeseal; without it the test is skipped.
+# item is never read. The test needs kubeseal; without it the test is skipped,
+# or fails when CI is nonempty.
 #
 # Run it after any change to the script:
 #
@@ -26,6 +27,11 @@
 set -uo pipefail
 
 if ! command -v kubeseal >/dev/null 2>&1; then
+  # GitHub's runners set CI. A skip there would hide in a passing check, and nothing else tests the rotation.
+  if [ -n "${CI:-}" ]; then
+    echo "FAIL  kubeseal is not installed; the rotation test seals with the real kubeseal" >&2
+    exit 1
+  fi
   echo "skip  kubeseal is not installed; the rotation test seals with the real kubeseal"
   exit 0
 fi
@@ -143,19 +149,32 @@ unrelated_edit_staged() {
 only_sealed_and_deployment_changed() {
   [ "$(git -C "$WORK/repo" show --name-only --format= HEAD | sort | tr '\n' ' ')" = "$(printf '%s\n' "$DEPLOYMENT" "$SEALED" | sort | tr '\n' ' ')" ]
 }
-# The sha256 of the owner-password ciphertext in a given file, computed by the
-# shell, not by the script under test.
+# yaml_value file key...: the string at that path, as Kubernetes reads it. The
+# script under test matches lines instead, so a value it extracts wrongly differs
+# here. The yaml package is the seal generator's own dependency.
+yaml_value() {
+  (cd "$REPO_ROOT/tools/nx-secrets-generators" && yarn node -e '
+    const [file, ...path] = process.argv.slice(1)
+    const document = require("yaml").parseDocument(require("fs").readFileSync(file, "utf8"))
+    if (document.errors.length) throw document.errors[0]
+    const value = document.getIn(path)
+    if (typeof value !== "string" || !value) throw new Error(`${file} has no string at ${path.join(" > ")}`)
+    process.stdout.write(value)' "$@")
+}
 owner_digest_of() {
-  sed -n 's/^    owner-password: //p' "$1" | tr -d '\n' | sha256sum | cut -d' ' -f1
+  yaml_value "$1" spec encryptedData owner-password | sha256sum | cut -d' ' -f1
 }
 annotation_in() {
-  awk -v key="$ANNOTATION:" '$1 == key { gsub(/"/, "", $2); print $2 }' "$1"
+  yaml_value "$1" spec template metadata annotations "$ANNOTATION"
 }
 committed_annotation_matches_new_ciphertext() {
+  local annotation new old
   git -C "$WORK/repo" show "HEAD:$SEALED" >"$WORK/committed-sealed.yaml"
   git -C "$WORK/repo" show "HEAD:$DEPLOYMENT" >"$WORK/committed-deployment.yaml"
-  [ "$(annotation_in "$WORK/committed-deployment.yaml")" = "$(owner_digest_of "$WORK/committed-sealed.yaml")" ] \
-    && [ "$(annotation_in "$WORK/committed-deployment.yaml")" != "$(owner_digest_of "$WORK/base-sealed.yaml")" ]
+  annotation="$(annotation_in "$WORK/committed-deployment.yaml")" \
+    && new="$(owner_digest_of "$WORK/committed-sealed.yaml")" \
+    && old="$(owner_digest_of "$WORK/base-sealed.yaml")" \
+    && [ "$annotation" = "$new" ] && [ "$annotation" != "$old" ]
 }
 deployment_changed_by_one_line() {
   [ "$(git -C "$WORK/repo" show --numstat --format= HEAD -- "$DEPLOYMENT" | awk '{print $1 "+" $2}')" = "1+1" ]

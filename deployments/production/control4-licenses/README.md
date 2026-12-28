@@ -96,4 +96,4 @@ The pod reads it only when it starts: `kubectl rollout restart deploy/control4-l
 
 If the command fails, follow its message. A refusal before the vault write changes nothing. Once the vault holds the new password, the tree is restored, and running the command again is safe. If it fails at the push, do not run it again: push the commit it made with `git push origin HEAD:refs/heads/<branch>`.
 
-The end-to-end test is `scripts/tests/rotate-control4-owner-password.test.sh`. It needs kubeseal and skips without it.
+The end-to-end test is `scripts/tests/rotate-control4-owner-password.test.sh`. It needs kubeseal: without it the test is skipped, or fails when `CI` is nonempty, as it is in GitHub's checks.
