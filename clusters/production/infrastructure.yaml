@@ -259,7 +259,7 @@ spec:
 # The TrueNAS CSI driver (csi.truenas.io): one iSCSI block volume per PVC under
 # fast/k8s. Every deployed PVC has moved, and the app Kustomizations that own
 # them depend on this one. The nfs-provisioner Kustomization above stays as the
-# rollback path, and app Kustomizations still depend on it too. The API key Secret
+# rollback path, and no app Kustomization depends on it now. The API key Secret
 # (truenas/csi-api-key) is sealed in infrastructure/production/truenas-csi.
 #
 # See infrastructure/base/truenas-csi/README.md for the TrueNAS and node prerequisites.
