@@ -443,8 +443,13 @@ function Invoke-BothSteps {
 }
 
 Reset-Fakes; Set-ApolloBeside; $script:Parts = $script:AllParts[0, 2, 3]; $script:InstallerExit = 1
-Assert-Equal 'Rubylight : the installer exited with code 1; Rubylight has no virtual display driver | Apollo : Rubylight has no virtual display driver, so Apollo is left in place' (Invoke-BothSteps) 'a repair that failed leaves Apollo in place'
+Assert-Equal 'Rubylight : the installer exited with code 1; Rubylight has no virtual display driver | Apollo : Rubylight has no virtual display driver, so Apollo is left in place' (Invoke-BothSteps) 'a repair that failed with a part missing leaves Apollo in place'
 Assert-Equal 'True, 0' "$script:ApolloInstalled, $((Count-Calls 'stop*') + (Count-Calls 'sc*'))" 'still installed, its service untouched'
+
+# The owner's choice: every part that streams is there, so Apollo can go.
+Reset-Fakes; Set-ApolloBeside; $script:InstalledVersion = '7.0.2'; $script:InstallerExit = 1
+Assert-Equal 'Rubylight : the installer exited with code 1' (Invoke-BothSteps) 'an update that failed with every part there goes on to remove Apollo'
+Assert-Equal 'False, ' "$script:ApolloInstalled, $(@(Get-RubylightMissingPart) -join ', ')" 'which leaves every part of Rubylight'
 
 Reset-Fakes; Set-ApolloBeside; $script:Parts = $script:AllParts[0, 2, 3]
 Assert-Equal '' (Invoke-BothSteps) 'a repair that succeeded goes on to remove Apollo'
