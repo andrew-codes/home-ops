@@ -16,8 +16,9 @@ param(
     # The one change that fails, counted from 1.
     [int]$FailAt = 0,
     # What else is so on the PC. The nightly update of the version before the lock runs: as its task, as the driver
-    # setup it started, or from the moment the deploy registers the tasks. Or nobody is signed in.
-    [ValidateSet('', 'earlier task', 'earlier setup', 'earlier task starts late', 'nobody signed in')][string]$Also = ''
+    # setup it started, or from the deploy's first change on. Or an earlier update's start of DXL is still
+    # pending. Or nobody is signed in. Or the power fails at -FailAt, which leaves the file that is written there empty.
+    [ValidateSet('', 'earlier task', 'earlier setup', 'earlier task starts late', 'DXL start pending', 'nobody signed in', 'power cut')][string]$Also = ''
 )
 
 class FakeIdentity { static [FakeIdentity] GetCurrent() { return [FakeIdentity]::new() } }
@@ -29,11 +30,16 @@ class FakeEnvironment {
     static [object] $OSVersion = [pscustomobject]@{ Version = [version]'10.0.26100.0' }
     static [bool] $Is64BitOperatingSystem = $true
 }
+class FakeFile {
+    static [void] Move([string]$From, [string]$To, [bool]$Overwrite) { Step-FakeChange "Move $(Split-Path -Leaf $To)"; [System.IO.File]::Move($From, $To, $Overwrite) }
+    static [System.IO.FileStream] Open([string]$Path, [System.IO.FileMode]$Mode, [System.IO.FileAccess]$Access, [System.IO.FileShare]$Share) { return [System.IO.File]::Open($Path, $Mode, $Access, $Share) }
+}
 # A type accelerator wins over the .NET type of the same name.
 $accelerators = [psobject].Assembly.GetType('System.Management.Automation.TypeAccelerators')
 $accelerators::Add('Security.Principal.WindowsIdentity', [FakeIdentity])
 $accelerators::Add('Security.Principal.WindowsPrincipal', [FakePrincipal])
 $accelerators::Add('Environment', [FakeEnvironment])
+$accelerators::Add('IO.File', [FakeFile])
 
 function Start-Process { throw "Unexpected Start-Process: $args" }
 function Start-BitsTransfer { throw "Unexpected Start-BitsTransfer: $args" }
@@ -54,31 +60,34 @@ $global:FakeTasks = Get-Content -LiteralPath $Tasks -Raw | ConvertFrom-Json -AsH
 $global:FakeFolder = if ($Tools) { $Tools } else { Split-Path -Parent $Script }
 $global:FakeLockFile = Join-Path $global:FakeFolder 'update.lock'
 function Test-FakeLockHeld {
-    try { [IO.File]::Open($global:FakeLockFile, 'Open', 'Read', 'ReadWrite').Dispose(); return $false }
+    try { [System.IO.File]::Open($global:FakeLockFile, 'Open', 'Read', 'ReadWrite').Dispose(); return $false }
     catch [IO.FileNotFoundException] { return $false }
     catch [IO.IOException] { return $true }
 }
+$global:FakeAlso = $Also
 $global:FakeChanges = 0
 $global:FakeFailAt = $FailAt
-function Step-FakeChange([string]$What) {
+function Step-FakeChange([string]$What, [string]$Writes) {
     $global:FakeChanges++
     Write-Host "change $($global:FakeChanges): $What"
     if (-not (Test-FakeLockHeld)) { Write-Host "without the lock: $What" }
-    if ($global:FakeChanges -eq $global:FakeFailAt) { throw "$What failed on purpose." }
+    if ($global:FakeAlso -eq 'earlier task starts late') { $global:FakeAlso = 'earlier task started' }
+    if ($global:FakeChanges -ne $global:FakeFailAt) { return }
+    if ($global:FakeAlso -eq 'power cut') { Set-Content -LiteralPath $Writes -Value $null; [System.Environment]::Exit(9) }
+    throw "$What failed on purpose."
 }
 # With the real cmdlet's own parameters, because Expand-Archive of some PowerShell versions passes -Confirm:$false,
 # which $args does not pass on.
 foreach ($name in 'Copy-Item', 'Move-Item', 'Remove-Item', 'New-Item') {
     $real = [Management.Automation.CommandMetadata]::new((Get-Command "Microsoft.PowerShell.Management\$name"))
-    $what = if ($name -eq 'Remove-Item') { '"Remove-Item $(Split-Path -Leaf @($Path + $LiteralPath)[0])"' } else { "'$name'" }
-    # A copy over a file leaves it unreadable or half written for a moment.
-    $over = if ($name -eq 'Copy-Item') {
-        '$leaf = Split-Path -Leaf @($Path + $LiteralPath)[0]; if ((Test-Path $Destination -PathType Leaf) -or (Test-Path (Join-Path $Destination $leaf) -PathType Leaf)) { Write-Host "written in place: $leaf" }'
+    $what = switch ($name) {
+        'Remove-Item' { '"Remove-Item $(Split-Path -Leaf @($Path + $LiteralPath)[0])"' }
+        'Copy-Item' { '"Copy-Item $(Split-Path -Leaf @($Path + $LiteralPath)[0])" $(if (Test-Path $Destination -PathType Container) { Join-Path $Destination (Split-Path -Leaf @($Path + $LiteralPath)[0]) } else { $Destination })' }
+        default { "'$name'" }
     }
     Set-Item "function:global:$name" @"
 $([Management.Automation.ProxyCommand]::GetCmdletBindingAttribute($real)) param($([Management.Automation.ProxyCommand]::GetParamBlock($real)))
 Step-FakeChange $what
-$over
 Microsoft.PowerShell.Management\$name @PSBoundParameters
 "@
 }
@@ -96,8 +105,7 @@ function New-ScheduledTaskSettingsSet {
 }
 function New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) $PSBoundParameters }
 function New-ScheduledTask { param($Action, $Trigger, $Settings, $Principal) $PSBoundParameters }
-$global:FakeAlso = $Also
-$global:FakeDxl = @{ Asked = $false; Polls = 0; Started = [datetime]'1999-11-30'; State = 'Ready' }
+$global:FakeDxl = @{ Asked = [int]($Also -eq 'DXL start pending'); Polls = 0; Started = $null; State = 'Ready' }
 function Get-ScheduledTask {
     [CmdletBinding()] param($TaskName)
     if (-not $global:FakeTasks.ContainsKey($TaskName)) { return }
@@ -114,28 +122,30 @@ function Register-ScheduledTask {
     if (-not $PSBoundParameters.ContainsKey('ErrorAction')) { $ErrorActionPreference = 'Continue' }
     try {
         Step-FakeChange 'Register-ScheduledTask'
-        if ($global:FakeAlso -eq 'earlier task starts late') { $global:FakeAlso = 'earlier task started' }
         if ($global:FakeTasks.ContainsKey($TaskName) -and -not $Force) { throw "Register-ScheduledTask: $TaskName already exists." }
     }
     catch { Write-Error $_; return }
     $global:FakeTasks[$TaskName] = $InputObject
     $global:FakeTasks | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $global:FakeTasksFile
 }
+function Export-ScheduledTask { [CmdletBinding()] param($TaskName) if ($global:FakeTasks.ContainsKey($TaskName)) { "<Date>$(Get-Date -Format o)</Date>$($global:FakeTasks[$TaskName] | ConvertTo-Json -Depth 6 -Compress)" } }
 # Only asks, as the real one does. The task starts at the third look at it, in the session of the signed-in user,
 # and reads its script a moment later. When nobody looks, that is after the script under test has ended.
-function Start-ScheduledTask { [CmdletBinding()] param($TaskName) $global:FakeDxl.Asked = $true }
+function Start-ScheduledTask { [CmdletBinding()] param($TaskName) $global:FakeDxl.Asked++ }
 function Get-ScheduledTaskInfo {
-    param($TaskName)
+    [CmdletBinding()] param($TaskName)
+    # Another start of it has only just ended.
+    if (-not $global:FakeDxl.Asked) { $global:FakeDxl.Started = Get-Date }
     if ($global:FakeDxl.Asked -and $global:FakeAlso -ne 'nobody signed in' -and ++$global:FakeDxl.Polls -eq 3) { $global:FakeDxl.State = 'Running'; $global:FakeDxl.Started = Get-Date }
     [pscustomobject]@{ LastRunTime = $global:FakeDxl.Started }
 }
-function Stop-ScheduledTask { param($TaskName) $global:FakeDxl.Asked = $false }
+function Stop-ScheduledTask { [CmdletBinding()] param($TaskName) $global:FakeDxl.Asked = 0 }
 function Start-FakeDxl {
     if (-not $global:FakeDxl.Asked) { return }
     $file = [regex]::Match($global:FakeTasks['Start-DXL'].Action.Argument, '-File "([^"]+)"').Groups[1].Value
     Write-Host "Start-DXL runs $((Get-FileHash -LiteralPath $file).Hash)"
     if (-not (Test-FakeLockHeld)) { Write-Host 'without the lock: Start-DXL' }
-    $global:FakeDxl.Asked = $false
+    $global:FakeDxl.Asked--
     $global:FakeDxl.State = 'Ready'
 }
 
@@ -144,7 +154,13 @@ function Get-Process { [CmdletBinding()] param($Name) if ($Name -ne 'DXL') { thr
 function Stop-Process { param([Parameter(ValueFromPipeline = $true)]$InputObject, [switch]$Force) process { Write-Host "stops $($InputObject.Path)" } }
 
 # Every 5 seconds of a wait pass in 5 milliseconds, so a wait of 30 minutes ends in a few seconds.
-function Start-Sleep { param($Seconds) Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Seconds }
+$global:FakeSlept = 0
+function Start-Sleep {
+    param($Seconds)
+    $global:FakeSlept += $Seconds
+    if ($global:FakeSlept -eq 35 * 60) { Write-Host 'has waited for 35 minutes' }
+    Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Seconds
+}
 
 function Get-CimInstance {
     [CmdletBinding()] param($ClassName)

@@ -20,7 +20,10 @@ if (-not $tmpDir) {
 Write-Log "Updating files..."
 Get-ChildItem -Path $tmpDir -File | ForEach-Object {
     Write-Log "  Copying $($_.Name)"
-    Copy-Item -Path $_.FullName -Destination $ScriptDir -Force
+    # Renamed into place, so a night that is cut off here leaves whole files, and the next night can start.
+    $new = Join-Path $ScriptDir "$($_.Name).new"
+    Copy-Item -Path $_.FullName -Destination $new -Force
+    [IO.File]::Move($new, (Join-Path $ScriptDir $_.Name), $true)
 }
 
 # Clean up tmp directory

@@ -134,17 +134,20 @@ function Start-DxlAfterUpdate {
         launching if DXL is somehow already running.
     #>
     try {
-        $asked = Get-Date
+        # A start that an earlier update asked for can still wait for someone to sign in, and would pass for this one.
+        Stop-ScheduledTask -TaskName $script:DxlStartTaskName -ErrorAction Stop
+        $earlier = (Get-ScheduledTaskInfo -TaskName $script:DxlStartTaskName).LastRunTime
         Start-ScheduledTask -TaskName $script:DxlStartTaskName -ErrorAction Stop
 
         # That call only asks. The caller holds the update lock, and the next one to get it can replace
-        # start-dxl.ps1, so stay until the task has run it. LastRunTime has no fraction of a second.
+        # start-dxl.ps1, so stay until the task has run it.
         for ($waited = 0; $waited -lt 60; $waited++) {
-            $ran = (Get-ScheduledTaskInfo -TaskName $script:DxlStartTaskName).LastRunTime -ge $asked.AddSeconds(-1)
+            $ran = (Get-ScheduledTaskInfo -TaskName $script:DxlStartTaskName).LastRunTime -ne $earlier
             if ($ran -and (Get-ScheduledTask -TaskName $script:DxlStartTaskName).State -eq 'Ready') { return }
             Start-Sleep -Seconds 1
         }
         Stop-ScheduledTask -TaskName $script:DxlStartTaskName
+        if ((Get-ScheduledTask -TaskName $script:DxlStartTaskName).State -ne 'Ready') { throw 'it neither ran nor stopped within a minute' }
         Write-Log "DXL did not start within a minute, which is normal when nobody is signed in. It starts at the next sign-in."
     }
     catch {

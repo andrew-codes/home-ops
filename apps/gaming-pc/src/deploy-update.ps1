@@ -15,14 +15,23 @@ $Backup = "$Tools-before-deploy"
 # write log.txt, and this script holds update.lock open.
 $NotScripts = 'dxl', 'gsync.exe', 'log.txt', 'update.lock'
 
-function Copy-Scripts([string]$From, [string]$To) {
-    foreach ($item in Get-ChildItem -LiteralPath $From -Force | Where-Object Name -NotIn $NotScripts) {
-        if ($item.PSIsContainer) { Copy-Item -LiteralPath $item.FullName -Destination $To -Recurse -Force; continue }
+# Gives the name of each file it writes. A file that is right already is left alone.
+function Copy-Scripts([string]$From, [string]$To, [switch]$OnlyMissing) {
+    foreach ($file in Get-ChildItem -LiteralPath $From -Recurse -File -Force) {
+        $name = [IO.Path]::GetRelativePath($From, $file.FullName)
+        if (($name -split '[\\/]')[0] -in $NotScripts) { continue }
+        $target = Join-Path $To $name
+        if ((Test-Path -LiteralPath $target) -and ($OnlyMissing -or (Get-FileHash -LiteralPath $target).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash)) { continue }
+        $folder = Split-Path -Parent $target
+        if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
         # A rename puts the whole file in place at once: the nightly task reads its scripts before it can wait for
         # the lock, and it can start at any moment of this copy.
-        $new = Join-Path $To "$($item.Name).new"
-        Copy-Item -LiteralPath $item.FullName -Destination $new -Force
-        [IO.File]::Move($new, (Join-Path $To $item.Name), $true)
+        try {
+            Copy-Item -LiteralPath $file.FullName -Destination "$target.new" -Force
+            [IO.File]::Move("$target.new", $target, $true)
+        }
+        catch { Remove-Item -LiteralPath "$target.new" -Force -ErrorAction Ignore; throw }
+        $name
     }
 }
 
@@ -33,7 +42,7 @@ function Remove-ScriptsNotIn([string]$From, [string]$To) {
         Where-Object { [IO.Path]::GetRelativePath($To, $_.FullName) -notin $wanted } |
         # A folder sorts before what is in it, and is deleted after it.
         Sort-Object FullName -Descending
-    foreach ($item in $extra) { Remove-Item -LiteralPath $item.FullName -Force }
+    foreach ($item in $extra) { Remove-Item -LiteralPath $item.FullName -Force; $item.Name }
 }
 
 # The nightly task of an earlier version runs update-self.ps1 itself and takes no lock.
@@ -45,14 +54,30 @@ function Assert-NoEarlierUpdate {
     $running += Get-CimInstance Win32_Process | Where-Object {
         "$($_.CommandLine)".Contains($script, 'OrdinalIgnoreCase') -or "$($_.ExecutablePath)".StartsWith((Join-Path $Tools 'Temp'), 'OrdinalIgnoreCase')
     }
-    if ($running) { throw 'The nightly update of an earlier version is running and takes no lock, so the driver and DXL were left alone. Run the deploy again when it has finished.' }
+    if ($running) { throw 'The nightly update of an earlier version is running and takes no lock, so its scripts, the driver and DXL were left alone. Run the deploy again when it has finished.' }
+}
+
+# What Windows keeps of both tasks, without the time they were registered.
+function Get-TaskDefinition {
+    'Update-Gaming-PC', 'Start-DXL' | ForEach-Object { "$(Export-ScheduledTask -TaskName $_ -ErrorAction SilentlyContinue)" -replace '(?s)<Date>.*?</Date>' }
 }
 
 $lock = $null
 $copying = $false
 $step = 'wait for the nightly self-update'
 try {
-    $lock = Enter-UpdateLock $Tools
+    $lock = Enter-UpdateLock $Tools -WaitMinutes 30
+    Assert-NoEarlierUpdate
+
+    # First only the scripts that are not there yet, and the tasks. The nightly task then runs nightly-update.ps1, so
+    # no update without the lock can start after this, and the second look finds one that started since the first.
+    $step = 'register the tasks'
+    $changed = @(Copy-Scripts $PSScriptRoot $Tools -OnlyMissing)
+    $earlierTasks = Get-TaskDefinition
+    $global:LASTEXITCODE = 0
+    & (Join-Path $PSScriptRoot 'install.ps1') -Tools $Tools
+    if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited with code $LASTEXITCODE." }
+    if ("$(Get-TaskDefinition)" -ne "$earlierTasks") { $changed += 'the scheduled tasks' }
     Assert-NoEarlierUpdate
 
     $step = 'save the earlier scripts'
@@ -61,25 +86,19 @@ try {
         if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
     }
     New-Item -ItemType Directory -Path $Backup | Out-Null
-    Copy-Scripts $Tools $Backup
+    Copy-Scripts $Tools $Backup | Out-Null
 
-    $step = 'copy the scripts'
+    $step = 'replace the scripts'
     $copying = $true
-    Copy-Scripts $PSScriptRoot $Tools
-    Remove-ScriptsNotIn $PSScriptRoot $Tools
-
-    $step = 'register the tasks'
-    $global:LASTEXITCODE = 0
-    & (Join-Path $PSScriptRoot 'install.ps1') -Tools $Tools
-    if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited with code $LASTEXITCODE." }
+    $changed += @(Copy-Scripts $PSScriptRoot $Tools)
+    $changed += @(Remove-ScriptsNotIn $PSScriptRoot $Tools)
 
     try { Remove-Item -LiteralPath $Backup -Recurse -Force } catch { Write-Host "Could not delete ${Backup}: $_ The next deploy deletes it." }
-    Write-Host 'developer/tools now holds the scripts of this deploy.'
+    # deploy.yml reads changed=.
+    Write-Host "developer/tools holds the scripts of this deploy, changed=$($changed.Count) $($changed -join ', ')"
 
     $step = 'update the NVIDIA driver and DXL'
     $copying = $false
-    # Again, for one that started after the first look. None can start now: the task runs nightly-update.ps1.
-    Assert-NoEarlierUpdate
     # The nightly self-update runs it with this setting too.
     $ErrorActionPreference = 'Continue'
     & (Join-Path $PSScriptRoot 'run.ps1') -Tools $Tools
@@ -89,7 +108,7 @@ catch {
     Write-Host "FAILED step=$step $_"
     if ($copying) {
         # Nothing is deleted here: a task that was already registered runs a script that the earlier scripts can lack.
-        try { Copy-Scripts $Backup $Tools; Write-Host 'Every earlier script is back.' }
+        try { Copy-Scripts $Backup $Tools | Out-Null; Write-Host 'Every earlier script is back.' }
         catch { Write-Host "FAILED to put the earlier scripts back: $_ The next deploy that succeeds replaces them." }
     }
     exit 1

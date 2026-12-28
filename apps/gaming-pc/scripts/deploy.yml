@@ -1115,7 +1115,7 @@
     # Everything the nightly self-update changes too, in one step that holds a lock
     # against it: the scripts in developer/tools with their scheduled tasks, the NVIDIA
     # game-ready driver and DXL. It waits up to 30 minutes for a nightly self-update that
-    # is running, then stops the deploy and changes nothing.
+    # is running, then stops the deploy and leaves all of these as they were.
     #
     # src/run.ps1 compares the installed driver against NVIDIA's latest and returns
     # without downloading anything when they match, which is what "only install if not
@@ -1124,6 +1124,9 @@
     - name: Replace the scripts in developer/tools and update the NVIDIA driver and DXL
       win_shell: |
         pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\deploy-update.ps1" -Tools "C:\Users\{{ user }}\developer\tools"
+      register: deploy_update
+      # The driver and DXL each say "No update needed" when they are the latest.
+      changed_when: "'changed=0 ' not in deploy_update.stdout or deploy_update.stdout.count('No update needed') < 2"
       become: yes
       become_method: runas
       vars:

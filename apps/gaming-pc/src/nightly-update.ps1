@@ -8,7 +8,8 @@
 . (Join-Path $PSScriptRoot 'logging.ps1')
 . (Join-Path $PSScriptRoot 'update-lock.ps1')
 
-try { $lock = Enter-UpdateLock $PSScriptRoot }
+# Far longer than a deploy waits: this is the only start of the night, and a deploy that installs a driver can be slow.
+try { $lock = Enter-UpdateLock $PSScriptRoot -WaitMinutes 720 }
 catch {
     Write-Log "$_"
     exit 1

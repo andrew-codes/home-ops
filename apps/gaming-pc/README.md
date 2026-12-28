@@ -1197,21 +1197,36 @@ A deploy runs the scripts from the checkout you start it from, so a merged fix i
   too.
 
 `Replace the scripts in developer/tools and update the NVIDIA driver and DXL` runs
-`src/deploy-update.ps1`, which changes the second folder:
+`src/deploy-update.ps1`, which changes the second folder while it holds the
+[update lock](#the-nightly-self-update):
 
-1. It makes `developer\tools` hold exactly the scripts of the checkout. It keeps `dxl` and
-   `gsync.exe`, which are not from `src/`, and deletes the last driver download.
-2. It runs `install.ps1`, which registers the `Update-Gaming-PC` and `Start-DXL` scheduled
-   tasks. It replaces an existing task and never removes it first, so a registration that
-   fails leaves the earlier task in place.
+1. It adds the scripts that are not there yet and runs `install.ps1`, which registers the
+   `Update-Gaming-PC` and `Start-DXL` scheduled tasks. It replaces an existing task and never
+   removes it first, so a registration that fails leaves the earlier task in place.
+2. It saves the earlier scripts, then makes `developer\tools` hold exactly the scripts of the
+   checkout. Each script is renamed into place, so a task that starts meanwhile never reads
+   half of one. It keeps `dxl` and `gsync.exe`, which are not from `src/`, and deletes the
+   last driver download.
 3. It runs `run.ps1`, which updates the NVIDIA driver and DXL. DXL restarts through the
-   `Start-DXL` task, so the scripts must be in place before this. `dxl.ps1` waits for up to
-   a minute until that task has run, so the lock is held until then.
+   `Start-DXL` task, and `dxl.ps1` waits for up to a minute until that task has run its
+   script. If it has not, for example because nobody is signed in, `dxl.ps1` cancels that
+   start and DXL starts at the next sign-in. DXL not starting is logged and does not fail the
+   deploy.
 
-If one of these fails, the script prints a `FAILED` line with the reason and the deploy
-stops. If the first or the second fails, it also puts every earlier script back. It leaves
-the scripts that only the checkout has, because a task that is already registered can run
-one of them.
+Ansible reports the step as changed only when it wrote or deleted a script, changed a task,
+or did not find both the driver and DXL up to date.
+
+If the step fails, the script prints a `FAILED` line with the reason and the deploy stops.
+What `developer\tools` holds then depends on where it stopped:
+
+- **Before the second part:** the earlier scripts are as they were. Scripts that were missing
+  can have been added, and the tasks can be the new ones.
+- **In the second part:** every earlier script is put back. The scripts that only the
+  checkout has stay, because the tasks can already run one of them.
+- **In the third part:** the new scripts and tasks stay.
+
+The steps before this one are done and stay done: the Windows settings, storage, software and
+the download of `gsync.exe`.
 
 ### The nightly self-update
 
@@ -1224,11 +1239,14 @@ release's scripts back until the [publish](#the-publish-target) of that commit f
 A nightly run can start in the middle of a deploy. The other steps do not change, because
 their scripts are in the deploy's own copy. `deploy-update.ps1` and `nightly-update.ps1` do
 change the same things, so each one holds a lock from start to end (`src/update-lock.ps1`,
-the file `developer\tools\update.lock`).
+the file `developer\tools\update.lock`). The one that finds the lock taken waits. It never
+stops the other one, which can be installing a driver.
 
-The one that finds the lock taken waits for up to 30 minutes, then stops with a message and
-changes nothing. It does not stop the other one, which can be installing a driver. If a
-deploy stops for this reason, run it again when the nightly self-update has ended.
+- **A deploy waits for up to 30 minutes**, then stops with a message before it changes a
+  script, a task, the driver or DXL. Run it again when the nightly self-update has ended.
+- **A nightly run waits for up to 12 hours**, because nothing else starts it that night. When
+  the deploy ends, it installs the latest release as on any other night. If the deploy still
+  runs after 12 hours, it logs that and the next midnight is the next try.
 
 The latest release can be older than the lock. It then has no `nightly-update.ps1` and no
 `update-lock.ps1`, so it leaves both in place and the next nightly run still takes the lock.
@@ -1236,8 +1254,9 @@ Keep the lock out of `update-self.ps1` and `run.ps1`: an older release replaces 
 
 The `Update-Gaming-PC` task of an earlier version runs `update-self.ps1` itself and does not
 take the lock, so the first deploy of this version can meet one that is running. The deploy
-looks for it before it changes anything and again before the driver and DXL. If it finds one,
-it stops and says to run the deploy again when that update has finished.
+looks for it at its start and again when the new task is registered, after which none can
+start. If it finds one, it stops before it changes an earlier script, the driver or DXL, and
+says to run the deploy again when that update has finished.
 
 ## Transport-sensitive tasks
 
