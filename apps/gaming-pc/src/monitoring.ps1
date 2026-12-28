@@ -250,7 +250,7 @@ function Install-PresentMon {
         Where-Object { $_.Name -ne $exeName } | Remove-Item -Force
 
     # The scripts the task runs are copied out of the deploy's own copy of src/,
-    # which the next deploy clears, into the locked-down monitoring directory.
+    # which a later deploy deletes, into the locked-down monitoring directory.
     $scripts = 'fps-exporter.ps1', 'fps-summary.ps1', 'vdf.ps1'
     foreach ($script in $scripts) {
         $source = Join-Path $ScriptDir $script

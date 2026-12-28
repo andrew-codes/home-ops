@@ -83,14 +83,14 @@ function Get-Process {
     @(if (-not (Test-Path -LiteralPath $global:FakeDxlStopped)) { $global:FakeDxl }) + 'D:\Trial\DXL\DXL.exe' |
         ForEach-Object { [pscustomobject]@{ Id = 1; Path = $(if ($global:FakeAlso -ne 'DXL path unreadable') { $_ }) } }
 }
-# As with the real one, a process can still run when this returns.
+# As with the real one, a process can still run when this returns. A release from before the lock does not wait for that.
 function Stop-Process {
     [CmdletBinding()] param([Parameter(ValueFromPipeline = $true)]$InputObject, [switch]$Force, [switch]$PassThru)
-    process { if ($global:FakeAlso -eq 'DXL cannot be stopped') { Write-Error 'Access is denied.' } elseif ($PassThru) { $InputObject } }
+    process { if ($global:FakeAlso -eq 'DXL cannot be stopped') { Write-Error 'Access is denied.' } elseif ($PassThru) { $InputObject } else { $InputObject | Wait-Process } }
 }
 function Wait-Process {
     [CmdletBinding()] param([Parameter(ValueFromPipeline = $true)]$InputObject, $Timeout)
-    process { Write-Host "stops $($InputObject.Path)"; Set-Content -LiteralPath $global:FakeDxlStopped -Value $null }
+    process { Write-Host "stops $($InputObject.Path)"; if ($InputObject.Path -eq $global:FakeDxl) { Set-Content -LiteralPath $global:FakeDxlStopped -Value $null } }
 }
 function Start-Process {
     param($FilePath, $WorkingDirectory, [switch]$PassThru)
@@ -136,7 +136,7 @@ function Step-FakeChange([string]$What, [string]$Writes) {
     $global:FakeChanges++
     Write-Host "change $($global:FakeChanges): $What"
     if (-not (Test-FakeLockHeld)) { Write-Host "without the lock: $What" }
-    if ($What -eq 'Starting NVIDIA driver update' -and (Test-Path -LiteralPath $global:FakeHeldStart)) { Start-FakeTask @(Get-Content -LiteralPath $global:FakeHeldStart -Raw | ConvertFrom-Json) }
+    if ($What -eq 'Starting NVIDIA driver update' -and (Test-Path -LiteralPath $global:FakeHeldStart)) { Start-FakeTask (Get-Content -LiteralPath $global:FakeHeldStart -TotalCount 1) }
     if ($global:FakeFailAt -notin "$($global:FakeChanges)", $What -or $global:FakeAlso -eq 'power cut') { return }
     if ($Writes) { Set-Content -LiteralPath $Writes -Value $null }
     if ($global:FakeAlso -eq 'is ended') { [System.Environment]::Exit(9) }
@@ -223,19 +223,20 @@ function Register-ScheduledTask {
     $global:FakeTasks[$TaskName] = $InputObject
     $global:FakeTasks | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $global:FakeTasksFile
     if ($TaskName -eq 'Update-Gaming-PC') { Step-FakeEarlier 2 }
+    # Windows does not say whether it keeps a start that it holds back when its task is registered again. This one does not.
+    if ((Test-Path -LiteralPath $global:FakeHeldStart) -and (Get-Content -LiteralPath $global:FakeHeldStart -TotalCount 1) -eq $TaskName) { [System.IO.File]::Delete($global:FakeHeldStart) }
 }
 function Start-ScheduledTask {
     [CmdletBinding()] param($TaskName)
     if (-not $global:FakeTasks.ContainsKey($TaskName)) { Write-Error "$TaskName was not found."; return }
-    $script, $folder = [regex]::Match($global:FakeTasks[$TaskName].Actions[0].Arguments, '-File "([^"]+)"(?: -Tools "([^"]+)")?$').Groups[1, 2].Value
     # As Windows does, unless the task says that its runs go side by side.
     if ($global:FakeTasks[$TaskName].Settings.MultipleInstances -ne 'Parallel' -and ($global:FakeStarts | Where-Object { $_.Name -eq $TaskName -and -not $_.Process.HasExited })) { return }
-    if ($global:FakeAlso -eq 'DXL start is held back') { ConvertTo-Json $TaskName, $script, $folder | Set-Content -LiteralPath $global:FakeHeldStart }
-    else { Start-FakeTask $TaskName, $script, $folder }
+    if ($global:FakeAlso -eq 'DXL start is held back') { Set-Content -LiteralPath $global:FakeHeldStart -Value $TaskName }
+    else { Start-FakeTask $TaskName }
 }
 # Returns when the process it starts waits for the lock, so the script under test always goes on while that waits.
-function Start-FakeTask([string[]]$Start) {
-    $name, $script, $folder = $Start
+function Start-FakeTask([string]$Name) {
+    $script, $folder = [regex]::Match($global:FakeTasks[$Name].Actions[0].Arguments, '-File "([^"]+)"(?: -Tools "([^"]+)")?$').Groups[1, 2].Value
     Write-Host "$name runs $((Get-FileHash -LiteralPath $script).Hash)"
     $output = "$($global:FakeTasksFile).start-$($global:FakeStarts.Count)"
     $arguments = '-NoProfile', '-File', $PSCommandPath, '-Script', $script, '-Releases', $Releases, '-Tasks', $global:FakeTasksFile

@@ -18,8 +18,9 @@
 
     # The deploy's own copy of src/. Every step below runs its script from here and not
     # from developer/tools, where the nightly self-update can put the latest release at
-    # any time. See README.md#deploying-src-scripts-to-the-machine.
-    gaming_pc_scripts_dir: C:\Users\{{ user }}\developer\tools-deploy
+    # any time. Another deploy can run at the same time, so each one has its own folder.
+    # See README.md#deploying-src-scripts-to-the-machine.
+    gaming_pc_scripts_dir: C:\Users\{{ user }}\developer\tools-deploy-{{ gaming_pc_deploy_id }}
 
   tasks:
     - name: Set timezone to Eastern Time
@@ -950,11 +951,22 @@
         scope: user
         state: present
 
-    # win_copy never deletes a file, so an earlier deploy's copy goes first.
-    - name: Clear the deploy's copy of the scripts
-      win_file:
-        path: "{{ gaming_pc_scripts_dir }}"
-        state: absent
+    # A fact is set once. As a variable, the time would be another one in every step.
+    - name: Name this deploy's copy of the scripts
+      ansible.builtin.set_fact:
+        gaming_pc_deploy_id: "{{ now(utc=true).strftime('%Y%m%d-%H%M%S-%f') }}"
+
+    # Not the newer ones: another deploy can still run its steps from one of them.
+    - name: Delete the copies that deploys made more than a week ago
+      ansible.windows.win_powershell:
+        script: |
+          $ErrorActionPreference = 'Stop'
+          $old = @(Get-ChildItem -Path 'C:\Users\{{ user }}\developer\tools-deploy-*' -Directory |
+            Where-Object CreationTime -LT (Get-Date).AddDays(-7))
+          $Ansible.Changed = $old.Count -gt 0
+          if (-not $Ansible.CheckMode) {
+            $old | Remove-Item -Recurse -Force
+          }
       become: yes
       become_method: runas
       vars:

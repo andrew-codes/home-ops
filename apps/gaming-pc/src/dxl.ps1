@@ -15,7 +15,15 @@
 $script:DxlRepo = "LCPD15/DXL"
 $script:DxlProcessName = "DXL"
 $script:DxlStartTaskName = "Start-DXL"
-$script:DxlDeployStartTaskName = "Start-DXL-After-Deploy"
+# What a start of DXL runs. install.ps1 keeps a copy of these for the starts that a deploy asks for.
+$script:DxlStartScripts = "launch-dxl.ps1", "update-lock.ps1", "logging.ps1"
+
+# The task that a deploy starts DXL with. It is named after the scripts it runs, so a deploy with other scripts
+# registers another one: Windows can still hold a start of this one back, which then keeps its task and its scripts.
+function Get-DxlDeployStartTaskName {
+    $hashes = $script:DxlStartScripts | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $_) -ErrorAction Stop).Hash.Substring(0, 8) }
+    "Start-DXL-After-Deploy-$($hashes -join '-')"
+}
 
 function Get-DxlInstalledVersion {
     param(
@@ -150,7 +158,7 @@ function Start-DxlAfterUpdate {
         [string]$DxlDir
     )
 
-    $taskName = if ($PSScriptRoot -eq (Split-Path -Parent $DxlDir)) { $script:DxlStartTaskName } else { $script:DxlDeployStartTaskName }
+    $taskName = if ($PSScriptRoot -eq (Split-Path -Parent $DxlDir)) { $script:DxlStartTaskName } else { Get-DxlDeployStartTaskName }
     try {
         Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
     }

@@ -86,20 +86,24 @@ function Invoke-Job([string]$Pc, [string]$Job, [string]$FailAt, [string]$Also) {
 function Get-ScriptChangeCount([string]$Output) { [int][regex]::Match($Output, 'change (\d+): Starting NVIDIA driver update').Groups[1].Value - 1 }
 function Get-Change([string]$Output, [string]$What) { [regex]::Matches($Output, "change (\d+): $What") | ForEach-Object { [int]$_.Groups[1].Value } }
 function Get-WrittenInPlace([string]$Output) { ([regex]::Matches($Output, 'change \d+: Copy-Item (.*\.ps1)') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $Output -notmatch ": Move $([regex]::Escape($_))" }) -join ', ' }
-function Get-DxlEvent([string]$Output) { ([regex]::Matches($Output, '(?m)^(Start-DXL\S*|starts|stops) .*') | ForEach-Object { $_.Value.Trim() }) -join '; ' }
+function Get-DxlEvent([string]$Output) { ([regex]::Matches($Output, '(?m)^(Start-DXL\S*|starts|stops) .*') | ForEach-Object { $_.Value.Trim() -replace '^(Start-DXL-After-Deploy)-\S+', '$1' }) -join '; ' }
 function Get-Unlocked([string]$Output) { ([regex]::Matches($Output, 'without the lock: .*') | ForEach-Object Value) -join '; ' }
 
 # A release, packed as publish-github-release.ts packs it: every script at the top of the zip, each different from the
-# checkout's and from those of another release.
+# checkout's and from those of another release. One from before the lock updates DXL as the release of 23 December 2026
+# does: it stops every DXL by its name, goes on when it cannot, and starts DXL with the one task there was.
 function New-Release([string]$Name, [string[]]$Lacks, [string[]]$Retired) {
     $folder = Join-Path $work $Name
     New-Item -ItemType Directory -Path $folder, "$folder-zip" | Out-Null
     Get-ChildItem -LiteralPath $src -Filter *.ps1 | Where-Object Name -NotIn $Lacks | ForEach-Object {
         $text = "# in the $Name", (Get-Content -LiteralPath $_.FullName -Raw) -join "`n"
         if ($_.Name -eq 'run.ps1') { $text = $text -replace '(?m)^param\(.*\)', "`$0`nWrite-Host 'run.ps1 of the $Name runs'" }
+        if ($_.Name -eq 'dxl.ps1' -and $Retired) {
+            $text = $text -replace '(?ms)^function Stop-DxlProcess.*?^}', 'function Stop-DxlProcess { Get-Process -Name $$script:DxlProcessName -ErrorAction SilentlyContinue | Stop-Process -Force }' -replace '(?m)^    \$taskName = .*', '    $$taskName = $$script:DxlStartTaskName'
+        }
         Set-Content -LiteralPath (Join-Path $folder $_.Name) -Value $text
     }
-    foreach ($file in $Retired) { Set-Content -LiteralPath (Join-Path $folder $file) -Value "# in the $Name" }
+    foreach ($file in $Retired) { Set-Content -LiteralPath (Join-Path $folder $file) -Value "Write-Host '$file of the $Name runs'" }
     [IO.Compression.ZipFile]::CreateFromDirectory($folder, (Join-Path "$folder-zip" 'update-gaming-pc.zip'))
     return $folder
 }
@@ -155,8 +159,9 @@ try {
     Assert-Equal 'True False' "$(Test-Path (Join-Path $pc 'deploy-copy' 'log.txt')) $(Test-Path (Join-Path $tools 'log.txt'))" 'install.ps1 and run.ps1 run from the deploy''s own copy, where they log'
     Assert-Equal '' (Get-WrittenInPlace $deploy.Output) 'every script is renamed into place, so a nightly task that starts meanwhile can read its own'
     $tasks = Get-Task $pc
-    Assert-Equal 'Start-DXL, Start-DXL-After-Deploy, Update-Gaming-PC' (($tasks.PSObject.Properties.Name | Sort-Object) -join ', ') 'the scheduled tasks are registered'
+    Assert-Equal 'Start-DXL, Start-DXL-After-Deploy-, Update-Gaming-PC' ((($tasks.PSObject.Properties.Name | Sort-Object) -join ', ') -replace '[0-9A-F]{8}(-[0-9A-F]{8}){2}') 'the scheduled tasks are registered'
     $nightly = $tasks.'Update-Gaming-PC'
+    $afterDeploy = "Register-ScheduledTask $($tasks.PSObject.Properties.Name -like 'Start-DXL-After-Deploy-*')"
     Assert-Equal '1 00:00' "$($nightly.Triggers[0].DaysInterval) $($nightly.Triggers[0].StartBoundary.ToLocalTime().ToString('HH:mm'))" 'the nightly task runs every day at midnight'
     $scriptChanges = Get-ScriptChangeCount $deploy.Output
     $copies = @(Get-Change $deploy.Output '(Copy-Item|Move) ')
@@ -276,8 +281,13 @@ try {
             $output = & $using:pwsh @job -EarlierQueued $moments[0] -EarlierBegins $moments[1] 2>&1 | Out-String
             $folder = Join-Path (Split-Path -Parent $arguments[-1]) "after-$($moments -join '-')"
             Copy-Item -LiteralPath $arguments[-1] -Destination $folder -Recurse
-            [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output; Tools = $folder }
-            if ($LASTEXITCODE -eq 0) { break }
+            $run = [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output; Tools = $folder; SignIn = '' }
+            $run
+            if ($run.ExitCode -eq 0) { break }
+            # Someone signs in while that update still runs.
+            $signIn = $arguments[0..8]
+            $signIn[4] = [regex]::Match((Get-Content -LiteralPath $arguments[8] -Raw | ConvertFrom-Json).'Start-DXL'.Actions[0].Arguments, '-File "([^"]+)"').Groups[1].Value
+            $run.SignIn = & $using:pwsh @signIn 2>&1 | Out-String
         }
         [pscustomobject]@{ Queued = $_.Queued; Begins = $_.Begins; Runs = @($runs) }
     }
@@ -287,6 +297,7 @@ try {
         $said = foreach ($run in $order.Runs) {
             if ($run.ExitCode -eq 0) { if (Get-ChangedFile $after $run.Tools) { 'it ends with other files' } elseif ($run.Output.Contains('the earlier update: begun')) { 'both run' }; continue }
             if (-not $run.Output.Contains('Run the deploy again when it has finished.')) { 'it does not say what to do' }
+            if (-not $run.SignIn.Contains('start-dxl.ps1 of the latest-release runs')) { 'it changes how DXL starts beside that update' }
             if ($run.Output -match 'Starting NVIDIA|Checking for DXL') { 'it goes on to the driver or DXL' }
             Get-ChangedFile $before $run.Tools | Where-Object { $_ -notin $unlocked -and (Test-Path -LiteralPath (Join-Path $before $_)) } | ForEach-Object { "$_ is changed" }
             $added | Where-Object { $run.Output -match "the earlier update writes $_" -and (Get-Content -LiteralPath (Join-Path $run.Tools $_) -Raw) -notmatch 'written by the earlier update' } | ForEach-Object { "its $_ is replaced" }
@@ -302,12 +313,15 @@ try {
     }
 
     # Task Scheduler can hold that start back until the night after the deploy, whose release has that update's script.
-    Write-Host '== a start of the earlier update that begins only in the next night'
-    foreach ($failAt in '', 'Remove-Item update-self.ps1') {
+    Write-Host '== a start of the earlier update that begins only in the next night, and the sign-in after it'
+    foreach ($failAt in '', 'Remove-Item update-self.ps1', 'Register-ScheduledTask Start-DXL') {
         $pc = New-Pc "late-$failAt"
         $deploy = Invoke-Job $pc 'deploy' $failAt
         $night = & $pwsh @(Get-Job $pc 'Update-Gaming-PC') -EarlierQueued 0 -EarlierBegins 4 2>&1 | Out-String
-        Assert-Equal "$([int][bool]$failAt) 0 found no script" "$($deploy.ExitCode) $LASTEXITCODE $([regex]::Match($night, 'the earlier update: (.*)').Groups[1].Value.Trim())" "it finds no script$(if ($failAt) { ', also when the deploy could not delete it' })"
+        Assert-Equal "$([int][bool]$failAt) 0 found no script" "$($deploy.ExitCode) $LASTEXITCODE $([regex]::Match($night, 'the earlier update: (.*)').Groups[1].Value.Trim())" "it finds no script$(if ($failAt) { ", also when this failed in the deploy: $failAt" })"
+        Set-Content -LiteralPath (Join-Path $pc 'tasks.json.no-dxl-runs') -Value $null
+        $starts = if ($failAt) { 'start-dxl.ps1 of the latest-release runs' } else { "starts $(Join-Path $pc 'tools' 'dxl' 'DXL.exe')" }
+        Assert-Equal $true (Invoke-Job $pc 'Start-DXL').Output.Contains($starts) "and the sign-in task still has a script to run$(if ($failAt) { ', the one it had' })"
     }
 
     # The next deploy has replaced its own copy of src/ by then. The night installs a release from before the lock.
@@ -320,7 +334,7 @@ try {
         $pc = Copy-Pc $waiting "later-$job"
         $other = Join-Path $pc 'deploy-copy' 'launch-dxl.ps1'
         Add-Content -LiteralPath $other -Value '# of another checkout'
-        $asked = if ($job -eq 'deploy') { "Start-DXL-After-Deploy runs $((Get-FileHash $other).Hash)" } else { "Start-DXL runs $launcher" }
+        $asked = if ($job -eq 'deploy') { "Start-DXL-After-Deploy runs $((Get-FileHash $other).Hash)" } else { "stops D:\Trial\DXL\DXL.exe; Start-DXL runs $launcher" }
         $later = Invoke-Job $pc $job
         Assert-Equal "0 Start-DXL-After-Deploy runs $launcher; $asked; starts $(Join-Path $pc 'tools' 'dxl' 'DXL.exe') DXL 1.2 " "$($later.ExitCode) $(Get-DxlEvent $later.Output) $(Get-Unlocked $later.Output)" "${job}: it runs the script of its own checkout and waits, as the start that this update asks for does, and one of the two starts the new DXL"
     }
@@ -365,10 +379,10 @@ try {
     # It has no earlier script to go back to and no earlier task.
     Write-Host '== a deploy to a rebuilt PC in which only the last task fails to register'
     $pc = New-Pc 'rebuilt' -Rebuilt
-    $deploy = Invoke-Job $pc 'deploy' 'Register-ScheduledTask Start-DXL-After-Deploy'
+    $deploy = Invoke-Job $pc 'deploy' $afterDeploy
     Assert-Equal '1 Start-DXL Update-Gaming-PC' "$($deploy.ExitCode) $((Get-Task $pc).PSObject.Properties.Name | Sort-Object)" 'the other two are there'
     $night = Invoke-Job $pc 'Update-Gaming-PC'
-    Assert-Equal "0 True  Start-DXL runs $launcher; starts $(Join-Path $pc 'tools' 'dxl' 'DXL.exe') DXL 1.1" "$($night.ExitCode) $($night.Output.Contains('run.ps1 of the latest-release runs')) $(Get-Unlocked $night.Output) $(Get-DxlEvent $night.Output)" 'and they work: the night installs the release and DXL, holds the lock and starts DXL'
+    Assert-Equal "0 True  stops D:\Trial\DXL\DXL.exe; Start-DXL runs $launcher; starts $(Join-Path $pc 'tools' 'dxl' 'DXL.exe') DXL 1.1" "$($night.ExitCode) $($night.Output.Contains('run.ps1 of the latest-release runs')) $(Get-Unlocked $night.Output) $(Get-DxlEvent $night.Output)" 'and they work: the night installs the release and DXL, holds the lock and starts DXL'
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

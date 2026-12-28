@@ -115,9 +115,10 @@ instead (`Start-ScheduledTask`), as `src/dxl.ps1` and `src/nut-client.ps1` do.
 That call only asks, and Windows can begin the start after the deploy has ended, when the
 nightly self-update or the next deploy is running. If the task runs a script that touches what
 those change, let the script take the update lock itself, as `src/launch-dxl.ps1` does. Give the
-deploy its own task that runs a kept copy of the script, like `Start-DXL-After-Deploy`: the
-nightly self-update replaces the scripts in `developer\tools` and the next deploy replaces the
-deploy's own copy.
+deploy its own task that runs a kept copy of the script, and name both after the script's
+contents, like `Start-DXL-After-Deploy-<version>`: the nightly self-update replaces the scripts
+in `developer\tools`, a later deploy deletes the deploy's own copy, and Windows can drop a start
+that waits when its task is registered again.
 Anything that uses DPAPI (`ProtectedData`, CurrentUser) needs `become` too: the
 key-authenticated SSH logon has no password to unlock it.
 

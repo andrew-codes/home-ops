@@ -7,7 +7,7 @@
 # come at any later moment, also while an update replaces DXL. It then waits.
 #
 # -Tools is the folder that holds dxl, by default the one of this script. The
-# Start-DXL-After-Deploy task runs a copy from another folder: see install.ps1.
+# Start-DXL-After-Deploy-* task of a deploy runs a copy from another folder: see install.ps1.
 #
 # Keep the name: the latest release can be older than the lock, and its
 # start-dxl.ps1 must not take this one's place.

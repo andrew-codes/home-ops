@@ -60,8 +60,6 @@ try {
     }
     $changed += @(& (Join-Path $PSScriptRoot 'install.ps1') -Tools $Tools)
 
-    $changed += @(Remove-EarlierUpdate $Tools)
-
     $step = 'save the earlier scripts'
     # run.ps1 leaves the driver it downloaded in Temp: gigabytes that need no second copy.
     foreach ($old in $Backup, (Join-Path $Tools 'Temp')) {

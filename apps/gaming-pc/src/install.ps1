@@ -1,11 +1,11 @@
 # Install script to create/update the Update-Gaming-PC and Start-DXL scheduled tasks,
-# and Start-DXL-After-Deploy when the deploy runs it
+# and the Start-DXL-After-Deploy-* one of this deploy when the deploy runs it
 # Automatically elevates to administrator if needed
 #
 # It registers the scripts in -Tools, by default the ones beside it, and never
 # downloads a release: the deploy runs it from its own copy of src/ to put the
 # checkout's scripts in use. Installing the latest release is the nightly task's job.
-# It gives the name of each task it registers.
+# It gives the name of each task it registers and each script of an earlier version it deletes.
 param([string]$Tools = $PSScriptRoot)
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
@@ -13,6 +13,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 # Load shared modules
 . (Join-Path $ScriptDir "logging.ps1")
 . (Join-Path $ScriptDir "update-lock.ps1")
+. (Join-Path $ScriptDir "dxl.ps1")
 
 # Check if running as administrator, elevate if not
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -77,6 +78,10 @@ $Principal = New-ScheduledTaskPrincipal `
 $Action = New-ScriptAction "`"$(Join-Path $Tools 'nightly-update.ps1')`""
 Set-Task "Update-Gaming-PC" (New-ScheduledTask -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal)
 
+# A nightly update of an earlier version that still runs does not hold the lock, for which the start of DXL below
+# waits. So this stops here before Start-DXL is changed, and again when an earlier start of DXL runs.
+Remove-EarlierUpdate $Tools
+
 # DXL is a visible GUI app, unlike Update-Gaming-PC's headless maintenance -
 # it needs to run in the logged-in user's own desktop session, not as SYSTEM,
 # which cannot interact with the desktop at all. Its README documents no
@@ -103,19 +108,18 @@ $DxlPrincipal = New-ScheduledTaskPrincipal `
 
 $DxlAction = New-ScriptAction "`"$(Join-Path $Tools 'launch-dxl.ps1')`""
 Set-Task "Start-DXL" (New-ScheduledTask -Action $DxlAction -Trigger $DxlTrigger -Settings $DxlSettings -Principal $DxlPrincipal)
+Remove-EarlierUpdate $Tools
 
 # The deploy restarts DXL with this one: see Start-DxlAfterUpdate in dxl.ps1. Nothing else starts it, so it has no trigger.
-# Windows can begin that start after the deploy has ended, when the next one has replaced $ScriptDir. So it runs a copy
-# that no deploy changes or deletes, in a folder named after what is in it: the same scripts need no new copy or task.
+# Windows can begin that start long after the deploy has ended. So it runs a copy that no deploy changes or deletes.
 if ($ScriptDir -ne $Tools) {
-    $launchScripts = 'launch-dxl.ps1', 'update-lock.ps1', 'logging.ps1'
-    $hashes = $launchScripts | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $ScriptDir $_) -ErrorAction Stop).Hash.Substring(0, 8) }
-    $launchDir = Join-Path "$Tools-dxl-launch" ($hashes -join '-')
+    $taskName = Get-DxlDeployStartTaskName
+    $launchDir = Join-Path "$Tools-dxl-launch" $taskName
     New-Item -ItemType Directory -Path $launchDir -Force -ErrorAction Stop | Out-Null
-    foreach ($name in $launchScripts) {
+    foreach ($name in $script:DxlStartScripts) {
         $copy = Join-Path $launchDir $name
         if (-not (Test-Path -LiteralPath $copy)) { Install-Script (Join-Path $ScriptDir $name) $copy }
     }
     $DxlDeployAction = New-ScriptAction "`"$(Join-Path $launchDir 'launch-dxl.ps1')`" -Tools `"$Tools`""
-    Set-Task "Start-DXL-After-Deploy" (New-ScheduledTask -Action $DxlDeployAction -Settings $DxlSettings -Principal $DxlPrincipal)
+    Set-Task $taskName (New-ScheduledTask -Action $DxlDeployAction -Settings $DxlSettings -Principal $DxlPrincipal)
 }

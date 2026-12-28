@@ -31,7 +31,7 @@ try {
     foreach ($file in Get-ChildItem -LiteralPath $release -File) {
         # A release from before the lock has the scripts that take none. By its own name, a start that Task Scheduler
         # still holds back would find it.
-        $name = if ($file.Name -in $EarlierScripts) { "$($file.Name).retired" } else { $file.Name }
+        $name = if ($file.Name -in $EarlierScripts.Values) { "$($file.Name).retired" } else { $file.Name }
         Write-Log "  Installing $name"
         try { Install-Script $file.FullName (Join-Path $PSScriptRoot $name) }
         catch {
