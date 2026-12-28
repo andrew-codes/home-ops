@@ -26,9 +26,10 @@ param(
     [int]$EarlierBegins = 9,
     # What else is so on the PC: only the driver setup of such an earlier update still runs, or a start of DXL of that
     # version; the start of DXL that the script asks for comes at the driver update of the next run; Windows does not say
-    # what runs, or does not stop DXL; or, at -FailAt, the script is ended or the power fails.
+    # what runs, does not stop DXL, or leaves a task as it was and gives no error; or, at -FailAt, the script is ended or
+    # the power fails.
     [ValidateSet('', 'earlier setup', 'earlier DXL start', 'DXL start just before its task was changed', 'DXL start is held back',
-        'processes unreadable', 'tasks unreadable', 'DXL path unreadable', 'DXL cannot be stopped', 'is ended', 'power cut')][string]$Also = ''
+        'processes unreadable', 'tasks unreadable', 'DXL path unreadable', 'DXL cannot be stopped', 'tasks stay as they are', 'is ended', 'power cut')][string]$Also = ''
 )
 
 class FakeIdentity { static [FakeIdentity] GetCurrent() { return [FakeIdentity]::new() } }
@@ -203,7 +204,7 @@ $global:FakeStarts = @()
 function Get-ScheduledTask {
     [CmdletBinding()] param($TaskName)
     if ($global:FakeAlso -eq 'tasks unreadable') { Write-Error 'Task Scheduler does not answer.'; return }
-    $names = @($global:FakeTasks.Keys | Where-Object { $_ -like $TaskName })
+    $names = @($global:FakeTasks.Keys | Where-Object { $_.Split('\')[-1] -like $TaskName })
     # The real one reports a name that is not there, but not a pattern that fits none.
     if (-not $names -and -not [WildcardPattern]::ContainsWildcardCharacters($TaskName)) { Write-Error "No task '$TaskName' was found." }
     $names | ForEach-Object { Get-FakeTask $_ }
@@ -214,7 +215,10 @@ function Get-FakeTask([string]$TaskName) {
     # A nightly task of this version that runs too waits for the lock.
     elseif ("$($task.Actions.Arguments)" -notmatch 'update-self') { 'Running' }
     else { switch ($global:FakeEarlier) { 'waits' { 'Queued' } 'begun' { 'Running' } default { 'Ready' } } }
-    [pscustomobject]@{ TaskName = $TaskName; State = $state; Actions = $task.Actions; Triggers = $task.Triggers; Settings = $task.Settings; Principal = $task.Principal }
+    # A task outside the root has its folder in the key. Like Windows, this gives a copy, so a change to an action is only
+    # one to the task when the task is registered with it.
+    $leaf = $TaskName.Split('\')[-1]
+    [pscustomobject]@{ TaskName = $leaf; TaskPath = "\$($TaskName.Substring(0, $TaskName.Length - $leaf.Length))"; State = $state; Actions = @($task.Actions | ForEach-Object { $_.PSObject.Copy() }); Triggers = $task.Triggers; Settings = $task.Settings; Principal = $task.Principal }
 }
 function Register-ScheduledTask {
     [CmdletBinding()] param($TaskName, $InputObject, [switch]$Force)
@@ -226,9 +230,10 @@ function Register-ScheduledTask {
         if ($global:FakeTasks.ContainsKey($TaskName) -and -not $Force) { throw "Register-ScheduledTask: $TaskName already exists." }
     }
     catch { Write-Error $_; return }
+    if ($global:FakeAlso -eq 'tasks stay as they are') { return }
     # Windows keeps a local user without the computer's name.
     $InputObject.Principal.UserId = $InputObject.Principal.UserId -replace '^GAMING-PC\\'
-    $global:FakeTasks[$TaskName] = $InputObject
+    $global:FakeTasks[$TaskName] = $InputObject | Select-Object Actions, Triggers, Settings, Principal
     $global:FakeTasks | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $global:FakeTasksFile
     if ($TaskName -eq $global:FakeEarlierTask) { Step-FakeEarlier 2 }
     # Windows does not say whether it keeps a start that it holds back when its task is registered again. This one does not.
@@ -244,7 +249,7 @@ function Start-ScheduledTask {
 }
 # Returns when the process it starts waits for the lock, so the script under test always goes on while that waits.
 function Start-FakeTask([string]$Name) {
-    $script, $folder = [regex]::Match($global:FakeTasks[$Name].Actions[0].Arguments, '-File "([^"]+)"(?: -Tools "([^"]+)")?$').Groups[1, 2].Value
+    $script, $folder = [regex]::Match("$($global:FakeTasks[$Name].Actions.Arguments)", '-File "([^"]+)"(?: -Tools "([^"]+)")?$').Groups[1, 2].Value
     Write-Host "$name runs $((Get-FileHash -LiteralPath $script).Hash)"
     $output = "$($global:FakeTasksFile).start-$($global:FakeStarts.Count)"
     $arguments = '-NoProfile', '-File', $PSCommandPath, '-Script', $script, '-Releases', $Releases, '-Tasks', $global:FakeTasksFile

@@ -23,8 +23,10 @@ function Enter-UpdateLock([string]$Tools, [int]$WaitMinutes) {
 }
 
 # Gives nothing only when there is no such task. By its exact name, a task that is not there is an error, just as when
-# Task Scheduler cannot be read.
-function Get-TaskIfRegistered([string]$Name) { Get-ScheduledTask -TaskName "$Name*" -ErrorAction Stop | Where-Object TaskName -EQ $Name }
+# Task Scheduler cannot be read. A name is looked for in every folder of Task Scheduler, and these tasks are at its root.
+function Get-TaskIfRegistered([string]$Name) {
+    Get-ScheduledTask -TaskName "$Name*" -ErrorAction Stop | Where-Object { $_.TaskName -eq $Name -and $_.TaskPath -eq '\' }
+}
 
 # What these two tasks run in an earlier version. Those scripts take no lock, and nothing of this version runs them.
 $EarlierScripts = [ordered]@{ 'Update-Gaming-PC' = 'update-self.ps1'; 'Start-DXL' = 'start-dxl.ps1' }

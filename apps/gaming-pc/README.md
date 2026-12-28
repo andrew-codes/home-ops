@@ -1320,7 +1320,7 @@ A nightly run of this version deletes each of the two scripts that no task runs 
 looks for them too, and skips that night if one runs. If `Start-DXL` still has the earlier
 script, the nightly run then finishes that change, before it downloads the release:
 
-1. It makes `Start-DXL` run `launch-dxl.ps1`, and leaves who starts it and when as they are.
+1. It makes `Start-DXL` run `launch-dxl.ps1`, and leaves everything else in that task as it is.
 2. It deletes `start-dxl.ps1` and looks for it again. From then on, a start of DXL
    [waits for the lock](#how-dxl-starts-after-an-update) until the nightly run ends.
 

@@ -73,6 +73,13 @@ function Copy-Pc([string]$From, [string]$Name) {
     return $pc
 }
 function Get-Task([string]$Pc) { Get-Content -LiteralPath (Join-Path $Pc 'tasks.json') -Raw | ConvertFrom-Json }
+# A line for each value of the tasks in that text. The file has their names in any order, but the actions in their own.
+function Get-TaskLine($Value, [string]$At) {
+    if ($Value -is [string] -and -not $At) { $Value = $Value | ConvertFrom-Json }
+    if ($Value -is [array]) { foreach ($i in 0..($Value.Count - 1)) { Get-TaskLine $Value[$i] "$At $i" } }
+    elseif ($Value -is [pscustomobject]) { $Value.PSObject.Properties | ForEach-Object { Get-TaskLine $_.Value "$At $($_.Name)" } }
+    else { "$At = $Value" }
+}
 function Get-TaskScript($Task) { [regex]::Match($Task.Actions[0].Arguments, '-File "([^"]+)"').Groups[1].Value }
 # The arguments that run a whole deploy step or a whole nightly run on that PC.
 function Get-Job([string]$Pc, [string]$Job) {
@@ -335,22 +342,33 @@ try {
     $cases = @(
         foreach ($queued in 0, 1) { foreach ($begins in $queued..3) { @{ Queued = $queued; Begins = $begins } } }
         foreach ($queued in 2..5) { @{ Queued = $queued; Begins = $queued } }
-        # Without a sign-in, but Windows does not make the change, or something holds the script.
-        foreach ($what in 'Register-ScheduledTask Start-DXL', 'Remove-Item start-dxl.ps1') { @{ Queued = 9; Begins = 9; FailAt = $what } }
+        # Without a sign-in, but Windows does not make the change, and does or does not say so, or something holds the script.
+        @{ Queued = 9; Begins = 9; FailAt = 'Register-ScheduledTask Start-DXL' }
+        @{ Queued = 9; Begins = 9; Also = 'tasks stay as they are' }
+        @{ Queued = 9; Begins = 9; FailAt = 'Remove-Item start-dxl.ps1' }
     )
     foreach ($case in $cases) {
-        $case.Pc = Copy-Pc $stopped "sign-in-$($case.Queued)-$($case.Begins)$($case.FailAt -replace ' .*')"
+        $case.Pc = Copy-Pc $stopped "sign-in-$($case.Queued)-$($case.Begins)$($case.FailAt -replace ' .*')$($case.Also -replace ' .*')"
         $case.Night = @(Get-Job $case.Pc 'Update-Gaming-PC')
     }
+    # On the last PC, someone added an action before the one that starts DXL and lets another account's sign-in start it, and
+    # has a task of that name in a folder.
+    $file = Join-Path $case.Pc 'tasks.json'
+    $own = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+    $own['Start-DXL'].Actions = @(@{ Execute = 'cmd.exe'; Arguments = '/c start steam://open/bigpicture'; WorkingDirectory = 'C:\' }) + $own['Start-DXL'].Actions
+    $own['Start-DXL'].Triggers[0].UserId = 'guest'
+    $own['Games\Start-DXL'] = @{ Actions = @(@{ Execute = 'D:\Trial\DXL\DXL.exe'; Arguments = '-minimized'; WorkingDirectory = 'D:\Trial\DXL' }) }
+    $own | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file
     $cases | ForEach-Object -ThrottleLimit 4 -Parallel {
         $case, $night, $tasks = $_, $_.Night, $_.Night[8]
+        $case.Before = Get-Content -LiteralPath $tasks -Raw
         $case.Runs = @(foreach ($run in 1, 2) {
-                $order = if ($run -eq 1) { '-EarlierScript', 'start-dxl.ps1', '-EarlierQueued', $case.Queued, '-EarlierBegins', $case.Begins, '-FailAt', "$($case.FailAt)" }
-                @{ Output = & $using:pwsh @night @order 2>&1 | Out-String; ExitCode = $LASTEXITCODE }
+                $order = if ($run -eq 1) { '-EarlierScript', 'start-dxl.ps1', '-EarlierQueued', $case.Queued, '-EarlierBegins', $case.Begins, '-FailAt', "$($case.FailAt)", '-Also', "$($case.Also)" }
+                @{ Output = & $using:pwsh @night @order 2>&1 | Out-String; ExitCode = $LASTEXITCODE; Tasks = Get-Content -LiteralPath $tasks -Raw }
                 if ($LASTEXITCODE -eq 0) { break }
                 # Someone signs in between the two nights.
                 $signIn = $night.Clone()
-                $signIn[4] = [regex]::Match((Get-Content -LiteralPath $tasks -Raw | ConvertFrom-Json).'Start-DXL'.Actions[0].Arguments, '-File "([^"]+)"').Groups[1].Value
+                $signIn[4] = [regex]::Match("$((Get-Content -LiteralPath $tasks -Raw | ConvertFrom-Json).'Start-DXL'.Actions.Arguments)", '-File "([^"]+)"').Groups[1].Value
                 $running = "$tasks.no-dxl-runs"
                 Set-Content -LiteralPath $running -Value $null
                 $case.SignIn = & $using:pwsh @signIn 2>&1 | Out-String
@@ -362,12 +380,12 @@ try {
         $exe = Join-Path $tools 'dxl' 'DXL.exe'
         $first, $last = $case.Runs[0, -1]
         # The night leaves everything alone when it sees the old script run, and when it cannot make the change.
-        $stops = $case.FailAt -or ($case.Queued -lt 2 -and $case.Begins -lt 3)
+        $stops = $case.FailAt -or $case.Also -or ($case.Queued -lt 2 -and $case.Begins -lt 3)
         $said = @(
             if ("$($case.Runs.ExitCode)" -ne $(if ($stops) { '1 0' } else { '0' })) { "exit $($case.Runs.ExitCode)" }
             if ($stops) {
                 if ($first.Output -match 'Checking for updates|Starting NVIDIA|Checking for DXL') { 'it goes on' }
-                if ($first.Output -notmatch 'takes no lock|failed on purpose') { 'it does not say why it stops' }
+                if ($first.Output -notmatch "(?m)^\d\d:\d\d:\d\d: .*$(if ($case.FailAt) { 'failed on purpose' } else { 'takes no lock' })") { 'it does not log why it stops' }
                 if ($case.SignIn -notmatch 'start-dxl.ps1 of the latest-release runs|starts .* DXL 1\.0') { 'a sign-in after it starts nothing' }
             }
             if ($last.Output.Contains('the earlier start: begun')) { 'both run' }
@@ -375,14 +393,17 @@ try {
             $events = [Collections.Generic.List[string]]("stops $exe", 'stops D:\Trial\DXL\DXL.exe', "starts $exe DXL 1.1")
             $events.Insert($(if ($case.Queued -in 2..4) { 0 } elseif ($case.Queued -eq 5) { 1 } else { 2 }), "Start-DXL runs $launcher")
             if ((Get-DxlEvent $last.Output) -ne ($events -join '; ')) { Get-DxlEvent $last.Output }
-            $task = (Get-Task $case.Pc).'Start-DXL'
-            $now = $task.Actions[0].Execute, $task.Actions[0].Arguments, $task.Actions[0].WorkingDirectory, $task.Triggers[0].UserId, $task.Settings.MultipleInstances, $task.Principal.LogonType, $task.Principal.RunLevel -join ' '
-            if ($now -ne "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $tools 'launch-dxl.ps1')`" $tools player IgnoreNew Interactive Limited") { $now }
+            # Nothing else in any task changes. The first night has changed the task unless it saw the old script run at its
+            # first look or Windows did not make the change.
+            $changed = $case.Before.Replace('start-dxl.ps1', 'launch-dxl.ps1')
+            $kept = if ($case.Begins -eq 0 -or $case.Also -or $case.FailAt -like 'Register*') { $case.Before } else { $changed }
+            Compare-Object @(Get-TaskLine $kept) @(Get-TaskLine $first.Tasks) | ForEach-Object { "the first night: $($_.SideIndicator)$($_.InputObject)" }
+            Compare-Object @(Get-TaskLine $changed) @(Get-TaskLine $last.Tasks) | ForEach-Object { "the last night: $($_.SideIndicator)$($_.InputObject)" }
             if (Test-Path -LiteralPath (Join-Path $tools 'start-dxl.ps1')) { 'start-dxl.ps1 is still there' }
         )
-        if ($said) { "queued $($case.Queued), begins $($case.Begins) $($case.FailAt): $($said -join ', ')" }
+        if ($said) { "queued $($case.Queued), begins $($case.Begins) $($case.FailAt)$($case.Also): $($said -join ', ')" }
     }
-    Assert-Equal '1 13 ' "$($deploy.ExitCode) $($cases.Count) $($wrong -join '; ')" 'the night changes only the script of Start-DXL, before it touches DXL. When the old script runs or the change fails, it stops there and the next night does it. A sign-in after the change waits for the night'
+    Assert-Equal '1 14 ' "$($deploy.ExitCode) $($cases.Count) $($wrong -join '; ')" 'the night changes only the script that starts DXL in Start-DXL, before it touches DXL. When the old script runs or the change fails, it stops there and the next night does it. A sign-in after the change waits for the night'
 
     # The next deploy has replaced its own copy of src/ by then. The night installs a release from before the lock.
     Write-Host '== a start of DXL that begins only while the next update runs'

@@ -17,13 +17,16 @@ try {
     # next deploy sets it.
     $earlier = Join-Path $PSScriptRoot $EarlierScripts['Start-DXL']
     $task = Get-TaskIfRegistered 'Start-DXL'
-    if ("$($task.Actions.Arguments)".Contains($earlier, 'OrdinalIgnoreCase')) {
-        $arguments = $task.Actions[0].Arguments.Replace($earlier, (Join-Path $PSScriptRoot 'launch-dxl.ps1'), 'OrdinalIgnoreCase')
-        $action = New-ScheduledTaskAction -Execute $task.Actions[0].Execute -Argument $arguments -WorkingDirectory $task.Actions[0].WorkingDirectory
-        $task = New-ScheduledTask -Action $action -Trigger $task.Triggers -Settings $task.Settings -Principal $task.Principal
+    $actions = @($task.Actions)
+    $old = @($actions | Where-Object { "$($_.Arguments)".Contains($earlier, 'OrdinalIgnoreCase') })
+    if ($old) {
+        foreach ($action in $old) { $action.Arguments = $action.Arguments.Replace($earlier, (Join-Path $PSScriptRoot 'launch-dxl.ps1'), 'OrdinalIgnoreCase') }
+        $task.Actions = $actions
         Register-ScheduledTask -TaskName 'Start-DXL' -InputObject $task -Force -ErrorAction Stop | Out-Null
-        Write-Log 'Start-DXL runs launch-dxl.ps1 from now on, which the last deploy did not get to'
+        # It reads the task again, and keeps a script that the task still runs.
         Remove-EarlierUpdate $PSScriptRoot | Out-Null
+        if (Test-Path -LiteralPath $earlier) { throw "Start-DXL still runs $earlier, which takes no lock, so the driver and DXL were left alone." }
+        Write-Log 'Start-DXL runs launch-dxl.ps1 from now on, which the last deploy did not get to'
     }
 }
 catch {
