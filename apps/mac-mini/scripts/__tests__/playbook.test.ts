@@ -20,10 +20,9 @@ const sha256 = (text: string) =>
 // for this deploy and test the entry point": the play receives the admin password and the operator
 // keys exactly as given, a template marker included, while no process from ansible-playbook down to
 // a task's command holds the password in its arguments or environment.
-// HOO-1197: "give the secret handoff an equally private way on Linux". HOO-1276, linux-fifo-reader:
-// "use a channel private to the intended reader ... and test it before Ansible loads the variables":
-// before ansible-playbook starts, a program that was not handed the descriptor reads whatever its
-// arguments name, and the descriptor by its name, and gets no secret.
+// HOO-1197: "give the secret handoff an equally private way on Linux": before ansible-playbook
+// starts, a program that was not handed the descriptor reads whatever its arguments name, and the
+// descriptor by its name, and gets no secret.
 ;(ansible ? test : test.skip)(
   "the play receives the secrets whole, and no process it runs holds the password",
   async () => {

@@ -184,8 +184,8 @@ class ChangingJobs(Harness):
         with self.subTest("then the next one runs"):
             self.assertEqual(self.second("mac-mini:deploy-crew-tools"), self.RAN)
 
-    # HOO-1276, cancel-successor: "bind cancellation to the exact invocation". The first run ends, and the next starts,
-    # between the first launcher's question whether the unit is still its own and what it does with the answer.
+    # The first run ends, and the next starts, between the first launcher's question whether the unit is still its own
+    # and what it does with the answer.
     def test_requested_a_late_cancellation_leaves_the_next_job_alone(self):
         first = self.start("stand-in:change", sleep=600)
         (VAULT / "answer-late").touch()
@@ -393,10 +393,8 @@ class ChangingJobs(Harness):
         self.assertIn(process, taken)
         self.assertEqual([key for key in private if key.encode() in taken], [])
 
-    # HOO-1276, unit-secret-pipe: "keep the systemd relay out of the secret channel and test that boundary with a
-    # canary", which is the private key of the job's login. A job that only reads starts in no unit.
-    # HOO-1276, ssh-key-load-pipe: "extend the stand-in canary through actual key loading", to ssh-add, which then puts
-    # the key into the agent.
+    # HOO-1197: "without exposing a secret". Both kinds of job, because the launcher starts one that only reads itself,
+    # without systemd.
     def test_requested_no_other_program_can_take_a_jobs_secrets_while_it_starts(self):
         for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify"):
             with self.subTest(job=job):

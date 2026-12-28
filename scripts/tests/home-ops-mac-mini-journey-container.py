@@ -136,8 +136,8 @@ class Journey(unittest.TestCase):
                 self.assertIn("Connection", SSHD_LOG.read_text())
                 self.assertEqual((self.accepted(), CALLS.read_text()), (set(), ""))
 
-    # HOO-1276, reviewed-ssh-config: keep the account's ssh configuration, which "can offer its additional IdentityFile
-    # keys", out of a job's connections. This Mac knows a key of the account's and not the job's.
+    # A standing rule of this repository: crew ssh "uses only the keys that scripts/bin/with-home-ops-secrets loads for
+    # one approved job". This Mac knows a key of the account's and not the job's.
     def test_requested_a_job_never_logs_in_with_a_key_of_the_account(self):
         let_in(self.account_public)
         run("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",

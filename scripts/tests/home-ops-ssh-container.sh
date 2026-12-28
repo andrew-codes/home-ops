@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs inside home-ops-ssh.test.sh's container.
 # HOO-1105: "load one machine's key into a private short-lived agent and override the 1Password IdentityAgent
-# for ssh and Ansible". HOO-1276, reviewed-ssh-config: keep the account's ssh configuration, which "can offer its
-# additional IdentityFile keys", out of a job's connections.
+# for ssh and Ansible". A standing rule of this repository: crew ssh "uses only the keys that
+# scripts/bin/with-home-ops-secrets loads for one approved job".
 set -eu
 node=/root/.volta/tools/image/node/26.15.1/bin/node
 mkdir -p /nix/store/stand-in/bin /root/.nix-profile/bin "$(dirname "$node")" /fixture/repo/scripts/bin /run/sshd /root/.ssh /etc/ssh
