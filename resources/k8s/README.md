@@ -269,6 +269,8 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 9. Reconnect Flux: `OP_VAULT=home-ops yarn nx run resource-fluxcd:provision` (idempotent, re-applies the controllers from git).
    Flux then reads the branch that `clusters/production/default/gotk-sync.yaml` names, normally
    [`flux-manifests`](../../README.md#flux-manifests-branch).
+   The `flux` CLI must be of the same minor release as the version at the top of
+   `clusters/production/default/gotk-components.yaml`: a newer minor release refuses to install it.
    Always pass `-n default` to `flux` commands; see [resources/fluxcd/AGENTS.md](../fluxcd/AGENTS.md).
 10. Run `yarn nx run pve:deploy-observability`, `yarn nx run pve:deploy-metrics` and `yarn nx run pve:deploy-guest-observability`
     so the host and the guest send logs and metrics to the new node.

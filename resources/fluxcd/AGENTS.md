@@ -7,7 +7,8 @@ Bootstraps and self-manages Flux on the production cluster.
 `yarn nx run resource-fluxcd:provision` (`scripts/provision.ts`) runs
 `flux bootstrap github` with `--namespace=default`, `--path=clusters/${env}`, the `--branch`
 that `gotk-sync.yaml` names and the `--version` at the top of `gotk-components.yaml`,
-against the cluster in `resources/k8s/._secrets/${env}/.kube/config`.
+against the cluster in `resources/k8s/._secrets/${env}/.kube/config`. The installed `flux` CLI must
+be of that version's minor release: a newer minor release refuses it.
 The branch is normally `flux-manifests`, a copy of the three manifest folders of `main`
 ([README](../../README.md#flux-manifests-branch)). The `GitRepository`/`Kustomization`
 pair in `clusters/<env>/default/gotk-sync.yaml` (both named `default`, in the `default`
