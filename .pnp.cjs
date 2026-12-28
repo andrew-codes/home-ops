@@ -338,7 +338,7 @@ const RAW_RUNTIME_STATE =
           ["emotion", "npm:11.0.0"],\
           ["emotion-server", "npm:11.0.0"],\
           ["eslint", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:9.25.0"],\
-          ["eslint-config-prettier", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.1.2"],\
+          ["eslint-config-prettier", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.2.0"],\
           ["istanbul", "npm:0.4.5"],\
           ["istanbul-merge", "npm:1.1.1"],\
           ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
@@ -404,7 +404,7 @@ const RAW_RUNTIME_STATE =
           ["emotion", "npm:11.0.0"],\
           ["emotion-server", "npm:11.0.0"],\
           ["eslint", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:9.25.0"],\
-          ["eslint-config-prettier", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.1.2"],\
+          ["eslint-config-prettier", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.2.0"],\
           ["istanbul", "npm:0.4.5"],\
           ["istanbul-merge", "npm:1.1.1"],\
           ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
@@ -6710,7 +6710,7 @@ const RAW_RUNTIME_STATE =
           ["@typescript-eslint/utils", "virtual:ca093c23fdff6e0005c7990a50845889a85a4af2c51f371f2d13e2dc2868ec620940906e9c3d268430821a2a0df6fba94b626d42101abccb65e6795a4581d77a#npm:8.73.0"],\
           ["confusing-browser-globals", "npm:1.0.11"],\
           ["eslint", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:9.25.0"],\
-          ["eslint-config-prettier", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.1.2"],\
+          ["eslint-config-prettier", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.2.0"],\
           ["globals", "npm:17.14.0"],\
           ["jsonc-eslint-parser", "npm:2.4.0"],\
           ["picocolors", "npm:1.1.1"],\
@@ -11311,19 +11311,19 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["eslint-config-prettier", [\
-      ["npm:10.1.2", {\
-        "packageLocation": "./.yarn/cache/eslint-config-prettier-npm-10.1.2-f2e2dd1288-7b096cbb75.zip/node_modules/eslint-config-prettier/",\
+      ["npm:10.2.0", {\
+        "packageLocation": "./.yarn/cache/eslint-config-prettier-npm-10.2.0-8b621931bf-b9ced6e854.zip/node_modules/eslint-config-prettier/",\
         "packageDependencies": [\
-          ["eslint-config-prettier", "npm:10.1.2"]\
+          ["eslint-config-prettier", "npm:10.2.0"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.1.2", {\
-        "packageLocation": "./.yarn/__virtual__/eslint-config-prettier-virtual-87646f3d43/0/cache/eslint-config-prettier-npm-10.1.2-f2e2dd1288-7b096cbb75.zip/node_modules/eslint-config-prettier/",\
+      ["virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.2.0", {\
+        "packageLocation": "./.yarn/__virtual__/eslint-config-prettier-virtual-5136fc9bc8/0/cache/eslint-config-prettier-npm-10.2.0-8b621931bf-b9ced6e854.zip/node_modules/eslint-config-prettier/",\
         "packageDependencies": [\
           ["@types/eslint", null],\
           ["eslint", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:9.25.0"],\
-          ["eslint-config-prettier", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.1.2"]\
+          ["eslint-config-prettier", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.2.0"]\
         ],\
         "packagePeers": [\
           "@types/eslint",\
