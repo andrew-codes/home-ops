@@ -1620,7 +1620,7 @@ describePlays("a half installed host", () => {
 
 // The ask: the update play adds the block lists the deploy adds. Its own two
 // HaGeZi addresses answered 404.
-describe("the update play", () => {
+describePlays("the update play", () => {
   const addedLists = ({ calls }: { calls: string[] }) =>
     calls.flatMap((c) => /INTO adlist .* VALUES \('(.*?)'/.exec(c)?.[1] ?? [])
 
@@ -1652,7 +1652,7 @@ describe("the update play", () => {
 // The rule, from the ask: the DNS records play ends well only when the running
 // Pi-hole has exactly the requested records, whatever it and its settings file had
 // before. It writes nothing else, and names the reason when it fails.
-describe("the DNS records play", () => {
+describePlays("the DNS records play", () => {
   const records = printedList(homeNames)
   const old = "[ 100.64.0.9 ha.smith-simms.family, 10.0.0.9 printer.lan ]"
   const inFile = [
