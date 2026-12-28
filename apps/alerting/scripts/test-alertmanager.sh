@@ -70,30 +70,30 @@ route "jira-incidents,home-assistant" severity=critical incident=true alertname=
 route "home-assistant" severity=warning alertname=KubePodCrashLooping
 route "healthchecks" severity=none alertname=Watchdog
 route "jira-incidents,home-assistant" severity=critical alertname=StorageLinkDown
-# The nightly backup warnings, with the labels they carry, push and open no work item.
-for name in VeleroBackupStale VeleroBackupMissing; do
-  route "home-assistant" severity=warning alertname="$name" schedule=velero-offsite
-done
-for name in HomeAssistantDatabaseBackupStale HomeAssistantDatabaseBackupMissing; do
-  route "home-assistant" severity=warning alertname="$name" namespace=default cronjob=home-assistant-postgres-backup
-done
-# The PS5 bridge's PlayStation sign-in alerts (logs vmalert) push and open no work
-# item. Their labels come from the rule file: each rule's own labels and the
-# alertgroup label vmalert adds, then the labels its query returns.
-ps5_vmrule="$root/../../deployments/production/alerting/ps5-vmrules.yaml"
-# ps5_route <rule> <labels its query returns...>
-ps5_route() {
-  local alert="$1" labels
-  shift
+# push_only <rule file> <rule> <labels its query returns...>
+# The alert pushes and opens no work item. Its labels come from the rule file: the
+# rule's own labels and the alertgroup label vmalert adds, then the labels its query
+# returns, which the file does not list.
+push_only() {
+  local rule_file="$root/../../deployments/production/alerting/$1" alert="$2" labels
+  shift 2
   labels="$(yq -r '.spec.groups[] | .name as $group | .rules[] | select(.alert == "'"$alert"'") |
-    (["alertname=" + .alert, "alertgroup=" + $group] + (.labels | to_entries | map(.key + "=" + .value)))[]' <"$ps5_vmrule")"
-  [[ -n "$labels" ]] || fail "no rule $alert in $ps5_vmrule"
+    (["alertname=" + .alert, "alertgroup=" + $group] + (.labels | to_entries | map(.key + "=" + .value)))[]' <"$rule_file")"
+  [[ -n "$labels" ]] || fail "no rule $alert in $rule_file"
   local -a rule_labels
   mapfile -t rule_labels <<<"$labels"
   route "home-assistant" "${rule_labels[@]}" "$@"
 }
-ps5_route PlayStationSignInLost account=ExampleGamer stats_result=lost_sign_ins
-ps5_route PlayStationSignInFailing stats_result=failed_polls
+# The nightly backup warnings.
+for name in VeleroBackupStale VeleroBackupMissing; do
+  push_only nightly-backup-vmrules.yaml "$name" schedule=velero-offsite
+done
+for name in HomeAssistantDatabaseBackupStale HomeAssistantDatabaseBackupMissing; do
+  push_only nightly-backup-vmrules.yaml "$name" namespace=default cronjob=home-assistant-postgres-backup
+done
+# The PS5 bridge's PlayStation sign-in alerts (logs vmalert).
+push_only ps5-vmrules.yaml PlayStationSignInLost account=ExampleGamer stats_result=lost_sign_ins
+push_only ps5-vmrules.yaml PlayStationSignInFailing stats_result=failed_polls
 
 # The storage link push must not wait in the shared critical group (group_wait
 # 30s, group_interval 5m), which can hold a new member for minutes after another
