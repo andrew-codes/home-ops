@@ -122,7 +122,6 @@ class GitLfsTests(unittest.TestCase):
 
     @unpacks
     def test_a_binary_that_prints_the_pin_and_fails_is_replaced(self):
-        # Intent: the bug that such a binary counted as installed, so no deploy repaired it.
         self.git_lfs.write_text(program(PINNED) + "exit 1\n")
         self.git_lfs.chmod(0o755)
         done = self.deploy()
@@ -131,7 +130,6 @@ class GitLfsTests(unittest.TestCase):
 
     @unpacks
     def test_a_deploy_that_stops_while_it_unpacks_leaves_the_installed_version_working(self):
-        # Intent: the bug that a stopped deploy left no working git-lfs for the tests that need it.
         self.git_lfs.write_text(program(OLDER))
         self.git_lfs.chmod(0o755)
         # As large as the real one, and still a small download. The limit stops tar partway through the

@@ -480,7 +480,7 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(self.failing(result), [], result.stdout)
         # The CLI install request requires a named result in the normal verify report.
         self.assertIn("PASS - 1Password CLI (op) starts for dev", self.lines(result))
-        # The tests that need Git LFS rely on its row, and no other test fails when it is left out.
+        # No other test fails when this row is left out.
         self.assertIn(f"PASS - Git LFS {PINNED_GIT_LFS} starts for dev, for the repository's tests", self.lines(result))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
