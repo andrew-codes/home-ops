@@ -386,9 +386,10 @@ Five of those rows are not plain winget, and each for its own reason:
   `Update-Gaming-PC` (SYSTEM, headless), the `Start-DXL` task that launches it
   runs at normal privilege in the logged-in user's own session (`install.ps1`)
   - a GUI app that injects into games needs the interactive desktop, which a
-    SYSTEM-run task cannot reach. [`src/start-dxl.ps1`](src/start-dxl.ps1) is
+    SYSTEM-run task cannot reach. [`src/launch-dxl.ps1`](src/launch-dxl.ps1) is
     also installed for starting DXL by hand; it no-ops if DXL is already running
-    and minimizes the window after launch.
+    and minimizes the window after launch. While a deploy or the nightly self-update
+    runs, it [waits for that to end](#how-dxl-starts-after-an-update).
   - The deploy replaces the scripts in `developer\tools`, but leaves `dxl/` as it
     is: DXL runs from there, so its exe is locked and deleting it fails the
     deploy. `dxl.ps1` owns that folder, so DXL keeps running untouched while the
@@ -1187,7 +1188,7 @@ which no script can do. Neither delivers one-command setup on a fresh machine.
 
 A deploy runs the scripts from the checkout you start it from, so a merged fix in
 `src/` takes effect on the next deploy. The deploy never downloads this app's
-[release](#the-publish-target). Two folders on the PC make that so:
+[release](#the-publish-target). Three folders on the PC make that so:
 
 - **`C:\Users\<user>\developer\tools-deploy`** is the deploy's own copy of `src/`. Each
   deploy clears it and copies it again, and every later step runs its script from there
@@ -1195,6 +1196,9 @@ A deploy runs the scripts from the checkout you start it from, so a merged fix i
 - **`C:\Users\<user>\developer\tools`** holds what runs outside a deploy: the nightly
   self-update, `Start-DXL` and the scripts to run by hand. DXL and `gsync.exe` are there
   too.
+- **`C:\Users\<user>\developer\tools-dxl-launch`** holds what
+  [starts DXL after a deploy](#how-dxl-starts-after-an-update), in a folder for each version
+  of those three scripts.
 
 `Replace the scripts in developer/tools and update the NVIDIA driver and DXL` runs
 `src/deploy-update.ps1`, which changes the second folder while it holds the
@@ -1210,13 +1214,9 @@ A deploy runs the scripts from the checkout you start it from, so a merged fix i
    half of one. It keeps `dxl` and `gsync.exe`, which are not from `src/`, and deletes the
    last driver download.
 3. It runs `run.ps1`, which updates the NVIDIA driver and DXL. Before `dxl.ps1` replaces DXL,
-   it cancels any start of DXL that still waits or runs and stops the DXL in `developer\tools`,
-   but no DXL in another folder. If it cannot do either, it leaves DXL as it was and the deploy fails.
-   Afterwards `Start-DXL-After-Deploy` starts DXL with `start-dxl.ps1` from the deploy's own
-   copy. The deploy waits for that while it holds the lock, so the start cannot come during the
-   next update. If DXL has not started after 60 seconds, for example because nobody is signed in,
-   the deploy cancels the start and succeeds, and DXL starts at the next sign-in. If it cannot
-   cancel the start, the deploy fails.
+   it stops the DXL in `developer\tools`, but no DXL in another folder. If it cannot, it leaves
+   DXL as it was and the deploy fails. Afterwards it asks for
+   [a start of DXL](#how-dxl-starts-after-an-update) and does not wait for it.
 
 Ansible reports the step as changed only when it wrote or deleted a script, changed a task,
 or did not find both the driver and DXL up to date.
@@ -1225,14 +1225,36 @@ If the step fails, the script prints a `FAILED` line with the reason and the dep
 What `developer\tools` holds then depends on where it stopped:
 
 - **Before the second part:** the earlier scripts are as they were, except that
-  `update-self.ps1` of [an earlier version](#the-first-deploy-over-an-earlier-version) can be
-  gone. Scripts that were missing can have been added, and the tasks can be the new ones.
+  `update-self.ps1` and `start-dxl.ps1` of
+  [an earlier version](#the-first-deploy-over-an-earlier-version) can be gone. Scripts that
+  were missing can have been added, and the tasks can be the new ones.
 - **In the second part:** every earlier script is put back. Scripts that only the checkout has
   can stay. The tasks run the ones they need, and nothing runs the others.
 - **In the third part:** the new scripts and tasks stay.
 
 The steps before this one are done and stay done: the Windows settings, storage, software and
 the download of `gsync.exe`.
+
+### How DXL starts after an update
+
+The update runs without a desktop, so it asks Windows to start DXL in the signed-in user's
+session: a deploy through `Start-DXL-After-Deploy`, the nightly self-update through
+`Start-DXL`. Windows can begin that start later, also when the next update is already running.
+`launch-dxl.ps1`, which both tasks run, therefore takes the
+[update lock](#the-nightly-self-update) itself. It waits for up to 12 hours until no update
+runs, starts DXL if it does not run yet, and gives the lock back when it has minimized the
+window. A sign-in during an update waits in the same way, with an open PowerShell window that
+says so.
+
+The deploy can therefore report success before DXL is back. What the start did is in the
+`log.txt` beside the `launch-dxl.ps1` that ran. If DXL did not start, for example because
+nobody was signed in, it starts at the next sign-in.
+
+By the time Windows begins the start, the next deploy can have replaced the deploy's own copy
+of `src/`. So the deploy keeps `launch-dxl.ps1` and the two scripts that it loads in
+`developer\tools-dxl-launch`, in a folder named after their contents, and the task runs them
+there. A deploy adds a folder only when one of the three has changed. Nothing deletes the
+earlier ones: they are a few kilobytes each, and a start can still need one.
 
 ### The nightly self-update
 
@@ -1251,8 +1273,8 @@ before `run.ps1`. The next night installs the whole release again.
 A nightly run can start in the middle of a deploy. The other steps do not change, because
 their scripts are in the deploy's own copy. `deploy-update.ps1` and `nightly-update.ps1` do
 change the same things, so each one holds a lock from start to end (`src/update-lock.ps1`,
-the file `developer\tools\update.lock`). The one that finds the lock taken waits. It never
-stops the other one, which can be installing a driver.
+the file `developer\tools\update.lock`). A start of DXL takes it too. The one that finds the
+lock taken waits. It never stops the other one, which can be installing a driver.
 
 - **A deploy waits for up to 30 minutes**, then stops with a message before it changes a
   script, a task, the driver or DXL. Run it again when the nightly self-update has ended.
@@ -1263,27 +1285,27 @@ stops the other one, which can be installing a driver.
 If Windows does not answer when either one asks which tasks and processes run, it stops with an
 error and does not assume that nothing runs.
 
-The latest release can be older than the lock. It then has no `nightly-update.ps1` and no
-`update-lock.ps1`, so it leaves both in place, and the next nightly run still takes the lock
-and installs a release the same way. Keep the lock and the install in those two files: an
-older release replaces every other script.
+The latest release can be older than the lock. It then has no `nightly-update.ps1`,
+`update-lock.ps1` or `launch-dxl.ps1`, so it leaves these three in place, and the next nightly
+run and the next start of DXL still take the lock. Keep the lock, the install and the start of
+DXL in those files: an older release replaces every other script.
 
 #### The first deploy over an earlier version
 
-In an earlier version, `Update-Gaming-PC` runs `update-self.ps1`, which does not take the
-lock. The first deploy of this version can meet it:
+In an earlier version, `Update-Gaming-PC` runs `update-self.ps1` and `Start-DXL` runs
+`start-dxl.ps1`, which do not take the lock. The first deploy of this version can meet either:
 
 - **It is running when the deploy starts.** The deploy stops and changes nothing.
-- **It starts during the deploy.** The deploy registers the new task, deletes
-  `update-self.ps1` and looks again. If that update has started by then, the deploy stops
-  before it replaces a script or updates the driver or DXL.
+- **It starts during the deploy.** The deploy registers the new tasks, deletes both scripts
+  and looks again. If one of them has started by then, the deploy stops before it replaces a
+  script or updates the driver or DXL.
 - **Windows starts it later still.** Windows holds a nightly run that the PC missed back for
   about 10 minutes. By then its script is gone, so it ends without doing anything.
 
-When the deploy stops, it says to run it again when that update has finished. A nightly run of
-this version deletes that script and looks for the earlier update too, and skips that night if it
-finds one. A release from before the lock still has that script. The nightly run installs it as
-`update-self.ps1.retired`, so a start of the earlier update never finds it again.
+When the deploy stops, it says to run it again when that has finished. A nightly run of this
+version deletes both scripts and looks for them too, and skips that night if one runs. A release
+from before the lock still has them. The nightly run installs them as `update-self.ps1.retired`
+and `start-dxl.ps1.retired`, so an earlier start never finds them again.
 
 ## Transport-sensitive tasks
 

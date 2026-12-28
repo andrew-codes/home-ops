@@ -5,7 +5,6 @@ param([string]$Tools = $PSScriptRoot)
 # Load shared modules
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 . (Join-Path $ScriptDir "logging.ps1")
-. (Join-Path $ScriptDir "update-lock.ps1")
 . (Join-Path $ScriptDir "dxl.ps1")
 
 function UpdateNVIDIADriver {

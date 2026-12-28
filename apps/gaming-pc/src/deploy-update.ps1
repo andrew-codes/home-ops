@@ -16,7 +16,7 @@ $Backup = "$Tools-before-deploy"
 $NotScripts = 'dxl', 'gsync.exe', 'log.txt', 'update.lock'
 
 # What the scheduled tasks read before the nightly self-update has installed a release.
-$TaskScripts = 'nightly-update.ps1', 'update-lock.ps1', 'logging.ps1', 'github-release.ps1', 'start-dxl.ps1'
+$TaskScripts = 'nightly-update.ps1', 'update-lock.ps1', 'logging.ps1', 'github-release.ps1', 'launch-dxl.ps1'
 
 # Gives the name of each file it writes. A file that is right already is left alone.
 function Copy-Scripts([string]$From, [string]$To) {

@@ -112,10 +112,12 @@ for how that was confirmed for DXL.
 The deploy itself cannot start a GUI app: a process it starts runs in its SSH
 session, with no desktop, and may end with it. Start the app's Interactive task
 instead (`Start-ScheduledTask`), as `src/dxl.ps1` and `src/nut-client.ps1` do.
-That call only asks, and the nightly self-update can replace a script in `developer\tools`
-before the task reads it. If the task runs a script, give the deploy its own task that runs
-the deploy's copy, like `Start-DXL-After-Deploy`, and wait for the start to end, as
-`Start-DxlAfterUpdate` does while it holds the update lock.
+That call only asks, and Windows can begin the start after the deploy has ended, when the
+nightly self-update or the next deploy is running. If the task runs a script that touches what
+those change, let the script take the update lock itself, as `src/launch-dxl.ps1` does. Give the
+deploy its own task that runs a kept copy of the script, like `Start-DXL-After-Deploy`: the
+nightly self-update replaces the scripts in `developer\tools` and the next deploy replaces the
+deploy's own copy.
 Anything that uses DPAPI (`ProtectedData`, CurrentUser) needs `become` too: the
 key-authenticated SSH logon has no password to unlock it.
 
@@ -135,7 +137,7 @@ rules that are not obvious from the code:
 - No "PC down" alert: the PC is off most of the day. `TargetDown` skips the `gaming-pc` job.
 - `yarn nx test gaming-pc` needs `pwsh`, `ansible-playbook`, Docker and `yq`. Run it after touching
   the FPS scripts, `deploy-update.ps1`, `nightly-update.ps1`, `update-lock.ps1`, `install.ps1`,
-  `run.ps1`, `dxl.ps1`, `start-dxl.ps1`, the WinNUT-Client step or the thermal alert rules.
+  `run.ps1`, `dxl.ps1`, `launch-dxl.ps1`, the WinNUT-Client step or the thermal alert rules.
 
 # Confluence Sync
 

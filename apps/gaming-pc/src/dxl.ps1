@@ -126,26 +126,10 @@ function Stop-DxlProcess([string]$DxlDir) {
     $running | Stop-Process -Force -PassThru -ErrorAction Stop | Wait-Process -Timeout 30 -ErrorAction Stop
 }
 
-function Stop-PendingDxlStart {
-    <#
-    .SYNOPSIS
-        Cancels a start of DXL that was asked for and still waits or runs,
-        which could start DXL while its files are being replaced.
-    #>
-    foreach ($taskName in $script:DxlStartTaskName, $script:DxlDeployStartTaskName) {
-        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-        for ($waited = 0; (Get-TaskIfRegistered $taskName).State -in 'Running', 'Queued'; $waited++) {
-            if ($waited -eq 10) { throw "The '$taskName' task still waits or runs and could not be stopped. DXL must not start while its files are replaced." }
-            Start-Sleep -Seconds 1
-        }
-    }
-}
-
 function Start-DxlAfterUpdate {
     <#
     .SYNOPSIS
-        Restarts DXL after an update by way of a scheduled task, and returns
-        when that start has ended or is cancelled.
+        Asks for a restart of DXL after an update, by way of a scheduled task.
     .DESCRIPTION
         Update-DXL runs from run.ps1 under the nightly Update-Gaming-PC task,
         which executes as SYSTEM in session 0 - a process it starts directly
@@ -153,14 +137,13 @@ function Start-DxlAfterUpdate {
         a GUI app that injects into games running in that user's session.
         Start-ScheduledTask hands the actual launch to a task that install.ps1
         registered to run in the interactive user's own session, and
-        start-dxl.ps1 additionally no-ops instead of double-launching if DXL
+        launch-dxl.ps1 additionally no-ops instead of double-launching if DXL
         is somehow already running.
 
-        That call only asks, and the start can come later. The caller holds
-        the update lock, so this waits for the start: after the lock is
-        released, it could start DXL in the middle of the next update, or run
-        the script of the next deploy. A deploy asks for a task of its own,
-        which runs the deploy's copy and which nothing else starts.
+        Windows can begin that start at any later moment, so launch-dxl.ps1
+        waits for the update lock, which the caller holds, and nothing here
+        waits for the start. A deploy asks for a task of its own, which runs
+        the scripts of its checkout.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -168,23 +151,12 @@ function Start-DxlAfterUpdate {
     )
 
     $taskName = if ($PSScriptRoot -eq (Split-Path -Parent $DxlDir)) { $script:DxlStartTaskName } else { $script:DxlDeployStartTaskName }
-    $lastRun = { (Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop).LastRunTime }
     try {
-        $before = & $lastRun
         Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
     }
     catch {
         Write-Log "Could not start the '$taskName' task ($($_.Exception.Message)); install.ps1 may not have run yet."
-        return
     }
-
-    for ($waited = 0; $waited -lt 60; $waited++) {
-        # In this order: a start that begins between the two is then not taken for one that has ended.
-        if ((& $lastRun) -ne $before -and (Get-TaskIfRegistered $taskName).State -notin 'Running', 'Queued') { return }
-        Start-Sleep -Seconds 1
-    }
-    Stop-PendingDxlStart
-    Write-Log "DXL did not start in 60 seconds, for example because nobody is signed in, so that start is cancelled. DXL starts at the next sign-in."
 }
 
 function Update-DXL {
@@ -227,7 +199,6 @@ function Update-DXL {
         Invoke-WebRequest -Uri $latest.ArtifactUrl -OutFile $zipPath -Headers @{ "User-Agent" = "home-ops-gaming-pc" }
 
         Write-Log "Stopping DXL if it is running..."
-        Stop-PendingDxlStart
         Stop-DxlProcess -DxlDir $DxlDir
 
         Write-Log "Extracting DXL to $DxlDir..."

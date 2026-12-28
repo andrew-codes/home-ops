@@ -1,5 +1,5 @@
-# What a deploy (deploy-update.ps1) and the nightly self-update (nightly-update.ps1) share, because both change the
-# scripts in developer/tools, their scheduled tasks, the NVIDIA driver and DXL.
+# What a deploy (deploy-update.ps1), the nightly self-update (nightly-update.ps1) and a start of DXL (launch-dxl.ps1)
+# share. The first two change the scripts in developer/tools, their scheduled tasks, the NVIDIA driver and DXL.
 
 # One lock for all of these:
 #   $lock = Enter-UpdateLock $Tools -WaitMinutes 30
@@ -26,27 +26,30 @@ function Enter-UpdateLock([string]$Tools, [int]$WaitMinutes) {
 # Task Scheduler cannot be read.
 function Get-TaskIfRegistered([string]$Name) { Get-ScheduledTask -TaskName "$Name*" -ErrorAction Stop | Where-Object TaskName -EQ $Name }
 
-# The nightly task of an earlier version runs this script and takes no lock. Nothing of this version runs it.
-$EarlierUpdateName = 'update-self.ps1'
+# The nightly task and the Start-DXL task of an earlier version run these, which take no lock. Nothing of this version does.
+$EarlierScripts = 'update-self.ps1', 'start-dxl.ps1'
 
-# Holding the lock is not enough while such an update runs, so whoever holds it looks for one before a change.
+# Holding the lock is not enough while one of them runs, so whoever holds it looks for them before a change.
 function Assert-NoEarlierUpdate([string]$Tools) {
-    $script = Join-Path $Tools $EarlierUpdateName
+    $scripts = $EarlierScripts | ForEach-Object { Join-Path $Tools $_ }
     $running = @(Get-TaskIfRegistered 'Update-Gaming-PC' |
-            Where-Object { $_.State -in 'Running', 'Queued' -and "$($_.Actions.Arguments)".Contains($script, 'OrdinalIgnoreCase') })
-    # That script, or the driver setup it started.
+            Where-Object { $_.State -in 'Running', 'Queued' -and "$($_.Actions.Arguments)".Contains($scripts[0], 'OrdinalIgnoreCase') })
+    # One of those scripts, or the driver setup that the first one started.
     $running += Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
-        "$($_.CommandLine)".Contains($script, 'OrdinalIgnoreCase') -or "$($_.ExecutablePath)".StartsWith((Join-Path $Tools 'Temp'), 'OrdinalIgnoreCase')
+        $line = "$($_.CommandLine)"
+        ($scripts | Where-Object { $line.Contains($_, 'OrdinalIgnoreCase') }) -or "$($_.ExecutablePath)".StartsWith((Join-Path $Tools 'Temp'), 'OrdinalIgnoreCase')
     }
-    if ($running) { throw 'The nightly update of an earlier version is running and takes no lock, so the scripts in use, the driver and DXL were left alone. Run the deploy again when it has finished.' }
+    if ($running) { throw 'The nightly update or a start of DXL of an earlier version is running and takes no lock, so the scripts in use, the driver and DXL were left alone. Run the deploy again when it has finished.' }
 }
 
-# For when no task runs that script any more. Task Scheduler holds a nightly run that the PC missed back for 10 minutes,
-# and can still begin it then. Without its script it ends at once, and one that has read the script is a process by now,
-# which the look finds. It gives the name of the script when it deletes it.
+# For when no task runs those scripts any more. Task Scheduler can still begin a start that it took before, such as a
+# nightly run that the PC missed, which it holds back for 10 minutes. Without its script it ends at once, and one that
+# has read the script is a process by now, which the look finds. It gives the name of each script that it deletes.
 function Remove-EarlierUpdate([string]$Tools) {
-    $script = Join-Path $Tools $EarlierUpdateName
-    if (Test-Path -LiteralPath $script) { Remove-Item -LiteralPath $script -Force -ErrorAction Stop; $EarlierUpdateName }
+    foreach ($name in $EarlierScripts) {
+        $script = Join-Path $Tools $name
+        if (Test-Path -LiteralPath $script) { Remove-Item -LiteralPath $script -Force -ErrorAction Stop; $name }
+    }
     Assert-NoEarlierUpdate $Tools
 }
 

@@ -1,15 +1,17 @@
-# Runs src/deploy-update.ps1 or the script of the nightly task whole, off Windows, for tests/install.test.ps1:
+# Runs src/deploy-update.ps1 or the script of a scheduled task whole, off Windows, for tests/install.test.ps1:
 #   pwsh -NoProfile -File windows-install-fakes.ps1 -Script <script> -Releases <folder> -Tasks <file> [-Tools <folder>]
 #
 # It stands in for what those scripts need and only Windows, NVIDIA or GitHub has: the administrator check, Task
 # Scheduler, the running processes, an RTX 5080 whose driver is the latest one, and the latest releases of this
-# repository and of DXL. The update lock is the real one. Functions shadow the real cmdlets, so on Windows too
-# nothing here registers a task, elevates, installs a driver or stops the DXL that runs there.
+# repository and of DXL. The update lock is the real one, and each start of a DXL task is a process of its own that
+# takes it. Functions shadow the real cmdlets, so on Windows too nothing here registers a task, elevates, installs a
+# driver or stops the DXL that runs there.
 param(
     [Parameter(Mandatory = $true)][string]$Script,
     # Holds update-gaming-pc.zip, the only release of this repository, and the zip of DXL's latest release.
     [Parameter(Mandatory = $true)][string]$Releases,
-    # The tasks Task Scheduler holds, by name, as JSON. A start that it still holds back at the end is kept beside it.
+    # The tasks Task Scheduler holds, by name, as JSON. Beside it is kept what else outlives a run: the starts that it
+    # holds back, what each start said, and whether the DXL in developer/tools does not run.
     [Parameter(Mandatory = $true)][string]$Tasks,
     # Passed to the script. Without it the script works in its own folder, as the nightly self-update does.
     [string]$Tools,
@@ -21,11 +23,11 @@ param(
     # Without them there is none.
     [int]$EarlierQueued = 9,
     [int]$EarlierBegins = 9,
-    # What else is so on the PC: only the driver setup of such an earlier update still runs; a start of DXL that an
-    # earlier update asked for still waits, or waits and cannot be stopped; the start of DXL that the script asks for
-    # does not come; Windows does not say what runs, or does not stop DXL; or, at -FailAt, the script is ended or the power fails.
-    [ValidateSet('', 'earlier setup', 'DXL start waits', 'DXL start is stuck', 'DXL start is held back',
-        'processes unreadable', 'tasks unreadable', 'DXL tasks unreadable', 'DXL path unreadable', 'DXL cannot be stopped', 'is ended', 'power cut')][string]$Also = ''
+    # What else is so on the PC: only the driver setup of such an earlier update still runs, or a start of DXL of that
+    # version; the start of DXL that the script asks for comes at the driver update of the next run; Windows does not say
+    # what runs, or does not stop DXL; or, at -FailAt, the script is ended or the power fails.
+    [ValidateSet('', 'earlier setup', 'earlier DXL start', 'DXL start is held back',
+        'processes unreadable', 'tasks unreadable', 'DXL path unreadable', 'DXL cannot be stopped', 'is ended', 'power cut')][string]$Also = ''
 )
 
 class FakeIdentity { static [FakeIdentity] GetCurrent() { return [FakeIdentity]::new() } }
@@ -50,7 +52,7 @@ class FakeFile {
         # The real one fails with a .NET exception, after which a script that does not catch it goes on.
         catch { [System.IO.File]::Move("$To failed on purpose", $To) }
         # The latest release can have this script already, and the earlier update writes it in this moment.
-        if ($global:FakeEarlier -eq 'begun' -and -not (Test-Path -LiteralPath $To)) {
+        if ($global:FakeEarlier -eq 'begun' -and (Split-Path -Parent $To) -eq $global:FakeFolder -and -not (Test-Path -LiteralPath $To)) {
             Write-Host "the earlier update writes $(Split-Path -Leaf $To)"
             Set-Content -LiteralPath $To -Value '# written by the earlier update', (Get-Content -LiteralPath $From -Raw)
         }
@@ -71,14 +73,15 @@ $accelerators::Add('Security.Principal.WindowsPrincipal', [FakePrincipal])
 $accelerators::Add('Environment', [FakeEnvironment])
 $accelerators::Add('IO.File', [FakeFile])
 $accelerators::Add('DxlWindow', [FakeWindow])
-# start-dxl.ps1 compiles DxlWindow.
+# launch-dxl.ps1 compiles DxlWindow.
 function Add-Type { }
 
 # The DXL of the PC under test and one of another folder, and never one that runs where the test runs.
 function Get-Process {
     [CmdletBinding()] param($Name)
     if ($Name -ne 'DXL') { throw "Unexpected Get-Process: $Name" }
-    $global:FakeDxl | ForEach-Object { [pscustomobject]@{ Id = 1; Path = $(if ($global:FakeAlso -ne 'DXL path unreadable') { $_ }) } }
+    @(if (-not (Test-Path -LiteralPath $global:FakeDxlStopped)) { $global:FakeDxl }) + 'D:\Trial\DXL\DXL.exe' |
+        ForEach-Object { [pscustomobject]@{ Id = 1; Path = $(if ($global:FakeAlso -ne 'DXL path unreadable') { $_ }) } }
 }
 # As with the real one, a process can still run when this returns.
 function Stop-Process {
@@ -87,12 +90,14 @@ function Stop-Process {
 }
 function Wait-Process {
     [CmdletBinding()] param([Parameter(ValueFromPipeline = $true)]$InputObject, $Timeout)
-    process { Write-Host "stops $($InputObject.Path)"; $global:FakeDxl = @($global:FakeDxl | Where-Object { $_ -ne $InputObject.Path }); if ($global:FakeStarts) { Write-Host 'a start of DXL still waits' } }
+    process { Write-Host "stops $($InputObject.Path)"; Set-Content -LiteralPath $global:FakeDxlStopped -Value $null }
 }
 function Start-Process {
     param($FilePath, $WorkingDirectory, [switch]$PassThru)
     if ((Split-Path -Leaf $FilePath) -ne 'DXL.exe') { throw "Unexpected Start-Process: $FilePath" }
-    Write-Host "starts $FilePath"
+    Write-Host "starts $FilePath $(Get-Content -LiteralPath $FilePath)"
+    if (-not (Test-FakeLockHeld)) { Write-Host 'without the lock: a start of DXL' }
+    Microsoft.PowerShell.Management\Remove-Item -LiteralPath $global:FakeDxlStopped -ErrorAction Ignore
     [pscustomobject]@{ Id = 2; MainWindowHandle = [IntPtr]1 } | Add-Member -PassThru ScriptMethod Refresh { }
 }
 function Start-BitsTransfer { throw "Unexpected Start-BitsTransfer: $args" }
@@ -115,7 +120,8 @@ foreach ($trigger in $global:FakeTasks.Values.Triggers) { if ($trigger.StartBoun
 # while another process could take the update lock too is reported. The probe opens the file shared, because a lock
 # that is shared by mistake would still refuse an exclusive probe.
 $global:FakeFolder = if ($Tools) { $Tools } else { Split-Path -Parent $Script }
-$global:FakeDxl = @((Join-Path $global:FakeFolder 'dxl' 'DXL.exe'), 'D:\Trial\DXL\DXL.exe')
+$global:FakeDxl = Join-Path $global:FakeFolder 'dxl' 'DXL.exe'
+$global:FakeDxlStopped = "$Tasks.no-dxl-runs"
 $global:FakeLockFile = Join-Path $global:FakeFolder 'update.lock'
 function Test-FakeLockHeld {
     try { [System.IO.File]::Open($global:FakeLockFile, 'Open', 'Read', 'ReadWrite').Dispose(); return $false }
@@ -130,8 +136,7 @@ function Step-FakeChange([string]$What, [string]$Writes) {
     $global:FakeChanges++
     Write-Host "change $($global:FakeChanges): $What"
     if (-not (Test-FakeLockHeld)) { Write-Host "without the lock: $What" }
-    # A start that an earlier run left comes while this one changes things.
-    if ($global:FakeChanges -eq 1) { $global:FakeLeftStarts | ForEach-Object { Start-FakeTask $_ } }
+    if ($What -eq 'Starting NVIDIA driver update' -and (Test-Path -LiteralPath $global:FakeHeldStart)) { Start-FakeTask @(Get-Content -LiteralPath $global:FakeHeldStart -Raw | ConvertFrom-Json) }
     if ($global:FakeFailAt -notin "$($global:FakeChanges)", $What -or $global:FakeAlso -eq 'power cut') { return }
     if ($Writes) { Set-Content -LiteralPath $Writes -Value $null }
     if ($global:FakeAlso -eq 'is ended') { [System.Environment]::Exit(9) }
@@ -166,10 +171,10 @@ function New-ScheduledTaskTrigger {
     else { [pscustomobject]@{ Enabled = $true; UserId = $User } }
 }
 function New-ScheduledTaskSettingsSet {
-    param([switch]$WakeToRun, [switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries, [switch]$StartWhenAvailable, [switch]$RunOnlyIfNetworkAvailable)
+    param([switch]$WakeToRun, [switch]$AllowStartIfOnBatteries, [switch]$DontStopIfGoingOnBatteries, [switch]$StartWhenAvailable, [switch]$RunOnlyIfNetworkAvailable, $MultipleInstances = 'IgnoreNew')
     [pscustomobject]@{
         Enabled = $true; WakeToRun = [bool]$WakeToRun; DisallowStartIfOnBatteries = -not $AllowStartIfOnBatteries; StopIfGoingOnBatteries = -not $DontStopIfGoingOnBatteries
-        StartWhenAvailable = [bool]$StartWhenAvailable; RunOnlyIfNetworkAvailable = [bool]$RunOnlyIfNetworkAvailable
+        StartWhenAvailable = [bool]$StartWhenAvailable; RunOnlyIfNetworkAvailable = [bool]$RunOnlyIfNetworkAvailable; MultipleInstances = $MultipleInstances
     }
 }
 function New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) [pscustomobject]@{ UserId = $UserId; LogonType = $LogonType; RunLevel = $RunLevel } }
@@ -185,23 +190,19 @@ function Step-FakeEarlier([int]$Moment) {
     $global:FakeEarlier = if (Test-Path -LiteralPath $global:FakeEarlierScript) { 'begun' } else { 'found no script' }
     Write-Host "the earlier update: $($global:FakeEarlier)"
 }
-# The starts that were asked for, by task. One begins while the script under test waits, or when that has ended. The
-# first look at a task after the call can still find it as it was before.
-$global:FakeStarts = @(if ($Also -in 'DXL start waits', 'DXL start is stuck') { 'Start-DXL' })
-$global:FakeLeftStarts = @(Get-Content -LiteralPath "$Tasks.starts" -ErrorAction Ignore)
-$global:FakeRuns = 0
+$global:FakeHeldStart = "$Tasks.held-start"
+$global:FakeStarts = @()
 function Get-ScheduledTask {
     [CmdletBinding()] param($TaskName)
-    if ($global:FakeAlso -eq 'tasks unreadable' -or ($global:FakeAlso -eq 'DXL tasks unreadable' -and $TaskName -like 'Start-DXL*')) { Write-Error 'Task Scheduler does not answer.'; return }
+    if ($global:FakeAlso -eq 'tasks unreadable') { Write-Error 'Task Scheduler does not answer.'; return }
     $names = @($global:FakeTasks.Keys | Where-Object { $_ -like $TaskName })
     # The real one reports a name that is not there, but not a pattern that fits none.
     if (-not $names -and -not [WildcardPattern]::ContainsWildcardCharacters($TaskName)) { Write-Error "No task '$TaskName' was found." }
     $names | ForEach-Object { Get-FakeTask $_ }
 }
-function Get-ScheduledTaskInfo { [CmdletBinding()] param($TaskName) [pscustomobject]@{ LastRunTime = [datetime]::new(2026, 12, 28).AddMinutes($global:FakeRuns) } }
 function Get-FakeTask([string]$TaskName) {
     $task = $global:FakeTasks[$TaskName]
-    $state = if ($TaskName -ne 'Update-Gaming-PC') { if ($TaskName -in $global:FakeStarts -and $TaskName -ne $global:FakeUnseen) { 'Queued' } else { 'Ready' }; $global:FakeUnseen = '' }
+    $state = if ($TaskName -ne 'Update-Gaming-PC') { 'Ready' }
     # A nightly task of this version that runs too waits for the lock.
     elseif ("$($task.Actions.Arguments)" -notmatch 'update-self') { 'Running' }
     else { switch ($global:FakeEarlier) { 'waits' { 'Queued' } 'begun' { 'Running' } default { 'Ready' } } }
@@ -225,15 +226,26 @@ function Register-ScheduledTask {
 }
 function Start-ScheduledTask {
     [CmdletBinding()] param($TaskName)
-    if ($global:FakeTasks.ContainsKey($TaskName)) { $global:FakeStarts += $global:FakeUnseen = $TaskName } else { Write-Error "$TaskName was not found." }
+    if (-not $global:FakeTasks.ContainsKey($TaskName)) { Write-Error "$TaskName was not found."; return }
+    $script, $folder = [regex]::Match($global:FakeTasks[$TaskName].Actions[0].Arguments, '-File "([^"]+)"(?: -Tools "([^"]+)")?$').Groups[1, 2].Value
+    # As Windows does, unless the task says that its runs go side by side.
+    if ($global:FakeTasks[$TaskName].Settings.MultipleInstances -ne 'Parallel' -and ($global:FakeStarts | Where-Object { $_.Name -eq $TaskName -and -not $_.Process.HasExited })) { return }
+    if ($global:FakeAlso -eq 'DXL start is held back') { ConvertTo-Json $TaskName, $script, $folder | Set-Content -LiteralPath $global:FakeHeldStart }
+    else { Start-FakeTask $TaskName, $script, $folder }
 }
-function Stop-ScheduledTask { [CmdletBinding()] param($TaskName) if ($global:FakeAlso -ne 'DXL start is stuck') { $global:FakeStarts = @($global:FakeStarts | Where-Object { $_ -ne $TaskName }) } }
-function Start-FakeTask([string]$TaskName) {
-    $file, $folder = [regex]::Match($global:FakeTasks[$TaskName].Actions[0].Arguments, '-File "([^"]+)"(?: -Tools "([^"]+)")?$').Groups[1, 2].Value
-    $global:FakeRuns++
-    Write-Host "$TaskName runs $((Get-FileHash -LiteralPath $file).Hash)"
-    if (-not (Test-FakeLockHeld)) { Write-Host "without the lock: $TaskName" }
-    if ($folder) { & $file -Tools $folder } else { & $file }
+# Returns when the process it starts waits for the lock, so the script under test always goes on while that waits.
+function Start-FakeTask([string[]]$Start) {
+    $name, $script, $folder = $Start
+    Write-Host "$name runs $((Get-FileHash -LiteralPath $script).Hash)"
+    $output = "$($global:FakeTasksFile).start-$($global:FakeStarts.Count)"
+    $arguments = '-NoProfile', '-File', $PSCommandPath, '-Script', $script, '-Releases', $Releases, '-Tasks', $global:FakeTasksFile
+    if ($folder) { $arguments += '-Tools', $folder }
+    $process = Microsoft.PowerShell.Management\Start-Process ([System.Environment]::ProcessPath) -PassThru -RedirectStandardOutput $output -ArgumentList $arguments
+    $global:FakeStarts += [pscustomobject]@{ Name = $name; Process = $process; Output = $output }
+    while (-not (Select-String -LiteralPath $output -SimpleMatch 'Waiting up to' -Quiet)) {
+        if ($process.HasExited) { Write-Host "$name did not wait"; return }
+        Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds 20
+    }
 }
 
 # Every 5 seconds of a wait pass in 5 milliseconds, so a wait of 30 minutes ends in a few seconds.
@@ -242,7 +254,6 @@ function Start-Sleep {
     param($Seconds)
     $global:FakeSlept += $Seconds
     if ($global:FakeSlept -eq 35 * 60) { Write-Host 'has waited for 35 minutes' }
-    if ($global:FakeAlso -notlike 'DXL start is *') { $starts, $global:FakeStarts = $global:FakeStarts, @(); $starts | ForEach-Object { Start-FakeTask $_ } }
     Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Seconds
 }
 
@@ -256,7 +267,7 @@ function Get-CimInstance {
             [pscustomobject]@{ CommandLine = 'C:\WINDOWS\Explorer.EXE'; ExecutablePath = 'C:\WINDOWS\Explorer.EXE' }
             # Without rights to it, Windows gives no command line.
             [pscustomobject]@{ CommandLine = $null; ExecutablePath = $null }
-            $scripts = @('nightly-update.ps1'; if ($global:FakeEarlier -eq 'begun') { 'update-self.ps1' })
+            $scripts = @('nightly-update.ps1'; if ($global:FakeEarlier -eq 'begun') { 'update-self.ps1' }; if ($global:FakeAlso -eq 'earlier DXL start') { 'start-dxl.ps1' })
             $scripts | ForEach-Object { [pscustomobject]@{ CommandLine = "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $global:FakeFolder $_)`""; ExecutablePath = 'C:\Program Files\PowerShell\7\pwsh.exe' } }
             if ($global:FakeAlso -eq 'earlier setup') { [pscustomobject]@{ CommandLine = 'setup.exe -passive -clean -noeula -nofinish'; ExecutablePath = Join-Path $global:FakeFolder 'Temp' 'NVIDIA-Driver-Extracted' 'setup.exe' } }
             $global:FakeLooks++
@@ -305,6 +316,5 @@ $global:FakeLooks = 0
 Step-FakeEarlier 0
 if ($Tools) { & $Script -Tools $Tools } else { & $Script }
 $exitCode = $LASTEXITCODE
-if ($Also -eq 'DXL start is held back') { Set-Content -LiteralPath "$Tasks.starts" -Value $global:FakeStarts }
-else { foreach ($task in $global:FakeStarts) { Start-FakeTask $task } }
+foreach ($start in $global:FakeStarts) { $start.Process.WaitForExit(); Get-Content -LiteralPath $start.Output }
 exit $exitCode

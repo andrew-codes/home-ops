@@ -35,7 +35,7 @@ function Get-TaskContract($Task) {
             $_.Enabled, $_.DaysInterval, $_.EndBoundary, (& $user)
             if ($_.StartBoundary) { ([datetime]$_.StartBoundary -le (Get-Date)), ("$($_.StartBoundary)" -replace '^.*T') }
         }
-        $Task.Settings | ForEach-Object { $_.Enabled, $_.WakeToRun, $_.DisallowStartIfOnBatteries, $_.StopIfGoingOnBatteries, $_.StartWhenAvailable, $_.RunOnlyIfNetworkAvailable }
+        $Task.Settings | ForEach-Object { $_.Enabled, $_.WakeToRun, $_.DisallowStartIfOnBatteries, $_.StopIfGoingOnBatteries, $_.StartWhenAvailable, $_.RunOnlyIfNetworkAvailable, $_.MultipleInstances }
         $Task.Principal | ForEach-Object { (& $user), $_.LogonType, $_.RunLevel }
     ) -join "`n"
 }
@@ -90,20 +90,32 @@ $InteractiveUser = "$env:USERDOMAIN\$env:USERNAME"
 
 $DxlTrigger = New-ScheduledTaskTrigger -AtLogOn -User $InteractiveUser
 
+# By default Windows drops a start while an earlier one still runs, and that one can be waiting for the update lock.
 $DxlSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries
+    -DontStopIfGoingOnBatteries `
+    -MultipleInstances Parallel
 
 $DxlPrincipal = New-ScheduledTaskPrincipal `
     -UserId $InteractiveUser `
     -LogonType Interactive `
     -RunLevel Limited
 
-$DxlAction = New-ScriptAction "`"$(Join-Path $Tools 'start-dxl.ps1')`""
+$DxlAction = New-ScriptAction "`"$(Join-Path $Tools 'launch-dxl.ps1')`""
 Set-Task "Start-DXL" (New-ScheduledTask -Action $DxlAction -Trigger $DxlTrigger -Settings $DxlSettings -Principal $DxlPrincipal)
 
 # The deploy restarts DXL with this one: see Start-DxlAfterUpdate in dxl.ps1. Nothing else starts it, so it has no trigger.
+# Windows can begin that start after the deploy has ended, when the next one has replaced $ScriptDir. So it runs a copy
+# that no deploy changes or deletes, in a folder named after what is in it: the same scripts need no new copy or task.
 if ($ScriptDir -ne $Tools) {
-    $DxlDeployAction = New-ScriptAction "`"$(Join-Path $ScriptDir 'start-dxl.ps1')`" -Tools `"$Tools`""
+    $launchScripts = 'launch-dxl.ps1', 'update-lock.ps1', 'logging.ps1'
+    $hashes = $launchScripts | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $ScriptDir $_) -ErrorAction Stop).Hash.Substring(0, 8) }
+    $launchDir = Join-Path "$Tools-dxl-launch" ($hashes -join '-')
+    New-Item -ItemType Directory -Path $launchDir -Force -ErrorAction Stop | Out-Null
+    foreach ($name in $launchScripts) {
+        $copy = Join-Path $launchDir $name
+        if (-not (Test-Path -LiteralPath $copy)) { Install-Script (Join-Path $ScriptDir $name) $copy }
+    }
+    $DxlDeployAction = New-ScriptAction "`"$(Join-Path $launchDir 'launch-dxl.ps1')`" -Tools `"$Tools`""
     Set-Task "Start-DXL-After-Deploy" (New-ScheduledTask -Action $DxlDeployAction -Settings $DxlSettings -Principal $DxlPrincipal)
 }

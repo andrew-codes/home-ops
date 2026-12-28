@@ -2,7 +2,8 @@
 # that release's run.ps1, which updates the NVIDIA driver and DXL. It holds the update lock from start to end.
 #
 # The lock and the way a release is installed are here and in update-lock.ps1, because the latest release can be older
-# than these two files. That release then replaces every script it has and leaves these two in place.
+# than these two files. That release then replaces every script it has and leaves these two in place, and launch-dxl.ps1,
+# which starts DXL after its update.
 
 . (Join-Path $PSScriptRoot 'logging.ps1')
 . (Join-Path $PSScriptRoot 'update-lock.ps1')
@@ -28,9 +29,9 @@ try {
 
     Write-Log 'Updating files...'
     foreach ($file in Get-ChildItem -LiteralPath $release -File) {
-        # A release from before the lock has the earlier update's script. By its own name, a start that Task Scheduler
+        # A release from before the lock has the scripts that take none. By its own name, a start that Task Scheduler
         # still holds back would find it.
-        $name = if ($file.Name -eq $EarlierUpdateName) { "$EarlierUpdateName.retired" } else { $file.Name }
+        $name = if ($file.Name -in $EarlierScripts) { "$($file.Name).retired" } else { $file.Name }
         Write-Log "  Installing $name"
         try { Install-Script $file.FullName (Join-Path $PSScriptRoot $name) }
         catch {
