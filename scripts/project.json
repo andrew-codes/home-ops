@@ -12,6 +12,7 @@
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/.github/actions/test-node-setup/action.yml",
         "{workspaceRoot}/.github/workflows/*.yml",
+        "{workspaceRoot}/.github/workflows/*.yaml",
         "{workspaceRoot}/deployments/production/remodel/**/*",
         "{workspaceRoot}/deployments/production/remodel-gallery/**/*",
         "{workspaceRoot}/deployments/base/home-assistant-db/restore-check.sh",

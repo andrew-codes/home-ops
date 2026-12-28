@@ -12,16 +12,14 @@
 # The publish step's own script runs on a real git history with merge commits. `flux` is a stub that
 # keeps the registry in a folder and prints what flux 2.9.5 prints.
 #
-#   scripts/tests/flux-artifact.test.sh [flux-artifact.yml] [commit-main.yml]
+#   scripts/tests/flux-artifact.test.sh [workflows folder]
 #
 # Requires docker, git and jq.
 
 set -uo pipefail
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKFLOWS="$TESTS_DIR/../../.github/workflows"
-WORKFLOW="${1:-$WORKFLOWS/flux-artifact.yml}"
-MAIN="${2:-$WORKFLOWS/commit-main.yml}"
+WORKFLOWS="${1:-$TESTS_DIR/../../.github/workflows}"
 . "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
 WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 # Pinned as in dependabot-pull-request.test.sh.
@@ -33,8 +31,8 @@ read_yaml() { # file
     return 1
   }
 }
-read_yaml "$WORKFLOW" >"$WORK/flux.json" || exit 1
-read_yaml "$MAIN" >"$WORK/main.json" || exit 1
+read_yaml "$WORKFLOWS/flux-artifact.yml" >"$WORK/flux.json" || exit 1
+read_yaml "$WORKFLOWS/commit-main.yml" >"$WORK/main.json" || exit 1
 
 failures=0
 check() { # name, expected, actual
@@ -56,8 +54,15 @@ job() { # document, jq filter on its jobs
 # A push that reaches the publish job counts as tested, so nothing else may bring one there.
 check "a push reaches the workflow only through another workflow" "workflow_call workflow_dispatch" \
   "$(jq -r '.on | keys | join(" ")' "$WORK/flux.json")"
-check "the main build is the only workflow that calls it" "commit-main.yml" \
-  "$(cd "$WORKFLOWS" && grep -lF 'uses: ./.github/workflows/flux-artifact.yml' ./*.yml | sed 's|^\./||' | paste -sd ' ' -)"
+callers() { # Prints the file and the called path of each job that calls the workflow.
+  local file
+  for file in "$WORKFLOWS"/*.yml "$WORKFLOWS"/*.yaml; do
+    grep -qs flux-artifact "$file" || continue
+    read_yaml "$file" | jq -r --arg file "${file##*/}" \
+      '.jobs[].uses // empty | select(test("/flux-artifact\\.yml(@|$)")) | "\($file) \(.)"' || echo "${file##*/} unreadable"
+  done
+}
+check "the main build is the only workflow that calls it" "commit-main.yml ./.github/workflows/flux-artifact.yml" "$(callers)"
 # Without an if of its own, a job waits for its needs to succeed.
 check "the main build calls it only after its tests job succeeded" "test none" \
   "$(job main '.[] | select(.uses == "./.github/workflows/flux-artifact.yml") | "\(.needs | list) \(if has("if") then "if" else "none" end)"')"
@@ -178,6 +183,8 @@ check "latest moves on from a commit that is not in the repository" \
   "${merge[1]} ${merge[1]}" "$(publish 1 main@sha1:0123456789012345678901234567890123456789)"
 check "a latest that names no commit stays, and the job fails" \
   "failed by-hand ${merge[1]}" "$(publish 1 by-hand)"
+check "a latest whose revision only starts like a commit stays, and the job fails" \
+  "failed ${merge[0]}beef ${merge[1]}" "$(publish 1 "${merge[0]}beef")"
 check "a registry that cannot be read leaves latest alone and fails the job" \
   "failed ${merge[2]} ${merge[1]}" "$(LIST_FAILS=1 publish 1 "${merge[2]}")"
 # GitHub ignores case when it compares strings, so the publish job starts for this branch.

@@ -80,8 +80,11 @@ jobs:
           LISTED="$(flux list artifacts "oci://${ARTIFACT}" \
             --filter-regex='^latest$' \
             --creds="$CREDS")"
-          LATEST="$(sed -nE 's/.*@sha1:([0-9a-f]{40}).*/\1/p' <<<"$LISTED")"
-          if [ -z "$LATEST" ] && grep -q ':latest' <<<"$LISTED"; then
+          LATEST_ROW="$(grep ':latest' <<<"$LISTED" || true)"
+          # The fourth field is the revision. Only a whole one counts, so the start
+          # of a malformed one is not read as a commit.
+          LATEST="$(cut -f4 <<<"$LATEST_ROW" | sed -nE 's/^[^@]+@sha1:([0-9a-f]{40})$/\1/p')"
+          if [ -n "$LATEST_ROW" ] && [ -z "$LATEST" ]; then
             echo "latest names no commit, so it stays: it can be newer than $SHA"
             exit 1
           fi
