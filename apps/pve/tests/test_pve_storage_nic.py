@@ -260,24 +260,25 @@ class HelperTests(unittest.TestCase):
     # Intent, from the review of verify-storage's refusal: the file whose type was checked is the
     # file that is read. Each case puts something else at the path right after its type is read.
     def test_a_file_replaced_after_its_type_was_read_is_neither_waited_for_nor_read(self):
-        path = pathlib.Path(self.dir.name) / "storage"
         other = pathlib.Path(self.dir.name) / "other"
         other.write_text("another file\n")
         replacements = {
-            "a FIFO": lambda: os.mkfifo(path),
-            "a link to a file": lambda: path.symlink_to(other),
-            "a directory": path.mkdir,
-            "nothing": lambda: None,
+            "a FIFO": os.mkfifo,
+            "a link to a file": lambda path: path.symlink_to(other),
+            "a directory": os.mkdir,
+            "nothing": lambda path: None,
         }
         look = os.lstat
         for name, put in replacements.items():
             with self.subTest(replaced_by=name):
+                # A path of its own, because writing to a FIFO that a failed case left would wait.
+                path = pathlib.Path(self.dir.name) / name
                 path.write_text("the storage file\n")
 
                 def look_then_replace(looked_at):
                     seen = look(looked_at)
                     path.unlink()
-                    put()
+                    put(path)
                     return seen
 
                 result = []
@@ -286,10 +287,6 @@ class HelperTests(unittest.TestCase):
                     worker.start()
                     worker.join(10)
                 self.assertEqual(result, [None])
-                if name == "a directory":
-                    path.rmdir()
-                else:
-                    path.unlink(missing_ok=True)
 
     def test_the_carrier_is_unknown_when_the_kernel_will_not_say(self):
         (self.fake.net / SPARE / "carrier").unlink()
