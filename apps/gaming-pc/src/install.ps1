@@ -12,6 +12,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 
 # Load shared modules
 . (Join-Path $ScriptDir "logging.ps1")
+. (Join-Path $ScriptDir "update-lock.ps1")
 
 # Check if running as administrator, elevate if not
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -23,20 +24,24 @@ if (-not $isAdmin) {
 }
 
 # Everything this script sets in a task, as text. Two things differ between a new task and the same one read back:
-# Windows leaves out the computer's name of a local user, and a trigger starts on the day it was made. Its time is in
-# UTC, so midnight is another time after the clocks change, and the task is then registered again.
+# Windows leaves out this computer's name of a local user, and a trigger starts on the day it was made, which counts
+# only while that day is still to come. The trigger's time is in UTC, so midnight is another time after the clocks
+# change, and the task is then registered again.
 function Get-TaskContract($Task) {
-    $user = { "$($_.UserId)" -replace '^.*\\' }
+    $user = { "$($_.UserId)" -replace "^$([regex]::Escape($env:COMPUTERNAME))\\" }
     @(
         $Task.Actions | ForEach-Object { $_.Execute, $_.Arguments, $_.WorkingDirectory }
-        $Task.Triggers | Where-Object { $_ } | ForEach-Object { $_.Enabled, $_.DaysInterval, ("$($_.StartBoundary)" -replace '^.*T'), (& $user) }
+        $Task.Triggers | Where-Object { $_ } | ForEach-Object {
+            $_.Enabled, $_.DaysInterval, $_.EndBoundary, (& $user)
+            if ($_.StartBoundary) { ([datetime]$_.StartBoundary -le (Get-Date)), ("$($_.StartBoundary)" -replace '^.*T') }
+        }
         $Task.Settings | ForEach-Object { $_.Enabled, $_.WakeToRun, $_.DisallowStartIfOnBatteries, $_.StopIfGoingOnBatteries, $_.StartWhenAvailable, $_.RunOnlyIfNetworkAvailable }
         $Task.Principal | ForEach-Object { (& $user), $_.LogonType, $_.RunLevel }
     ) -join "`n"
 }
 
 function Set-Task([string]$Name, $Task) {
-    $current = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
+    $current = Get-TaskIfRegistered $Name
     if ($current -and (Get-TaskContract $current) -eq (Get-TaskContract $Task)) {
         Write-Log "Scheduled task '$Name' is already right"
         return

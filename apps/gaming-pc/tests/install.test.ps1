@@ -5,7 +5,8 @@
 # The ask: a deploy runs the scripts from the checkout it was started from, and the nightly Update-Gaming-PC
 # task still installs the latest release on its own schedule. The two can run at the same time, so only one of
 # them changes the scripts in use, the driver or DXL at a time. A deploy that fails leaves that task working, a
-# night that is cut off is made good by the next one, and a deploy leaves a task alone that is right already.
+# night that is cut off is made good by the next one, and a deploy leaves a task alone that is right already. Neither
+# goes on when Windows does not say what runs, and only the DXL in developer/tools is stopped.
 $ErrorActionPreference = 'Stop'
 
 $script:Failures = 0
@@ -91,6 +92,8 @@ function New-Release([string]$Name, [string[]]$Lacks, [string[]]$Retired) {
     New-Item -ItemType Directory -Path $folder, "$folder-zip" | Out-Null
     Get-ChildItem -LiteralPath $src -Filter *.ps1 | Where-Object Name -NotIn $Lacks | ForEach-Object {
         $text = "# in the $Name", (Get-Content -LiteralPath $_.FullName -Raw) -join "`n"
+        # The dxl.ps1 of a release from before the lock cancels no start of DXL.
+        if ($Retired) { $text = $text -replace '(?m)^ {8}Stop-PendingDxlStart$' }
         if ($_.Name -eq 'run.ps1') { $text = $text -replace '(?m)^param\(.*\)', "`$0`nWrite-Host 'run.ps1 of the $Name runs'" }
         Set-Content -LiteralPath (Join-Path $folder $_.Name) -Value $text
     }
@@ -110,12 +113,18 @@ try {
     $nextRelease = New-Release 'next-release'
     $releases = "$release-zip"
 
-    # DXL's own release has one folder at the top of its zip.
-    $dxl = Join-Path $work 'dxl'
-    New-Item -ItemType Directory -Path $dxl | Out-Null
-    Set-Content -LiteralPath (Join-Path $dxl 'DXL.exe') -Value 'DXL 1.1'
-    Set-Content -LiteralPath (Join-Path $dxl 'PACKAGE_MANIFEST.json') -Value '{ "Version": "1.1" }'
-    foreach ($folder in $release, $nextRelease) { [IO.Compression.ZipFile]::CreateFromDirectory($dxl, (Join-Path "$folder-zip" 'DXL-v1.1-win64.zip'), 'Optimal', $true) }
+    # DXL's own release has one folder at the top of its zip. The next one comes before this repository's next one.
+    $laterDxl = Join-Path $work 'later-dxl-zip'
+    New-Item -ItemType Directory -Path $laterDxl | Out-Null
+    Copy-Item -LiteralPath (Join-Path $releases 'update-gaming-pc.zip') -Destination $laterDxl
+    foreach ($dxl in @('1.2', "$nextRelease-zip", $laterDxl), @('1.1', $releases)) {
+        $version, $folders = $dxl
+        $dxl = Join-Path $work $version 'dxl'
+        New-Item -ItemType Directory -Path $dxl | Out-Null
+        Set-Content -LiteralPath (Join-Path $dxl 'DXL.exe') -Value "DXL $version"
+        Set-Content -LiteralPath (Join-Path $dxl 'PACKAGE_MANIFEST.json') -Value "{ `"Version`": `"$version`" }"
+        foreach ($folder in $folders) { [IO.Compression.ZipFile]::CreateFromDirectory($dxl, (Join-Path $folder "DXL-v$version-win64.zip"), 'Optimal', $true) }
+    }
 
     # What an earlier deploy and the nightly runs after it left in developer/tools, with an older DXL.
     Copy-Item -LiteralPath $release -Destination $before -Recurse
@@ -138,8 +147,8 @@ try {
     Assert-Equal $false (Test-Path -LiteralPath "$tools-before-deploy") 'and no saved copy is left'
     Assert-Equal $true $deploy.Output.Contains('DXL 1.0 installed, 1.1 available') 'the DXL in use is left alone until its own update starts'
     $exe = Join-Path $tools 'dxl' 'DXL.exe'
-    Assert-Equal "stops $exe; Start-DXL-After-Deploy runs $((Get-FileHash (Join-Path $src 'start-dxl.ps1')).Hash); starts $exe" (Get-DxlEvent $deploy.Output) 'an earlier start of DXL is cancelled, only that DXL is stopped, and the checkout''s script starts the new one'
-    Assert-Equal '' (Get-Unlocked $deploy.Output) 'and the lock is held at every change'
+    Assert-Equal "stops $exe; Start-DXL-After-Deploy runs $((Get-FileHash (Join-Path $src 'start-dxl.ps1')).Hash); starts $exe" (Get-DxlEvent $deploy.Output) 'an earlier start of DXL is cancelled, only the DXL in developer/tools is stopped, and the checkout''s script starts the new one'
+    Assert-Equal '' (Get-Unlocked $deploy.Output) 'and the lock is held at every change and while DXL starts'
     Assert-Equal 'True False' "$(Test-Path (Join-Path $pc 'deploy-copy' 'log.txt')) $(Test-Path (Join-Path $tools 'log.txt'))" 'install.ps1 and run.ps1 run from the deploy''s own copy, where they log'
     Assert-Equal '' (Get-WrittenInPlace $deploy.Output) 'every script is renamed into place, so a nightly task that starts meanwhile can read its own'
     $tasks = Get-Task $pc
@@ -155,26 +164,31 @@ try {
     Assert-Equal $false $again.Output.Contains('Register-ScheduledTask') 'and it registers no task, so a run of one that waits is left alone'
 
     # Someone can change a task by hand, and the clocks change twice a year, which moves midnight in UTC.
-    Write-Host '== a deploy after one setting of the nightly task has changed'
-    $settings = foreach ($part in 'Actions', 'Triggers', 'Settings', 'Principal') { @($nightly.$part)[0].PSObject.Properties.Name | ForEach-Object { [pscustomobject]@{ Part = $part; Name = $_ } } }
+    Write-Host '== a deploy after one setting of a task has changed'
+    $settings = @(foreach ($part in 'Actions', 'Triggers', 'Settings', 'Principal') { @($nightly.$part)[0].PSObject.Properties.Name | ForEach-Object { [pscustomobject]@{ Task = 'Update-Gaming-PC'; Part = $part; Name = $_; Value = $null } } })
+    # The same time of day but only in three weeks, and the same short name on another computer.
+    $settings += [pscustomobject]@{ Task = 'Update-Gaming-PC'; Part = 'Triggers'; Name = 'StartBoundary'; Value = $nightly.Triggers[0].StartBoundary.AddDays(21) }
+    $settings += [pscustomobject]@{ Task = 'Start-DXL'; Part = 'Principal'; Name = 'UserId'; Value = 'OTHER-PC\player' }
     $wrong = $settings | ForEach-Object -ThrottleLimit 4 -Parallel {
+        $task = $_.Task
         $changed = $using:tasks | ConvertTo-Json -Depth 6 | ConvertFrom-Json
-        $owner = @($changed.'Update-Gaming-PC'.($_.Part))[0]
+        $owner = @($changed.$task.($_.Part))[0]
         $value = $owner.($_.Name)
-        $owner.($_.Name) = if ($value -is [bool]) { -not $value } elseif ($value -is [datetime]) { $value.AddHours(1) } else { "$value 2" }
-        $folder = New-Item -ItemType Directory -Path (Join-Path $using:work "setting-$($_.Part)-$($_.Name)")
+        $owner.($_.Name) = if ($_.Value) { $_.Value } elseif ($value -is [bool]) { -not $value } elseif ($value -is [datetime]) { $value.AddHours(1) } else { "$value 2" }
+        $folder = New-Item -ItemType Directory -Path (Join-Path $using:work "setting-$([guid]::NewGuid())")
         $file = Join-Path $folder 'tasks.json'
         $changed | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file
         $output = & $using:pwsh -NoProfile -File $using:fakes -Script (Join-Path $using:pc 'deploy-copy' 'install.ps1') -Tools $using:tools -Releases $using:releases -Tasks $file 2>&1 | Out-String
         $registered = [regex]::Matches($output, 'change \d+: Register-ScheduledTask (\S+)') | ForEach-Object { $_.Groups[1].Value }
-        $now = (Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).'Update-Gaming-PC' | ConvertTo-Json -Depth 6 -Compress
-        if ("$registered" -ne 'Update-Gaming-PC' -or $now -ne ($using:nightly | ConvertTo-Json -Depth 6 -Compress)) { "$($_.Part).$($_.Name): registered '$registered', $now" }
+        $now = (Get-Content -LiteralPath $file -Raw | ConvertFrom-Json).$task | ConvertTo-Json -Depth 6 -Compress
+        if ("$registered" -ne $task -or $now -ne (($using:tasks).$task | ConvertTo-Json -Depth 6 -Compress)) { "$($_.Part).$($_.Name): registered '$registered', $now" }
     }
-    Assert-Equal '15 ' "$($settings.Count) $($wrong -join '; ')" 'each of its settings is put right, and no other task is registered'
+    Assert-Equal '18 ' "$($settings.Count) $($wrong -join '; ')" 'each of them is put right, and no other task is registered'
 
     Write-Host '== the nightly task after that deploy'
     $night = Invoke-Job $pc 'nightly'
-    Assert-Equal ($added -join ', ') ((Get-ChangedFile $release $tools '*.ps1') -join ', ') 'it installs every script of the release over the deployed ones'
+    Assert-Equal ((@($added) + 'update-self.ps1', 'update-self.ps1.retired') -join ', ') ((Get-ChangedFile $release $tools '*.ps1*') -join ', ') 'it installs every script of the release over the deployed ones'
+    Assert-Equal (Get-FileHash (Join-Path $release 'update-self.ps1')).Hash (Get-FileHash (Join-Path $tools 'update-self.ps1.retired')).Hash 'the one of the earlier update under a name that no start of it finds'
     Assert-Equal '' ((Get-ChangedFile $src $tools | Where-Object { $_ -in $added }) -join ', ') 'and leaves the deployed scripts that the release does not have'
     Assert-Equal '0 True' "$($night.ExitCode) $($night.Output.Contains('run.ps1 of the latest-release runs'))" 'and runs the release''s run.ps1'
     Assert-Equal ' deploy-copy' "$((Get-ChangedFile $src (Join-Path $pc 'deploy-copy')) -join ', ') $(Split-Path -Leaf (Split-Path -Parent (Get-TaskScript $tasks.'Start-DXL-After-Deploy')))" 'and changes nothing in the deploy''s own copy, so a start of DXL that the deploy asked for still runs the checkout''s script'
@@ -216,17 +230,27 @@ try {
     $releases = "$nextRelease-zip"
     $earlier = Join-Path $deployed 'tools'
     function Get-Damaged([string]$Tools) { (Get-ChangedFile $earlier $Tools | Where-Object { $_ -in (Get-ChangedFile $nextRelease $Tools) }) -join ', ' }
-    $pc = Copy-Pc $deployed 'cut-off'
-    $tools = Join-Path $pc 'tools'
-    $night = Invoke-Job $pc 'nightly' 'Copy-Item nightly-update.ps1' 'power cut'
-    $damaged = Get-Damaged $tools
-    Assert-Equal '9 nightly-update.ps1.new' "$($night.ExitCode) $damaged" 'when the power fails, every script in use is still whole: only the copy beside its place is not'
-    $night = Invoke-Job $pc 'nightly'
-    Assert-Equal "0 True $($retired -join ', ')" "$($night.ExitCode) $($night.Output.Contains('run.ps1 of the next-release runs')) $((Get-ChangedFile $nextRelease $tools '*.ps1*') -join ', ')" 'and the next night installs every script of the release and runs it'
+    foreach ($end in @('is ended', 'Copy-Item nightly-update.ps1', 'nightly-update.ps1.new'), @('power cut', 'Move nightly-update.ps1', '')) {
+        $pc = Copy-Pc $deployed $end[0]
+        $tools = Join-Path $pc 'tools'
+        $night = Invoke-Job $pc 'nightly' $end[1] $end[0]
+        $damaged = Get-Damaged $tools
+        Assert-Equal "9 $($end[2])" "$($night.ExitCode) $damaged" "$($end[0]) at `"$($end[1])`": every script in use is whole"
+        $night = Invoke-Job $pc 'nightly'
+        Assert-Equal '0 True retired.ps1, update-self.ps1.retired' "$($night.ExitCode) $($night.Output.Contains('run.ps1 of the next-release runs')) $((Get-ChangedFile $nextRelease $tools '*.ps1*') -join ', ')" 'and the next night installs every script of the release and runs it'
+    }
     foreach ($what in 'Copy-Item logging.ps1', 'Move logging.ps1') {
         $pc = Copy-Pc $deployed $what
         $night = Invoke-Job $pc 'nightly' $what
         Assert-Equal '1 False ' "$($night.ExitCode) $($night.Output -match 'Update complete|run.ps1 of|Starting NVIDIA') $(Get-Damaged (Join-Path $pc 'tools'))" "when `"$what`" fails, the night ends there, reports it and leaves no damaged script"
+    }
+
+    Write-Host '== a night in which Windows does not say what runs'
+    foreach ($what in 'processes unreadable', 'tasks unreadable', 'DXL tasks unreadable', 'DXL path unreadable') {
+        $pc = Copy-Pc $deployed $what
+        $night = Invoke-Job $pc 'nightly' -Also $what
+        $dxlOnly = $what -like 'DXL *'
+        Assert-Equal "1 $dxlOnly  DXL 1.1" "$($night.ExitCode) $($night.Output.Contains('change 1:')) $(Get-DxlEvent $night.Output) $(Get-Content -LiteralPath (Join-Path $pc 'tools' 'dxl' 'DXL.exe'))" "${what}: it reports a failure and leaves $(if ($dxlOnly) { 'DXL' } else { 'everything' }) as it is"
     }
     $releases = "$release-zip"
 
@@ -270,6 +294,33 @@ try {
     $deploy = Invoke-Job (New-Pc 'setup') 'deploy' -Also 'earlier setup'
     Assert-Equal '1 True False' "$($deploy.ExitCode) $($deploy.Output.Contains('Run the deploy again when it has finished.')) $($deploy.Output.Contains('change 1:'))" 'it also stops for the driver setup that such an update started, and changes nothing'
 
+    # Task Scheduler can hold that start back until the night after the deploy, whose release has that update's script.
+    Write-Host '== a start of the earlier update that begins only in the next night'
+    foreach ($failAt in '', 'Remove-Item update-self.ps1') {
+        $pc = New-Pc "late-$failAt"
+        $deploy = Invoke-Job $pc 'deploy' $failAt
+        $night = & $pwsh @(Get-Job $pc 'nightly') -EarlierQueued 0 -EarlierBegins 4 2>&1 | Out-String
+        Assert-Equal "$([int][bool]$failAt) 0 found no script" "$($deploy.ExitCode) $LASTEXITCODE $([regex]::Match($night, 'the earlier update: (.*)').Groups[1].Value.Trim())" "it finds no script$(if ($failAt) { ', also when the deploy could not delete it' })"
+    }
+
+    Write-Host '== a deploy whose start of DXL does not come'
+    $waiting = New-Pc 'waiting-dxl'
+    $exe = Join-Path $waiting 'tools' 'dxl' 'DXL.exe'
+    $deploy = Invoke-Job $waiting 'deploy' -Also 'DXL start is held back'
+    Assert-Equal "0 stops $exe True" "$($deploy.ExitCode) $(Get-DxlEvent $deploy.Output) $($deploy.Output.Contains('that start is cancelled'))" 'it cancels that start, says so and succeeds'
+    $releases = $laterDxl
+    foreach ($job in 'deploy', 'nightly') {
+        $pc = Copy-Pc $waiting "later-$job"
+        $exe = Join-Path $pc 'tools' 'dxl' 'DXL.exe'
+        $starter = Join-Path $pc 'deploy-copy' 'start-dxl.ps1'
+        Add-Content -LiteralPath $starter -Value '# of another checkout'
+        $task = 'Start-DXL-After-Deploy'
+        if ($job -eq 'nightly') { $task = 'Start-DXL'; $starter = Join-Path $release 'start-dxl.ps1' }
+        $later = Invoke-Job $pc $job
+        Assert-Equal "0 stops $exe; $task runs $((Get-FileHash $starter).Hash); starts $exe" "$($later.ExitCode) $(Get-DxlEvent $later.Output)" "$(if ($job -eq 'deploy') { 'a later deploy of another checkout' } else { 'a later night with a release from before the lock' }) updates DXL and starts it once, by its own script"
+    }
+    $releases = "$release-zip"
+
     Write-Host '== a deploy that cannot stop an earlier start of DXL'
     $pc = New-Pc 'stuck'
     $deploy = Invoke-Job $pc 'deploy' -Also 'DXL start is stuck'
@@ -301,9 +352,10 @@ try {
         # there came from the checkout.
         $changed = if ($run.ExitCode -eq 0) { Get-ChangedFile $after $tools }
         else { Get-ChangedFile $before $tools | Where-Object { $_ -ne 'update-self.ps1' -and ($_ -notin $new -or (Test-Path -LiteralPath (Join-Path $before $_))) } }
-        $broken = (Get-Task $run.Pc).PSObject.Properties | Where-Object { -not (Test-Path -LiteralPath (Get-TaskScript $_.Value)) } | ForEach-Object Name
+        $now = Get-Task $run.Pc
+        $broken = @($now.PSObject.Properties.Name) + 'Start-DXL', 'Update-Gaming-PC' | Where-Object { -not $now.$_ -or -not (Test-Path -LiteralPath (Get-TaskScript $now.$_)) }
         if ($changed -or $broken -or ($run.ExitCode -ne 0) -ne ($run.Output -match 'FAILED step=.* failed on purpose')) {
-            "change $($run.FailAt): exit $($run.ExitCode), files that are wrong: $changed, tasks without their script: $broken"
+            "change $($run.FailAt): exit $($run.ExitCode), files that are wrong: $changed, tasks that are gone or lack their script: $broken"
         }
     }
     Assert-Equal '' (@($wrong)[0..2] -join '; ') "each of $($failAt.Count) failures is named, brings every earlier script back, and leaves every task with its script"

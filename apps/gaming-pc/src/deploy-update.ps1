@@ -17,7 +17,6 @@ $NotScripts = 'dxl', 'gsync.exe', 'log.txt', 'update.lock'
 
 # What the scheduled tasks read before the nightly self-update has installed a release.
 $TaskScripts = 'nightly-update.ps1', 'update-lock.ps1', 'logging.ps1', 'github-release.ps1', 'start-dxl.ps1'
-$EarlierUpdate = Join-Path $Tools $EarlierUpdateName
 
 # Gives the name of each file it writes. A file that is right already is left alone.
 function Copy-Scripts([string]$From, [string]$To) {
@@ -61,10 +60,7 @@ try {
     }
     $changed += @(& (Join-Path $PSScriptRoot 'install.ps1') -Tools $Tools)
 
-    # Task Scheduler can still hold back a start of the earlier task. Without its script that start ends at once, and
-    # one that has read the script already is a process, which the second look finds.
-    if (Test-Path -LiteralPath $EarlierUpdate) { Remove-Item -LiteralPath $EarlierUpdate -Force; $changed += $EarlierUpdateName }
-    Assert-NoEarlierUpdate $Tools
+    $changed += @(Remove-EarlierUpdate $Tools)
 
     $step = 'save the earlier scripts'
     # run.ps1 leaves the driver it downloaded in Temp: gigabytes that need no second copy.

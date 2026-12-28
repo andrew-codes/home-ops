@@ -10,7 +10,7 @@
 # Far longer than a deploy waits: this is the only start of the night, and a deploy that installs a driver can be slow.
 try {
     $lock = Enter-UpdateLock $PSScriptRoot -WaitMinutes 720
-    Assert-NoEarlierUpdate $PSScriptRoot
+    Remove-EarlierUpdate $PSScriptRoot | Out-Null
 }
 catch {
     Write-Log "$_"
@@ -28,10 +28,13 @@ try {
 
     Write-Log 'Updating files...'
     foreach ($file in Get-ChildItem -LiteralPath $release -File) {
-        Write-Log "  Installing $($file.Name)"
-        try { Install-Script $file.FullName (Join-Path $PSScriptRoot $file.Name) }
+        # A release from before the lock has the earlier update's script. By its own name, a start that Task Scheduler
+        # still holds back would find it.
+        $name = if ($file.Name -eq $EarlierUpdateName) { "$EarlierUpdateName.retired" } else { $file.Name }
+        Write-Log "  Installing $name"
+        try { Install-Script $file.FullName (Join-Path $PSScriptRoot $name) }
         catch {
-            Write-Log "Could not install $($file.Name), so run.ps1 does not run tonight. The next night installs the whole release again. $_"
+            Write-Log "Could not install $name, so run.ps1 does not run tonight. The next night installs the whole release again. $_"
             exit 1
         }
     }

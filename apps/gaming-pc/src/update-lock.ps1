@@ -22,26 +22,43 @@ function Enter-UpdateLock([string]$Tools, [int]$WaitMinutes) {
     }
 }
 
+# Gives nothing only when there is no such task. By its exact name, a task that is not there is an error, just as when
+# Task Scheduler cannot be read.
+function Get-TaskIfRegistered([string]$Name) { Get-ScheduledTask -TaskName "$Name*" -ErrorAction Stop | Where-Object TaskName -EQ $Name }
+
 # The nightly task of an earlier version runs this script and takes no lock. Nothing of this version runs it.
 $EarlierUpdateName = 'update-self.ps1'
 
 # Holding the lock is not enough while such an update runs, so whoever holds it looks for one before a change.
 function Assert-NoEarlierUpdate([string]$Tools) {
     $script = Join-Path $Tools $EarlierUpdateName
-    $running = @(Get-ScheduledTask -TaskName 'Update-Gaming-PC' -ErrorAction SilentlyContinue |
+    $running = @(Get-TaskIfRegistered 'Update-Gaming-PC' |
             Where-Object { $_.State -in 'Running', 'Queued' -and "$($_.Actions.Arguments)".Contains($script, 'OrdinalIgnoreCase') })
     # That script, or the driver setup it started.
-    $running += Get-CimInstance Win32_Process | Where-Object {
+    $running += Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
         "$($_.CommandLine)".Contains($script, 'OrdinalIgnoreCase') -or "$($_.ExecutablePath)".StartsWith((Join-Path $Tools 'Temp'), 'OrdinalIgnoreCase')
     }
     if ($running) { throw 'The nightly update of an earlier version is running and takes no lock, so the scripts in use, the driver and DXL were left alone. Run the deploy again when it has finished.' }
 }
 
+# For when no task runs that script any more. Task Scheduler holds a nightly run that the PC missed back for 10 minutes,
+# and can still begin it then. Without its script it ends at once, and one that has read the script is a process by now,
+# which the look finds. It gives the name of the script when it deletes it.
+function Remove-EarlierUpdate([string]$Tools) {
+    $script = Join-Path $Tools $EarlierUpdateName
+    if (Test-Path -LiteralPath $script) { Remove-Item -LiteralPath $script -Force -ErrorAction Stop; $EarlierUpdateName }
+    Assert-NoEarlierUpdate $Tools
+}
+
 # Puts a whole file in place at once, or throws and leaves what is there. The nightly task reads its scripts before it
-# can wait for the lock, and the power can fail at any moment, so none of them may ever be half written.
+# can wait for the lock, and the update or the PC can stop at any moment, so none of them may ever be half written.
 function Install-Script([string]$From, [string]$To, [switch]$KeepExisting) {
     try {
         Copy-Item -LiteralPath $From -Destination "$To.new" -Force -ErrorAction Stop
+        # Windows writes a copy to the disk later than its new name, so without this a power cut after the rename
+        # leaves a script with nothing in it.
+        $copy = [IO.File]::Open("$To.new", 'Open', 'ReadWrite', 'ReadWrite')
+        try { $copy.Flush($true) } finally { $copy.Dispose() }
         [IO.File]::Move("$To.new", $To, -not $KeepExisting)
     }
     catch { Remove-Item -LiteralPath "$To.new" -Force -ErrorAction Ignore; throw }

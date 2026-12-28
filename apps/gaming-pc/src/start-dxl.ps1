@@ -23,7 +23,8 @@ $SW_MINIMIZE = 6
 $DxlDir = Join-Path $Tools "dxl"
 $DxlExe = Join-Path $DxlDir "DXL.exe"
 
-$existing = Get-Process -Name "DXL" -ErrorAction SilentlyContinue | Select-Object -First 1
+# A DXL in another folder is not this one. One that runs as an administrator can be: Windows gives no path for it here.
+$existing = Get-Process -Name "DXL" -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or $_.Path -eq $DxlExe } | Select-Object -First 1
 if ($existing) {
     Write-Log "DXL is already running (PID $($existing.Id)); not starting a second copy."
     exit 0

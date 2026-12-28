@@ -114,7 +114,8 @@ session, with no desktop, and may end with it. Start the app's Interactive task
 instead (`Start-ScheduledTask`), as `src/dxl.ps1` and `src/nut-client.ps1` do.
 That call only asks, and the nightly self-update can replace a script in `developer\tools`
 before the task reads it. If the task runs a script, give the deploy its own task that runs
-the deploy's copy, like `Start-DXL-After-Deploy`.
+the deploy's copy, like `Start-DXL-After-Deploy`, and wait for the start to end, as
+`Start-DxlAfterUpdate` does while it holds the update lock.
 Anything that uses DPAPI (`ProtectedData`, CurrentUser) needs `become` too: the
 key-authenticated SSH logon has no password to unlock it.
 

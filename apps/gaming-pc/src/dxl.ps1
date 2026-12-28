@@ -116,20 +116,25 @@ function Expand-DxlArchive {
     }
 }
 
-function Stop-DxlProcess {
-    Get-Process -Name $script:DxlProcessName -ErrorAction SilentlyContinue | Stop-Process -Force
+function Stop-DxlProcess([string]$DxlDir) {
+    $exe = Join-Path $DxlDir "DXL.exe"
+    $running = Get-Process -Name $script:DxlProcessName -ErrorAction SilentlyContinue | Where-Object {
+        if (-not $_.Path) { throw "Windows does not say which DXL process $($_.Id) is, so DXL was left as it is." }
+        $_.Path -eq $exe
+    }
+    $running | Stop-Process -Force
 }
 
 function Stop-PendingDxlStart {
     <#
     .SYNOPSIS
-        Cancels a start of DXL that was asked for earlier and still waits or
-        runs, which would start DXL while its files are being replaced.
+        Cancels a start of DXL that was asked for and still waits or runs,
+        which could start DXL while its files are being replaced.
     #>
     foreach ($taskName in $script:DxlStartTaskName, $script:DxlDeployStartTaskName) {
         Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-        for ($waited = 0; (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue).State -in 'Running', 'Queued'; $waited++) {
-            if ($waited -eq 10) { throw "The '$taskName' task still waits or runs and could not be stopped, so DXL was left as it is." }
+        for ($waited = 0; (Get-TaskIfRegistered $taskName).State -in 'Running', 'Queued'; $waited++) {
+            if ($waited -eq 10) { throw "The '$taskName' task still waits or runs and could not be stopped. DXL must not start while its files are replaced." }
             Start-Sleep -Seconds 1
         }
     }
@@ -138,7 +143,8 @@ function Stop-PendingDxlStart {
 function Start-DxlAfterUpdate {
     <#
     .SYNOPSIS
-        Restarts DXL after an update by way of a scheduled task.
+        Restarts DXL after an update by way of a scheduled task, and returns
+        when that start has ended or is cancelled.
     .DESCRIPTION
         Update-DXL runs from run.ps1 under the nightly Update-Gaming-PC task,
         which executes as SYSTEM in session 0 - a process it starts directly
@@ -149,9 +155,11 @@ function Start-DxlAfterUpdate {
         start-dxl.ps1 additionally no-ops instead of double-launching if DXL
         is somehow already running.
 
-        That call only asks: the task can read its script after the nightly
-        self-update has replaced the ones in developer/tools. A deploy
-        therefore asks for a task of its own, which runs the deploy's copy.
+        That call only asks, and the start can come later. The caller holds
+        the update lock, so this waits for the start: after the lock is
+        released, it could start DXL in the middle of the next update, or run
+        the script of the next deploy. A deploy asks for a task of its own,
+        which runs the deploy's copy and which nothing else starts.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -159,12 +167,23 @@ function Start-DxlAfterUpdate {
     )
 
     $taskName = if ($PSScriptRoot -eq (Split-Path -Parent $DxlDir)) { $script:DxlStartTaskName } else { $script:DxlDeployStartTaskName }
+    $lastRun = { (Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop).LastRunTime }
     try {
+        $before = & $lastRun
         Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
     }
     catch {
         Write-Log "Could not start the '$taskName' task ($($_.Exception.Message)); install.ps1 may not have run yet."
+        return
     }
+
+    for ($waited = 0; $waited -lt 60; $waited++) {
+        # In this order: a start that begins between the two is then not taken for one that has ended.
+        if ((& $lastRun) -ne $before -and (Get-TaskIfRegistered $taskName).State -notin 'Running', 'Queued') { return }
+        Start-Sleep -Seconds 1
+    }
+    Stop-PendingDxlStart
+    Write-Log "DXL did not start in 60 seconds, for example because nobody is signed in, so that start is cancelled. DXL starts at the next sign-in."
 }
 
 function Update-DXL {
@@ -208,7 +227,7 @@ function Update-DXL {
 
         Write-Log "Stopping DXL if it is running..."
         Stop-PendingDxlStart
-        Stop-DxlProcess
+        Stop-DxlProcess -DxlDir $DxlDir
 
         Write-Log "Extracting DXL to $DxlDir..."
         Expand-DxlArchive -ZipPath $zipPath -Destination $DxlDir

@@ -1210,11 +1210,13 @@ A deploy runs the scripts from the checkout you start it from, so a merged fix i
    half of one. It keeps `dxl` and `gsync.exe`, which are not from `src/`, and deletes the
    last driver download.
 3. It runs `run.ps1`, which updates the NVIDIA driver and DXL. Before `dxl.ps1` replaces DXL,
-   it cancels any start of DXL that still waits or runs. If it cannot, it leaves DXL as it was
-   and the deploy fails. Afterwards it asks `Start-DXL-After-Deploy` to start DXL. That task
-   runs `start-dxl.ps1` from the deploy's own copy, so it does not matter if a nightly run
-   replaces the one in `developer\tools` first. The deploy does not wait for DXL. If the task
-   cannot be started, that is logged and does not fail the deploy.
+   it cancels any start of DXL that still waits or runs and stops the DXL in `developer\tools`,
+   but no DXL in another folder. If it cannot, it leaves DXL as it was and the deploy fails.
+   Afterwards `Start-DXL-After-Deploy` starts DXL with `start-dxl.ps1` from the deploy's own
+   copy. The deploy waits for that while it holds the lock, so the start cannot come during the
+   next update. If DXL has not started after 60 seconds, for example because nobody is signed in,
+   the deploy cancels the start and succeeds, and DXL starts at the next sign-in. If it cannot
+   cancel the start, the deploy fails.
 
 Ansible reports the step as changed only when it wrote or deleted a script, changed a task,
 or did not find both the driver and DXL up to date.
@@ -1240,8 +1242,10 @@ it over the ones in `developer\tools`, and then runs that release's `run.ps1`. A
 from a commit that is newer than the latest release, the next nightly run therefore puts the
 release's scripts back until the [publish](#the-publish-target) of that commit finishes.
 
-Each script is copied next to the old one and then renamed over it, so a script is always
-whole, even if the power fails. If a copy or rename fails, the nightly run logs it and stops
+Each script is copied next to the old one and then renamed over it. If the nightly run is ended
+halfway, every script in use is therefore still whole. For the case that the power fails, the
+copy is also written through to the disk before the rename, because Windows can otherwise keep
+the new name and lose the contents. If a copy or rename fails, the nightly run logs it and stops
 before `run.ps1`. The next night installs the whole release again.
 
 A nightly run can start in the middle of a deploy. The other steps do not change, because
@@ -1255,6 +1259,9 @@ stops the other one, which can be installing a driver.
 - **A nightly run waits for up to 12 hours**, because nothing else starts it that night. When
   the deploy ends, it installs the latest release as on any other night. If the deploy still
   runs after 12 hours, it logs that and the next midnight is the next try.
+
+If Windows does not answer when either one asks which tasks and processes run, it stops with an
+error and does not assume that nothing runs.
 
 The latest release can be older than the lock. It then has no `nightly-update.ps1` and no
 `update-lock.ps1`, so it leaves both in place, and the next nightly run still takes the lock
@@ -1270,10 +1277,13 @@ lock. The first deploy of this version can meet it:
 - **It starts during the deploy.** The deploy registers the new task, deletes
   `update-self.ps1` and looks again. If that update has started by then, the deploy stops
   before it replaces a script or updates the driver or DXL.
-- **Windows starts it later still.** Its script is gone, so it ends without doing anything.
+- **Windows starts it later still.** Windows holds a nightly run that the PC missed back for
+  about 10 minutes. By then its script is gone, so it ends without doing anything.
 
 When the deploy stops, it says to run it again when that update has finished. A nightly run of
-this version looks for the earlier update too, and skips that night if it finds one.
+this version deletes that script and looks for the earlier update too, and skips that night if it
+finds one. A release from before the lock still has that script. The nightly run installs it as
+`update-self.ps1.retired`, so a start of the earlier update never finds it again.
 
 ## Transport-sensitive tasks
 
