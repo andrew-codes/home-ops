@@ -107,6 +107,7 @@ const withAccounts = (
     }
     if (setup.autologin) {
       writeFileSync(path.join(state, "autologin"), `${setup.autologin}\n`)
+      writeFileSync(path.join(state, "kcpassword"), "")
     }
     writeFileSync(
       path.join(launch, `com.${BACKROOM}.runner.plist`),
@@ -133,6 +134,8 @@ const withAccounts = (
       users_root: users,
       ci_launch_dirs: [launch],
       ci_staging_dir: path.join(root, "staging"),
+      // Never the file of the Mac the test runs on.
+      auto_login_password_file: path.join(state, "kcpassword"),
     }
     mkdirSync(path.join(root, "staging"))
     writeFileSync(path.join(root, "staging", "runner.tar.gz"), "tar\n")
@@ -201,6 +204,7 @@ suite("removing the CI accounts", () => {
           ),
         ).toBe(false)
         expect(existsSync(path.join(state, "autologin"))).toBe(false)
+        expect(existsSync(path.join(state, "kcpassword"))).toBe(false)
         // The admin user keeps its account, home, session and start-up item.
         expect(existsSync(path.join(state, "accounts", ADMIN))).toBe(true)
         expect(existsSync(path.join(users, ADMIN, "data"))).toBe(true)

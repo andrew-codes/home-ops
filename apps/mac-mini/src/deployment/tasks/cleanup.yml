@@ -21,7 +21,7 @@
 
 - name: Remove the password automatic login kept
   ansible.builtin.file:
-    path: /etc/kcpassword
+    path: "{{ auto_login_password_file }}"
     state: absent
   when: (autologin_user.stdout | trim) in ci_accounts
 
