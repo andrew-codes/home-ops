@@ -272,22 +272,31 @@
       failed_when: false
       check_mode: false
 
-    # The record stays when a later start writes none, so it counts only with the id systemd gave
-    # the start that is running (tasks/infinitary-path.yml writes it).
-    - name: Read the PATH that Infinitary's boot service last recorded at a start
-      ansible.builtin.shell: cat "$XDG_RUNTIME_DIR/{{ infinitary_path_record }}"
+    # The record (tasks/infinitary-path.yml) stays when a later start writes none, so it counts only
+    # with the id of the start that is running. Infinitary can restart during this read, and systemd
+    # gives a start its id before the start writes its record. So the read counts only when that start
+    # was active before it and is still the running one after it. Otherwise verify reads again.
+    - name: Read the PATH that the running start of Infinitary recorded
+      ansible.builtin.shell: |
+        start() { systemctl --user show --property=InvocationID --value {{ infinitary_service }}; }
+        running="$(start)"
+        active="$(systemctl --user is-active {{ infinitary_service }})"
+        sed -n "s/^$running //p" "$XDG_RUNTIME_DIR/{{ infinitary_path_record }}"
+        [ "$active" = active ] && [ "$(start)" = "$running" ]
       register: infinitary_path_recorded
+      until: infinitary_path_recorded.rc | default(1) == 0
+      retries: 6
+      delay: "{{ infinitary_status_delay | default(10) }}"
       become: false
       changed_when: false
       failed_when: false
       check_mode: false
 
-    - name: Ask the admin's user manager what it starts Infinitary with, and which start is running
+    - name: Ask the admin's user manager what it starts Infinitary with
       ansible.builtin.command: "systemctl --user show --property={{ item }} --value {{ infinitary_service }}"
       loop:
         - NeedDaemonReload
         - Environment
-        - InvocationID
       register: infinitary_path_state
       become: false
       changed_when: false
@@ -787,9 +796,7 @@
               {{ (infinitary_path_state.results[0].stdout | default('') | trim) == 'no' and
                  ('PATH=' ~ infinitary_path) in (infinitary_path_state.results[1].stdout | default('')).split() }}
           - name: "the running Infinitary was started with the crew's tool folders on its PATH (if not, restart {{ infinitary_service }} once)"
-            ok: >-
-              {{ (infinitary_path_recorded.stdout | default('') | trim) ==
-                 (infinitary_path_state.results[2].stdout | default('') | trim) ~ ' PATH=' ~ infinitary_path }}
+            ok: "{{ (infinitary_path_recorded.stdout | default('') | trim) == 'PATH=' ~ infinitary_path }}"
           - name: xrdp keeps disconnected sessions running (a disconnect must not end work in the desktop)
             ok: "{{ (sesman_kill_values | last | default('false')) in ['false', '0', 'no'] }}"
           - name: xrdp reattaches a reconnect to the user's session whatever the window size or address (Policy=Default)

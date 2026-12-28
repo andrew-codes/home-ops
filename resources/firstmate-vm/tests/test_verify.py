@@ -41,17 +41,21 @@ name = os.path.basename(sys.argv[0])
 argv = sys.argv[1:]
 answers = json.load(open(os.environ["STUB_ANSWERS"]))
 for length in range(len(argv), -1, -1):
-    answer = answers.get(" ".join([name] + argv[:length]))
+    command = " ".join([name] + argv[:length])
+    answer = answers.get(command)
     if answer is not None:
         break
 answer = answer or {{"rc": 127}}
-# A list is one answer per call, in order; its last one stays.
+# A list is one answer per call of that command, in order; its last one stays.
 if isinstance(answer, list):
-    with open(os.environ["STUB_ANSWERS"] + "." + name, "a+") as calls:
+    with open(os.environ["STUB_ANSWERS"] + "." + command.replace("/", "_"), "a+") as calls:
         calls.write(".")
         calls.flush()
         answer = answer[min(calls.tell(), len(answer)) - 1]
 time.sleep(answer.get("seconds", 0))
+# Files that exist by the time of this answer.
+for path, text in answer.get("writes", {{}}).items():
+    open(path, "w").write(text)
 # Over SSH anything but /dev/null can be a terminal, where the unlock program waits for a password.
 if name == "unlock-keyring" and os.fstat(0).st_rdev != os.stat(os.devnull).st_rdev:
     answer = {{"rc": 2}}
@@ -1056,10 +1060,21 @@ class VerifyTests(unittest.TestCase):
 
     def test_an_infinitary_that_restarts_during_verify_passes(self):
         # Intent: a verify run failed the update status check alone, most likely because the app
-        # restarted during it. Such a restart must not fail the check of the app's service either.
+        # restarted during it. Such a restart must not fail the check of the app's service either, nor
+        # ask for one more restart when the new start has the crew's tool folders.
         self.profile.write_text("personal\n")
         # What systemd 255 says in the 10 seconds before it starts the app again.
-        self.answers[SERVICE_ACTIVE] = [{"stdout": "activating\n", "rc": 3}, HEALTHY[SERVICE_ACTIVE]]
+        activating = {"stdout": "activating\n", "rc": 3}
+        active = HEALTHY[SERVICE_ACTIVE]
+        # The start from before deploy recorded nothing. It ends during the first read of the record;
+        # during the second, the new start has its id but has not written its record.
+        self.start_record.unlink()
+        record = {str(self.start_record): f"{INFINITARY_START} PATH={INFINITARY_PATH}\n"}
+        self.answers[SERVICE_ACTIVE] = [activating, active, active, activating, {**active, "writes": record}]
+        self.answers[SHOW_SERVICE.format("InvocationID")] = [
+            {"stdout": "b07d2e6f4a9c4d1893e5f6a7b8c9d0e1\n"},
+            HEALTHY[SHOW_SERVICE.format("InvocationID")],
+        ]
         healthy = HEALTHY[UPDATE_STATUS]
         # The closing app can leave a request hanging. This one's late answer fails the check, so a
         # pass also shows that verify did not wait for it.
