@@ -2,7 +2,7 @@
 
 Scripts the captain runs, one volume at a time, to move every PVC from the Synology NFS class to `truenas-iscsi`. Agent sessions never run them: they change the cluster. The `nfs-provisioner` and the `nfs` class were removed after the moves; rollback re-binds the retained old PV and needs neither, and nothing here deletes an old PV, a Synology directory or a zvol.
 
-`home-assistant-config` stays on NFS. It is the only PVC mounted by more than one workload (Home Assistant and the hand-run migrate Job). `piper-data-pvc` and `whisper-data-pvc` in `deployments/production/alexa` are not deployed (the `alexa` Kustomization is off), so they are not moved. Move them in the change that turns `alexa` on.
+`home-assistant-config` stays on NFS. It is the only PVC mounted by more than one workload (Home Assistant and the hand-run migrate Job). `piper-data-pvc` and `whisper-data-pvc` were in `deployments/production/alexa`. The `alexa` Kustomization is off, so they were not moved, and their claims were removed with the `nfs` class. The change that turns `alexa` on must give its deployments new storage.
 
 ## The scripts
 
