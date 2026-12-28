@@ -331,7 +331,8 @@ dedicated identity. It runs only `/usr/bin/systemctl is-active --quiet pihole-FT
 The proof of a phone-approved run matches the receipt with Infinitary's record of the use by task,
 time and exit code, shows that the approval came from the iPhone, and records that nothing had to be
 done on the MacBook Pro or in the 1Password app. If the Secrets status command does not show the
-approving device, the owner checks it in Secrets history.
+approving device, the crew has the signed approval history of that request matched (task, times,
+method, enrolled device and exit status). The owner only approves from the iPhone.
 
 ### Prepare the one-time SSH setup
 
