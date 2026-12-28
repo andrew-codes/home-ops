@@ -560,6 +560,48 @@ function Get-RubylightMissingPart {
     if ($devices.HardwareID -notcontains 'ROOT\USBIP_WIN2\UDE') { 'USB/IP audio and haptics driver' }
 }
 
+function Assert-RubylightProfileKept {
+    <#
+    .SYNOPSIS
+        Throws when setup would not keep the settings and paired devices in
+        Rubylight's profile folder, or when that folder leads somewhere else.
+    .DESCRIPTION
+        With no Rubylight service registered, setup keeps the folder only when
+        nobody but Administrators, SYSTEM and TrustedInstaller owns or can change
+        anything in it. Otherwise it renames the folder and starts with new
+        settings, and only its log says so. With the service registered, setup
+        repairs the permissions and keeps the folder. It refuses links either
+        way. It never looks inside nucleus-user, which holds users' own files.
+    #>
+    $root = Join-Path $env:ProgramData 'Butterpollo'
+    if (-not (Test-Path -LiteralPath $root)) { return }
+
+    $service = Get-CimInstance -ClassName Win32_Service | Where-Object {
+        $_.Name -in 'ApolloService', 'RubylightService' -and "$($_.PathName)".Trim('"') -like '*\butterpollo-service.exe'
+    }
+
+    # In SDDL: a trusted owner, and no entry that lets anyone else do more than
+    # read. An entry this does not recognize counts as one that does.
+    $trusted = 'BA|SY|S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    $onlyTrusted = "^O:($trusted)(G:[^:]+)?D:[A-Z]*(\(D;[^()]*\)|\(A;[^()]*;($trusted|CO|OW)\)|\(A;[^;()]*;(FR|FX|GR|GX|0x1200a9)+;;;[^()]*\))*$"
+
+    # Each folder is checked before it is listed, so a link is never followed.
+    $pending = [Collections.Generic.Queue[IO.FileSystemInfo]]::new()
+    $pending.Enqueue((Get-Item -LiteralPath $root -Force))
+    while ($pending.Count -gt 0) {
+        $item = $pending.Dequeue()
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "$($item.FullName) is a link, which setup refuses; put the real folder or file there and deploy again"
+        }
+        if (-not $service -and (Get-Acl -LiteralPath $item.FullName).Sddl -notmatch $onlyTrusted) {
+            throw "setup would move Rubylight's settings and paired devices aside, because someone other than Administrators and SYSTEM owns or can change $($item.FullName); let only those two change $root and deploy again"
+        }
+        if ($item.PSIsContainer -and $item.FullName -ne (Join-Path $root 'nucleus-user')) {
+            Get-ChildItem -LiteralPath $item.FullName -Force | ForEach-Object { $pending.Enqueue($_) }
+        }
+    }
+}
+
 function Install-Rubylight {
     <#
     .SYNOPSIS
@@ -587,7 +629,7 @@ function Install-Rubylight {
     #>
     $folder = Get-RubylightInstallFolder
     $portable = Get-CimInstance -ClassName Win32_Process -Filter "Name='butterpollo.exe'" |
-        Where-Object { $_.ExecutablePath -and $_.ExecutablePath -notlike "$folder\*" } | Select-Object -First 1
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ne "$folder\butterpollo.exe" } | Select-Object -First 1
     if ($portable) {
         # Setup would end it, along with any stream it is serving.
         throw "a portable copy is running from $($portable.ExecutablePath); close it and deploy again (its settings and paired devices are left alone)"
@@ -614,6 +656,8 @@ function Install-Rubylight {
     else {
         Write-Log "  Rubylight: not installed; installing $($script:RubylightVersion)..."
     }
+
+    Assert-RubylightProfileKept
 
     $name = "rubylight-setup-$version.exe"
     $downloadDir = Join-Path $env:TEMP 'gaming-pc-software'
@@ -643,7 +687,10 @@ function Install-Rubylight {
         Remove-Item "$env:ProgramData\Butterpollo\config\driver-repair.json" -Force -ErrorAction SilentlyContinue
         $process = Start-Process -FilePath $installer -ArgumentList '--quiet', '--usbip-driver' -Wait -PassThru
         if ($process.ExitCode -notin @(0, 3010)) {
-            throw "the installer exited with code $($process.ExitCode)"
+            $ended = "the installer exited with code $($process.ExitCode)"
+            $missing = try { @(Get-RubylightMissingPart) } catch { @() }
+            if ($missing.Count -gt 0) { $ended += "; Rubylight has no $($missing -join ', ')" }
+            throw $ended
         }
         if ($process.ExitCode -eq 3010) {
             Write-Log '  Rubylight: the installer asks for a restart to finish'
@@ -670,16 +717,30 @@ function Remove-Apollo {
     .DESCRIPTION
         Rubylight's installer already replaces Apollo, so on the first deploy
         this is a backstop for what it left. It refuses to run until Rubylight is
-        installed, so a failed install never leaves the PC with no streaming
-        host (Apollo's settings and paired devices stay put until Rubylight has
-        imported them). Rubylight's own Windows service is also called
-        ApolloService and runs butterpollo-service.exe, so the service is only
-        removed when it runs something else.
+        installed with every part, so a failed install never leaves the PC with
+        no streaming host (Apollo's settings and paired devices stay put until
+        Rubylight has imported them). Rubylight's own Windows service is also
+        called ApolloService and runs butterpollo-service.exe. Apollo's
+        uninstaller stops and deletes the service of that name whatever it runs,
+        so it is not started while that service is Rubylight's.
     .OUTPUTS
         'Absent' when nothing was done, 'Removed' otherwise.
     #>
     if (-not (Get-RubylightInstalledVersion)) {
         throw 'Rubylight is not installed, so Apollo is left in place'
+    }
+    $missing = @(Get-RubylightMissingPart)
+    if ($missing.Count -gt 0) {
+        throw "Rubylight has no $($missing -join ', '), so Apollo is left in place"
+    }
+
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='ApolloService'" -ErrorAction SilentlyContinue
+    if ($service.PathName -match 'butterpollo(-service)?\.exe') {
+        if (Test-WingetPackageInstalled -Id 'ClassicOldSong.Apollo') {
+            throw "Apollo is still installed, and its uninstaller would delete Rubylight's service; uninstall Apollo in Windows Settings, then deploy again to put the service back"
+        }
+        Write-Log '  Apollo: already absent'
+        return 'Absent'
     }
 
     $removed = $false
@@ -689,7 +750,7 @@ function Remove-Apollo {
     }
 
     $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='ApolloService'" -ErrorAction SilentlyContinue
-    if ($service -and $service.PathName -notmatch 'butterpollo(-service)?\.exe') {
+    if ($service) {
         Write-Log "  Apollo: removing its leftover ApolloService ($($service.PathName))"
         if ($service.State -ne 'Stopped') {
             Stop-Service -Name 'ApolloService' -Force -ErrorAction SilentlyContinue

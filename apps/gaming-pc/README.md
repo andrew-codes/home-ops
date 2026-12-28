@@ -227,10 +227,13 @@ Chocolatey originally, so removal uses the same package manager.
 **Apollo was removed in favour of Rubylight.** `software.ps1` installs Rubylight
 first, and only then removes Apollo (`winget uninstall` of
 `ClassicOldSong.Apollo`, plus its `ApolloService` service if it is still
-registered). Rubylight's own service is also named `ApolloService`, so the step
-keeps a service that runs `butterpollo-service.exe`. It refuses to remove Apollo
-while Rubylight is missing, so a failed install never leaves the PC with no
-streaming host. Both steps are no-ops on a PC that is already switched over.
+registered). It refuses while Rubylight or any part of it is missing, so a failed
+install or repair never leaves the PC with no streaming host. Rubylight's own
+service is usually named `ApolloService` too, and Apollo's uninstaller deletes the
+service of that name. While that service runs `butterpollo-service.exe`, the step
+deletes nothing. If Apollo is still installed then, the step fails: uninstall
+Apollo in Windows Settings, then re-run the deploy to put Rubylight's service
+back. Both steps are no-ops on a PC that is already switched over.
 
 VS Code (and its Insiders edition) is kept absent whichever way it got there,
 trying each method in turn and only moving on if the one before left something
@@ -293,13 +296,26 @@ Five of those rows are not plain winget, and each for its own reason:
   holds no settings or paired devices. When a part is missing, the deploy runs the
   setup program of the installed version again. Setup exits 0 even when a driver
   fails to install, so the deploy checks the parts again afterwards and fails with
-  the name of each one that is still missing.
+  the name of each one that is still missing. When setup ends with an error, the
+  deploy reports its exit code and the missing parts together.
+
+  Setup treats the `%ProgramData%\Butterpollo` profile as its own only while
+  Rubylight's service is registered. Without the service, it keeps the settings and
+  paired devices only if nobody but Administrators and SYSTEM owns or can change
+  that folder. Otherwise it renames the folder to `Butterpollo.untrusted-<number>`
+  and starts with new settings. The deploy checks this first and fails with the
+  path that is in the way, before it changes anything. Fix the owner and the
+  permissions of that path, then re-run the deploy. It also fails when part of the
+  profile is a link, which setup refuses. `nucleus-user` in that folder holds
+  users' own files and is not checked.
 
   If a portable copy is running, the step fails and names its path, because setup
-  ends every `butterpollo.exe`. Close the copy, then re-run the deploy. The deploy
-  never touches a portable copy's files. Without its service, Rubylight also runs
-  on the portable profile (`%LOCALAPPDATA%\ButterpolloRust\config`). The service
-  does not read that profile, so a client paired there must pair again.
+  ends every `butterpollo.exe`. Any `butterpollo.exe` other than the one directly in
+  the installed folder counts as a portable copy. Close the copy, then re-run the
+  deploy. The deploy never touches a portable copy's files. Without its service,
+  Rubylight also runs on the portable profile
+  (`%LOCALAPPDATA%\ButterpolloRust\config`). The service does not read that
+  profile, so a client paired there must pair again.
 
 - **NVIDIA App** has no manifest in the community winget source (the `Nvidia`
   publisher there carries CUDA, FrameView, PhysX and so on, but not the app), so

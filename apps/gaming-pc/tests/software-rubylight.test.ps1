@@ -13,12 +13,12 @@
 
 $ErrorActionPreference = 'Stop'
 
-$script:Failures = 0
+$script:FailedChecks = 0
 function Assert-Equal {
     param($Expected, $Actual, [string]$What)
     if ($Expected -ne $Actual) {
         Write-Host "FAIL $What`n  expected: $Expected`n  actual:   $Actual"
-        $script:Failures++
+        $script:FailedChecks++
     }
     else {
         Write-Host "ok   $What"
@@ -27,7 +27,7 @@ function Assert-Equal {
 
 $source = Join-Path $PSScriptRoot '..' 'src' 'software.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$null)
-foreach ($name in 'ConvertTo-ComparableVersion', 'Get-RubylightInstalledVersion', 'Get-RubylightInstallFolder', 'Get-RubylightMissingPart', 'Install-Rubylight', 'Remove-Apollo') {
+foreach ($name in 'ConvertTo-ComparableVersion', 'Get-RubylightInstalledVersion', 'Get-RubylightInstallFolder', 'Get-RubylightMissingPart', 'Assert-RubylightProfileKept', 'Install-Rubylight', 'Remove-Apollo', 'Invoke-Step', 'Invoke-MachinePhase') {
     $function = $ast.Find({
             param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -42,8 +42,9 @@ $script:RubylightUninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion
 # --- fakes -----------------------------------------------------------------
 $script:Calls = [Collections.Generic.List[string]]::new()
 $script:InstalledVersion = $null
-$script:ApolloWinget = 'Absent'
+$script:ApolloInstalled = $false
 $script:ApolloService = $null
+$script:RubylightService = 'ApolloService'
 $script:Portable = $null
 $script:Parts = @()
 $script:SetupLeaves = @()
@@ -59,7 +60,17 @@ function Get-ItemProperty {
         [pscustomobject]@{ DisplayVersion = $script:InstalledVersion; InstallLocation = 'C:\Program Files\Rubylight\' }
     }
 }
-function Uninstall-WingetPackage { param($Id, $Name) $script:Calls.Add("winget-uninstall $Id"); $script:ApolloWinget }
+function Test-WingetPackageInstalled { param($Id) $script:ApolloInstalled }
+# Apollo's uninstaller stops and deletes the service called ApolloService,
+# whichever program it runs.
+function Uninstall-WingetPackage {
+    param($Id, $Name)
+    if (-not $script:ApolloInstalled) { return 'Absent' }
+    $script:Calls.Add("winget-uninstall $Id")
+    $script:ApolloInstalled = $false; $script:ApolloService = $null
+    if ($script:RubylightService -eq 'ApolloService') { $script:Parts = @($script:Parts | Where-Object { $_ -ne 'running Windows service' }) }
+    'Removed'
+}
 # The parts of a full install, by the name the step reports each one under.
 $script:AllParts = 'running Windows service', 'virtual display driver', 'virtual gamepad driver', 'USB/IP audio and haptics driver'
 $script:HardwareIds = @{
@@ -76,11 +87,21 @@ function Get-CimInstance {
         }
         return
     }
-    if (-not $Filter) { [pscustomobject]@{ Name = 'Spooler'; PathName = 'C:\WINDOWS\System32\spoolsv.exe'; State = 'Running' } }
-    if ($script:ApolloService) { $script:ApolloService }
-    elseif ($script:InstalledVersion -and $script:Parts -contains 'running Windows service') {
-        [pscustomobject]@{ Name = 'ApolloService'; PathName = '"C:\Program Files\Rubylight\butterpollo-service.exe"'; State = $script:ServiceState }
-    }
+    $services = @(
+        [pscustomobject]@{ Name = 'Spooler'; PathName = 'C:\WINDOWS\System32\spoolsv.exe'; State = 'Running' }
+        if ($script:ApolloService) { $script:ApolloService }
+        if ($script:InstalledVersion -and $script:Parts -contains 'running Windows service') {
+            [pscustomobject]@{ Name = $script:RubylightService; PathName = '"C:\Program Files\Rubylight\butterpollo-service.exe"'; State = $script:ServiceState }
+        }
+    )
+    $services | Where-Object { -not $Filter -or $Filter -eq "Name='$($_.Name)'" }
+}
+# What Windows prints for a file in a folder setup locked down, unless a case
+# gives the path other permissions.
+function Get-Acl {
+    param($LiteralPath)
+    $own = $script:Permissions.Keys | Where-Object { $LiteralPath -like "*$_" } | Select-Object -First 1
+    [pscustomobject]@{ Sddl = if ($own) { $script:Permissions[$own] } else { 'O:BAG:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)' } }
 }
 function Get-PnpDevice {
     param([switch]$PresentOnly)
@@ -140,7 +161,8 @@ $script:NewerInstallerHash = '905C2D3568B63BE8B4E46B92A095F5D8C948743039FC3B9386
 
 function Reset-Fakes {
     $script:Calls.Clear()
-    $script:InstalledVersion = $null; $script:ApolloWinget = 'Absent'; $script:ApolloService = $null
+    $script:InstalledVersion = $null; $script:ApolloInstalled = $false; $script:ApolloService = $null
+    $script:RubylightService = 'ApolloService'; $script:Permissions = @{}
     $script:Portable = $null; $script:Parts = $script:AllParts; $script:SetupLeaves = @()
     $script:ServiceState = 'Running'; $script:DeviceStatus = 'OK'; $script:DeviceProblem = 'CM_PROB_NONE'
     $script:InstallerExit = 0; $script:ScExit = 0
@@ -149,6 +171,11 @@ function Reset-Fakes {
 function Set-NewerInstalled {
     $script:InstalledVersion = '8.1.6'
     $script:Sums = $script:NewerSums; $script:InstallerHash = $script:NewerInstallerHash
+}
+# Rubylight installed beside Apollo, as setup's --side-by-side leaves it.
+function Set-ApolloBeside {
+    $script:InstalledVersion = '7.8.5'; $script:RubylightService = 'RubylightService'; $script:ApolloInstalled = $true
+    $script:ApolloService = [pscustomobject]@{ Name = 'ApolloService'; PathName = '"C:\Program Files\Apollo\tools\sunshinesvc.exe"'; State = 'Running' }
 }
 function Get-Thrown { param([scriptblock]$Block) try { & $Block | Out-Null; '(nothing thrown)' } catch { $_.Exception.Message } }
 function Count-Calls { param([string]$Pattern) @($script:Calls | Where-Object { $_ -like $Pattern }).Count }
@@ -164,7 +191,7 @@ Assert-Equal 'Present' (Install-Rubylight) 'a newer, self-updated version is lef
 Reset-Fakes
 Assert-Equal 'Installed' (Install-Rubylight) 'a missing install is Installed, its checksum read from the release SHA256SUMS served as bytes'
 Assert-Equal 1 (Count-Calls 'start --quiet --usbip-driver') 'setup runs without its window and with the driver it leaves out by default'
-Assert-Equal 'https://example.invalid/v7.8.5/rubylight-setup-7.8.5.exe' (($script:Calls | Where-Object { $_ -like 'download *.exe' }) -replace '^download ') 'from the setup program, not the portable zip'
+Assert-Equal 'download https://example.invalid/v7.8.5/rubylight-setup-7.8.5.exe|download https://example.invalid/v7.8.5/SHA256SUMS' (($script:Calls | Where-Object { $_ -like 'download*' }) -join '|') 'and only the setup program and its checksums are downloaded, not the portable zip'
 
 Reset-Fakes; $script:InstalledVersion = '7.0.2'
 Assert-Equal 'Installed' (Install-Rubylight) 'the previous pin (7.0.2) is updated in place'
@@ -178,7 +205,16 @@ Reset-Fakes; $script:InstallerExit = 3010
 Assert-Equal 'Installed' (Install-Rubylight) 'exit code 3010 (restart wanted) is success'
 
 Reset-Fakes; $script:InstallerExit = 1
-Assert-Equal 'the installer exited with code 1' (Get-Thrown { Install-Rubylight }) 'a failing installer throws'
+Assert-Equal 'the installer exited with code 1; Rubylight has no running Windows service' (Get-Thrown { $script:Parts = $script:AllParts[1..3]; Install-Rubylight }) 'a failing installer throws, naming what is missing'
+
+Reset-Fakes; $script:InstallerExit = 1; $script:InstalledVersion = '7.0.2'
+Assert-Equal 'the installer exited with code 1' (Get-Thrown { Install-Rubylight }) 'a failed update that left every part names none'
+
+Reset-Fakes; $script:InstallerExit = 1; $script:InstalledVersion = '7.0.2'
+$devices = (Get-Command Get-PnpDevice).ScriptBlock
+function Get-PnpDevice { throw 'Windows does not answer' }
+Assert-Equal 'the installer exited with code 1' (Get-Thrown { Install-Rubylight }) 'and its exit code is still reported when the parts cannot be read'
+Set-Item function:Get-PnpDevice $devices
 
 Reset-Fakes; $script:InstallerHash = '5C469AF23F743A55DA1D4882ACC6E6C6F6A59A012AE6437001ACFEB86EF7E21D'
 Assert-Equal 'rubylight-setup-7.8.5.exe has SHA256 5C469AF23F743A55DA1D4882ACC6E6C6F6A59A012AE6437001ACFEB86EF7E21D, expected dce2da71ea4d7f9e707a34e3ab5b407581daeeeaaf6e91cb0902543bb168bca1' (Get-Thrown { Install-Rubylight }) 'an installer that does not match its checksum throws'
@@ -211,36 +247,91 @@ Reset-Fakes; $script:InstallerExit = 3010; $script:SetupLeaves = @('USB/IP audio
 Assert-Equal 'setup finished with no USB/IP audio and haptics driver; restart the PC and deploy again' (Get-Thrown { Install-Rubylight }) 'a driver that waits for a restart fails the step and says to restart'
 
 foreach ($version in $null, '7.8.5') {
-    Reset-Fakes; $script:InstalledVersion = $version; $script:Portable = 'D:\Rubylight-portable\butterpollo.exe'
-    Assert-Equal 'a portable copy is running from D:\Rubylight-portable\butterpollo.exe; close it and deploy again (its settings and paired devices are left alone)' (Get-Thrown { Install-Rubylight }) "a running portable copy fails the step (installed: $(if ($version) { $version } else { 'nothing' }))"
+    # Inside the installed folder, where only the program's own path tells them apart.
+    Reset-Fakes; $script:InstalledVersion = $version; $script:Portable = 'C:\Program Files\Rubylight\portable\butterpollo.exe'
+    Assert-Equal 'a portable copy is running from C:\Program Files\Rubylight\portable\butterpollo.exe; close it and deploy again (its settings and paired devices are left alone)' (Get-Thrown { Install-Rubylight }) "a running portable copy fails the step (installed: $(if ($version) { $version } else { 'nothing' }))"
     Assert-Equal 0 (Count-Calls 'start*') 'and setup, which would end it, is not run'
 }
 
+# The rule for the profile, tried over every case: with no Rubylight service,
+# setup moves a profile that others own or can change aside and starts with new
+# settings (prepare_profile in rust/setup/src/install/profile.rs), so the step
+# must fail before it changes anything. In every other case setup keeps the
+# profile and must run. Users' own files in nucleus-user do not count.
+$users = Join-Path $env:ProgramData 'Butterpollo' 'nucleus-user' 'S-1-5-21-1'
+New-Item -ItemType Directory -Path $users -Force | Out-Null
+$state = Join-Path $script:ProfileFolder 'sunshine_state.json'
+$installer = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+$sddls = @(
+    @{ Kept = $true; Sddl = 'O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)' }
+    @{ Kept = $true; Sddl = "O:${installer}G:${installer}D:PAI(D;;FA;;;BG)(A;CIIO;GA;;;$installer)(A;OICIIO;GA;;;CO)(A;OICIIO;GXGR;;;BU)" }
+    @{ Kept = $false; Sddl = 'O:BAG:SYD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIIOID;GA;;;CO)(A;OICIID;0x1200a9;;;BU)(A;CIID;DCLCRPCR;;;BU)' }
+    @{ Kept = $false; Sddl = 'O:S-1-5-21-1004336348-1177238915-682003330-1001G:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)' }
+    @{ Kept = $false; Sddl = 'O:BAG:SYD:NO_ACCESS_CONTROL' }
+)
+$cases = 0; $broken = @()
+foreach ($service in 'none', 'ApolloService', 'RubylightService', "Apollo's own") {
+    foreach ($path in (Split-Path $script:ProfileFolder), $script:ProfileFolder, $state, $users) {
+        foreach ($permission in $sddls) {
+            Reset-Fakes; if ($service -eq "Apollo's own") { Set-ApolloBeside } else { $script:InstalledVersion = '7.8.5' }
+            if ($service -like '*Service') { $script:RubylightService = $service; $script:Parts = $script:AllParts[0, 2, 3] } else { $script:Parts = $script:AllParts[1..3] }
+            $script:Permissions = @{ $path = $permission.Sddl }
+            '{"declined":true}' | Set-Content $script:DriverRecord
+            $moves = $service -notlike '*Service' -and $path -ne $users -and -not $permission.Kept
+            $want = if ($moves) { "setup would move Rubylight's settings and paired devices aside, because someone other than Administrators and SYSTEM owns or can change $path; let only those two change $(Split-Path $script:ProfileFolder) and deploy again, 0 setups, record True" } else { 'Installed, 1 setups, record False' }
+            $answer = try { Install-Rubylight } catch { $_.Exception.Message }
+            $got = "$answer, $(Count-Calls 'start*') setups, record $(Test-Path $script:DriverRecord)"
+            if ($got -ne $want) { $broken += "service $service, $path as $($permission.Sddl): wanted $want; got $got" }
+            $cases++
+        }
+    }
+}
+Assert-Equal '' "$($broken | Select-Object -First 1)" "a profile setup would move aside stops the step, and no other does, in each of $cases cases"
+Assert-Equal 80 $cases 'and every service, place and set of permissions was tried'
+
+$elsewhere = New-Item -ItemType Directory -Path (Join-Path $env:TEMP 'elsewhere')
+Move-Item $script:ProfileFolder (Join-Path $env:TEMP 'kept')
+New-Item -ItemType SymbolicLink -Path $script:ProfileFolder -Target $elsewhere | Out-Null
+'{"declined":true}' | Set-Content (Join-Path $elsewhere 'driver-repair.json')
+Reset-Fakes; $script:InstalledVersion = '7.8.5'; $script:Parts = $script:AllParts[0, 2, 3]
+Assert-Equal "$script:ProfileFolder is a link, which setup refuses; put the real folder or file there and deploy again" (Get-Thrown { Install-Rubylight }) 'a profile that leads somewhere else fails the step'
+Assert-Equal $true (Test-Path (Join-Path $elsewhere 'driver-repair.json')) 'and nothing is deleted there'
+Remove-Item $script:ProfileFolder
+Move-Item (Join-Path $env:TEMP 'kept') $script:ProfileFolder
+
 # The rule, tried over every case: after the step, either the service and all
 # three drivers are there, or the step failed naming exactly the parts that are
-# not. Each case is an installed version, the parts it lacks and the parts setup
-# fails to install.
+# not. Each case is an installed version, the parts it lacks and either the parts
+# setup fails to install or a setup that ends with an error and changes nothing.
 $script:Subsets = foreach ($bits in 0..15) { , @(0..3 | Where-Object { $bits -band (1 -shl $_) } | ForEach-Object { $script:AllParts[$_] }) }
 $cases = 0; $broken = @()
 foreach ($version in $null, '7.0.2', '7.8.5', '8.1.6') {
     foreach ($lacks in $script:Subsets) {
-        foreach ($fails in $script:Subsets) {
+        foreach ($fails in $script:Subsets + 'aborts') {
             Reset-Fakes
             if ($version -eq '8.1.6') { Set-NewerInstalled } else { $script:InstalledVersion = $version }
             $script:Parts = @($script:AllParts | Where-Object { $lacks -notcontains $_ })
-            $script:SetupLeaves = $fails
+            if ($fails -is [string]) {
+                $script:InstallerExit = 1
+                $fails = @($script:AllParts | Where-Object { $lacks -contains $_ -or (-not $version -and $_ -eq 'running Windows service') })
+                $ends = 'failed'
+            }
+            else {
+                $script:SetupLeaves = $fails
+                $ends = if ($fails.Count) { 'failed' } else { 'Installed' }
+            }
             $complete = $version -in '7.8.5', '8.1.6' -and $lacks.Count -eq 0
             $answer = try { Install-Rubylight } catch { $_.Exception.Message }
             $named = @($script:AllParts | Where-Object { $answer -like "*$_*" }) -join ', '
-            $want = if ($complete) { 'Present, 0 setups, naming ' } elseif ($fails.Count) { "failed, 1 setups, naming $($fails -join ', ')" } else { 'Installed, 1 setups, naming ' }
+            $want = if ($complete) { 'Present, 0 setups, naming ' } else { "$ends, 1 setups, naming $($fails -join ', ')" }
             $got = "$(if ($answer -in 'Present', 'Installed') { $answer } else { 'failed' }), $(Count-Calls 'start*') setups, naming $named"
-            if ($got -ne $want) { $broken += "$(if ($version) { $version } else { 'nothing' }) lacking [$($lacks -join ', ')], setup failing [$($fails -join ', ')]: wanted $want; got $got" }
+            if ($got -ne $want) { $broken += "$(if ($version) { $version } else { 'nothing' }) lacking [$($lacks -join ', ')], setup exit $script:InstallerExit leaving out [$($fails -join ', ')]: wanted $want; got $got" }
             $cases++
         }
     }
 }
 Assert-Equal '' "$($broken | Select-Object -First 1)" "every part is there or named as missing, in each of $cases cases"
-Assert-Equal 1024 $cases 'and every version and set of parts was tried'
+Assert-Equal 1088 $cases 'and every version, set of parts and end of setup was tried'
 
 # --- Remove-Apollo ---------------------------------------------------------
 Reset-Fakes
@@ -251,22 +342,44 @@ Reset-Fakes; $script:InstalledVersion = '7.8.5'
 Assert-Equal 'Absent' (Remove-Apollo) 'already absent is Absent'
 Assert-Equal 0 (Count-Calls 'sc*') 'and no service is deleted'
 
-Reset-Fakes; $script:InstalledVersion = '7.8.5'; $script:ApolloWinget = 'Removed'
+Reset-Fakes; Set-ApolloBeside
 Assert-Equal 'Removed' (Remove-Apollo) 'a winget uninstall is Removed'
+Assert-Equal '' (@(Get-RubylightMissingPart) -join ', ') 'and Rubylight, under its own service name, keeps every part'
+
+Reset-Fakes; $script:InstalledVersion = '7.8.5'; $script:ApolloInstalled = $true
+Assert-Equal "Apollo is still installed, and its uninstaller would delete Rubylight's service; uninstall Apollo in Windows Settings, then deploy again to put the service back" (Get-Thrown { Remove-Apollo }) "Apollo's uninstaller is not started while ApolloService is Rubylight's"
+Assert-Equal '' (@(Get-RubylightMissingPart) -join ', ') 'so Rubylight keeps its service'
 
 Reset-Fakes; $script:InstalledVersion = '7.8.5'
 Assert-Equal 'Absent' (Remove-Apollo) "Rubylight's own ApolloService is not removed"
 Assert-Equal 0 (Count-Calls 'stop*') 'and not even stopped'
 
-Reset-Fakes; $script:InstalledVersion = '7.8.5'
-$script:ApolloService = [pscustomobject]@{ Name = 'ApolloService'; PathName = '"C:\Program Files\Apollo\sunshinesvc.exe"'; State = 'Running' }
+Reset-Fakes; Set-ApolloBeside; $script:ApolloInstalled = $false
 Assert-Equal 'Removed' (Remove-Apollo) "Apollo's leftover service is Removed"
-Assert-Equal 'stop-service ApolloService|sc delete ApolloService' (@($script:Calls | Where-Object { $_ -notlike 'winget*' }) -join '|') 'it is stopped, then deleted'
+Assert-Equal 'stop-service ApolloService|sc delete ApolloService' ($script:Calls -join '|') 'it is stopped, then deleted'
+
+# --- both steps, as the deploy runs them -----------------------------------
+$MachinePackages = @(); $UnwantedPackages = @()
+function Install-LogiOptionsPlus { 'Present' }
+function Remove-VSCodeLeftovers { param($Scope) 'Absent' }
+function Invoke-BothSteps {
+    $script:Changed = 0; $script:Warnings = [Collections.Generic.List[string]]::new(); $script:Failures = [Collections.Generic.List[string]]::new()
+    Invoke-MachinePhase
+    $script:Failures -join ' | '
+}
+
+Reset-Fakes; Set-ApolloBeside; $script:Parts = $script:AllParts[0, 2, 3]; $script:InstallerExit = 1
+Assert-Equal 'Rubylight : the installer exited with code 1; Rubylight has no virtual display driver | Apollo : Rubylight has no virtual display driver, so Apollo is left in place' (Invoke-BothSteps) 'a repair that failed leaves Apollo in place'
+Assert-Equal 'True, 0' "$script:ApolloInstalled, $((Count-Calls 'stop*') + (Count-Calls 'sc*'))" 'still installed, its service untouched'
+
+Reset-Fakes; Set-ApolloBeside; $script:Parts = $script:AllParts[0, 2, 3]
+Assert-Equal '' (Invoke-BothSteps) 'a repair that succeeded goes on to remove Apollo'
+Assert-Equal 'False, ' "$script:ApolloInstalled, $(@(Get-RubylightMissingPart) -join ', ')" 'which leaves every part of Rubylight'
 
 Remove-Item -Path $env:TEMP -Recurse -Force
 
-if ($script:Failures -gt 0) {
-    Write-Host "$script:Failures failure(s)"
+if ($script:FailedChecks -gt 0) {
+    Write-Host "$script:FailedChecks failure(s)"
     exit 1
 }
 Write-Host 'all passed'
