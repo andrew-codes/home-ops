@@ -1,21 +1,46 @@
-# What the Update-Gaming-PC scheduled task runs: update-self.ps1, which installs the latest release and updates
-# the NVIDIA driver and DXL, while it holds the update lock.
+# What the Update-Gaming-PC scheduled task runs: it installs the latest release over the scripts beside it, then runs
+# that release's run.ps1, which updates the NVIDIA driver and DXL. It holds the update lock from start to end.
 #
-# The lock is not taken in update-self.ps1, because the latest release can be older than the lock. That release
-# replaces update-self.ps1, and the next night would then run without the lock. It has no nightly-update.ps1 and
-# no update-lock.ps1, so it leaves these two in place.
+# The lock and the way a release is installed are here and in update-lock.ps1, because the latest release can be older
+# than these two files. That release then replaces every script it has and leaves these two in place.
 
 . (Join-Path $PSScriptRoot 'logging.ps1')
 . (Join-Path $PSScriptRoot 'update-lock.ps1')
 
 # Far longer than a deploy waits: this is the only start of the night, and a deploy that installs a driver can be slow.
-try { $lock = Enter-UpdateLock $PSScriptRoot -WaitMinutes 720 }
+try {
+    $lock = Enter-UpdateLock $PSScriptRoot -WaitMinutes 720
+    Assert-NoEarlierUpdate $PSScriptRoot
+}
 catch {
     Write-Log "$_"
     exit 1
 }
 
-$global:LASTEXITCODE = 0
-try { & (Join-Path $PSScriptRoot 'update-self.ps1') }
+try {
+    . (Join-Path $PSScriptRoot 'github-release.ps1')
+    Write-Log 'Checking for updates...'
+    $release = Get-ReleaseArtifact -WorkingDirectory $PSScriptRoot
+    if (-not $release) {
+        Write-Log 'Failed to download the release'
+        exit 1
+    }
+
+    Write-Log 'Updating files...'
+    foreach ($file in Get-ChildItem -LiteralPath $release -File) {
+        Write-Log "  Installing $($file.Name)"
+        try { Install-Script $file.FullName (Join-Path $PSScriptRoot $file.Name) }
+        catch {
+            Write-Log "Could not install $($file.Name), so run.ps1 does not run tonight. The next night installs the whole release again. $_"
+            exit 1
+        }
+    }
+    Remove-Item -LiteralPath $release -Recurse -Force
+    Write-Log 'Update complete.'
+
+    Write-Log 'Executing run.ps1...'
+    $global:LASTEXITCODE = 0
+    & (Join-Path $PSScriptRoot 'run.ps1')
+    exit $LASTEXITCODE
+}
 finally { $lock.Dispose() }
-exit $LASTEXITCODE

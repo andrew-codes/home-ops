@@ -15,22 +15,20 @@ $Backup = "$Tools-before-deploy"
 # write log.txt, and this script holds update.lock open.
 $NotScripts = 'dxl', 'gsync.exe', 'log.txt', 'update.lock'
 
+# What the scheduled tasks read before the nightly self-update has installed a release.
+$TaskScripts = 'nightly-update.ps1', 'update-lock.ps1', 'logging.ps1', 'github-release.ps1', 'start-dxl.ps1'
+$EarlierUpdate = Join-Path $Tools $EarlierUpdateName
+
 # Gives the name of each file it writes. A file that is right already is left alone.
-function Copy-Scripts([string]$From, [string]$To, [switch]$OnlyMissing) {
+function Copy-Scripts([string]$From, [string]$To) {
     foreach ($file in Get-ChildItem -LiteralPath $From -Recurse -File -Force) {
         $name = [IO.Path]::GetRelativePath($From, $file.FullName)
         if (($name -split '[\\/]')[0] -in $NotScripts) { continue }
         $target = Join-Path $To $name
-        if ((Test-Path -LiteralPath $target) -and ($OnlyMissing -or (Get-FileHash -LiteralPath $target).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash)) { continue }
+        if ((Test-Path -LiteralPath $target) -and (Get-FileHash -LiteralPath $target).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash) { continue }
         $folder = Split-Path -Parent $target
         if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
-        # A rename puts the whole file in place at once: the nightly task reads its scripts before it can wait for
-        # the lock, and it can start at any moment of this copy.
-        try {
-            Copy-Item -LiteralPath $file.FullName -Destination "$target.new" -Force
-            [IO.File]::Move("$target.new", $target, $true)
-        }
-        catch { Remove-Item -LiteralPath "$target.new" -Force -ErrorAction Ignore; throw }
+        Install-Script $file.FullName $target
         $name
     }
 }
@@ -45,40 +43,28 @@ function Remove-ScriptsNotIn([string]$From, [string]$To) {
     foreach ($item in $extra) { Remove-Item -LiteralPath $item.FullName -Force; $item.Name }
 }
 
-# The nightly task of an earlier version runs update-self.ps1 itself and takes no lock.
-function Assert-NoEarlierUpdate {
-    $script = Join-Path $Tools 'update-self.ps1'
-    $running = @(Get-ScheduledTask -TaskName 'Update-Gaming-PC' -ErrorAction SilentlyContinue |
-            Where-Object { $_.State -in 'Running', 'Queued' -and "$($_.Actions.Arguments)".Contains($script, 'OrdinalIgnoreCase') })
-    # That script, or the driver setup it started.
-    $running += Get-CimInstance Win32_Process | Where-Object {
-        "$($_.CommandLine)".Contains($script, 'OrdinalIgnoreCase') -or "$($_.ExecutablePath)".StartsWith((Join-Path $Tools 'Temp'), 'OrdinalIgnoreCase')
-    }
-    if ($running) { throw 'The nightly update of an earlier version is running and takes no lock, so its scripts, the driver and DXL were left alone. Run the deploy again when it has finished.' }
-}
-
-# What Windows keeps of both tasks, without the time they were registered.
-function Get-TaskDefinition {
-    'Update-Gaming-PC', 'Start-DXL' | ForEach-Object { "$(Export-ScheduledTask -TaskName $_ -ErrorAction SilentlyContinue)" -replace '(?s)<Date>.*?</Date>' }
-}
-
 $lock = $null
 $copying = $false
 $step = 'wait for the nightly self-update'
 try {
     $lock = Enter-UpdateLock $Tools -WaitMinutes 30
-    Assert-NoEarlierUpdate
+    Assert-NoEarlierUpdate $Tools
 
-    # First only the scripts that are not there yet, and the tasks. The nightly task then runs nightly-update.ps1, so
-    # no update without the lock can start after this, and the second look finds one that started since the first.
     $step = 'register the tasks'
-    $changed = @(Copy-Scripts $PSScriptRoot $Tools -OnlyMissing)
-    $earlierTasks = Get-TaskDefinition
-    $global:LASTEXITCODE = 0
-    & (Join-Path $PSScriptRoot 'install.ps1') -Tools $Tools
-    if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited with code $LASTEXITCODE." }
-    if ("$(Get-TaskDefinition)" -ne "$earlierTasks") { $changed += 'the scheduled tasks' }
-    Assert-NoEarlierUpdate
+    $changed = @()
+    foreach ($name in $TaskScripts) {
+        $target = Join-Path $Tools $name
+        if (Test-Path -LiteralPath $target) { continue }
+        try { Install-Script (Join-Path $PSScriptRoot $name) $target -KeepExisting; $changed += $name }
+        # An update of an earlier version that started after the look can write the same file. Then its file stays.
+        catch { if (-not (Test-Path -LiteralPath $target)) { throw } }
+    }
+    $changed += @(& (Join-Path $PSScriptRoot 'install.ps1') -Tools $Tools)
+
+    # Task Scheduler can still hold back a start of the earlier task. Without its script that start ends at once, and
+    # one that has read the script already is a process, which the second look finds.
+    if (Test-Path -LiteralPath $EarlierUpdate) { Remove-Item -LiteralPath $EarlierUpdate -Force; $changed += $EarlierUpdateName }
+    Assert-NoEarlierUpdate $Tools
 
     $step = 'save the earlier scripts'
     # run.ps1 leaves the driver it downloaded in Temp: gigabytes that need no second copy.
@@ -107,7 +93,7 @@ try {
 catch {
     Write-Host "FAILED step=$step $_"
     if ($copying) {
-        # Nothing is deleted here: a task that was already registered runs a script that the earlier scripts can lack.
+        # The scripts that only the checkout has can stay: nothing in use runs them.
         try { Copy-Scripts $Backup $Tools | Out-Null; Write-Host 'Every earlier script is back.' }
         catch { Write-Host "FAILED to put the earlier scripts back: $_ The next deploy that succeeds replaces them." }
     }

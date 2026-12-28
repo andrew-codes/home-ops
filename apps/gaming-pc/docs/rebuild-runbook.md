@@ -197,7 +197,8 @@ time. What it does, in order (the full list is in [the README](../README.md)):
 6. **Register the Steam library** (`steam-library.ps1`): creates `G:\SteamLibrary` and
    adds it to Steam's `libraryfolders.vdf`, keeping a backup of that file.
 7. Puts the same scripts in `C:\Users\<user>\developer\tools`, registers the nightly
-   `Update-Gaming-PC` task and the `Start-DXL` task, and updates the NVIDIA driver and DXL
+   `Update-Gaming-PC` task and the two tasks that start DXL (`Start-DXL` at sign-in,
+   `Start-DXL-After-Deploy` for the deploy), and updates the NVIDIA driver and DXL
    (`deploy-update.ps1`).
 8. Installs the FanControl profiles (`fancontrol.ps1`): both profiles into FanControl, `balance`
    as the default on a first install, and two Start menu shortcuts.

@@ -2,6 +2,10 @@
 # its window once one appears. Safe to run manually, from the Start-DXL
 # scheduled task (Windows startup), or from Update-DXL after installing a new
 # version - it no-ops rather than double-launching when DXL is already up.
+#
+# -Tools is the folder that holds dxl, by default the one of this script. The
+# Start-DXL-After-Deploy task runs this script from the deploy's own copy.
+param([string]$Tools = $PSScriptRoot)
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 . (Join-Path $ScriptDir "logging.ps1")
@@ -16,7 +20,7 @@ public class DxlWindow {
 "@
 
 $SW_MINIMIZE = 6
-$DxlDir = Join-Path $ScriptDir "dxl"
+$DxlDir = Join-Path $Tools "dxl"
 $DxlExe = Join-Path $DxlDir "DXL.exe"
 
 $existing = Get-Process -Name "DXL" -ErrorAction SilentlyContinue | Select-Object -First 1

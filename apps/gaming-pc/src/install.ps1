@@ -1,16 +1,14 @@
-# Install script to create/update the Update-Gaming-PC and Start-DXL scheduled tasks
+# Install script to create/update the Update-Gaming-PC and Start-DXL scheduled tasks,
+# and Start-DXL-After-Deploy when the deploy runs it
 # Automatically elevates to administrator if needed
 #
 # It registers the scripts in -Tools, by default the ones beside it, and never
 # downloads a release: the deploy runs it from its own copy of src/ to put the
 # checkout's scripts in use. Installing the latest release is the nightly task's job.
+# It gives the name of each task it registers.
 param([string]$Tools = $PSScriptRoot)
 
-$TaskName = "Update-Gaming-PC"
-$DxlTaskName = "Start-DXL"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$ScriptPath = Join-Path $Tools "nightly-update.ps1"
-$DxlStartScriptPath = Join-Path $Tools "start-dxl.ps1"
 
 # Load shared modules
 . (Join-Path $ScriptDir "logging.ps1")
@@ -24,11 +22,35 @@ if (-not $isAdmin) {
     exit 0
 }
 
-# Create the action - run pwsh with the script, working directory set to script location
-$Action = New-ScheduledTaskAction `
-    -Execute "pwsh.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$ScriptPath`"" `
-    -WorkingDirectory $Tools
+# Everything this script sets in a task, as text. Two things differ between a new task and the same one read back:
+# Windows leaves out the computer's name of a local user, and a trigger starts on the day it was made. Its time is in
+# UTC, so midnight is another time after the clocks change, and the task is then registered again.
+function Get-TaskContract($Task) {
+    $user = { "$($_.UserId)" -replace '^.*\\' }
+    @(
+        $Task.Actions | ForEach-Object { $_.Execute, $_.Arguments, $_.WorkingDirectory }
+        $Task.Triggers | Where-Object { $_ } | ForEach-Object { $_.Enabled, $_.DaysInterval, ("$($_.StartBoundary)" -replace '^.*T'), (& $user) }
+        $Task.Settings | ForEach-Object { $_.Enabled, $_.WakeToRun, $_.DisallowStartIfOnBatteries, $_.StopIfGoingOnBatteries, $_.StartWhenAvailable, $_.RunOnlyIfNetworkAvailable }
+        $Task.Principal | ForEach-Object { (& $user), $_.LogonType, $_.RunLevel }
+    ) -join "`n"
+}
+
+function Set-Task([string]$Name, $Task) {
+    $current = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
+    if ($current -and (Get-TaskContract $current) -eq (Get-TaskContract $Task)) {
+        Write-Log "Scheduled task '$Name' is already right"
+        return
+    }
+    # -Force replaces an existing task without removing it first, so a registration
+    # that fails leaves the earlier task in place.
+    Register-ScheduledTask -TaskName $Name -InputObject $Task -Force -ErrorAction Stop | Out-Null
+    Write-Log "Registered scheduled task '$Name': $($Task.Actions.Arguments)"
+    $Name
+}
+
+function New-ScriptAction([string]$Arguments) {
+    New-ScheduledTaskAction -Execute "pwsh.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File $Arguments" -WorkingDirectory $Tools
+}
 
 # Create the trigger - daily at midnight, wake to run
 $Trigger = New-ScheduledTaskTrigger -Daily -At "00:00"
@@ -47,26 +69,8 @@ $Principal = New-ScheduledTaskPrincipal `
     -LogonType ServiceAccount `
     -RunLevel Highest
 
-# Register the scheduled task. -Force replaces an existing one without removing it
-# first, so a registration that fails leaves the earlier task in place. The check
-# below then finds that task, so -ErrorAction Stop is what reports the failure.
-$Task = New-ScheduledTask -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal
-
-Register-ScheduledTask -TaskName $TaskName -InputObject $Task -Force -ErrorAction Stop | Out-Null
-
-# Verify the task was created
-$createdTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-if ($createdTask) {
-    Write-Log "Successfully created scheduled task '$TaskName'"
-    Write-Log "  Schedule: Daily at midnight"
-    Write-Log "  Wake to run: Enabled"
-    Write-Log "  Script: $ScriptPath"
-    Write-Log "  Working Directory: $Tools"
-}
-else {
-    Write-Log "Failed to create scheduled task"
-    exit 1
-}
+$Action = New-ScriptAction "`"$(Join-Path $Tools 'nightly-update.ps1')`""
+Set-Task "Update-Gaming-PC" (New-ScheduledTask -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal)
 
 # DXL is a visible GUI app, unlike Update-Gaming-PC's headless maintenance -
 # it needs to run in the logged-in user's own desktop session, not as SYSTEM,
@@ -79,11 +83,6 @@ else {
 # self-elevation.
 $InteractiveUser = "$env:USERDOMAIN\$env:USERNAME"
 
-$DxlAction = New-ScheduledTaskAction `
-    -Execute "pwsh.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$DxlStartScriptPath`"" `
-    -WorkingDirectory $Tools
-
 $DxlTrigger = New-ScheduledTaskTrigger -AtLogOn -User $InteractiveUser
 
 $DxlSettings = New-ScheduledTaskSettingsSet `
@@ -95,18 +94,11 @@ $DxlPrincipal = New-ScheduledTaskPrincipal `
     -LogonType Interactive `
     -RunLevel Limited
 
-$DxlTask = New-ScheduledTask -Action $DxlAction -Trigger $DxlTrigger -Settings $DxlSettings -Principal $DxlPrincipal
+$DxlAction = New-ScriptAction "`"$(Join-Path $Tools 'start-dxl.ps1')`""
+Set-Task "Start-DXL" (New-ScheduledTask -Action $DxlAction -Trigger $DxlTrigger -Settings $DxlSettings -Principal $DxlPrincipal)
 
-Register-ScheduledTask -TaskName $DxlTaskName -InputObject $DxlTask -Force -ErrorAction Stop | Out-Null
-
-$createdDxlTask = Get-ScheduledTask -TaskName $DxlTaskName -ErrorAction SilentlyContinue
-if ($createdDxlTask) {
-    Write-Log "Successfully created scheduled task '$DxlTaskName'"
-    Write-Log "  Trigger: At logon of $InteractiveUser"
-    Write-Log "  Run level: Limited (no elevation - DXL does not require it)"
-    Write-Log "  Script: $DxlStartScriptPath"
-}
-else {
-    Write-Log "Failed to create scheduled task '$DxlTaskName'"
-    exit 1
+# The deploy restarts DXL with this one: see Start-DxlAfterUpdate in dxl.ps1. Nothing else starts it, so it has no trigger.
+if ($ScriptDir -ne $Tools) {
+    $DxlDeployAction = New-ScriptAction "`"$(Join-Path $ScriptDir 'start-dxl.ps1')`" -Tools `"$Tools`""
+    Set-Task "Start-DXL-After-Deploy" (New-ScheduledTask -Action $DxlDeployAction -Settings $DxlSettings -Principal $DxlPrincipal)
 }
