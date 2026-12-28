@@ -3,6 +3,7 @@ account that runs the launcher, so that /proc refuses what it refuses any progra
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -88,6 +89,13 @@ os.kill = kill_after_a_cancellation
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
+
+# Leaves a program outside the job's process group, as a playbook run with its own stop signal does. It writes its
+# number once it is in a group of its own, and the job waits for that, so that the job's end cannot take it along.
+DETACHED = dict(JOB, command=["/bin/sh", "-c",
+                              "setsid sh -c 'echo $$ >/tmp/seen/.d && mv /tmp/seen/.d /tmp/seen/detached && "
+                              "exec sleep 300' >/dev/null 2>&1 </dev/null & "
+                              "while [ ! -e /tmp/seen/detached ]; do sleep 0.05; done"])
 
 
 def holding():
@@ -205,6 +213,18 @@ class Token(unittest.TestCase):
         self.assertNoneLeft(daemons)
         self.assertEqual(holding(), [])
 
+    # The review of HOO-1147: the launcher ends only what the reads left. The job guide keeps a program that leaves
+    # the job's process group for the job to stop.
+    def test_requested_a_program_the_job_detaches_is_left_running(self):
+        status, daemons = self.run_to_end("stand-in:detached", ("vault", "item", "read"))
+        pid = int((SEEN / "detached").read_text())
+        cmdline = Path("/proc/%d/cmdline" % pid)
+        self.addCleanup(lambda: cmdline.exists() and os.kill(pid, signal.SIGKILL))
+        self.assertEqual(status, 0, self.receipt())
+        self.assertNoneLeft(daemons)
+        # An ended process that is not yet collected has no command line.
+        self.assertEqual(cmdline.read_bytes() if cmdline.exists() else None, b"sleep\x00300\x00")
+
 
 def arrange():
     for folder in (NODE.parent, HOME / ".nix-profile/bin", REPO / "scripts/bin", SEEN,
@@ -217,7 +237,8 @@ def arrange():
     (HOME / ".nix-profile/bin/op").symlink_to("/nix/store/stand-in/bin/op")
     shutil.copy("/source/bin/with-home-ops-secrets", REPO / "scripts/bin/")
     (REPO / "scripts/bin/home-ops-jobs.json").write_text(json.dumps(
-        {"stand-in:hold": JOB, "stand-in:absent": dict(JOB, reads=["op://home-ops/absent/password"])}))
+        {"stand-in:hold": JOB, "stand-in:absent": dict(JOB, reads=["op://home-ops/absent/password"]),
+         "stand-in:detached": DETACHED}))
     subprocess.run(["chown", "-R", "%d:%d" % (ACCOUNT, ACCOUNT), str(HOME), str(SEEN)], check=True)
     git = ["setpriv", "--reuid=%d" % ACCOUNT, "--regid=%d" % ACCOUNT, "--clear-groups", "git", "-C", str(REPO)]
     for words in (["init", "-q"], ["add", "-A"],
