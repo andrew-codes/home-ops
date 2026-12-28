@@ -1,6 +1,8 @@
 // Intent (HOO-450's approved part nightly-backup): each night the license service's D1 database is exported as a schema
-// file and a data file, a copy is kept only when restoring both gives the live database's rows, and the export, which
-// holds account emails and secret hashes, stays private and out of the log.
+// file and a data file, a copy is kept only when restoring both gives the live database's schema and rows, unmoved while it was exported,
+// and it is encrypted for a key the job does not hold, the export,
+// which holds account emails and secret hashes, stays private and out of the log, only a checked copy reaches the share
+// that is uploaded, and a missing or old copy is noticed.
 //
 // The script runs as the CronJob runs it, against a stand-in for Cloudflare's D1 API. The export files are what
 // `wrangler d1 export --local` wrote (--no-data, --no-schema, and neither) from a D1 database built with the license
@@ -8,6 +10,7 @@
 const { spawn } = require("node:child_process")
 const fs = require("node:fs")
 const http = require("node:http")
+const crypto = require("node:crypto")
 const os = require("node:os")
 const path = require("node:path")
 // Jest's resolver does not know node:sqlite.
@@ -26,6 +29,13 @@ const TOKEN = "d1-token-that-must-not-be-printed"
 const SIGNATURE = "download-signature-that-must-not-be-printed"
 const PRIVATE = [TOKEN, SIGNATURE, "@example.com", "9f86d081884c7d65"]
 
+// The job holds the public half only. Made for each run of the tests, so no private key is committed.
+const keys = crypto.generateKeyPairSync("rsa", {
+  modulusLength: 4096,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+})
+
 const withoutLines = (sql: string, text: string) =>
   sql
     .split("\n")
@@ -37,10 +47,14 @@ type Cloudflare = {
   data: string
   exportError?: string
   downloadStatus?: number
+  // The connection drops before the whole file has arrived.
+  downloadCutShort?: boolean
   // Answers the first export request with the finished file, so a check of many cases does not wait between polls.
   atOnce?: boolean
   // Runs on the live database once the data file has been asked for.
   duringExport?: string
+  // The answer Cloudflare gives a request it refuses.
+  refusal?: { status: number; errors: Array<{ code: number; message: string }> }
 }
 
 let server: any
@@ -48,6 +62,8 @@ let live: any
 let cloudflare: Cloudflare
 let requests: Array<{ url: string; authorization?: string; body?: any }>
 let backups: string
+let temporary: string
+let heldDuringDownload: string[]
 
 const answer = (response: any, result: unknown) => {
   response.setHeader("content-type", "application/json")
@@ -74,9 +90,22 @@ beforeEach(async () => {
         body,
       })
       if (request.url.startsWith("/download/")) {
+        heldDuringDownload.push(...fs.readdirSync(backups))
+        if (cloudflare.downloadCutShort) {
+          response.writeHead(200, { "content-length": "1000000" })
+          response.write("PRAGMA", () => response.destroy())
+          return
+        }
         response.statusCode = cloudflare.downloadStatus ?? 200
         response.end(
           request.url.includes("/schema") ? cloudflare.schema : cloudflare.data,
+        )
+        return
+      }
+      if (cloudflare.refusal) {
+        response.statusCode = cloudflare.refusal.status
+        response.end(
+          JSON.stringify({ success: false, errors: cloudflare.refusal.errors }),
         )
         return
       }
@@ -115,10 +144,13 @@ beforeEach(async () => {
     })
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  backups = path.join(
-    fs.mkdtempSync(path.join(os.tmpdir(), "license-db-backup-")),
-    "license-service",
-  )
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "license-db-backup-"))
+  backups = path.join(root, "license-service")
+  temporary = path.join(root, "tmp")
+  fs.mkdirSync(temporary)
+  fs.writeFileSync(path.join(root, "public.pem"), keys.publicKey)
+  fs.writeFileSync(path.join(root, "private.pem"), keys.privateKey)
+  heldDuringDownload = []
 })
 
 afterEach(async () => {
@@ -127,16 +159,18 @@ afterEach(async () => {
   fs.rmSync(path.dirname(backups), { recursive: true, force: true })
 })
 
-const run = (env: Record<string, string> = {}) =>
+const run = (env: Record<string, string> = {}, args: string[] = []) =>
   new Promise<{ status: number; output: string }>((resolve) => {
     let output = ""
-    const child = spawn(process.execPath, [script], {
+    const child = spawn(process.execPath, [script, ...args], {
       env: {
+        TMPDIR: temporary,
         CLOUDFLARE_API_BASE: `http://127.0.0.1:${server.address().port}`,
         CLOUDFLARE_API_TOKEN: TOKEN,
         CLOUDFLARE_ACCOUNT_ID: "account",
         D1_DATABASE_ID: "database",
         BACKUP_DIR: backups,
+        PUBLIC_KEY_FILE: path.join(path.dirname(backups), "public.pem"),
         ...env,
       },
     })
@@ -146,6 +180,26 @@ const run = (env: Record<string, string> = {}) =>
   })
 
 const kept = (): string[] => fs.readdirSync(backups).sort()
+
+// Opens a kept copy the way a restore does.
+const decrypted = async (stamp: string) => {
+  const target = path.join(path.dirname(backups), `opened-${stamp}`)
+  const { status, output } = await run(
+    {
+      PRIVATE_KEY_FILE: path.join(path.dirname(backups), "private.pem"),
+      BACKUP_DIR: "",
+    },
+    ["decrypt", path.join(backups, stamp), target],
+  )
+  expect(output).toContain("Decrypted")
+  expect(status).toBe(0)
+  return {
+    schema: fs.readFileSync(path.join(target, "schema.sql"), "utf8"),
+    data: fs.readFileSync(path.join(target, "data.sql"), "utf8"),
+  }
+}
+
+const FILES = ["SHA256SUMS", "data.sql.enc", "schema.sql.enc"]
 
 const expectPrivate = (output: string) => {
   for (const value of PRIVATE) {
@@ -160,15 +214,26 @@ test("A run keeps the schema file and the data file of an export that restores t
   expect(output).toContain("ok   accounts: 2 restored")
   expect(status).toBe(0)
   expectPrivate(output)
+  // The share gets nothing until the export is checked, and the unchecked files are not left behind.
+  expect(heldDuringDownload).toEqual([])
+  expect(fs.readdirSync(temporary)).toEqual([])
   const [stamp, ...others] = kept()
   expect(others).toEqual([])
   expect(stamp).toMatch(/^\d{8}T\d{6}Z$/)
   const folder = path.join(backups, stamp)
-  expect(fs.readFileSync(path.join(folder, "schema.sql"), "utf8")).toBe(schema)
-  expect(fs.readFileSync(path.join(folder, "data.sql"), "utf8")).toBe(data)
+  expect(fs.readdirSync(folder).sort()).toEqual(FILES)
+  for (const name of FILES) {
+    const bytes = fs.readFileSync(path.join(folder, name), "latin1")
+    for (const clear of ["CREATE TABLE", "INSERT INTO", "@example.com"]) {
+      expect(bytes).not.toContain(clear)
+    }
+  }
+  expect(await decrypted(stamp)).toEqual({ schema, data })
   expect(fs.statSync(backups).mode & 0o777).toBe(0o700)
   expect(fs.statSync(folder).mode & 0o777).toBe(0o700)
-  expect(fs.statSync(path.join(folder, "data.sql")).mode & 0o777).toBe(0o600)
+  expect(fs.statSync(path.join(folder, "data.sql.enc")).mode & 0o777).toBe(
+    0o600,
+  )
 
   const exports = requests
     .filter(
@@ -184,16 +249,18 @@ test("A run keeps the schema file and the data file of an export that restores t
   }
 })
 
-test("Rows written while the export runs do not fail it.", async () => {
+test("A night when a row count moves during the export keeps no copy and leaves the last one.", async () => {
+  fs.mkdirSync(path.join(backups, "20261227T080000Z"), { recursive: true })
   cloudflare.duringExport =
     "INSERT INTO mail_counts (address, hour_start, count) VALUES ('192.0.2.7', 1798200000, 1)"
 
-  const { status, output } = await run()
+  const { status, output } = await run({ RETENTION_COUNT: "1" })
 
   expect(output).toContain(
-    "ok   mail_counts: 0 restored, 0 live before, 1 after",
+    "FAIL mail_counts: 0 restored, 0 live before, 1 after",
   )
-  expect(status).toBe(0)
+  expect(status).toBe(1)
+  expect(kept()).toEqual(["20261227T080000Z"])
 })
 
 test.each([
@@ -205,27 +272,52 @@ test.each([
   {
     name: "a data file that lost the account a controller refers to",
     change: { data: withoutLines(data, `VALUES('acct-1'`) },
-    says: "data.sql does not restore: FOREIGN KEY constraint failed",
+    says: "data.sql does not restore: SQLite error 787 (constraint failed)",
   },
   {
     name: "one file holding schema and data, which writes controllers before accounts",
     change: { schema: fixture("full.sql"), data: "" },
-    says: "schema.sql does not restore: no such table: main.accounts",
+    says: "schema.sql does not restore: SQLite error 1 (SQL logic error)",
   },
   {
     name: "a data file cut off inside a value",
     change: { data: data.slice(0, data.indexOf("owner@example.com") + 8) },
-    says: "data.sql does not restore: unrecognized token: ...",
+    says: "data.sql does not restore: SQLite error 1 (SQL logic error)",
   },
   {
     name: "an export Cloudflare reports as failed",
-    change: { exportError: "D1 DB is overloaded." },
-    says: "D1 export failed: D1 DB is overloaded.",
+    change: { exportError: "near owner@example.com: D1 DB is overloaded." },
+    says: "D1 reported that the export failed",
+  },
+  {
+    name: "a request Cloudflare refuses, quoting a row in its answer",
+    change: {
+      refusal: {
+        status: 400,
+        errors: [{ code: 7500, message: "bad value owner@example.com" }],
+      },
+    },
+    says: "D1 query answered HTTP 400, error codes 7500",
+  },
+  {
+    name: "a schema file that lost its last index",
+    change: { schema: withoutLines(schema, "mail_counts_hour") },
+    says: "does not match the live database: index mail_counts_hour",
+  },
+  {
+    name: "a schema file that lost the condition of a unique index",
+    change: { schema: schema.replace(" WHERE state_hash IS NOT NULL", "") },
+    says: "does not match the live database: index calendar_signins_state",
   },
   {
     name: "a download that is refused",
     change: { downloadStatus: 403 },
     says: "The export download answered HTTP 403",
+  },
+  {
+    name: "a download that drops part way",
+    change: { downloadCutShort: true },
+    says: "The export download failed",
   },
 ])("$name keeps no copy and prunes nothing.", async ({ change, says }) => {
   fs.mkdirSync(path.join(backups, "20261226T080000Z"), { recursive: true })
@@ -256,10 +348,7 @@ test("A good run prunes the oldest copies over the count and a killed run's part
   expect(status).toBe(0)
   const [older, newest, byHand] = kept()
   expect(older).toBe("20261227T080000Z")
-  expect(fs.readdirSync(path.join(backups, newest)).sort()).toEqual([
-    "data.sql",
-    "schema.sql",
-  ])
+  expect(fs.readdirSync(path.join(backups, newest)).sort()).toEqual(FILES)
   expect(byHand).toBe("kept-by-hand")
   expect(kept()).toHaveLength(3)
 })
@@ -342,3 +431,153 @@ test("Pruning leaves the newest copies, and a failed run removes none.", async (
     }
   }
 }, 120_000)
+
+test("No schema file cut off at a line boundary is kept.", async () => {
+  const lines = schema.split("\n")
+  cloudflare.atOnce = true
+
+  const wrong: number[] = []
+  for (let length = 0; length < lines.length; length++) {
+    cloudflare.schema = lines.slice(0, length).join("\n")
+
+    const { status } = await run()
+
+    if (status !== 1 || kept().length !== 0) {
+      wrong.push(length)
+      fs.rmSync(backups, { recursive: true, force: true })
+    }
+  }
+
+  expect(wrong).toEqual([])
+}, 120_000)
+
+// A run folder's name, the given hours before now.
+const stampAgo = (hours: number) =>
+  new Date(Date.now() - hours * 60 * 60_000)
+    .toISOString()
+    .replace(/[-:]|\.\d{3}/g, "")
+
+// A copy the job itself kept, renamed to the age wanted.
+const keep = async (hours: number) => {
+  await run()
+  const [stamp] = kept().filter((name) => !name.startsWith("kept-"))
+  const folder = path.join(backups, `kept-${hours}`)
+  fs.renameSync(path.join(backups, stamp), folder)
+  return () => {
+    const named = path.join(backups, stampAgo(hours))
+    fs.renameSync(folder, named)
+    return named
+  }
+}
+
+const keepAged = async (hours: number[]) => {
+  const rename = []
+  for (const age of hours) {
+    rename.push(await keep(age))
+  }
+  const folders = rename.map((toStamp) => toStamp())
+  requests = []
+  return folders
+}
+
+test("The check passes a recent copy, using neither Cloudflare, a token nor a key.", async () => {
+  await keepAged([25])
+
+  const { status, output } = await run(
+    {
+      CLOUDFLARE_API_TOKEN: "",
+      CLOUDFLARE_ACCOUNT_ID: "",
+      D1_DATABASE_ID: "",
+      PUBLIC_KEY_FILE: "",
+    },
+    ["check"],
+  )
+
+  expect(output).toContain("is there and unchanged.")
+  expect(status).toBe(0)
+  expect(requests).toEqual([])
+  expectPrivate(output)
+})
+
+const file = (folder: string, name: string) => path.join(folder, name)
+
+test.each([
+  {
+    name: "no copy at all",
+    ages: [],
+    damage: () => {},
+    says: "The share holds no copy",
+  },
+  {
+    name: "only an old copy",
+    ages: [27],
+    damage: () => {},
+    says: "is more than 26 hours old",
+  },
+  {
+    name: "a newest copy that lost its data file",
+    ages: [25, 1],
+    damage: (folder: string) => fs.rmSync(file(folder, "data.sql.enc")),
+    says: "ENOENT",
+  },
+  {
+    name: "a newest copy that lost its checksums",
+    ages: [1],
+    damage: (folder: string) => fs.rmSync(file(folder, "SHA256SUMS")),
+    says: "ENOENT",
+  },
+  {
+    name: "an emptied data file",
+    ages: [1],
+    damage: (folder: string) =>
+      fs.writeFileSync(file(folder, "data.sql.enc"), ""),
+    says: "do not match its SHA256SUMS",
+  },
+  {
+    name: "a cut off schema file",
+    ages: [1],
+    damage: (folder: string) =>
+      fs.truncateSync(file(folder, "schema.sql.enc"), 600),
+    says: "do not match its SHA256SUMS",
+  },
+])("The check fails on $name.", async ({ ages, damage, says }) => {
+  fs.mkdirSync(backups)
+  const folders = await keepAged(ages)
+  if (folders.length > 0) {
+    damage(folders[folders.length - 1])
+  }
+
+  const { status, output } = await run({}, ["check"])
+
+  expect(output).toContain("License database copy check failed: ")
+  expect(output).toContain(says)
+  expect(status).toBe(1)
+  expectPrivate(output)
+})
+
+test("A copy whose encrypted file was altered does not open.", async () => {
+  const [folder] = await keepAged([1])
+  const sealed = fs.readFileSync(file(folder, "data.sql.enc"))
+  sealed[sealed.length - 20] ^= 1
+  fs.writeFileSync(file(folder, "data.sql.enc"), sealed)
+  const target = path.join(path.dirname(backups), "opened")
+
+  const { status, output } = await run(
+    { PRIVATE_KEY_FILE: path.join(path.dirname(backups), "private.pem") },
+    ["decrypt", folder, target],
+  )
+
+  expect(output).toContain("License database decryption failed: ")
+  expect(status).toBe(1)
+  expectPrivate(output)
+  expect(fs.existsSync(path.join(target, "data.sql"))).toBe(false)
+})
+
+test("A run without a usable public key fails before it asks Cloudflare for anything.", async () => {
+  const { status } = await run({
+    PUBLIC_KEY_FILE: path.join(path.dirname(backups), "missing.pem"),
+  })
+
+  expect(status).toBe(1)
+  expect(requests).toEqual([])
+})

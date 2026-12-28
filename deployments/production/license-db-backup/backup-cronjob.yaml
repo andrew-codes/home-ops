@@ -46,6 +46,9 @@ spec:
                       key: api-token
                 - name: BACKUP_DIR
                   value: /backups/license-service
+                # Only the public half. The private key stays in 1Password.
+                - name: PUBLIC_KEY_FILE
+                  value: /scripts/public.pem
                 - name: RETENTION_COUNT
                   value: "30"
               securityContext:
@@ -63,6 +66,71 @@ spec:
                   readOnly: true
                 - name: backups
                   mountPath: /backups
+                # Where the export waits until it has been checked, off the share.
+                - name: staging
+                  mountPath: /tmp
+          volumes:
+            - name: scripts
+              configMap:
+                name: license-db-backup
+            # In memory, so the export never lands unencrypted on the node's disk.
+            - name: staging
+              emptyDir:
+                medium: Memory
+                sizeLimit: 128Mi
+            - name: backups
+              nfs:
+                server: 10.5.90.74
+                path: /mnt/tank/backups/home-assistant
+---
+# Reads the newest copy on the share and fails unless it is there, recent and
+# matches its checksums, so a copy removed or damaged after its run is noticed.
+# It holds no token and no key, and mounts the share read-only.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: license-db-backup-check
+  namespace: default
+spec:
+  schedule: "30 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app: license-db-backup-check
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: check-copy
+              image: node:26.15.1-alpine
+              command: ["node", "/scripts/backup.mjs", "check"]
+              env:
+                - name: BACKUP_DIR
+                  value: /backups/license-service
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: backups
+                  mountPath: /backups
+                  readOnly: true
           volumes:
             - name: scripts
               configMap:
@@ -71,3 +139,4 @@ spec:
               nfs:
                 server: 10.5.90.74
                 path: /mnt/tank/backups/home-assistant
+                readOnly: true

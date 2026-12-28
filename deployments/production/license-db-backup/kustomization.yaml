@@ -7,3 +7,4 @@ configMapGenerator:
   - name: license-db-backup
     files:
       - backup.mjs
+      - public.pem

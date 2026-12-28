@@ -3,7 +3,8 @@
 # infrastructure/base/velero), the pg_dump CronJob
 # home-assistant-postgres-backup (03:30 UTC, deployments/base/home-assistant-db)
 # and the CronJob license-db-backup (08:00 UTC,
-# deployments/production/license-db-backup).
+# deployments/production/license-db-backup), with the hourly check of the copy
+# it keeps.
 # Each run takes a few minutes at most. 26 hours is one missed night plus 2 hours,
 # the mark at which the Velero backups dashboard turns Hours since last backup
 # red. The stale rules wait 15 minutes past that mark, so a failed, partially
@@ -92,3 +93,24 @@ spec:
           annotations:
             summary: "License database export last-success reporting unavailable"
             description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob license-db-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob license-db-backup -n default`), that the Flux Kustomization license-db-backup is ready, and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: LicenseDatabaseBackupStale judges its age."
+        # license-db-backup-check reads the newest export on the share every
+        # hour, so these judge the copy itself, which the export's own success
+        # does not. 3 hours is two failed checks plus 1 hour.
+        - alert: LicenseDatabaseCopyUnverified
+          expr: >-
+            time() - max by (namespace, cronjob) (max_over_time(kube_cronjob_status_last_successful_time{namespace="default",cronjob="license-db-backup-check"}[2d])) > 3 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The license database copy has not passed its check in 3 hours"
+            description: "The last successful run of the CronJob license-db-backup-check finished {{ $value | humanizeDuration }} ago. The newest copy on the backup share is missing, more than 26 hours old or does not match its checksums, or the check is not running. Read the logs of its Jobs' pods (`kubectl logs -n default -l app=license-db-backup-check`)."
+        - alert: LicenseDatabaseCopyCheckMissing
+          expr: >-
+            absent(kube_cronjob_status_last_successful_time{namespace="default",cronjob="license-db-backup-check"})
+          for: 26h
+          labels:
+            severity: warning
+          annotations:
+            summary: "License database copy check last-success reporting unavailable"
+            description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob license-db-backup-check. The CronJob is gone or has never found a good copy. Check that it exists (`kubectl get cronjob license-db-backup-check -n default`) and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: LicenseDatabaseCopyUnverified judges its age."
