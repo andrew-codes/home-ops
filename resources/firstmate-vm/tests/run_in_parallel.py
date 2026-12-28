@@ -112,10 +112,20 @@ def run_named(names, result_path=None):
                 "ran": result.testsRun, "successful": result.wasSuccessful(), "report": stream.getvalue(),
                 "counts": dict(zip(COUNTS, map(len, (
                     result.failures, result.errors, result.skipped, result.expectedFailures,
-                    result.unexpectedSuccesses))))}, file)
+                    result.unexpectedSuccesses)))),
+                "durations": result.collectedDurations}, file)
     if not result.wasSuccessful():
         return 1
     return NO_TESTS_RAN if result.testsRun == 0 and not result.skipped else 0
+
+
+def read_result(path):
+    """What run_named wrote to its result file, or None when its process died before it wrote the whole of it."""
+    try:
+        with open(path) as file:
+            return json.load(file)
+    except (FileNotFoundError, ValueError):
+        return None
 
 
 @dataclasses.dataclass
@@ -124,7 +134,7 @@ class Unit:
     returncode: int
     output: str
     seconds: float
-    # What run_named wrote, or None when the process ended before it could.
+    # What read_result() gives. report() counts None as an error.
     result: dict | None
 
     def passed(self):
@@ -190,13 +200,7 @@ class Runner:
                 self.ended.notify_all()
             output.seek(0)
             text = output.read().decode(errors="replace")
-        try:
-            with open(f"{path}.json") as file:
-                result = json.load(file)
-        except (FileNotFoundError, ValueError):
-            # The process died before it wrote the whole result, which report() counts as an error.
-            result = None
-        return Unit(name, process.returncode, text, time.monotonic() - started, result)
+        return Unit(name, process.returncode, text, time.monotonic() - started, read_result(f"{path}.json"))
 
     def stop(self, signum, _frame):
         with self.lock:

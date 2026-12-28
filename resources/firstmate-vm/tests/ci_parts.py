@@ -4,27 +4,30 @@
     python3 tests/ci_parts.py --list --parts 4 --processes 4     print each process's tests
 
 The tests are found by the same discovery as `python3 -m unittest discover -s tests`, so a new
-test lands in a part without anyone listing it. A part holds whole units: a class with a
-setUpClass is one unit, because it builds a Docker image once for all its tests and two
-processes would build it twice; every other test is a unit of its own. Units go to
-parts * processes buckets by weight, heaviest first, and bucket b belongs to part b % parts.
+test lands in a part without anyone listing it. A part holds whole units, the same ones that
+run_in_parallel.py keeps in one process: the tests of a class or module with a shared fixture,
+such as a Docker image that two processes would build twice, or of a class skipped as a whole;
+every other test is a unit of its own. Units go to parts * processes buckets by weight, heaviest
+first, and bucket b belongs to part b % parts.
 """
 
 import argparse
 import os
 import pathlib
-import re
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+
+import run_in_parallel
 
 TESTS = pathlib.Path(__file__).resolve().parent
 APP = TESTS.parent
 
 # Seconds a unit takes on a hosted runner, read from a CI run: each class with a fixture builds its
-# Docker image once ("classes with a fixture" in a part's log), and each test_verify test runs the
+# Docker image once ("tests kept together" in a part's log), and each test_verify test runs the
 # whole verify playbook. A unit matching neither weighs DEFAULT_WEIGHT for each test it holds.
 # A stale number only unbalances the parts; every unit still runs in exactly one.
 WEIGHTS = {
@@ -39,6 +42,8 @@ WEIGHTS = {
 }
 PREFIX_WEIGHTS = {"test_verify.": 20}
 DEFAULT_WEIGHT = 1
+# Names the invocation that runs the units of a single test.
+SINGLES = "the tests that share nothing"
 
 
 def weight(unit, ids):
@@ -47,27 +52,16 @@ def weight(unit, ids):
     return sum(next((w for prefix, w in PREFIX_WEIGHTS.items() if i.startswith(prefix)), DEFAULT_WEIGHT) for i in ids)
 
 
-def flatten(suite):
-    for item in suite:
-        if isinstance(item, unittest.TestSuite):
-            yield from flatten(item)
-        else:
-            yield item
-
-
 def discover(tests=TESTS):
     """Every test discovery finds, as (id, unit key) pairs. An import failure is an error."""
     sys.path.insert(0, str(tests))
     suite = unittest.TestLoader().discover(str(tests), top_level_dir=str(tests))
     found = []
-    for test in flatten(suite):
+    for test in run_in_parallel.flatten(suite):
         test_id = test.id()
         if test_id.startswith("unittest.loader._FailedTest"):
             raise SystemExit(f"a test module cannot be imported: {test_id}")
-        cls = type(test)
-        own_set_up_class = cls.setUpClass.__func__ is not unittest.TestCase.setUpClass.__func__
-        unit = f"{cls.__module__}.{cls.__qualname__}" if own_set_up_class else test_id
-        found.append((test_id, unit))
+        found.append((test_id, run_in_parallel.unit_name(test)))
     return found
 
 
@@ -96,37 +90,53 @@ def part_ids(found, part, parts, processes):
 
 
 def run_units(units):
-    """Runs a process's units one after another, each class with a fixture on its own.
+    """Runs a process's units, those of a single test in one invocation and every other one on its own.
 
-    unittest's per-test durations leave out setUpClass, where a class builds its Docker image, so
-    a unit with a fixture is timed as a whole. Every other test runs in one invocation.
-    Returns (exit code, output, [(seconds, unit)] for the fixture units).
+    unittest's per-test durations leave out setUpClass, where a class builds its Docker image, so a
+    unit that holds tests together is timed as a whole.
+    Returns a run_in_parallel.Unit for each invocation, named SINGLES or after its unit.
     """
-    fixtures = [(unit, ids) for unit, ids in units if ids != [unit]]
-    others = [i for unit, ids in units if (unit, ids) not in fixtures for i in ids]
-    invocations = ([("the tests without a fixture", others)] if others else []) + fixtures
-    code, output, timed = 0, "", []
-    for name, ids in invocations:
-        started = time.monotonic()
-        # Not discover: it would run everything. -m unittest takes test ids and runs them in order.
-        done = subprocess.run([sys.executable, "-m", "unittest", "--durations", "0", *ids], cwd=TESTS,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        code = code or done.returncode
-        output += f"--- {name}\n{done.stdout}\n"
-        if (name, ids) in fixtures:
-            timed.append((time.monotonic() - started, name))
-    return code, output, timed
+    singles = [unit for unit, ids in units if ids == [unit]]
+    invocations = [(SINGLES, singles)] if singles else []
+    invocations += [(unit, [unit]) for unit, ids in units if ids != [unit]]
+    done = []
+    with tempfile.TemporaryDirectory() as folder:
+        for number, (name, names) in enumerate(invocations):
+            path = os.path.join(folder, f"{number}.json")
+            started = time.monotonic()
+            process = subprocess.run([sys.executable, run_in_parallel.SELF, "--result", path, *names], cwd=TESTS,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            done.append(run_in_parallel.Unit(name, process.returncode, process.stdout, time.monotonic() - started,
+                                             run_in_parallel.read_result(path)))
+    return done
 
 
-def summarize(outputs):
-    ran = skipped = 0
-    slowest = []
-    for text in outputs:
-        ran += sum(int(n) for n in re.findall(r"^Ran (\d+) tests? in", text, re.M))
-        skipped += sum(int(n) for n in re.findall(r"skipped=(\d+)", text))
-        for section in text.split("Slowest test durations")[1:]:
-            slowest += re.findall(r"^([\d.]+)s (.+)$", section.split("\n\n")[0], re.M)
-    return ran, skipped, sorted(((float(s), n) for s, n in slowest), reverse=True)
+def report(label, processes, slowest):
+    """Prints what each process's invocations did and what they add up to. Returns the part's exit code."""
+    for number, units in enumerate(processes, 1):
+        print(f"::group::{label} process {number} ({'passed' if all(unit.passed() for unit in units) else 'FAILED'})")
+        for unit in units:
+            print(f"--- {unit.name}\n{unit.output}")
+            print(unit.result["report"] if unit.result
+                  else f"The process ended (exit code {unit.returncode}) before unittest reported on its tests.")
+            if unit.result and unit.result["successful"] and not unit.passed():
+                print(f"The process failed (exit code {unit.returncode}) after unittest reported.")
+        print("::endgroup::", flush=True)
+    every = [unit for units in processes for unit in units]
+    results = [unit.result for unit in every if unit.result]
+    ran, skipped = sum(result["ran"] for result in results), sum(result["counts"]["skipped"] for result in results)
+    lost = len(every) - len(results)
+    print(f"{label}: ran {ran} tests, skipped {skipped}"
+          + (f"; processes that ended before unittest reported, so their tests are not counted: {lost}" if lost else ""))
+    print(f"slowest tests in {label}, setUpClass not counted:")
+    durations = sorted(((seconds, test) for result in results for test, seconds in result["durations"]), reverse=True)
+    for seconds, test in durations[:slowest]:
+        print(f"  {seconds:8.2f}s {test}")
+    print(f"tests kept together in {label}, with their fixture:")
+    for unit in sorted(every, key=lambda unit: -unit.seconds):
+        if unit.name != SINGLES:
+            print(f"  {unit.seconds:8.2f}s {unit.name}")
+    return 0 if all(unit.passed() for unit in every) else 1
 
 
 def main():
@@ -152,20 +162,7 @@ def main():
     count = sum(len(ids) for units in groups for _, ids in units)
     print(f"{label}: {count} of {len(found)} tests in {len(groups)} processes", flush=True)
     with ThreadPoolExecutor(max_workers=max(len(groups), 1)) as pool:
-        results = list(pool.map(run_units, groups))
-    for index, (code, output, _) in enumerate(results):
-        print(f"::group::{label} process {index + 1} (exit {code})")
-        print(output)
-        print("::endgroup::", flush=True)
-    ran, skipped, slowest = summarize([output for _, output, _ in results])
-    print(f"{label}: ran {ran} tests, skipped {skipped}")
-    print(f"slowest tests in {label}, setUpClass not counted:")
-    for seconds, name in slowest[: args.slowest]:
-        print(f"  {seconds:8.2f}s {name}")
-    print(f"classes with a fixture in {label}, fixture and tests together:")
-    for seconds, name in sorted((t for _, _, timed in results for t in timed), reverse=True):
-        print(f"  {seconds:8.2f}s {name}")
-    return 1 if any(code for code, _, _ in results) else 0
+        return report(label, list(pool.map(run_units, groups)), args.slowest)
 
 
 if __name__ == "__main__":
