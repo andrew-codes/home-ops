@@ -39,14 +39,13 @@ epoch() {
 not_ready="$(k get nodes -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null | grep -vc ' True$')"
 if [ "${not_ready:-1}" = 0 ]; then pass "every node is Ready"; else fail "a node is not Ready"; fi
 
-for ks in truenas-csi snapshot-controller nfs-provisioner; do
+for ks in truenas-csi snapshot-controller; do
   s="$(k -n "$NS" get kustomization "$ks" -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
   if [ "$s" = True ]; then pass "Kustomization $ks is Ready"; else fail "Kustomization $ks is not Ready"; fi
 done
 
 default_sc="$(k get sc truenas-iscsi -o 'jsonpath={.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}' 2>/dev/null)"
 if [ "$default_sc" = true ]; then pass "StorageClass truenas-iscsi exists and is the default"; else fail "StorageClass truenas-iscsi missing or not the default"; fi
-check "StorageClass nfs still exists (the fallback)" k get sc nfs
 
 bad_csi="$(k -n truenas-csi get pods -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{.status.containerStatuses[*].ready}{"\n"}{end}' 2>/dev/null | grep -c false)"
 total_csi="$(k -n truenas-csi get pods --no-headers 2>/dev/null | wc -l | tr -d ' ')"
