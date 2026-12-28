@@ -232,6 +232,7 @@ class TailscaleStep(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.output)
 
 
+@unittest.skipIf(os.name == "nt", "Windows cannot start the stand-in tailscale.exe, a script with a #! line")
 class TailscaleStatusTests(TailscaleStep):
     def test_a_failing_status_says_what_tailscale_said(self):
         self.install()
