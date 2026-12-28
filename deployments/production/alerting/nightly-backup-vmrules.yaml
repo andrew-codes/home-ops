@@ -104,7 +104,7 @@ spec:
             severity: warning
           annotations:
             summary: "The license database copy has not passed its check in 3 hours"
-            description: "The last successful run of the CronJob license-db-backup-check finished {{ $value | humanizeDuration }} ago. The newest copy on the backup share is missing, more than 26 hours old or does not match its checksums, or the check is not running. Read the logs of its Jobs' pods (`kubectl logs -n default -l app=license-db-backup-check`)."
+            description: "The last successful run of the CronJob license-db-backup-check finished {{ $value | humanizeDuration }} ago. The newest copy on the backup share is missing, older than the last nightly run or does not match its checksums, or the check is not running. Read the logs of its Jobs' pods (`kubectl logs -n default -l app=license-db-backup-check`)."
         - alert: LicenseDatabaseCopyCheckMissing
           expr: >-
             absent(kube_cronjob_status_last_successful_time{namespace="default",cronjob="license-db-backup-check"})

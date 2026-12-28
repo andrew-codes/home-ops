@@ -29,7 +29,16 @@ while removing an old one: the job fails and the new copy stays. No run is retri
 requests to the database while it runs.
 
 The CronJob `license-db-backup-check` runs `backup.mjs check` every hour. It mounts the share read-only, holds no
-token and no key, and fails unless the newest folder is under 26 hours old and its two files match `SHA256SUMS`.
+token and no key, and fails unless the newest folder is from the last nightly run and its two files match
+`SHA256SUMS`. A run is due two hours after its 08:00 UTC schedule, so a night without a copy, or a copy removed later,
+fails the check even while the night before's is still on the share.
+
+The check sees the share, not Backblaze. A copy that is missing only from Backblaze raises no alert: the cloud sync's
+own alerts cover a sync that fails or does not run.
+
+A run that is killed while it writes to the share can leave a hidden `.<UTC time>.partial` folder. It holds only
+encrypted files of a copy that had passed its check, but not necessarily both, so never restore from it. The cloud sync
+can upload it; the next run removes it, and the sync after that removes it from Backblaze.
 
 `LicenseDatabaseBackupStale` and `LicenseDatabaseBackupMissing` judge the export, and `LicenseDatabaseCopyUnverified`
 and `LicenseDatabaseCopyCheckMissing` judge the copy on the share, see

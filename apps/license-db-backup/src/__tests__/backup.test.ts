@@ -1,8 +1,8 @@
 // Intent (HOO-450's approved part nightly-backup): each night the license service's D1 database is exported as a schema
-// file and a data file, a copy is kept only when restoring both gives the live database's schema and rows, unmoved while it was exported,
-// and it is encrypted for a key the job does not hold, the export,
-// which holds account emails and secret hashes, stays private and out of the log, only a checked copy reaches the share
-// that is uploaded, and a missing or old copy is noticed.
+// file and a data file, a copy is kept only when restoring both gives the live database's schema and, in every table,
+// its row count, unmoved while it was exported. It is encrypted for a key the job does not hold. The export holds account
+// emails and secret hashes, so it stays private and out of the log, only a checked copy reaches the share that is
+// uploaded, and a missing or old copy is noticed.
 //
 // The script runs as the CronJob runs it, against a stand-in for Cloudflare's D1 API. The export files are what
 // `wrangler d1 export --local` wrote (--no-data, --no-schema, and neither) from a D1 database built with the license
@@ -159,10 +159,18 @@ afterEach(async () => {
   fs.rmSync(path.dirname(backups), { recursive: true, force: true })
 })
 
-const run = (env: Record<string, string> = {}, args: string[] = []) =>
+// `at` is the time the script reads as now.
+const run = (
+  env: Record<string, string> = {},
+  args: string[] = [],
+  at?: string,
+) =>
   new Promise<{ status: number; output: string }>((resolve) => {
     let output = ""
-    const child = spawn(process.execPath, [script, ...args], {
+    const clock = at
+      ? ["--import", `data:text/javascript,Date.now=()=>${Date.parse(at)}`]
+      : []
+    const child = spawn(process.execPath, [...clock, script, ...args], {
       env: {
         TMPDIR: temporary,
         CLOUDFLARE_API_BASE: `http://127.0.0.1:${server.address().port}`,
@@ -353,7 +361,7 @@ test("A good run prunes the oldest copies over the count and a killed run's part
   expect(kept()).toHaveLength(3)
 })
 
-// Rule: a copy is kept only when its files restore to the rows the live database holds. Every data file that differs
+// Rule: a copy is kept only when its files restore to the live row count of every table. Every data file that differs
 // from the real export by one line removed, one line repeated, or an end cut off at a line boundary. The expected
 // answer comes from the damaged line alone: the export is one statement a line.
 test("No data file one line away from the real export is kept unless it still holds every row.", async () => {
@@ -451,103 +459,106 @@ test("No schema file cut off at a line boundary is kept.", async () => {
   expect(wrong).toEqual([])
 }, 120_000)
 
-// A run folder's name, the given hours before now.
-const stampAgo = (hours: number) =>
-  new Date(Date.now() - hours * 60 * 60_000)
-    .toISOString()
-    .replace(/[-:]|\.\d{3}/g, "")
+// The schedule of the export CronJob, which the check judges copies against.
+const [, minute, hour] = fs
+  .readFileSync(path.join(path.dirname(script), "backup-cronjob.yaml"), "utf8")
+  .match(/schedule: "(\d+) (\d+) \* \* \*"/)
+const scheduled = (day: string) =>
+  `${day.replaceAll("-", "")}T${hour.padStart(2, "0")}${minute.padStart(2, "0")}00Z`
+const TUESDAY = scheduled("2026-12-29")
+const MONDAY = scheduled("2026-12-28")
+const BY_HAND_MONDAY_EVENING = "20261228T200000Z"
 
-// A copy the job itself kept, renamed to the age wanted.
-const keep = async (hours: number) => {
+// A copy the job itself kept, renamed to each night wanted.
+const keepNights = async (stamps: string[]) => {
   await run()
-  const [stamp] = kept().filter((name) => !name.startsWith("kept-"))
-  const folder = path.join(backups, `kept-${hours}`)
-  fs.renameSync(path.join(backups, stamp), folder)
-  return () => {
-    const named = path.join(backups, stampAgo(hours))
-    fs.renameSync(folder, named)
-    return named
+  const [made] = kept()
+  const folders = stamps.map((stamp) => path.join(backups, stamp))
+  for (const folder of folders) {
+    fs.cpSync(path.join(backups, made), folder, { recursive: true })
   }
-}
-
-const keepAged = async (hours: number[]) => {
-  const rename = []
-  for (const age of hours) {
-    rename.push(await keep(age))
-  }
-  const folders = rename.map((toStamp) => toStamp())
+  fs.rmSync(path.join(backups, made), { recursive: true })
   requests = []
   return folders
 }
 
-test("The check passes a recent copy, using neither Cloudflare, a token nor a key.", async () => {
-  await keepAged([25])
+test.each([
+  { now: "2026-12-29T10:30:00Z", nights: [MONDAY, TUESDAY] },
+  // Tuesday's run may still be going, so Monday's copy is the one due.
+  { now: "2026-12-29T09:30:00Z", nights: [MONDAY] },
+  { now: "2026-12-29T00:30:00Z", nights: [MONDAY] },
+])(
+  "The check passes at $now with the copy due then, using neither Cloudflare, a token nor a key.",
+  async ({ now, nights }) => {
+    await keepNights(nights)
 
-  const { status, output } = await run(
-    {
-      CLOUDFLARE_API_TOKEN: "",
-      CLOUDFLARE_ACCOUNT_ID: "",
-      D1_DATABASE_ID: "",
-      PUBLIC_KEY_FILE: "",
-    },
-    ["check"],
-  )
+    const { status, output } = await run(
+      {
+        CLOUDFLARE_API_TOKEN: "",
+        CLOUDFLARE_ACCOUNT_ID: "",
+        D1_DATABASE_ID: "",
+        PUBLIC_KEY_FILE: "",
+      },
+      ["check"],
+      now,
+    )
 
-  expect(output).toContain("is there and unchanged.")
-  expect(status).toBe(0)
-  expect(requests).toEqual([])
-  expectPrivate(output)
-})
+    expect(output).toContain("is there and unchanged.")
+    expect(status).toBe(0)
+    expect(requests).toEqual([])
+    expectPrivate(output)
+  },
+)
 
 const file = (folder: string, name: string) => path.join(folder, name)
 
 test.each([
   {
     name: "no copy at all",
-    ages: [],
+    nights: [],
     damage: () => {},
     says: "The share holds no copy",
   },
   {
-    name: "only an old copy",
-    ages: [27],
-    damage: () => {},
-    says: "is more than 26 hours old",
+    name: "the due copy missing, with one taken by hand the evening before still under a day old",
+    nights: [BY_HAND_MONDAY_EVENING, TUESDAY],
+    damage: (folder: string) => fs.rmSync(folder, { recursive: true }),
+    says: "is older than the run due 2026-12-29T08:00:00.000Z",
   },
   {
     name: "a newest copy that lost its data file",
-    ages: [25, 1],
+    nights: [MONDAY, TUESDAY],
     damage: (folder: string) => fs.rmSync(file(folder, "data.sql.enc")),
     says: "ENOENT",
   },
   {
     name: "a newest copy that lost its checksums",
-    ages: [1],
+    nights: [TUESDAY],
     damage: (folder: string) => fs.rmSync(file(folder, "SHA256SUMS")),
     says: "ENOENT",
   },
   {
     name: "an emptied data file",
-    ages: [1],
+    nights: [TUESDAY],
     damage: (folder: string) =>
       fs.writeFileSync(file(folder, "data.sql.enc"), ""),
     says: "do not match its SHA256SUMS",
   },
   {
     name: "a cut off schema file",
-    ages: [1],
+    nights: [TUESDAY],
     damage: (folder: string) =>
       fs.truncateSync(file(folder, "schema.sql.enc"), 600),
     says: "do not match its SHA256SUMS",
   },
-])("The check fails on $name.", async ({ ages, damage, says }) => {
+])("The check fails on $name.", async ({ nights, damage, says }) => {
   fs.mkdirSync(backups)
-  const folders = await keepAged(ages)
+  const folders = nights.length > 0 ? await keepNights(nights) : []
   if (folders.length > 0) {
     damage(folders[folders.length - 1])
   }
 
-  const { status, output } = await run({}, ["check"])
+  const { status, output } = await run({}, ["check"], "2026-12-29T10:30:00Z")
 
   expect(output).toContain("License database copy check failed: ")
   expect(output).toContain(says)
@@ -556,7 +567,7 @@ test.each([
 })
 
 test("A copy whose encrypted file was altered does not open.", async () => {
-  const [folder] = await keepAged([1])
+  const [folder] = await keepNights([TUESDAY])
   const sealed = fs.readFileSync(file(folder, "data.sql.enc"))
   sealed[sealed.length - 20] ^= 1
   fs.writeFileSync(file(folder, "data.sql.enc"), sealed)

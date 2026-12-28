@@ -83,8 +83,9 @@ spec:
                 server: 10.5.90.74
                 path: /mnt/tank/backups/home-assistant
 ---
-# Reads the newest copy on the share and fails unless it is there, recent and
-# matches its checksums, so a copy removed or damaged after its run is noticed.
+# Reads the newest copy on the share and fails unless it is there, taken by the
+# last nightly run and matches its checksums, so a copy removed or damaged after
+# its run is noticed.
 # It holds no token and no key, and mounts the share read-only.
 apiVersion: batch/v1
 kind: CronJob

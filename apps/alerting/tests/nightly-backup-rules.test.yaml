@@ -390,7 +390,6 @@ tests:
               summary: "License database export last-success reporting unavailable"
               description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob license-db-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob license-db-backup -n default`), that the Flux Kustomization license-db-backup is ready, and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: LicenseDatabaseBackupStale judges its age."
 
-  # The check's series starts at the epoch of the test, 946684800, and advances an hour every 12 samples.
   - name: a copy that passes its check every hour fires nothing
     interval: 1h
     input_series:
@@ -436,7 +435,7 @@ tests:
               }
             exp_annotations:
               summary: "The license database copy has not passed its check in 3 hours"
-              description: "The last successful run of the CronJob license-db-backup-check finished 3h 20m 0s ago. The newest copy on the backup share is missing, more than 26 hours old or does not match its checksums, or the check is not running. Read the logs of its Jobs' pods (`kubectl logs -n default -l app=license-db-backup-check`)."
+              description: "The last successful run of the CronJob license-db-backup-check finished 3h 20m 0s ago. The newest copy on the backup share is missing, older than the last nightly run or does not match its checksums, or the check is not running. Read the logs of its Jobs' pods (`kubectl logs -n default -l app=license-db-backup-check`)."
 
   - name: a copy check that has never succeeded
     interval: 5m

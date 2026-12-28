@@ -2,7 +2,7 @@
 // TrueNAS Backblaze cloud sync uploads. Each run keeps one folder, <UTC stamp>/, and only after the export restores
 // into an empty database whose schema and row counts match the live one. The folder holds schema.sql.enc and
 // data.sql.enc, encrypted for a private key that the cluster never holds, and SHA256SUMS. With `check` it only reads
-// the share, and fails unless the newest copy is there, recent and unchanged. `decrypt <copy folder> <new folder>`
+// the share, and fails unless the newest copy is there, from the last nightly run and unchanged. `decrypt <copy folder> <new folder>`
 // opens a copy with $PRIVATE_KEY_FILE. See README.md.
 //
 // The export holds account emails and secret hashes, so nothing printed here may carry a row, the API token or the
@@ -53,8 +53,10 @@ const apiBase =
 
 const REQUEST_TIMEOUT_MS = 60_000
 const EXPORT_TIMEOUT_MS = 5 * 60_000
-// A nightly run plus two hours.
-const MAX_COPY_AGE_MS = 26 * 60 * 60_000
+// The hour, UTC, of the export CronJob's schedule.
+const EXPORT_HOUR_UTC = 8
+// The export CronJob may start an hour late and run for 15 minutes.
+const EXPORT_GRACE_MS = 2 * 60 * 60_000
 const FILES = ["schema.sql", "data.sql"]
 const encrypted = (name) => `${name}.enc`
 const SUMS = "SHA256SUMS"
@@ -336,6 +338,15 @@ const backUp = async () => {
   }
 }
 
+// The start of the latest nightly run that has had time to finish.
+const lastDueRun = () => {
+  const due = new Date(Date.now() - EXPORT_GRACE_MS)
+  if (due.getUTCHours() < EXPORT_HOUR_UTC) {
+    due.setUTCDate(due.getUTCDate() - 1)
+  }
+  return due.setUTCHours(EXPORT_HOUR_UTC, 0, 0, 0)
+}
+
 // The job's own success says nothing about a copy that was removed or damaged afterwards.
 const check = async () => {
   const newest = (await foldersMatching(RUN_FOLDER)).at(-1)
@@ -345,8 +356,11 @@ const check = async () => {
   const taken = Date.parse(
     newest.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$1-$2-$3T$4:$5:$6Z"),
   )
-  if (Date.now() - taken > MAX_COPY_AGE_MS) {
-    throw new Error(`The newest copy, ${newest}, is more than 26 hours old`)
+  const due = lastDueRun()
+  if (taken < due) {
+    throw new Error(
+      `The newest copy, ${newest}, is older than the run due ${new Date(due).toISOString()}`,
+    )
   }
   const folder = path.join(backupDir, newest)
   if (
