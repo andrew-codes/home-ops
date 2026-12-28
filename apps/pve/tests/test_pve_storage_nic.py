@@ -13,12 +13,14 @@ import importlib.util
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 import leftovers
 
@@ -41,7 +43,6 @@ IFUPDOWN2_SOURCE = os.environ.get("IFUPDOWN2_SOURCE")
 def ifupdown2_vmbr1_ports(interfaces_file):
     """The bridge-ports ifupdown2's own parser reads for vmbr1, joined over every imported stanza."""
     import types
-    from unittest import mock
 
     # Its logger imports systemd, which a test machine may not have, and the parser never uses it.
     # The stand-in and every module imported under it are dropped again when the block ends, so
@@ -256,6 +257,43 @@ class HelperTests(unittest.TestCase):
 
         self.assertEqual(result, [{}])
 
+    # Intent, from the review of verify-storage's refusal: the file whose type was checked is the
+    # file that is read. Each case puts something else at the path right after the first look at it.
+    def test_the_file_whose_type_was_checked_is_read_when_something_else_takes_its_path(self):
+        other = pathlib.Path(self.dir.name) / "other"
+        other.write_text("another file\n")
+        replacements = {
+            "a FIFO": os.mkfifo,
+            "a link to a file": lambda path: path.symlink_to(other),
+            "a directory": os.mkdir,
+            "nothing": lambda path: None,
+        }
+        for name, put in replacements.items():
+            with self.subTest(replaced_by=name):
+                # A path of its own, because writing to a FIFO that a failed case left would wait.
+                path = pathlib.Path(self.dir.name) / name
+                path.write_text("the storage file\n")
+                replaced = []
+
+                def then_replace(look):
+                    def look_then_replace(looked_at):
+                        seen = look(looked_at)
+                        if not replaced:
+                            replaced.append(True)
+                            path.unlink()
+                            put(path)
+                        return seen
+
+                    return look_then_replace
+
+                result = []
+                looks = {"lstat": then_replace(os.lstat), "fstat": then_replace(os.fstat)}
+                with mock.patch.multiple(module.os, **looks):
+                    worker = threading.Thread(target=lambda: result.append(module.regular_file_text(str(path))), daemon=True)
+                    worker.start()
+                    worker.join(10)
+                self.assertEqual((replaced, result), ([True], ["the storage file\n"]))
+
     def test_the_carrier_is_unknown_when_the_kernel_will_not_say(self):
         (self.fake.net / SPARE / "carrier").unlink()
 
@@ -306,10 +344,10 @@ class StorageTaskTests(unittest.TestCase):
     def writes(self):
         return [c for c in self.calls() if c[0] in ("ifup", "ifreload") and c[1:] != ["--all", "--syntax-check"]]
 
-    def run_tasks(self, task_file, variables=None, timeout=None):
+    def run_tasks(self, task_file, variables=None, timeout=None, inventory="localhost,"):
         playbook = self.root / "play.yml"
         playbook.write_text(
-            "- hosts: localhost\n"
+            "- hosts: all\n"
             "  connection: local\n"
             "  gather_facts: no\n"
             f"  vars_files: ['{DEPLOY / 'vars' / 'pve-next.yml'}']\n"
@@ -332,7 +370,7 @@ class StorageTaskTests(unittest.TestCase):
         if self.calls_file.exists():
             self.calls_file.unlink()
         return subprocess.run(
-            [ANSIBLE, "-i", "localhost,", "-e", f"@{extra}", str(playbook)],
+            [ANSIBLE, "-i", inventory, "-e", f"@{extra}", str(playbook)],
             env=self.env,
             capture_output=True,
             text=True,
@@ -783,6 +821,89 @@ class StorageTaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("k8s-main-user.yaml", result.stdout)
         self.assertNotIn("INFO - ", result.stdout)
+
+    def python_that_records_opens_of(self, paths):
+        """An interpreter for the modules that logs each open of `paths`, and refuses it for a FIFO.
+
+        Refusing it lets a run that opens the FIFO end and fail the test, where the real open
+        would block for good. An O_PATH handle opens nothing, so it is not logged; an open through
+        one is, by the path the handle holds.
+        """
+        hook = self.root / "hook"
+        hook.mkdir()
+        log = self.root / "opens.jsonl"
+        log.touch()
+        (hook / "sitecustomize.py").write_text(
+            "import json, os, stat, sys\n"
+            f"paths = {[str(path) for path in paths]!r}\n"
+            "def record(event, args):\n"
+            "    if event != 'open' or not isinstance(args[0], (str, bytes)) or args[2] & os.O_PATH:\n"
+            "        return\n"
+            "    path = os.fsdecode(args[0])\n"
+            "    path = os.path.realpath(path) if path.startswith(('/dev/fd/', '/proc/self/fd/')) else path\n"
+            "    if path not in paths:\n"
+            "        return\n"
+            f"    with open({str(log)!r}, 'a') as handle:\n"
+            "        handle.write(json.dumps(path) + '\\n')\n"
+            "    if os.path.exists(args[0]) and stat.S_ISFIFO(os.stat(args[0]).st_mode):\n"
+            "        raise BlockingIOError('this open would block')\n"
+            "sys.addaudithook(record)\n"
+        )
+        python = self.root / "python"
+        python.write_text(f'#!/bin/sh\nPYTHONPATH={shlex.quote(str(hook))} exec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o755)
+        return python, lambda: [json.loads(line) for line in log.read_text().splitlines()]
+
+    # Rule, from the request to fail promptly on a FIFO or another non-regular file without trying
+    # to read it: the file check passes only for a regular file with the text deploy-storage
+    # writes, opens nothing else at the path, and always gives its verdict. Bounded check: every
+    # kind of thing an unprivileged account can have at a path, directly and behind a link, each
+    # as one host of a single run through the real task file. A block device needs root to make.
+    # The path is among the interfaces files too, as on a node, so a scan of those would show here.
+    @unittest.skipUnless(hasattr(os, "O_PATH"), "only Linux has a handle that opens nothing")
+    def test_verify_opens_only_a_regular_storage_file_and_gives_a_verdict_for_every_kind_of_path(self):
+        self.verified_host()
+        right = self.storage_file.read_text()
+        things = self.root / "things"
+        things.mkdir()
+        (things / "right-text").write_text(right)
+        (things / "other-text").write_text(right.replace(SPARE, MANAGEMENT))
+        (things / "not-text").write_bytes(b"\xff\xfe\x00")
+        os.mkfifo(things / "fifo")
+        (things / "directory").mkdir()
+        # Bound by its relative name: a socket's path has a length limit that a temporary folder can exceed.
+        subprocess.run(
+            [sys.executable, "-c", "import socket; socket.socket(socket.AF_UNIX).bind('socket')"], cwd=things, check=True
+        )
+        regular = ("right-text", "other-text", "not-text")
+        direct = {name: things / name for name in (*regular, "fifo", "directory", "socket", "nothing")}
+        direct["character-device"] = pathlib.Path(os.devnull)
+        paths = {**direct, "below-a-file": things / "right-text" / "storage"}
+        for name, thing in direct.items():
+            paths[f"link-to-{name}"] = things / f"link-to-{name}"
+            paths[f"link-to-{name}"].symlink_to(thing)
+        python, opens = self.python_that_records_opens_of(paths.values())
+
+        result = self.run_tasks(
+            "storage-verify.yml",
+            {
+                "pve_storage_nic": SPARE,
+                "ansible_python_interpreter": str(python),
+                "paths": {name: str(path) for name, path in paths.items()},
+                "pve_storage_interfaces_file": "{{ paths[inventory_hostname] }}",
+                "pve_interfaces_files": ["{{ paths[inventory_hostname] }}"],
+            },
+            timeout=120,
+            inventory=",".join(paths) + ",",
+        )
+
+        for name, path in paths.items():
+            with self.subTest(at_the_path=name):
+                passes = name == "right-text"
+                self.assertIn(f'"{"PASS" if passes else "FAIL"} - {path} is what apps/pve writes"', result.stdout)
+                self.assertRegex(result.stdout, rf"(?m)^{name}\s+: .*\bfailed={0 if passes else 1}\b")
+        self.assertEqual(sorted(opens()), sorted(str(paths[name]) for name in regular))
+        self.assertEqual(result.stdout.count('"FAIL - '), len(paths) - 1, "each path but the right text fails the file check alone")
 
     def test_verify_changes_nothing(self):
         self.verified_host()
