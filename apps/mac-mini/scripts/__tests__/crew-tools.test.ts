@@ -40,7 +40,8 @@ const everyInstall = [
   "corepack download pnpm@11.1.2",
   "corepack download pnpm@11.31.0",
   "brew install --formula goimports",
-  "npx --yes --ignore-scripts -- cypress@16.1.0 install",
+  "npm install cypress@16.1.0",
+  "cypress install",
   "npm install playwright@1.62.1",
   "playwright install chromium webkit",
 ]
@@ -98,7 +99,7 @@ suite("the crew-tools part", () => {
     })
   })
 
-  // The admin's shell can name another cache. Corepack 0.37.0 and Cypress 16.1.0 look there by these rules, so the
+  // The admin's shell can name another cache. Each tool looks there by its own rules, so the
   // tools in the usual cache do not count.
   it.each([
     [
@@ -117,14 +118,19 @@ suite("the crew-tools part", () => {
       everyInstall.slice(1, 7),
     ],
     [
-      'CYPRESS_CACHE_FOLDER="$HOME/caches"',
+      'CYPRESS_CACHE_FOLDER="~/caches"',
       "caches/16.1.0",
-      everyInstall.slice(8, 9),
+      everyInstall.slice(8, 10),
     ],
     [
-      'CYPRESS_CACHE_FOLDER="~/caches" PLAYWRIGHT_BROWSERS_PATH=0',
+      'npm_config_cypress_cache_folder="$HOME/caches"',
       "caches/16.1.0",
-      everyInstall.slice(8, 9),
+      everyInstall.slice(8, 10),
+    ],
+    [
+      'PLAYWRIGHT_BROWSERS_PATH="$HOME/caches"',
+      "caches/webkit",
+      everyInstall.slice(10),
     ],
   ])(
     "installs into the cache of a login shell with %s and checks it there",
@@ -141,21 +147,39 @@ suite("the crew-tools part", () => {
     },
   )
 
-  // A relative cache is another folder in each project, and in the folder of a check.
-  it("refuses a cache folder that is not an absolute path, and installs nothing into it", () => {
-    withMac(({ root, deploy }) => {
-      deploy()
-      writeFileSync(
-        path.join(root, "home", ".profile"),
-        "export COREPACK_HOME=for-corepack CYPRESS_CACHE_FOLDER=for-cypress PLAYWRIGHT_BROWSERS_PATH=for-playwright\n",
-      )
-      const result = deploy()
-      expect(result.rc).not.toBe(0)
-      expect(result.calls).toEqual([])
-      for (const folder of ["for-corepack", "for-cypress", "for-playwright"])
-        expect(result.output).toContain(`not an absolute path: ${folder}`)
-    })
-  })
+  // A relative cache is another folder in each project. With 0 Playwright looks in its own package, and each project
+  // has its own copy of that.
+  it.each([
+    [
+      "COREPACK_HOME=for-corepack CYPRESS_CACHE_FOLDER=for-cypress PLAYWRIGHT_BROWSERS_PATH=for-playwright",
+      ["for-corepack", "for-cypress", "for-playwright"],
+    ],
+    ["PLAYWRIGHT_BROWSERS_PATH=0", ["playwright-core/.local-browsers"]],
+    [
+      "npm_config_playwright_browsers_path=0",
+      ["playwright-core/.local-browsers"],
+    ],
+  ])(
+    "installs no browser and no release with %s, and names the folder",
+    (variables, folders) => {
+      withMac(({ root, deploy }) => {
+        deploy()
+        writeFileSync(
+          path.join(root, "home", ".profile"),
+          `export ${variables}\n`,
+        )
+        const result = deploy()
+        expect(result.rc).not.toBe(0)
+        expect(
+          result.calls.filter((call) => !call.startsWith("npm install")),
+        ).toEqual([])
+        for (const folder of folders)
+          expect(result.output).toMatch(
+            new RegExp(`(not an absolute path|these browsers): \\S*${folder}`),
+          )
+      })
+    },
+  )
 
   // ps5-mqtt pins Yarn 4.16.0 and carries no release of its own; Volta's one default Yarn (4.19.0) wanted to
   // rewrite its lockfile.

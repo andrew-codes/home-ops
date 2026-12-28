@@ -51,22 +51,12 @@ infinitary_app: /Applications/Infinitary.app
 crew_tools_shell: /bin/zsh
 crew_tools_check_seconds: 120
 corepack_version: 0.37.0
-# The cache folder that Corepack, Cypress and Playwright each find by their own rules in the login shell. A tool's
-# check and its install start with the same line, so they use one folder. A relative folder is another one in each
-# project, so both refuse it.
-absolute_cache: >-
-  case "$cache" in /*) ;; *)
-  echo "The login shell names a cache folder that is not an absolute path: $cache" >&2; false ;; esac
+# The cache folder that Corepack finds in the login shell, by its own rules. The check and the install start with the
+# same line, so they use one folder. A relative folder is another one in each project, so both refuse it.
 corepack_cache: >-
   base="${XDG_CACHE_HOME-${LOCALAPPDATA-$HOME/.cache}}"; cache="${COREPACK_HOME-${base:+$base/}node/corepack}";
-  {{ absolute_cache }} && export COREPACK_HOME="$cache"
-cypress_cache: >-
-  cache="${CYPRESS_CACHE_FOLDER:-$HOME/Library/Caches/Cypress}";
-  case "$cache" in "~" | "~/"*) cache="$HOME${cache#?}" ;; esac;
-  {{ absolute_cache }} && export CYPRESS_CACHE_FOLDER="$cache"
-# 0 is Playwright's word for a folder beside its own code.
-playwright_cache: >-
-  cache="${PLAYWRIGHT_BROWSERS_PATH:-0}"; [ "$cache" = 0 ] || {{ absolute_cache }}
+  case "$cache" in /*) export COREPACK_HOME="$cache" ;; *)
+  echo "The login shell names a cache folder that is not an absolute path: $cache" >&2; false ;; esac
 # Corepack makes a folder in its cache before it finds that its network is off, and leaves it there. The Yarn and
 # pnpm checks give it a cache in their own folder that links to the releases of the real one.
 corepack_read_only: >-
@@ -77,10 +67,24 @@ corepack_read_only: >-
 # moves on fetches its new version into the same cache, so an older version here breaks nothing.
 cypress_version: 16.1.0
 playwright_version: 1.62.1
-# Playwright's own command stays in a folder of this deploy. npm can clear a copy that npx fetched, and then
-# Playwright deletes the browsers that copy installed.
+# Cypress's and Playwright's own commands stay in folders of this deploy. npm can clear a copy that npx fetched, and
+# then Playwright deletes the browsers that copy installed.
+cypress_folder: $HOME/.local/share/mac-mini/cypress
+cypress_command: '"{{ cypress_folder }}/node_modules/.bin/cypress"'
 playwright_folder: $HOME/.local/share/mac-mini/playwright
 playwright_command: '"{{ playwright_folder }}/node_modules/.bin/playwright"'
+# Each command itself says where the login shell's settings put its browsers. A folder that changes with the place the
+# command runs, or that lies in the command's own package, is another one in each project, so the check and the
+# install stop there.
+shared_browsers: >-
+  folder="$(browsers_at)" &&
+  { { [ "$folder" = "$(cd && browsers_at)" ] && [ "${folder#*/node_modules/}" = "$folder" ]; } ||
+  { echo "The login shell's settings give each project its own folder for these browsers: $folder" >&2; false; }; }
+cypress_browsers: >-
+  { browsers_at() { {{ cypress_command }} cache path; }; {{ shared_browsers }}; }
+playwright_browsers: >-
+  { browsers_at() { {{ playwright_command }} install --dry-run ffmpeg | sed -n 's/^ *Install location: *//p'; };
+  {{ shared_browsers }}; }
 crew_tools:
   - name: Corepack {{ corepack_version }} answers
     check: corepack --version | grep -Fx {{ corepack_version }}
@@ -115,27 +119,28 @@ crew_tools:
       {{ devtools_homebrew }} install --formula goimports
   - name: Cypress {{ cypress_version }}'s browser starts
     check: >-
-      {{ cypress_cache }} &&
-      "$cache/{{ cypress_version }}/Cypress.app/Contents/MacOS/Cypress"
+      {{ cypress_browsers }} &&
+      "$folder/{{ cypress_version }}/Cypress.app/Contents/MacOS/Cypress"
       --smoke-test --ping=417 | grep -Fx 417
     install: >-
-      {{ cypress_cache }} &&
-      npx --yes --ignore-scripts -- cypress@{{ cypress_version }} install
+      npm install --prefix "{{ cypress_folder }}" --ignore-scripts --no-audit --no-fund
+      cypress@{{ cypress_version }} &&
+      {{ cypress_browsers }} &&
+      {{ cypress_command }} install
   # Not Firefox: Playwright {{ playwright_version }}'s build never answers on macOS 27.3. Chromium brings its
   # headless build and the FFmpeg that records a page.
   - name: Playwright {{ playwright_version }}'s Chromium and WebKit draw a page, and its FFmpeg starts
     check: >-
-      { {{ playwright_cache }}; } &&
       {{ playwright_command }} --version | grep -Fx 'Version {{ playwright_version }}' &&
+      {{ playwright_browsers }} &&
       {{ playwright_command }} screenshot --browser chromium about:blank chromium.png &&
       {{ playwright_command }} screenshot --browser webkit about:blank webkit.png &&
       test -s chromium.png && test -s webkit.png &&
-      "$({{ playwright_command }} install --dry-run ffmpeg |
-      sed -n 's/^ *Install location: *//p')/ffmpeg-mac" -version
+      "$folder/ffmpeg-mac" -version
     install: >-
-      { {{ playwright_cache }}; } &&
       npm install --prefix "{{ playwright_folder }}" --ignore-scripts --no-audit --no-fund
       playwright@{{ playwright_version }} &&
+      {{ playwright_browsers }} &&
       {{ playwright_command }} install chromium webkit
   # devtools installs Docker Desktop and the part's own tasks load and start it, so the last two have no install
   # command here.

@@ -14,7 +14,7 @@ if [ "${1:-}" = setup ]; then
   mkdir -p "$root/state" "$root/home/.local/bin" "$root/home/.volta/bin" \
     "$root/home/Library/LaunchAgents" "$root/bin"
   touch "$root/state/calls"
-  for program in brew docker launchctl npm npx; do ln -s "$self" "$root/bin/$program"; done
+  for program in brew docker launchctl npm; do ln -s "$self" "$root/bin/$program"; done
   # A login shell: nothing of the caller's environment, and then what the admin's own profile sets.
   cat > "$root/shell" <<SHELL
 #!/bin/bash
@@ -53,6 +53,14 @@ release() {
   echo "$version"
 }
 
+# Cypress 16.1.0 and Playwright 1.62.1 look for their browsers by these rules, a relative folder from where they run.
+own="${HOME:-}/.local/share/mac-mini"
+cypress_cache="${CYPRESS_CACHE_FOLDER-${npm_config_cypress_cache_folder-}}"
+cypress_cache="${cypress_cache/#\~\//$HOME/}"
+case "$cypress_cache" in "") cypress_cache="${HOME:-}/Library/Caches/Cypress" ;; /*) ;; *) cypress_cache="$PWD/$cypress_cache" ;; esac
+browsers="${PLAYWRIGHT_BROWSERS_PATH-${npm_config_playwright_browsers_path-}}"
+case "$browsers" in "") browsers="$S/browsers" ;; 0) browsers="$own/playwright/node_modules/playwright-core/.local-browsers" ;; /*) ;; *) browsers="$PWD/$browsers" ;; esac
+
 case "$name $*" in
   "npm install --global --ignore-scripts corepack@"*)
     record "$*"
@@ -71,26 +79,29 @@ case "$name $*" in
     record "$*"
     [ -e "$S/brew-does-nothing" ] || ln -sf "$0" "$HOME/../bin/goimports" ;;
   "goimports ") sed 's/^package a$/package a\n\nimport "fmt"/' ;;
-  "npx --yes --ignore-scripts -- cypress@"*" install")
+  "npm install --prefix $own/cypress --ignore-scripts --no-audit --no-fund cypress@"*)
+    record install "$7"
+    echo "${7#cypress@}" > "$S/cypress"
+    mkdir -p "$3/node_modules/.bin" && ln -sf "$0" "$3/node_modules/.bin/cypress" ;;
+  "cypress cache path") echo "$cypress_cache" ;;
+  "cypress install")
     record "$*"
-    version="${4#cypress@}"
-    cache="${CYPRESS_CACHE_FOLDER:-$HOME/Library/Caches/Cypress}"
-    app="${cache/#\~\//$HOME/}/$version/Cypress.app/Contents/MacOS"
+    app="$cypress_cache/$(cat "$S/cypress")/Cypress.app/Contents/MacOS"
     mkdir -p "$app" && ln -sf "$0" "$app/Cypress" ;;
   "Cypress --smoke-test --ping="*) echo "${2#--ping=}" ;;
-  "npm install --prefix $HOME/.local/share/mac-mini/playwright --ignore-scripts --no-audit --no-fund playwright@"*)
+  "npm install --prefix $own/playwright --ignore-scripts --no-audit --no-fund playwright@"*)
     record install "$7"
     echo "${7#playwright@}" > "$S/playwright"
     mkdir -p "$3/node_modules/.bin" && ln -sf "$0" "$3/node_modules/.bin/playwright" ;;
   "playwright --version") echo "Version $(cat "$S/playwright")" ;;
   "playwright install chromium webkit")
     record "$*"
-    mkdir -p "$S/browsers/ffmpeg-1011" && touch "$S/browsers/chromium" "$S/browsers/webkit"
-    ln -sf "$0" "$S/browsers/ffmpeg-1011/ffmpeg-mac" ;;
-  "playwright screenshot --browser "*" about:blank "*) [ -e "$S/browsers/$3" ] && echo picture > "$5" ;;
+    mkdir -p "$browsers/ffmpeg-1011" && touch "$browsers/chromium" "$browsers/webkit"
+    ln -sf "$0" "$browsers/ffmpeg-1011/ffmpeg-mac" ;;
+  "playwright screenshot --browser "*" about:blank "*) [ -e "$browsers/$3" ] && echo picture > "$5" ;;
   # The lines Playwright 1.62.1 prints.
   "playwright install --dry-run ffmpeg")
-    printf 'FFmpeg (playwright ffmpeg v1011)\n  Install location:    %s\n  Download url:        https://cdn.playwright.dev/ffmpeg-mac-arm64.zip\n\n' "$S/browsers/ffmpeg-1011" ;;
+    printf 'FFmpeg (playwright ffmpeg v1011)\n  Install location:    %s\n  Download url:        https://cdn.playwright.dev/ffmpeg-mac-arm64.zip\n\n' "$browsers/ffmpeg-1011" ;;
   "ffmpeg-mac -version") echo "ffmpeg version n7.0.1" ;;
   # Another engine is selected and answers. Only Docker Desktop's own socket tells whether it runs.
   "docker info") printf 'Server:\n Server Version: 28.0.0\n Name: another-engine\n' ;;
