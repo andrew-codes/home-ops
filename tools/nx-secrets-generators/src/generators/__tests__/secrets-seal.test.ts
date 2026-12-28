@@ -4,9 +4,11 @@ import { createPublicKey, generateKeyPairSync } from "node:crypto"
 import { Tree } from "@nx/devkit"
 import { createTreeWithEmptyWorkspace } from "@nx/devkit/testing"
 import { uniq } from "lodash"
+import { FsTree } from "nx/src/generators/tree"
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -142,7 +144,7 @@ const hasBinary = (name: string) => spawnSync("which", [name]).status === 0
 // Puts a kubeseal stand-in that runs this shell script first on PATH for each
 // test of the enclosing describe. A kubeseal failure stops the whole run, so a
 // test that must reach a later secret cannot depend on whether kubeseal is
-// installed: CI has none.
+// installed.
 const useKubesealStandIn = (script: string) => {
   let bin: string
   let oldPath: string | undefined
@@ -315,61 +317,58 @@ ${fakeSealedSecret}`)
   })
 })
 
-// Intent: an unusable list stops only a seal of one named Secret, which the
-// naming-one-Secret tests own. A seal of every Secret still writes each sealed file, and
-// a dedicated directory's list it cannot add to is logged and left as it was,
-// so one directory's list keeps no other Secret from being sealed.
-describe("secrets-seal generator sealing every Secret with a dedicated directory's list it cannot add to", () => {
+// Intent (a bug fix): a seal of every Secret that cannot list a sealed file in
+// its directory's kustomization.yaml, or that hits an error no code path names,
+// must fail. Flux never applies a sealed file that no kustomization.yaml lists,
+// so a run that exits 0 would read as sealed when it was not. The
+// naming-one-Secret tests own the same rule for a seal of one Secret.
+describe("secrets-seal generator sealing every Secret when one cannot be written or listed", () => {
   useKubesealStandIn(`cat >/dev/null\n${fakeSealedSecret}`)
-  let consoleError: jest.SpyInstance
-  beforeEach(() => {
-    consoleError = jest
-      .spyOn(console, "error")
-      .mockImplementation(() => undefined)
-  })
-  afterEach(() => consoleError.mockRestore())
 
   const env = "production"
-  const targetList = `infrastructure/${env}/tailscale-operator/kustomization.yaml`
-  const targetSealed = `infrastructure/${env}/tailscale-operator/tailscale-operator-oauth-sealed.yaml`
+  const directory = `infrastructure/${env}/tailscale-operator`
+  const list = `${directory}/kustomization.yaml`
 
-  test.each([
-    {
-      state: "missing",
-      list: undefined,
-      message: `${targetList} does not exist, so tailscale-operator-oauth-sealed.yaml cannot be added to it.`,
-    },
-    {
-      state: "with no resources key",
-      list: "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n",
-      message: `${targetList} has no resources list.`,
-    },
-  ])(
-    "writes the tailscale-operator-oauth seal with the tailscale list $state, logs the list's error and leaves the list as it was.",
-    async ({ list, message }) => {
-      const tree = createTreeWithEmptyWorkspace()
-      writeIssuersKustomization(tree, env)
-      if (list === undefined) {
-        tree.delete(targetList)
-      } else {
-        tree.write(targetList, list)
-      }
-      tree.write(targetSealed, "the earlier tailscale-operator-oauth seal\n")
+  test("fails and names the list when the directory has none.", async () => {
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, env)
 
-      await secretsSealGenerator(tree, { env })
+    await expect(secretsSealGenerator(tree, { env })).rejects.toThrow(
+      `${list} does not exist, so tailscale-operator-oauth-sealed.yaml cannot be added to it.`,
+    )
+  })
 
-      expect(tree.read(targetSealed)?.toString()).toBe(
-        "apiVersion: bitnami.com/v1alpha1\nkind: SealedSecret\n",
+  test("fails and names the list when it has no resources key.", async () => {
+    const tree = createTreeWithEmptyWorkspace()
+    writeIssuersKustomization(tree, env)
+    tree.write(
+      list,
+      "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n",
+    )
+
+    await expect(secretsSealGenerator(tree, { env })).rejects.toThrow(
+      `${list} has no resources list.`,
+    )
+  })
+
+  test("fails with the file system's error when the sealed file's path is a directory.", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "seal-tree-"))
+    try {
+      mkdirSync(
+        path.join(root, directory, "tailscale-operator-oauth-sealed.yaml"),
+        { recursive: true },
       )
-      expect(tree.read(targetList)?.toString()).toBe(list)
-      expect(consoleError.mock.calls).toEqual([
-        [
-          "Error creating secret for tailscale-operator-oauth:",
-          new Error(message),
-        ],
-      ])
-    },
-  )
+      const tree = new FsTree(root, false)
+      writeIssuersKustomization(tree, env)
+      tree.write(list, "resources:\n  - ../../base/tailscale-operator\n")
+
+      await expect(secretsSealGenerator(tree, { env })).rejects.toThrow(
+        "EISDIR",
+      )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
 
 // Intent: a regcred missing its server, username or password is refused, as
@@ -746,18 +745,6 @@ describe("cleanGithubAppPrivateKey with a key whose line breaks 1Password change
 const describeWithBinaries = hasBinary("kubeseal") ? describe : describe.skip
 
 describeWithBinaries("secrets-seal generator without a kubeconfig", () => {
-  let consoleError: jest.SpyInstance
-
-  beforeEach(() => {
-    consoleError = jest
-      .spyOn(console, "error")
-      .mockImplementation(() => undefined)
-  })
-
-  afterEach(() => {
-    consoleError.mockRestore()
-  })
-
   test.each(["production"])(
     "seals every secret into the default namespace for %s.",
     async (env) => {
@@ -769,7 +756,6 @@ describeWithBinaries("secrets-seal generator without a kubeconfig", () => {
       writeIssuersKustomization(tree, env)
       await secretsSealGenerator(tree, { env })
 
-      expect(consoleError).not.toHaveBeenCalled()
       for (const secret of ["dummy-app", "regcred"]) {
         const sealed = tree
           .read(`infrastructure/${env}/secrets/${secret}-sealed.yaml`)
@@ -802,7 +788,6 @@ resources:
     // A second run must not list the sealed file twice.
     await secretsSealGenerator(tree, { env })
 
-    expect(consoleError).not.toHaveBeenCalled()
     const sealed = tree
       .read(
         `infrastructure/${env}/tailscale-operator/tailscale-operator-oauth-sealed.yaml`,
@@ -844,7 +829,6 @@ resources:
     )
     await secretsSealGenerator(tree, { env })
 
-    expect(consoleError).not.toHaveBeenCalled()
     const sealed = tree
       .read(
         `infrastructure/${env}/cert-manager-issuers/cloudflare-dns-sealed.yaml`,
@@ -873,7 +857,6 @@ resources:
     )
     await secretsSealGenerator(tree, { env })
 
-    expect(consoleError).not.toHaveBeenCalled()
     const sealed = tree
       .read(`infrastructure/${env}/truenas-csi/truenas-sealed.yaml`)
       ?.toString()
@@ -899,7 +882,6 @@ resources:
     )
     await secretsSealGenerator(tree, { env })
 
-    expect(consoleError).not.toHaveBeenCalled()
     const sealed = tree
       .read(`infrastructure/${env}/velero/velero-sealed.yaml`)
       ?.toString()

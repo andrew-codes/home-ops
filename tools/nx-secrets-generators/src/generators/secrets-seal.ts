@@ -51,14 +51,6 @@ const SECRET_TARGETS: Record<string, { namespace: string; directory: string }> =
 // and never the value, because most values are secrets.
 export class SecretValueError extends Error {}
 
-// Thrown when kubeseal cannot seal a secret. It stops the run instead of
-// skipping the secret: a run that skipped it and exited 0 would keep the old
-// sealed file while the vault holds the new value, and a script calling the
-// generator would carry on as if the new value were sealed. Nx writes no file
-// when a generator throws, which the message relies on when it says no file
-// changed.
-class SealError extends Error {}
-
 // The Velero fields that end up in a config file or a Helm value, where
 // whitespace is always wrong. A value pasted into 1Password often carries a
 // stray newline at either end, which silently shifts every later line of the
@@ -269,6 +261,8 @@ const secretManifest = (
 // process's arguments, where any user of the machine could read it.
 // What kubeseal writes to stderr is withheld, because it can repeat the values
 // it was handed. Only its stdout, the sealed Secret, is kept.
+// Nx writes no file when a generator throws, which the error relies on when it
+// says no file changed.
 const seal = (
   name: string,
   sealedPath: string,
@@ -284,7 +278,7 @@ const seal = (
     const reason =
       (result.error as NodeJS.ErrnoException | undefined)?.code ??
       `exit status ${result.status}`
-    throw new SealError(
+    throw new Error(
       `kubeseal could not seal ${name}: ${reason}\n${sealedPath} was not updated, and the generator stopped without changing any file.`,
     )
   }
@@ -353,8 +347,8 @@ export async function secretsSealGenerator(
   env.ENV = options.env
   const onlySecret =
     options.target === "trivy-regcred" ? "regcred" : options.secret
-  // CI seals only the App, into its own directory. Like a run of one Secret it
-  // has nothing else to carry on with, and it has no shared secrets list.
+  // CI seals only the App, into its own directory, and has no shared secrets
+  // list.
   const sealsOne = onlySecret !== undefined || options.env === "ci"
 
   let secrets: Record<string, Record<string, string>> = {}
@@ -375,6 +369,10 @@ export async function secretsSealGenerator(
 
   const infrastructureDir = `./infrastructure/${options.env}`
   const secretsDir = path.join(infrastructureDir, DEFAULT_DIRECTORY)
+  // Nothing in this loop catches an error, so any error stops the run before nx
+  // writes a file. A run that went on and exited 0 would leave a sealed file
+  // that holds an old value or that no kustomization.yaml lists, while a person
+  // or a script calling the generator takes every value as sealed.
   for (const [k8sName, kv] of Object.entries(secrets)) {
     const trivyTarget = {
       namespace: "trivy-system",
@@ -387,76 +385,62 @@ export async function secretsSealGenerator(
           ? [targetOf(k8sName), trivyTarget]
           : [targetOf(k8sName)]
     for (const { namespace, directory } of targets) {
-      try {
-        if (isEmpty(Object.keys(kv))) {
-          console.debug(`No values found for ${k8sName}`)
-          continue
-        }
+      if (isEmpty(Object.keys(kv))) {
+        console.debug(`No values found for ${k8sName}`)
+        continue
+      }
 
-        let manifest: object
-        if (k8sName === "regcred") {
-          manifest = secretManifest(
-            k8sName,
-            namespace,
-            { ".dockerconfigjson": dockerConfig(kv) },
-            "kubernetes.io/dockerconfigjson",
-          )
-        } else {
-          const secretValues =
-            k8sName === "velero"
-              ? withVeleroCloudCredentials(kv, onlySecret === undefined)
-              : k8sName === ARC_APP_SECRET
-                ? githubAppValues(kv)
-                : kv
-          manifest = secretManifest(
-            k8sName,
-            namespace,
-            Object.fromEntries(
-              Object.entries(secretValues).map(([k, v]) => [
-                k,
-                v.replace(/\\n/g, "\n"),
-              ]),
-            ),
-          )
-        }
-
-        const sealedPath = path.join(
-          infrastructureDir,
-          directory,
-          `${k8sName}-sealed.yaml`,
-        )
-        const sealedSecret = seal(
+      let manifest: object
+      if (k8sName === "regcred") {
+        manifest = secretManifest(
           k8sName,
-          sealedPath,
-          manifest,
-          path.join(
-            __dirname,
-            `../../../../resources/sealed-secrets/keys/${options.env}.pub`,
+          namespace,
+          { ".dockerconfigjson": dockerConfig(kv) },
+          "kubernetes.io/dockerconfigjson",
+        )
+      } else {
+        const secretValues =
+          k8sName === "velero"
+            ? withVeleroCloudCredentials(kv, onlySecret === undefined)
+            : k8sName === ARC_APP_SECRET
+              ? githubAppValues(kv)
+              : kv
+        manifest = secretManifest(
+          k8sName,
+          namespace,
+          Object.fromEntries(
+            Object.entries(secretValues).map(([k, v]) => [
+              k,
+              v.replace(/\\n/g, "\n"),
+            ]),
           ),
         )
+      }
 
-        tree.write(sealedPath, sealedSecret)
-        // A full run rewrites the shared directory's list below. A run of one
-        // Secret must keep the other entries, so it only adds its own.
-        if (directory !== DEFAULT_DIRECTORY || sealsOne) {
-          addKustomizationResource(
-            tree,
-            path.join(infrastructureDir, directory, "kustomization.yaml"),
-            `${k8sName}-sealed.yaml`,
-          )
-        }
-      } catch (error) {
-        // A run of one Secret has nothing else to carry on with, and exiting 0
-        // would read as sealed.
-        if (
-          k8sName === "regcred" ||
-          sealsOne ||
-          error instanceof SecretValueError ||
-          error instanceof SealError
-        ) {
-          throw error
-        }
-        console.error(`Error creating secret for ${k8sName}:`, error)
+      const sealedPath = path.join(
+        infrastructureDir,
+        directory,
+        `${k8sName}-sealed.yaml`,
+      )
+      const sealedSecret = seal(
+        k8sName,
+        sealedPath,
+        manifest,
+        path.join(
+          __dirname,
+          `../../../../resources/sealed-secrets/keys/${options.env}.pub`,
+        ),
+      )
+
+      tree.write(sealedPath, sealedSecret)
+      // A full run rewrites the shared directory's list below. A run of one
+      // Secret must keep the other entries, so it only adds its own.
+      if (directory !== DEFAULT_DIRECTORY || sealsOne) {
+        addKustomizationResource(
+          tree,
+          path.join(infrastructureDir, directory, "kustomization.yaml"),
+          `${k8sName}-sealed.yaml`,
+        )
       }
     }
   }
