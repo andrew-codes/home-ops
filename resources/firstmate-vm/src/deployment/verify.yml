@@ -272,6 +272,26 @@
       failed_when: false
       check_mode: false
 
+    - name: Look for the PATH that deploy gives Infinitary's boot service
+      ansible.builtin.stat:
+        path: "{{ infinitary_path_dropin }}"
+      register: infinitary_path_stat
+      check_mode: false
+
+    # The start time stands in for the PATH of the running process: Chromium clears the
+    # environment that Linux keeps for Infinitary's process, so /proc does not show it.
+    - name: Ask the admin's user manager what it starts Infinitary with, and when it last did
+      ansible.builtin.command: "systemctl --user show --timestamp=unix --property={{ item }} --value {{ infinitary_service }}"
+      loop:
+        - NeedDaemonReload
+        - Environment
+        - ExecMainStartTimestamp
+      register: infinitary_path_state
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
     - name: Read the nightly Infinitary update's installed files
       ansible.builtin.slurp:
         src: "{{ item.path }}"
@@ -760,6 +780,15 @@
                  infinitary_boot_files.results[2].stat.inode | default(0) == infinitary_boot_files.results[0].stat.inode | default(-1) and
                  (infinitary_service_checks.results[0].stdout | default('') | trim) == 'enabled' and
                  (infinitary_service_checks.results[1].stdout | default('') | trim) == 'active' }}
+          - name: systemd starts Infinitary with the crew's tool folders, the Nix profile among them, on its PATH
+            ok: >-
+              {{ (infinitary_path_state.results[0].stdout | default('') | trim) == 'no' and
+                 ('PATH=' ~ infinitary_path) in (infinitary_path_state.results[1].stdout | default('')).split() }}
+          - name: "the running Infinitary started after deploy set that PATH (if not, restart {{ infinitary_service }} once)"
+            ok: >-
+              {{ infinitary_path_stat.stat.exists and
+                 (infinitary_path_state.results[2].stdout | default('') | trim | regex_replace('^@', '') | int) >=
+                 (infinitary_path_stat.stat.mtime | default(0) | int) }}
           - name: xrdp keeps disconnected sessions running (a disconnect must not end work in the desktop)
             ok: "{{ (sesman_kill_values | last | default('false')) in ['false', '0', 'no'] }}"
           - name: xrdp reattaches a reconnect to the user's session whatever the window size or address (Policy=Default)

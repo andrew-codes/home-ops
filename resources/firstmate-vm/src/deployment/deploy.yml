@@ -55,6 +55,10 @@
     - name: Infinitary
       ansible.builtin.import_tasks: tasks/infinitary.yml
 
+    # Before the boot tasks, so that on a new guest the first start already has the PATH.
+    - name: Give Infinitary the crew's tool folders
+      ansible.builtin.import_tasks: tasks/infinitary-path.yml
+
     - name: Log in and start Infinitary at boot
       ansible.builtin.import_tasks: tasks/autologin-boot.yml
 

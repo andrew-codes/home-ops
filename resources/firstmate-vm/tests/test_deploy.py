@@ -73,6 +73,7 @@ class DeployTaskTests(unittest.TestCase):
             "Keep the Grafana token in the Default keyring",
             "Download the Infinitary package",
             "Install the Infinitary package",
+            "Start Infinitary with the crew's tool folders on its PATH",
             "Log the admin user into XFCE at every boot",
             "Keep the admin user's services running without a login",
             "Make Infinitary start at boot",
@@ -413,6 +414,82 @@ class AutologinBootTaskTests(TaskFileTests):
         calls = self.run_tasks()
         self.assertEqual(self.dropin.read_text(), before)
         self.assertEqual([c for c in calls if c.startswith("infinitary")], ["infinitary start-at-boot"])
+
+
+# Answers as systemd 255 does: it starts the service with what the last daemon-reload read, and
+# asks for a new one when a drop-in it knows changed, but not when the drop-in is new.
+USER_SYSTEMCTL = """#!/bin/sh
+echo "systemctl $*" >> "$STUB_LOG"
+service=com.getinfinitary.infinitary.run.service
+read=$STUB_LOG.read
+case $* in
+  "--user daemon-reload") cp "$STUB_DROPIN" "$read" ;;
+  "--user show --property=NeedDaemonReload --value $service")
+    [ -e "$read" ] && ! cmp -s "$STUB_DROPIN" "$read" && echo yes || echo no ;;
+  "--user show --property=Environment --value $service")
+    [ -e "$read" ] && sed -n 's/^Environment="\\(.*\\)"$/\\1/p' "$read" || echo ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+class InfinitaryPathTaskTests(TaskFileTests):
+    """HOO-1168: crew shells find the Nix profile, and so ansible-playbook, after every start of Infinitary."""
+
+    tasks = "infinitary-path.yml"
+    stand_ins = {"systemctl": USER_SYSTEMCTL, "infinitary": STUB}
+
+    def setUp(self):
+        super().setUp()
+        self.dropin = self.root / "user" / "com.getinfinitary.infinitary.run.service.d" / "firstmate-path.conf"
+        self.env["STUB_DROPIN"] = str(self.dropin)
+
+    def variables(self):
+        me = pwd.getpwuid(os.getuid()).pw_name
+        return {
+            "admin_username": me,
+            "admin_group": grp.getgrgid(os.getgid()).gr_name,
+            "admin_home": "/home/dev",
+            "infinitary_user_unit": str(self.root / "user" / "com.getinfinitary.infinitary.run.service"),
+        }
+
+    def changes(self, calls):
+        return [call for call in calls if " show " not in call]
+
+    def test_the_service_starts_with_the_nix_profile_before_the_system_folders(self):
+        self.run_tasks()
+        lines = [line for line in self.dropin.read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual(
+            lines,
+            [
+                "[Service]",
+                'Environment="PATH=/home/dev/.nix-profile/bin:/nix/var/nix/profiles/default/bin:'
+                "/home/dev/.local/bin:/home/dev/.volta/bin:/home/dev/go/bin:"
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:"
+                '/usr/games:/usr/local/games:/snap/bin"',
+            ],
+        )
+
+    def test_systemd_reads_it_and_the_running_infinitary_is_left_alone(self):
+        # A restart would stop the first mate and every crewmate.
+        self.assertEqual(self.changes(self.run_tasks()), ["systemctl --user daemon-reload"])
+
+    def test_a_second_run_changes_nothing(self):
+        self.run_tasks()
+        self.log.write_text("")
+        self.assertEqual(self.changes(self.run_tasks()), [])
+        self.assertRegex(self.output, r"changed=0\b")
+
+    def test_the_next_deploy_finishes_one_that_stopped_before_systemd_read_it(self):
+        self.run_tasks()
+        read = pathlib.Path(f"{self.log}.read")
+        older = read.read_text().replace("Do not edit by hand.", "Do not edit.")
+        for name, leave in (("a new drop-in", read.unlink), ("a changed comment", lambda: read.write_text(older))):
+            with self.subTest(name):
+                leave()
+                self.log.write_text("")
+                self.assertEqual(self.changes(self.run_tasks()), ["systemctl --user daemon-reload"])
 
 
 # Remembers which units were enabled and started, so a second run finds them so.

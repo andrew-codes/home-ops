@@ -1,0 +1,49 @@
+---
+# The folders Infinitary's crew finds its tools in, among them the Nix profile with
+# ansible-playbook. When Infinitary starts, it asks the admin's interactive shell for its
+# PATH and waits 3 seconds. On a busy machine zsh needs longer. Infinitary then asks a login
+# shell that is not interactive, and on Ubuntu that shell does not read /etc/zsh/zshrc, where
+# the Nix installer adds its folders. Infinitary keeps the answer until it stops. Both shells
+# start from the PATH of Infinitary's own service, so the folders are set there.
+#
+# A drop-in, because `infinitary start-at-boot` writes the unit itself. Kept in its own file so
+# the tests can run exactly these tasks against stand-ins (tests/test_deploy.py).
+- name: Make the folder for additions to Infinitary's user service
+  ansible.builtin.file:
+    path: "{{ infinitary_path_dropin | dirname }}"
+    state: directory
+    owner: "{{ admin_username }}"
+    group: "{{ admin_group }}"
+
+- name: Start Infinitary with the crew's tool folders on its PATH
+  ansible.builtin.copy:
+    content: |
+      # Managed by the firstmate-vm deploy (src/deployment/tasks/infinitary-path.yml). Do not edit by hand.
+      [Service]
+      Environment="PATH={{ infinitary_path }}"
+    dest: "{{ infinitary_path_dropin }}"
+    owner: "{{ admin_username }}"
+    group: "{{ admin_group }}"
+    mode: "0644"
+
+# Asked on every run rather than only after a change, so a deploy that stopped before the
+# reload is finished by the next one. Both questions are needed: systemd 255 answers
+# NeedDaemonReload=no for a drop-in in a folder that is new since it last read its units.
+- name: Ask the admin's user manager what it starts Infinitary with
+  ansible.builtin.command: "systemctl --user show --property={{ item }} --value {{ infinitary_service }}"
+  loop:
+    - NeedDaemonReload
+    - Environment
+  register: infinitary_path_state
+  become: false
+  changed_when: false
+  check_mode: false
+
+# Reading the drop-in restarts nothing. Never restart Infinitary from here: that would stop
+# the first mate and every crewmate. It takes the PATH the next time it starts.
+- name: Have the admin's user manager read the drop-in
+  ansible.builtin.command: systemctl --user daemon-reload
+  become: false
+  when: >-
+    infinitary_path_state.results[0].stdout | trim == 'yes' or
+    ('PATH=' ~ infinitary_path) not in infinitary_path_state.results[1].stdout.split()

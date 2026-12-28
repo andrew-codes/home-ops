@@ -140,6 +140,9 @@ GIT_IDENTITY = {
     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
 }
+INFINITARY_PATH = re.search(r'(?m)^infinitary_path: "(.+)"$', VARS_FILE).group(1).replace("{{ admin_home }}", "/home/dev")
+INFINITARY_STARTED = 1798424662
+SHOW_SERVICE = "systemctl --user show --timestamp=unix --property={} --value com.getinfinitary.infinitary.run.service"
 HEALTHY = {
     "systemctl is-active qemu-guest-agent": {"stdout": "active\n"},
     "systemctl is-active lightdm": {"stdout": "active\n"},
@@ -182,6 +185,11 @@ HEALTHY = {
     "run-parts --list": {"stdout": XSESSION_ORDER},
     "systemctl --user is-enabled com.getinfinitary.infinitary.run.service": {"stdout": "enabled\n"},
     "systemctl --user is-active com.getinfinitary.infinitary.run.service": {"stdout": "active\n"},
+    SHOW_SERVICE.format("NeedDaemonReload"): {"stdout": "no\n"},
+    SHOW_SERVICE.format("Environment"): {
+        "stdout": f"INFINITARY_RUN_AGENT=com.getinfinitary.infinitary.run PATH={INFINITARY_PATH}\n"
+    },
+    SHOW_SERVICE.format("ExecMainStartTimestamp"): {"stdout": f"@{INFINITARY_STARTED}\n"},
     "loginctl list-sessions": {"stdout": "c1 1000 dev seat0 tty7\n2 1000 dev - -\n"},
     "loginctl show-session c1": {"stdout": "lightdm-autologin\n"},
     "dpkg-query --show --showformat=${Status} cifs-utils": {"stdout": "install ok installed"},
@@ -281,6 +289,10 @@ class VerifyTests(unittest.TestCase):
         self.unit.write_text("[Service]\n")
         self.unit_link = self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service"
         self.unit_link.symlink_to(self.unit)
+        self.path_dropin = self.unit_dir / "com.getinfinitary.infinitary.run.service.d" / "firstmate-path.conf"
+        self.path_dropin.parent.mkdir()
+        self.path_dropin.write_text(f'[Service]\nEnvironment="PATH={INFINITARY_PATH}"\n')
+        os.utime(self.path_dropin, (INFINITARY_STARTED - 60, INFINITARY_STARTED - 60))
         self.update = self.root / "infinitary-update"
         self.update.mkdir()
         for name in ("infinitary-update", "infinitary-update-needrestart.conf", "infinitary-update.timer"):
@@ -913,6 +925,18 @@ class VerifyTests(unittest.TestCase):
     def test_reports_infinitarys_user_service_not_running(self):
         self.answers[SERVICE_ACTIVE] = {"stdout": "inactive\n", "rc": 3}
         self.only_failure("user service")
+
+    # Intent of the next two: HOO-1168, crew shells find the Nix profile after every start of Infinitary.
+    def test_reports_a_service_that_systemd_starts_without_the_crews_tool_folders(self):
+        without = {"stdout": "INFINITARY_RUN_AGENT=com.getinfinitary.infinitary.run\n"}
+        for prop, answer in (("Environment", without), ("NeedDaemonReload", {"stdout": "yes\n"})):
+            with self.subTest(prop):
+                self.answers = {**HEALTHY, SHOW_SERVICE.format(prop): answer}
+                self.only_failure("systemd starts Infinitary with the crew's tool folders")
+
+    def test_reports_a_running_infinitary_that_started_before_deploy_set_the_path(self):
+        os.utime(self.path_dropin, (INFINITARY_STARTED + 60, INFINITARY_STARTED + 60))
+        self.only_failure("restart com.getinfinitary.infinitary.run.service once")
 
     # The nightly Infinitary update has to be shown broken here, or a night that never
     # updates would pass verify ("Make a failed or missed update visible").
