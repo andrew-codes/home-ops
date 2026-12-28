@@ -7,6 +7,8 @@
 #
 # Needs bash, awk and yq. Prints PASS or FAIL per case, exits 1 on any FAIL.
 set -uo pipefail
+# The suite is offline: an inherited TRUENAS_SSH would send the preflight cases to a real NAS.
+unset TRUENAS_SSH
 TESTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MIG="$(cd "$TESTS/.." && pwd)"
 export REPO_ROOT="${REPO_ROOT:-$(cd "$MIG/../../../.." && pwd)}"
@@ -291,6 +293,7 @@ cat >"$WORK/nas-bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$NAS_LOG.kubectl"
 case "$*" in
+  *nfs-provisioner* | *"get sc nfs"*) echo 'Error from server (NotFound)' >&2; exit 1 ;;
   *volumeName*) echo pvc-canary ;;
   *"cat /data/from-writer"*) echo hello ;;
   *"stat -c"*) echo 0 ;;
@@ -341,6 +344,10 @@ documented "the driver README" "$CSI/README.md"
 documented "nfs-canary.sh --help" "$WORK/canary.help"
 documented "the migration README" "$MIG/README.md"
 documented "preflight.sh --help" "$WORK/preflight.help"
+
+# A healthy cluster after the helper's removal: the shared kubectl stand-in answers NotFound for the nfs-provisioner
+# Kustomization and the nfs StorageClass, so a preflight that still asked for either would fail here.
+t "the cluster-wide preflight passes without the helper's Kustomization and nfs class" bash -c "KUBECTL='$WORK/nas-bin/kubectl' MIGRATE_STATE_DIR='$WORK/state' '$MIG/preflight.sh' >'$WORK/gone.out' 2>&1 && grep -q '^PASS: preflight' '$WORK/gone.out' && ! grep -q '^FAIL' '$WORK/gone.out'"
 
 # --- the portal cutover ---------------------------------------------------------
 
