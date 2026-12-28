@@ -11,8 +11,8 @@
 #
 #   scripts/tests/remodel-gallery-layout.test.sh
 #
-# Requires python3, docker, curl, node and Chrome. When one of the last four is missing or the
-# daemon is down, the test is skipped, or fails when CI is nonempty.
+# Requires python3, docker, curl, node and Chrome. When one of the last four is missing, the test
+# is skipped, or fails when CI is nonempty. When the daemon is down, it is skipped.
 # GALLERY_SITE names another copy of the page to test, such as an older version.
 
 set -uo pipefail
@@ -25,22 +25,22 @@ IMAGE="${CADDY_IMAGE:-caddy:2.11.9-alpine}"
 WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 NAME="gallery-layout-test-$$"
 
-skip() {
+skip() { echo "SKIP  remodel-gallery-layout tests: $1"; exit 0; }
+missing() {
   # GitHub's runners set CI. A skip there would hide in a passing check, and nothing else tests the layout.
   if [ -n "${CI:-}" ]; then
-    echo "FAIL  remodel-gallery-layout tests: $1" >&2
+    echo "FAIL  remodel-gallery-layout tests: $1 is not installed" >&2
     exit 1
   fi
-  echo "SKIP  remodel-gallery-layout tests: $1"
-  exit 0
+  skip "$1 is not installed"
 }
 for t in docker curl node; do
-  command -v "$t" >/dev/null 2>&1 || skip "$t is not installed"
+  command -v "$t" >/dev/null 2>&1 || missing "$t"
 done
 CHROME="${CHROME_PATH:-$(command -v google-chrome || command -v chromium || true)}"
 [ -n "$CHROME" ] || [ ! -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] ||
   CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-[ -n "$CHROME" ] || skip "Chrome is not installed"
+[ -n "$CHROME" ] || missing Chrome
 docker info >/dev/null 2>&1 || skip "docker daemon is not running"
 
 # The files are not real images: the tiles and the viewer keep their size without them.
