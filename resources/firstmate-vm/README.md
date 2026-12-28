@@ -64,7 +64,7 @@ configure a 1Password account.
 
 Live Home Ops commands run here only as jobs of the [reviewed list](../../scripts/bin/home-ops-jobs.md), with a
 service account token that Infinitary Secrets holds. The job launcher takes `op`, `ansible-playbook`,
-`ansible-galaxy` and `kubectl` from the admin's Nix profile, `~/.nix-profile/bin`, which [devtools](#devtools)
+`ansible-galaxy`, `go` and `kubectl` from the admin's Nix profile, `~/.nix-profile/bin`, which [devtools](#devtools)
 fills, and not an `op` installed elsewhere.
 
 For live verification, compare `/proc/sys/kernel/random/boot_id`, the LightDM start timestamp and
@@ -627,6 +627,9 @@ the running app to update itself, and the app does the rest:
 A failed check or install is tried three times, five minutes apart, and a run ends after one hour at most.
 Whatever happens, the last step starts Infinitary if it is stopped. The run takes plain stable versions only:
 if the app offers an alpha, the run fails and installs nothing.
+
+A [reviewed job](../../scripts/bin/home-ops-jobs.md#what-runs-on-firstmate) that changes a machine never starts when it
+could still be running at 11 PM. The job launcher holds that hour too, and a test compares it with the timer.
 
 - **Root rights.** The job has none. It runs as the admin user with `NoNewPrivileges`, so it cannot use
   `sudo`. The one root command is the app's call to

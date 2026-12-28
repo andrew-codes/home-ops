@@ -88,6 +88,10 @@ When a project moves to a newer Cypress or Playwright, change its version in `sr
 With approval, run `yarn nx run mac-mini:deploy-part --part=crew-tools` to install and check only these tools.
 It needs no admin password and restarts nothing. The connection rules of the 1Password CLI part apply to it too.
 
+On firstmate the same part runs as the reviewed job `mac-mini:deploy-crew-tools`, and `mac-mini:verify` runs `verify`
+([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)). A job logs in with firstmate's own key and checks the Mac's host key
+against the one in 1Password. It reads and writes no known hosts file of the account.
+
 ## Adding a deploy part
 
 Add the task file under `src/deployment/tasks/parts/<name>.yml` and register its name in

@@ -11,10 +11,21 @@ names the job and needs Andrew's `Allow for this task`.
 
 ## What runs on firstmate
 
-On Linux the launcher runs only a job that reads: an entry with `"changes": false` that is marked
-`"firstmate": true`. It refuses every entry with `"changes": true`, marked or not. Nothing on firstmate yet keeps
-two changing jobs apart, or ends one before the [nightly Infinitary update](../../resources/firstmate-vm/README.md)
-restarts the app, so both rules have to be in the launcher before the first deploy runs there.
+On Linux the launcher runs only an entry that is marked `"firstmate": true`. One with `"changes": true` runs
+inside a systemd user unit of a fixed name, `home-ops-changing-job.service`. The unit keeps two rules, also when
+the launcher or any other process that watches the job is killed or hangs:
+
+- **One changing job at a time.** systemd starts no second unit of that name until every program of the first
+  has ended. A second changing job stops with `BUSY`. A job that only reads is not held back.
+- **None runs into the 11:00 PM [nightly Infinitary update](../../resources/firstmate-vm/README.md).** A changing
+  job starts only when its time limit, plus the 70 seconds its unit may need to end, is over before 11:00 PM in New
+  York. Otherwise it stops with `UPDATE_WINDOW`, also from 11:00 PM to midnight. The latest start of a 30-minute job
+  is 10:28 PM. 40 seconds after the limit systemd ends whatever is left of the job, and 30 seconds later it kills
+  what did not stop.
+
+The rules hold on firstmate alone. They do not see a deploy Andrew runs on his MacBook Pro, and ending a job ends
+its connection, not a program it already started on the other machine. `systemctl --user status
+home-ops-changing-job.service` on firstmate shows the changing job that runs now.
 
 No entry that can change one of these is marked, and Andrew runs those himself in Terminal on the MacBook Pro:
 
@@ -36,7 +47,8 @@ Start it through Infinitary Secrets with `home-ops-1password-token` mapped to
 
 ```sh
 scripts/bin/with-home-ops-secrets --revision <full-commit-id> \
-  --receipt <absolute-new-receipt-path> [--job <job>] [--input <value>] [--output <absolute-new-output-path>]
+  --receipt <absolute-new-receipt-path> [--job <job>] [--input <value>] [--output <absolute-new-output-path>] \
+  [--handed <name> <path>]...
 ```
 
 `--job` defaults to `pihole:phone-status`. The worktree must be clean at `--revision`, with no root
@@ -48,11 +60,11 @@ never on `PATH`, and refuses one that others can write or that leads elsewhere.
 [The Pi-hole README](../../apps/pihole/README.md#phone-approved-service-status) lists them and how to
 put Node 26.15.1 in place. A job that needs more than macOS ships names it in `tools`:
 
-| Program                                               | macOS                                  | Linux (firstmate)    |
-| ----------------------------------------------------- | -------------------------------------- | -------------------- |
-| `op`                                                  | `/opt/homebrew/bin`                    | `~/.nix-profile/bin` |
-| `ansible-playbook`, `ansible-galaxy`, `kubectl` tools | `/etc/profiles/per-user/<account>/bin` | `~/.nix-profile/bin` |
-| `sshpass` tool                                        | `/opt/homebrew/bin`                    | not available        |
+| Program                                                     | macOS                                  | Linux (firstmate)    |
+| ----------------------------------------------------------- | -------------------------------------- | -------------------- |
+| `op`                                                        | `/opt/homebrew/bin`                    | `~/.nix-profile/bin` |
+| `ansible-playbook`, `ansible-galaxy`, `go`, `kubectl` tools | `/etc/profiles/per-user/<account>/bin` | `~/.nix-profile/bin` |
+| `sshpass` tool                                              | `/opt/homebrew/bin`                    | not available        |
 
 The programs of a Nix profile must lead into `/nix/store`. `~` is the account's home folder
 as the system records it, not `HOME`.
@@ -65,6 +77,8 @@ as the system records it, not `HOME`.
 | `unifi:ci-plan`, `unifi:ci-verify`           | no               | yes          | `CI_MACBOOK_IPS`, such as `192.0.2.10`  | yes        |
 | `stream-token:check`                         | no               | yes          |                                         | yes        |
 | `cluster:status`                             | no               | yes          |                                         | yes        |
+| `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                         | no         |
+| `mac-mini:verify`                            | no               | yes          |                                         | yes        |
 | `pbs:deploy`                                 | yes              | no           | `PBS_ENABLE_NUT`, `0` or `1` (required) | no         |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
@@ -77,22 +91,32 @@ No job deploys the backup server from a phone. The `pbs:deploy` entry is not mar
 runs the deploy himself in Terminal on the MacBook Pro
 ([PBS](../../resources/pbs/README.md)).
 
+`--handed` gives a job a file that is in neither the revision nor 1Password, such as a host key another job read
+from a new machine. The entry names the file and the SHA-256 checksum that was reviewed. The launcher reads the file
+once and hands the job a copy of the bytes it checked, before it asks 1Password for anything. A file that is
+missing, differs or is not in the entry stops the run with `HANDED_FILE`. Keep the path an argument of its own, since
+Infinitary Secrets hands the launcher a read-only copy of a file only when an argument is exactly its path.
+
 The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage,
-the `FIELD` (`item/field`) or `TOOL` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
+the `FIELD` (`item/field`), `TOOL` or `FILE` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
 Infinitary records the approval and use separately.
 
-| `STAGE`                                         | What stopped the run                                                        |
-| ----------------------------------------------- | --------------------------------------------------------------------------- |
-| `OK`                                            | Nothing                                                                     |
-| `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above               |
-| `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                           |
-| `NOT_ON_FIRSTMATE`                              | On firstmate, the entry changes something or is not marked for it           |
-| `TOOL`                                          | The program the `TOOL` line names is missing from its location or unsafe    |
-| `CHECKOUT_COPY`                                 | The private copy of `--revision` or its packages could not be made          |
-| `VAULT_SCOPE`, `ITEM_LOOKUP`, `VAULT_READ`      | The account's vaults are not `home-ops` and `agents`, or a field is missing |
-| `FIELD_FORMAT`                                  | A public key field OpenSSH cannot read as one key, or a too short field     |
-| `RATE_LIMIT` (exit 75)                          | 1Password's rate limit. Wait; the launcher never retries                    |
-| `JOB`, `TIMEOUT`, `CLEANUP`                     | The job failed, ran out of time, or left its SSH agent running              |
+| `STAGE`                                         | What stopped the run                                                                          |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `OK`                                            | Nothing                                                                                       |
+| `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above                                 |
+| `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                                             |
+| `HANDED_FILE`                                   | The `FILE` line's file is missing or is not the reviewed one, or the entry names no such file |
+| `NOT_ON_FIRSTMATE`                              | On firstmate, the entry is not marked for it                                                  |
+| `BUSY`                                          | On firstmate, another changing job is running or still ending                                 |
+| `UPDATE_WINDOW`                                 | On firstmate, the changing job could still be running at 11:00 PM                             |
+| `UNIT`                                          | On firstmate, the account's systemd did not answer or did not start the job                   |
+| `TOOL`                                          | The program the `TOOL` line names is missing from its location or unsafe                      |
+| `CHECKOUT_COPY`                                 | The private copy of `--revision` or its packages could not be made                            |
+| `VAULT_SCOPE`, `ITEM_LOOKUP`, `VAULT_READ`      | The account's vaults are not `home-ops` and `agents`, or a field is missing                   |
+| `FIELD_FORMAT`                                  | A public key field OpenSSH cannot read as one key, or a too short field                       |
+| `RATE_LIMIT` (exit 75)                          | 1Password's rate limit. Wait; the launcher never retries                                      |
+| `JOB`, `TIMEOUT`, `CLEANUP`                     | The job failed, ran out of time, or left its SSH agent running                                |
 
 The launcher reads the list as `--revision` holds it, and runs the job from a private copy of that
 revision. For an Nx target, Yarn installs the packages there from the committed cache, without network
@@ -143,7 +167,7 @@ program that watches for the launcher at that moment could take the token.
   user's SSH configuration names.
 - The job and every program in its process group are stopped when it ends, runs out of time or the run
   is cancelled. A program that leaves the group, such as a playbook run with its own stop signal, is left
-  to the job to stop.
+  to the job to stop. On firstmate, the unit of a changing job ends those programs too.
 
 The launcher checks that the account sees exactly `home-ops` and `agents`. An approved run holding
 that token can read both vaults, so approving a task does not limit the token to one job. The owner
@@ -154,30 +178,39 @@ stated that the account was created read-only; write access was not tested.
 A job is one entry of [`home-ops-jobs.json`](home-ops-jobs.json), added in the change that adds its
 code, and reviewed like code: what it names is what it can read.
 
-| Key                | Meaning                                                                                          |
-| ------------------ | ------------------------------------------------------------------------------------------------ |
-| `changes`          | Required. Whether the job changes anything                                                       |
-| `firstmate`        | Whether it may run on firstmate. Only with `changes` false, never for the classes above          |
-| `timeoutSeconds`   | Required. At most 1800                                                                           |
-| `target`/`command` | One of them: an Nx target, or a command run from the repository root                             |
-| `reads`            | `op://` references the job may `op read`                                                         |
-| `inputReads`       | By `--input` value, more references that only a run with that input reads and needs              |
-| `publicKeys`       | References among those that must hold one public key line, checked before the job starts         |
-| `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                 |
-| `env`              | Environment variables. `{field:op://...}`, `{file:name}` and `{agent}` are filled in             |
-| `tools`            | Programs from the table above, which the job finds on its `PATH`                                 |
-| `files`            | Public files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts) |
-| `args`             | Arguments. `{file:name}`, `{agent}` and `{input}` are filled in, never a field                   |
-| `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                |
-| `output`           | Allow `--output`. Only with `changes` false                                                      |
+| Key                | Meaning                                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `changes`          | Required. Whether the job changes anything                                                                                           |
+| `firstmate`        | Whether it may run on firstmate. Never for the classes above                                                                         |
+| `timeoutSeconds`   | Required. At most 1800                                                                                                               |
+| `target`/`command` | One of them: an Nx target, or a command run from the repository root                                                                 |
+| `reads`            | `op://` references the job may `op read`                                                                                             |
+| `inputReads`       | By `--input` value, more references that only a run with that input reads and needs                                                  |
+| `publicKeys`       | References among those that must hold one public key line, checked before the job starts                                             |
+| `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                                                     |
+| `env`              | Environment variables. `{field:op://...}`, `{file:name}` and `{agent}` are filled in                                                 |
+| `tools`            | Programs from the table above, which the job finds on its `PATH`                                                                     |
+| `files`            | Public files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts). `sha256` for one the run is handed |
+| `args`             | Arguments. `{file:name}`, `{agent}` and `{input}` are filled in, never a field                                                       |
+| `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                                                    |
+| `output`           | Allow `--output`. Only with `changes` false                                                                                          |
 
 References name items by title; the launcher turns them into IDs.
+
+A job that logs in to the Mac mini or to windows-dev sets `HOME_OPS_KNOWN_HOSTS` to its `host` and `hostKey` file
+and `HOME_OPS_IDENTITY` to its `publicKey` file. With both set, those targets check the machine's host key in that
+file alone, offer that key alone, and never learn a host key or repair SSH. With neither, they use the account's own
+files as before.
 
 ## Tests
 
 `yarn nx test scripts` runs `scripts/tests/home-ops-jobs.test.sh`, `home-ops-ssh.test.sh` and the
-launcher tests in containers with stand-in 1Password items and no network. `home-ops-token.test.sh` reads
+launcher tests in containers with stand-in 1Password items and no network. `home-ops-changing-jobs.test.sh` runs
+changing jobs under a real systemd, and kills or freezes each process that watches one. Both it and
+`home-ops-jobs.test.sh` need Docker 28 or later. `home-ops-token.test.sh` reads
 `/proc` as another program of the account would, and `home-ops-packages.test.sh` installs the checkout's
 packages for Linux x64.
-`scripts/tests/home-ops-launcher-journey.sh` checks the real Yarn and Nx path; run it when the
-launcher or its coverage changes.
+Two journeys run on demand. `scripts/tests/home-ops-launcher-journey.sh` checks the real Yarn and Nx path; run
+it when the launcher or its coverage changes. `scripts/tests/home-ops-mac-mini-journey.sh` runs the Mac mini's
+jobs with the real Ansible and OpenSSH against a stand-in Mac; run it when the launcher, those jobs or the Mac
+mini's targets change.

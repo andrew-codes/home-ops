@@ -9,9 +9,12 @@ import stat
 import string
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
+import re
 import unittest
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -189,6 +192,10 @@ class ScopeTest(unittest.TestCase):
                       {"changes": True, "output": True},
                       {"reads": ["op://Private/andrew-mbp/public key"]},
                       {"timeoutSeconds": module.MAX_SECONDS + 1},
+                      # HOO-1197: "Pin each to a reviewed checksum": a checksum that no file has would be a typo.
+                      {"files": {"key": {"sha256": ""}}},
+                      {"files": {"key": {"sha256": "0" * 63}}},
+                      {"files": {"key": {"sha256": "0" * 64, "publicKey": "op://home-ops/machine/public key"}}},
                       {"token": True}):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 module.check_job(dict(entry, **wrong))
@@ -218,6 +225,34 @@ class ScopeTest(unittest.TestCase):
                             wrong.append((str(path), owner, group, oct(mode)))
             with self.subTest(platform=platform):
                 self.assertEqual(wrong[:5], [])
+
+    # HOO-1197: "no changing job starts if its time limit passes the 11:00 PM Infinitary update". Rule: a job may start
+    # exactly when no second from its start to the end of its unit is in the hour the update begins. No unit lasts an
+    # hour, so its first and its last second tell. Checked at every minute of a year, and at every second of the two
+    # hours around the update on an ordinary day of either season and on the two days the clocks change.
+    def test_requested_a_job_that_may_run_into_the_update_is_in_its_way(self):
+        timer = (ROOT / "resources/firstmate-vm/src/deployment/files/infinitary-update.timer").read_text()
+        [(hour, zone)] = re.findall(r"^OnCalendar=\*-\*-\* (\d\d):00:00 (\S+)$", timer, re.MULTILINE)
+        hour, zone = int(hour), ZoneInfo(zone)
+        shortest, longest = (module.longest_run({"timeoutSeconds": limit}) for limit in (1, module.MAX_SECONDS))
+        self.assertLess(longest, 3600)
+
+        def wrong(starts, lengths):
+            for now in starts:
+                first = datetime.fromtimestamp(now, zone).hour
+                for seconds in lengths:
+                    meets = hour in (first, datetime.fromtimestamp(now + seconds, zone).hour)
+                    if module.update_in_the_way(now, seconds) != meets:
+                        yield datetime.fromtimestamp(now, zone).isoformat(), seconds, meets
+
+        year = int(datetime(2027, 1, 1, tzinfo=zone).timestamp())
+        with self.subTest("every minute of 2027"):
+            self.assertEqual(list(itertools.islice(wrong(range(year, year + 365 * 86400, 60), (shortest, longest)), 5)), [])
+        lengths = [module.longest_run({"timeoutSeconds": limit}) for limit in (1, 60, 300, 600, 900, module.MAX_SECONDS)]
+        for day in (datetime(2027, 1, 15), datetime(2027, 3, 14), datetime(2027, 7, 15), datetime(2027, 11, 7)):
+            with self.subTest("every second around the update", day=day.date().isoformat()):
+                start = int((day + timedelta(hours=hour - 1)).replace(tzinfo=zone).timestamp())
+                self.assertEqual(list(itertools.islice(wrong(range(start, start + 2 * 3600), lengths), 5)), [])
 
     # HOO-1147: "Commit the Linux x64 packages the jobs need ... with checksums". Whether they are every package
     # a Linux install needs is what home-ops-packages.test.sh shows, with real Yarn and no network.

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# The reviewed job list, run by the real launcher against a stand-in 1Password, in a container with no network.
+# The reviewed job list, run by the real launcher against a stand-in 1Password, in containers with no network.
+# With arguments, runs only the tests they name.
 set -euo pipefail
-TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-. "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
-docker run --rm --label "home-ops.test-folder=$HOME_OPS_TEST_FOLDER" --network none -v "$TESTS_DIR/..:/source:ro" node:22-bookworm \
-  python3 -B /source/tests/home-ops-jobs-container.py "$@"
+. "$(dirname "${BASH_SOURCE[0]}")/home-ops-user-manager.sh"
+if (($#)); then
+  in_container home-ops-jobs-container.py "$@"
+else
+  in_containers home-ops-jobs-container.py 3
+fi
