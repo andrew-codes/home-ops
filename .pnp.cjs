@@ -352,7 +352,7 @@ const RAW_RUNTIME_STATE =
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["jsonc-eslint-parser", "npm:2.4.0"],\
           ["nx", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
-          ["prettier", "npm:3.5.2"],\
+          ["prettier", "npm:3.10.3"],\
           ["prism-react-renderer", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:2.4.1"],\
           ["react", "npm:18.3.1"],\
           ["shelljs", "npm:0.8.5"],\
@@ -418,7 +418,7 @@ const RAW_RUNTIME_STATE =
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["jsonc-eslint-parser", "npm:2.4.0"],\
           ["nx", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
-          ["prettier", "npm:3.5.2"],\
+          ["prettier", "npm:3.10.3"],\
           ["prism-react-renderer", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:2.4.1"],\
           ["react", "npm:18.3.1"],\
           ["shelljs", "npm:0.8.5"],\
@@ -16599,10 +16599,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["prettier", [\
-      ["npm:3.5.2", {\
-        "packageLocation": "./.yarn/unplugged/prettier-npm-3.5.2-1191b74a1d/node_modules/prettier/",\
+      ["npm:3.10.3", {\
+        "packageLocation": "./.yarn/unplugged/prettier-npm-3.10.3-ea586e7f82/node_modules/prettier/",\
         "packageDependencies": [\
-          ["prettier", "npm:3.5.2"]\
+          ["prettier", "npm:3.10.3"]\
         ],\
         "linkType": "HARD"\
       }]\
