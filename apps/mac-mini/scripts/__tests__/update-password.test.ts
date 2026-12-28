@@ -588,7 +588,9 @@ const updateOnce = (
 
 jest.setTimeout(120_000)
 
-describe("the look for a running installer", () => {
+// These tests need no Ansible. Their block has the name of the marked one below, so that a run of one test by its
+// name still finds it.
+describe("the macOS update task and the admin password", () => {
   // Intent: two runs of this suite on one computer both pass: an installer belongs to the test whose folder its
   // command line names.
   it("finds its own installer alone while a test run beside it has one too", () => {

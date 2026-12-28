@@ -422,11 +422,6 @@ const writes = (calls: string[]): string[] =>
 const body = (call: string): Record<string, any> =>
   JSON.parse(call.slice(call.indexOf("{")))
 
-it("wants a quota that holds the 73 GiB of config with headroom", () => {
-  // 78511312896 bytes measured, and the migration preflight wants 25% on top.
-  expect(QUOTA).toBeGreaterThanOrEqual(Math.ceil(78511312896 * 1.25))
-})
-
 const GRANTED = {
   firstmateUser: "firstmate",
   acl: [...DEFAULT_ACL, ace("USER", 1000, "FULL_CONTROL")],
@@ -439,73 +434,82 @@ const FILES = [
   "www/card.js",
 ]
 
-describe("the script that adds the firstmate account to existing paths", () => {
-  const PATHS = [...FILES, ".storage", "www"]
-  const holds = (acl: any[]) => acl.some((e) => e.id === 1001)
-  // Runs the script's three batches on the stand-in, without the play, and
-  // says whether all of them finished.
-  const walk = (host: Host) => {
-    // The play adds the root entry before the script runs.
-    const acl = [...GRANTED.acl, ace("USER", 1001, "FULL_CONTROL")]
-    const nas = standIn({ ...GRANTED, acl, files: FILES, ...host })
-    const pass = path.join(nas.dir, "pass.json")
-    const finished = [1, 2, 3].every(
-      (batch) =>
-        spawnSync(
-          "python3",
-          [
-            SCRIPT,
-            nas.tree,
-            path.join(nas.tree, ".storage/core.config"),
-            pass,
-            String(batch),
-            "3",
-            "1001",
-          ],
-          { env: nas.env },
-        ).status === 0,
-    )
-    const unwritten = PATHS.filter((p) => {
-      const state = path.join(nas.state, p.replaceAll("/", "%"))
-      return !(
-        fs.existsSync(state) &&
-        holds(JSON.parse(fs.readFileSync(state, "utf8")).acl)
-      )
-    })
-    return { finished, unwritten, pass }
-  }
-
-  // The next deploy must know that a pass is unfinished, wherever it stopped:
-  // the state file is there, with the accounts, whenever a path was not
-  // written.
-  it("has the state file on disk at every point a pass can stop", () => {
-    for (let stop = 0; stop < PATHS.length; stop++) {
-      const { finished, unwritten, pass } = walk({
-        failPathWritesAfter: stop,
-      })
-
-      expect(finished).toBe(false)
-      expect(unwritten).toHaveLength(PATHS.length - stop)
-      expect(JSON.parse(fs.readFileSync(pass, "utf8")).uids).toEqual([1001])
-    }
+// These tests need no Ansible. Their block has the name of the marked one below, so that a run of one test by its
+// name still finds it.
+describe("home-assistant-config tasks", () => {
+  it("wants a quota that holds the 73 GiB of config with headroom", () => {
+    // 78511312896 bytes measured, and the migration preflight wants 25% on top.
+    expect(QUOTA).toBeGreaterThanOrEqual(Math.ceil(78511312896 * 1.25))
   })
 
-  // Home Assistant replaces files while the pass runs.
-  it("leaves no path without the entry, whenever a file is replaced", () => {
-    for (let after = 1; after <= PATHS.length; after++) {
-      for (const file of FILES) {
-        const { finished, unwritten } = walk({
-          replace: { after, paths: [file] },
+  describe("the firstmate account", () => {
+    const PATHS = [...FILES, ".storage", "www"]
+    const holds = (acl: any[]) => acl.some((e) => e.id === 1001)
+    // Runs the script's three batches on the stand-in, without the play, and
+    // says whether all of them finished.
+    const walk = (host: Host) => {
+      // The play adds the root entry before the script runs.
+      const acl = [...GRANTED.acl, ace("USER", 1001, "FULL_CONTROL")]
+      const nas = standIn({ ...GRANTED, acl, files: FILES, ...host })
+      const pass = path.join(nas.dir, "pass.json")
+      const finished = [1, 2, 3].every(
+        (batch) =>
+          spawnSync(
+            "python3",
+            [
+              SCRIPT,
+              nas.tree,
+              path.join(nas.tree, ".storage/core.config"),
+              pass,
+              String(batch),
+              "3",
+              "1001",
+            ],
+            { env: nas.env },
+          ).status === 0,
+      )
+      const unwritten = PATHS.filter((p) => {
+        const state = path.join(nas.state, p.replaceAll("/", "%"))
+        return !(
+          fs.existsSync(state) &&
+          holds(JSON.parse(fs.readFileSync(state, "utf8")).acl)
+        )
+      })
+      return { finished, unwritten, pass }
+    }
+
+    // The next deploy must know that a pass is unfinished, wherever it stopped:
+    // the state file is there, with the accounts, whenever a path was not
+    // written.
+    it("has the state file on disk at every point a pass can stop", () => {
+      for (let stop = 0; stop < PATHS.length; stop++) {
+        const { finished, unwritten, pass } = walk({
+          failPathWritesAfter: stop,
         })
 
-        expect({ after, file, finished, unwritten }).toEqual({
-          after,
-          file,
-          finished: true,
-          unwritten: [],
-        })
+        expect(finished).toBe(false)
+        expect(unwritten).toHaveLength(PATHS.length - stop)
+        expect(JSON.parse(fs.readFileSync(pass, "utf8")).uids).toEqual([1001])
       }
-    }
+    })
+
+    // Home Assistant replaces files while the pass runs.
+    it("leaves no path without the entry, whenever a file is replaced", () => {
+      for (let after = 1; after <= PATHS.length; after++) {
+        for (const file of FILES) {
+          const { finished, unwritten } = walk({
+            replace: { after, paths: [file] },
+          })
+
+          expect({ after, file, finished, unwritten }).toEqual({
+            after,
+            file,
+            finished: true,
+            unwritten: [],
+          })
+        }
+      }
+    })
   })
 })
 

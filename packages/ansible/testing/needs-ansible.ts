@@ -2,6 +2,9 @@ import sh from "shelljs"
 
 const SWITCH = "HOME_OPS_TESTS_WITHOUT_ANSIBLE"
 
+export const isInstalled = (program = "ansible-playbook"): boolean =>
+  Boolean(sh.which(program))
+
 /**
  * Marks a Jest block whose tests run ansible-playbook: `needsAnsible(describe)("deploy.yml", ...)`.
  * It takes `describe`, `it` or `test`, and what it returns has `each` too. Name `program` for tests that run
@@ -20,7 +23,7 @@ export const needsAnsible = <T extends { skip: unknown }>(
   block: T,
   program = "ansible-playbook",
 ): T => {
-  if (sh.which(program)) return block
+  if (isInstalled(program)) return block
   if (process.env[SWITCH] === "1") return block.skip as T
 
   type Body = (...row: unknown[]) => void

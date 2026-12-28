@@ -5,7 +5,7 @@
 // run the scripts' plays with the real ssh client against an sshd on this computer, whose
 // log counts the connections that arrive.
 import { runPlaybook } from "@ha/ansible"
-import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
+import { isInstalled, needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
@@ -504,9 +504,7 @@ suite("the deploy's SSH connections", () => {
 
   // Without the real collection there is no real reboot to run. Where ansible-playbook is
   // missing too, this stays a test, so that it fails with the rest of the block.
-  const onlyCollectionMissing =
-    !windowsCollection &&
-    spawnSync("ansible-playbook", ["--version"]).error === undefined
+  const onlyCollectionMissing = !windowsCollection && isInstalled()
   ;(onlyCollectionMissing ? test.skip : test)(
     "refresh waits out a full limit at startup and at Windows Update's reboot",
     async () => {

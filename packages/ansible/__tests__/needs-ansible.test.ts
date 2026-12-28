@@ -17,10 +17,11 @@ import sh from "shelljs"
 // with a message naming the missing program, instead of skipping, unless the person running it sets
 // one documented switch that says Ansible is not expected there".
 //
-// The rule, for every test that is marked: it runs where the program is installed. Where the program is
-// missing, it is skipped if the switch is exactly 1, and otherwise fails with a message that names the
-// program and the switch. It is checked for each case in `cases`, in Python, sh, bash and Jest. The gaming
-// PC's nut-client.test.ps1 has a check of its own that these cases do not run.
+// The rule, for every test that is marked: where the program is installed, the mark changes nothing, so the
+// test runs unless something else skips it. Where the program is missing, the test is skipped if the switch
+// is exactly 1, and otherwise fails with a message that names the program and the switch. The rule is checked
+// for each case in `cases`, in Python, sh, bash and Jest. The gaming PC's nut-client.test.ps1 has a check of
+// its own that these cases do not run.
 const testing = join(__dirname, "..", "testing")
 const switchName = "HOME_OPS_TESTS_WITHOUT_ANSIBLE"
 const message =
