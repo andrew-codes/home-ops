@@ -372,12 +372,23 @@ The cost: space Windows frees stays allocated in `pve-next`'s thin pool, and the
 a planned trim. It cannot fill the pool: `local-lvm` holds 1,836 GB and the three VM disks on it total 1,220 GiB when
 full (measured Dec 27, 2026). Neither `pve-next` nor the VM's disk settings change: `discard` stays on the disk.
 
-To apply only this, and to check it, from Andrew's MacBook Pro:
+To apply only this, and to check it, from Andrew's MacBook Pro. The first lines send 1Password a signing request
+with the guest's public key, so its approval prompt appears before `ssh` needs the key:
 
 ```bash
+keys="$(mktemp -d)"
+op read 'op://home-ops/windows-dev/public' | awk -v dir="$keys" 'NF { print > (dir "/" NR ".pub") }'
+for key in "$keys"/*.pub; do
+  echo presign | SSH_AUTH_SOCK="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock" \
+    ssh-keygen -Y sign -n presign -f "$key" >/dev/null && break
+done
+rm -r "$keys"
 OP_VAULT=home-ops yarn nx run windows-dev:deploy-trim
 OP_VAULT=home-ops yarn nx run windows-dev:verify
 ```
+
+`deploy-trim` prints what each setting was, and Windows' last boot time before and after the change: the two times
+match when nothing restarted it. Keep the output of the first run, which [Undoing it](#undoing-it) needs.
 
 Both need an SSH server that already works and a host key already in `~/.ssh/known_hosts`, and neither restarts
 Windows. `verify` changes nothing, and fails naming what can still send trims.
@@ -389,24 +400,34 @@ when that is acceptable, and not Sunday 03:30 to 05:00, when `pve-next` trims it
 ([Weekly TRIM](../../apps/pve/README.md#weekly-trim-taskstrimyml)). In an administrator PowerShell on windows-dev:
 
 ```powershell
-fsutil behavior set DisableDeleteNotify NTFS 0
-try { Optimize-Volume -DriveLetter C -ReTrim -Verbose }
-finally { fsutil behavior set DisableDeleteNotify NTFS 1 }
+& {
+  fsutil behavior set DisableDeleteNotify NTFS 0
+  if ($LASTEXITCODE -ne 0) { throw 'Delete notifications were not turned on, so nothing was trimmed.' }
+  try { Optimize-Volume -DriveLetter C -ReTrim -Verbose }
+  finally {
+    fsutil behavior set DisableDeleteNotify NTFS 1
+    if ($LASTEXITCODE -ne 0) {
+      Write-Error 'Delete notifications are STILL ON. Run: fsutil behavior set DisableDeleteNotify NTFS 1'
+    }
+  }
+}
 ```
 
 For a ReFS volume, use `ReFS` in both `fsutil` lines and its drive letter. Then run `verify`.
 
 ### Undoing it
 
-Revert the change that added these steps first, or the next `deploy` turns trim off again. Then, in an administrator
-PowerShell on windows-dev:
+Revert the change that added these steps first, or the next `deploy` turns trim off again. Then put back only what
+the output of the first run says was different, in an administrator PowerShell on windows-dev:
 
-```powershell
-fsutil behavior set DisableDeleteNotify NTFS 0
-Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName 'ScheduledDefrag'
-```
+| The first run printed                                 | Run                                                                                       |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `NTFS DisableDeleteNotify was 0.`                     | `fsutil behavior set DisableDeleteNotify NTFS 0`                                          |
+| `ReFS DisableDeleteNotify was 0.`                     | `fsutil behavior set DisableDeleteNotify ReFS 0`                                          |
+| `ScheduledDefrag was Ready.` (or `Running`, `Queued`) | `Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName 'ScheduledDefrag'` |
 
-`deploy-trim` prints what each setting was before. Run the first line with `ReFS` too if it changed the ReFS value.
+A setting that was already `1` or `Disabled` stays. So does a ReFS value that was `not set`: `fsutil` has no command
+that unsets it.
 
 ## Infinitary
 

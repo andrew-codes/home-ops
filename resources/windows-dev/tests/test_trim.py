@@ -57,7 +57,11 @@ function Get-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName)
   if ("$TaskPath$TaskName" -ne '\Microsoft\Windows\Defrag\ScheduledDefrag') { throw "no such task $TaskPath$TaskName" }
   [pscustomobject]@{ State = (Read-State).task; Triggers = $null
     Settings = [pscustomobject]@{ MaintenanceSettings = [pscustomobject]@{ Period = 'P7D'; Deadline = 'P1M' } } } }
+function Get-CimInstance { [CmdletBinding()] param($ClassName)
+  if ($env:STUB_UNREADABLE) { Write-Error 'The WMI query failed.'; return }
+  [pscustomobject]@{ LastBootUpTime = [datetime]'2026-12-14T09:30:00' } }
 function Get-ScheduledTaskInfo { [CmdletBinding()] param($TaskPath, $TaskName)
+  if ($env:STUB_UNREADABLE) { Write-Error 'The task information could not be read.'; return }
   [pscustomobject]@{ LastRunTime = '12/20/2026 2:00:00 AM'; NextRunTime = $null } }
 function Disable-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName)
   $state = Read-State
@@ -117,7 +121,20 @@ try {{
         self.assertEqual(guest["notify"], {"NTFS": 1, "ReFS": None})
         # What was there before, which the undo needs, and the schedule as it was read.
         self.assertIn("NTFS DisableDeleteNotify was 0.", first["lines"])
+        self.assertIn("ScheduledDefrag was Ready.", first["lines"])
         self.assertIn("maintenance period P7D, deadline P1M", " ".join(first["lines"]))
+
+    def test_a_deploy_reads_the_boot_time_before_and_after(self):
+        answers, _, _ = self.run_tasks([self.step, self.check])
+        for answer in answers:
+            self.assertIn("Windows last booted 2026-12-14 09:30:00Z.", answer["lines"])
+
+    def test_a_report_that_cannot_be_read_does_not_keep_trim_on(self):
+        (first, checked), _, guest = self.run_tasks([self.step, self.check], STUB_UNREADABLE="1")
+        self.assertEqual((guest["notify"]["NTFS"], guest["task"]), (1, "Disabled"))
+        self.assertNotIn("error", checked)
+        self.assertIn("The schedule of ScheduledDefrag could not be read", " ".join(first["lines"]))
+        self.assertIn("ScheduledDefrag was Ready.", first["lines"])
 
     def test_a_refs_volume_adds_the_refs_setting(self):
         for refs in (None, 0):

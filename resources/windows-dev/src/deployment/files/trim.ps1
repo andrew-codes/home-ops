@@ -36,20 +36,36 @@ function Get-TrimTask {
   Get-ScheduledTask -TaskPath $TrimTaskPath -TaskName $TrimTaskName -ErrorAction Stop
 }
 
+function Get-BootTime {
+  # Compared before and after a deploy, it shows whether Windows restarted. A failed read is
+  # reported, never thrown, so it cannot keep trim on.
+  try {
+    "Windows last booted $((Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToString('u'))."
+  } catch {
+    "Windows' last boot time could not be read: $($_.Exception.Message)"
+  }
+}
+
 function Get-TrimSchedule {
   # When Windows runs the drive optimization, as it stands before deploy turns it off. It has no
   # time of day of its own when Automatic Maintenance runs it, only a period and a deadline.
   param($Task)
-  $info = Get-ScheduledTaskInfo -TaskPath $TrimTaskPath -TaskName $TrimTaskName -ErrorAction Stop
-  $maintenance = $Task.Settings.MaintenanceSettings
-  "$TrimTaskName was $($Task.State); last run $($info.LastRunTime), next run $($info.NextRunTime), " +
-  "triggers $(@($Task.Triggers | Where-Object { $_ }).Count), maintenance period $($maintenance.Period), deadline $($maintenance.Deadline)."
+  # Only a report: a failed read is said, never thrown, so it cannot keep the retrim on.
+  try {
+    $info = Get-ScheduledTaskInfo -TaskPath $TrimTaskPath -TaskName $TrimTaskName -ErrorAction Stop
+    $maintenance = $Task.Settings.MaintenanceSettings
+    "$TrimTaskName last run $($info.LastRunTime), next run $($info.NextRunTime), " +
+    "triggers $(@($Task.Triggers | Where-Object { $_ }).Count), maintenance period $($maintenance.Period), deadline $($maintenance.Deadline)."
+  } catch {
+    "The schedule of $TrimTaskName could not be read: $($_.Exception.Message)"
+  }
 }
 
 function Disable-Trim {
   # Turns both off. Reports what it found, so the earlier values can be put back.
   $changed = $false
   $lines = [System.Collections.Generic.List[string]]::new()
+  $lines.Add((Get-BootTime))
   foreach ($fileSystem in Get-TrimFileSystem) {
     $was = Read-DeleteNotify $fileSystem
     $lines.Add("$fileSystem DisableDeleteNotify was $was.")
@@ -59,6 +75,7 @@ function Disable-Trim {
     }
   }
   $task = Get-TrimTask
+  $lines.Add("$TrimTaskName was $($task.State).")
   $lines.Add((Get-TrimSchedule $task))
   if ("$($task.State)" -ne 'Disabled') {
     $null = Disable-ScheduledTask -TaskPath $TrimTaskPath -TaskName $TrimTaskName -ErrorAction Stop
@@ -80,5 +97,6 @@ function Confirm-TrimOff {
   if ($state -eq 'Disabled') { $lines.Add("The scheduled drive optimization ($TrimTaskName) is disabled.") }
   else { $problems += "The scheduled drive optimization ($TrimTaskName), which retrims, is $state, not Disabled." }
   if ($problems.Count -gt 0) { throw "windows-dev can still trim the shared drive:`n- $($problems -join "`n- ")`n$TrimReadme" }
+  $lines.Add((Get-BootTime))
   $lines
 }

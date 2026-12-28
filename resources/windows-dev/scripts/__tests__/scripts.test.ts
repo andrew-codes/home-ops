@@ -375,6 +375,18 @@ const targetOptions = (name: string): Record<string, unknown> =>
     fs.readFileSync(path.join(__dirname, "..", "..", "project.json"), "utf8"),
   ).targets[name].options
 
+// What nx runs for a target: its module, with the options the command line may have replaced.
+const runTarget = (
+  name: string,
+  api: ConfigurationApi<Configuration>,
+  commandLine: Record<string, unknown> = {},
+): Promise<void> => {
+  const options = { ...targetOptions(name), ...commandLine }
+  return require(
+    path.join(__dirname, "..", "..", String(options.module)),
+  ).default(api, undefined, options)
+}
+
 describe("deploy", () => {
   // The CLI-only install request excludes SSH changes and unrelated credentials. The user's
   // ask to stop windows-dev's trims forbids restarting it, so the targets that apply and check
@@ -392,7 +404,7 @@ describe("deploy", () => {
     async ({ target, name, sshWorks }) => {
       const api = configurationApi({ "windows-dev/password": null })
       ;(canLogin as jest.Mock).mockResolvedValue(sshWorks)
-      const run = deploy(api, undefined, targetOptions(target))
+      const run = runTarget(target, api)
 
       if (sshWorks) {
         await run
@@ -421,6 +433,41 @@ describe("deploy", () => {
       ])
     },
   )
+
+  // The same ask: a command line cannot turn a narrow target into a write or a full deploy.
+  it.each(
+    [
+      ["deploy-op", "op"],
+      ["deploy-trim", "trim"],
+      ["verify", "verify"],
+    ].flatMap(([target, name]) =>
+      ["trim", "infinitary", "nothing", undefined].map((only) => ({
+        target,
+        name,
+        only,
+      })),
+    ),
+  )(
+    "runs only its own playbook for $target with --only=$only",
+    async ({ target, name, only }) => {
+      await runTarget(target, configurationApi(), { only })
+
+      expect(runPlaybook).toHaveBeenCalledTimes(1)
+      expect((runPlaybook as jest.Mock).mock.calls[0][0]).toMatch(
+        new RegExp(`src/deployment/${name}\\.yml$`),
+      )
+    },
+  )
+
+  it("refuses an unknown step before it reads anything", async () => {
+    const api = configurationApi()
+
+    await expect(
+      runTarget("deploy-tailscale", api, { only: "nothing" }),
+    ).rejects.toThrow("Unknown deploy step: nothing")
+    expect(api.get).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
 
   it("runs the guest playbook over SSH with the PowerShell shell", async () => {
     await deploy(configurationApi())

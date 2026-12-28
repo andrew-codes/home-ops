@@ -47,6 +47,13 @@ const run = async (
   options?: Record<string, unknown>,
 ): Promise<void> => {
   const only = options?.only
+  // An unknown value must not fall through to the whole deploy, which may restart Windows.
+  if (
+    only !== undefined &&
+    !["infinitary", "tailscale", ...existingSshOnly].includes(only)
+  ) {
+    throw new Error(`Unknown deploy step: ${String(only)}`)
+  }
   const narrow = existingSshOnly.includes(only)
   const playbook =
     narrow || only === "infinitary" || only === "tailscale"
