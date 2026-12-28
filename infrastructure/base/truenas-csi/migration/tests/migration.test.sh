@@ -342,6 +342,23 @@ documented "nfs-canary.sh --help" "$WORK/canary.help"
 documented "the migration README" "$MIG/README.md"
 documented "preflight.sh --help" "$WORK/preflight.help"
 
+# A healthy cluster after the helper's removal: the nfs-provisioner Kustomization and the nfs StorageClass answer
+# NotFound, so a preflight that still asked for either would fail here.
+mkdir "$WORK/gone"
+cat >"$WORK/gone/kubectl" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *nfs-provisioner* | *"get sc nfs"*) echo 'Error from server (NotFound)' >&2; exit 1 ;;
+  *"get nodes"*) echo "k8s-main True" ;;
+  *is-default-class*) echo true ;;
+  *"get kustomization"*) echo True ;;
+  *"get pods"*) echo "truenas-csi-x true" ;;
+esac
+exit 0
+STUB
+chmod +x "$WORK/gone/kubectl"
+t "the cluster-wide preflight passes without the helper's Kustomization and nfs class" bash -c "KUBECTL='$WORK/gone/kubectl' MIGRATE_STATE_DIR='$WORK/state' '$MIG/preflight.sh' >'$WORK/gone.out' 2>&1 && grep -q '^PASS: preflight' '$WORK/gone.out' && ! grep -q '^FAIL' '$WORK/gone.out'"
+
 # --- the portal cutover ---------------------------------------------------------
 
 # A kubectl stub for portal-cutover.sh: serves the driver name, the attachments
