@@ -218,12 +218,13 @@ class Token(unittest.TestCase):
     def test_requested_a_program_the_job_detaches_is_left_running(self):
         status, daemons = self.run_to_end("stand-in:detached", ("vault", "item", "read"))
         pid = int((SEEN / "detached").read_text())
-        cmdline = Path("/proc/%d/cmdline" % pid)
-        self.addCleanup(lambda: cmdline.exists() and os.kill(pid, signal.SIGKILL))
+        status_of = Path("/proc/%d/stat" % pid)
+        self.addCleanup(lambda: status_of.exists() and os.kill(pid, signal.SIGKILL))
         self.assertEqual(status, 0, self.receipt())
         self.assertNoneLeft(daemons)
-        # An ended process that is not yet collected has no command line.
-        self.assertEqual(cmdline.read_bytes() if cmdline.exists() else None, b"sleep\x00300\x00")
+        # Its state follows the name in parentheses: an ended process is gone, or a zombie until it is collected.
+        state = status_of.read_text().rsplit(")", 1)[1].split()[0] if status_of.exists() else "gone"
+        self.assertNotIn(state, ("gone", "Z", "X"))
 
 
 def arrange():
