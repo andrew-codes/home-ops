@@ -64,6 +64,8 @@ const OFFSITE_GRACE_MS = 8 * 60 * 60_000
 const b2Base = process.env.B2_API_BASE ?? "https://api.backblazeb2.com"
 // The bucket folder of the license backup's sync task (apps/truenas, vars/cloudsync.yml).
 const OFFSITE_FOLDER = "license-db/"
+// The bucket of the sync task, as apps/truenas names it.
+const OFFSITE_BUCKET = "smith-simms-family-truenas"
 const FILES = ["schema.sql", "data.sql"]
 const encrypted = (name) => `${name}.enc`
 const SUMS = "SHA256SUMS"
@@ -423,11 +425,12 @@ const offsite = async () => {
   )
   if (
     allowed.buckets?.length !== 1 ||
+    allowed.buckets[0].name !== OFFSITE_BUCKET ||
     allowed.namePrefix !== OFFSITE_FOLDER ||
     writes.length > 0
   ) {
     throw new Error(
-      `The Backblaze key is wider than this check needs: it must only read, in one bucket, under the name prefix ${OFFSITE_FOLDER}`,
+      `The Backblaze key is not the one this check needs: it must only read, in the bucket ${OFFSITE_BUCKET}, under the name prefix ${OFFSITE_FOLDER}`,
     )
   }
   // One page holds 1000 names, many times what 30 copies of 3 files need.

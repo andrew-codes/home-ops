@@ -329,7 +329,7 @@ OP_VAULT=<vault-name> yarn nx run truenas:license-backup-check --output-style=st
 OP_VAULT=<vault-name> yarn nx run truenas:license-backup --output-style=stream
 ```
 
-The first writes nothing and says what would change. The second says the same and then creates what is missing ([`license-backup.yml`](src/deploy/license-backup.yml)). Both fail before any write when the share or the sync task already exists and differs from the vars, when the NFS service is not running and enabled, when the credential is missing, or when the NAS runs an older release. Neither updates or deletes anything. Run the first again afterwards: all three then read `exists, unchanged` or `unchanged`. Like `deploy`, they are not for an agent session.
+The first writes nothing and says what would change. The second says the same and then creates what is missing ([`license-backup.yml`](src/deploy/license-backup.yml)). Both fail before any write when the share or the sync task already exists and differs from the vars, when the NFS service is not running and enabled, when `truenas/b2-bucket` would send the task to a bucket other than `truenas_license_backup_bucket`, the one the Backblaze check reads, when the credential is missing, or when the NAS runs an older release. Neither updates or deletes anything. Run the first again afterwards: all three then read `exists, unchanged` or `unchanged`. Like `deploy`, they are not for an agent session.
 
 To undo it, delete the sync task (Data Protection, Cloud Sync Tasks), then the NFS share (Shares), then the dataset (Datasets), which holds nothing until the first export, and revert the change that added them.
 

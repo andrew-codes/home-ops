@@ -11,7 +11,7 @@
       - call
       - sharing.nfs.query
       - "{{ [['path', '=', truenas_license_backup_path]] | to_json }}"
-      - '{"select": ["id", "path", "networks", "hosts", "maproot_user", "maproot_group", "mapall_user", "mapall_group", "enabled"]}'
+      - '{"select": ["id", "path", "networks", "hosts", "maproot_user", "maproot_group", "mapall_user", "mapall_group", "enabled", "ro", "security"]}'
   register: truenas_license_backup_nfs_query
   changed_when: false
   check_mode: false
@@ -26,6 +26,12 @@
       {%- endif -%}
       {%- if share.maproot_user != 'root' or share.maproot_group != 'root' or share.mapall_user or share.mapall_group -%}
       {%- set ns.drift = ns.drift + ['users are not mapped as maproot root'] -%}
+      {%- endif -%}
+      {%- if share.ro -%}
+      {%- set ns.drift = ns.drift + ['it is read-only'] -%}
+      {%- endif -%}
+      {%- if share.security | length > 0 and 'SYS' not in share.security -%}
+      {%- set ns.drift = ns.drift + ['it does not offer SYS security'] -%}
       {%- endif -%}
       {%- if not share.enabled -%}
       {%- set ns.drift = ns.drift + ['it is disabled'] -%}
@@ -45,7 +51,7 @@
       - midclt
       - call
       - sharing.nfs.create
-      - "{{ {'path': truenas_license_backup_path, 'comment': 'License database backup, written by the Kubernetes node', 'hosts': truenas_license_backup_nfs_hosts, 'networks': [], 'maproot_user': 'root', 'maproot_group': 'root', 'enabled': true} | to_json }}"
+      - "{{ {'path': truenas_license_backup_path, 'comment': 'License database backup, written by the Kubernetes node', 'hosts': truenas_license_backup_nfs_hosts, 'networks': [], 'maproot_user': 'root', 'maproot_group': 'root', 'ro': false, 'enabled': true} | to_json }}"
   when: truenas_license_backup_nfs_query.stdout | from_json | length == 0
 
 - name: Report what the license backup's share did

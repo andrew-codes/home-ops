@@ -741,6 +741,8 @@ describe("license database backup on TrueNAS", () => {
     mapall_user: null,
     mapall_group: null,
     enabled: true,
+    ro: false,
+    security: [],
   }
   const others = () => converged().filter((task) => task.path !== folder)
   const onNas = (apply: boolean, options: Partial<Options> = {}) =>
@@ -792,6 +794,7 @@ describe("license database backup on TrueNAS", () => {
       networks: [],
       maproot_user: "root",
       maproot_group: "root",
+      ro: false,
       enabled: true,
     })
     expect(payload(calls[2])).toMatchObject({
@@ -822,11 +825,43 @@ describe("license database backup on TrueNAS", () => {
   it.each([
     ["is open to every host", { hosts: [] }, "allowed are everyone"],
     ["is disabled", { enabled: false }, "it is disabled"],
+    ["is read-only", { ro: true }, "it is read-only"],
+    ["takes Kerberos only", { security: ["KRB5"] }, "not offer SYS security"],
   ])("writes nothing when the share %s", (_name, drift, said) => {
     const result = onNas(true, { shares: [{ ...share, ...drift }] })
 
     expect(result.status).not.toBe(0)
     expect(result.output).toContain(said)
+    expect(writes(result.calls)).toEqual([])
+  })
+
+  it.each([
+    ["leaves out the dated folders", { exclude: ["/.*.partial/**", "/2*/**"] }],
+    ["takes only some files", { include: ["/SHA256SUMS"] }],
+    ["encrypts what it uploads", { encryption: true }],
+  ])("writes nothing when the sync task %s", (_name, drift) => {
+    const live = converged()
+    Object.assign(live[5], drift)
+    const result = onNas(true, { live })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("filters or encryption of its own")
+    expect(writes(result.calls)).toEqual([])
+  })
+
+  it("writes nothing when the tasks go to a bucket the check does not read", () => {
+    const result = runPlay({
+      tasks: "license-backup",
+      live: others(),
+      vars: {
+        observability_host: node,
+        truenas_license_backup_apply: true,
+        truenas_cloudsync_bucket: "another-bucket",
+      },
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("but the Backblaze check reads")
     expect(writes(result.calls)).toEqual([])
   })
 

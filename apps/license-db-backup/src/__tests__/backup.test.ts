@@ -604,7 +604,10 @@ const nasVars = (name: string) =>
   )
 const PREFIX = `${/path: \/mnt\/tank\/backups\/license-db\n\s+folder: (\S+)/.exec(nasVars("cloudsync"))![1]}/`
 
+const BUCKET = /truenas_cloudsync_bucket: (\S+)/.exec(nasVars("cloudsync"))![1]
+
 type Bucket = {
+  name?: string
   // Names under the prefix, as the cloud sync uploads them.
   files: string[]
   capabilities?: string[]
@@ -629,7 +632,7 @@ const offsite = async (bucket: Bucket, at = "2026-12-29T16:45:00Z") => {
             storageApi: {
               apiUrl: `http://127.0.0.1:${b2.address().port}`,
               allowed: {
-                buckets: [{ id: "bucket", name: "backups" }],
+                buckets: [{ id: "bucket", name: bucket.name ?? BUCKET }],
                 capabilities: bucket.capabilities ?? ["listFiles", "readFiles"],
                 namePrefix:
                   bucket.namePrefix === undefined ? PREFIX : bucket.namePrefix,
@@ -713,17 +716,22 @@ test.each([
       files: copyOf(TUESDAY),
       capabilities: ["listFiles", "writeFiles"],
     },
-    says: "wider than this check needs",
+    says: "not the one this check needs",
   },
   {
     name: "a key for the whole bucket",
     bucket: { files: copyOf(TUESDAY), namePrefix: null },
-    says: "wider than this check needs",
+    says: "not the one this check needs",
+  },
+  {
+    name: "a key for another bucket",
+    bucket: { files: copyOf(TUESDAY), name: "another-bucket" },
+    says: "not the one this check needs",
   },
   {
     name: "a key for a same-named folder elsewhere",
     bucket: { files: copyOf(TUESDAY), namePrefix: `other/${PREFIX}` },
-    says: "wider than this check needs",
+    says: "not the one this check needs",
   },
   {
     name: "a key Backblaze refuses",

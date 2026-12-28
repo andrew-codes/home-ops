@@ -30,7 +30,7 @@
       - call
       - cloudsync.query
       - "[]"
-      - '{"select": ["id", "description", "path", "credentials", "attributes", "schedule", "direction", "transfer_mode", "snapshot", "enabled", "transfers", "follow_symlinks", "create_empty_src_dirs", "args", "exclude"]}'
+      - '{"select": ["id", "description", "path", "credentials", "attributes", "schedule", "direction", "transfer_mode", "snapshot", "enabled", "transfers", "follow_symlinks", "create_empty_src_dirs", "args", "exclude", "include", "encryption"]}'
   register: truenas_cloudsync_query
   changed_when: false
   check_mode: false
@@ -145,6 +145,10 @@
       {%- endif -%}
       {%- if current is not none and fields.update | length > 0 and truenas_cloudsync_create_only | default(false) -%}
       {%- set ns.problems = ns.problems + [task.description ~ ' exists and differs in ' ~ (fields.update.keys() | list | sort | join(', ')) ~ ', and this run only creates'] -%}
+      {%- endif -%}
+      {#- An update only adds exclusions, so a run that only creates also refuses what else would keep files out of the folder. -#}
+      {%- if current is not none and truenas_cloudsync_create_only | default(false) and (current.exclude | reject('in', want.exclude or []) | list | length > 0 or current.include | default([]) | length > 0 or current.encryption | default(false)) -%}
+      {%- set ns.problems = ns.problems + [task.description ~ ' exists with filters or encryption of its own, and this run only creates'] -%}
       {%- endif -%}
       {%- if current is none and want.folder is none -%}
       {%- set ns.problems = ns.problems + [task.description ~ ' has to be created but has no folder in the vars'] -%}
