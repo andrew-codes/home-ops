@@ -5244,6 +5244,7 @@ const RAW_RUNTIME_STATE =
           ["@langchain/anthropic", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.5.0"],\
           ["@langchain/core", "npm:1.5.4"],\
           ["@langchain/langgraph", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.7.9"],\
+          ["@langchain/langgraph-checkpoint", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.2.3"],\
           ["@langchain/langgraph-cli", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.10.0"],\
           ["@types/node", "npm:22.19.21"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -5995,7 +5996,7 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@langchain/core", "npm:1.5.4"],\
           ["@langchain/langgraph", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.7.9"],\
-          ["@langchain/langgraph-checkpoint", "virtual:dee362747dc4c0c61ff0fb89041d25fb17f7fd54643f3461ca22520a6927bd5b70c22a506fcdc3c96e2b5043676726989976623ae56cf140edf1a6c411d83c3e#npm:1.2.3"],\
+          ["@langchain/langgraph-checkpoint", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.2.3"],\
           ["@langchain/langgraph-sdk", "virtual:dee362747dc4c0c61ff0fb89041d25fb17f7fd54643f3461ca22520a6927bd5b70c22a506fcdc3c96e2b5043676726989976623ae56cf140edf1a6c411d83c3e#npm:1.17.1"],\
           ["@langchain/protocol", "npm:0.0.21"],\
           ["@standard-schema/spec", "npm:1.1.0"],\
@@ -6030,7 +6031,7 @@ const RAW_RUNTIME_STATE =
           ["@langchain/core", "npm:1.5.4"],\
           ["@langchain/langgraph", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.7.9"],\
           ["@langchain/langgraph-api", "virtual:2b77159dcaa2eafe2fa414710c7ae451017fefcac674c55ca7b1370fd6cc50dc3bddc8e21d4b1fcda5ecc7dcbb1efce6ef06a49f30344376b22540b6c3784208#npm:1.10.0"],\
-          ["@langchain/langgraph-checkpoint", null],\
+          ["@langchain/langgraph-checkpoint", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.2.3"],\
           ["@langchain/langgraph-sdk", null],\
           ["@langchain/langgraph-ui", "npm:1.10.0"],\
           ["@langchain/protocol", "npm:0.0.21"],\
@@ -6083,11 +6084,11 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:dee362747dc4c0c61ff0fb89041d25fb17f7fd54643f3461ca22520a6927bd5b70c22a506fcdc3c96e2b5043676726989976623ae56cf140edf1a6c411d83c3e#npm:1.2.3", {\
-        "packageLocation": "./.yarn/__virtual__/@langchain-langgraph-checkpoint-virtual-42ee1cd0f6/0/cache/@langchain-langgraph-checkpoint-npm-1.2.3-6efb62c415-a71a2a1d02.zip/node_modules/@langchain/langgraph-checkpoint/",\
+      ["virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.2.3", {\
+        "packageLocation": "./.yarn/__virtual__/@langchain-langgraph-checkpoint-virtual-5042c79424/0/cache/@langchain-langgraph-checkpoint-npm-1.2.3-6efb62c415-a71a2a1d02.zip/node_modules/@langchain/langgraph-checkpoint/",\
         "packageDependencies": [\
           ["@langchain/core", "npm:1.5.4"],\
-          ["@langchain/langgraph-checkpoint", "virtual:dee362747dc4c0c61ff0fb89041d25fb17f7fd54643f3461ca22520a6927bd5b70c22a506fcdc3c96e2b5043676726989976623ae56cf140edf1a6c411d83c3e#npm:1.2.3"],\
+          ["@langchain/langgraph-checkpoint", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.2.3"],\
           ["@types/langchain__core", null]\
         ],\
         "packagePeers": [\
@@ -6113,7 +6114,7 @@ const RAW_RUNTIME_STATE =
           ["@langchain/core", "npm:1.5.4"],\
           ["@langchain/langgraph", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.7.9"],\
           ["@langchain/langgraph-api", "virtual:2b77159dcaa2eafe2fa414710c7ae451017fefcac674c55ca7b1370fd6cc50dc3bddc8e21d4b1fcda5ecc7dcbb1efce6ef06a49f30344376b22540b6c3784208#npm:1.10.0"],\
-          ["@langchain/langgraph-checkpoint", null],\
+          ["@langchain/langgraph-checkpoint", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.2.3"],\
           ["@langchain/langgraph-cli", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.10.0"],\
           ["@types/langchain__core", null],\
           ["@types/langchain__langgraph", null],\

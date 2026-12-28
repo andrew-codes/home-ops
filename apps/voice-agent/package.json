@@ -12,6 +12,7 @@
     "@ha/configuration-workspace": "workspace:^0.0.1",
     "@ha/docker": "workspace:^0.0.1",
     "@ha/nx-executors": "workspace:^0.1.0",
+    "@langchain/langgraph-checkpoint": "^1.2.3",
     "@langchain/langgraph-cli": "^1.10.0",
     "@types/node": "^22.10.0",
     "nx": "^24.1.1",
