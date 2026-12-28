@@ -286,6 +286,21 @@ class NVMeTimerAge(unittest.TestCase):
         cases = [{NODES[0]: ("never pushed", host), **others} for host in EDGE_DAYS]
         self.assertEqual(self.wrong_cases(timer_age, cases), (len(cases), []))
 
+    def test_a_node_first_reporting_the_day_after_a_rounded_up_end_shows_none(self):
+        """A range that ends 30 seconds before midnight UTC: the Node picker's end rounds up to
+        midnight, so it lists every host with a reading on the day that starts then, also one
+        whose only reading comes 10 seconds before that day ends. That node has no heartbeat,
+        so by the rule it shows none, beside one that pushes."""
+        store = Store(self.addCleanup)
+        midnight = FIRST_READING // DAY * DAY + DAY
+        reading = midnight - 30
+        late, pushing = NODES[:2]
+        store.push([HOST_SERIES % (late, (midnight + DAY - 10) * 1000),
+                    HOST_SERIES % (pushing, (reading - 10) * 1000),
+                    f'{HEARTBEAT}{{host="{pushing}"}} {reading - 120} {(reading - 120) * 1000}'])
+        self.assertEqual(shown_rows(panel("NVMe timer age"), Grafana(store, dashboard()), reading),
+                         {late: NONE, pushing: 120.0})
+
     def test_a_pushing_node_whose_clock_runs_ahead_shows_its_age(self):
         """A push VictoriaMetrics takes 5 seconds before a read, from a node whose clock runs 6
         seconds ahead, carries a time 1 second after the read. The node pushed in the last
