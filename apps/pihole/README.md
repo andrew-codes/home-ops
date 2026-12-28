@@ -287,7 +287,7 @@ with each Pi-hole's address set, unset and empty, which must scrape or probe onl
 
 `pihole:phone-status` is the default job of the protected launcher, which also runs other jobs.
 [scripts/bin/home-ops-jobs.md](../../scripts/bin/home-ops-jobs.md) has its arguments, receipt and
-rules.
+rules. A crew runs it on firstmate, and never on Andrew's MacBook Pro.
 
 After the SSH setup below, start it through Infinitary Secrets:
 
@@ -304,13 +304,16 @@ cannot run. The launcher finds what it runs at these locations instead, never on
 | ------------------------------------------------------------- | -------------------------------------------- |
 | Node 26.15.1                                                  | `~/.volta/tools/image/node/26.15.1/bin/node` |
 | `git`, `python3`, `ssh`, `ssh-add`, `ssh-agent`, `ssh-keygen` | `/usr/bin`                                   |
-| `op`                                                          | `/opt/homebrew/bin/op`                       |
+| `op` on macOS                                                 | `/opt/homebrew/bin/op`                       |
+| `op` on Linux (firstmate)                                     | `~/.nix-profile/bin/op`                      |
 
 Each program, and every folder and link on the way to it, must belong to root or
-you and must not be writable by group or others. The one exception is a folder
+you and must not be writable by group or others. There are two exceptions: a folder
 in `/opt/homebrew` on macOS that the `admin` group may write, as Homebrew
-installs its folders; admins can already replace `op` with `sudo`. A link must stay under `/usr` or
-`/opt/homebrew`, and Node must not be a link. The launcher searches no `PATH`, and
+installs its folders (admins can already replace `op` with `sudo`), and `/nix/store`,
+which root owns and whose sticky bit stops its build users replacing what is in it.
+A link must stay under `/usr`, `/opt/homebrew` or, for a Nix profile program,
+`/nix/store`, and Node must not be a link. The launcher searches no `PATH`, and
 the Nx target runs `/usr/bin/python3`.
 
 Put Node 26.15.1 in place once, before the first protected run. This downloads it
@@ -325,9 +328,14 @@ The job reads `pihole/ip` and the `pihole-phone-ssh` item's `host-key`, `public 
 short-lived OpenSSH agent through standard input. The SSH client uses the pinned host key and the
 dedicated identity. It runs only `/usr/bin/systemctl is-active --quiet pihole-FTL`.
 
-The locked-app proof matches the receipt and Infinitary's record of the use by task, time and exit
-code. If the Secrets status command does not show the approving device, the owner checks it in
-Secrets history.
+Match any run's receipt with Infinitary's record of the use by task, time and exit code, and name the
+approving device as that record shows it.
+
+The acceptance proof for running these jobs from the phone needs more: an approval from the iPhone,
+matched to the receipt in the signed approval history, with nothing done on the MacBook Pro or in the
+1Password app. If the Secrets status command does not show the approving device, the crew has that
+history matched (task, times, method, enrolled device and exit status). The owner only approves on
+the iPhone.
 
 ### Prepare the one-time SSH setup
 

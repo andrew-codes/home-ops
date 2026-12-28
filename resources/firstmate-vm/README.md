@@ -59,7 +59,12 @@ checksum-checked release archive. Verify runs `op --version` as the admin user a
 For a CLI-only install and version check, run `OP_VAULT=home-ops yarn nx run firstmate-vm:deploy-op`
 from Andrew's MacBook Pro with approval. It requires direct SSH and an already verified server key in
 `~/.ssh/known_hosts`. It refuses configured proxies and does not change SSH trust. This target restarts nothing. It does not install the app,
-configure a 1Password account, or allow firstmate to run live Home Ops commands.
+configure a 1Password account.
+
+Live Home Ops commands run here only as jobs of the [reviewed list](../../scripts/bin/home-ops-jobs.md), with a
+service account token that Infinitary Secrets holds. The job launcher takes `op`, `ansible-playbook`,
+`ansible-galaxy` and `kubectl` from the admin's Nix profile, `~/.nix-profile/bin`, which [devtools](#devtools)
+fills, and not an `op` installed elsewhere.
 
 For live verification, compare `/proc/sys/kernel/random/boot_id`, the LightDM start timestamp and
 Infinitary's user-service `InvocationID` before the install, after it, and after the rerun. A version
@@ -1022,7 +1027,7 @@ own run made it, by the ID that run recorded. Otherwise leave it alone and repor
 
 ## Cluster access and Grafana
 
-Crews on this VM do not run `kubectl` against the cluster. Commands that reach the cluster run from Andrew's MacBook Pro. A crew reads live metrics, logs and alert state with `gcx` ([AGENTS.md](../../AGENTS.md#troubleshooting-with-gcx)). The rest of this section describes how this VM's `kubectl` and `gcx` are set up.
+Crews on this VM do not run `kubectl` against the cluster. The [`cluster:status` job](../../scripts/bin/home-ops-jobs.md) reads pods, warning events and Flux state. A crew reads live metrics, logs and alert state with `gcx` ([AGENTS.md](../../AGENTS.md#troubleshooting-with-gcx)). The rest of this section describes how this VM's `kubectl` and `gcx` are set up.
 
 On this VM, and only here, `kubectl` (and `flux`, `k9s`) reach the cluster as the `firstmate` service
 account, and no cluster token sits on disk. `~/.kube/config` holds the API address, the cluster CA and a

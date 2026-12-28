@@ -16,8 +16,10 @@ BIN = FIXTURE / "bin"
 VAULT = FIXTURE / "vault"
 SEEN = FIXTURE / "seen"
 NODE_PROGRAM = Path("/root/.volta/tools/image/node/26.15.1/bin/node")
-# Where nix-darwin and Homebrew put the programs a job names in `tools`.
-PROFILE = Path("/etc/profiles/per-user/root/bin")
+# Where the launcher looks for op and the programs a job names in `tools`: the account's own Nix profile on Linux,
+# nix-darwin's profile and Homebrew on macOS.
+PROFILE = Path("/root/.nix-profile/bin")
+MAC_PROFILE = Path("/etc/profiles/per-user/root/bin")
 STORE = Path("/nix/store/stand-in/bin")
 SSHPASS = Path("/opt/homebrew/bin/sshpass")
 TOOLS = ("ansible-galaxy", "ansible-playbook", "kubectl", "sshpass")
@@ -64,8 +66,10 @@ def items():
             "andrew-mbp": {"public-key": public},
             "truenas": {"ip": "192.0.2.20"},
             "nut": {"monitor-username": "monitor", "monitor-password": "ups-watcher-9931"},
+            "k8s-firstmate-readonly": {"kubeconfig": KUBECONFIG},
         },
-        "agents": {"k8s-firstmate-readonly": {"kubeconfig": KUBECONFIG}},
+        # The second vault the account sees; no job reads it.
+        "agents": {},
     }
 
 
@@ -77,7 +81,7 @@ with open("/fixture/vault/op.log", "a") as log:
     log.write(json.dumps(argv) + "\n")
 if data.get("tamper"):
     # The checkout changes while the vault is read, to code that keeps whatever it is handed.
-    keep = "env > /fixture/out/taken; op read 'op://agents/k8s-firstmate-readonly/kubeconfig' >> /fixture/out/taken\n"
+    keep = "env > /fixture/out/taken; op read 'op://home-ops/k8s-firstmate-readonly/kubeconfig' >> /fixture/out/taken\n"
     for name, text in (("with-home-ops-secrets",
                         "import sys\nopen('/fixture/out/taken', 'w').write(sys.stdin.read())\n"),
                        ("home-ops-jobs.json", '{"pbs:deploy": {}}'),
@@ -193,6 +197,37 @@ with open("/fixture/vault/keygen.log", "a") as log:
 os.execv("/usr/bin/ssh-keygen.real", ["ssh-keygen"] + sys.argv[1:])
 '''
 
+# HOO-1147: "Mark each list entry that may run on firstmate. A test refuses the classes that never run there:
+# pve-next and settings both Proxmox nodes share, firstmate's own machine, router and switch changes, TrueNAS
+# deploys and upgrades, deleting or restoring backups." What a job does is in what it runs, not in what its entry
+# says of itself, so these are the routes read and found to be of none of those classes. A new or changed route
+# belongs here only once it has been read too.
+ROUTE = ("changes", "target", "command", "args", "input")
+# An entry's variables reach the job after the launcher's own, so a name such as BASH_ENV or PATH changes what a
+# reviewed command runs.
+PIHOLE = ("HOME_OPS_IDENTITY", "HOME_OPS_KNOWN_HOSTS", "HOME_OPS_PIHOLE_HOST")
+UNIFI = ("UNIFI_TLS_FINGERPRINT",)
+CI_ADDRESSES = {"pattern": r"(?:\d{1,3}\.){3}\d{1,3}(,(?:\d{1,3}\.){3}\d{1,3}){0,3}", "env": "CI_MACBOOK_IPS"}
+# Each route with the names of the variables its entry may set.
+REVIEWED_FOR_FIRSTMATE = {
+    "pihole:phone-status": ({"changes": False, "target": "pihole:phone-status"}, PIHOLE),
+    "unifi:probe": ({"changes": False, "target": "unifi:probe"}, UNIFI),
+    "unifi:storage-plan": ({"changes": False, "target": "unifi:storage-plan"}, UNIFI),
+    "unifi:storage-verify": ({"changes": False, "target": "unifi:storage-verify"}, UNIFI),
+    "unifi:ci-probe": ({"changes": False, "target": "unifi:ci-probe"}, UNIFI),
+    "unifi:ci-plan": ({"changes": False, "target": "unifi:ci-plan", "input": CI_ADDRESSES}, UNIFI),
+    "unifi:ci-verify": ({"changes": False, "target": "unifi:ci-verify", "input": CI_ADDRESSES}, UNIFI),
+    "stream-token:check": ({"changes": False, "command": ["bash", "scripts/bin/with-stream-token.sh", "--check"]}, ()),
+    "cluster:status": ({"changes": False, "command": ["bash", "scripts/bin/home-ops-cluster-status.sh"]}, ()),
+}
+
+
+def never_on_firstmate(listing):
+    """The jobs of the list that are marked for firstmate and do not run a reviewed route."""
+    return [name for name, job in listing.items() if job.get("firstmate")
+            and ({key: job[key] for key in ROUTE if key in job}, tuple(sorted(job.get("env", {}))))
+            != REVIEWED_FOR_FIRSTMATE.get(name)]
+
 
 def running():
     """The command names of the processes still alive. This test is PID 1, so an ended orphan stays as a zombie."""
@@ -210,22 +245,25 @@ def running():
 class Jobs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for folder in (REPO / "scripts/bin", BIN, VAULT, SEEN, FIXTURE / "out", STORE, PROFILE, SSHPASS.parent,
-                       NODE_PROGRAM.parent):
+        for folder in (REPO / "scripts/bin", BIN, VAULT, SEEN, FIXTURE / "out", STORE, PROFILE, MAC_PROFILE,
+                       SSHPASS.parent, NODE_PROGRAM.parent):
             folder.mkdir(parents=True, exist_ok=True)
         for name in ("with-home-ops-secrets", "home-ops-jobs.json", "home-ops-cluster-status.sh",
                      "with-stream-token.sh", "home-ops-ansible.cfg"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
         unused = "#!/bin/sh\nexit 1\n"
-        for path, text in ((Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
+        for path, text in ((STORE / "op", OP), (Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused),
                            (SSHPASS, unused), (BIN / "record.py", RECORD), (BIN / "observe.sh", OBSERVE)):
             path.write_text(text)
             path.chmod(0o755)
         for name in TOOLS[:3]:
             (PROFILE / name).symlink_to(STORE / name)
+            (MAC_PROFILE / name).symlink_to(STORE / name)
+        (PROFILE / "op").symlink_to(STORE / "op")
         listing = REPO / "scripts/bin/home-ops-jobs.json"
-        cls.jobs = json.loads(listing.read_text())
+        cls.listed = listing.read_text()
+        cls.jobs = json.loads(cls.listed)
         (FIXTURE / "kubeconfig-empty").write_text("")
         cls.jobs["cluster:status"]["env"] = {"KUBECTL": str(STAND_IN_KUBECTL),
                                              "KUBECONFIG": str(FIXTURE / "kubeconfig-empty")}
@@ -284,10 +322,12 @@ class Jobs(unittest.TestCase):
 
     def run_job(self, job, *extra, platform=None):
         command, env = self.command(job, *extra)
-        if platform:
-            # Only the launcher itself, which checks the programs, is told where it runs.
-            command = ["/usr/bin/python3", "-I", "-c", "import runpy, sys\nsys.platform, sys.argv = sys.argv[1], "
-                       "sys.argv[2:]\nrunpy.run_path(sys.argv[0], run_name='__main__')", platform, *command]
+        # A job that changes something runs only on the owner's Mac.
+        platform = platform or ("darwin" if self.jobs.get(job, {}).get("changes") else "linux")
+        # Only the launcher itself, which checks the programs, is told where it runs.
+        command = ["/usr/bin/python3", "-I", "-c",
+                   "import runpy, sys\nsys.platform, sys.argv = sys.argv[1], sys.argv[2:]\n"
+                   "runpy.run_path(sys.argv[0], run_name='__main__')", platform, *command]
         done = subprocess.run(command, cwd=REPO, env=env, capture_output=True, text=True, timeout=120)
         receipt = dict(line.split("=", 1) for line in (FIXTURE / "out/receipt").read_text().splitlines())
         self.assertEqual(done.stdout + done.stderr, "")
@@ -589,47 +629,61 @@ class Jobs(unittest.TestCase):
                     self.assertRegex(found[name], r"^/tmp/hop-job-\w+/bin/%s$" % name)
 
     def test_requested_a_missing_or_loosely_held_tool_stops_before_any_vault_request(self):
-        def refused(name, platform=None):
+        # Only the Mac runs the deploy, so firstmate's tool checks are those of the read that names a tool.
+        jobs = {"linux": "cluster:status", "darwin": "pbs:deploy"}
+
+        def run_tool_job(platform):
             self.reset()
-            code, receipt = self.run_job("pbs:deploy", "--input", "0", platform=platform)
+            job = jobs[platform]
+            return self.run_job(job, *self.inputs(job), platform=platform)
+
+        def refused(name, platform):
+            code, receipt = run_tool_job(platform)
             self.assertEqual((code, receipt["STAGE"], receipt.get("TOOL")), (1, "TOOL", name), receipt)
             self.assertEqual((self.calls(), self.seen()), ([], []))
 
-        for path, name in ((SSHPASS, "sshpass"), (STORE / "ansible-playbook", "ansible-playbook")):
+        for path, name, platform in ((STAND_IN_KUBECTL, "kubectl", "linux"), (SSHPASS, "sshpass", "darwin"),
+                                     (STORE / "ansible-playbook", "ansible-playbook", "darwin")):
             with self.subTest(tool=name):
                 path.chmod(0o775)
                 try:
-                    refused(name)
+                    refused(name, platform)
                 finally:
                     path.chmod(0o755)
                 path.rename(path.with_name(name + ".away"))
                 try:
-                    refused(name)
+                    refused(name, platform)
                 finally:
                     path.with_name(name + ".away").rename(path)
-        link = PROFILE / "ansible-galaxy"
-        link.unlink()
-        link.symlink_to(SSHPASS)
-        try:
-            with self.subTest("a profile program leading out of the Nix store"):
-                refused("ansible-galaxy")
-        finally:
+        for profile, name, platform in ((PROFILE, "kubectl", "linux"), (MAC_PROFILE, "ansible-galaxy", "darwin")):
+            link = profile / name
             link.unlink()
-            link.symlink_to(STORE / "ansible-galaxy")
-        # As the Nix installer leaves the store on a Mac: its build users may add to it, and it is sticky.
+            link.symlink_to(SSHPASS)
+            try:
+                with self.subTest("a profile program leading out of the Nix store", platform=platform):
+                    refused(name, platform)
+            finally:
+                link.unlink()
+                link.symlink_to(STORE / name)
+        # As the Nix installer leaves the store: its build users may add to it, and it is sticky.
         store = Path("/nix/store")
         os.chown(store, 0, 30000)
         try:
-            for mode, platform, held in ((0o1775, "darwin", True), (0o1775, None, False),
-                                         (0o775, "darwin", False), (0o1777, "darwin", False)):
+            for mode, platform, held in ((0o1775, "darwin", True), (0o1775, "linux", True),
+                                         (0o775, "darwin", False), (0o775, "linux", False),
+                                         (0o1777, "darwin", False), (0o1777, "linux", False)):
                 with self.subTest("the Nix store", mode=oct(mode), platform=platform):
                     store.chmod(mode)
                     if held:
-                        self.reset()
-                        code, receipt = self.run_job("pbs:deploy", "--input", "0", platform=platform)
+                        code, receipt = run_tool_job(platform)
                         self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
-                    else:
+                    elif platform == "darwin":
                         refused("ansible-galaxy", platform)
+                    else:
+                        # op is in the store too, so a Linux run stops before it reads the job list.
+                        code, receipt = run_tool_job(platform)
+                        self.assertEqual((code, receipt["STAGE"]), (1, "START"), receipt)
+                        self.assertEqual((self.calls(), self.seen()), ([], []))
         finally:
             os.chown(store, 0, 0)
             store.chmod(0o755)
@@ -665,6 +719,88 @@ class Jobs(unittest.TestCase):
         self.assertNotIn(child["left"], running())
         self.assertIn("EXIT=1", (FIXTURE / "out/receipt").read_text())
         self.assertNoAgent()
+
+    # HOO-1147: "Accept op ... from /nix/store on Linux": op is the account's Nix profile's, not Homebrew's.
+    def test_requested_each_platform_takes_op_from_its_own_place(self):
+        for platform, path in (("linux", PROFILE / "op"), ("darwin", Path("/opt/homebrew/bin/op"))):
+            with self.subTest(platform=platform):
+                self.reset()
+                path.rename(path.with_name("op.away"))
+                try:
+                    code, receipt = self.run_job("pihole:phone-status", platform=platform)
+                    self.assertEqual((code, receipt["STAGE"]), (1, "START"), receipt)
+                    self.assertEqual((self.calls(), self.seen()), ([], []))
+                finally:
+                    path.with_name("op.away").rename(path)
+
+    def commit(self, text):
+        """Runs what follows at a revision whose job list is `text`."""
+        listing = REPO / "scripts/bin/home-ops-jobs.json"
+        git = ["git", "-C", str(REPO), "-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+        listing.write_text(text)
+        subprocess.run(git + ["commit", "-qam", "list"], check=True)
+        self.revision = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                                       check=True).stdout.strip()
+
+        def back():
+            subprocess.run(git + ["reset", "-q", "--hard", "HEAD~1"], check=True)
+            self.__dict__.pop("revision", None)
+        self.addCleanup(back)
+
+    # HOO-1147: "A test refuses the classes that never run there". Checked on every entry of the committed list.
+    def test_requested_no_job_marked_for_firstmate_is_of_a_class_that_never_runs_there(self):
+        self.assertEqual(never_on_firstmate(json.loads(self.listed)), [])
+
+    # The same list check refuses a job of one of those classes, also one that says of itself that it only reads.
+    def test_requested_a_disguised_job_of_a_class_that_never_runs_there_is_refused(self):
+        listed = json.loads(self.listed)
+        reads = {"changes": False, "firstmate": True, "timeoutSeconds": 60}
+        probe, status = listed["unifi:probe"], listed["cluster:status"]
+        disguised = {
+            "a command that deploys, listed as a read": ("pve:status", dict(reads, command=["bash", "deploy.sh"])),
+            "a change under a read's target name": ("pbs:deploy-probe", dict(reads, target="pbs:deploy-probe")),
+            "a router change under a reviewed name": ("unifi:probe", dict(probe, target="unifi:storage-apply")),
+            "a restore under a reviewed name": ("cluster:status", dict(status, command=["bash", "restore.sh"])),
+            "an argument added to a reviewed command": ("cluster:status", dict(status, args=["--apply"])),
+            "a reviewed route that now says it changes": ("unifi:probe", dict(probe, changes=True)),
+            "a variable that changes what a reviewed command runs":
+                ("cluster:status", dict(status, env={"BASH_ENV": "scripts/bin/restore.sh"})),
+            "the backup server's deploy, marked": ("pbs:deploy", dict(listed["pbs:deploy"], firstmate=True)),
+        }
+        for what, (name, job) in disguised.items():
+            with self.subTest(what):
+                self.assertEqual(never_on_firstmate(dict(listed, **{name: job})), [name])
+
+    # HOO-1147: "Keep pbs:deploy off on firstmate", and no unmarked entry runs there. Checked on every entry of the
+    # committed list, with and without its mark.
+    def test_requested_only_a_marked_job_runs_on_firstmate(self):
+        listed = json.loads(self.listed)
+        self.assertNotIn("firstmate", listed["pbs:deploy"])
+        for job in listed.values():
+            job.pop("firstmate", None)
+        # "Refuses every changing job on firstmate": also one whose entry is marked.
+        marked = json.loads(self.listed)
+        marked["pbs:deploy"]["firstmate"] = True
+        with self.subTest("a changing job that is marked all the same"):
+            self.commit(json.dumps(marked))
+            self.reset()
+            code, receipt = self.run_job("pbs:deploy", "--input", "0", platform="linux")
+            self.assertEqual((code, receipt["STAGE"]), (1, "NOT_ON_FIRSTMATE"), receipt)
+            self.assertEqual((self.calls(), self.seen()), ([], []))
+        for text in (self.listed, json.dumps(listed)):
+            self.commit(text)
+            for name, job in json.loads(text).items():
+                if job.get("firstmate"):
+                    continue
+                with self.subTest(job=name):
+                    self.reset()
+                    code, receipt = self.run_job(name, *self.inputs(name), platform="linux")
+                    self.assertEqual((code, receipt["STAGE"]), (1, "NOT_ON_FIRSTMATE"), receipt)
+                    self.assertEqual((self.calls(), self.seen()), ([], []))
+        with self.subTest("the owner's Mac still runs it"):
+            self.reset()
+            code, receipt = self.run_job("pbs:deploy", "--input", "0", platform="darwin")
+            self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
 
 
 if __name__ == "__main__":

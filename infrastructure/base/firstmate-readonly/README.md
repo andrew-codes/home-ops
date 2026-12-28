@@ -44,7 +44,7 @@ Flux and VictoriaMetrics CRDs are namespaced and already aggregated into `view` 
    EOF
    ```
 
-4. Store the file contents in the 1Password item `k8s-firstmate-readonly`, field `kubeconfig`.
+4. Store the file contents in the 1Password item `k8s-firstmate-readonly` in the `home-ops` vault, field `kubeconfig`.
 5. Delete the local copies, including the file and shell variables.
 6. Check it: `kubectl get pods -A` works and `kubectl get secrets -A` is denied.
 

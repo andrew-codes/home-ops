@@ -30,10 +30,17 @@
         "{workspaceRoot}/apps/andrew-mbp/src/setup.sh",
         "{workspaceRoot}/apps/dorri-mbp/src/setup.sh",
         "{workspaceRoot}/**/project.json",
-        "{workspaceRoot}/**/package.json"
+        "{workspaceRoot}/**/package.json",
+        "{workspaceRoot}/yarn.lock",
+        "{workspaceRoot}/.yarn/linux-x64/*",
+        "{workspaceRoot}/.yarn/cache/*-darwin-*.zip",
+        "{workspaceRoot}/.yarn/cache/fsevents-*.zip",
+        "{workspaceRoot}/.yarnrc.yml",
+        "{workspaceRoot}/.yarn/releases/*",
+        "{workspaceRoot}/.yarn/patches/**/*"
       ],
       "options": {
-        "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/remodel-gallery-layout.test.sh && ./tests/unpublished-apps.test.sh && ./tests/flux-artifact.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh && ./tests/invoke-builds-executors-first.test.mjs && ./tests/lint-ansible-input.test.sh && ./tests/home-assistant-restore-check.test.sh && python3 -m unittest discover -s tests -p test_ci_test_parts.py && python3 tests/home-ops-scope.test.py && ./tests/home-ops-launcher.test.sh && ./tests/home-ops-jobs.test.sh && ./tests/home-ops-ssh.test.sh && ./tests/home-ops-inputs.test.sh",
+        "command": "./tests/tailscale-macos.test.sh && ./tests/cloudflare-access-azure-idp.test.sh && ./tests/remodel-gallery-publish-video.test.sh && ./tests/remodel-gallery-hide-eadir.test.sh && ./tests/remodel-gallery-layout.test.sh && ./tests/unpublished-apps.test.sh && ./tests/flux-artifact.test.sh && ./tests/with-stream-token.test.sh && ./tests/rotate-control4-owner-password.test.sh && ./tests/dependabot-pull-request.test.sh && ./tests/invoke-builds-executors-first.test.mjs && ./tests/lint-ansible-input.test.sh && ./tests/home-assistant-restore-check.test.sh && python3 -m unittest discover -s tests -p test_ci_test_parts.py && python3 tests/home-ops-scope.test.py && ./tests/home-ops-launcher.test.sh && ./tests/home-ops-jobs.test.sh && ./tests/home-ops-token.test.sh && ./tests/home-ops-packages.test.sh && ./tests/home-ops-ssh.test.sh && ./tests/home-ops-inputs.test.sh",
         "cwd": "{projectRoot}"
       }
     },

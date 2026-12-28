@@ -1,14 +1,19 @@
+import hashlib
 import importlib.machinery
 import importlib.util
 import itertools
 import json
+import os
 import random
+import stat
 import string
 import subprocess
 import sys
 from pathlib import Path
 import unittest
 from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 loader = importlib.machinery.SourceFileLoader(
@@ -187,6 +192,41 @@ class ScopeTest(unittest.TestCase):
                       {"token": True}):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 module.check_job(dict(entry, **wrong))
+
+    # HOO-1147: "Accept op, ansible-playbook, ansible-galaxy and kubectl from /nix/store on Linux with the same
+    # ownership and sticky-bit checks HOO-1105 wrote for macOS. Loosen no check." Every mode, owner, group and
+    # kind of entry below, on both platforms. Only root or the account may change an entry, apart from the sticky
+    # Nix store that root owns, and on macOS the Homebrew folders its administrators write.
+    def test_requested_only_root_or_the_account_can_change_an_accepted_entry(self):
+        me = 501
+        paths = [Path(path) for path in ("/nix/store", "/nix/store/package", "/opt/homebrew/bin", "/usr/bin")]
+        modes = [(kind, bits, kind | bits) for kind in (stat.S_IFDIR, stat.S_IFREG) for bits in range(0o10000)]
+        for platform in ("linux", "darwin"):
+            wrong = []
+            with mock.patch.object(module.sys, "platform", platform), \
+                 mock.patch.object(module.os, "getuid", return_value=me):
+                for path, owner, group in itertools.product(paths, (0, me, 502), (0, 80, 30000)):
+                    for kind, bits, mode in modes:
+                        others = {who for who, bit in (("group", 0o020), ("everyone", 0o002)) if bits & bit}
+                        build_users = str(path) == "/nix/store" and owner == 0 and bits & 0o1000
+                        administrators = platform == "darwin" and str(path).startswith("/opt/homebrew/") and group == 80
+                        allowed = owner in (0, me) and (
+                            not others or others == {"group"} and kind == stat.S_IFDIR
+                            and bool(build_users or administrators))
+                        info = os.stat_result((mode, 0, 0, 1, owner, group, 0, 0, 0, 0))
+                        if module.held(path, info) != allowed:
+                            wrong.append((str(path), owner, group, oct(mode)))
+            with self.subTest(platform=platform):
+                self.assertEqual(wrong[:5], [])
+
+    # HOO-1147: "Commit the Linux x64 packages the jobs need ... with checksums". Whether they are every package
+    # a Linux install needs is what home-ops-packages.test.sh shows, with real Yarn and no network.
+    def test_requested_each_committed_linux_package_has_its_checksum(self):
+        folder = ROOT / ".yarn/linux-x64"
+        recorded = dict(reversed(line.split("  ", 1)) for line in (folder / "checksums.sha512").read_text().splitlines())
+        self.assertTrue(recorded)
+        self.assertEqual(recorded, {path.name: hashlib.sha512(path.read_bytes()).hexdigest()
+                                    for path in folder.glob("*.zip")})
 
 
 if __name__ == "__main__":

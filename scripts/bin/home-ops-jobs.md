@@ -5,8 +5,29 @@
 approved once in Infinitary Secrets, from a phone, so no 1Password prompt waits on Andrew's
 MacBook Pro. It does not fall back to the 1Password app.
 
-Crew jobs are to run on firstmate, and live crew runs wait until the launcher supports it: until then, a
-crew requests no live run. The locations on this page are those of a Mac.
+A crew runs these jobs on firstmate (the Linux guest [`resources/firstmate-vm`](../../resources/firstmate-vm/README.md)
+builds), and no crew command runs on Andrew's MacBook Pro. A crew's request comes from a task on firstmate,
+names the job and needs Andrew's `Allow for this task`.
+
+## What runs on firstmate
+
+On Linux the launcher runs only a job that reads: an entry with `"changes": false` that is marked
+`"firstmate": true`. It refuses every entry with `"changes": true`, marked or not. Nothing on firstmate yet keeps
+two changing jobs apart, or ends one before the [nightly Infinitary update](../../resources/firstmate-vm/README.md)
+restarts the app, so both rules have to be in the launcher before the first deploy runs there.
+
+No entry that can change one of these is marked, and Andrew runs those himself in Terminal on the MacBook Pro:
+
+- `pve-next` and settings both Proxmox nodes share
+- firstmate's own machine
+- the router and switches
+- TrueNAS deploys and upgrades
+- firstmate's backups, including deleting or restoring backups
+
+`pbs:deploy` is in the last group. It sets the backup server's prune, garbage collection and verify
+schedules, and that server holds firstmate's backups: the `daily-pbs` job in
+[`pve-next.yml`](../../apps/pve/src/deploy/vars/pve-next.yml) sends every guest but the two it excludes there.
+It also needs `sshpass`, which firstmate does not have.
 
 ## Run a job
 
@@ -27,20 +48,24 @@ never on `PATH`, and refuses one that others can write or that leads elsewhere.
 [The Pi-hole README](../../apps/pihole/README.md#phone-approved-service-status) lists them and how to
 put Node 26.15.1 in place. A job that needs more than macOS ships names it in `tools`:
 
-| Tool                                            | Location                                                |
-| ----------------------------------------------- | ------------------------------------------------------- |
-| `ansible-playbook`, `ansible-galaxy`, `kubectl` | `/etc/profiles/per-user/<account>/bin`, in `/nix/store` |
-| `sshpass`                                       | `/opt/homebrew/bin`                                     |
+| Program                                               | macOS                                  | Linux (firstmate)    |
+| ----------------------------------------------------- | -------------------------------------- | -------------------- |
+| `op`                                                  | `/opt/homebrew/bin`                    | `~/.nix-profile/bin` |
+| `ansible-playbook`, `ansible-galaxy`, `kubectl` tools | `/etc/profiles/per-user/<account>/bin` | `~/.nix-profile/bin` |
+| `sshpass` tool                                        | `/opt/homebrew/bin`                    | not available        |
 
-| Job                                          | Changes anything | `--input`                               | `--output` |
-| -------------------------------------------- | ---------------- | --------------------------------------- | ---------- |
-| `pihole:phone-status`                        | no               |                                         | no         |
-| `unifi:probe`, `unifi:ci-probe`              | no               |                                         | yes        |
-| `unifi:storage-plan`, `unifi:storage-verify` | no               |                                         | yes        |
-| `unifi:ci-plan`, `unifi:ci-verify`           | no               | `CI_MACBOOK_IPS`, such as `192.0.2.10`  | yes        |
-| `stream-token:check`                         | no               |                                         | yes        |
-| `cluster:status`                             | no               |                                         | yes        |
-| `pbs:deploy`                                 | yes              | `PBS_ENABLE_NUT`, `0` or `1` (required) | no         |
+The programs of a Nix profile must lead into `/nix/store`. `~` is the account's home folder
+as the system records it, not `HOME`.
+
+| Job                                          | Changes anything | On firstmate | `--input`                               | `--output` |
+| -------------------------------------------- | ---------------- | ------------ | --------------------------------------- | ---------- |
+| `pihole:phone-status`                        | no               | yes          |                                         | no         |
+| `unifi:probe`, `unifi:ci-probe`              | no               | yes          |                                         | yes        |
+| `unifi:storage-plan`, `unifi:storage-verify` | no               | yes          |                                         | yes        |
+| `unifi:ci-plan`, `unifi:ci-verify`           | no               | yes          | `CI_MACBOOK_IPS`, such as `192.0.2.10`  | yes        |
+| `stream-token:check`                         | no               | yes          |                                         | yes        |
+| `cluster:status`                             | no               | yes          |                                         | yes        |
+| `pbs:deploy`                                 | yes              | no           | `PBS_ENABLE_NUT`, `0` or `1` (required) | no         |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
 setting shorter than four characters (an address, host name or user name) is replaced only where it
@@ -48,10 +73,9 @@ stands alone; any other field that short stops the run with `FIELD_FORMAT`. A jo
 something returns only its receipt. Nx's cache of a run is kept in a folder that goes with it, and
 the copy of the task's output that Nx writes there is left empty.
 
-Before the first `pbs:deploy` from a phone, save two fields in the `home-ops` vault, each one public
-key line: `andrew-mbp/public-key` ([why](../../resources/pbs/README.md#andrews-ssh-key)) and
-`pbs/ssh-host-key`, the key of the PBS VM as read at its console. The job sends the login password
-only to the machine holding that key.
+No job deploys the backup server from a phone. The `pbs:deploy` entry is not marked for firstmate, and Andrew
+runs the deploy himself in Terminal on the MacBook Pro
+([PBS](../../resources/pbs/README.md)).
 
 The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage,
 the `FIELD` (`item/field`) or `TOOL` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
@@ -62,6 +86,7 @@ Infinitary records the approval and use separately.
 | `OK`                                            | Nothing                                                                     |
 | `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above               |
 | `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                           |
+| `NOT_ON_FIRSTMATE`                              | On firstmate, the entry changes something or is not marked for it           |
 | `TOOL`                                          | The program the `TOOL` line names is missing from its location or unsafe    |
 | `CHECKOUT_COPY`                                 | The private copy of `--revision` or its packages could not be made          |
 | `VAULT_SCOPE`, `ITEM_LOOKUP`, `VAULT_READ`      | The account's vaults are not `home-ops` and `agents`, or a field is missing |
@@ -72,8 +97,24 @@ Infinitary records the approval and use separately.
 The launcher reads the list as `--revision` holds it, and runs the job from a private copy of that
 revision. For an Nx target, Yarn installs the packages there from the committed cache, without network
 or build scripts. The checkout needs no install of its own, and nothing in it reaches the job, during
-the run or left from before. The committed cache holds macOS on Apple silicon; on another platform an
-Nx target stops at `CHECKOUT_COPY`. What a job writes in its copy is deleted with it.
+the run or left from before. What a job writes in its copy is deleted with it.
+
+The worktree still has to be clean. On Linux a `yarn install` in it swaps packages in the committed cache, so
+start a job from a worktree without one, or restore `.yarn/cache` first.
+
+The committed cache holds macOS on Apple silicon. On Linux the launcher takes the packages only a Mac
+installs out of the copy's cache and puts in the Linux x64 ones from [`.yarn/linux-x64`](../../.yarn/linux-x64).
+Yarn needs all of them, also those no job loads. A change that moves one of these packages to another version
+has to move its Linux archive too, or `yarn nx test scripts` fails. To refresh them, on Linux x64, with `$copy`
+a new empty folder:
+
+```sh
+git archive HEAD | tar -x -C "$copy"
+(cd "$copy" && yarn install --mode=skip-build)
+rm .yarn/linux-x64/*.zip
+cp "$copy"/.yarn/cache/*-linux-x64-*.zip .yarn/linux-x64/
+(cd .yarn/linux-x64 && sha512sum -- *.zip > checksums.sha512)
+```
 
 The install and the job get an empty `HOME` of their own, so Yarn, Ansible and curl take no settings or
 plugins from the account's home folder. Yarn reads only the revision's `.yarnrc.yml`. Ansible reads only
@@ -85,6 +126,15 @@ field once, by vault and item ID. Two items with one title in a vault stop the r
 ## What a job gets
 
 The token stays in the launcher and is dropped before the job starts.
+
+On firstmate, other programs of the same account cannot read the token from `/proc` once the launcher's code
+runs. It turns off core dumps and tracing for itself first, before its other imports, and it starts `op` from a
+copy in memory that the account can run but not read, so `op` is protected the same way. It ends every process
+`op` left running as soon as the fields are read.
+
+One window remains. Until Python has started and read the launcher, its environment, the token included, can be
+read by any program of the same account. That took 10 to 15 milliseconds in 30 measured runs on firstmate. A
+program that watches for the launcher at that moment could take the token.
 
 - `op` in the job is a stand-in that answers only `op read` of the fields the entry names, from
   memory. Every other `op` command fails.
@@ -107,6 +157,7 @@ code, and reviewed like code: what it names is what it can read.
 | Key                | Meaning                                                                                          |
 | ------------------ | ------------------------------------------------------------------------------------------------ |
 | `changes`          | Required. Whether the job changes anything                                                       |
+| `firstmate`        | Whether it may run on firstmate. Only with `changes` false, never for the classes above          |
 | `timeoutSeconds`   | Required. At most 1800                                                                           |
 | `target`/`command` | One of them: an Nx target, or a command run from the repository root                             |
 | `reads`            | `op://` references the job may `op read`                                                         |
@@ -125,6 +176,8 @@ References name items by title; the launcher turns them into IDs.
 ## Tests
 
 `yarn nx test scripts` runs `scripts/tests/home-ops-jobs.test.sh`, `home-ops-ssh.test.sh` and the
-launcher tests in containers with stand-in 1Password items and no network.
+launcher tests in containers with stand-in 1Password items and no network. `home-ops-token.test.sh` reads
+`/proc` as another program of the account would, and `home-ops-packages.test.sh` installs the checkout's
+packages for Linux x64.
 `scripts/tests/home-ops-launcher-journey.sh` checks the real Yarn and Nx path; run it when the
 launcher or its coverage changes.
