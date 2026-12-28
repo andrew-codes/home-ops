@@ -11,7 +11,7 @@ type MoveMode = "plan" | "backup" | "restart" | "move" | "offline"
 // reaches this script's arguments or output (AGENTS.md, "Diagnosing the cluster with kubectl").
 // KUBECTL names the kubectl to run, so a test can put a stand-in in its place by its full path.
 const kubectlScript =
-  "${KUBECTL:-kubectl} --kubeconfig <(op read 'op://agents/k8s-firstmate-readonly/kubeconfig') " +
+  "${KUBECTL:-kubectl} --kubeconfig <(op read 'op://home-ops/k8s-firstmate-readonly/kubeconfig') " +
   "wait --for=condition=Ready node/k8s-main --timeout=900s"
 
 /**

@@ -144,7 +144,7 @@
     "timeoutSeconds": 300,
     "command": ["bash", "scripts/bin/home-ops-cluster-status.sh"],
     "tools": ["kubectl"],
-    "reads": ["op://agents/k8s-firstmate-readonly/kubeconfig"],
+    "reads": ["op://home-ops/k8s-firstmate-readonly/kubeconfig"],
     "output": true
   },
   "pbs:deploy": {

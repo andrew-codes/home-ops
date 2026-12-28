@@ -47,6 +47,6 @@ describe("waiting for the k8s-main node", () => {
   })
 
   it("reads the kubeconfig from 1Password into kubectl, not into a file", () => {
-    expect(kubectlScript).toContain("--kubeconfig <(op read 'op://agents/k8s-firstmate-readonly/kubeconfig')")
+    expect(kubectlScript).toContain("--kubeconfig <(op read 'op://home-ops/k8s-firstmate-readonly/kubeconfig')")
   })
 })

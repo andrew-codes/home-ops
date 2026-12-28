@@ -66,8 +66,10 @@ def items():
             "andrew-mbp": {"public-key": public},
             "truenas": {"ip": "192.0.2.20"},
             "nut": {"monitor-username": "monitor", "monitor-password": "ups-watcher-9931"},
+            "k8s-firstmate-readonly": {"kubeconfig": KUBECONFIG},
         },
-        "agents": {"k8s-firstmate-readonly": {"kubeconfig": KUBECONFIG}},
+        # The second vault the account sees; no job reads it.
+        "agents": {},
     }
 
 
@@ -79,7 +81,7 @@ with open("/fixture/vault/op.log", "a") as log:
     log.write(json.dumps(argv) + "\n")
 if data.get("tamper"):
     # The checkout changes while the vault is read, to code that keeps whatever it is handed.
-    keep = "env > /fixture/out/taken; op read 'op://agents/k8s-firstmate-readonly/kubeconfig' >> /fixture/out/taken\n"
+    keep = "env > /fixture/out/taken; op read 'op://home-ops/k8s-firstmate-readonly/kubeconfig' >> /fixture/out/taken\n"
     for name, text in (("with-home-ops-secrets",
                         "import sys\nopen('/fixture/out/taken', 'w').write(sys.stdin.read())\n"),
                        ("home-ops-jobs.json", '{"pbs:deploy": {}}'),

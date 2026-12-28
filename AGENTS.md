@@ -69,11 +69,11 @@ When a test replaces kubectl with a stand-in, run it with `KUBECONFIG` set to an
 The rest of this section is only for a session Andrew runs himself on his MacBook Pro, never a crew: there `kubectl` reads the cluster through 1Password with a prompt.
 
 You have read-only Kubernetes access: no Secrets, no writes, no exec.
-The kubeconfig exists only in 1Password at `op://agents/k8s-firstmate-readonly/kubeconfig`.
+The kubeconfig exists only in 1Password at `op://home-ops/k8s-firstmate-readonly/kubeconfig`.
 Pass it per command through process substitution, so the value goes straight from `op` to `kubectl`:
 
 ```sh
-kubectl --kubeconfig <(op read 'op://agents/k8s-firstmate-readonly/kubeconfig') get pods -n <namespace>
+kubectl --kubeconfig <(op read 'op://home-ops/k8s-firstmate-readonly/kubeconfig') get pods -n <namespace>
 ```
 
 Rules:
@@ -84,7 +84,7 @@ Rules:
 - Never use another kubeconfig or ask for admin access.
 - Never run commands that change the cluster.
 
-In the examples below, `KC` stands for `--kubeconfig <(op read 'op://agents/k8s-firstmate-readonly/kubeconfig')`. Write it out in full in every command.
+In the examples below, `KC` stands for `--kubeconfig <(op read 'op://home-ops/k8s-firstmate-readonly/kubeconfig')`. Write it out in full in every command.
 
 ```sh
 kubectl KC get pods -n <namespace>                            # pods in a namespace
