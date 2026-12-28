@@ -61,7 +61,7 @@
     "@nx/js": "24.1.1",
     "@nx/plugin": "24.1.1",
     "@nx/workspace": "24.1.1",
-    "@swc-node/register": "~1.9.1",
+    "@swc-node/register": "~1.12.1",
     "@swc/cli": "~0.3.12",
     "@swc/core": "~1.5.7",
     "@swc/helpers": "~0.5.11",
