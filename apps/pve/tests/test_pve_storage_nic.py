@@ -258,8 +258,8 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(result, [{}])
 
     # Intent, from the review of verify-storage's refusal: the file whose type was checked is the
-    # file that is read. Each case puts something else at the path right after its type is read.
-    def test_a_file_replaced_after_its_type_was_read_is_neither_waited_for_nor_read(self):
+    # file that is read. Each case puts something else at the path right after the first look at it.
+    def test_the_file_whose_type_was_checked_is_read_when_something_else_takes_its_path(self):
         other = pathlib.Path(self.dir.name) / "other"
         other.write_text("another file\n")
         replacements = {
@@ -268,25 +268,31 @@ class HelperTests(unittest.TestCase):
             "a directory": os.mkdir,
             "nothing": lambda path: None,
         }
-        look = os.lstat
         for name, put in replacements.items():
             with self.subTest(replaced_by=name):
                 # A path of its own, because writing to a FIFO that a failed case left would wait.
                 path = pathlib.Path(self.dir.name) / name
                 path.write_text("the storage file\n")
+                replaced = []
 
-                def look_then_replace(looked_at):
-                    seen = look(looked_at)
-                    path.unlink()
-                    put(path)
-                    return seen
+                def then_replace(look):
+                    def look_then_replace(looked_at):
+                        seen = look(looked_at)
+                        if not replaced:
+                            replaced.append(True)
+                            path.unlink()
+                            put(path)
+                        return seen
+
+                    return look_then_replace
 
                 result = []
-                with mock.patch.object(module.os, "lstat", look_then_replace):
+                looks = {"lstat": then_replace(os.lstat), "fstat": then_replace(os.fstat)}
+                with mock.patch.multiple(module.os, **looks):
                     worker = threading.Thread(target=lambda: result.append(module.regular_file_text(str(path))), daemon=True)
                     worker.start()
                     worker.join(10)
-                self.assertEqual(result, [None])
+                self.assertEqual((replaced, result), ([True], ["the storage file\n"]))
 
     def test_the_carrier_is_unknown_when_the_kernel_will_not_say(self):
         (self.fake.net / SPARE / "carrier").unlink()
@@ -820,7 +826,8 @@ class StorageTaskTests(unittest.TestCase):
         """An interpreter for the modules that logs each open of `paths`, and refuses it for a FIFO.
 
         Refusing it lets a run that opens the FIFO end and fail the test, where the real open
-        would block for good.
+        would block for good. An O_PATH handle opens nothing, so it is not logged; an open through
+        one is, by the path the handle holds.
         """
         hook = self.root / "hook"
         hook.mkdir()
@@ -830,10 +837,14 @@ class StorageTaskTests(unittest.TestCase):
             "import json, os, stat, sys\n"
             f"paths = {[str(path) for path in paths]!r}\n"
             "def record(event, args):\n"
-            "    if event != 'open' or not isinstance(args[0], (str, bytes)) or os.fsdecode(args[0]) not in paths:\n"
+            "    if event != 'open' or not isinstance(args[0], (str, bytes)) or args[2] & os.O_PATH:\n"
+            "        return\n"
+            "    path = os.fsdecode(args[0])\n"
+            "    path = os.path.realpath(path) if path.startswith(('/dev/fd/', '/proc/self/fd/')) else path\n"
+            "    if path not in paths:\n"
             "        return\n"
             f"    with open({str(log)!r}, 'a') as handle:\n"
-            "        handle.write(json.dumps(os.fsdecode(args[0])) + '\\n')\n"
+            "        handle.write(json.dumps(path) + '\\n')\n"
             "    if os.path.exists(args[0]) and stat.S_ISFIFO(os.stat(args[0]).st_mode):\n"
             "        raise BlockingIOError('this open would block')\n"
             "sys.addaudithook(record)\n"
@@ -849,6 +860,7 @@ class StorageTaskTests(unittest.TestCase):
     # kind of thing an unprivileged account can have at a path, directly and behind a link, each
     # as one host of a single run through the real task file. A block device needs root to make.
     # The path is among the interfaces files too, as on a node, so a scan of those would show here.
+    @unittest.skipUnless(hasattr(os, "O_PATH"), "only Linux has a handle that opens nothing")
     def test_verify_opens_only_a_regular_storage_file_and_gives_a_verdict_for_every_kind_of_path(self):
         self.verified_host()
         right = self.storage_file.read_text()

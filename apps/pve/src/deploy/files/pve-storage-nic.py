@@ -88,17 +88,20 @@ def bridge_ports_configured(interfaces_files):
 def regular_file_text(path):
     """The text of `path` when it is itself a regular file, else None. It never waits.
 
-    A FIFO, a link or a device that sits at the path is not opened. The type is read again from
-    the opened file because something else can take the path in between: O_NOFOLLOW refuses a
-    link, and with O_NONBLOCK the open of a FIFO does not wait for a writer.
+    An O_PATH handle holds whatever is at the path, a link itself included, without opening it,
+    so a FIFO or a device never notices. The file is read through that handle because something
+    else can take the path after the type is read. macOS, where only the tests run this, has no
+    O_PATH; O_NONBLOCK keeps the open of a FIFO from waiting there.
     """
     try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            return None
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        held = os.open(path, os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_NONBLOCK))
+        try:
+            if not stat.S_ISREG(os.fstat(held).st_mode):
                 return None
-            return handle.read().decode("utf-8", "replace")
+            with open(f"/dev/fd/{held}", "rb") as handle:
+                return handle.read().decode("utf-8", "replace")
+        finally:
+            os.close(held)
     except OSError:
         return None
 
