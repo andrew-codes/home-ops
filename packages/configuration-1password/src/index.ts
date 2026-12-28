@@ -217,6 +217,11 @@ const secretNames = [
   // (apps/pve README, "Joining the cluster"). The cluster commands refuse any other key.
   "pbs/ssh-host-key",
   "andrew-mbp/public-key",
+  // The public halves of firstmate's own keys, which scripts/bin/set-up-firstmate-keys saves. The
+  // deploys keep them authorized on their machines. Optional: absent until that command runs.
+  "mac-mini-firstmate-ssh/public key",
+  "pbs-firstmate-ssh/public key",
+  "windows-ci-firstmate-ssh/public key",
   "pve-nas-iso/username",
   "pve-nas-iso/password",
   // pve-next, the Proxmox VE 9.3 host that replaces the old one. Its own items,

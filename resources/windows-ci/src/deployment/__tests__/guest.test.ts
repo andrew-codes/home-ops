@@ -48,6 +48,42 @@ describePlay("deploy.yml", () => {
     expect(shutdowns(guest.calls())).toEqual(["shutdown /s /t 15"])
   }, 120_000)
 
+  // Intent: "put the Windows CI key in before its clean snapshot".
+  test("lets firstmate's key sign in beside the keys already there, before shutting down", () => {
+    const guest = windowsGuest({
+      groups: { Users: [], Administrators: ["ciadmin", "c4-runner"] },
+    })
+    // As Windows' OpenSSH installs it, with the key the install gave the VM.
+    const ssh = path.join(guest.root, "ProgramData/ssh")
+    fs.mkdirSync(ssh, { recursive: true })
+    fs.writeFileSync(
+      path.join(ssh, "sshd_config"),
+      "Match Group administrators\n  AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys\n",
+    )
+    const file = path.join(ssh, "administrators_authorized_keys")
+    // Disposable keys made with ssh-keygen; the private halves were discarded.
+    const operator =
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl operator"
+    const line =
+      'restrict,from="10.2.0.70" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGrA+WZ67ijH3zGgJZTlZuezOqGvT6qn4plZP0pbY+Fb home-ops-firstmate:windows-ci'
+    fs.writeFileSync(file, `${operator}\r\n`)
+    const run = () =>
+      runOnWindows(deploy, guest, {
+        ansible_user: "ciadmin",
+        firstmate_key_line: line,
+      })
+
+    const first = run()
+
+    expect(first.output).toContain("failed=0")
+    expect(fs.readFileSync(file, "utf8")).toBe(`${operator}\r\n${line}\r\n`)
+
+    const second = run()
+
+    expect(second.output).toContain("failed=0")
+    expect(fs.readFileSync(file, "utf8")).toBe(`${operator}\r\n${line}\r\n`)
+  }, 240_000)
+
   // The snapshot follows a successful play alone, so each of these saves none.
   test.each([
     ["Windows is not activated", { license: 5 }, "not activated"],

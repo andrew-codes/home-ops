@@ -4650,6 +4650,7 @@ const RAW_RUNTIME_STATE =
       ["workspace:apps/mac-mini", {\
         "packageLocation": "./apps/mac-mini/",\
         "packageDependencies": [\
+          ["@ha/configuration-1password", "workspace:packages/configuration-1password"],\
           ["@ha/configuration-api", "workspace:packages/configuration-api"],\
           ["@ha/configuration-workspace", "workspace:packages/configuration-workspace"],\
           ["@ha/configure-jest", "virtual:49f38a7372be0ac8a1c5bcc44167bf748eeed16615268d9b06faec423ae875931c8ddec3dcdf5ed01fdf407b103da0e8a675d7b32146322fca7ea300ac61f368#workspace:packages/configure-jest"],\

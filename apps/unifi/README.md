@@ -143,8 +143,8 @@ The subnet is in `src/ci/settings.ts`. The VMs use public DNS resolvers, so noth
 
 The policies, in the order the firewall evaluates them:
 
-1. SSH (TCP 22) in from the MacBook Pro (`CI_MACBOOK_IPS`).
-2. The Kubernetes API (TCP 6443) in from the MacBook Pro.
+1. SSH (TCP 22) in from the MacBook Pro and firstmate (`CI_MACBOOK_IPS`).
+2. The Kubernetes API (TCP 6443) in from the same two.
 3. The metric ports (`CI_METRIC_PORTS`: TCP 9100 for the node exporter and 30080 for the runner listener) in from the cluster node (`k8s/ip`).
 4. Block every private range towards the External zone, before the one allow out.
 5. Block the storage network.
@@ -155,6 +155,8 @@ The policies, in the order the firewall evaluates them:
 A zone added later gets its two blocks the next time `ci-apply` runs, and `ci-verify` fails until then.
 
 ### Run order
+
+Once [`set-up-firstmate-keys`](../../scripts/bin/home-ops-jobs.md#firstmates-own-keys) has run, the rules also admit firstmate: give `CI_MACBOOK_IPS` both addresses, separated by a comma (the MacBook Pro's, then `firstmate-vm/ip`), or `ci-apply` takes firstmate out again.
 
 Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`. Reserve that address on the router first: the SSH and API allows match it exactly. Run the lines one at a time, in the home-ops checkout, and stop at the first one that fails.
 

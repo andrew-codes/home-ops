@@ -157,7 +157,9 @@
     "reads": [
       "op://home-ops/mac-mini/ip",
       "op://home-ops/mac-mini/username",
-      "op://home-ops/firstmate-vm/public"
+      "op://home-ops/firstmate-vm/public",
+      "op://home-ops/firstmate-vm/ip",
+      "op://home-ops/mac-mini-firstmate-ssh/public key"
     ],
     "env": {
       "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
@@ -186,7 +188,9 @@
     "reads": [
       "op://home-ops/mac-mini/ip",
       "op://home-ops/mac-mini/username",
-      "op://home-ops/firstmate-vm/public"
+      "op://home-ops/firstmate-vm/public",
+      "op://home-ops/firstmate-vm/ip",
+      "op://home-ops/mac-mini-firstmate-ssh/public key"
     ],
     "env": {
       "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
@@ -205,20 +209,380 @@
       "op://home-ops/mac-mini-firstmate-ssh/private key?ssh-format=openssh"
     ]
   },
+  "pve-next:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "pve-next"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/pve-next/host}",
+      "HOME_OPS_CHECK_USER": "root",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/pve-next/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "pve-node-2:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "pve-node-2"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/pve-node-2/host}",
+      "HOME_OPS_CHECK_USER": "root",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/pve-node-2/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "k8s-ci:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "k8s-ci"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/k8s-ci-firstmate-ssh/address}",
+      "HOME_OPS_CHECK_USER": "root",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/k8s-ci-firstmate-ssh/address",
+        "hostKey": "op://home-ops/k8s-ci-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/k8s-ci-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/k8s-ci-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "windows-ci:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "windows-ci"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/windows-ci-firstmate-ssh/address}",
+      "HOME_OPS_CHECK_USER": "ciadmin",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/windows-ci-firstmate-ssh/address",
+        "hostKey": "op://home-ops/windows-ci-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/windows-ci-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/windows-ci-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "windows-dev:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "windows-dev"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/windows-dev/ip}",
+      "HOME_OPS_CHECK_USER": "{field:op://home-ops/windows-dev/username}",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/windows-dev/ip",
+        "hostKey": "op://home-ops/windows-dev-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/windows-dev-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/windows-dev-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "mac-mini:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "mac-mini"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/mac-mini/ip}",
+      "HOME_OPS_CHECK_USER": "{field:op://home-ops/mac-mini/username}",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/mac-mini/ip",
+        "hostKey": "op://home-ops/mac-mini-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/mac-mini-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/mac-mini-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "k8s-main:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "k8s-main"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/k8s/ip}",
+      "HOME_OPS_CHECK_USER": "root",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/k8s/ip",
+        "hostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/k8s-main-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/k8s-main-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "tailscale:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "tailscale"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/tailscale/ip}",
+      "HOME_OPS_CHECK_USER": "root",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/tailscale/ip",
+        "hostKey": "op://home-ops/tailscale-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/tailscale-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/tailscale-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "truenas:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "truenas"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/truenas/ip}",
+      "HOME_OPS_CHECK_USER": "{field:op://home-ops/truenas/username}",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/truenas/ip",
+        "hostKey": "op://home-ops/truenas-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/truenas-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/truenas-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "pihole2:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "pihole2"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/pihole2/ip}",
+      "HOME_OPS_CHECK_USER": "root",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/pihole2/ip",
+        "hostKey": "op://home-ops/pihole2-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/pihole2-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/pihole2-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "gaming-pc:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "gaming-pc"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/gaming-pc/ip}",
+      "HOME_OPS_CHECK_USER": "{field:op://home-ops/gaming-pc/username}",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/gaming-pc/ip",
+        "hostKey": "op://home-ops/gaming-pc-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/gaming-pc-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/gaming-pc-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "pbs:ssh-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 60,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-machine-check.py",
+      "pbs"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/pbs/ip}",
+      "HOME_OPS_CHECK_USER": "{field:op://home-ops/pbs/username}",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/pbs/ip",
+        "hostKey": "op://home-ops/pbs-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/pbs-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/pbs-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
   "pbs:deploy": {
     "changes": true,
     "timeoutSeconds": 1800,
     "target": "pbs:deploy",
-    "tools": ["ansible-galaxy", "ansible-playbook", "sshpass"],
+    "tools": ["ansible-galaxy", "ansible-playbook"],
     "reads": [
       "op://home-ops/pbs/ip",
       "op://home-ops/pbs/username",
-      "op://home-ops/pbs/password",
       "op://home-ops/pbs/backup-username",
       "op://home-ops/pbs/backup-password",
       "op://home-ops/k8s/ip",
       "op://home-ops/andrew-mbp/public-key",
-      "op://home-ops/pbs/ssh-host-key"
+      "op://home-ops/pbs/ssh-host-key",
+      "op://home-ops/pbs-firstmate-ssh/public key"
     ],
     "inputReads": {
       "1": [
@@ -234,6 +598,9 @@
     "env": {
       "PBS_REQUIRE_HOST_KEY": "1"
     },
+    "sshKeys": [
+      "op://home-ops/pbs-firstmate-ssh/private key?ssh-format=openssh"
+    ],
     "input": {
       "pattern": "[01]",
       "env": "PBS_ENABLE_NUT"

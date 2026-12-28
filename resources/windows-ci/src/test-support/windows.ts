@@ -162,6 +162,8 @@ esac`,
     env: {
       STUB_ROOT: root,
       STAND_INS: standIns,
+      ProgramData: path.join(root, "ProgramData"),
+      PUBLIC: path.join(root, "Users/Public"),
       STUB_SHA: runnerHash,
       STUB_GO_SHA: goHash,
       STUB_UPDATES_FAIL: updatesFail ? "yes" : "",

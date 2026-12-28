@@ -1,6 +1,7 @@
 import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { firstmateKeyLine } from "@ha/ssh-public-keys"
 import path from "path"
 import { withGuestSession } from "./guest-session"
 import { deploymentDir } from "./paths"
@@ -40,6 +41,11 @@ const saveCleanSnapshot = async (
   { fromClean }: { fromClean: boolean },
 ): Promise<string> => {
   const { nodeName, nodeHost } = await loadNode(configurationApi)
+  // Read before the VM is touched: a failed read must not save a snapshot without the key.
+  const firstmate = await firstmateKeyLine(
+    configurationApi.get as (name: string) => Promise<string>,
+    "windows-ci",
+  )
   // The guest plays use it, so its absence shows before the VM is touched.
   ensureCollection("ansible.windows")
   const nodeVars = {
@@ -61,6 +67,7 @@ const saveCleanSnapshot = async (
         ...guestConnection,
         ...session,
         update_windows: fromClean,
+        firstmate_key_line: firstmate ?? "",
       }),
     )
     const snapshot = cleanSnapshotName(new Date())

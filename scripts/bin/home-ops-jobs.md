@@ -42,7 +42,45 @@ No entry that can change one of these is marked, and Andrew runs those himself i
 `pbs:deploy` is in the last group. It sets the backup server's prune, garbage collection and verify
 schedules, and that server holds firstmate's backups: the `daily-pbs` job in
 [`pve-next.yml`](../../apps/pve/src/deploy/vars/pve-next.yml) sends every guest but the two it excludes there.
-It also needs `sshpass`, which firstmate does not have.
+
+## Firstmate's own keys
+
+firstmate signs in to each machine it maintains with an SSH key of its own, never a person's. Andrew runs
+[`set-up-firstmate-keys`](set-up-firstmate-keys) once, in Terminal on the MacBook Pro, from a fresh clone:
+
+```sh
+d=$(mktemp -d) && git clone -q --depth 1 https://github.com/andrew-codes/home-ops "$d" && \
+  "$d/scripts/bin/set-up-firstmate-keys"
+```
+
+It needs `op` signed in to the 1Password app, Node with Yarn for the router rule, and the SSH keys that
+reach the machines today. In order, it:
+
+1. saves each key, with the machine's host key, in an item `<machine>-firstmate-ssh` in `home-ops`. Both
+   Proxmox nodes share `proxmox-firstmate-ssh`. It also saves `mac-mini-crew-signing` (the key the Mac
+   mini already has), `pbs/ssh-host-key` and `andrew-mbp/public-key`;
+2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
+   terminal and no forwarding. It reaches the Proxmox guests through their node. Old logins stay. A
+   machine that refuses the line is left without a key;
+3. lets firstmate into the CI network beside the MacBook Pro (`unifi:ci-apply`);
+4. removes the crew's commit signing key from the MacBook Pro, its files and its block in
+   `~/.gitconfig.local`. It refuses while a crew task still works there.
+
+It signs a request before it first uses each 1Password SSH key, so the approval prompt shows at once. A
+machine that is off is skipped and named, a rerun does only what is left, and a run that ends with `DONE`
+had no failure. The firstmate VM gets no key.
+
+The Mac mini deploy and the Windows CI `deploy` and `refresh` keep their machine's line. A machine that is
+rebuilt gets it back from a rerun of the command. To replace a key, delete its item and rerun. To take one
+machine away, remove the line ending in `home-ops-firstmate:<machine>` there and delete the item.
+
+Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host
+key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`,
+`k8s-main`, `tailscale`, `truenas`, `pihole2`, `gaming-pc` and `pbs`.
+
+`restrict` refuses a terminal, so [`home-ops-ansible.cfg`](home-ops-ansible.cfg) turns `usetty` off.
+[`firstmate-key-options.py`](../tests/firstmate-key-options.py) checks the limits on real macOS and
+Windows in its own workflow.
 
 ## Run a job
 
@@ -83,6 +121,7 @@ as the system records it, not `HOME`.
 | `cluster:status`                             | no               | yes          |                                         | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                         | no         |
 | `mac-mini:verify`                            | no               | yes          |                                         | yes        |
+| `<machine>:ssh-check`                        | no               | yes          |                                         | yes        |
 | `pbs:deploy`                                 | yes              | no           | `PBS_ENABLE_NUT`, `0` or `1` (required) | no         |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
@@ -93,7 +132,8 @@ the copy of the task's output that Nx writes there is left empty.
 
 No job deploys the backup server from a phone. The `pbs:deploy` entry is not marked for firstmate, and Andrew
 runs the deploy himself in Terminal on the MacBook Pro
-([PBS](../../resources/pbs/README.md)).
+([PBS](../../resources/pbs/README.md)). The entry signs in with firstmate's key for that server, which works
+only from firstmate, where the launcher refuses the entry.
 
 `--handed` gives a job a file that is in neither the revision nor 1Password, such as a host key another job read
 from a new machine. The entry names the file and the SHA-256 checksum that was reviewed. The launcher reads the file

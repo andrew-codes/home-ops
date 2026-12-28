@@ -159,6 +159,8 @@ The clean snapshot is the state each job starts from. It is named `clean-<UTC ti
 2. Read that Windows is activated, and that it has nothing wrong for running jobs.
 3. Shut Windows down and see the VM stopped.
 
+Once [`set-up-firstmate-keys`](../../scripts/bin/home-ops-jobs.md#firstmates-own-keys) has saved `windows-ci-firstmate-ssh`, both
+also put firstmate's key, limited to firstmate's address, in the guest before the snapshot, so a job's rollback keeps it.
 Then they remove the older clean snapshots. A run that fails saves nothing and keeps the old one.
 Other snapshots, made by hand, stay.
 
@@ -235,19 +237,19 @@ blocked target, the hold can fire that alert even before the first passing probe
 
 ## If it goes wrong
 
-| What you see                                                                                          | What to do                                                                                                                                                                       |
-| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Windows is not activated`                                                                            | Check the key in 1Password and activation in Settings, then run the target again                                                                                                 |
-| `provision` waits and Windows never installs: the console shows `Press any key` or no bootable option | The boot prompt was missed. On the node, run `qm stop 30400`, then run `provision` again                                                                                         |
-| `provision` stops partway                                                                             | [Resume provisioning](#resume-provisioning) before running `deploy`                                                                                                               |
-| `deploy` fails                                                                                        | Fix the cause and run it again. No snapshot was saved                                                                                                                            |
-| `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first                                                                                        |
-| No Windows job starts                                                                                 | On the node, `systemctl status windows-ci-reset` and `journalctl -u windows-ci-reset`. The log names the step                                                                    |
-| The log says `the node filter is not loaded`                                                          | `systemctl status windows-ci-filter`. Something else may have flushed the nftables rules                                                                                         |
-| The service is waiting for the first isolation probe                                                   | Run [`probe`](#network). If it fails, fix the cause and run it again.                                                                                                             |
-| The service is held and nothing is running                                                             | If Windows reached a blocked target, fix the isolation and run `probe` again. If maintenance ended, run `sudo python3 /usr/local/lib/windows-ci-reset/reset.py resume` on the node. |
-| `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                                                                                                          |
-| The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                                                                                                         |
+| What you see                                                                                          | What to do                                                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Windows is not activated`                                                                            | Check the key in 1Password and activation in Settings, then run the target again                                                                                                    |
+| `provision` waits and Windows never installs: the console shows `Press any key` or no bootable option | The boot prompt was missed. On the node, run `qm stop 30400`, then run `provision` again                                                                                            |
+| `provision` stops partway                                                                             | [Resume provisioning](#resume-provisioning) before running `deploy`                                                                                                                 |
+| `deploy` fails                                                                                        | Fix the cause and run it again. No snapshot was saved                                                                                                                               |
+| `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first                                                                                           |
+| No Windows job starts                                                                                 | On the node, `systemctl status windows-ci-reset` and `journalctl -u windows-ci-reset`. The log names the step                                                                       |
+| The log says `the node filter is not loaded`                                                          | `systemctl status windows-ci-filter`. Something else may have flushed the nftables rules                                                                                            |
+| The service is waiting for the first isolation probe                                                  | Run [`probe`](#network). If it fails, fix the cause and run it again.                                                                                                               |
+| The service is held and nothing is running                                                            | If Windows reached a blocked target, fix the isolation and run `probe` again. If maintenance ended, run `sudo python3 /usr/local/lib/windows-ci-reset/reset.py resume` on the node. |
+| `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                                                                                                             |
+| The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                                                                                                            |
 
 ### Resume provisioning
 

@@ -45,7 +45,19 @@ const values: Record<string, string> = {
 
 const configurationApi = (overrides: Record<string, string> = {}) =>
   ({
-    get: jest.fn(async (name: string) => ({ ...values, ...overrides })[name]),
+    get: jest.fn(async (name: string) => {
+      const value = { ...values, ...overrides }[name]
+      // As 1Password answers for the key nobody has saved yet.
+      if (
+        value === undefined &&
+        name === "windows-ci-firstmate-ssh/public key"
+      ) {
+        throw new Error(
+          `[ERROR] "windows-ci-firstmate-ssh" isn't an item in the "home-ops" vault.`,
+        )
+      }
+      return value
+    }),
   }) as unknown as ConfigurationApi<Configuration>
 
 // The version 4 layout of `terraform state pull` for a state that tracks Proxmox VMs.
@@ -448,6 +460,38 @@ describe("deploy and refresh", () => {
       const [, start, guest] = jest.mocked(runPlaybook).mock.calls
       expect(start[2]).toMatchObject({ from_clean: fromClean })
       expect(guest[2]).toMatchObject({ update_windows: fromClean })
+    },
+  )
+
+  // Intent: "put the Windows CI key in before its clean snapshot".
+  it.each([
+    ["deploy", deploy],
+    ["refresh", refresh],
+  ])(
+    "%s hands the guest play firstmate's key once it is saved, and nothing before",
+    async (_name, command) => {
+      // A disposable key made with ssh-keygen; the private half was discarded.
+      const key =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGrA+WZ67ijH3zGgJZTlZuezOqGvT6qn4plZP0pbY+Fb"
+
+      await command(configurationApi())
+      await command(
+        configurationApi({
+          "windows-ci-firstmate-ssh/public key": key,
+          "firstmate-vm/ip": "10.2.0.70",
+        }),
+      )
+
+      const guest = jest
+        .mocked(runPlaybook)
+        .mock.calls.filter(
+          ([playbook]) => path.basename(playbook) === "deploy.yml",
+        )
+        .map(([, , vars]) => vars?.firstmate_key_line)
+      expect(guest).toEqual([
+        "",
+        `restrict,from="10.2.0.70" ${key} home-ops-firstmate:windows-ci`,
+      ])
     },
   )
 

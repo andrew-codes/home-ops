@@ -1,6 +1,7 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
+  firstmateKeyLine,
   jobLogin,
   parseSshPublicKeyFields,
   probeSshLogin,
@@ -94,6 +95,7 @@ const connectHost = async <T>(
     username,
     keys,
     loginKeys = keys,
+    restrictedKeys = [],
     knownHostsFile,
     earlierKnownHostsFile,
     legacyKnownHostsFile,
@@ -104,6 +106,8 @@ const connectHost = async <T>(
     username: string
     keys: ReadonlyArray<string>
     loginKeys?: ReadonlyArray<string>
+    /** authorized_keys lines the Mac holds that this computer never signs in with. */
+    restrictedKeys?: ReadonlyArray<string>
     knownHostsFile: string
     earlierKnownHostsFile: string
     legacyKnownHostsFile?: string
@@ -142,7 +146,9 @@ const connectHost = async <T>(
       return use({
         ip,
         username,
-        secretVars: { admin_ssh_public_keys: keys },
+        secretVars: {
+          admin_ssh_public_keys: [...keys, ...restrictedKeys],
+        },
         hostVars: {
           ansible_user: username,
           ansible_connection: "ssh",
@@ -186,6 +192,11 @@ const withHost = async <T>(
     configurationApi,
     options?.sshPublicKeysFile as string | undefined,
   )
+  // The play writes authorized_keys exactly, so a list without this line removes the key.
+  const firstmate = await firstmateKeyLine(
+    configurationApi.get as (name: string) => Promise<string>,
+    "mac-mini",
+  )
   const job = jobLogin()
   return connectHost(
     {
@@ -194,6 +205,7 @@ const withHost = async <T>(
       username,
       keys,
       loginKeys: job?.keys,
+      restrictedKeys: firstmate === undefined ? [] : [firstmate],
       knownHostsFile: job?.knownHostsFile ?? knownHostsFileFor(ip),
       earlierKnownHostsFile: earlierKnownHostsFile(),
       knownHostOnly: knownHostOnly || job !== undefined,

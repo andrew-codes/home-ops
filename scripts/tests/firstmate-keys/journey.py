@@ -1,0 +1,456 @@
+"""The rehearsal of scripts/bin/set-up-firstmate-keys: what it is meant to do, run against stand-ins.
+
+One container per machine, on a network with no route off it. `mac` is Andrew's computer; `firstmate`
+holds the one address the installed keys may be used from.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+IMAGE, REPOSITORY = sys.argv[1], sys.argv[2]
+RUN = f'fk{os.getpid()}'
+STAND_INS = '/repo/scripts/tests/firstmate-keys'
+BEGIN = '# home-ops begin: Infinitary crew commit signing'
+END = '# home-ops end: Infinitary crew commit signing'
+WORK = '/root/Library/Application Support/infinitary/work'
+LINUX = ['pve-next', 'pve-node-2', 'k8s-ci', 'k8s-main', 'tailscale', 'mac-mini', 'pihole2', 'pbs', 'truenas']
+WINDOWS = ['windows-ci', 'windows-dev', 'gaming-pc']
+HOSTS = ['mac', 'firstmate', *LINUX, *WINDOWS]
+# Where each guest runs: (node, vmid or None to work it out from the address, tool).
+GUESTS = {'windows-dev': ('pve-next', '30000', 'qm'), 'k8s-main': ('pve-next', None, 'qm'),
+          'tailscale': ('pve-next', None, 'pct'), 'k8s-ci': ('pve-node-2', '30200', 'qm'),
+          'windows-ci': ('pve-node-2', '30400', 'qm')}
+# machine -> [(account, the file its sshd reads that account's keys from)]
+ACCOUNTS = {
+    'pve-next': [('root', '/etc/pve/priv/authorized_keys'), ('andrew', '/home/andrew/.ssh/authorized_keys')],
+    'pve-node-2': [('root', '/etc/pve/priv/authorized_keys'), ('andrew', '/home/andrew/.ssh/authorized_keys')],
+    'k8s-ci': [('root', '/root/.ssh/authorized_keys')],
+    'windows-ci': [('ciadmin', '/programdata/ssh/administrators_authorized_keys')],
+    'windows-dev': [('developer', '/programdata/ssh/administrators_authorized_keys')],
+    'mac-mini': [('andrew', '/home/andrew/.ssh/authorized_keys')],
+    'k8s-main': [('root', '/root/.ssh/authorized_keys'), ('ubuntu', '/home/ubuntu/.ssh/authorized_keys')],
+    'tailscale': [('root', '/root/.ssh/authorized_keys')],
+    'truenas': [('admin', '/home/admin/.ssh/authorized_keys')],
+    'pihole2': [('root', '/root/.ssh/authorized_keys')],
+    'gaming-pc': [('gamer', '/users/Gamer/.ssh/authorized_keys')],
+    'pbs': [('pbsadmin', '/home/pbsadmin/.ssh/authorized_keys')],
+}
+ITEMS = {machine: f"{'proxmox' if machine.startswith('pve-') else machine}-firstmate-ssh" for machine in ACCOUNTS}
+address = {}
+failures = []
+
+
+def docker(*words, data=None, check=True):
+    done = subprocess.run(['docker', *words], input=data, capture_output=True, text=True)
+    if check and done.returncode:
+        raise SystemExit(f'docker {words[:4]} failed: {done.stderr}{done.stdout}')
+    return done
+
+
+def name(host):
+    return f'{RUN}-{host}'
+
+
+def sh(host, script, check=True, user=None, environment=()):
+    words = ['exec', '-i']
+    for pair in environment:
+        words += ['-e', pair]
+    if user:
+        words += ['-u', user]
+    return docker(*words, name(host), 'sh', '-s', data=script, check=check)
+
+
+def write(host, path, text, mode='644'):
+    sh(host, f"mkdir -p \"$(dirname '{path}')\"\ncat > '{path}' <<'STAND_IN_EOF'\n{text.rstrip(chr(10))}\nSTAND_IN_EOF\nchmod {mode} '{path}'\n")
+
+
+def read(host, path):
+    return sh(host, f"cat '{path}' 2>/dev/null", check=False).stdout
+
+
+def expect(what, condition, detail=''):
+    print(f"{'ok  ' if condition else 'FAIL'} {what}", flush=True)
+    if not condition:
+        failures.append(what)
+        if detail:
+            print(str(detail)[-3000:])
+
+
+def start_network():
+    docker('network', 'create', '--internal', RUN)
+    for host in HOSTS:
+        docker('run', '-d', '--init', '--name', name(host), '--network', RUN, '--hostname', host,
+               '-v', f'{REPOSITORY}:/repo:ro', IMAGE, 'sleep', '3600')
+    for host in HOSTS:
+        address[host] = docker('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',
+                               name(host)).stdout.strip()
+
+
+def public_key(host, path):
+    return ' '.join(read(host, path).split()[:2])
+
+
+def start_sshd(host):
+    accounts = ' '.join(account for account, _ in ACCOUNTS[host] if account != 'root')
+    home = '/users' if host in WINDOWS else '/home'
+    for account in accounts.split():
+        folder = '/users/Gamer' if account == 'gamer' else f'{home}/{account}'
+        sh(host, f"mkdir -p '{home}'; useradd -m -d '{folder}' -s /bin/bash {account}; usermod -p '*' {account}")
+    files = '.ssh/authorized_keys'
+    if host == 'gaming-pc':
+        files = '/users/Gamer/.ssh/authorized_keys'
+    if host in ('windows-ci', 'windows-dev'):
+        files = '/programdata/ssh/administrators_authorized_keys'
+    if host in GUESTS:
+        files += ' /etc/agent-channel.pub'
+    config = f'HostKey /etc/ssh/ssh_host_ed25519_key\nStrictModes no\nUsePAM no\nLogLevel VERBOSE\nSubsystem sftp internal-sftp\nAuthorizedKeysFile {files}\n'
+    config += f"PasswordAuthentication {'yes' if host == 'pbs' else 'no'}\nKbdInteractiveAuthentication no\n"
+    if host in WINDOWS:
+        config += 'SetEnv ProgramData=/programdata PUBLIC=/users/Public\n'
+    sh(host, "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key")
+    write(host, '/etc/ssh/sshd_config', config)
+    if host in WINDOWS:
+        # What sshd on Windows reads and what the command looks for in it.
+        match = 'Match Group administrators\n    AuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys'
+        write(host, '/programdata/ssh/sshd_config', '# no shared file' if host == 'gaming-pc' else match)
+        sh(host, 'mkdir -p /users/Public; cp /etc/ssh/ssh_host_ed25519_key.pub /programdata/ssh/; '
+                 'printf "export ProgramData=/programdata PUBLIC=/users/Public\\n" > /etc/stand-in-env')
+    sh(host, '/usr/sbin/sshd')
+
+
+def stop_sshd(host):
+    sh(host, 'kill "$(cat /run/sshd.pid)"')
+
+
+def prepare():
+    start_network()
+    sh('mac', "ssh-keygen -q -t ed25519 -N '' -C andrew-agent -f /root/agent_key; mkdir -p /root/.ssh; "
+              "ssh-keygen -q -t ed25519 -N '' -C andrew-file -f /root/.ssh/id_ed25519")
+    agent = read('mac', '/root/agent_key.pub').strip()
+    filekey = read('mac', '/root/.ssh/id_ed25519.pub').strip()
+    # The private half lives only in the agent, as with 1Password.
+    sh('mac', 'ssh-agent -a /tmp/agent.sock >/dev/null; SSH_AUTH_SOCK=/tmp/agent.sock ssh-add -q /root/agent_key; '
+              'mv /root/agent_key /root/.agent-private')
+    write('mac', '/root/.ssh/config', 'Host *\n    IdentityAgent /tmp/agent.sock')
+
+    for host in [*LINUX, *WINDOWS]:
+        start_sshd(host)
+    trusted = {'truenas': filekey, 'pbs': None}
+    for host, accounts in ACCOUNTS.items():
+        operator = trusted.get(host, agent)
+        for account, path in accounts:
+            if host.startswith('pve-') and account == 'root':
+                sh(host, 'mkdir -p /etc/pve/priv /root/.ssh; : > /etc/pve/priv/authorized_keys; '
+                         'ln -s /etc/pve/priv/authorized_keys /root/.ssh/authorized_keys')
+            old = f'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldLoginOfSomeoneElse000000000000000000 old-{account}'
+            lines = [old] + ([operator] if operator else [])
+            folder = str(pathlib.PurePosixPath(path).parent)
+            sh(host, f"mkdir -p '{folder}'")
+            # No newline at the end of one of them, as a hand-edited file can be.
+            text = '\n'.join(lines) + ('' if host == 'mac-mini' else '\n')
+            sh(host, f"printf '%s' '{text}' > '{path}'; chmod 644 '{path}'")
+            if not path.startswith('/etc/pve') and not path.startswith('/programdata') and account != 'root':
+                sh(host, f"chown -R {account}: '{folder}'")
+    sh('pbs', "echo 'pbsadmin:stand-in-password' | chpasswd")
+
+    # The guest agents.
+    for node in ('pve-next', 'pve-node-2'):
+        sh(node, "ssh-keygen -q -t ed25519 -N '' -f /etc/channel 2>/dev/null || true; mkdir -p /etc/stand-in; "
+                 'mv /etc/channel /etc/stand-in/channel; mv /etc/channel.pub /etc/stand-in/channel.pub; '
+                 f'cp {STAND_INS}/proxmox.py /usr/local/bin/qm; cp {STAND_INS}/proxmox.py /usr/local/bin/pct; '
+                 'chmod +x /usr/local/bin/qm /usr/local/bin/pct')
+    for guest, (node, _, _) in GUESTS.items():
+        write(guest, '/etc/agent-channel.pub', read(node, '/etc/stand-in/channel.pub'))
+
+    write('truenas', '/etc/stand-in/midclt.json', json.dumps({'users': [
+        {'id': 70, 'username': 'admin', 'home': '/home/admin', 'sshpubkey': read('truenas', '/home/admin/.ssh/authorized_keys')}]}))
+    sh('truenas', f'cp {STAND_INS}/midclt.py /usr/local/bin/midclt; chmod +x /usr/local/bin/midclt; '
+                  'chown -R admin: /etc/stand-in')
+
+    # The Mac mini already holds the crew's signing key.
+    sh('mac-mini', "ssh-keygen -q -t ed25519 -N '' -C crew -f /home/andrew/.ssh/infinitary_crew_signing_ed25519; "
+                   'chown andrew: /home/andrew/.ssh/infinitary_crew_signing_ed25519*')
+
+    known = []
+    for host in ('pve-node-2', 'mac-mini', 'truenas', 'pihole2', 'gaming-pc', 'pbs'):
+        known.append(f"{address[host]} {public_key(host, '/etc/ssh/ssh_host_ed25519_key.pub')}")
+    write('mac', '/root/.ssh/known_hosts', '\n'.join(known))
+
+    def item(title, **fields):
+        return {'id': 'seed' + title.replace('-', ''), 'title': title, 'category': 'SECURE_NOTE', 'fields': [
+            {'id': key.replace('_', '-'), 'label': key.replace('_', '-'), 'type': 'STRING', 'value': value}
+            for key, value in fields.items()]}
+
+    vault = [
+        item('firstmate-vm', ip=address['firstmate']),
+        item('pve-next', host=address['pve-next'],
+             ssh_host_key=public_key('pve-next', '/etc/ssh/ssh_host_ed25519_key.pub')),
+        item('pve-node-2', host=address['pve-node-2']),
+        item('windows-dev', ip=address['windows-dev'], username='developer'),
+        item('mac-mini', ip=address['mac-mini'], username='andrew'),
+        item('k8s', ip=address['k8s-main']),
+        item('tailscale', ip=address['tailscale']),
+        item('truenas', ip=address['truenas'], username='admin'),
+        item('pihole2', ip=address['pihole2']),
+        item('gaming-pc', ip=address['gaming-pc'], username='gamer', user='Gamer'),
+        item('pbs', ip=address['pbs'], username='pbsadmin', password='stand-in-password'),
+        item('unifi', ip=address['firstmate'], tls_fingerprint='AA:BB'),
+    ]
+    private = item('andrew-mbp', public_key=agent)
+    private['fields'][0].update(id='public key', label='public key')
+    write('mac', '/tmp/vault.json', json.dumps({'home-ops': vault, 'Private': [private]}))
+    write('mac', '/tmp/router.json', json.dumps([address['mac']]))
+
+    sh('mac', f'''mkdir -p /stand-ins/bin
+cp {STAND_INS}/op.py /stand-ins/bin/op; cp {STAND_INS}/yarn.py /stand-ins/bin/yarn
+for tool in ssh ssh-keygen; do
+  printf '#!/bin/sh\\necho "%s $*" >> /tmp/tools.log\\nexec /usr/bin/%s "$@"\\n' $tool $tool > /stand-ins/bin/$tool
+done
+printf '#!/bin/sh\\n' > /stand-ins/bin/node
+chmod +x /stand-ins/bin/*''')
+
+    # The crew's commit signing on this computer, beside Andrew's own.
+    write('mac', '/root/.gitconfig.local', f'[user]\n\tsigningkey = ssh-ed25519 AAAAown\n{BEGIN}\n[includeIf "gitdir:{WORK}/"]\n'
+          f'\tpath = ~/.config/infinitary/crew-signing.gitconfig\n{END}\n[gpg]\n\tformat = ssh')
+    sh('mac', "mkdir -p /root/.config/infinitary /root/.ssh/.infinitary-crew-signing; "
+              "for f in .ssh/infinitary_crew_signing_ed25519 .ssh/infinitary_crew_signing_ed25519.pub "
+              ".ssh/.infinitary-crew-signing/key .config/infinitary/crew-signing.gitconfig "
+              ".config/infinitary/crew-allowed-signers .config/infinitary/crew-ssh-keygen "
+              ".config/infinitary/keep-me .ssh/own_signing_key; do echo x > /root/$f; done; "
+              f"mkdir -p '{WORK}/worktrees/abc' '{WORK}/tasks'")
+
+    guests = {node: {} for node in ('pve-next', 'pve-node-2')}
+    for guest, (node, vmid, tool) in GUESTS.items():
+        vmid = vmid or '1' + ''.join(address[guest].split('.')[1:])
+        guests[node][vmid] = {'host': address[guest], 'status': 'running', 'tool': tool}
+    return guests
+
+
+def place_guests(guests):
+    for node, table in guests.items():
+        write(node, '/etc/stand-in/guests.json', json.dumps(table))
+
+
+def set_up():
+    started = time.monotonic()
+    done = docker('exec', '-e', 'HOME=/root', '-e', 'OP_SERVICE_ACCOUNT_TOKEN=a-job-token',
+                  '-e', 'PATH=/stand-ins/bin:/usr/local/bin:/usr/bin:/bin', name('mac'),
+                  '/repo/scripts/bin/set-up-firstmate-keys', check=False)
+    output = done.stdout + done.stderr
+    print(output)
+    print(f'     ran in {time.monotonic() - started:.0f} seconds, exit {done.returncode}', flush=True)
+    return done.returncode, output
+
+
+def vault():
+    return json.loads(read('mac', '/tmp/vault.json'))['home-ops']
+
+
+def field(title, label):
+    return next((f['value'] for i in vault() if i['title'] == title for f in i['fields'] if f['label'] == label), None)
+
+
+def key_files():
+    return {(host, account): read(host, path) for host, accounts in ACCOUNTS.items() for account, path in accounts}
+
+
+def firstmate_lines(text, machine):
+    marker = 'home-ops-firstmate:' + ('proxmox' if machine.startswith('pve-') else machine)
+    return [line for line in text.splitlines() if line.split()[-1:] == [marker]]
+
+
+def installed(machine):
+    public = field(ITEMS[machine], 'public key') or 'none'
+    wanted = f"restrict,from=\"{address['firstmate']}\" {public} home-ops-firstmate:" \
+             f"{'proxmox' if machine.startswith('pve-') else machine}"
+    return all(firstmate_lines(read(machine, path), machine) == [wanted] for _, path in ACCOUNTS[machine])
+
+
+def not_installed(machine):
+    return not any(firstmate_lines(read(machine, path), machine) for _, path in ACCOUNTS[machine])
+
+
+def rehearse():
+    guests = prepare()
+    before = key_files()
+    # Off: a machine, a guest. Refusing: TrueNAS's middleware. Waiting: Windows CI behind its snapshot, the crew.
+    guests['pve-node-2']['30200']['status'] = 'stopped'
+    guests['pve-node-2']['30400']['snapshots'] = ['clean-20261101']
+    place_guests(guests)
+    stop_sshd('pihole2')
+    write('truenas', '/etc/stand-in/refuse', '1')
+    docker('exec', '-d', '-w', f'{WORK}/worktrees/abc', name('mac'), 'sh', '-c', 'echo $$ > /tmp/crew.pid; exec sleep 3000')
+
+    print('\n=== first run ===')
+    code, output = set_up()
+    expect('first run ends with DONE', code == 0 and output.rstrip().endswith('DONE'), output)
+    reached = ['pve-next', 'pve-node-2', 'windows-dev', 'mac-mini', 'k8s-main', 'tailscale', 'gaming-pc', 'pbs']
+    for machine in reached:
+        expect(f'{machine}: one restricted line per account', installed(machine),
+               [read(machine, path) for _, path in ACCOUNTS[machine]])
+    for machine, why in (('pihole2', 'off or unreachable'), ('k8s-ci', 'it is off'), ('windows-ci', 'snapshot clean-20261101'),
+                         ('truenas', 'refused the restricted key')):
+        expect(f'{machine}: left without a key and named', not_installed(machine) and why in output, output)
+    expect('the crew signing key stays while a crew task works here',
+           read('mac', '/root/.ssh/infinitary_crew_signing_ed25519') != '' and 'a crew task still works' in output, output)
+    titles = [i['title'] for i in vault()]
+    keys = [i for i in vault() if i['category'] == 'SSH_KEY']
+    expect('eleven SSH keys are saved, none for firstmate',
+           sorted(i['title'] for i in keys) == sorted(set(ITEMS.values())) and len(keys) == 11, titles)
+    expect('each key that can be read has its host key',
+           field('proxmox-firstmate-ssh', 'host-key-pve-next') == public_key('pve-next', '/etc/ssh/ssh_host_ed25519_key.pub')
+           and field('proxmox-firstmate-ssh', 'host-key-pve-node-2') == public_key('pve-node-2', '/etc/ssh/ssh_host_ed25519_key.pub')
+           and field('windows-dev-firstmate-ssh', 'host-key') == public_key('windows-dev', '/etc/ssh/ssh_host_ed25519_key.pub')
+           and field('windows-ci-firstmate-ssh', 'host-key') == public_key('windows-ci', '/etc/ssh/ssh_host_ed25519_key.pub')
+           and field('pbs', 'ssh-host-key') == public_key('pbs', '/etc/ssh/ssh_host_ed25519_key.pub'))
+    expect("this computer's public key is saved for the PBS deploy",
+           field('andrew-mbp', 'public-key') == public_key('mac', '/root/agent_key.pub'))
+    crew_key = read('mac-mini', '/home/andrew/.ssh/infinitary_crew_signing_ed25519')
+    expect("the Mac mini's own crew key is the one saved",
+           field('mac-mini-crew-signing', 'private-key').strip() == crew_key.strip()
+           and field('mac-mini-crew-signing', 'public-key') == public_key('mac-mini', '/home/andrew/.ssh/infinitary_crew_signing_ed25519.pub'))
+    op_log = read('mac', '/tmp/op.log')
+    expect('no private key reaches the output or an argument', 'PRIVATE KEY' not in output
+           and 'PRIVATE KEY' not in op_log and 'PRIVATE KEY' not in read('mac', '/tmp/tools.log'))
+    expect('1Password is asked without the job token', '"token": true' not in op_log)
+    tools = read('mac', '/tmp/tools.log').splitlines()
+    signing = [i for i, line in enumerate(tools) if line.startswith('ssh-keygen -Y sign')]
+    with_agent = [i for i, line in enumerate(tools) if line.startswith('ssh ') and 'IdentityAgent="/tmp/agent.sock"' in line]
+    expect("one signing request for the agent's key, before its first sign-in",
+           len(signing) == 1 and with_agent and signing[0] < with_agent[0], '\n'.join(tools[:40]))
+    router = json.loads(read('mac', '/tmp/router.json'))
+    expect('the CI network admits firstmate beside this computer',
+           router == sorted([address['mac'], address['firstmate']]), router)
+
+    print('\n=== second run: everything is on ===')
+    guests['pve-node-2']['30200']['status'] = 'running'
+    del guests['pve-node-2']['30400']['snapshots']
+    place_guests(guests)
+    sh('pihole2', '/usr/sbin/sshd')
+    sh('truenas', 'rm /etc/stand-in/refuse')
+    sh('mac', 'kill "$(cat /tmp/crew.pid)"')
+    ids = sorted(i['id'] for i in vault())
+    code, output = set_up()
+    expect('second run ends with DONE', code == 0 and output.rstrip().endswith('DONE') and 'Left for a later run' not in output, output)
+    for machine in ACCOUNTS:
+        expect(f'{machine}: one restricted line per account', installed(machine),
+               [read(machine, path) for _, path in ACCOUNTS[machine]])
+    expect('the rerun saves no second item', sorted(i['id'] for i in vault()) == ids, vault())
+    after = key_files()
+    expect('every old line is still there, in order', all(
+        after[key].splitlines()[:len(before[key].splitlines())] == before[key].splitlines() for key in before),
+        {key: after[key] for key in before if not after[key].startswith(before[key].rstrip())})
+    expect("Proxmox's key file is still its link",
+           all(sh(node, 'test -L /root/.ssh/authorized_keys', check=False).returncode == 0 for node in ('pve-next', 'pve-node-2')))
+    left = sh('mac', 'cd /root && ls -A .ssh .config/infinitary', check=False).stdout
+    expect('the crew key, its files and its block are gone', 'crew' not in left and 'keep-me' in left and 'own_signing_key' in left
+           and read('mac', '/root/.gitconfig.local') == '[user]\n\tsigningkey = ssh-ed25519 AAAAown\n[gpg]\n\tformat = ssh\n',
+           left + read('mac', '/root/.gitconfig.local'))
+
+    print('\n=== third run: nothing is left ===')
+    stored, files = read('mac', '/tmp/vault.json'), key_files()
+    sh('mac', 'rm /tmp/yarn.log')
+    code, output = set_up()
+    expect('third run changes nothing', code == 0 and output.rstrip().endswith('DONE') and read('mac', '/tmp/vault.json') == stored
+           and key_files() == files and 'ci-apply' not in read('mac', '/tmp/yarn.log'), output)
+
+    options()
+    job_checks()
+
+
+def job_checks():
+    """Each machine's read-only check, run by the real job launcher on firstmate from the committed job list."""
+    print('\n=== the check of each machine, through the job launcher ===')
+    copied = json.loads(read('mac', '/tmp/vault.json'))
+    # The CI guests have fixed addresses on the CI network, which the command saves and a stand-in cannot hold.
+    for machine, fixed in (('k8s-ci', '192.168.50.10'), ('windows-ci', '192.168.50.20')):
+        entry = next(f for i in copied['home-ops'] if i['title'] == ITEMS[machine]
+                     for f in i['fields'] if f['label'] == 'address')
+        expect(f"{machine}: its fixed address is saved for its check", entry['value'] == fixed, entry)
+        entry['value'] = address[machine]
+    write('firstmate', '/tmp/vault.json', json.dumps(copied), '600')
+    sh('firstmate', f'''mkdir -p /nix/store/stand-in/bin /root/.nix-profile/bin /fixture/repo/scripts
+cp {STAND_INS}/op.py /nix/store/stand-in/bin/op; chmod 755 /nix/store/stand-in/bin/op
+ln -s /nix/store/stand-in/bin/op /root/.nix-profile/bin/op
+node=/root/.volta/tools/image/node/26.15.1/bin/node; mkdir -p "$(dirname "$node")"
+printf '#!/bin/sh\\necho v26.15.1\\n' > "$node"; chmod 755 "$node"
+cp -r /repo/scripts/bin /fixture/repo/scripts/
+cd /fixture/repo && git init -q . && git add -A && git -c user.name=test -c user.email=test@example.invalid commit -qm fixture
+''')
+    jobs = json.loads(read('firstmate', '/fixture/repo/scripts/bin/home-ops-jobs.json'))
+    checks = sorted(job for job in jobs if job.endswith(':ssh-check'))
+    expect('there is one check per machine', checks == sorted(f'{machine}:ssh-check' for machine in ACCOUNTS), checks)
+    files = key_files()
+    for job in checks:
+        done = sh('firstmate', f'''cd /fixture/repo && env -i HOME=/root PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable \\
+  scripts/bin/with-home-ops-secrets --revision "$(git rev-parse HEAD)" --job {job} \\
+  --receipt /tmp/{job}.receipt --output /tmp/{job}.output; echo "exit $?"; cat /tmp/{job}.receipt /tmp/{job}.output''',
+                  check=False)
+        machine = job.split(':')[0]
+        expect(f'{job} signs in', 'exit 0' in done.stdout and f'PASS  {machine}' in done.stdout,
+               done.stdout + done.stderr)
+    expect('the checks change nothing on any machine', key_files() == files)
+    # The host key is pinned: a machine that presents another one is not signed in to.
+    stored = json.loads(read('firstmate', '/tmp/vault.json'))
+    other = public_key('pihole2', '/etc/ssh/ssh_host_ed25519_key.pub')
+    for item in stored['home-ops']:
+        if item['title'] == ITEMS['mac-mini']:
+            next(f for f in item['fields'] if f['label'] == 'host-key')['value'] = other
+    write('firstmate', '/tmp/vault.json', json.dumps(stored), '600')
+    done = sh('firstmate', '''cd /fixture/repo && env -i HOME=/root PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable \\
+  scripts/bin/with-home-ops-secrets --revision "$(git rev-parse HEAD)" --job mac-mini:ssh-check \\
+  --receipt /tmp/pinned.receipt --output /tmp/pinned.output; echo "exit $?"; cat /tmp/pinned.output''', check=False)
+    expect('a check refuses a machine that presents another host key',
+           'exit 0' not in done.stdout and 'FAIL  mac-mini' in done.stdout, done.stdout + done.stderr)
+
+def options():
+    """What the installed keys allow, asked of real sshd from firstmate's address and from another."""
+    print('\n=== what the installed keys allow ===')
+    for machine, accounts in ACCOUNTS.items():
+        title = ITEMS[machine]
+        for host in ('firstmate', 'mac'):
+            write(host, f'/tmp/keys/{title}', field(title, 'private key'), '600')
+        known = f"{address[machine]} {public_key(machine, '/etc/ssh/ssh_host_ed25519_key.pub')}"
+        for account, _ in accounts:
+            common = (f'ssh -F /dev/null -i /tmp/keys/{title} -o IdentitiesOnly=yes -o BatchMode=yes '
+                      '-o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/tmp/known ')
+            target = f'{account}@{address[machine]}'
+            sh('firstmate', f"echo '{known}' > /tmp/known")
+            sh('mac', f"echo '{known}' > /tmp/known")
+            here = sh('firstmate', f'{common} {target} hostname', check=False)
+            elsewhere = sh('mac', f'{common} {target} hostname', check=False)
+            forwarded = sh('firstmate', f'{common} -W 127.0.0.1:22 {target} </dev/null', check=False)
+            terminal = sh('firstmate', f'{common} -tt {target} tty </dev/null', check=False)
+            expect(f"{machine} ({account}): signs in from firstmate's address only",
+                   here.returncode == 0 and here.stdout.strip() == machine
+                   and elsewhere.returncode == 255 and 'Permission denied' in elsewhere.stderr,
+                   here.stderr + elsewhere.stderr)
+            expect(f'{machine} ({account}): no forwarding and no terminal',
+                   forwarded.returncode != 0 and 'SSH-2.0' not in forwarded.stdout
+                   and ('not a tty' in terminal.stdout or 'PTY allocation request failed' in terminal.stderr),
+                   forwarded.stdout + forwarded.stderr + terminal.stdout + terminal.stderr)
+    # Ansible works with the options on: files, facts and a command, on a Linux, a macOS-like and a TrueNAS account.
+    inventory = ''.join(
+        f"{machine} ansible_host={address[machine]} ansible_user={ACCOUNTS[machine][0][0]} "
+        f"ansible_ssh_private_key_file=/tmp/keys/{ITEMS[machine]}\n" for machine in ('k8s-main', 'mac-mini', 'truenas'))
+    write('firstmate', '/tmp/inventory', inventory)
+    known = ''.join(f"{address[m]} {public_key(m, '/etc/ssh/ssh_host_ed25519_key.pub')}\n" for m in ('k8s-main', 'mac-mini', 'truenas'))
+    write('firstmate', '/tmp/known', known)
+    # Ansible asks for a terminal by default, which the keys refuse; the jobs' own settings turn that off.
+    command = ("ANSIBLE_SSH_ARGS='-o UserKnownHostsFile=/tmp/known -o StrictHostKeyChecking=yes' "
+               'ansible -i /tmp/inventory all -m setup -a filter=ansible_hostname')
+    ran = sh('firstmate', f'ANSIBLE_CONFIG=/repo/scripts/bin/home-ops-ansible.cfg {command}', check=False)
+    expect("Ansible runs over the restricted keys with the jobs' settings",
+           ran.returncode == 0 and ran.stdout.count('SUCCESS') == 3, ran.stdout + ran.stderr)
+
+
+started = time.monotonic()
+rehearse()
+print(f'\nrehearsal took {(time.monotonic() - started) / 60:.1f} minutes')
+if failures:
+    print('failed: ' + '; '.join(failures))
+    sys.exit(1)
+print('set-up-firstmate-keys: all checks passed')

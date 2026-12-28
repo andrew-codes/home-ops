@@ -1,10 +1,14 @@
+import { execFile } from "child_process"
+import { mkdtemp, rm, writeFile } from "fs/promises"
+import { tmpdir } from "os"
 import path from "path"
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
   parseSshPublicKeys,
-  withPinnedPasswordLogin,
+  probeSshLogin,
+  withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
 
 type Nut = {
@@ -38,21 +42,87 @@ const onePublicKey = (name: string, value: string): string => {
 }
 
 /**
- * The login password, the backup user's password and the NUT monitor password
+ * firstmate's key for this server, which the server accepts from firstmate only. The set-up command saves
+ * it (scripts/bin/set-up-firstmate-keys); before that there is none.
+ */
+const firstmateKey = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<string[]> => {
+  const name = "pbs-firstmate-ssh/public key"
+  const value = await (
+    configurationApi.get as (name: string) => Promise<string>
+  )(name).catch(() => undefined)
+  return value === undefined ? [] : [onePublicKey(name, value)]
+}
+
+const output = (
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  input?: string,
+): Promise<string | undefined> =>
+  new Promise((resolve) => {
+    const child = execFile(command, args, { env }, (error, stdout) =>
+      resolve(error ? undefined : String(stdout)),
+    )
+    child.stdin?.end(input)
+  })
+
+/**
+ * Asks the agent ssh uses for one signature by this key before the first sign-in, so that 1Password shows
+ * its approval at once: a sign-in that waits on an unseen prompt times out. Does nothing when the agent
+ * does not hold the key, as in a job with its own agent.
+ */
+const requestSigning = async (
+  destination: string,
+  publicKey: string,
+): Promise<void> => {
+  const configuration = await output("ssh", ["-G", destination], process.env)
+  const named = /^identityagent (.*)$/m.exec(configuration ?? "")?.[1]
+  const agent =
+    named === undefined || named === "SSH_AUTH_SOCK"
+      ? process.env["SSH_AUTH_SOCK"]
+      : named.replace(/^~(?=\/)/, process.env["HOME"] ?? "~")
+  if (!agent || agent === "none") {
+    return
+  }
+  const env = { ...process.env, SSH_AUTH_SOCK: agent }
+  const held = await output("ssh-add", ["-L"], env)
+  if (!held?.includes(publicKey.split(" ")[1]!)) {
+    return
+  }
+  const folder = await mkdtemp(path.join(tmpdir(), "pbs-sign-"))
+  try {
+    const file = path.join(folder, "key.pub")
+    await writeFile(file, `${publicKey}\n`, { mode: 0o600 })
+    await output(
+      "ssh-keygen",
+      ["-Y", "sign", "-f", file, "-n", "home-ops"],
+      env,
+      "home-ops pbs deploy\n",
+    )
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+}
+
+/**
+ * The host is signed in to with an SSH key: Andrew's, or firstmate's where that is the one in the agent.
+ *
+ * The backup user's password and the NUT monitor password
  * go to the play through runPlaybook's `secretVars`, in ansible-playbook's
  * environment rather than a file, never on a command line. Andrew's public key
  * goes the same way, so its comment may hold any character. The other values
  * are not secrets and go as extra vars.
  *
- * With PBS_REQUIRE_HOST_KEY=1, as the phone job sets, the password goes only to the machine that holds
- * the host key saved as pbs/ssh-host-key: nobody is at a terminal to notice another machine answering.
+ * With PBS_REQUIRE_HOST_KEY=1, as the job sets, they go only to the machine that holds the host key
+ * saved as pbs/ssh-host-key: nobody is at a terminal to notice another machine answering.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   const ip = await configurationApi.get("pbs/ip")
   const username = await configurationApi.get("pbs/username")
-  const password = await configurationApi.get("pbs/password")
   const backupUsername = await configurationApi.get("pbs/backup-username")
   const backupPassword = await configurationApi.get("pbs/backup-password")
   const observabilityHost = await configurationApi.get("k8s/ip")
@@ -69,29 +139,22 @@ const run = async (
           ),
         )
       : undefined
+  const keys = [andrewSshPublicKey, ...(await firstmateKey(configurationApi))]
   const nut =
     process.env["PBS_ENABLE_NUT"] === "1"
       ? await getNut(configurationApi)
       : undefined
 
-  const play = async (pinned?: Record<string, string>): Promise<void> => {
+  const play = async (login: Record<string, string>): Promise<void> => {
     await runPlaybook(
       path.join(__dirname, "deploy.yml"),
       [ip],
       {
         ansible_user: username,
-        // The host is reached with its password, never a key.
-        ansible_ssh_common_args:
-          "-o PreferredAuthentications=password -o PubkeyAuthentication=no",
-        // Ansible hands the password to ssh through sshpass and a pipe. Its default
-        // since ansible-core 2.19, ssh's askpass helper, puts the password in a
-        // /dev/shm segment for every ssh command, and a deploy ended by kill -9
-        // leaves that segment until the computer restarts.
-        ansible_ssh_password_mechanism: "sshpass",
-        ...pinned,
-        // A shared connection ssh keeps open can outlive the phone job, so the pinned login opens none.
-        ...(pinned && {
-          // -F keeps out the ssh settings of the account, which can run programs.
+        ...login,
+        // A shared connection ssh keeps open can outlive the job, so the job opens none. -F keeps out
+        // the ssh settings of the account, which can run programs.
+        ...(hostKey !== undefined && {
           ansible_ssh_args:
             "-F /dev/null -C -o ControlMaster=no -o ControlPath=none",
         }),
@@ -105,7 +168,6 @@ const run = async (
       },
       undefined,
       {
-        ansible_password: password,
         pbs_backup_password: backupPassword,
         andrew_ssh_public_key: andrewSshPublicKey,
         ...(nut && { nut_monitor_password: nut.monitorPassword }),
@@ -113,11 +175,22 @@ const run = async (
     )
   }
 
-  if (hostKey === undefined) {
-    await play()
-  } else {
-    await withPinnedPasswordLogin(`${username}@${ip}`, hostKey, play)
-  }
+  const destination = `${username}@${ip}`
+  await withSshPublicKeyIdentities(
+    keys,
+    "publickey",
+    async (select) => {
+      await requestSigning(destination, andrewSshPublicKey)
+      const identity = await select((args) => probeSshLogin(destination, args))
+      if (!identity.found) {
+        throw new Error(
+          `SSH to ${destination} accepted none of the keys, or the host did not answer. The account needs andrew-mbp/public-key in its authorized_keys (README, "Andrew's SSH key").`,
+        )
+      }
+      await play(identity.ansibleVars)
+    },
+    { destination, ...(hostKey !== undefined && { hostKey }) },
+  )
 }
 
 export default run

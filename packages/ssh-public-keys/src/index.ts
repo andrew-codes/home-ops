@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net"
 import { execFile, spawn } from "node:child_process"
 import { createHash, createPublicKey } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
@@ -975,7 +976,37 @@ const withPinnedPasswordLogin = async <T>(
     { destination, hostKey },
   )
 
+/**
+ * The authorized_keys line that lets firstmate's own key for one machine sign in, from firstmate's
+ * address alone, exactly as scripts/bin/set-up-firstmate-keys writes it. Undefined while that
+ * command has not saved the key. Any other failed read throws, so that a deploy which writes the
+ * whole key list, or takes a snapshot, never drops the key.
+ */
+const firstmateKeyLine = async (
+  get: (name: string) => Promise<string>,
+  machine: string,
+): Promise<string | undefined> => {
+  const name = `${machine}-firstmate-ssh/public key`
+  let key: string
+  try {
+    key = await get(name)
+  } catch (error) {
+    if (/isn't an item/.test(String(error))) return undefined
+    throw error
+  }
+  const [type, data] = key.trim().split(/\s+/)
+  if (type !== "ssh-ed25519" || !/^[A-Za-z0-9+/]+={0,3}$/.test(data ?? "")) {
+    throw new SshPublicKeyError(`${name} holds no ed25519 public key.`)
+  }
+  const source = (await get("firstmate-vm/ip")).trim()
+  if (!isIPv4(source)) {
+    throw new SshPublicKeyError("firstmate-vm/ip must be an IPv4 address.")
+  }
+  return `restrict,from="${source}" ${type} ${data} home-ops-firstmate:${machine}`
+}
+
 export {
+  firstmateKeyLine,
   directSshConfiguration,
   existingHostKeyArgs,
   jobLogin,

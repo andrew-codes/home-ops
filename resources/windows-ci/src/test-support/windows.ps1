@@ -77,7 +77,7 @@ function New-ProtectedFolder { param($Path)
 function New-Item { [CmdletBinding()] param($Path, [switch]$Force, $ItemType)
   if ($Path -like 'HKLM:*') { $s = Read-State; if (-not $s.registry[$Path]) { $s.registry[$Path] = @{} }; Write-State $s; return }
   Microsoft.PowerShell.Management\New-Item @PSBoundParameters }
-function Test-Path { [CmdletBinding()] param($Path)
+function Test-Path { [CmdletBinding()] param([Alias('LiteralPath')]$Path)
   if ($Path -like 'HKLM:*') { return (Read-State).registry.ContainsKey($Path) }
   Microsoft.PowerShell.Management\Test-Path -Path $Path }
 function Get-ItemProperty { [CmdletBinding()] param($Path, $Name) $v = (Read-State).registry[$Path].$Name
