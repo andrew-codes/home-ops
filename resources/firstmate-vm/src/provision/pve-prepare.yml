@@ -40,7 +40,7 @@
     disk_storage: local-lvm
     memory_mib: 49152
     balloon_mib: 24576
-    disk_gib: 500
+    disk_gib: 1024
     host_reserve_mib: 8192
     pool_reserve_gib: 150
     # Proxmox keeps snippets in <storage path>/snippets and does not create the
@@ -221,3 +221,19 @@
       vars:
         ansible_pipelining: true
       no_log: true
+
+    # provision.tf leaves the disk of a VM that exists out of Terraform's plan, so only this says it.
+    - name: Say when the disk of the VM that exists has another size than the declared one
+      vars:
+        size: "{{ vm_config.stdout | regex_search('(?m)^scsi0:.*size=([0-9]+)([MGT])', '\\1', '\\2') }}"
+        gib: "{{ (size[0] | int) * {'M': 1 / 1024, 'G': 1, 'T': 1024}[size[1]] }}"
+      ansible.builtin.debug:
+        msg: >-
+          The system disk of {{ vm_name }} is {{ gib | float | round | int }} GiB and this project declares {{ disk_gib }} GiB. provision
+          leaves the disk of a VM that exists as it is.
+          {{ 'yarn nx run firstmate-vm:resize-disk grows it.' if gib | float < disk_gib | float else
+             'Nothing here makes a disk smaller: correct diskGiB in resources/firstmate-vm/scripts/vm.ts.' }}
+      when:
+        - vm_config.rc == 0
+        - size is truthy
+        - gib | float != disk_gib | float

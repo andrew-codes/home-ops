@@ -1,0 +1,20 @@
+#!/bin/sh
+# Stands in for ssh against a server that accepts the first identity it is offered. A control
+# master runs until it is stopped. A login that ends at once adds a line to $STAND_IN_ROOT/log.
+[ "$1" = "-G" ] && exit 0
+socket="" key="" master=""
+for a in "$@"; do
+  case "$a" in
+    ControlPath=*) socket="${a#ControlPath=}" ;;
+    IdentityFile=*) key="${a#IdentityFile=}" ;;
+    -N) master=yes ;;
+  esac
+done
+fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)
+echo "debug1: Server accepts key: $key ED25519 $fingerprint agent" >&2
+echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
+if [ -n "$master" ]; then
+  : >"$socket"
+  exec sleep 60
+fi
+[ -z "$STAND_IN_ROOT" ] || echo login >>"$STAND_IN_ROOT/log"

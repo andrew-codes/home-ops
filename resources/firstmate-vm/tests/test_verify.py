@@ -187,7 +187,7 @@ HEALTHY = {
     "sudo -n -k /opt/infinitary/resources/updater/infinitary-update check": {"stdout": "infinitary:allowed\n"},
     "Xvfb": {"stdout": ""},
     "nproc": {"stdout": "32\n"},
-    "df -BG --output=size /": {"stdout": "Size\n 490G\n"},
+    "df -BG --output=size /": {"stdout": "Size\n 991G\n"},
     "run-parts --list": {"stdout": XSESSION_ORDER},
     "systemctl --user is-enabled com.getinfinitary.infinitary.run.service": {"stdout": "enabled\n"},
     "systemctl --user is-active com.getinfinitary.infinitary.run.service": {"stdout": "active\n"},
@@ -573,6 +573,11 @@ class VerifyTests(unittest.TestCase):
         self.answers["nproc"] = {"stdout": "8\n"}
         failing = self.failing(self.run_play())
         self.assertTrue(any("32 CPUs" in line for line in failing), failing)
+
+    # Intent, from the request for the 1 TiB disk. 490G is what the guest answered before its disk grew.
+    def test_reports_the_disk_of_500_gib_the_vm_had_before(self):
+        self.answers["df -BG --output=size /"] = {"stdout": "Size\n 490G\n"}
+        self.only_failure("the system disk is about 1024 GiB (found 490)")
 
     def test_reports_tailscale_not_installed(self):
         self.answers["tailscale version"] = {"rc": 127}

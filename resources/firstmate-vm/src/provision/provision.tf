@@ -1,5 +1,5 @@
 # The firstmate VM on pve-next: Ubuntu 24.04 cloned from the shared cloud-image
-# template, 32 host-type vCPUs, ballooned memory, a thin 500 GiB disk, UEFI on
+# template, 32 host-type vCPUs, ballooned memory, a thin 1 TiB disk, UEFI on
 # q35, the guest agent and a cloud-init user. Terraform only defines the VM.
 # Everything that has to exist before it (the cloud-init snippet, the capacity
 # checks, the template) is pve-prepare.yml's job, and everything inside the guest
@@ -169,6 +169,11 @@ variable "diskGiB" {
   }
 }
 
+# Whether Proxmox already has the VM. scripts/plan-vm.ts works it out from the state and the plan.
+variable "vmExists" {
+  type = bool
+}
+
 variable "keyringCredentialFile" {
   type = string
   validation {
@@ -258,10 +263,19 @@ resource "proxmox_vm_qemu" "firstmate" {
   disks {
     scsi {
       scsi0 {
-        disk {
-          size    = "${var.diskGiB}G"
-          storage = var.diskStorage
-          discard = true
+        # A VM that exists keeps its disk, and resize-disk.yml grows it. Told to ignore the slot,
+        # the provider sends Proxmox no setting for it, however large the disk is by the time the
+        # plan is applied. With a disk block it acts on any difference by itself: it grows the disk
+        # of a running VM without that play's checks, and for a planned size below the real one it
+        # detaches the disk and boots an empty new one, which the plan shows as a plain update.
+        ignore = var.vmExists ? true : null
+        dynamic "disk" {
+          for_each = var.vmExists ? [] : [var.diskGiB]
+          content {
+            size    = "${disk.value}G"
+            storage = var.diskStorage
+            discard = true
+          }
         }
       }
     }

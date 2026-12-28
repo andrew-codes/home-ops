@@ -238,6 +238,24 @@ class PvePrepareTests(unittest.TestCase):
         result = self.run_play({"vm_in_state": True})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_says_when_the_disk_of_the_vm_that_exists_has_another_size(self):
+        # Intent, from the request for the 1 TiB disk: provision declares the size and leaves the disk of a VM that
+        # exists to resize-disk, so somebody has to hear that the two differ.
+        self.guests(RESIZED + [guest(30100, "firstmate", 49152)])
+        for size, says in (
+            ("500G", "is 500 GiB and this project declares 1024 GiB. provision leaves the disk of a VM that exists as it is. yarn nx run firstmate-vm:resize-disk grows it."),
+            ("2T", "is 2048 GiB and this project declares 1024 GiB. provision leaves the disk of a VM that exists as it is. Nothing here makes a disk smaller"),
+            ("1T", None),
+        ):
+            with self.subTest(size):
+                self.answer("qm config 30100", f"name: firstmate\nscsi0: local-lvm:vm-30100-disk-0,discard=on,replicate=0,size={size}\nscsihw: virtio-scsi-pci\n")
+                result = self.run_play({"vm_in_state": True})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if says:
+                    self.assertIn(says, result.stdout)
+                else:
+                    self.assertNotIn("The system disk of", result.stdout)
+
     def test_stops_before_writing_when_the_state_does_not_hold_the_existing_vm(self):
         # Intent: HOO-194. A run whose Terraform state does not hold the VM must not change the host.
         self.answer("qm config 30100", "name: firstmate\nmemory: 49152\n")

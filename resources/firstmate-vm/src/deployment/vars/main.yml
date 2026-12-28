@@ -163,7 +163,7 @@ nix_binary: /nix/var/nix/profiles/default/bin/nix
 
 # What `verify` expects of the VM Terraform created (kept equal to scripts/vm.ts by a test).
 expected_cores: 32
-expected_disk_gib: 500
+expected_disk_gib: 1024
 
 # Boot behaviour (tasks/autologin-boot.yml). The drop-in LightDM reads at its next start,
 # where systemd keeps a lingering user's marker, and the user service `infinitary

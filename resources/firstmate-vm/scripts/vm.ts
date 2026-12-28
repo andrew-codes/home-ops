@@ -46,8 +46,11 @@ const memoryMiB = 49152
 /** Balloon floor, MiB (24 GiB): what the VM is squeezed to under host pressure. */
 const balloonMiB = 24576
 
-/** System disk, GiB, thin on `diskStorage`. */
-const diskGiB = 500
+/**
+ * System disk, GiB, thin on `diskStorage`: the 1T of Proxmox. A new VM gets it from
+ * provision. A VM that exists keeps the disk it has until `resize-disk` grows it.
+ */
+const diskGiB = 1024
 
 /** Boots after k8s-main, which starts at order 3. */
 const startupOrder = 5

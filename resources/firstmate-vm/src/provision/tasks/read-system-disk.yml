@@ -1,0 +1,51 @@
+---
+# Reads how large the VM's system disk is in each of its layers: the thin volume on the host,
+# and in the guest the disk, the root partition and its filesystem. resize-disk.yml includes
+# this before it changes anything and again after, and its vars turn what is registered here
+# into numbers. It only reads.
+- name: Read the volume
+  ansible.builtin.command: lvs --reportformat json --units b --nosuffix --options lv_size,data_percent {{ volume_path.stdout }}
+  register: volume_report
+  changed_when: false
+
+- name: Read the guest's disks
+  ansible.builtin.command: >-
+    {{ guest_exec }} lsblk --list --json --bytes
+    --output NAME,PKNAME,PARTN,TYPE,SIZE,START,SERIAL,FSTYPE,MOUNTPOINTS,PTTYPE
+  register: guest_lsblk
+  failed_when: false
+  changed_when: false
+
+- name: Require the guest's answer about its disks
+  ansible.builtin.assert:
+    that: guest_lsblk.rc == 0 and (guest_lsblk.stdout | from_json).exitcode | default(1) == 0
+    fail_msg: >-
+      The QEMU guest agent of {{ vm_name }} did not say which disks it has:
+      {{ guest_lsblk.stdout }} {{ guest_lsblk.stderr }} {{ change_so_far }}
+    quiet: true
+
+- name: Require the guest's root filesystem at the end of the disk to grow
+  ansible.builtin.assert:
+    that:
+      - root_partition.fstype | default('') == 'ext4'
+      - system_disk.serial | default('') == 'drive-scsi0'
+      - system_disk.pttype | default('') == 'gpt'
+      - root_partition.start | int == guest_devices | selectattr('pkname', 'equalto', system_disk.name) | map(attribute='start') | map('int') | max
+    fail_msg: >-
+      The guest's / must be ext4 on the last partition of the GPT disk scsi0 (serial drive-scsi0), so that the space
+      added to that disk lies right behind it. It is {{ root_partition }} on {{ system_disk }}. {{ change_so_far }}
+    quiet: true
+
+- name: Read the guest's root filesystem
+  ansible.builtin.command: "{{ guest_exec }} dumpe2fs -h /dev/{{ root_partition.name }}"
+  register: guest_dumpe2fs
+  failed_when: false
+  changed_when: false
+
+- name: Require the guest's answer about its root filesystem
+  ansible.builtin.assert:
+    that: guest_dumpe2fs.rc == 0 and (guest_dumpe2fs.stdout | from_json).exitcode | default(1) == 0
+    fail_msg: >-
+      dumpe2fs in {{ vm_name }} did not give the size of the root filesystem:
+      {{ guest_dumpe2fs.stdout }} {{ guest_dumpe2fs.stderr }} {{ change_so_far }}
+    quiet: true

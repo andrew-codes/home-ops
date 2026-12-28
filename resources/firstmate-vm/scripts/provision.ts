@@ -10,9 +10,11 @@ import {
   droppedPlanReason,
   logPlan,
 } from "./plan-summary"
+import { planVm } from "./plan-vm"
 import { loadProvisionSettings, terraformVars } from "./settings"
 import { requireConfig } from "./config"
 import { keyringPasswordBase64 } from "./keyring"
+import { withPveHost } from "./pve-host"
 import { assertOwnState } from "./state"
 import {
   balloonMiB,
@@ -32,8 +34,26 @@ import {
 const provisionDir = path.join(__dirname, "..", "src", "provision")
 const terraformDataDir = path.join(__dirname, "..", ".terraform")
 
+/** Prints the plan, and throws when the apply would delete the VM or drop its changes. */
+const assertAppliable = (result: terraform.TerraformPlan): void => {
+  logPlan(result)
+  const destructive = destructiveAddresses(result)
+  if (destructive.length > 0) {
+    throw new Error(
+      `The plan would delete or replace ${destructive.join(", ")}. Nothing was applied. Remove prevent_destroy by hand only if you mean to rebuild.`,
+    )
+  }
+  const dropped = droppedPlanReason(result)
+  if (dropped) {
+    throw new Error(
+      `Nothing was sent to Proxmox, not even the other changes of this run. ${dropped}`,
+    )
+  }
+}
+
 /**
- * Creates the firstmate VM, in this order:
+ * Creates the firstmate VM, or changes the settings of the one that exists, but never its
+ * system disk. It logs in to pve-next, and then, in this order:
  *
  *  1. Terraform plan: printed; refused if it deletes anything, changes a
  *     cloud-init value of the VM or moves the EFI disk of a running VM, because
@@ -67,61 +87,53 @@ const run = async (
     await requireConfig(configurationApi, "firstmate-vm/keyring-password"),
   )
 
-  const vars = terraformVars(settings)
-  const result = await terraform.plan(vars, provisionDir, terraformDataDir)
-  logPlan(result)
-  const destructive = destructiveAddresses(result)
-  if (destructive.length > 0) {
-    throw new Error(
-      `The plan would delete or replace ${destructive.join(", ")}. Nothing was applied. Remove prevent_destroy by hand only if you mean to rebuild.`,
+  await withPveHost(configurationApi, async ({ host, sshVars }) => {
+    const { plan, vars } = await planVm(
+      terraformVars(settings),
+      holdsVm,
+      provisionDir,
+      terraformDataDir,
     )
-  }
-  const dropped = droppedPlanReason(result)
-  if (dropped) {
-    throw new Error(
-      `Nothing was sent to Proxmox, not even the other changes of this run. ${dropped}`,
+    assertAppliable(plan)
+
+    await runPlaybook(
+      path.join(provisionDir, "pve-prepare.yml"),
+      [host],
+      {
+        ...sshVars,
+        pve_node: nodeName,
+        vm_id: vmId,
+        vm_name: vmName,
+        vm_in_state: holdsVm,
+        template_id: settings.templateId,
+        snippet_storage: snippetStorage,
+        snippet_name: snippetName,
+        disk_storage: diskStorage,
+        memory_mib: memoryMiB,
+        keyring_credential_file: keyringCredentialFile,
+        balloon_mib: balloonMiB,
+        disk_gib: diskGiB,
+        host_reserve_mib: hostReserveMiB,
+        pool_reserve_gib: poolReserveGiB,
+        admin_username: settings.adminUsername,
+      },
+      undefined,
+      // Secret variables stay off the command line, so a comment holding a quote cannot break it.
+      {
+        ssh_public_keys: ansibleKeyList(settings.sshPublicKeys),
+        keyring_password_base64: keyringPassword,
+      },
     )
-  }
 
-  await runPlaybook(
-    path.join(provisionDir, "pve-prepare.yml"),
-    [settings.pveHost],
-    {
-      pve_node: nodeName,
-      vm_id: vmId,
-      vm_name: vmName,
-      vm_in_state: holdsVm,
-      template_id: settings.templateId,
-      snippet_storage: snippetStorage,
-      snippet_name: snippetName,
-      disk_storage: diskStorage,
-      memory_mib: memoryMiB,
-      keyring_credential_file: keyringCredentialFile,
-      balloon_mib: balloonMiB,
-      disk_gib: diskGiB,
-      host_reserve_mib: hostReserveMiB,
-      pool_reserve_gib: poolReserveGiB,
-      admin_username: settings.adminUsername,
-    },
-    undefined,
-    // Secret variables stay off the command line, so a comment holding a quote cannot break it.
-    {
-      ssh_public_keys: ansibleKeyList(settings.sshPublicKeys),
-      keyring_password_base64: keyringPassword,
-    },
-  )
+    await terraform.applyPlan(plan, vars, provisionDir, terraformDataDir)
 
-  await terraform.applyPlan(result, vars, provisionDir, terraformDataDir)
-
-  await runPlaybook(
-    path.join(provisionDir, "provision.yml"),
-    [settings.pveHost],
-    {
+    await runPlaybook(path.join(provisionDir, "provision.yml"), [host], {
+      ...sshVars,
       vm_id: vmId,
       guest_ip: settings.ip,
       keyring_credential_file: keyringCredentialFile,
-    },
-  )
+    })
+  })
 
   logger.info(
     'firstmate is answering on SSH. Next: `yarn nx run firstmate-vm:deploy`; if this run changed the settings of a running VM, press Reboot on it in Proxmox; then `yarn nx run firstmate-vm:verify`. If verify fails at "the admin user has a password set", that Reboot locked the admin password: run `yarn nx run firstmate-vm:deploy` again.',

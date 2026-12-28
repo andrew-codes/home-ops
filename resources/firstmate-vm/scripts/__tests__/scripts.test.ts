@@ -10,6 +10,7 @@ import path from "path"
 import deploy from "../deploy"
 import plan from "../plan"
 import provision from "../provision"
+import resizeDisk from "../resize-disk"
 import { canLogin, waitForPort } from "../ssh-probe"
 import infinitaryComputers from "../infinitary-computers"
 import kernelLimits from "../kernel-limits"
@@ -24,6 +25,14 @@ jest.mock("@ha/terraform", () => ({
 jest.mock("../ssh-probe", () => ({
   canLogin: jest.fn(),
   waitForPort: jest.fn(),
+}))
+// pve-host.test.ts covers the login to the host.
+jest.mock("../pve-host", () => ({
+  withPveHost: (_api: unknown, use: (host: unknown) => unknown) =>
+    use({
+      host: "pve-next.local",
+      sshVars: { ansible_ssh_common_args: "-o Pinned=yes" },
+    }),
 }))
 jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -87,36 +96,12 @@ const configurationApi = (overrides: Record<string, string | null> = {}) => {
   }
 }
 
-// A stand-in ssh for the deploy's own connection: it plays a control master that
-// logged in with the identity file it was given, and keeps running until stopped.
-const standInSshDirectory = fsSync.mkdtempSync(
-  path.join(os.tmpdir(), "stand-in-ssh-"),
-)
-fsSync.writeFileSync(
-  path.join(standInSshDirectory, "ssh"),
-  `#!/bin/sh
-[ "$1" = "-G" ] && exit 0
-for a in "$@"; do
-  case "$a" in
-    ControlPath=*) socket="\${a#ControlPath=}" ;;
-    IdentityFile=*) key="\${a#IdentityFile=}" ;;
-  esac
-done
-: > "$socket"
-fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)
-echo "debug1: Server accepts key: $key ED25519 $fingerprint agent" >&2
-echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
-exec sleep 60
-`,
-  { mode: 0o755 },
-)
 const pathBefore = process.env.PATH
 beforeAll(() => {
-  process.env.PATH = `${standInSshDirectory}:${pathBefore}`
+  process.env.PATH = `${path.join(__dirname, "fixtures", "bin")}:${pathBefore}`
 })
 afterAll(() => {
   process.env.PATH = pathBefore
-  fsSync.rmSync(standInSshDirectory, { recursive: true, force: true })
 })
 
 // What `terraform state pull` printed for a key with no state, on Terraform 1.15.3.
@@ -186,6 +171,24 @@ const updatePlan = (
   }
 }
 
+// The state once provision has created the VM, with only what assertOwnState reads.
+const vmState = JSON.stringify({
+  resources: [
+    {
+      mode: "managed",
+      type: "proxmox_vm_qemu",
+      name: "firstmate",
+      instances: [{ attributes: { vmid: 30100, name: "firstmate" } }],
+    },
+  ],
+})
+
+/** The state holds the VM, and Terraform answers every plan with this one. */
+const plansForTheVm = (planned: unknown) => {
+  ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
+  ;(terraform.plan as jest.Mock).mockResolvedValue(planned)
+}
+
 const calls: string[] = []
 
 beforeEach(() => {
@@ -205,10 +208,18 @@ beforeEach(() => {
   ;(terraform.statePull as jest.Mock)
     .mockReset()
     .mockResolvedValue(emptyKeyState)
-  ;(terraform.plan as jest.Mock).mockReset().mockImplementation(async () => {
-    calls.push("plan")
-    return { resource_changes: [] }
-  })
+  // Terraform creates a VM that the state does not hold, and has nothing to change on one it does.
+  ;(terraform.plan as jest.Mock)
+    .mockReset()
+    .mockImplementation(async ({ vmExists }) => {
+      calls.push("plan")
+      const address = "proxmox_vm_qemu.firstmate"
+      return {
+        resource_changes: vmExists
+          ? []
+          : [{ address, change: { actions: ["create"] } }],
+      }
+    })
 })
 
 describe("provision", () => {
@@ -223,7 +234,7 @@ describe("provision", () => {
     "refuses a plan that would %s the VM, applies nothing and leaves the host alone",
     async (kind) => {
       const actions = kind === "delete" ? ["delete"] : ["delete", "create"]
-      ;(terraform.plan as jest.Mock).mockResolvedValue({
+      plansForTheVm({
         resource_changes: [
           {
             address: "proxmox_vm_qemu.firstmate",
@@ -252,7 +263,7 @@ describe("provision", () => {
     }
 
     it("stops on the plan a changed nameserver and memory gave on a real host, and names the nameserver", async () => {
-      ;(terraform.plan as jest.Mock).mockResolvedValue(nameserverAndMemoryPlan)
+      plansForTheVm(nameserverAndMemoryPlan)
 
       const error = await provision(configurationApi().api).catch((e) => e)
 
@@ -264,7 +275,7 @@ describe("provision", () => {
     })
 
     it("stops on the plan a moved EFI disk and memory gave on a real host, and names the EFI disk", async () => {
-      ;(terraform.plan as jest.Mock).mockResolvedValue(efiDiskAndMemoryPlan)
+      plansForTheVm(efiDiskAndMemoryPlan)
 
       const error = await provision(configurationApi().api).catch((e) => e)
 
@@ -291,7 +302,7 @@ describe("provision", () => {
           },
         ],
       }
-      ;(terraform.plan as jest.Mock).mockResolvedValue(stopped)
+      plansForTheVm(stopped)
 
       await provision(configurationApi().api)
 
@@ -371,7 +382,7 @@ describe("provision", () => {
               ...chosen.map(([, , byHand]) => byHand),
             ),
           )
-          ;(terraform.plan as jest.Mock).mockResolvedValue(planned)
+          plansForTheVm(planned)
 
           const error = await provision(configurationApi().api).then(
             () => undefined,
@@ -421,7 +432,7 @@ describe("provision", () => {
     ])(
       "stops and names %s that somebody set on the VM by hand",
       async (_name, byHand, line) => {
-        ;(terraform.plan as jest.Mock).mockResolvedValue(updatePlan({}, byHand))
+        plansForTheVm(updatePlan({}, byHand))
 
         const error = await provision(configurationApi().api).catch((e) => e)
 
@@ -465,11 +476,12 @@ describe("provision", () => {
       disk_storage: "local-lvm",
       memory_mib: 49152,
       balloon_mib: 24576,
-      disk_gib: 500,
+      disk_gib: 1024,
       host_reserve_mib: 8192,
       pool_reserve_gib: 150,
       admin_username: "dev",
       keyring_credential_file: "/var/lib/firstmate-vm/keyring.smbios",
+      ansible_ssh_common_args: "-o Pinned=yes",
     })
     expect(secretVars).toEqual({
       ssh_public_keys: unsafe(KEY),
@@ -511,11 +523,12 @@ describe("provision", () => {
       cpuUnits: 50,
       memoryMiB: 49152,
       balloonMiB: 24576,
-      diskGiB: 500,
+      diskGiB: 1024,
       diskStorage: "local-lvm",
       snippetStorage: "local",
       startupOrder: 5,
       keyringCredentialFile: "/var/lib/firstmate-vm/keyring.smbios",
+      vmExists: false,
     })
     expect(cwd).toMatch(/src\/provision$/)
   })
@@ -678,6 +691,108 @@ describe("provision", () => {
   })
 })
 
+// Intent, from the request for the 1 TiB disk: a resize of the VM that exists is a run of its own.
+describe("resize-disk", () => {
+  it("runs only its own playbook on pve-next, with the VM and the size provision declares", async () => {
+    await resizeDisk(configurationApi().api)
+
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[0]
+    expect(playbook).toMatch(/src\/provision\/resize-disk\.yml$/)
+    expect(hosts).toEqual(["pve-next.local"])
+    expect(vars).toEqual({
+      pve_node: "pve-next",
+      vm_id: "30100",
+      vm_name: "firstmate",
+      disk_storage: "local-lvm",
+      disk_gib: 1024,
+      pool_reserve_gib: 150,
+      ansible_ssh_common_args: "-o Pinned=yes",
+    })
+    expect(terraform.plan).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
+  })
+})
+
+// Intent, from the same request: provisioning declares the size of a new VM's disk and never touches the disk of
+// a VM that exists. provision.tf leaves that disk out when vmExists is true, which vm.tftest.hcl covers.
+describe("whether Terraform plans the system disk", () => {
+  /** Terraform answers each plan with the next of these actions on the VM. */
+  const plans = (state: string, answers: string[]) => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(state)
+    for (const [i, actions] of answers.entries()) {
+      ;(terraform.plan as jest.Mock).mockResolvedValueOnce({
+        resource_changes: [
+          { address: "vm", change: { actions: actions.split(" then ") } },
+        ],
+        file: `plan ${i + 1}`,
+      })
+    }
+  }
+  const planned = () =>
+    (terraform.plan as jest.Mock).mock.calls.map(([vars]) => vars.vmExists)
+
+  const replace = "delete then create"
+  const appeared = /was there when Terraform planned/
+  const held = "holds the VM"
+  const empty = "is empty"
+
+  // Each answer Terraform can give about a VM that provision.tf declares, to each plan. A second plan follows only when the first one creates a VM that the
+  // state held: somebody deleted that VM in Proxmox. An answer other than create to a plan with the disk means that
+  // the VM came back, or that another run created it after this one read the state.
+  it.each([
+    [held, ["no-op"], [true], "plan 1"],
+    [held, ["update"], [true], "plan 1"],
+    [held, [replace], [true], /delete or replace/],
+    [held, ["create", "create"], [true, false], "plan 2"],
+    [held, ["create", "no-op"], [true, false], appeared],
+    [held, ["create", "update"], [true, false], appeared],
+    [held, ["create", replace], [true, false], appeared],
+    [empty, ["create"], [false], "plan 1"],
+    [empty, ["no-op"], [false], appeared],
+    [empty, ["update"], [false], appeared],
+    [empty, [replace], [false], appeared],
+  ])(
+    "when the state %s and Terraform answers %j",
+    async (state, answers, vmExists, end) => {
+      plans(state === held ? vmState : emptyKeyState, answers)
+
+      const error = await provision(configurationApi().api).catch((e) => e)
+
+      expect(planned()).toEqual(vmExists)
+      const applied = (terraform.applyPlan as jest.Mock).mock.calls.map(
+        ([{ file }, vars]) => [file, vars.vmExists],
+      )
+      if (typeof end === "string") {
+        expect(error).toBeUndefined()
+        expect(applied).toEqual([[end, vmExists[vmExists.length - 1]]])
+      } else {
+        expect(error.message).toMatch(end)
+        expect(applied).toEqual([])
+        expect(runPlaybook).not.toHaveBeenCalled()
+      }
+    },
+  )
+
+  it("shows in plan what provision would apply", async () => {
+    plans(vmState, ["update"])
+
+    await plan(configurationApi().api)
+
+    expect(planned()).toEqual([true])
+  })
+
+  it("shows no change of the disk in plan when another run created the VM meanwhile", async () => {
+    plans(emptyKeyState, ["update"])
+
+    await expect(plan(configurationApi().api)).rejects.toThrow(appeared)
+
+    expect(logger.info).not.toHaveBeenCalledWith(
+      expect.stringContaining("update"),
+    )
+  })
+})
+
 describe("plan", () => {
   it("logs each change and never applies", async () => {
     ;(terraform.plan as jest.Mock).mockResolvedValue({
@@ -698,7 +813,7 @@ describe("plan", () => {
 
   // plan must not promise an apply that provision refuses.
   it("names a cloud-init value that differs on the VM, and does not say that provision applies the plan", async () => {
-    ;(terraform.plan as jest.Mock).mockResolvedValue(nameserverAndMemoryPlan)
+    plansForTheVm(nameserverAndMemoryPlan)
 
     await plan(configurationApi().api)
 
@@ -713,7 +828,7 @@ describe("plan", () => {
   })
 
   it("names the EFI disk of a running VM on another storage, and does not say that provision applies the plan", async () => {
-    ;(terraform.plan as jest.Mock).mockResolvedValue(efiDiskAndMemoryPlan)
+    plansForTheVm(efiDiskAndMemoryPlan)
 
     await plan(configurationApi().api)
 

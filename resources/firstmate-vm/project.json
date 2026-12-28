@@ -25,6 +25,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "resize-disk": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/resize-disk.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "deploy": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -79,6 +86,7 @@
         "commands": [
           "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/provision/provision.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/resize-disk.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/op.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale-update.yml </dev/null",

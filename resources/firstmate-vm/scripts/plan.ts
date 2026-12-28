@@ -1,9 +1,9 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
-import * as terraform from "@ha/terraform"
 import path from "path"
 import { droppedPlanReason, logPlan } from "./plan-summary"
+import { planVm } from "./plan-vm"
 import { assertOwnState } from "./state"
 import { loadProvisionSettings, terraformVars } from "./settings"
 
@@ -18,11 +18,12 @@ const terraformDataDir = path.join(__dirname, "..", ".terraform")
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  await assertOwnState(provisionDir, terraformDataDir)
+  const { holdsVm } = await assertOwnState(provisionDir, terraformDataDir)
   const settings = await loadProvisionSettings(configurationApi)
 
-  const result = await terraform.plan(
+  const { plan: result } = await planVm(
     terraformVars(settings),
+    holdsVm,
     provisionDir,
     terraformDataDir,
   )
