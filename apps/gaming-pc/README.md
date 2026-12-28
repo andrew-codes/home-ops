@@ -1332,7 +1332,8 @@ that night has updated it, or at the next sign-in.
 
 If someone changed how that action runs `start-dxl.ps1`, the nightly run cannot tell what to
 change. It then leaves the task as it is, logs that, and stops in the same way every night until
-you run the deploy, which registers the task again.
+you run the deploy, which registers the task again. It does the same while `Update-Gaming-PC` has
+another action that still runs `update-self.ps1`.
 
 A release from before the lock still has the two scripts. The nightly run installs them as
 `update-self.ps1.retired` and `start-dxl.ps1.retired`, so an earlier start never finds them

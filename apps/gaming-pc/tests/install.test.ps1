@@ -351,10 +351,14 @@ try {
         $case.Pc = Copy-Pc $stopped "sign-in-$($case.Queued)-$($case.Begins)$($case.FailAt -replace ' .*')$($case.Also -replace ' .*')"
         $case.Night = @(Get-Job $case.Pc 'Update-Gaming-PC')
     }
-    # On the last PC, someone added an action to both tasks that only checks the file of the earlier script, lets another
-    # account's sign-in start DXL, and has a task of that name in a folder.
+    # On the last PC, someone added an action to both tasks that only checks the file of the earlier script, and one to
+    # Start-DXL that runs the new script already, lets another account's sign-in start DXL, and has a task of that name in a
+    # folder.
     $file = Join-Path $case.Pc 'tasks.json'
     $own = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+    $new = $own['Start-DXL'].Actions[0].Clone()
+    $new.Arguments = $new.Arguments.Replace('start-dxl.ps1', 'launch-dxl.ps1')
+    $own['Start-DXL'].Actions = @($new) + $own['Start-DXL'].Actions
     foreach ($task in @('Update-Gaming-PC', 'update-self.ps1'), @('Start-DXL', 'start-dxl.ps1')) {
         $own[$task[0]].Actions = @(@{ Execute = 'pwsh.exe'; Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"C:\Audit\check.ps1`" -File `"$(Join-Path $case.Pc 'tools' $task[1])`""; WorkingDirectory = 'C:\Audit' }) + $own[$task[0]].Actions
     }
@@ -408,14 +412,23 @@ try {
     }
     Assert-Equal '1 14 ' "$($deploy.ExitCode) $($cases.Count) $($wrong -join '; ')" 'the night changes only the script that starts DXL in Start-DXL, before it touches DXL. When the old script runs or the change fails, it stops there and the next night does it. A sign-in after the change waits for the night'
 
-    # Someone changed how that action runs the old script, so the night cannot tell what to change.
-    $pc = Copy-Pc $stopped 'own-start'
-    $file = Join-Path $pc 'tasks.json'
-    (Get-Content -LiteralPath $file -Raw) -replace '-File (\\"[^"]+start-dxl.ps1\\")', '-Command & $1' | Set-Content -LiteralPath $file
-    $own = Get-Content -LiteralPath $file -Raw
-    $night = Invoke-Job $pc 'Update-Gaming-PC'
-    Assert-Equal '1 1 True True' "$($night.ExitCode) $([regex]::Matches($own, '-Command & .{2,}start-dxl.ps1').Count) $($own -eq (Get-Content -LiteralPath $file -Raw)) $(Test-Path -LiteralPath (Join-Path $pc 'tools' 'start-dxl.ps1'))" 'a night that finds the old script in an action of another form leaves that task and the script as they are'
-    Assert-Equal '' "$([regex]::Match($night.Output, 'Checking for updates|Starting NVIDIA|Checking for DXL'))$(if ($night.Output -notmatch 'Run the deploy, which sets the task again') { 'it does not say what to do' })" 'and it says what to do and stops before the release, the driver and DXL'
+    # What a night cannot change by itself: an action that runs the old script in another form, and the old updater as one
+    # more action of the task that this night belongs to.
+    foreach ($case in @('Start-DXL', 'start-dxl.ps1', 'Run the deploy, which sets the task again'), @('Update-Gaming-PC', 'update-self.ps1', 'Run the deploy again')) {
+        $name, $script, $says = $case
+        $pc = Copy-Pc $stopped "own-$name"
+        $path = Join-Path $pc 'tools' $script
+        Copy-Item -LiteralPath (Join-Path $before $script) -Destination $path
+        $file = Join-Path $pc 'tasks.json'
+        $own = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+        if ($name -eq 'Start-DXL') { $own[$name].Actions[0].Arguments = "-NoProfile -Command & '$path'" }
+        else { $own[$name].Actions += @{ Execute = 'pwsh.exe'; Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$path`""; WorkingDirectory = Join-Path $pc 'tools' } }
+        $own | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file
+        $own = Get-Content -LiteralPath $file -Raw
+        $night = Invoke-Job $pc 'Update-Gaming-PC'
+        $said = "$([regex]::Match($night.Output, 'Checking for updates|Starting NVIDIA|Checking for DXL'))$(if (-not $night.Output.Contains($says)) { 'it does not say what to do' })"
+        Assert-Equal '1 True True ' "$($night.ExitCode) $($own -eq (Get-Content -LiteralPath $file -Raw)) $(Test-Path -LiteralPath $path) $said" "a night that finds $script still run by $name leaves that task and script as they are, says what to do and stops before the release, the driver and DXL"
+    }
 
     # The next deploy has replaced its own copy of src/ by then. The night installs a release from before the lock.
     Write-Host '== a start of DXL that begins only while the next update runs'

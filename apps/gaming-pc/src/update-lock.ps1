@@ -39,12 +39,14 @@ function Get-ScriptAction($Actions, [string]$Script) {
     $Actions | Where-Object { $_.Execute -eq 'pwsh.exe' -and $_.Arguments -eq "-NoProfile -ExecutionPolicy Bypass -File `"$Script`"" }
 }
 
-# Gives the task while it still needs its script of an earlier version. An action that runs that script in another form
-# counts too, unless one runs the script of this version.
+# Gives the task while one of its actions still runs its script of an earlier version. An action that only names that script
+# counts too while none runs the script of this version, because it can then be the one that does the task's work.
 function Get-EarlierTask([string]$Tools, [string]$Name) {
     $task = Get-TaskIfRegistered $Name
-    $names = "$($task.Actions.Arguments)".Contains((Join-Path $Tools $EarlierScripts[$Name]), 'OrdinalIgnoreCase')
-    if ($names -and -not (Get-ScriptAction $task.Actions (Join-Path $Tools $CurrentScripts[$Name]))) { $task }
+    $earlier = Join-Path $Tools $EarlierScripts[$Name]
+    $names = "$($task.Actions.Arguments)".Contains($earlier, 'OrdinalIgnoreCase')
+    $changed = Get-ScriptAction $task.Actions (Join-Path $Tools $CurrentScripts[$Name])
+    if ((Get-ScriptAction $task.Actions $earlier) -or ($names -and -not $changed)) { $task }
 }
 
 # Holding the lock is not enough while one of them runs, so whoever holds it looks for them before a change.
