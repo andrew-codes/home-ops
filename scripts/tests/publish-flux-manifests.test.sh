@@ -14,8 +14,9 @@
 # every checkout of main from every such pair that any order of merges and runs can reach, over the
 # five-commit history below. It then repeats each publishing run with a second run landing before each of
 # its reads and writes of the remote, in both orders: a second run of the same or a newer main, and a
-# second run of an older main that was checked before main moved on. It does not reach a second run that
-# finds nothing to publish and ends between this run's check of main and its write.
+# second run of an older main that was checked before main moved on. A second run of a newer main that finds nothing to publish
+# and ends between this run's check of main and its write leaves this run's older manifests on the
+# branch, and the check accepts that.
 #
 #   scripts/tests/publish-flux-manifests.test.sh [script]
 #

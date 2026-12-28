@@ -56,13 +56,14 @@ Rollback: set `sourceRef` back to `kind: GitRepository`, `name: default` on the 
 
 ## flux-manifests branch
 
-The branch `flux-manifests` holds `clusters/`, `infrastructure/` and `deployments/` of `main` and nothing else, so a download is under 1 MB however large `.yarn/cache` grows. The workflow [`flux-manifests.yml`](.github/workflows/flux-manifests.yml) writes it on every push to `main`, without waiting for the tests, with [`publish-flux-manifests.sh`](scripts/bin/publish-flux-manifests.sh). Flux reads the change about a minute after the merge. There is a new commit only when the three folders changed, and each names the commit it copies in `Source-Commit:`. That is a `main` commit, except for the first one: it names the commit of the pull request that added the branch, and stays the newest until the folders change. Do not commit to the branch yourself.
+The branch `flux-manifests` holds `clusters/`, `infrastructure/` and `deployments/` of `main` and nothing else, so a download is under 1 MB however large `.yarn/cache` grows. The workflow [`flux-manifests.yml`](.github/workflows/flux-manifests.yml) writes it on every push to `main`, without waiting for the tests, with [`publish-flux-manifests.sh`](scripts/bin/publish-flux-manifests.sh). Flux reads the change about a minute after the merge. There is a new commit only when the three folders changed, and each names the commit it copies in `Source-Commit:`. That is a `main` commit, except for the copies published from the pull request that added the branch, before its merge: they name that pull request's commits, and the last of them stays the newest until the folders change. Do not commit to the branch yourself.
 
 To publish again, run the "Publish Flux manifests" workflow by hand. If GitHub Actions is down, run the script in a full clone, on exactly what `origin/main` holds:
 
 ```bash
-git fetch origin main && git switch --detach origin/main
-scripts/bin/publish-flux-manifests.sh
+git fetch origin main &&
+  git switch --detach origin/main &&
+  scripts/bin/publish-flux-manifests.sh
 ```
 
 To point Flux back at `main`, revert the change of `branch:` in [`gotk-sync.yaml`](clusters/production/default/gotk-sync.yaml) and merge; the workflow carries the revert to `flux-manifests`, where Flux reads it. A rebuild with `resource-fluxcd:provision` takes the branch from that file, so it keeps the rollback. If neither the workflow nor the script can write the branch, merge the revert and then change the live source once. Flux keeps it, because `main` then names `main` too:

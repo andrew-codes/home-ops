@@ -277,8 +277,8 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 
 - `kubectl get nodes` shows `k8s-main` `Ready`, with the same `kubectl get pvc -A` as before (all `Bound`).
 - `flux get kustomizations -n default` and `flux get sources git -n default` are `Ready`. The Git revision is the newest
-  commit of `flux-manifests`. Its `Source-Commit:` names the commit it copies: one of `main`, or the
-  pull request's commit that the branch was first made from.
+  commit of `flux-manifests`. Its `Source-Commit:` names the commit it copies: one of `main`, or, for a
+  copy published before a pull request merged, one of that pull request.
 - `kubectl get pods -A` settles.
 - `kubectl get sealedsecrets -A` shows no `Unseal` errors (the controller found its old key in etcd).
 - On the VM: `systemctl is-active iscsid multipathd` is `active`, `cat /etc/iscsi/initiatorname.iscsi` prints the
