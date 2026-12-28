@@ -83,7 +83,9 @@ describe("UnifiSession", () => {
     const session = new UnifiSession(transport)
     await session.login("admin", "pw")
 
-    const error = await session.post("/x", { a: 1 }).catch((e) => e)
+    const error = await session
+      .post<never>("/x", { a: 1 })
+      .catch((e: UnifiApiError) => e)
 
     expect(requests[1].method).toBe("POST")
     expect(requests[1].headers["Content-Type"]).toBe("application/json")

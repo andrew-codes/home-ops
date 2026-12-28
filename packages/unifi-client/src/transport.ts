@@ -52,7 +52,8 @@ class PinnedAgent extends https.Agent {
     this.connect = connect
   }
 
-  override createConnection(
+  // Node calls this for each new socket. @types/node declares it on no agent, so `override` is refused here.
+  createConnection(
     options: tls.ConnectionOptions,
     callback?: (error: Error | null, socket?: tls.TLSSocket) => void,
   ): undefined {

@@ -28,7 +28,7 @@ const deploy = async (
   await withHost(configurationApi, options, async (host) => {
     // The Tailscale key is read from 1Password only while the Mac is not on the tailnet.
     const joined = await tailnetJoined(host)
-    const tailnetSecrets = joined
+    const tailnetSecrets: Record<string, string> = joined
       ? {}
       : {
           tailscale_auth_key: await requireValue(

@@ -344,11 +344,11 @@ describe("node-address run", () => {
     const known: Known[] = [{ ...pveNext }, { ...nodeB }]
     const fake = controller(known)
     const put = fake.session.put.bind(fake.session)
-    ;(fake.session as unknown as { put: typeof put }).put = async (
-      path,
-      body,
+    ;(fake.session as unknown as { put: typeof put }).put = async <T>(
+      path: string,
+      body: unknown,
     ) => {
-      const result = await put(path, body)
+      const result = await put<T>(path, body)
       known.push({ _id: "c3", mac: "aa:bb:cc:00:00:03", name: "node-b" })
       return result
     }
@@ -392,11 +392,11 @@ describe("node-address run", () => {
     const known: Known[] = [{ ...pveNext }, { ...nodeB }]
     const fake = controller(known)
     const put = fake.session.put.bind(fake.session)
-    ;(fake.session as unknown as { put: typeof put }).put = async (
-      path,
-      body,
+    ;(fake.session as unknown as { put: typeof put }).put = async <T>(
+      path: string,
+      body: unknown,
     ) => {
-      const result = await put(path, body)
+      const result = await put<T>(path, body)
       change(known.find((client) => client._id === "c2") as Known, known)
       return result
     }

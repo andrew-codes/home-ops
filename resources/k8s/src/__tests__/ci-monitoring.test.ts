@@ -14,10 +14,16 @@ const render = (directory: string): Document[] => {
   return parseAllDocuments(result.stdout).map((document) => document.toJS())
 }
 
-const jobsAndAlerts = (documents: Document[]) => {
-  const agent = documents.find(
-    (doc) => doc.kind === "HelmRelease" && doc.metadata.name === "vmagent",
+const rendered = (documents: Document[], kind: string, name: string) => {
+  const found = documents.find(
+    (doc) => doc.kind === kind && doc.metadata.name === name,
   )
+  if (!found) throw new Error(`The render has no ${kind} named ${name}.`)
+  return found
+}
+
+const jobsAndAlerts = (documents: Document[]) => {
+  const agent = rendered(documents, "HelmRelease", "vmagent")
   return {
     jobs: agent.spec.values.config.scrape_configs.filter((job: Document) =>
       ["ci-node", "ci-listener"].includes(job.job_name),
@@ -52,19 +58,9 @@ test("HOO-706 enables CI scrapes and alerts in production", () => {
 
 test("HOO-706 listener metrics service selects the configured listener over TCP", () => {
   const docs = render(path.join(root, "infrastructure/ci/arc"))
-  const service = docs.find(
-    (doc) =>
-      doc.kind === "Service" &&
-      doc.metadata.name === "control4-drivers-listener-metrics",
-  )
-  const runnerSet = docs.find(
-    (doc) =>
-      doc.kind === "HelmRelease" &&
-      doc.metadata.name === "control4-drivers-linux",
-  )
-  const controller = docs.find(
-    (doc) => doc.kind === "HelmRelease" && doc.metadata.name === "arc",
-  )
+  const service = rendered(docs, "Service", "control4-drivers-listener-metrics")
+  const runnerSet = rendered(docs, "HelmRelease", "control4-drivers-linux")
+  const controller = rendered(docs, "HelmRelease", "arc")
   expect(service.metadata.namespace).toBe("arc-systems")
   expect(runnerSet.spec.values.listenerTemplate.metadata.labels).toEqual(
     expect.objectContaining(service.spec.selector),
@@ -87,14 +83,8 @@ test("HOO-706 listener metrics service selects the configured listener over TCP"
 
 test("HOO-706 caps five unprivileged runner pods without a node pin", () => {
   const docs = render(path.join(root, "infrastructure/ci/arc"))
-  const runnerSet = docs.find(
-    (doc) =>
-      doc.kind === "HelmRelease" &&
-      doc.metadata.name === "control4-drivers-linux",
-  )
-  const quota = docs.find(
-    (doc) => doc.kind === "ResourceQuota" && doc.metadata.name === "runners",
-  )
+  const runnerSet = rendered(docs, "HelmRelease", "control4-drivers-linux")
+  const quota = rendered(docs, "ResourceQuota", "runners")
   const values = runnerSet.spec.values
   const pod = values.template.spec
   const runner = pod.containers.find(
