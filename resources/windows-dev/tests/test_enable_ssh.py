@@ -26,6 +26,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import fake_proxmox
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -95,7 +96,8 @@ class PlayCase(unittest.TestCase):
         return [c for c in self.calls(vm_id) if c["stdin"]]
 
 
-@unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook or pwsh is not installed")
+@needs_ansible
+@unittest.skipUnless(PWSH, "pwsh is not installed")
 class EnableSshPlaybookTests(PlayCase):
     def test_it_hands_the_rendered_script_to_the_guest(self):
         result = self.run_play()
@@ -194,7 +196,8 @@ class EnableSshPlaybookTests(PlayCase):
                 self.assertEqual(len(runs), 1 + faults.count("lost") if ending == "is-killed" else 1)
 
 
-@unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook or pwsh is not installed")
+@needs_ansible
+@unittest.skipUnless(PWSH, "pwsh is not installed")
 class EnableSshReachabilityTests(PlayCase):
     """The play connects to the guest's port 22 from this host and names the firewall when it cannot."""
 

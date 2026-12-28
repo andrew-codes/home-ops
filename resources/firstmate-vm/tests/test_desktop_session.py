@@ -10,7 +10,7 @@ Two parts, both without a guest:
   stack, the keyboard xrdp assumes) runs through `ansible-playbook` against copies of the
   stock Ubuntu 24.04 files in tests/fixtures. The second run must change nothing.
 
-Needs `ansible-playbook` for the second part (skipped without it). Run with
+Needs `ansible-playbook` for the second part. Run with
 `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
@@ -28,6 +28,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -277,7 +278,7 @@ PLAY = """---
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class DesktopSessionTaskTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

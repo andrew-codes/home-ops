@@ -1,7 +1,7 @@
 """Checks how long Ansible waits for each background step of the deployment to start.
 
 The user's ask this holds: every background step gets 60 seconds to start, because Ansible's own
-5 seconds stopped one on a busy guest. Skipped without `ansible-playbook`.
+5 seconds stopped one on a busy guest. Needs `ansible-playbook`.
 
 Each real playbook runs from each of its background steps on, over SSH as scripts/deploy.ts sets
 it. A stand-in `ssh` keeps what Ansible sends to Windows for the step and then reports a lost
@@ -17,6 +17,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 from test_deploy import ANSIBLE, PLAYBOOK, plays_of
 
 leftovers.begin()
@@ -45,7 +46,7 @@ def sent_manifest(sent):
     return json.loads(manifest)
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class BackgroundStepTests(unittest.TestCase):
     def start_limit(self, playbook, step):
         with tempfile.TemporaryDirectory() as tmp:

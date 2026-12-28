@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -421,12 +422,12 @@ const writes = (calls: string[]): string[] =>
 const body = (call: string): Record<string, any> =>
   JSON.parse(call.slice(call.indexOf("{")))
 
-describe("home-assistant-config tasks", () => {
-  it("wants a quota that holds the 73 GiB of config with headroom", () => {
-    // 78511312896 bytes measured, and the migration preflight wants 25% on top.
-    expect(QUOTA).toBeGreaterThanOrEqual(Math.ceil(78511312896 * 1.25))
-  })
+it("wants a quota that holds the 73 GiB of config with headroom", () => {
+  // 78511312896 bytes measured, and the migration preflight wants 25% on top.
+  expect(QUOTA).toBeGreaterThanOrEqual(Math.ceil(78511312896 * 1.25))
+})
 
+needsAnsible(describe)("home-assistant-config tasks", () => {
   it("raises a dataset quota that is lower than the wanted one", () => {
     const result = runPlay({ quota: 10737418240 })
 

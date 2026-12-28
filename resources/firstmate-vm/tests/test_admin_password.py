@@ -5,7 +5,7 @@ deploy makes the admin's password login work again. Another test checks that nei
 nor its hash is ever in a file Ansible stages on this computer, which a killed run would leave
 behind. Each account is a container of its own (the guest's release) that Ansible reaches as
 deploy does, over SSH as the admin with a key. Needs
-docker and `ansible-playbook`; skipped without them. The first run builds the image
+`ansible-playbook` and docker (skipped without docker). The first run builds the image
 (ubuntu_image.py, needs the network). Run with `python3 -m unittest discover -s tests` from
 resources/firstmate-vm.
 """
@@ -22,6 +22,7 @@ import unittest
 import uuid
 
 import leftovers
+from needs_ansible import needs_ansible
 import ubuntu_image
 
 leftovers.begin()
@@ -69,7 +70,8 @@ def docker_usable():
     return bool(DOCKER) and subprocess.run([DOCKER, "info"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
 
 
-@unittest.skipUnless(ANSIBLE and docker_usable(), "ansible-playbook or docker is not available")
+@needs_ansible
+@unittest.skipUnless(docker_usable(), "docker is not available")
 class AdminPasswordTests(unittest.TestCase):
     def setUp(self):
         ubuntu_image.build(IMAGE, IMAGE_STEPS)

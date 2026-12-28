@@ -3,7 +3,7 @@
 `--list-tasks` reads the playbook without running anything, so these check the order the
 tasks depend on and that the admin password never reaches a task that could print it.
 The consistency tests keep vm.ts, the playbooks' defaults and the Terraform file from
-drifting apart. Skipped without `ansible-playbook`. Run with
+drifting apart. Needs `ansible-playbook`. Run with
 `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
@@ -24,6 +24,7 @@ import unittest
 import zipfile
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -39,7 +40,7 @@ def vm_constant(name):
     return match.group(1).strip().strip('"')
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class DeployTaskTests(unittest.TestCase):
     def names(self):
         out = subprocess.run(
@@ -318,7 +319,7 @@ class TaskFileTests(unittest.TestCase):
         return self.log.read_text().splitlines()
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class AutologinBootTaskTests(TaskFileTests):
     """HOO-6 autologin-boot: the drop-in, linger and `infinitary start-at-boot`, against stand-ins."""
 
@@ -434,7 +435,7 @@ esac
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class InfinitaryPathTaskTests(TaskFileTests):
     """HOO-1168: crew shells find the Nix profile, and so ansible-playbook, after every start of Infinitary."""
 
@@ -524,7 +525,7 @@ esac
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class InfinitaryUpdateTaskTests(TaskFileTests):
     """HOO-97, the nightly Infinitary update: deploying it must not update or restart the running app."""
 
@@ -558,7 +559,7 @@ class InfinitaryUpdateTaskTests(TaskFileTests):
         self.assertRegex(self.output, r"changed=0\b")
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class InfinitaryComputersTaskTests(TaskFileTests):
     """HOO-1002: deploying the computers dashboard's sender turns its timer on and leaves Infinitary alone."""
 
@@ -600,7 +601,7 @@ echo "dpkg-query $*" >> "$STUB_LOG"
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class OtelCollectorTaskTests(TaskFileTests):
     """HOO-522 provider-spend: the pinned Collector runs as a service with the repository's config, and a bad config stops the deploy."""
 
@@ -697,7 +698,8 @@ class OtelCollectorTaskTests(TaskFileTests):
 IN_GUEST = os.environ.get("FIRSTMATE_TEST_GUEST") == "1"
 
 
-@unittest.skipUnless(ANSIBLE and IN_GUEST, "runs inside the disposable Ubuntu guest that tests/test_otel_collector.py starts")
+@needs_ansible
+@unittest.skipUnless(IN_GUEST, "runs inside the disposable Ubuntu guest that tests/test_otel_collector.py starts")
 class OtelCollectorPackageGuestTests(TaskFileTests):
     """HOO-522 provider-spend: the real pinned package installs over the repository's config, and a package whose binary rejects it never installs.
 
@@ -816,7 +818,7 @@ class OtelCollectorPackageGuestTests(TaskFileTests):
         self.assertEqual(self.staging_left(), [])
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class DevtoolsTaskTests(TaskFileTests):
     """The user's intent: a deploy that leaves a devtools checkout with local changes unpulled says so
     plainly, with the commit it built and how far behind main it is. Real git repositories, and a
@@ -907,7 +909,7 @@ esac
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class YarnTaskTests(TaskFileTests):
     """After a deploy plain `yarn` has to start on the VM, where Volta sets no default by itself."""
 
@@ -924,7 +926,7 @@ class YarnTaskTests(TaskFileTests):
         self.assertRegex(self.output, r"changed=0\b")
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class PowerShellRepositoryTaskTests(TaskFileTests):
     """Where PowerShell comes from. The install is in a file of its own, powershell.yml, so
     that no failure here can reach the apt of the machine running the tests."""

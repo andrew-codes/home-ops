@@ -4,7 +4,7 @@ the registry and sudo.exe. No host contact.
 
 The user's ask these hold: windows-dev's deploy turns on Enable sudo in Settings, System, For
 developers, a rerun is safe and changes nothing, and the deploy's check fails unless sudo is on.
-Skipped without `ansible-playbook` and `pwsh`.
+Needs `ansible-playbook` and `pwsh` (skipped without `pwsh`).
 
 The stand-in registry is a JSON file holding each value with its type, or "denied" for a key
 deploy may not read. A value of type "unsupported" reads as $null, as the registry provider reads a
@@ -26,6 +26,7 @@ import textwrap
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 from test_deploy import ANSIBLE, PLAYBOOK, PWSH, final_check_stand_ins, plays_of, with_files
 from test_tailscale import MODULE
 
@@ -162,7 +163,8 @@ def task_script(name):
     return with_files(task["ansible.windows.win_powershell"]["script"])
 
 
-@unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook and pwsh are not installed")
+@needs_ansible
+@unittest.skipUnless(PWSH, "pwsh is not installed")
 class SudoScriptTests(unittest.TestCase):
     """The step's and the check's scripts as win_powershell runs them, each in a fresh $Ansible."""
 
@@ -250,7 +252,8 @@ class SudoScriptTests(unittest.TestCase):
         self.assertIn("You must run this command as an administrator.", step["thrown"])
 
 
-@unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook and pwsh are not installed")
+@needs_ansible
+@unittest.skipUnless(PWSH, "pwsh is not installed")
 class SudoDeployTests(unittest.TestCase):
     """The step and the final check through Ansible, as deploy runs them, on a guest with sudo off."""
 

@@ -3,8 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { runPlaybook } from "../src/index"
+import { needsAnsible } from "../testing/needs-ansible"
 
-test("runs a playbook whose path contains spaces and an apostrophe", async () => {
+needsAnsible(test)("runs a playbook whose path contains spaces and an apostrophe", async () => {
   const directory = mkdtempSync(join(tmpdir(), "ansible path's "))
   const playbook = join(directory, "playbook.yml")
   const result = join(directory, "result.txt")

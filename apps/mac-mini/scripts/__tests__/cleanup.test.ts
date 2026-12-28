@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -20,8 +21,6 @@ import path from "node:path"
 // defaults that read and write a temporary account database; the expected values are typed here.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "cleanup-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 const ADMIN = "andrew"
 const ADMIN_UID = "501"
@@ -175,7 +174,7 @@ const withAccounts = (
 }
 
 jest.setTimeout(240_000)
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 suite("removing the CI accounts", () => {
   it("removes both CI accounts, their homes, start-up items and automatic login, and leaves the admin user alone", () => {
     withAccounts(

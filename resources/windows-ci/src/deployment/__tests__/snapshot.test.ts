@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import net from "node:net"
 import path from "node:path"
 import {
@@ -28,7 +29,7 @@ const save = (state: State) =>
     shutdown_delay: 0,
   })
 
-describe("snapshot.yml", () => {
+needsAnsible(describe)("snapshot.yml", () => {
   // Every status `qm status` prints, and a VM that cannot be asked.
   test.each([
     ["running", { status: "running" }],
@@ -79,7 +80,7 @@ describe("snapshot.yml", () => {
   )
 })
 
-describe("start.yml", () => {
+needsAnsible(describe)("start.yml", () => {
   const server = net.createServer()
   beforeAll((done) => {
     server.listen(0, "127.0.0.1", done)

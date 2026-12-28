@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -154,7 +155,7 @@ const run = ({
   }
 }
 
-describe("pve-prepare.yml", () => {
+needsAnsible(describe)("pve-prepare.yml", () => {
   test.each([
     ["a node on its own", [node("node-b", 1)]],
     [

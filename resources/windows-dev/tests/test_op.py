@@ -12,6 +12,7 @@ import unittest
 import zipfile
 
 import leftovers
+from needs_ansible import needs_ansible
 from test_deploy import ANSIBLE, plays_of
 
 leftovers.begin()
@@ -20,7 +21,8 @@ DEPLOYMENT = pathlib.Path(__file__).resolve().parent.parent / "src" / "deploymen
 PWSH = shutil.which("pwsh")
 
 
-@unittest.skipUnless(ANSIBLE and PWSH, "Ansible and PowerShell are required")
+@needs_ansible
+@unittest.skipUnless(PWSH, "pwsh is not installed")
 class OpDeployTests(unittest.TestCase):
     def listed_tasks(self, playbook):
         done = subprocess.run(

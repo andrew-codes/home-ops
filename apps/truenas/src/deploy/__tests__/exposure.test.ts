@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -229,7 +230,7 @@ const iscsiHosts = {
 }
 const iscsiVars = { ...iscsiHosts, truenas_iscsi_path: "mgmt" }
 
-describe("isos NFS export", () => {
+needsAnsible(describe)("isos NFS export", () => {
   const vars = { truenas_isos_nfs_hosts: [PROXMOX] }
 
   it("limits an open export to the Proxmox host", () => {
@@ -290,7 +291,7 @@ describe("isos NFS export", () => {
   })
 })
 
-describe("iSCSI exposure", () => {
+needsAnsible(describe)("iSCSI exposure", () => {
   it("only reports the changes unless told to apply them", () => {
     const result = runPlay("iscsi-exposure", base, iscsiVars)
 
@@ -357,7 +358,7 @@ describe("iSCSI exposure", () => {
   })
 })
 
-describe("iSCSI exposure on the storage path", () => {
+needsAnsible(describe)("iSCSI exposure on the storage path", () => {
   const STORAGE_NAS = "192.168.20.1"
   const STORAGE_NODE = "192.168.20.2"
   const ready: Nas = {

@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import net from "node:net"
@@ -98,7 +99,7 @@ const trusted = (dir: string) =>
     .stdout.split("\n")
     .filter((line) => line && !line.startsWith("#"))
 
-describe("provision.yml", () => {
+needsAnsible(describe)("provision.yml", () => {
   it("trusts the key the guest agent reports, and the new one after a rebuild", async () => {
     const dir = tmpDir()
 

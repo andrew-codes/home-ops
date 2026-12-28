@@ -579,7 +579,7 @@ Without it, a slow start hides those tools from the crew. At each start Infinita
 PATH at the same time: the interactive zsh, and a login shell that is not interactive. It waits 3 seconds for the
 interactive one. On a busy VM zsh can take longer, and Infinitary then uses the other answer until it stops. That
 shell does not read `/etc/zsh/zshrc`, where the Nix installer adds its folders. Tests that need
-`ansible-playbook` then skip and do not fail. The first start after a restart of the VM did this on Dec 27, 2026.
+`ansible-playbook` then fail. The first start after a restart of the VM did this on Dec 27, 2026.
 
 With it, both answers hold the same folders. The order differs: the login shell puts `~/.local/bin`,
 `~/.volta/bin` and `~/go/bin` ahead of the two Nix folders. If a program is in both groups, the crew gets the

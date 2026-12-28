@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import {
   ChildProcess,
   execFileSync,
@@ -23,8 +24,6 @@ import path from "node:path"
 
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "update-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 // A canary stands for the admin password: it is as long and as odd as one, and nothing else ever contains it.
 const canary = "Kc9!canary-4f1d/7Qz+only-for-the-test"
@@ -590,8 +589,8 @@ const updateOnce = (
 jest.setTimeout(120_000)
 
 // Intent: the captain's "I never see the password": it is a secret held by the app and reaches the
-// installer only as its input. The suite is skipped on a computer without ansible-playbook.
-const suite = hasAnsible ? describe : describe.skip
+// installer only as its input.
+const suite = needsAnsible(describe)
 suite("the macOS update task and the admin password", () => {
   it("installs a pending update, waits for the new boot, and leaves the password only in the installer's input", () => {
     const result = updateOnce("installs")
@@ -1184,7 +1183,7 @@ const holdingTheInstaller = async () => {
   }
 }
 
-;(hasAnsible && hasSshd ? it : it.skip)(
+;(hasSshd ? needsAnsible(it) : it.skip)(
   "keeps the password out of every process, argument and temporary file while the installer runs over ssh",
   async () => {
     const seen = await holdingTheInstaller()

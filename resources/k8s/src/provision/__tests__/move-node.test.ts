@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -326,7 +327,7 @@ const changed = (calls: string[][]) =>
       (name === "pvesh" && args[0] === "create"),
   )
 
-describe("move-node plan", () => {
+needsAnsible(describe)("move-node plan", () => {
   it("changes nothing and prints the copy's time both ways", () => {
     const result = run("plan")
     expect(result.status).toBe(0)
@@ -423,7 +424,7 @@ describe("move-node plan", () => {
   })
 })
 
-describe("move-node backup", () => {
+needsAnsible(describe)("move-node backup", () => {
   it("takes a protected backup and reads its configuration back", () => {
     const result = run("backup", (state) => {
       state.backups = []
@@ -448,7 +449,7 @@ describe("move-node backup", () => {
   })
 })
 
-describe("move-node move", () => {
+needsAnsible(describe)("move-node move", () => {
   it("refuses without any backup, before the VM stops", () => {
     const result = run("move", (state) => {
       state.backups = []
@@ -543,7 +544,7 @@ describe("move-node move", () => {
 
 // Intent: HOO-544 route A, the captain's choice: one planned restart gives k8s-main a CPU type
 // both nodes have, then the move runs online, and the offline copy stays as the fallback.
-describe("move-node route A", () => {
+needsAnsible(describe)("move-node route A", () => {
   const SHARED_CPU = "x86-64-v3"
 
   it("plan says the move is online once the CPU type is shared", () => {

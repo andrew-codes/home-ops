@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -161,7 +162,7 @@ const readKeys = (snippet: string): unknown => {
   return JSON.parse(fs.readFileSync(keys, "utf8"))
 }
 
-describe("pve-prepare.yml", () => {
+needsAnsible(describe)("pve-prepare.yml", () => {
   it("creates the missing snippets directory under the storage path and writes the user-data", () => {
     const result = run()
 
@@ -266,7 +267,7 @@ describe("snippet-node.yml login", () => {
   })
 })
 
-describe("snippet-node.yml", () => {
+needsAnsible(describe)("snippet-node.yml", () => {
   it("writes the k8s-main snippet on the node and enables snippets there, touching no VM", () => {
     const result = run(undefined, {}, false, snippetNodePlaybook)
 

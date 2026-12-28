@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
@@ -17,7 +18,7 @@ const listen = () =>
 const portOf = (server: net.Server) =>
   (server.address() as net.AddressInfo).port
 
-;(hasPwsh ? test : test.skip)(
+;(hasPwsh ? needsAnsible(test) : test.skip)(
   "probe.yml connects to each target as the jobs' user and keeps states, not addresses",
   async () => {
     const open = await listen()

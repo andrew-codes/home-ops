@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -258,7 +259,7 @@ sys.stdout.write(open(use).read())
   }
 }
 
-describe("midclt invocations", () => {
+needsAnsible(describe)("midclt invocations", () => {
   // Failed on the NAS with "unrecognized arguments: -ob" while the play
   // passed -job, which argparse reads as -j -o -b.
   it("runs update.run with --job before the method, which midclt accepts", () => {
@@ -352,7 +353,7 @@ describe("reboot readiness test", () => {
   })
 })
 
-describe("midclt output shapes", () => {
+needsAnsible(describe)("midclt output shapes", () => {
   it("reads a raw string version", () => {
     expect(runCheck({ "system.version": "TrueNAS-25.10.8" }).status).toBe(0)
   })
@@ -363,7 +364,7 @@ describe("midclt output shapes", () => {
   })
 })
 
-describe("upgrade pre-checks", () => {
+needsAnsible(describe)("upgrade pre-checks", () => {
   it("passes on a healthy 25.10.8 host offered 27.0.0, and writes nothing", () => {
     const result = runCheck({})
     expect(result.status).toBe(0)
@@ -484,7 +485,7 @@ describe("upgrade pre-checks", () => {
   })
 })
 
-describe("update profile", () => {
+needsAnsible(describe)("update profile", () => {
   const general = { id: 1, autocheck: true, profile: "GENERAL" }
   // The real host output from the first dry run.
   const onGeneral = {
@@ -592,7 +593,7 @@ describe("update profile", () => {
   })
 })
 
-describe("postcheck mode", () => {
+needsAnsible(describe)("postcheck mode", () => {
   const upgraded = {
     "system.version": "TrueNAS-27.0.0",
     "sharing.smb.query": [{ name: "isos", enabled: true }],
@@ -618,7 +619,7 @@ describe("postcheck mode", () => {
   })
 })
 
-describe("upgrade post-checks", () => {
+needsAnsible(describe)("upgrade post-checks", () => {
   const upgraded = {
     "system.version": "TrueNAS-27.0.0",
     "sharing.smb.query": [{ name: "isos", enabled: true }],

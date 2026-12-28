@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -139,7 +140,7 @@ esac
   }
 }
 
-describe("storage network address", () => {
+needsAnsible(describe)("storage network address", () => {
   const apply = { truenas_storage_apply: true }
 
   it("only reports what it would set unless told to apply", () => {
@@ -259,7 +260,7 @@ describe("storage network address", () => {
   })
 })
 
-describe("storage network verify", () => {
+needsAnsible(describe)("storage network verify", () => {
   const listen = (...ips: string[]) => ({
     id: 1,
     listen: ips.map((ip) => ({ ip, port: 3260 })),

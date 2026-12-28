@@ -5,7 +5,7 @@ with no Proxmox host. The task files run with ansible-playbook on localhost agai
 same fake tree, with `ip`, `ifup` and `ifreload` as stand-ins on PATH that record every
 call. They check that the bridge is written only when told to, that the playbook refuses
 a port that is not free, and that the link check waits for the cable.
-Needs `ansible-playbook` for the task tests (skipped without it). Run with
+Needs `ansible-playbook` for the task tests. Run with
 `python3 -m unittest discover -s tests` from apps/pve.
 """
 
@@ -23,6 +23,7 @@ import unittest
 from unittest import mock
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -302,7 +303,7 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(spare["carrier"])
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class StorageTaskTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

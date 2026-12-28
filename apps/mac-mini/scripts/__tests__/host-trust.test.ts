@@ -1,4 +1,5 @@
-import { spawn, spawnSync } from "node:child_process"
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
+import { spawn } from "node:child_process"
 import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import {
@@ -9,10 +10,6 @@ import {
 import { connectHost } from "../host"
 import { rememberHostKey, trustArgs } from "../host-trust"
 import { runPlaybook } from "../playbook"
-
-const available =
-  sshdAvailable &&
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 /**
  * The lab's connections as the deploy makes them. `connect` is the deploy's own connection
@@ -98,7 +95,7 @@ jest.setTimeout(120_000)
 // and keep jump routes": the deploy sends the admin password over SSH, so every connection (the
 // probe, the shared one and Ansible's) is held to the first key the Mac's address showed, kept in
 // that address's own file, however the computer's ssh configuration redirects, trusts or vouches.
-;(available ? test : test.skip)(
+;(sshdAvailable ? needsAnsible(test) : test.skip)(
   "every connection is held to the first host key the Mac's address showed",
   () =>
     withLab(
@@ -190,7 +187,7 @@ jest.setTimeout(120_000)
 // kept in the operator's known hosts: a deploy that meets no file of its own holds the Mac to that
 // key from its first connection, so an impostor at the address gets no login, and leaves the
 // operator's known hosts as it was.
-;(available ? test : test.skip)(
+;(sshdAvailable ? needsAnsible(test) : test.skip)(
   "the key earlier deploys kept for the Mac is copied into its own file before any login",
   () =>
     withLab(
@@ -236,7 +233,7 @@ jest.setTimeout(120_000)
 // Intent: the captain's ask to carry the Mac's saved host key over the rename to mac-mini (HOO-981):
 // the per-address file the earlier name kept is copied into the new one before any login, so the
 // deploy does not learn the key again.
-;(available ? test : test.skip)(
+;(sshdAvailable ? needsAnsible(test) : test.skip)(
   "the key the earlier name kept for the Mac is copied into its new file before any login",
   () =>
     withLab(
@@ -275,7 +272,7 @@ jest.setTimeout(120_000)
 // Intent: the review finding that switching to the per-address file must not weaken trust: a key the
 // operator's known hosts revokes for the Mac is neither adopted nor learned at first sight, whether
 // a trusted record names it too or the revocation is the only record.
-;(available ? test : test.skip)(
+;(sshdAvailable ? needsAnsible(test) : test.skip)(
   "a key the earlier known hosts revokes for the Mac is never trusted after the copy",
   () =>
     withLab(
@@ -325,7 +322,7 @@ jest.setTimeout(120_000)
 )
 
 // HOO-1064: The scoped deploy uses only an already verified server key and never changes trust.
-;(available ? test : test.skip)(
+;(sshdAvailable ? needsAnsible(test) : test.skip)(
   "the scoped deploy accepts the saved server key and leaves missing or changed trust untouched",
   () =>
     withLab(
@@ -361,7 +358,7 @@ jest.setTimeout(120_000)
 )
 
 // The ordinary Mac deploy keeps configured routes. HOO-1064 authorizes direct CLI-only connections.
-;(available ? test : test.skip)(
+;(sshdAvailable ? needsAnsible(test) : test.skip)(
   "ordinary deploy uses the configured route but the scoped deploy refuses proxies",
   () =>
     withLab(
@@ -409,7 +406,7 @@ jest.setTimeout(120_000)
 )
 
 // Intent: the same choice: a Mac whose key could not be kept gets no login, so no password follows.
-;(available ? test : test.skip)(
+;(sshdAvailable ? needsAnsible(test) : test.skip)(
   "a known hosts file that keeps nothing stops the deploy before any login",
   () =>
     withLab("mac-mini-sink-", async ({ dir, keygen, startDaemon, connect }) => {

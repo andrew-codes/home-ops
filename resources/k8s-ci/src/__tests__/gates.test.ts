@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -90,7 +91,7 @@ const accepted = (
   return JSON.parse(fs.readFileSync(results, "utf8"))
 }
 
-describe("the cluster gate", () => {
+needsAnsible(describe)("the cluster gate", () => {
   const clusters = [undefined, 0, 1]
   const members = [
     undefined,
@@ -163,7 +164,7 @@ describe("the cluster gate", () => {
   }, 120000)
 })
 
-describe("the k3s version gate", () => {
+needsAnsible(describe)("the k3s version gate", () => {
   const versions = [
     "v1.35.9+k3s1",
     "v1.36.8+k3s1",

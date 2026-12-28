@@ -15,6 +15,7 @@ import { join } from "node:path"
 import { text } from "node:stream/consumers"
 import sh from "shelljs"
 import { buildPlaybookCommand, runPlaybook } from "../src/index"
+import { needsAnsible } from "../testing/needs-ansible"
 
 const extraVarsOf = (command: string): Record<string, unknown> =>
   JSON.parse(command.match(/--extra-vars '(.*?)' /)![1])
@@ -488,7 +489,7 @@ echo run >> "$RECORD"
   }, 30_000)
 })
 
-describe("runPlaybook with Ansible", () => {
+needsAnsible(describe)("runPlaybook with Ansible", () => {
   test("each secret reaches the play exactly as given, never read as a template", async () => {
     const directory = mkdtempSync(join(tmpdir(), "run-playbook-ansible-"))
     const out = join(directory, "received.json")

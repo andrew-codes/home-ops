@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { type ChildProcess, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -806,7 +807,7 @@ const installerRead = (result: Result) =>
 const stopsFtl = (calls: string[]) =>
   calls.filter((c) => /^systemctl .*\b(stop|disable|restart)\b/.test(c))
 
-describe("a host that already has a working Pi-hole", () => {
+needsAnsible(describe)("a host that already has a working Pi-hole", () => {
   it("never runs the installer or writes setupVars.conf", () => {
     const result = runPlay({ host: "installed" })
 
@@ -1076,7 +1077,7 @@ describe("a host that already has a working Pi-hole", () => {
 // with every setting it owns and the web password at the repository's value, and
 // it writes only the wrong ones. A custom dnsmasq line stays. A leftover
 // setupVars.conf, which would reset it again, is gone.
-describe("a Pi-hole that lost any of its settings", () => {
+needsAnsible(describe)("a Pi-hole that lost any of its settings", () => {
   // Every combination of settings that are right or reset. The rest takes turns:
   // the web password is right, gone or another one, half of the hosts have the
   // leftover file, every fifth one has custom lines, and on every fourth one the
@@ -1430,7 +1431,7 @@ describe("a Pi-hole that lost any of its settings", () => {
 
 // The answer to the review's question about both Pi-holes changing at once:
 // deploy one at a time, and check DNS between them.
-describe("two Pi-holes", () => {
+needsAnsible(describe)("two Pi-holes", () => {
   const deployInTurn = (each: Partial<Options>[], args: string[] = []) => {
     const hosts = each.map((options, n) =>
       makeHost({ host: "installed", ...options }, n),
@@ -1512,7 +1513,7 @@ describe("two Pi-holes", () => {
   })
 })
 
-describe("a fresh host", () => {
+needsAnsible(describe)("a fresh host", () => {
   it("installs Pi-hole, writing setupVars.conf first", () => {
     const result = runPlay({ host: "fresh" })
 
@@ -1598,7 +1599,7 @@ describe("a fresh host", () => {
   })
 })
 
-describe("a half installed host", () => {
+needsAnsible(describe)("a half installed host", () => {
   it("stops and changes nothing", () => {
     const result = runPlay({ host: "half-installed" })
 

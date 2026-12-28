@@ -9,7 +9,7 @@ A decision on that review: a run that finishes a cut-short one keeps the pool's 
 Each case is one host of a single ansible-playbook run, with its own stand-in commands (`qm`, `pvesh`,
 `pvesm`, `lvs`, `hostname`) that read and change that case's state file: the sizes of the volume, the
 guest's disk, its partition and its filesystem. The outputs have the shape of real ones, read on a
-Proxmox VE 9 host with an Ubuntu 24.04 guest. Needs `ansible-playbook` (skipped without it).
+Proxmox VE 9 host with an Ubuntu 24.04 guest. Needs `ansible-playbook`.
 """
 
 import json
@@ -24,6 +24,7 @@ import time
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -159,7 +160,7 @@ class Outcome:
         return [call for call in self.calls if call["changes"]]
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class ResizeDiskTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

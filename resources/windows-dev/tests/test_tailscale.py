@@ -9,7 +9,7 @@ a stand-in tailscale.exe that answers `status --json` from a list and records ev
 The captain's ask these hold: windows-dev's deploy connects it to the tailnet as windows-dev,
 unattended, a rerun on a joined guest is safe, and the auth key is never on a command line or in
 the output. Nothing cleans up after a killed deploy, so no file on the computer that runs it may
-hold the key at any moment either. Skipped without `ansible-playbook` and `pwsh`.
+hold the key at any moment either. Needs `ansible-playbook` and `pwsh` (skipped without `pwsh`).
 """
 
 import json
@@ -23,6 +23,7 @@ import textwrap
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 from test_background_steps import sent_manifest
 from test_deploy import ANSIBLE, PWSH
 from test_infinitary import plays_of
@@ -162,7 +163,8 @@ def node(state, name="windows-dev", expiry=None, has_key=False, node_id="node-id
     return {"BackendState": state, "HaveNodeKey": has_key, "Self": self_node}
 
 
-@unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook and pwsh are not installed")
+@needs_ansible
+@unittest.skipUnless(PWSH, "pwsh is not installed")
 class TailscaleStepTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -488,7 +490,7 @@ class TailscaleRuleTests(unittest.TestCase):
                 self.assertFalse(result["left"])
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class TailscalePlaybookTests(unittest.TestCase):
     def test_every_task_that_handles_the_auth_key_hides_its_log(self):
         holders = [t for t in plays_of(DEPLOYMENT / "tasks" / "tailscale.yml") if "TAILSCALE_AUTH_KEY" in json.dumps(t)]

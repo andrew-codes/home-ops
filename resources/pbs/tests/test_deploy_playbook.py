@@ -3,7 +3,7 @@
 The tasks run through packages/ansible's staging connection, which keeps a copy of
 every file Ansible puts on the host. Ansible writes each such file on the deploying
 computer first, and a killed deploy leaves it behind, so a task that carries a
-password must put none that holds it. Needs `ansible-playbook` (skipped without it).
+password must put none that holds it. Needs `ansible-playbook`.
 Run with `python3 -m unittest discover -s tests` from resources/pbs.
 """
 
@@ -17,6 +17,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -73,7 +74,7 @@ def without_pipelining(task):
     return {key: value for key, value in task.items() if key != "vars"}
 
 
-@unittest.skipUnless(ANSIBLE and ANSIBLE_PLAYBOOK, "ansible-playbook is not installed")
+@needs_ansible
 class SecretTaskTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

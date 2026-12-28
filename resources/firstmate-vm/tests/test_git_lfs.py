@@ -1,8 +1,8 @@
 """Runs src/deployment/tasks/git-lfs.yml on localhost, installing into a scratch folder.
 
 The archive is made here with the release's layout, so the test needs no network. The program in it
-answers `version` with the line that Git LFS prints. Skipped without `ansible-playbook`, and the tests that
-unpack the archive also without GNU tar, because Ansible refuses the tar that macOS ships. Run with
+answers `version` with the line that Git LFS prints. Needs `ansible-playbook`. The tests that
+unpack the archive are skipped without GNU tar, because Ansible refuses the tar that macOS ships. Run with
 `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
@@ -23,6 +23,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -48,7 +49,7 @@ def program(version):
     return f"#!/bin/sh\n[ \"$1\" = version ] && echo 'git-lfs/{version} (GitHub; linux amd64; go 1.27.3; git a662a6db)'\n"
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class GitLfsTests(unittest.TestCase):
     """Intent: deploy installs git-lfs for the tests that need it, at a pinned version and checksum
     like kind, op and the Collector."""

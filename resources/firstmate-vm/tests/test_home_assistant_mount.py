@@ -7,7 +7,7 @@ play output; a play with no login and no credentials file stops and names the tw
 a credentials file that is already there is kept; /etc/fstab gets one automount line; and a share
 that is mounted is never unmounted or remounted. The staging connection (packages/ansible/testing)
 shows that no file Ansible stages on the computer that runs the deploy holds the password. The apt
-task needs root, so the play starts after it. Skipped without `ansible-playbook`. Run with `python3 -m unittest discover -s tests` from
+task needs root, so the play starts after it. Needs `ansible-playbook`. Run with `python3 -m unittest discover -s tests` from
 resources/firstmate-vm.
 """
 
@@ -24,6 +24,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -56,7 +57,7 @@ if name == "systemd-escape":
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class HomeAssistantMountTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

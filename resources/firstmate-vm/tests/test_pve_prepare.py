@@ -4,8 +4,8 @@
 table. The playbook runs on localhost, so the tests check what it decides (a re-run is
 fine, the VM must fit, nothing else may be touched), which commands it issues (reads
 only, apart from enabling snippets), that a second run changes nothing, and that no
-password and no template change can happen. Needs `ansible-playbook` (skipped
-without it). Run with `python3 -m unittest discover -s tests` from resources/firstmate-vm.
+password and no template change can happen. Needs `ansible-playbook`.
+Run with `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
 import base64
@@ -19,6 +19,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -68,7 +69,7 @@ RESIZED = [
 HOST_MIB = 126456  # 123.5 GiB, what pve-next reports
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class PvePrepareTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

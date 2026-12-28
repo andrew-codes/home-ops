@@ -2,7 +2,7 @@
 
 The intent is the brief's: the VM's args name the host's password file. Terraform only warns
 when it could not change a running VM, so the playbook is what stops the run. Needs
-`ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests`
+`ansible-playbook`. Run with `python3 -m unittest discover -s tests`
 from resources/firstmate-vm.
 """
 
@@ -16,6 +16,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -25,7 +26,7 @@ ANSIBLE = shutil.which("ansible-playbook")
 CREDENTIAL = "/var/lib/firstmate-vm/keyring.smbios"
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class ProvisionKeyringTests(unittest.TestCase):
     def run_play(self, config):
         directory = tempfile.TemporaryDirectory()

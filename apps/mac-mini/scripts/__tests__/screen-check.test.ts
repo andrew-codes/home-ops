@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -26,9 +27,6 @@ const privacyTable = readFileSync(
 const sqlite3 = spawnSync("sh", ["-c", "command -v sqlite3"], {
   encoding: "utf8",
 }).stdout.trim()
-const hasTools =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status ===
-    0 && sqlite3 !== ""
 
 type Printed = { out: string; err?: string; rc?: number }
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`
@@ -122,7 +120,7 @@ const outcome = (run: { rc: number; output: string }) => ({
 })
 
 jest.setTimeout(120_000)
-const suite = hasTools ? describe : describe.skip
+const suite = sqlite3 ? needsAnsible(describe) : describe.skip
 suite("the deploy's Screen Sharing check", () => {
   it("goes on when Screen Sharing answers and its agent may read the screen and take clicks", () => {
     expect(outcome(deploy({ nc: banner, grants: granted }))).toEqual({

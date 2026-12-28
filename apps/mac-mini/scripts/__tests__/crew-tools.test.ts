@@ -1,4 +1,5 @@
-import { execFileSync, spawnSync } from "node:child_process"
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
+import { execFileSync } from "node:child_process"
 import {
   existsSync,
   mkdtempSync,
@@ -18,8 +19,6 @@ import {
 // pnpm that follow a project's pin, goimports, and the Cypress and Playwright browsers, with Docker Desktop
 // running. The real tasks and the real checks run; fixtures/crew-tools-stand-in.sh stands in for the programs.
 const standIn = path.join(__dirname, "fixtures", "crew-tools-stand-in.sh")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 const tools = [
   "Corepack 0.37.0 answers",
@@ -82,7 +81,7 @@ const withMac = (use: (mac: Mac) => void) => {
 }
 
 jest.setTimeout(120_000)
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 suite("the crew-tools part", () => {
   it("installs every missing tool and starts Docker, and a second run changes nothing", () => {
     withMac(({ root, deploy }) => {

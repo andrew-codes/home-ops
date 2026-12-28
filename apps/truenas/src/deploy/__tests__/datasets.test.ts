@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -81,7 +82,7 @@ const created = (calls: string[]) =>
     .filter((c) => c.startsWith("pool.dataset.create"))
     .map((c) => JSON.parse(c.slice(c.indexOf("{"))))
 
-describe("datasets tasks", () => {
+needsAnsible(describe)("datasets tasks", () => {
   it("creates tank/replicas/fast-nfs inheriting encryption and never the old name", () => {
     const result = runPlay(["tank/replicas", "fast/nfs"])
 

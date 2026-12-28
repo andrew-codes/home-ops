@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { execFileSync, spawnSync } from "node:child_process"
 import {
   cpSync,
@@ -16,8 +17,6 @@ import path from "node:path"
 // revision. Real git, the real devtools tasks and the real applied check; only setup/macOS.sh is a stand-in.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "devtools-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 const admin = userInfo().username
 const uid = userInfo().uid
 
@@ -166,7 +165,7 @@ const withDevtools = (use: (s: Setup) => void) => {
 }
 
 jest.setTimeout(180_000)
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 suite("devtools setup", () => {
   it("applies once, then leaves an unchanged checkout alone", () => {
     withDevtools(({ run, checkout, origin }) => {

@@ -91,6 +91,14 @@ To point Flux back at `main`, revert the change of `branch:` in [`gotk-sync.yaml
 kubectl patch gitrepository default -n default --type merge -p '{"spec":{"ref":{"branch":"main"}}}'
 ```
 
+## Tests that need Ansible
+
+Many tests run `ansible-playbook`. Where it is missing, they fail with a message that names it, because a skip would let a run pass that tested almost nothing. The `lint` targets need it too.
+
+If Ansible is not expected on a computer, such as on native Windows, set `HOME_OPS_TESTS_WITHOUT_ANSIBLE=1` for the run. The tests that need `ansible-playbook` are then skipped, and all other tests still run. Any other value counts as not set. Where `ansible-playbook` is installed, the variable changes nothing.
+
+[`packages/ansible/testing`](packages/ansible/testing) holds the check for Python (`needs_ansible.py`) and for Jest (`needs-ansible.ts`).
+
 ## Machine operations
 
 Run each machine's provision and deploy steps separately, in the order its runbook lists. Nx

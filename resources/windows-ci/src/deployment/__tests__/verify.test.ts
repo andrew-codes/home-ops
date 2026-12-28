@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
@@ -54,7 +55,7 @@ const check = (change: Record<string, unknown> = {}, state: State = {}) =>
     },
   )
 
-describe("verify-node.yml", () => {
+needsAnsible(describe)("verify-node.yml", () => {
   test("passes the VM as provision leaves it, and writes nothing", () => {
     const result = check()
 
@@ -92,7 +93,7 @@ describe("verify-node.yml", () => {
   )
 })
 
-const describeWithPwsh = hasPwsh ? describe : describe.skip
+const describeWithPwsh = hasPwsh ? needsAnsible(describe) : describe.skip
 
 describeWithPwsh("verify.yml", () => {
   // Stands for the guest's SSH port; the play itself runs on the local connection.

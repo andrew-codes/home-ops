@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -54,7 +55,7 @@ it("allows 8192 instances", () => {
 
 // The real task changes the kernel it runs on. A stand-in takes the place of
 // sysctl, and as root a missed stand-in would change this host, so root skips.
-const itUnprivileged = process.getuid?.() === 0 ? it.skip : it
+const itUnprivileged = process.getuid?.() === 0 ? it.skip : needsAnsible(it)
 
 describe("tasks/kernel-limits.yml", () => {
   const apply = (dir: string) => {
@@ -194,7 +195,7 @@ esac
   })
 })
 
-describe("verify-kernel-limits.yml", () => {
+needsAnsible(describe)("verify-kernel-limits.yml", () => {
   type Options = {
     live?: string
     conf?: string | null

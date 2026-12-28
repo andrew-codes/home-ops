@@ -2,8 +2,8 @@
 
 A stand-in takes the place of `sysctl` and the drop-in is a scratch file, so the kernel this
 runs on keeps its limit. The tasks themselves belong to resources/k8s, whose jest tests cover
-their edge cases; this checks what the guest gets from them. Skipped without `ansible-playbook`,
-and as root, where a missed stand-in would change this computer. Run with
+their edge cases; this checks what the guest gets from them. Needs `ansible-playbook`.
+Skipped as root, where a missed stand-in would change this computer. Run with
 `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
@@ -18,6 +18,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -35,7 +36,7 @@ esac
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 @unittest.skipIf(os.geteuid() == 0, "as root this could change the limit of the computer it runs on")
 class KernelLimitsTests(unittest.TestCase):
     def setUp(self):

@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -141,7 +142,7 @@ const runPlaybook = (
 
 const exists = (...parts: string[]) => fs.existsSync(path.join(...parts))
 
-describe("backup-state.yml", () => {
+needsAnsible(describe)("backup-state.yml", () => {
   const nothingLeftOnNode = (run: Run) => {
     expect(exists(run.dir, "node", "etcd", "backup-snapshot.db")).toBe(false)
     expect(exists(run.dir, "node", "pki.tar.gz")).toBe(false)
@@ -223,7 +224,8 @@ const hasGnuTar = spawnSync("tar", ["--version"], {
   encoding: "utf8",
 }).stdout.includes("GNU tar")
 
-;(hasGnuTar ? describe : describe.skip)("restore-state.yml", () => {
+const restoreSuite = hasGnuTar ? needsAnsible(describe) : describe.skip
+restoreSuite("restore-state.yml", () => {
   const prepare = (dir: string) => {
     const backup = path.join(dir, "backup")
     fs.mkdirSync(backup, { recursive: true })

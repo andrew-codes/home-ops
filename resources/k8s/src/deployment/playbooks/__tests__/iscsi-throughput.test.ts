@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -67,7 +68,7 @@ const run = (lsblkOut: string, ddSeconds: string, ddBytes = "1073741824") => {
   }
 }
 
-describe("iscsi-throughput.yml", () => {
+needsAnsible(describe)("iscsi-throughput.yml", () => {
   it("passes when the attached iSCSI disk reads above the minimum", () => {
     // 1024 MiB in 9.0 s is 113.8 MiB/s, about 900 Mbit/s on a gigabit link.
     const result = run("sda sata\nsdb iscsi\n", "9.0")

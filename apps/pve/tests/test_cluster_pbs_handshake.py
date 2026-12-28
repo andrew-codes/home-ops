@@ -4,7 +4,7 @@ Intent (HOO-612 finding pbs-preflight-authentication, settled by the captain's c
 host keys): the check counts the PBS VM as verified only when OpenSSH completes the key exchange with
 it under the saved key, offering no credential. Copying the key text an endpoint advertises is not
 enough. The task is run as it is in tasks/cluster-witness.yml, from two local "nodes", against one
-unprivileged sshd. Needs sshd, ssh-keygen and ansible-playbook (skipped without them).
+unprivileged sshd. Needs ansible-playbook, sshd and ssh-keygen (skipped without the last two).
 """
 
 import json
@@ -19,6 +19,7 @@ import time
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -36,7 +37,8 @@ def free_port():
         return sock.getsockname()[1]
 
 
-@unittest.skipUnless(os.path.exists(SSHD) and ANSIBLE_PLAYBOOK and KEYGEN, "needs sshd, ssh-keygen and ansible-playbook")
+@needs_ansible
+@unittest.skipUnless(os.path.exists(SSHD) and KEYGEN, "needs sshd and ssh-keygen")
 class PbsHandshakeTests(unittest.TestCase):
     def setUp(self):
         self.root = pathlib.Path(tempfile.mkdtemp(prefix="pbs-"))

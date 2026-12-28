@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -18,8 +19,6 @@ import path from "node:path"
 // for sudo, brew, tailscale and tailscaled. The wait is shortened for the test; the expected values are typed.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "tailscale-update-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 // Each copy of tailscaled is a script that carries its version in a VERSION line. A copy whose version
 // is BAD does not connect; sudo runs its command as the caller, brew upgrade installs the copy in the
@@ -136,7 +135,7 @@ const withUpdate = (
 }
 
 jest.setTimeout(180_000)
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 suite("the daily Tailscale update", () => {
   it("keeps the new copy when it connects, and installs the job without a rollback", () => {
     withUpdate({ daemon: "OLD", next: "NEW" }, (run, root) => {

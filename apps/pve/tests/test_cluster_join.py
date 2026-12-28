@@ -1,7 +1,7 @@
 """What `pve:cluster-join` does and says, on two stand-in nodes and a stand-in PBS VM (tests/fake_proxmox.py).
 
 The order of its writes, and what happens when one is lost, are in tests/test_join_order.py.
-Needs `ansible-playbook` and `openssl` (skipped without them).
+Needs `ansible-playbook` and `openssl` (skipped without `openssl`).
 """
 
 import json
@@ -13,15 +13,17 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from fake_proxmox import ANSIBLE, KEYS, OPENSSL, OPERATOR_KEY, PASSWORD, PBS, PBS_PASSWORD, World, host_key  # noqa: E402
+from fake_proxmox import KEYS, OPENSSL, OPERATOR_KEY, PASSWORD, PBS, PBS_PASSWORD, World, host_key  # noqa: E402
 import leftovers  # noqa: E402
+from needs_ansible import needs_ansible  # noqa: E402
 
 leftovers.begin()
 
 SCRATCH = {"storage": "scratch", "type": "dir", "path": "/srv/scratch", "content": "images", "prune-backups": "keep-last=3", "shared": 0}
 
 
-@unittest.skipUnless(ANSIBLE and OPENSSL, "ansible-playbook and openssl are required")
+@needs_ansible
+@unittest.skipUnless(OPENSSL, "openssl is not installed")
 class ClusterJoinTests(unittest.TestCase):
     def world(self, **options):
         world = World(**options)

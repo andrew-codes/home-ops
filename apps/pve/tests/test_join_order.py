@@ -22,9 +22,10 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from fake_proxmox import ANSIBLE, DEPLOY, OPENSSL, World  # noqa: E402
+from fake_proxmox import DEPLOY, OPENSSL, World  # noqa: E402
 from join_order_spec import order_violations  # noqa: E402
 import leftovers  # noqa: E402
+from needs_ansible import needs_ansible  # noqa: E402
 
 leftovers.begin()
 
@@ -88,7 +89,8 @@ BREAKS = {
 }
 
 
-@unittest.skipUnless(ANSIBLE and OPENSSL, "ansible-playbook and openssl are required")
+@needs_ansible
+@unittest.skipUnless(OPENSSL, "openssl is not installed")
 class JoinOrderTests(unittest.TestCase):
     def world(self, **options):
         world = World(thin=False, own_storages=[SCRATCH], **options)

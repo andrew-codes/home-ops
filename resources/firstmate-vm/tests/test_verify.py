@@ -4,7 +4,7 @@ The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`
 `infinitary`, `infinitary-axi`, `sudo`, `unlock-keyring`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `yarn`, `git-lfs`, `gcx`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
-`ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests -p test_verify.py`
+`ansible-playbook`. Run with `python3 -m unittest discover -s tests -p test_verify.py`
 from resources/firstmate-vm.
 
 Nearly every test runs the whole play, 10 to 20 seconds of processor time, so load_tests runs them several at
@@ -24,6 +24,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 import parallel_suite
 import walkthrough
 
@@ -234,7 +235,7 @@ autologin-session=xfce
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class VerifyTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

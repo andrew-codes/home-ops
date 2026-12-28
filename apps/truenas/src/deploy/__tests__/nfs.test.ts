@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -82,7 +83,7 @@ esac
 const writes = (calls: string[]): string[] =>
   calls.filter((call) => !/^(nfs\.config|service\.query)/.test(call))
 
-describe("nfs tasks", () => {
+needsAnsible(describe)("nfs tasks", () => {
   it("turns on NFSv4, enable and start on a host where NFS is off", () => {
     const result = runPlay({
       protocols: ["NFSV3"],

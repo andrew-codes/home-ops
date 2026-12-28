@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import sh from "shelljs"
+import { needsAnsible } from "../testing/needs-ansible"
 
 const library = join(__dirname, "..", "library")
 const connectionPlugins = join(__dirname, "..", "testing", "connection_plugins")
@@ -130,7 +131,8 @@ const stagedWithSecret = () =>
 const leftovers = () =>
   readdirSync(out).filter((name) => name.startsWith(".secret_file-"))
 
-describe("secret_file", () => {
+const suite = needsAnsible(describe)
+suite("secret_file", () => {
   test("writes the content exactly, with its mode and group, and changes nothing the second time", () => {
     const dest = join(out, "credentials")
     const args = {
@@ -216,7 +218,7 @@ describe("secret_file", () => {
 
 // A run killed while Ansible stages a file leaves it on the computer that ran it. The
 // first three rows show that the staging connection sees each way a secret can be staged.
-describe("what Ansible stages on the computer that runs it", () => {
+suite("what Ansible stages on the computer that runs it", () => {
   const dest = "{{ out }}/credentials"
   test.each([
     [

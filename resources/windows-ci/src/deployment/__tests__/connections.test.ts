@@ -5,6 +5,7 @@
 // run the scripts' plays with the real ssh client against an sshd on this computer, whose
 // log counts the connections that arrive.
 import { runPlaybook } from "@ha/ansible"
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
@@ -333,7 +334,8 @@ const stop = async (server: ChildProcess) => {
   await closed
 }
 
-;(available ? describe : describe.skip)("the deploy's SSH connections", () => {
+const suite = available ? needsAnsible(describe) : describe.skip
+suite("the deploy's SSH connections", () => {
   let server: Awaited<ReturnType<typeof lab>>
   beforeEach(async () => {
     server = await lab()

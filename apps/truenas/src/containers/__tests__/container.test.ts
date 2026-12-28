@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -290,7 +291,7 @@ const listen = async (): Promise<{ port: number; stop: () => void }> => {
   return { port, stop: () => child.kill() }
 }
 
-describe("container play", () => {
+needsAnsible(describe)("container play", () => {
   it("creates the container, caps its disk, attaches the NIC, seeds and starts it", () => {
     const result = runPlay()
 
