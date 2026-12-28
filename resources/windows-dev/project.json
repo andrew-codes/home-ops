@@ -66,8 +66,21 @@
     "deploy-op": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
-        "module": "scripts/deploy.ts",
-        "only": "op",
+        "module": "scripts/deploy-op.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "deploy-trim": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/deploy-trim.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "verify": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/verify.ts",
         "cwd": "{projectRoot}"
       }
     },
@@ -82,6 +95,8 @@
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/op.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, --extra-vars windows_timezone=UTC src/deployment/infinitary.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/tailscale.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/trim.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null",
           "terraform -chdir=src/provision fmt -check"
         ],
         "parallel": false,

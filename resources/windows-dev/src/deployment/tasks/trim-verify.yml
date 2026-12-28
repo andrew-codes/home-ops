@@ -1,0 +1,13 @@
+---
+- name: Check that windows-dev sends no trims of its own
+  ansible.windows.win_powershell:
+    script: |
+      $Ansible.Changed = $false
+      $ErrorActionPreference = 'Stop'
+      {{ lookup('ansible.builtin.file', 'files/trim.ps1') }}
+      $Ansible.Result = @(Confirm-TrimOff)
+  register: trim_check
+
+- name: Report that trim is off
+  ansible.builtin.debug:
+    msg: "{{ trim_check.result }}"

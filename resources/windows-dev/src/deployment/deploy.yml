@@ -61,6 +61,13 @@
     - name: Set up Tailscale
       ansible.builtin.import_tasks: tasks/tailscale.yml
 
+    # Early, so a later step that fails does not leave windows-dev trimming the shared drive.
+    - name: Turn trim off
+      ansible.builtin.import_tasks: tasks/trim.yml
+
+    - name: Check trim is off
+      ansible.builtin.import_tasks: tasks/trim-verify.yml
+
     # This is a deliberately weakened development VM: RDP is reachable on the LAN and UAC
     # is off. Do not copy these two tasks to another host (see the README).
     - name: Allow Remote Desktop connections

@@ -1,0 +1,17 @@
+---
+# Stops windows-dev sending trims to the drive it shares with k8s-main (see "Trim" in the
+# README). Both settings apply at once, so this needs no reboot.
+- name: Turn off live delete notifications and the scheduled retrim
+  ansible.windows.win_powershell:
+    script: |
+      $Ansible.Changed = $false
+      $ErrorActionPreference = 'Stop'
+      {{ lookup('ansible.builtin.file', 'files/trim.ps1') }}
+      $done = Disable-Trim
+      $Ansible.Changed = $done.Changed
+      $Ansible.Result = $done.Lines
+  register: trim_off
+
+- name: Report what trim was before
+  ansible.builtin.debug:
+    msg: "{{ trim_off.result }}"
