@@ -287,7 +287,7 @@ with each Pi-hole's address set, unset and empty, which must scrape or probe onl
 
 `pihole:phone-status` is the default job of the protected launcher, which also runs other jobs.
 [scripts/bin/home-ops-jobs.md](../../scripts/bin/home-ops-jobs.md) has its arguments, receipt and
-rules.
+rules. A crew runs it on firstmate, and never on Andrew's MacBook Pro.
 
 After the SSH setup below, start it through Infinitary Secrets:
 
@@ -304,13 +304,16 @@ cannot run. The launcher finds what it runs at these locations instead, never on
 | ------------------------------------------------------------- | -------------------------------------------- |
 | Node 26.15.1                                                  | `~/.volta/tools/image/node/26.15.1/bin/node` |
 | `git`, `python3`, `ssh`, `ssh-add`, `ssh-agent`, `ssh-keygen` | `/usr/bin`                                   |
-| `op`                                                          | `/opt/homebrew/bin/op`                       |
+| `op` on macOS                                                 | `/opt/homebrew/bin/op`                       |
+| `op` on Linux (firstmate)                                     | `~/.nix-profile/bin/op`                      |
 
 Each program, and every folder and link on the way to it, must belong to root or
-you and must not be writable by group or others. The one exception is a folder
+you and must not be writable by group or others. There are two exceptions: a folder
 in `/opt/homebrew` on macOS that the `admin` group may write, as Homebrew
-installs its folders; admins can already replace `op` with `sudo`. A link must stay under `/usr` or
-`/opt/homebrew`, and Node must not be a link. The launcher searches no `PATH`, and
+installs its folders (admins can already replace `op` with `sudo`), and `/nix/store`,
+which root owns and whose sticky bit stops its build users replacing what is in it.
+A link must stay under `/usr`, `/opt/homebrew` or, for a Nix profile program,
+`/nix/store`, and Node must not be a link. The launcher searches no `PATH`, and
 the Nx target runs `/usr/bin/python3`.
 
 Put Node 26.15.1 in place once, before the first protected run. This downloads it
