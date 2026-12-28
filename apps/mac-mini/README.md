@@ -60,7 +60,7 @@ It does not install the 1Password app, configure an account, or allow the Mac mi
 
 ## Build tools for crew tasks
 
-`tasks/parts/crew-tools.yml` installs the tools in the `crew_tools` list of `src/deployment/vars/main.yml`. Each entry has a check and an install command. Deploy installs a tool only when its check fails, and `verify` runs the same checks and reports PASS or FAIL for each one. A check downloads nothing and leaves Corepack's cache as it was. It runs in a temporary folder that is removed afterwards, also when the check runs out of time.
+`tasks/parts/crew-tools.yml` installs the tools in the `crew_tools` list of `src/deployment/vars/main.yml`. Each entry has a check and an install command. Deploy installs a tool only when its check fails, and `verify` runs the same checks and reports PASS or FAIL for each one. A check downloads nothing and leaves Corepack's cache as it was. It runs in a temporary folder that is removed afterwards, also when the check runs out of time. The admin's login shell can name another cache folder for Corepack, Cypress or Playwright. It must be an absolute path, or the check and the install stop and say so.
 
 | Tool                                                            | What it is for                                                                                                  |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |

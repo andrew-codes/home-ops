@@ -98,27 +98,64 @@ suite("the crew-tools part", () => {
     })
   })
 
-  // The admin's shell can name another cache. Corepack and Cypress install there, so the checks read there, and
-  // the tools in the usual cache do not count.
+  // The admin's shell can name another cache. Corepack 0.37.0 and Cypress 16.1.0 look there by these rules, so the
+  // tools in the usual cache do not count.
   it.each([
-    ["COREPACK_HOME", "caches/node/corepack", everyInstall.slice(1, 7)],
-    ["XDG_CACHE_HOME", "caches", everyInstall.slice(1, 7)],
-    ["CYPRESS_CACHE_FOLDER", "caches", everyInstall.slice(8, 9)],
+    [
+      'COREPACK_HOME="$HOME/caches" XDG_CACHE_HOME="$HOME/other"',
+      "caches/v1/yarn/4.19.0",
+      everyInstall.slice(1, 7),
+    ],
+    [
+      'XDG_CACHE_HOME="$HOME/caches" LOCALAPPDATA="$HOME/other"',
+      "caches/node/corepack/v1/yarn/4.19.0",
+      everyInstall.slice(1, 7),
+    ],
+    [
+      'LOCALAPPDATA="$HOME/caches"',
+      "caches/node/corepack/v1/yarn/4.19.0",
+      everyInstall.slice(1, 7),
+    ],
+    [
+      'CYPRESS_CACHE_FOLDER="$HOME/caches"',
+      "caches/16.1.0",
+      everyInstall.slice(8, 9),
+    ],
+    [
+      'CYPRESS_CACHE_FOLDER="~/caches" PLAYWRIGHT_BROWSERS_PATH=0',
+      "caches/16.1.0",
+      everyInstall.slice(8, 9),
+    ],
   ])(
-    "installs into the cache that %s names and checks it there",
-    (name, folder, installs) => {
+    "installs into the cache of a login shell with %s and checks it there",
+    (variables, installed, installs) => {
       withMac(({ root, deploy }) => {
         deploy()
-        writeFileSync(
-          path.join(root, "home", ".profile"),
-          `export ${name}="$HOME/${folder}"\n`,
-        )
+        const home = path.join(root, "home")
+        writeFileSync(path.join(home, ".profile"), `export ${variables}\n`)
         const result = deploy()
         expect(result.calls).toEqual(installs)
+        expect(existsSync(path.join(home, installed))).toBe(true)
         expect(result.rc).toBe(0)
       })
     },
   )
+
+  // A relative cache is another folder in each project, and in the folder of a check.
+  it("refuses a cache folder that is not an absolute path, and installs nothing into it", () => {
+    withMac(({ root, deploy }) => {
+      deploy()
+      writeFileSync(
+        path.join(root, "home", ".profile"),
+        "export COREPACK_HOME=for-corepack CYPRESS_CACHE_FOLDER=for-cypress PLAYWRIGHT_BROWSERS_PATH=for-playwright\n",
+      )
+      const result = deploy()
+      expect(result.rc).not.toBe(0)
+      expect(result.calls).toEqual([])
+      for (const folder of ["for-corepack", "for-cypress", "for-playwright"])
+        expect(result.output).toContain(`not an absolute path: ${folder}`)
+    })
+  })
 
   // ps5-mqtt pins Yarn 4.16.0 and carries no release of its own; Volta's one default Yarn (4.19.0) wanted to
   // rewrite its lockfile.
@@ -186,6 +223,29 @@ suite("the crew-tools part", () => {
         expect(result.rc).not.toBe(0)
         expect(result.calls).toEqual([])
         expect(result.output).toContain(message)
+      })
+    },
+  )
+
+  // The list stays readable and without the item for the first check and the question that follows it. The deploy
+  // stops at the reload, so the change came after both.
+  it.each(["turned-off", "off-list-unreadable"])(
+    "leaves an old item loaded when launchd's answer becomes %s just before the reload",
+    (answer) => {
+      withMac(({ state, deploy }) => {
+        deploy()
+        const old = readFileSync(state("loaded-item"), "utf8").replace(
+          "/Applications/Docker.app",
+          "/Applications/Old.app",
+        )
+        writeFileSync(state("loaded-item"), old)
+        writeFileSync(state("off-list-changes"), `2 ${answer}\n`)
+        const result = deploy()
+        expect(result.output.match(/TASK \[.*\]/g)?.at(-1)).toBe(
+          "TASK [Load Docker Desktop's start-up item]",
+        )
+        expect(result.calls).toEqual([])
+        expect(readFileSync(state("loaded-item"), "utf8")).toBe(old)
       })
     },
   )

@@ -51,11 +51,26 @@ infinitary_app: /Applications/Infinitary.app
 crew_tools_shell: /bin/zsh
 crew_tools_check_seconds: 120
 corepack_version: 0.37.0
+# The cache folder that Corepack, Cypress and Playwright each find by their own rules in the login shell. A tool's
+# check and its install start with the same line, so they use one folder. A relative folder is another one in each
+# project, so both refuse it.
+absolute_cache: >-
+  case "$cache" in /*) ;; *)
+  echo "The login shell names a cache folder that is not an absolute path: $cache" >&2; false ;; esac
+corepack_cache: >-
+  base="${XDG_CACHE_HOME-${LOCALAPPDATA-$HOME/.cache}}"; cache="${COREPACK_HOME-${base:+$base/}node/corepack}";
+  {{ absolute_cache }} && export COREPACK_HOME="$cache"
+cypress_cache: >-
+  cache="${CYPRESS_CACHE_FOLDER:-$HOME/Library/Caches/Cypress}";
+  case "$cache" in "~" | "~/"*) cache="$HOME${cache#?}" ;; esac;
+  {{ absolute_cache }} && export CYPRESS_CACHE_FOLDER="$cache"
+# 0 is Playwright's word for a folder beside its own code.
+playwright_cache: >-
+  cache="${PLAYWRIGHT_BROWSERS_PATH:-0}"; [ "$cache" = 0 ] || {{ absolute_cache }}
 # Corepack makes a folder in its cache before it finds that its network is off, and leaves it there. The Yarn and
-# pnpm checks give it a cache in their own folder that links to the releases of the real one, which Corepack looks
-# for in this order.
+# pnpm checks give it a cache in their own folder that links to the releases of the real one.
 corepack_read_only: >-
-  cache="${COREPACK_HOME-${XDG_CACHE_HOME-$HOME/.cache}/node/corepack}" &&
+  {{ corepack_cache }} &&
   export COREPACK_ENABLE_NETWORK=0 COREPACK_HOME="$PWD/corepack" && mkdir -p corepack/v1 &&
   ln -s "$cache/v1/"* corepack/v1 && cp "$cache/lastKnownGood.json" corepack
 # The versions the projects pin: Cypress for andrew-codes-site, Playwright for infinitary-apps. A project that
@@ -80,6 +95,7 @@ crew_tools:
       echo '{"packageManager":"yarn@4.16.0"}' > package.json &&
       yarn --version | grep -Fx 4.16.0
     install: >-
+      {{ corepack_cache }} &&
       corepack enable --install-directory "$HOME/.local/bin" yarn &&
       corepack yarn@4.16.0 --version && corepack install --global yarn@4
   - name: pnpm is the release a project names, and pnpm 11 outside a project
@@ -89,6 +105,7 @@ crew_tools:
       echo '{"packageManager":"pnpm@11.1.2"}' > package.json &&
       pnpm --version | grep -Fx 11.1.2
     install: >-
+      {{ corepack_cache }} &&
       corepack enable --install-directory "$HOME/.local/bin" pnpm &&
       corepack pnpm@11.1.2 --version && corepack install --global pnpm@11
   - name: goimports is on the path and adds a missing import
@@ -98,13 +115,17 @@ crew_tools:
       {{ devtools_homebrew }} install --formula goimports
   - name: Cypress {{ cypress_version }}'s browser starts
     check: >-
-      "${CYPRESS_CACHE_FOLDER:-$HOME/Library/Caches/Cypress}/{{ cypress_version }}/Cypress.app/Contents/MacOS/Cypress"
+      {{ cypress_cache }} &&
+      "$cache/{{ cypress_version }}/Cypress.app/Contents/MacOS/Cypress"
       --smoke-test --ping=417 | grep -Fx 417
-    install: npx --yes --ignore-scripts -- cypress@{{ cypress_version }} install
+    install: >-
+      {{ cypress_cache }} &&
+      npx --yes --ignore-scripts -- cypress@{{ cypress_version }} install
   # Not Firefox: Playwright {{ playwright_version }}'s build never answers on macOS 27.3. Chromium brings its
   # headless build and the FFmpeg that records a page.
   - name: Playwright {{ playwright_version }}'s Chromium and WebKit draw a page, and its FFmpeg starts
     check: >-
+      { {{ playwright_cache }}; } &&
       {{ playwright_command }} --version | grep -Fx 'Version {{ playwright_version }}' &&
       {{ playwright_command }} screenshot --browser chromium about:blank chromium.png &&
       {{ playwright_command }} screenshot --browser webkit about:blank webkit.png &&
@@ -112,6 +133,7 @@ crew_tools:
       "$({{ playwright_command }} install --dry-run ffmpeg |
       sed -n 's/^ *Install location: *//p')/ffmpeg-mac" -version
     install: >-
+      { {{ playwright_cache }}; } &&
       npm install --prefix "{{ playwright_folder }}" --ignore-scripts --no-audit --no-fund
       playwright@{{ playwright_version }} &&
       {{ playwright_command }} install chromium webkit
@@ -129,16 +151,16 @@ docker_desktop_open: [/usr/bin/open, -g, -a, /Applications/Docker.app]
 docker_desktop_item_on: >-
   off="$(launchctl print-disabled "gui/$(id -u)")" &&
   ! printf '%s\n' "$off" | grep -F '"{{ docker_desktop_label }}" => disabled'
-# launchd keeps the item as it was when it was loaded, so the item it holds is compared too, not only the file. It
-# also keeps an item loaded that was turned off for the next sign-in.
-docker_desktop_item_check: >-
-  {{ docker_desktop_item_on }} &&
+# launchd keeps the item as it was when it was loaded, so the item it holds is compared too, not only the file.
+docker_desktop_item_loaded: >-
   [ "$(cat "$HOME/Library/LaunchAgents/{{ docker_desktop_label }}.plist")" =
   {{ lookup('ansible.builtin.template', 'docker-desktop.plist.j2') | trim | quote }} ] &&
   item="$(launchctl print "gui/$(id -u)/{{ docker_desktop_label }}")" &&
   printf '%s\n' "$item" | grep 'properties = .*runatload' &&
   [ "$(printf '%s\n' "$item" | sed -n '/arguments = {/,/}/p' | sed '1d;$d' | tr -d '\t' | tr '\n' ' ')" =
   '{{ docker_desktop_open | join(' ') }} ' ]
+# launchd also keeps an item loaded that was turned off for the next sign-in.
+docker_desktop_item_check: "{{ docker_desktop_item_on }} && {{ docker_desktop_item_loaded }}"
 # Docker Desktop's own socket: plain `docker info` answers from whichever engine is selected.
 docker_desktop_check: >-
   timeout 20 docker --host "unix://$HOME/.docker/run/docker.sock" info | grep 'Server Version'

@@ -69,7 +69,7 @@
 # item loaded beside the new file.
 - name: Compare the loaded start-up item with the intended one
   ansible.builtin.command:
-    argv: ["{{ crew_tools_shell }}", -l, -c, "{{ docker_desktop_item_check }}"]
+    argv: ["{{ crew_tools_shell }}", -l, -c, "{{ docker_desktop_item_loaded }}"]
     expand_argument_vars: false
   become: false
   register: docker_desktop_item
@@ -77,8 +77,11 @@
   failed_when: false
   check_mode: false
 
+# Somebody can turn the item off after the question above, so the command that unloads it asks again first.
 - name: Load Docker Desktop's start-up item
   ansible.builtin.shell: >-
+    {{ docker_desktop_item_on }} ||
+    { echo 'launchd no longer says that the item is on, so this deploy left it as it is.' >&2; exit 1; };
     launchctl bootout gui/$(id -u)/{{ docker_desktop_label }} 2>/dev/null;
     launchctl bootstrap gui/$(id -u)
     {{ (admin_home ~ '/Library/LaunchAgents/' ~ docker_desktop_label ~ '.plist') | quote }}

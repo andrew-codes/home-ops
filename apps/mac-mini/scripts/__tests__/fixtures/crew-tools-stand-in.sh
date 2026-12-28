@@ -31,7 +31,7 @@ record() { echo "$name $*" >> "$S/calls"; }
 
 # Corepack 0.37.0 downloads a release it does not hold. With its network off it refuses, after it made a folder
 # in its cache that it leaves there.
-corepack_home="${COREPACK_HOME-${XDG_CACHE_HOME-${HOME:-}/.cache}/node/corepack}"
+corepack_home="${COREPACK_HOME-${XDG_CACHE_HOME-${LOCALAPPDATA-${HOME:-}/.cache}}/node/corepack}"
 fetch() {
   local release="$corepack_home/v1/${1%@*}/${1#*@}" folder="$corepack_home/v1/corepack-$$"
   [ -e "$release" ] && return
@@ -74,7 +74,8 @@ case "$name $*" in
   "npx --yes --ignore-scripts -- cypress@"*" install")
     record "$*"
     version="${4#cypress@}"
-    app="${CYPRESS_CACHE_FOLDER:-$HOME/Library/Caches/Cypress}/$version/Cypress.app/Contents/MacOS"
+    cache="${CYPRESS_CACHE_FOLDER:-$HOME/Library/Caches/Cypress}"
+    app="${cache/#\~\//$HOME/}/$version/Cypress.app/Contents/MacOS"
     mkdir -p "$app" && ln -sf "$0" "$app/Cypress" ;;
   "Cypress --smoke-test --ping="*) echo "${2#--ping=}" ;;
   "npm install --prefix $HOME/.local/share/mac-mini/playwright --ignore-scripts --no-audit --no-fund playwright@"*)
@@ -102,8 +103,13 @@ case "$name $*" in
     fi ;;
   # launchd: a session unless $S/signed-out, and an item that starts Docker when it loads or is started. Like
   # the real one it keeps the item it loaded ($S/loaded-item) when the file changes later or the item is turned
-  # off ($S/turned-off), loads no item that is off, and prints in the form of macOS 27.3.
+  # off ($S/turned-off), loads no item that is off, and prints in the form of macOS 27.3. $S/off-list-changes
+  # holds how many more times its list stays as it is, and the state that comes then.
   "launchctl print-disabled gui/"*)
+    if [ -e "$S/off-list-changes" ]; then
+      read -r left next < "$S/off-list-changes"
+      if [ "$left" = 0 ]; then touch "$S/$next"; else echo "$((left - 1)) $next" > "$S/off-list-changes"; fi
+    fi
     if [ -e "$S/off-list-unreadable" ]; then echo "Could not find domain for user gui: 501" >&2; exit 112; fi
     printf '\tdisabled services = {\n\t\t"com.docker.helper" => enabled\n'
     [ ! -e "$S/turned-off" ] || printf '\t\t"com.mac-mini.docker-desktop" => disabled\n'
