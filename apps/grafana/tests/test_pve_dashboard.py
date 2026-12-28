@@ -185,8 +185,8 @@ def host_histories(reading, seconds):
     after = reading + 30 * 60
     return {
         "reporting": [reading - 10],
-        "reporting on past the range": [reading - 5, reading + 55],
         "silent 61 minutes": [reading - 3660],
+        "silent since the middle of the range": [reading - seconds // 2],
         "silent since the range starts": [reading - seconds],
         "silent since the first minute the Node picker looks at": [first_day + 60],
         "silent since just before the Node picker looks": [first_day - 10],
