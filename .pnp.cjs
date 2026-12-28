@@ -27,10 +27,6 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:apps/andrew-mbp"\
     },\
     {\
-      "name": "@ha/backups",\
-      "reference": "workspace:apps/backups"\
-    },\
-    {\
       "name": "@ha/dorri-mbp",\
       "reference": "workspace:apps/dorri-mbp"\
     },\
@@ -252,7 +248,6 @@ const RAW_RUNTIME_STATE =
     ["@ha/alexa", ["workspace:apps/alexa"]],\
     ["@ha/andrew-mbp", ["workspace:apps/andrew-mbp"]],\
     ["@ha/ansible", ["workspace:packages/ansible"]],\
-    ["@ha/backups", ["workspace:apps/backups"]],\
     ["@ha/build-ts", ["workspace:packages/build-ts"]],\
     ["@ha/cli-utils", ["workspace:packages/cli-utils"]],\
     ["@ha/configuration-1password", ["workspace:packages/configuration-1password"]],\
@@ -4056,30 +4051,6 @@ const RAW_RUNTIME_STATE =
           ["ts-jest", "virtual:49f38a7372be0ac8a1c5bcc44167bf748eeed16615268d9b06faec423ae875931c8ddec3dcdf5ed01fdf407b103da0e8a675d7b32146322fca7ea300ac61f368#npm:29.4.9"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"],\
           ["yaml", "npm:2.9.1"]\
-        ],\
-        "linkType": "SOFT"\
-      }]\
-    ]],\
-    ["@ha/backups", [\
-      ["workspace:apps/backups", {\
-        "packageLocation": "./apps/backups/",\
-        "packageDependencies": [\
-          ["@ha/ansible", "workspace:packages/ansible"],\
-          ["@ha/backups", "workspace:apps/backups"],\
-          ["@ha/configuration-api", "workspace:packages/configuration-api"],\
-          ["@ha/configuration-workspace", "workspace:packages/configuration-workspace"],\
-          ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
-          ["@ha/logger", "workspace:packages/logger"],\
-          ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@ha/shell-utils", "workspace:packages/shell-utils"],\
-          ["@types/jest", "npm:29.5.14"],\
-          ["@types/node", "npm:18.19.76"],\
-          ["handlebars", "npm:4.7.10"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
-          ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
-          ["shelljs", "npm:0.8.5"],\
-          ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.9"],\
-          ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
         ],\
         "linkType": "SOFT"\
       }]\

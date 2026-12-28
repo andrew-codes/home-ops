@@ -43,7 +43,7 @@ jobs:
       - name: Install deps
         run: yarn
       - name: Deploy apps
-        run: yarn nx run-many --target=publish --parallel --projects=${{ github.event.client_payload.projects }} --verbose --exclude=backups
+        run: yarn nx run-many --target=publish --parallel --projects=${{ github.event.client_payload.projects }} --verbose
         env:
           GITHUB_USERNAME: ${{ github.actor }}
           NODE_ENV: production

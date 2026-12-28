@@ -14,12 +14,9 @@ WinRM. Keep the playbook connection-agnostic: transport settings belong in the
 connection variables `scripts/deploy.ts` passes to the play, never in
 `scripts/deploy.yml`.
 
-WinRM is still enabled on the machine: it is a backup target, and `apps/backups`
-deploys to the Windows hosts it targets over WinRM on port 5986. Only this
-app's prerequisite dropped WinRM. That WinRM path is also the recovery
-route if an SSH change locks the deploy out - see "Why that risk was accepted,
-and when it expires" in [README.md](README.md), including the condition under
-which a live test against a throwaway Windows host becomes required.
+Do not rely on WinRM as a recovery path. This app uses SSH, and the machine is
+physically accessible if an SSH change locks the deploy out; see "Why that risk
+was accepted" in [README.md](README.md).
 
 Two values must stay in step, or every task fails to connect:
 
