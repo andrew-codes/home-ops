@@ -55,8 +55,10 @@ try {
     New-Item -ItemType Directory -Path $work, $release | Out-Null
 
     # A release from before the checkout, packed as publish-github-release.ts packs it: every script at the
-    # top of the zip, each different from the checkout's, and one the checkout no longer has.
-    Get-ChildItem -LiteralPath $src -Filter *.ps1 | ForEach-Object {
+    # top of the zip, each different from the checkout's. It has one the checkout no longer has, and lacks one
+    # that was added since.
+    $added = 'steam-library.ps1'
+    Get-ChildItem -LiteralPath $src -Filter *.ps1 | Where-Object Name -NE $added | ForEach-Object {
         Set-Content -LiteralPath (Join-Path $release $_.Name) -Value ((Get-Content -LiteralPath $_.FullName -Raw) + "`n# as released")
     }
     Set-Content -LiteralPath (Join-Path $release 'retired.ps1') -Value '# as released'
@@ -90,7 +92,8 @@ try {
     Write-Host '== the script the nightly Update-Gaming-PC task runs'
     $nightlyScript = [regex]::Match($nightly.Action.Argument, '-File "([^"]+)"').Groups[1].Value
     $output = & $pwsh -NoProfile -File $fakes -Script $nightlyScript -ReleaseZip $releaseZip -Tasks (Join-Path $pc 'tasks.json') -Now '2026-12-25T00:00:00' 2>&1 | Out-String
-    Assert-Equal '' (Get-ChangedFile $release $tools '*.ps1') 'it installs the release''s scripts over the deployed ones'
+    Assert-Equal $added (Get-ChangedFile $release $tools '*.ps1') 'it installs every script of the release over the deployed ones'
+    Assert-Equal '' (Get-ChangedFile $src $tools $added) 'and leaves the deployed script that the release does not have'
     Assert-Equal $true $output.Contains("the release's run.ps1 ran") 'and runs the release''s run.ps1'
 
     Write-Host '== a deploy while the nightly self-update runs'
