@@ -19,7 +19,10 @@
 #     If any later step fails on such a host, the rescue leaves pihole-FTL
 #     enabled and running, and says so.
 #   - Every FTL setting is read first and written only when it differs. The web
-#     password is written every time: Pi-hole keeps only its hash.
+#     password is written only when the web interface does not accept it.
+#   - It does one Pi-hole at a time (serial), and starts with the next one only
+#     when this one answers DNS. So the household always has a Pi-hole that is
+#     not being changed, and a run that breaks one leaves the other alone.
 #
 # Steps that can touch the running resolver (the only ones that can):
 #   - pihole-FTL --config <key> <value>: FTL restarts its resolver in process
@@ -34,12 +37,20 @@
 #
 # Never run it from an agent session: it writes to the live Pi-holes.
 - hosts: all
+  serial: 1
   become: yes
   become_method: ansible.builtin.sudo
   become_user: root
   gather_facts: yes
   connection: ssh
   remote_user: root
+  # The play's web requests carry the web password or a session, over HTTP to
+  # 127.0.0.1. Without this, a proxy in the host's environment would get them, or
+  # another host after a redirect.
+  module_defaults:
+    ansible.builtin.uri:
+      use_proxy: false
+      follow_redirects: none
 
   vars:
     # Run Pi-hole's installer again on a host that already has Pi-hole. Off by
@@ -81,8 +92,16 @@
     # often to look at the gravity run.
     pihole_settle_seconds: 10
     pihole_gravity_poll_seconds: 15
-    # Seconds between two readings of the FTL settings (ftl-settings.yml).
+    # Seconds between two rounds of the settings, and the most rounds
+    # (ftl-settings.yml). With 2FA on, Pi-hole takes each code once, and a new one
+    # comes every 30 seconds, so together they are longer than that.
     pihole_ftl_round_seconds: 2
+    pihole_ftl_max_rounds: 20
+    # A name outside the house that a Pi-hole must answer before the next one
+    # starts, and how often to ask. A try that gets no answer takes 2 seconds.
+    pihole_dns_check_name: example.com
+    pihole_dns_check_tries: 30
+    pihole_dns_check_seconds: 2
     # FTL settings this play owns: key, the value it wants, a string or a list
     # of strings. Keys are the leaf settings of Pi-hole v6 (pihole-FTL --config
     # cannot set a table such as dns.domain). A setting in here is set back when
@@ -95,11 +114,12 @@
     # makes a port optional: FTL starts without one it cannot open. It is owned
     # because Pi-hole's migration moves it to 8080 when port 80 looks in use.
     #
-    # misc.dnsmasq_lines all-servers makes FTL ask every upstream at once and take
-    # the first answer. Without it FTL stays with the server that answered last
-    # and tries the others only after 1000 queries or 10 minutes: on v6.9.1, with
-    # Cloudflare out of reach, every new name went unanswered though Google was
-    # there.
+    # misc.dnsmasq_lines keeps the custom lines the host has, and gets all-servers
+    # when it is not one of them. That makes FTL ask every upstream at once and
+    # take the first answer. Without it FTL stays with the server that answered
+    # last and tries the others only after 1000 queries or 10 minutes: on v6.9.1,
+    # with Cloudflare out of reach, every new name went unanswered though Google
+    # was there.
     #
     # dns.rateLimit.count 0 turns the limit off. Pi-hole's own 1000 queries a
     # minute per client refuses every query of a client that asks more.
@@ -107,12 +127,13 @@
       {{ [
         { 'key': 'webserver.port', 'value': '%(p)so,443os,[::]:%(p)so,[::]:443os' | format(p=pihole_web_port) },
         { 'key': 'dns.upstreams', 'value': pihole_dns_upstreams },
-        { 'key': 'misc.dnsmasq_lines', 'value': ['all-servers'] },
+        { 'key': 'misc.dnsmasq_lines', 'value': pihole_custom_lines + ([] if 'all-servers' in pihole_custom_lines else ['all-servers']) },
         { 'key': 'dns.rateLimit.count', 'value': '0' },
         { 'key': 'misc.etc_dnsmasq_d', 'value': 'true' },
         { 'key': 'ntp.sync.active', 'value': 'false' },
       ] + ([{ 'key': 'dns.hosts', 'value': pihole_dns_hosts }] if pihole_dns_hosts is defined else [])
         + ([{ 'key': 'dns.domain.name', 'value': pihole_dns_domain | string }] if pihole_dns_domain is defined else []) }}
+    pihole_custom_lines: "{{ pihole_dnsmasq_lines.stdout | from_json }}"
     # Whether the setting in `item`, a result of `pihole-FTL --config <key>`,
     # differs from the value this play wants. pihole-FTL prints a leaf key's bare
     # value. Given a table it prints one "key = value" line per setting, so the
@@ -120,17 +141,17 @@
     # with or without quotes, so it is compared by its entries. Their order does
     # not count: FTL asks all the upstreams at once (misc.dnsmasq_lines), and a DNS
     # record stands on its own. Upper and lower case are the same in a DNS name,
-    # so the case does not count either.
+    # so the case does not count either. An entry can have a comma of its own, so
+    # the wanted list is split at its commas too.
     pihole_ftl_differs: >-
       {{ (pihole_ftl_printed | lower != item.item.value | lower) if item.item.value is string
         else (pihole_ftl_printed | trim('[]') | split(',') | map('trim', ' "') | select | map('lower') | sort
-          != item.item.value | map('lower') | sort) }}
+          != item.item.value | join(',') | split(',') | map('trim', ' "') | select | map('lower') | sort) }}
     pihole_ftl_printed: >-
       {{ item.stdout_lines | select('match', '^' ~ (item.item.key | regex_escape) ~ ' = ')
         | map('regex_replace', '^.*? = ', '') | first | default(item.stdout) | trim | string }}
-    # The keys of the owned settings that the running Pi-hole does not have, from
-    # the JSON `pihole api config` answers. It prints something else, or nothing,
-    # while FTL restarts: then no setting is there.
+    # The keys of the owned settings that the running Pi-hole does not have. All
+    # of them while it gives no answer.
     pihole_ftl_unapplied: >-
       {%- set missing = namespace(keys=[]) -%}
       {%- for wanted in pihole_ftl_settings
@@ -141,15 +162,17 @@
       {%- set missing.keys = missing.keys + [wanted.key] -%}
       {%- endfor -%}
       {{ missing.keys }}
-    pihole_ftl_running_config: >-
-      {{ (pihole_ftl_running.stdout | from_json).config if pihole_ftl_running.stdout | default('') is match('\{') else {} }}
-    # Whether another round is needed (ftl-settings.yml). Check mode writes
-    # nothing, so another round would find the same.
+    pihole_ftl_running_config: "{{ pihole_ftl_running.json.config | default({}) }}"
+    pihole_api_url: "http://127.0.0.1:{{ pihole_web_port }}/api"
+    # Check mode writes nothing and opens no session, so it neither asks the
+    # running Pi-hole nor needs another round.
+    pihole_ftl_ask_running: "{{ not ansible_check_mode and pihole_ftl_set is not changed }}"
     pihole_ftl_unsettled: >-
       {{ not ansible_check_mode and (pihole_ftl_set is changed or pihole_ftl_unapplied | length > 0) }}
-    pihole_password_accepted: >-
-      {{ pihole_login.json.session.sid | default('', true) | length > 0
-        or 'No 2FA token' in pihole_login.json.error.message | default('', true) }}
+    pihole_session: "{{ pihole_login.json.session.sid | default('', true) }}"
+    # Not true for an answer without a session in it, such as a used 2FA code or
+    # too many sign-ins: that says nothing about the password.
+    pihole_password_refused: "{{ pihole_login.json.session is defined and pihole_session | length == 0 }}"
     # Exact domains Pi-hole must never block (domainlist type 0, an exact
     # allow), each with the reason it is here. Added with INSERT OR IGNORE, like
     # the block lists.
@@ -414,45 +437,27 @@
             delay: "{{ pihole_settle_seconds if pihole_needs_install else 0 }}"
             timeout: 300
 
-        # Pi-hole answers 401 to a wrong password. With no password set it answers
-        # 200 to any, but opens no session (sid is null). With 2FA on, it asks
-        # for the second factor only after the right password.
-        - name: Sign in to the web interface with the configured password
-          ansible.builtin.uri:
-            url: "http://127.0.0.1:{{ pihole_web_port }}/api/auth"
-            method: POST
-            body_format: json
-            body:
-              password: "{{ pihole_password | string }}"
-          register: pihole_login
-          until: pihole_password_accepted | bool
-          retries: 5
-          delay: "{{ pihole_ftl_round_seconds }}"
-          failed_when: false
-          no_log: true
-
-        - name: Sign out again
-          ansible.builtin.uri:
-            url: "http://127.0.0.1:{{ pihole_web_port }}/api/auth"
-            method: DELETE
-            headers:
-              sid: "{{ pihole_login.json.session.sid }}"
-            status_code: 204
-          when: pihole_login.json.session.sid | default('', true) | length > 0
-          no_log: true
-
-        - name: Check the web interface accepts only the configured password
-          ansible.builtin.fail:
-            msg: >-
-              {{ 'it asks for no password' if pihole_login.status | default(0) == 200
-                else 'it does not accept the configured password (HTTP status ' ~ pihole_login.status | default('unknown') ~ ')' }}
-          when: not (pihole_password_accepted | bool)
-
-        - name: Wait for pihole DNS server to be available
-          ansible.builtin.wait_for:
-            port: "{{ pihole_dns_port }}"
-            delay: "{{ pihole_settle_seconds if pihole_needs_install else 0 }}"
-            timeout: 300
+        # Through an upstream, so not with a home name. dig prints a timeout on
+        # stdout too, so the answer counts only with an address in it. Not in check
+        # mode: a reset Pi-hole has no upstream until a run writes one.
+        - name: Check that Pi-hole answers DNS before the next one starts
+          ansible.builtin.command:
+            argv:
+              - dig
+              - +short
+              - +time=2
+              - +tries=1
+              - "-p"
+              - "{{ pihole_dns_port }}"
+              - "@127.0.0.1"
+              - "{{ pihole_dns_check_name }}"
+              - A
+          when: not ansible_check_mode
+          register: pihole_dns_answer
+          until: pihole_dns_answer.stdout | default('') is regex('^[0-9]+(\\.[0-9]+){3}$', multiline=True)
+          retries: "{{ pihole_dns_check_tries }}"
+          delay: "{{ pihole_dns_check_seconds }}"
+          changed_when: false
 
       rescue:
         # A step failed. If the host had a Pi-hole before this run, its DNS is

@@ -16,14 +16,5 @@
     state: absent
   when: pihole_toml.stat.exists or pihole_needs_install
 
-- name: Bring the FTL settings to the repository's values
+- name: Bring the FTL settings and the web password to the repository's values
   ansible.builtin.include_tasks: ftl-settings.yml
-
-# After the FTL settings: by now FTL has finished the restarts they caused, and
-# a restart can drop a write (ftl-settings.yml says how).
-- name: Set password
-  ansible.builtin.shell: pihole setpassword "$PIHOLE_PASSWORD"
-  environment:
-    PIHOLE_PASSWORD: "{{ pihole_password }}"
-  no_log: true
-  changed_when: true
