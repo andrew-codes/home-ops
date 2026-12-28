@@ -21,14 +21,33 @@ leftovers.begin()
 
 BLOCK = "import threading; threading.Event().wait()"
 RUN = f"""
-import json, os, subprocess, sys
+import json, os, subprocess, sys, threading, time
 sys.path.insert(0, {str(Path(leftovers.__file__).parent)!r})
 import leftovers
 leftovers.begin()
 child = None
-if sys.argv[1] == 'start-child':
+if sys.argv[1] != 'owner-only':
     child = subprocess.Popen([sys.executable, '-B', '-c', {BLOCK!r}, *sys.argv[2:]],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+if sys.argv[1] == 'interrupt-cleanup':
+    backend = leftovers.windows_processes
+    stop_member = backend.stop_member
+
+    def pause_before_last_member(pid, job):
+        if pid != child.pid:
+            return stop_member(pid, job)
+        # Exercise an actual interruption after processing every other member, not a failed API stand-in.
+        deadline = time.monotonic() + 5
+        while others := backend.job_members(job) - {{os.getpid(), child.pid}}:
+            if time.monotonic() >= deadline:
+                raise TimeoutError('other job members did not exit')
+            for other in others:
+                stop_member(other, job)
+            threading.Event().wait(0.05)
+        print('paused before last member', flush=True)
+        threading.Event().wait()
+
+    backend.stop_member = pause_before_last_member
 print(json.dumps([os.environ[leftovers.FOLDER], child.pid if child else None]))
 sys.stdin.read()
 """
@@ -69,18 +88,21 @@ class CleanupTests(unittest.TestCase):
         finally:
             _winapi.CloseHandle(child)
 
-    def run_owner(self, *child_arguments, start_child=True):
-        owner = self.start(RUN, "start-child" if start_child else "owner-only", *child_arguments)
+    def read_owner(self, owner, message):
         ready = queue.Queue()
         threading.Thread(target=lambda: ready.put(owner.stdout.readline()), daemon=True).start()
         try:
             line = ready.get(timeout=10)
         except queue.Empty:
-            self.fail("the test owner did not report its run folder within ten seconds")
-        self.assertTrue(line, "the test owner exited before reporting its run folder")
-        folder, child_pid = json.loads(line)
+            self.fail(f"the test owner did not report {message} within ten seconds")
+        self.assertTrue(line, f"the test owner exited before reporting {message}")
+        return line.rstrip("\n")
+
+    def run_owner(self, *child_arguments, mode="start-child"):
+        owner = self.start(RUN, mode, *child_arguments)
+        folder, child_pid = json.loads(self.read_owner(owner, "its run folder"))
         child = None
-        if start_child:
+        if mode != "owner-only":
             self.assertIsInstance(child_pid, int)
             # Retain the exact child process even if its owner dies and Windows reuses the PID.
             child = _winapi.OpenProcess(_winapi.SYNCHRONIZE | 0x0001, False, child_pid)  # PROCESS_TERMINATE
@@ -105,7 +127,7 @@ class CleanupTests(unittest.TestCase):
         self.assertTrue(old.is_dir(), "abrupt exit must leave the run record for the next run")
         self.assertEqual(_winapi.WaitForSingleObject(child, 0), _winapi.WAIT_TIMEOUT)
 
-        self.run_owner(start_child=False)
+        self.run_owner(mode="owner-only")
         self.assertIsNone(outsider.poll(), "the exact run path did not make the outsider a member")
         self.assertIsNone(active.poll())
         self.assertEqual(_winapi.WaitForSingleObject(other_child, 0), _winapi.WAIT_TIMEOUT)
@@ -120,5 +142,18 @@ class CleanupTests(unittest.TestCase):
         ending.stdin.close()
         self.assertEqual(ending.wait(timeout=10), 0)
         self.assertIsNone(outsider.poll(), "normal cleanup must leave exact-path outsiders alone too")
+        self.assert_child_stopped(child)
+        self.assertFalse(folder.exists())
+
+    def test_next_run_retries_when_cleanup_is_interrupted_before_its_last_member_exits(self):
+        ending, folder, child = self.run_owner(mode="interrupt-cleanup")
+        ending.stdin.close()
+        self.assertEqual(self.read_owner(ending, "its cleanup checkpoint"), "paused before last member")
+        ending.kill()
+        ending.wait(timeout=5)
+        self.assertEqual(_winapi.WaitForSingleObject(child, 0), _winapi.WAIT_TIMEOUT)
+        self.assertTrue((folder / "owner").is_file(), "interrupted cleanup must keep the run record")
+
+        self.run_owner(mode="owner-only")
         self.assert_child_stopped(child)
         self.assertFalse(folder.exists())

@@ -947,8 +947,8 @@ sysctl -n fs.inotify.max_user_instances   # 8192
 cat /etc/sysctl.d/90-inotify.conf         # fs.inotify.max_user_instances=8192
 ```
 
-A home-ops test run that begins removes the containers, networks, volumes and temporary folders of every run that has
-ended and the images it built, stops the processes it left, and touches nothing of a run still in progress
+On POSIX, a home-ops test run that begins removes the containers, networks, volumes and temporary folders of every run
+that has ended and the images it built, stops the processes it left, and touches nothing of a run still in progress
 ([`packages/test-leftovers/leftovers.py`](../../packages/test-leftovers/leftovers.py) says how). It finds what Docker
 holds by the label `home-ops.test-run`, and a process by the run's temporary folder, `ho-test-...`, in its command line:
 
@@ -957,6 +957,8 @@ docker ps --all --filter label=home-ops.test-run --format '{{.Names}} {{.Label "
 docker image ls --all --filter label=home-ops.test-run
 ps -ww -U "$USER" -o pid,lstart,args | grep '/ho-test-'
 ```
+
+On native Windows, cleanup uses the run's Windows job object to identify processes, not paths in their command lines.
 
 An image labelled `home-ops.test-run=kept` stays, because later runs use it again.
 

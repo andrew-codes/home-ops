@@ -121,22 +121,23 @@ def record_run(folder, owner):
     try:
         if status == 183:  # ERROR_ALREADY_EXISTS
             raise FileExistsError("leftovers: the Windows test job already exists")
-        if not assign_job(job, current_process()):
-            raise c.WinError(c.get_last_error())
-        retain_job_name(job)
+        # Start the keeper before the owner joins, so stopping members cannot close the keeper's handle.
+        keeper = retain_job_name(job)
+        with keeper.stdin:
+            if not assign_job(job, current_process()):
+                raise c.WinError(c.get_last_error())
     finally:
         close_handle(job)
 
 
 def retain_job_name(job):
-    # An open handle keeps the job discoverable by name after an abrupt owner exit.
-    # The keeper inherits job membership too, so that same job's cleanup stops it.
     current = current_process()
     retained = _winapi.DuplicateHandle(current, job, current, 0, True, _winapi.DUPLICATE_SAME_ACCESS)
     try:
-        subprocess.Popen([sys.executable, "-I", "-S", "-c", "import threading; threading.Event().wait()"],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": [retained]}))
+        return subprocess.Popen([sys.executable, "-I", "-S", "-B", os.path.abspath(__file__), str(retained)],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=subprocess.DETACHED_PROCESS,
+                                startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": [retained]}))
     finally:
         _winapi.CloseHandle(retained)
 
@@ -179,6 +180,22 @@ def job_members(job):
         count *= 2
 
 
+def keep_until_empty(job):
+    try:
+        # EOF means the owner finished assigning itself or died before it could.
+        sys.stdin.buffer.read(1)
+        while True:
+            try:
+                if not job_members(job):
+                    return
+            except OSError:
+                # An unreadable membership list is not enough to release the name.
+                pass
+            time.sleep(0.1)
+    finally:
+        close_handle(job)
+
+
 def stop_member(pid, job):
     process = open_process(QUERY_AND_WAIT | PROCESS_TERMINATE, False, pid)
     if not process:
@@ -215,3 +232,7 @@ def stop_run(folder, owner, finishing):
             time.sleep(0.05)
     finally:
         close_handle(job)
+
+
+if __name__ == "__main__":
+    keep_until_empty(int(sys.argv[1]))
