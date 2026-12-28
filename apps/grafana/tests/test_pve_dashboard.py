@@ -71,9 +71,10 @@ NONE = "none"
 CASE_EVERY = KEPT_FOR + 2 * 3600
 FIRST_READING = 40 * DAY + 3600
 CASES_PER_STORE = 2500
-# The dashboard ranges Host metrics age is read at: shorter than a day, the dashboard's default
-# and longer than a day.
-HOST_AGE_RANGES = (3600, RANGE, 7 * DAY)
+# The dashboard ranges Host metrics age is read at, with the nodes each has: the dashboard's default,
+# one shorter than a day and one longer. A store keeps an index for every month its readings span,
+# and three nodes at every range spanned 47 years and took 5 GiB.
+HOST_AGE_RANGES = {RANGE: NODES, 3600: NODES[:2], 7 * DAY: NODES[:2]}
 
 
 def dashboard():
@@ -200,22 +201,22 @@ def host_histories(reading, seconds):
 class HostMetricsAge(unittest.TestCase):
     def test_each_picked_node_shows_its_own_silence_whatever_the_others_do(self):
         """A node whose host metrics stopped more than an hour ago dropped off this panel while
-        another node kept reporting. Every combination of the histories above for three nodes, at
+        another node kept reporting. Every combination of the histories above for the nodes of
         each range, with at least one node picked: each node in the Node picker shows exactly one
         tile, the seconds since its own last reading, or none when it sent none in the range or
         the 24 hours before it, and no other node shows."""
         host_age = panel("Host metrics age")
         store = Store(self.addCleanup)
         lines, cases, reading = [], [], FIRST_READING
-        for seconds in HOST_AGE_RANGES:
+        for seconds, nodes in HOST_AGE_RANGES.items():
             # The queries look from a day before the range to a day after it, and a case's own
             # readings start two days before its range. Three days between the ranges of two cases
             # keep each out of the other's reach, and the two hours move the hour of the day.
             apart = seconds + 3 * DAY + 2 * 3600
-            for names in itertools.product(host_histories(reading, seconds), repeat=len(NODES)):
+            for names in itertools.product(host_histories(reading, seconds), repeat=len(nodes)):
                 reading += apart
                 histories = host_histories(reading, seconds)
-                case = {node: histories[name] for node, name in zip(NODES, names)}
+                case = {node: histories[name] for node, name in zip(nodes, names)}
                 for node, runs in case.items():
                     lines += [HOST_SERIES % (node, sent * 1000) for last in runs for sent in range(last - 60, last + 1, 10)]
                 first_day, day_after = picker_days(reading, seconds)
@@ -225,7 +226,7 @@ class HostMetricsAge(unittest.TestCase):
                         ages = [reading - last for last in runs if 0 <= reading - last < seconds + DAY]
                         expected[node] = float(min(ages)) if ages else NONE
                 if expected:
-                    cases.append((seconds, reading, dict(zip(NODES, names)), expected))
+                    cases.append((seconds, reading, dict(zip(nodes, names)), expected))
         store.push(lines)
         board = dashboard()
         grafanas = {seconds: Grafana(store, board, seconds) for seconds in HOST_AGE_RANGES}
