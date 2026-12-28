@@ -11,35 +11,44 @@
 # Once the running FTL has a setting, what it writes has the setting too.
 
 # From the file: `pihole-FTL --config` prints a list as `[ a, b ]`, and a line
-# such as dhcp-option=3,192.168.1.1 has a comma of its own. They are parsed on the
-# computer that runs Ansible, whose Python always has tomllib. A host with Debian
-# 11 has Python 3.9, which does not, and a Pi-hole without its settings may not
-# resolve the package mirrors. Only the [misc] table leaves the host: the file also
-# has the web password's hash and the secret of the second factor. FTL indents
-# everything but the header of a top table, so the next of those ends it.
-- name: Read the misc settings in pihole.toml
+# such as dhcp-option=3,192.168.1.1 has a comma of its own. The file also has the
+# web password's hash and the secret of the second factor, so only this one setting
+# leaves the host: its name and a list of strings, with their comments, up to the
+# bracket that ends the list. In any other form it matches nothing. Perl, because
+# every Debian has it. Python reads TOML itself only since 3.11, Debian 11 has 3.9,
+# and a Pi-hole without its settings may not resolve the package mirrors.
+- name: Read the custom dnsmasq lines in pihole.toml
   ansible.builtin.command:
-    argv: [sed, -n, '/^\[misc\]/,/^\[/p', "{{ pihole_config_dir }}/pihole.toml"]
-  register: pihole_misc_table
+    argv:
+      - perl
+      - "-0777"
+      - -ne
+      - >-
+        print "$1\n" while
+        /^(\h*dnsmasq_lines\h*=\h*\[(?:[\s,]++|#.*+\n|"(?:[^"\\\n]++|\\.)*+"|'[^'\n]*+')*+\])/mg
+      - "{{ pihole_config_dir }}/pihole.toml"
+  register: pihole_dnsmasq_toml
   changed_when: false
   check_mode: false
+  no_log: true
 
-# Without a default, so a file in another form stops the play and does not lose the
-# custom lines.
-- name: Read the custom dnsmasq lines in them
+# On the computer that runs Ansible, whose Python always has tomllib. Without a
+# default, so a file in another form stops the play and does not lose the lines.
+- name: Parse the custom dnsmasq lines
   ansible.builtin.command:
     argv:
       - "{{ ansible_playbook_python }}"
       - -Ic
       - |-
         import json, sys, tomllib
-        print(json.dumps(tomllib.load(sys.stdin.buffer)["misc"]["dnsmasq_lines"]))
-    stdin: "{{ pihole_misc_table.stdout }}"
+        print(json.dumps(tomllib.load(sys.stdin.buffer)["dnsmasq_lines"]))
+    stdin: "{{ pihole_dnsmasq_toml.stdout }}"
   delegate_to: localhost
   become: false
   register: pihole_dnsmasq_lines
   changed_when: false
   check_mode: false
+  no_log: true
 
 - name: Read the FTL settings this play owns
   ansible.builtin.command:

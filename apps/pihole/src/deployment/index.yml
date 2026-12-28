@@ -56,7 +56,8 @@
 
   vars:
     # Without it Ansible writes each task to a file on the host before it runs it,
-    # and the sign-in has the web password in it.
+    # and the sign-in has the web password in it. Ansible's setting to keep remote
+    # files (ANSIBLE_KEEP_REMOTE_FILES) turns this off again and keeps the file.
     ansible_pipelining: true
     # Run Pi-hole's installer again on a host that already has Pi-hole. Off by
     # default, and off in deploy.ts: a reinstall can fail and leave the host
@@ -102,10 +103,11 @@
     # comes every 30 seconds, so together they are longer than that.
     pihole_ftl_round_seconds: 2
     pihole_ftl_max_rounds: 20
-    # A public domain with DNSSEC and no records for made-up names, and how often to
-    # ask a Pi-hole for such a name before the next one starts. A try that gets no
-    # answer takes 2 seconds.
-    pihole_dns_check_domain: example.com
+    # Public domains with DNSSEC and no records for made-up names, and how often to
+    # ask a Pi-hole for such names before the next one starts. Two that have nothing
+    # to do with each other, because a custom rule or a block for one of them says
+    # nothing about the rest. A try takes 2 seconds for each name without an answer.
+    pihole_dns_check_domains: [example.com, iana.org]
     pihole_dns_check_tries: 30
     pihole_dns_check_seconds: 2
     # FTL settings this play owns: key, the value it wants, a string or a list
@@ -175,6 +177,7 @@
     pihole_ftl_ask_running: "{{ not ansible_check_mode and pihole_ftl_set is not changed }}"
     pihole_ftl_unsettled: >-
       {{ not ansible_check_mode and (pihole_ftl_set is changed or pihole_password_wrong | bool or pihole_ftl_unapplied | length > 0) }}
+    pihole_dns_forwarded: "{{ pihole_dns_answer.stdout | default('') is search('\\sIN\\s+RRSIG\\s+SOA\\s') }}"
     pihole_session: "{{ pihole_login.json.session.sid | default('', true) }}"
     # Pi-hole also opens a session for its app password, and only the message tells
     # the two apart. Not true for an answer without a session object, such as a used
@@ -448,28 +451,20 @@
 
         # Only an upstream's answer counts. Pi-hole answers a known name from its
         # cache, also when no upstream works, and a blocked one with an address. So
-        # this asks for a name nobody asked for before. It does not exist, and the
+        # this asks for names nobody asked for before. They do not exist, and the
         # upstream says so with the domain's SOA record and its DNSSEC signature.
         # Pi-hole can send an SOA record of its own (a custom auth-zone line), but it
-        # cannot sign one. Not in check mode: a reset Pi-hole has no upstream until a
-        # run writes one.
+        # cannot sign one. One such answer is enough, also when dig fails because the
+        # other name got none. Not in check mode: a reset Pi-hole has no upstream
+        # until a run writes one.
         - name: Check that Pi-hole gets answers from an upstream DNS server
-          ansible.builtin.command:
-            argv:
-              - dig
-              - +noall
-              - +authority
-              - +dnssec
-              - +time=2
-              - +tries=1
-              - "-p"
-              - "{{ pihole_dns_port }}"
-              - "@127.0.0.1"
-              - "deploy-check-{{ 999999999999 | random }}.{{ pihole_dns_check_domain }}"
-              - A
+          ansible.builtin.command: >-
+            dig +noall +authority +dnssec +time=2 +tries=1 -p {{ pihole_dns_port }} @127.0.0.1
+            {% for domain in pihole_dns_check_domains %}deploy-check-{{ 999999999999 | random }}.{{ domain }} A {% endfor %}
           when: not ansible_check_mode
           register: pihole_dns_answer
-          until: pihole_dns_answer.stdout | default('') is search('\\sIN\\s+RRSIG\\s+SOA\\s')
+          until: pihole_dns_forwarded | bool
+          failed_when: not (pihole_dns_forwarded | bool)
           retries: "{{ pihole_dns_check_tries }}"
           delay: "{{ pihole_dns_check_seconds }}"
           changed_when: false

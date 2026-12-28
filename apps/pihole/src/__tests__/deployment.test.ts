@@ -59,6 +59,11 @@ type Options = {
   // Pi-hole answers DNS without an upstream: from its cache, with the address it
   // gives for a blocked name, or as the authority for the name's domain
   dnsWithoutUpstream?: "cached" | "blocked" | "authoritative"
+  // only for names in this domain, and an upstream answers the others
+  dnsWithoutUpstreamFor?: string
+  // someone edited pihole.toml: with [misc] first and the next header indented, or
+  // with the custom lines in a form this play does not read
+  tomlByHand?: "indented" | "dotted"
   // extra vars of the caller
   vars?: Record<string, unknown>
 }
@@ -117,25 +122,49 @@ const storedSecrets = [
   "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
 ]
 
-// pihole.toml in the form pihole-FTL v6.9.1 writes it: only the headers of the top
-// tables are not indented.
-const piholeToml = (dnsmasqLines: string[]) => `[webserver]
+// pihole.toml in the form pihole-FTL v6.9.1 writes it, where only the headers of the
+// top tables are not indented, or in a form that TOML allows too.
+const piholeToml = (dnsmasqLines: string[], byHand?: Options["tomlByHand"]) => {
+  const list = dnsmasqLines.length
+    ? `[
+${dnsmasqLines.map((line) => `    ${JSON.stringify(line)}`).join(",\n")}
+  ] ### CHANGED, default = []`
+    : "[]"
+  const webserver = `[webserver]
   threads = 50
 
   [webserver.api]
     pwhash = "${storedSecrets[0]}"
     totp_secret = "${storedSecrets[1]}"
-
-[misc]
+`
+  const misc = `[misc]
   privacylevel = 0
-  dnsmasq_lines = ${JSON.stringify(dnsmasqLines)}
+  dnsmasq_lines = ${list}
 
   [misc.check]
     load = true
-
-[debug]
-  all = false
 `
+  if (byHand === "indented") return `${misc}\n  ${webserver}`
+  if (byHand === "dotted") return `misc.dnsmasq_lines = ${list}\n\n${webserver}`
+  return `${webserver}\n${misc}\n[debug]\n  all = false\n`
+}
+
+// What a real Pi-hole v6.9.1 made dig print for the two domains the play asks
+// for: the address, and the SOA record with its signature for a name without records.
+const publicDomains = {
+  "example.com": {
+    address: "104.20.23.154",
+    soa: "1800 IN SOA elliott.ns.cloudflare.com. dns.cloudflare.com. 2422151317 10000 2400 604800 1800",
+    signature:
+      "1800 IN RRSIG SOA 13 2 1800 20261229151652 20261227131652 34505 example.com. Ql7eftoMi4mVn9x7n3AmCbrY9Df6SLU9kC+6jEHmL94XEe/LDcd0+5aA JtA9aYNGv6tdVbbiGRp4IJQ9fIqwmw==",
+  },
+  "iana.org": {
+    address: "192.0.43.8",
+    soa: "3600 IN SOA sns.dns.icann.org. noc.dns.icann.org. 2026120318 7200 3600 1209600 3600",
+    signature:
+      "3600 IN RRSIG SOA 13 2 3600 20270111123533 20261220235502 1621 iana.org. JwbRXto8DuVBAp1+8f3mTP/akfTwyFKTwDkcZxM1/j8VGciAM0QWJUWn Mc992kumtOUulm8AEgotcxSzG4UVEg==",
+  },
+}
 
 // What listens during every run, like pihole-FTL: a DNS port, and a web port for
 // each host with the parts of Pi-hole's API the play uses. The file named after
@@ -334,38 +363,48 @@ const makeHost = (options: Options, number = 0): Host => {
     `echo "ModuleNotFoundError: No module named 'tomllib'" >&2; exit 1\n`,
   )
 
-  // Prints what a real Pi-hole v6.9.1 made dig print, for example.com, which a
-  // Pi-hole can know already, and for any other name in it, which has no records.
+  // Prints for each name in its arguments what dig prints: for the domain itself,
+  // which a Pi-hole can know already, and for any other name in it. Like the real
+  // one it exits 9 when one of the names got no answer.
   const digPrints = (answer: string, authority: string, signature = "") =>
     `case "$*" in *+short*) echo "${answer}" ;; *) echo "${authority}" ;; esac
     case "$*" in *+dnssec*) echo "${signature}" ;; esac`
-  const noUpstream = 'echo ";; no servers could be reached"; exit 9'
-  const soa =
-    "example.com. 1800 IN SOA elliott.ns.cloudflare.com. dns.cloudflare.com. 2422151317 10000 2400 604800 1800"
-  const signature =
-    "example.com. 1800 IN RRSIG SOA 13 2 1800 20261229151652 20261227131652 34505 example.com. Ql7eftoMi4mVn9x7n3AmCbrY9Df6SLU9kC+6jEHmL94XEe/LDcd0+5aA JtA9aYNGv6tdVbbiGRp4IJQ9fIqwmw=="
-  const ownSoa =
-    "example.com. 600 IN SOA ns.home.lan. hostmaster.ns.home.lan. 1798467514 1200 180 1209600 600"
-  const known = digPrints("104.20.23.154", "")
-  const digs = {
-    forwarded: { known, unknown: digPrints("", soa, signature) },
-    cached: { known, unknown: noUpstream },
-    blocked: {
-      known: digPrints("0.0.0.0", ""),
-      unknown: digPrints("0.0.0.0", ""),
+  const digAnswers = Object.entries(publicDomains).map(
+    ([domain, { address, soa, signature }]) => {
+      const forwarded = [
+        digPrints(address, ""),
+        digPrints("", `${domain}. ${soa}`, `${domain}. ${signature}`),
+      ]
+      const blocked = digPrints("0.0.0.0", "")
+      const ownSoa = digPrints(
+        "",
+        `${domain}. 600 IN SOA ns.home.lan. hostmaster.ns.home.lan. 1798467514 1200 180 1209600 600`,
+      )
+      const local = {
+        cached: [
+          forwarded[0],
+          'echo ";; no servers could be reached"; status=9',
+        ],
+        blocked: [blocked, blocked],
+        authoritative: [ownSoa, ownSoa],
+      }
+      const { dnsWithoutUpstream, dnsWithoutUpstreamFor = domain } = options
+      const [known, unknown] =
+        dnsWithoutUpstream && dnsWithoutUpstreamFor === domain
+          ? local[dnsWithoutUpstream]
+          : forwarded
+      return `  ${domain}) ${known} ;;
+  *.${domain}) ${unknown} ;;`
     },
-    authoritative: {
-      known: digPrints("", ownSoa),
-      unknown: digPrints("", ownSoa),
-    },
-  }[options.dnsWithoutUpstream ?? "forwarded"]
+  )
   write(
     path.join(bin, "dig"),
     `echo "dig $*" >> '${log}'
-case "$*" in
-  *" example.com A") ${digs.known} ;;
-  *) ${digs.unknown} ;;
-esac
+status=0
+for name in "$@"; do case "$name" in
+${digAnswers.join("\n")}
+esac; done
+exit $status
 `,
   )
 
@@ -411,8 +450,7 @@ if [ $# -ge 3 ]; then
   echo "$key=$printed" >> '${state}/settings.new'
   mv '${state}/settings.new' '${state}/settings'
   if [ "$key" = misc.dnsmasq_lines ]; then
-    { sed '/^  dnsmasq_lines = /,$d' "$toml"; printf '  dnsmasq_lines = %s\\n' "$3"; sed '1,/^  dnsmasq_lines = /d' "$toml"; } > "$toml.new"
-    mv "$toml.new" "$toml"
+    lines=$3 perl -0777 -i -pe 's/^  dnsmasq_lines = \\K\\[.*?\\]/$ENV{lines}/ms' "$toml"
   fi
 elif grep -q "^$key=" '${state}/settings'; then
   value=$(grep "^$key=" '${state}/settings' | cut -d= -f2-)
@@ -453,7 +491,10 @@ fi
     path.join(state, "settings.first"),
   )
 
-  fs.writeFileSync(path.join(commands, "pihole.toml"), piholeToml(lines))
+  fs.writeFileSync(
+    path.join(commands, "pihole.toml"),
+    piholeToml(lines, options.tomlByHand),
+  )
 
   const install = (...names: string[]) =>
     names.forEach((n) =>
@@ -530,7 +571,7 @@ ${options.failing === "sqlite3" ? 'echo "database is locked" >&2; exit 1' : `cas
             }),
         ),
         dnsmasqLines: JSON.parse(
-          /^  dnsmasq_lines = (.*)$/m.exec(
+          /^  dnsmasq_lines = (\[.*?\])/ms.exec(
             readIfThere(path.join(configDir, "pihole.toml")) ?? "",
           )?.[1] ?? "[]",
         ),
@@ -1218,25 +1259,60 @@ describe("a Pi-hole that lost any of its settings", () => {
 
   // The review of this deploy: only the custom lines are needed from pihole.toml.
   // Here Ansible keeps the file with all that a task is given.
-  it("gives no task the password hash and the second factor of a Pi-hole", () => {
-    const host = makeHost({ host: "installed", dnsmasqLines: customLines })
-    const run = runHosts(
-      settingsPlay(),
-      [host],
-      {},
-      { env: { ANSIBLE_KEEP_REMOTE_FILES: "1" } },
-    )
-    const kept = path.join(host.dir, "task-files")
-    const given = fs
-      .readdirSync(kept, { recursive: true, encoding: "utf8" })
-      .map((file) => path.join(kept, file))
-      .filter((file) => fs.statSync(file).isFile())
-      .map((file) => fs.readFileSync(file, "utf8"))
-      .join("\n")
+  it.each([
+    ["as Pi-hole writes it", undefined],
+    ["with indented tables after the custom lines", "indented"],
+  ] as const)(
+    "gives no task the password hash and the second factor of a pihole.toml %s",
+    (_case, tomlByHand) => {
+      const host = makeHost({
+        host: "installed",
+        dnsmasqLines: customLines,
+        tomlByHand,
+      })
+      const run = runHosts(
+        settingsPlay(),
+        [host],
+        {},
+        { args: ["-vvv"], env: { ANSIBLE_KEEP_REMOTE_FILES: "1" } },
+      )
+      const kept = path.join(host.dir, "task-files")
+      const given = fs
+        .readdirSync(kept, { recursive: true, encoding: "utf8" })
+        .map((file) => path.join(kept, file))
+        .filter((file) => fs.statSync(file).isFile())
+        .map((file) => fs.readFileSync(file, "utf8"))
+        .join("\n")
 
-    expect(run.status).toBe(0)
-    expect(given).toContain(customLines[0])
-    storedSecrets.forEach((secret) => expect(given).not.toContain(secret))
+      expect(run.status).toBe(0)
+      expect(host.result().dnsmasqLines).toEqual([
+        ...customLines,
+        "all-servers",
+      ])
+      expect(given).toContain(customLines[0])
+      storedSecrets.forEach((secret) => {
+        expect(given).not.toContain(secret)
+        expect(run.output).not.toContain(secret)
+      })
+    },
+  )
+
+  // The answer to the review's question about custom DNS rules: keep them. Taking
+  // the unread lines for none would write a list without them.
+  it("changes nothing when it cannot read the custom lines", () => {
+    const result = runPlay({
+      host: "installed",
+      dnsmasqLines: customLines,
+      tomlByHand: "dotted",
+    })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain(
+      'the step "Parse the custom dnsmasq lines" failed',
+    )
+    expect(
+      result.calls.filter((c) => /^pihole-FTL --config \S+ ./.test(c)),
+    ).toEqual([])
   })
 
   it.each([
@@ -1333,13 +1409,15 @@ describe("a Pi-hole that lost any of its settings", () => {
 // The answer to the review's question about both Pi-holes changing at once:
 // deploy one at a time, and check DNS between them.
 describe("two Pi-holes", () => {
-  const deployBoth = (first: Partial<Options>, args: string[] = []) => {
-    const hosts = [first, {}].map((options, n) =>
+  const deployInTurn = (each: Partial<Options>[], args: string[] = []) => {
+    const hosts = each.map((options, n) =>
       makeHost({ host: "installed", ...options }, n),
     )
     const run = runHosts(wholePlay(), hosts, {}, { args })
     return { ...run, hosts: hosts.map((host) => host.result()) }
   }
+  const deployBoth = (first: Partial<Options>, args: string[] = []) =>
+    deployInTurn([first, {}], args)
 
   it("brings the settings of both back in one run", () => {
     const { status, output, hosts } = deployBoth({})
@@ -1370,6 +1448,24 @@ describe("two Pi-holes", () => {
       expect(hosts[1].calls).toEqual([])
     },
   )
+
+  // The review of this deploy: the custom lines stay, and one for a domain the
+  // check asks for does not show that DNS is broken.
+  it("goes on after a Pi-hole with a rule of its own for one of the check's domains", () => {
+    const { status, output, hosts } = deployInTurn([
+      { dnsWithoutUpstream: "cached", dnsWithoutUpstreamFor: "example.com" },
+      { dnsWithoutUpstream: "blocked", dnsWithoutUpstreamFor: "example.com" },
+      {
+        dnsWithoutUpstream: "authoritative",
+        dnsWithoutUpstreamFor: "iana.org",
+      },
+      {},
+    ])
+
+    expect(output).not.toMatch(/(failed|unreachable)=[1-9]/)
+    expect(status).toBe(0)
+    expect(hosts[3].settings["ntp.sync.active"]).toBe("false")
+  })
 
   // A dry run is for looking: it opens no session on a Pi-hole and changes none.
   it("reads the settings files and nothing else in a dry run", () => {
