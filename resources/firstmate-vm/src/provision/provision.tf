@@ -1,5 +1,5 @@
 # The firstmate VM on pve-next: Ubuntu 24.04 cloned from the shared cloud-image
-# template, 32 host-type vCPUs, ballooned memory, a thin 500 GiB disk, UEFI on
+# template, 32 host-type vCPUs, ballooned memory, a thin 1 TiB disk, UEFI on
 # q35, the guest agent and a cloud-init user. Terraform only defines the VM.
 # Everything that has to exist before it (the cloud-init snippet, the capacity
 # checks, the template) is pve-prepare.yml's job, and everything inside the guest
@@ -297,5 +297,11 @@ resource "proxmox_vm_qemu" "firstmate" {
     # The VM will hold the day-to-day work: a plan that wants to destroy or
     # replace it stops here. Remove this by hand, deliberately, to rebuild.
     prevent_destroy = true
+
+    # The size counts only when the VM is created; resize-disk.yml grows the disk of a VM that
+    # exists. The provider would act on a difference by itself: it grows the disk of a running
+    # VM without that play's checks, and for a declared size below the real one it detaches the
+    # disk and boots an empty new one, which the plan shows as a plain update.
+    ignore_changes = [disks[0].scsi[0].scsi0[0].disk[0].size]
   }
 }

@@ -2,11 +2,11 @@
 
 The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desktop, 32 vCPUs
 (CPU type `host`), up to 48 GiB of memory (ballooned down to 24 GiB under host pressure) and a
-500 GiB thin disk. It runs [Infinitary](https://getinfinitary.com/) and is where the day-to-day
+1 TiB thin disk. It runs [Infinitary](https://getinfinitary.com/) and is where the day-to-day
 development happens, so it carries the QEMU guest agent, an admin account from 1Password and the
 personal-profile devtools.
 
-**The VM is live.** An agent session must never run `provision`, `deploy` or `verify` against it. It runs
+**The VM is live.** An agent session must never run `provision`, `resize-disk`, `deploy` or `verify` against it. It runs
 `kernel-limits`, [`infinitary-computers`](#infinitary-computers-in-grafana) (see [AGENTS.md](AGENTS.md)) and
 [`tailscale-update`](#updating-tailscale-without-a-full-deploy) only after the captain's yes. What the code and tests could not check is listed in [Not verified](#not-verified).
 
@@ -34,10 +34,11 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 | `plan`                            | `terraform init` and `terraform plan` only.                                                                                                                           | No                |
 | `provision`                       | Terraform plan, then prepares the host, applies that plan and waits for the guest agent and SSH.                                                                      | Yes               |
 | `deploy`                          | Ansible over SSH as the admin user. Applies devtools and `kernel-limits` too; pass `--devtools=false` to skip it for one run.                                         | Yes               |
+| `resize-disk`                     | [Grows the disk](#growing-the-disk) of the VM that exists to the declared size, without a restart. Run once after that size changed; `provision` never does it.       | Yes               |
 | `kernel-limits`                   | Raises the guest's [inotify limit](#inotify-limit-for-container-tests) and nothing else. Restarts nothing, so it needs no safe window.                                | Yes               |
 | `infinitary-computers`            | Installs the [sender](#infinitary-computers-in-grafana) behind the computers dashboard and nothing else. Restarts nothing, so it needs no safe window.                | Yes               |
 | `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`.                                    | Probe file only   |
-| `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python and alert rule tests (the last need Docker). None of them touches a host. | Local only        |
+| `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python, Terraform and alert rule tests (the last need Docker). No host contact.   | Local only        |
 
 `test` runs the Python tests several at a time with [`tests/run_in_parallel.py`](tests/run_in_parallel.py),
 one per processor it may use unless `FIRSTMATE_VM_TEST_JOBS` sets how many. Most of them run a whole
@@ -89,12 +90,12 @@ defines the VM, Ansible sets up the guest.
 | CPU               | `host`, 1 socket x 32 cores, `units` 50                          | Every logical CPU on `pve-next`. Under contention k8s-main and windows-dev get twice firstmate's share; idle, it can use all 32.               |
 | Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                                           |
 | Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                                            |
-| System disk       | 500 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin      | Only used blocks count. `pve-prepare.yml` stops when the pool has less than 150 GiB free.                                                      |
+| System disk       | 1024 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin     | Proxmox's 1T, and only used blocks count. The size of a new VM; the VM that exists grows [in a step of its own](#growing-the-disk).            |
 | Network           | virtio on `vmbr0`, static address from cloud-init                | As k8s-main: `firstmate-vm/ip`, gateway `unifi/ip`.                                                                                            |
 | Display           | `virtio` VGA                                                     | A resizable Proxmox console.                                                                                                                   |
 | Start             | at node boot, order 5                                            | After k8s-main (3).                                                                                                                            |
 | Guard             | `prevent_destroy`                                                | A plan that would destroy the VM stops instead. Remove the line by hand, deliberately, to rebuild.                                             |
-| Backup            | in the nightly PBS job                                           | The job covers every guest but the CI machine (`apps/pve`), so it includes this VM. A 500 GiB VM with churny caches makes a heavy nightly job. |
+| Backup            | in the nightly PBS job                                           | The job covers every guest but the CI machine (`apps/pve`), so it includes this VM. A 1 TiB VM with churny caches makes a heavier nightly job. |
 
 ## Memory budget
 
@@ -1166,8 +1167,55 @@ when its current context is not `firstmate@home-ops` or its mode is not 0400, wh
 from the template or is not what plain `gcx` starts, and when `gcx api /api/org` does not read Grafana with
 the token from the Default keyring.
 
+## Growing the disk
+
+`diskGiB` in [`scripts/vm.ts`](scripts/vm.ts) declares the system disk: 1024 GiB since Dec 27, 2026, 500 GiB before.
+`provision` gives that size to a VM it creates. It never changes the disk of the VM that exists, and `plan` and
+`provision` say so when the two sizes differ. Growing that disk is a step of its own, run once after the declared size
+changed:
+
+```sh
+OP_VAULT=home-ops yarn nx run firstmate-vm:resize-disk
+```
+
+The VM that exists already has its 1024 GiB: it was grown on Dec 27, 2026 with the same three commands
+(`qm disk resize`, `growpart`, `resize2fs`) by hand, because its disk was about to run full. `resize-disk` has nothing
+to do on it until the declared size changes again.
+
+[`resize-disk.yml`](src/provision/resize-disk.yml) grows the Proxmox disk, then the root partition and its ext4
+filesystem through the QEMU guest agent. The VM keeps running with its data, and its last line says that no restart is
+needed. **It cannot be undone:** nothing makes a Proxmox disk smaller. A run that was cut short is finished by running
+it again, and a run after that changes nothing.
+
+It checks everything first, and stops with the reason and `Nothing was changed.` unless:
+
+- the host is `pve-next` and VM `30100` on it is the running `firstmate`, without a lock, whose guest calls itself
+  `firstmate` too;
+- `scsi0` is that VM's own volume on `local-lvm`, not larger than the declared size, and `/` in the guest is ext4 on
+  the last partition of that disk;
+- the newest finished backup on `pbs-nas` is at most 26 hours old, the filesystem has recorded no errors and `growpart`
+  can read the partition table;
+- the thin pool would keep 150 GiB free if this VM filled the whole new disk.
+
+**Room in the pool.** The disk is thin, so growing it takes no space by itself. On Dec 27, 2026 `local-lvm` had 923 of
+1710 GiB free, and would keep about 350 GiB if firstmate filled 1024 GiB. All guests' disks on the pool then add up to
+about 1770 GiB, 60 GiB more than it has: that runs out only if every guest fills its disk. `PVELocalLVMHigh` warns at
+80% long before, and `provision` stops when the pool has less than 150 GiB free.
+
+**Backups.** Backups made before stay as they are. Restoring one gives back the 500 GiB disk, and `resize-disk` grows
+it again. The first backup after the growth reads the whole disk once instead of only what changed, so it takes longer,
+but it stores only new data.
+
+**Never run `provision` from a checkout older than this section.** It declares 500 GiB and does not ignore the
+difference, so the provider would detach the grown disk and start the VM's next boot from an empty one. Update the
+clone first.
+
+After a later change of the declared size, `verify` fails its item for the size of the system disk until `resize-disk`
+has run.
+
 ## Resizing, rebuilding, removing
 
+- **Disk:** see [Growing the disk](#growing-the-disk).
 - **Memory or CPU:** change `scripts/vm.ts`, then `plan` and `provision`, then press **Reboot** on the VM
   in Proxmox. Terraform never restarts it, so the change stays pending until then. A restart from inside the VM
   does not apply it. On `pve-next`, `qm pending 30100` lists what waits, and `qm set 30100 --revert <setting>`
@@ -1211,10 +1259,12 @@ the token from the Default keyring.
 ## Not verified
 
 The VM is running. A full `deploy` ran on it on Dec 16 and Dec 17, 2026, and `verify` on Dec 16. The local tests
-cover the scripts (jest), the host preparation and the verify play against stand-in commands (Python),
-`ansible-playbook --syntax-check` and `terraform validate`. These have not run on the real host or guest, or
+cover the scripts (jest), the host preparation, `resize-disk` and the verify play against stand-in commands (Python),
+the Terraform against a mocked provider and `ansible-playbook --syntax-check`. These have not run on the real host or guest, or
 nobody has recorded seeing them there:
 
+- `resize-disk`: this VM was [grown by hand](#growing-the-disk) with the same three commands, so the playbook itself has
+  not run on it.
 - Whether the host really has one NUMA node and 32 threads (`lscpu`, `numactl -H`), and the free space in
   the thin pool. `pve-prepare.yml` checks the pool.
 - Tailscale: joining the real tailnet with the key on standard input, and the tunnel over the tailnet name.

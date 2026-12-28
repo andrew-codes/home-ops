@@ -40,7 +40,7 @@
     disk_storage: local-lvm
     memory_mib: 49152
     balloon_mib: 24576
-    disk_gib: 500
+    disk_gib: 1024
     host_reserve_mib: 8192
     pool_reserve_gib: 150
     # Proxmox keeps snippets in <storage path>/snippets and does not create the

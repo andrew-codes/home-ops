@@ -27,8 +27,9 @@ TESTS = pathlib.Path(__file__).resolve().parent
 APP = TESTS.parent
 
 # Seconds a unit takes on a hosted runner, read from a CI run: each class with a fixture builds its
-# Docker image once ("tests kept together" in a part's log), and each test_verify test runs the
-# whole verify playbook. A unit matching neither weighs DEFAULT_WEIGHT for each test it holds.
+# Docker image once ("tests kept together" in a part's log), each test_verify test runs the
+# whole verify playbook, and each test_resize_disk test runs the resize playbook for many hosts. A
+# unit matching neither weighs DEFAULT_WEIGHT for each test it holds.
 # A stale number only unbalances the parts; every unit still runs in exactly one.
 WEIGHTS = {
     "test_gcx.GcxTests": 203,
@@ -40,7 +41,7 @@ WEIGHTS = {
     "test_otel_collector.ProvisionedDashboardTests": 25,
     "test_otel_collector.PackageInstallInGuestTests": 25,
 }
-PREFIX_WEIGHTS = {"test_verify.": 20}
+PREFIX_WEIGHTS = {"test_verify.": 20, "test_resize_disk.": 40}
 DEFAULT_WEIGHT = 1
 # Names the invocation that runs the units of a single test.
 SINGLES = "the tests that share nothing"

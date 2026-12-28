@@ -1,0 +1,43 @@
+[
+  {
+    "scsi": [
+      {
+        "scsi0": [
+          {
+            "cdrom": [],
+            "cloudinit": [],
+            "disk": [
+              {
+                "asyncio": null,
+                "backup": true,
+                "cache": null,
+                "discard": true,
+                "emulatessd": null,
+                "format": "raw",
+                "iops_r_burst": 0,
+                "iops_r_burst_length": 0,
+                "iops_r_concurrent": 0,
+                "iops_wr_burst": 0,
+                "iops_wr_burst_length": 0,
+                "iops_wr_concurrent": 0,
+                "iothread": null,
+                "mbps_r_burst": 0,
+                "mbps_r_concurrent": 0,
+                "mbps_wr_burst": 0,
+                "mbps_wr_concurrent": 0,
+                "readonly": null,
+                "replicate": null,
+                "serial": null,
+                "size": "500G",
+                "storage": "local-lvm",
+                "wwn": null
+              }
+            ],
+            "ignore": null,
+            "passthrough": []
+          }
+        ]
+      }
+    ]
+  }
+]

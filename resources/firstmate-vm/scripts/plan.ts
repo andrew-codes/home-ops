@@ -3,9 +3,10 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import path from "path"
-import { droppedPlanReason, logPlan } from "./plan-summary"
+import { diskSizeNote, droppedPlanReason, logPlan } from "./plan-summary"
 import { assertOwnState } from "./state"
 import { loadProvisionSettings, terraformVars } from "./settings"
+import { diskGiB } from "./vm"
 
 const provisionDir = path.join(__dirname, "..", "src", "provision")
 const terraformDataDir = path.join(__dirname, "..", ".terraform")
@@ -27,6 +28,8 @@ const run = async (
     terraformDataDir,
   )
   logPlan(result)
+  const diskNote = diskSizeNote(result, diskGiB)
+  if (diskNote) logger.warn(diskNote)
   const dropped = droppedPlanReason(result)
   if (dropped) {
     logger.warn(

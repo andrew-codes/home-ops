@@ -7,6 +7,7 @@ import { ansibleKeyList } from "@ha/ssh-public-keys"
 import path from "path"
 import {
   destructiveAddresses,
+  diskSizeNote,
   droppedPlanReason,
   logPlan,
 } from "./plan-summary"
@@ -70,6 +71,8 @@ const run = async (
   const vars = terraformVars(settings)
   const result = await terraform.plan(vars, provisionDir, terraformDataDir)
   logPlan(result)
+  const diskNote = diskSizeNote(result, diskGiB)
+  if (diskNote) logger.warn(diskNote)
   const destructive = destructiveAddresses(result)
   if (destructive.length > 0) {
     throw new Error(
