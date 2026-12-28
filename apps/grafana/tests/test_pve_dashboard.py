@@ -1,4 +1,4 @@
-"""Runs the Proxmox VE host dashboard's Node list, Host metrics age and NVMe timer age queries in
+"""Runs the queries of the Proxmox VE host dashboard's Node list and of its per-node tables in
 VictoriaMetrics. Needs docker."""
 
 import concurrent.futures
@@ -75,6 +75,20 @@ CASES_PER_STORE = 2500
 # one shorter than a day and one longer. A store keeps an index for every month its readings span,
 # and three nodes at every range spanned 47 years and took 5 GiB.
 HOST_AGE_RANGES = {RANGE: NODES, 3600: NODES[:2], 7 * DAY: NODES[:2]}
+# The tiles that show one current value for each node, with the seconds each keeps a node after its last reading.
+CURRENT_VALUE_TILES = {"CPU usage": 300, "Memory used": 300, "Guest disk": 300, "local-lvm used": 300, "Trim age": 30 * DAY}
+# Eight nodes for those tiles, two in each state: when the node last sent a reading, beside the seconds a tile keeps
+# it, and the CPU, memory and local-lvm use it sent, in percent. The first two are what production's two nodes sent.
+CURRENT_VALUES = {
+    "pve-next": ("reporting", 50.0, 80.0, 51.2),
+    "second-node": ("reporting", 1.8, 14.7, 1.0),
+    "third-node": ("silent, still kept", 72.5, 91.3, 81.6),
+    "fourth-node": ("silent, still kept", 0.0, 9.1, 0.0),
+    "fifth-node": ("silent, dropped", 95.2, 44.0, 92.4),
+    "sixth-node": ("silent, dropped", 21.4, 62.7, 37.9),
+    "seventh-node": ("never sent one", 0.0, 0.0, 0.0),
+    "eighth-node": ("never sent one", 0.0, 0.0, 0.0),
+}
 
 
 def dashboard():
@@ -255,6 +269,82 @@ class HostMetricsAge(unittest.TestCase):
         grafana = Grafana(store, dashboard())
         self.assertEqual(sorted(grafana.picked(reading)), [reporting, later])
         self.assertEqual(shown_rows(panel("Host metrics age"), grafana, reading), {reporting: 10.0, later: NONE})
+
+
+def silence(state, tile):
+    """Seconds from the last reading of a node in this state to the reading of the tile, or None."""
+    kept = CURRENT_VALUE_TILES[tile]
+    return {"reporting": 10, "silent, still kept": kept - 10, "silent, dropped": kept + 10, "never sent one": None}[state]
+
+
+def current_values(node, reading):
+    """What the tiles that keep this node at reading must show for it, and the lines it sent before reading: the last
+    minute of the metric stream, every 10 seconds, and the pushes of its last two clean trims, a week apart.
+    Only the last reading and the last trim carry the values above. The earlier ones are lower for some nodes and
+    higher for others, so that the average, the highest or the lowest of a tile's window is not its value."""
+    state, *percents = CURRENT_VALUES[node]
+    if state == "never sent one":
+        return {}, []
+    cpu, memory, lvm = percents
+    last, trimmed = reading - silence(state, "CPU usage"), reading - silence(state, "Trim age")
+    lines = [f"{series} {value} {last * 1000}" for series, value in host_stream(node, *percents).items()]
+    for series, value in host_stream(node, *((100 - percent) / 2 for percent in percents)).items():
+        lines += [f"{series} {value} {sent * 1000}" for sent in range(last - 60, last, 10)]
+    lines += [f'pve_trim_last_success_timestamp_seconds{{host="{node}"}} {trim} {trim * 1000}' for trim in (trimmed - 7 * DAY, trimmed)]
+    if state == "silent, dropped":
+        return {}, lines
+    return {"CPU usage": cpu, "Memory used": memory, "Guest disk": lvm, "local-lvm used": lvm, "Trim age": round((reading - trimmed) / DAY, 6)}, lines
+
+
+def host_stream(node, cpu, memory, lvm):
+    """The series of one reading of the metric stream, for these percents of CPU, memory and local-lvm use."""
+    host, storage = f'object="nodes",host="{node}"', f'object="storages",nodename="{node}"'
+    total, pool = 132607143936, 1836111101952
+    return {
+        f"cpustat_cpu{{{host}}}": cpu / 100,
+        f"memory_memtotal{{{host}}}": total,
+        f"memory_memavailable{{{host}}}": total * (1 - memory / 100),
+        f'system_used{{{storage},host="local-lvm",type="lvmthin"}}': pool * lvm / 100,
+        f'system_total{{{storage},host="local-lvm",type="lvmthin"}}': pool,
+        # Another storage of the node, which none of these tiles is about.
+        f'system_used{{{storage},host="local",type="dir"}}': 23198197145,
+        f'system_total{{{storage},host="local",type="dir"}}': 100861726720,
+    }
+
+
+def table_rows(panel, grafana, reading, picked):
+    """The rows of a table panel, sorted: each row's columns by the names the table gives them, and its value."""
+    (target,) = panel["targets"]
+    (columns,) = [t["options"] for t in panel["transformations"] if t["id"] == "organize"]
+    return sorted((sorted((columns["renameByName"].get(label, label), text) for label, text in labels.items()
+                          if not columns["excludeByName"].get(label)), round(value, 6))
+                  for labels, value in grafana.instant(target["expr"], reading, picked))
+
+
+class CurrentValueTiles(unittest.TestCase):
+    def test_each_picked_node_with_a_value_has_one_row_of_its_name_and_value(self):
+        """The ask: these tiles name every node beside its value with four or more nodes picked. For every choice
+        of one to eight of the nodes above, each tile has exactly one row for each picked node with a reading in
+        the tile's window, with that node's own last value, and no other row. A row has no column beside Node and the
+        value, because a table shows every label of its query as a column, which takes the room the name needs."""
+        store = Store(self.addCleanup)
+        # Later than FIRST_READING: a trim more than 15 days before that falls below 2^31 milliseconds.
+        reading = FIRST_READING + CURRENT_VALUE_TILES["Trim age"]
+        sent = {node: current_values(node, reading) for node in CURRENT_VALUES}
+        store.push([line for _, lines in sent.values() for line in lines])
+        grafana = Grafana(store, dashboard())
+        tiles = {title: panel(title) for title in CURRENT_VALUE_TILES}
+        cases = [(title, picked) for title in tiles for count in range(1, len(sent) + 1)
+                 for picked in itertools.combinations(sent, count)]
+        with concurrent.futures.ThreadPoolExecutor(8) as threads:
+            results = list(threads.map(lambda case: table_rows(tiles[case[0]], grafana, reading, case[1]), cases))
+        wrong = []
+        for (title, picked), got in zip(cases, results):
+            expected = sorted(([("Node", node)], sent[node][0][title]) for node in picked if title in sent[node][0])
+            if got != expected:
+                wrong.append(f"{title} with {', '.join(picked)}: expected {expected}, got {got}")
+        if wrong:
+            self.fail(f"{len(wrong)} of {len(cases)} cases differ:\n" + "\n".join(wrong[:10]))
 
 
 class NVMeTimerAge(unittest.TestCase):

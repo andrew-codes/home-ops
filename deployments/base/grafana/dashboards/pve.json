@@ -81,7 +81,7 @@
       "panels": []
     },
     {
-      "type": "stat",
+      "type": "table",
       "title": "CPU usage",
       "id": 2,
       "datasource": {
@@ -89,7 +89,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 0,
         "y": 1
@@ -101,60 +101,142 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * last_over_time(cpustat_cpu{object=\"nodes\",host=~\"$node\"}[5m])",
-          "legendFormat": "{{host}}",
+          "expr": "100 * max by (host) (last_over_time(cpustat_cpu{object=\"nodes\",host=~\"$node\"}[5m]))",
           "refId": "A",
           "instant": true,
-          "range": false
+          "range": false,
+          "format": "table"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percent",
           "noValue": "No data",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "minWidth": 60,
+            "wrapText": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
               {
-                "color": "green",
-                "value": null
+                "id": "custom.inspect",
+                "value": true
               },
               {
-                "color": "orange",
-                "value": 70
-              },
-              {
-                "color": "red",
-                "value": 90
+                "id": "filterable",
+                "value": false
               }
             ]
           },
-          "mappings": [],
-          "min": 0,
-          "max": 100,
-          "decimals": 0
-        },
-        "overrides": []
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CPU"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 52
+              },
+              {
+                "id": "custom.wrapText",
+                "value": false
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 70
+                    },
+                    {
+                      "color": "red",
+                      "value": 90
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "textMode": "auto",
-        "orientation": "auto"
+        "showHeader": false,
+        "cellHeight": "sm"
       },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "host": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "host": "Node",
+              "Value": "CPU"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Node",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ],
       "description": "Share of all CPU threads of the host in use (cpustat_cpu from the Proxmox metric stream)."
     },
     {
-      "type": "stat",
+      "type": "table",
       "title": "Memory used",
       "id": 3,
       "datasource": {
@@ -162,7 +244,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 4,
         "y": 1
@@ -174,60 +256,142 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * (1 - last_over_time(memory_memavailable{object=\"nodes\",host=~\"$node\"}[5m]) / last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[5m]))",
-          "legendFormat": "{{host}}",
+          "expr": "100 * max by (host) (1 - last_over_time(memory_memavailable{object=\"nodes\",host=~\"$node\"}[5m]) / last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[5m]))",
           "refId": "A",
           "instant": true,
-          "range": false
+          "range": false,
+          "format": "table"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percent",
           "noValue": "No data",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "minWidth": 60,
+            "wrapText": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
               {
-                "color": "green",
-                "value": null
+                "id": "custom.inspect",
+                "value": true
               },
               {
-                "color": "orange",
-                "value": 90
-              },
-              {
-                "color": "red",
-                "value": 97
+                "id": "filterable",
+                "value": false
               }
             ]
           },
-          "mappings": [],
-          "min": 0,
-          "max": 100,
-          "decimals": 0
-        },
-        "overrides": []
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Used"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 52
+              },
+              {
+                "id": "custom.wrapText",
+                "value": false
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 90
+                    },
+                    {
+                      "color": "red",
+                      "value": 97
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "textMode": "auto",
-        "orientation": "auto"
+        "showHeader": false,
+        "cellHeight": "sm"
       },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "host": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "host": "Node",
+              "Value": "Used"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Node",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ],
       "description": "Host memory that is not available to new work: 1 - memory_memavailable / memory_memtotal. The PVEMemoryHigh alert fires above 97% for 30 minutes; the host sits near 80-95% because its guests use most of the memory."
     },
     {
-      "type": "stat",
+      "type": "table",
       "title": "Guest disk",
       "id": 4,
       "datasource": {
@@ -235,7 +399,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 8,
         "y": 1
@@ -247,56 +411,138 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m])",
-          "legendFormat": "{{nodename}}",
+          "expr": "100 * max by (nodename) (last_over_time(system_used{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]))",
           "refId": "A",
           "instant": true,
-          "range": false
+          "range": false,
+          "format": "table"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percent",
           "noValue": "No data",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "minWidth": 60,
+            "wrapText": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
               {
-                "color": "green",
-                "value": null
+                "id": "custom.inspect",
+                "value": true
               },
               {
-                "color": "orange",
-                "value": 80
-              },
-              {
-                "color": "red",
-                "value": 90
+                "id": "filterable",
+                "value": false
               }
             ]
           },
-          "mappings": [],
-          "min": 0,
-          "max": 100,
-          "decimals": 0
-        },
-        "overrides": []
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Used"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 52
+              },
+              {
+                "id": "custom.wrapText",
+                "value": false
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 80
+                    },
+                    {
+                      "color": "red",
+                      "value": 90
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "textMode": "auto",
-        "orientation": "auto"
+        "showHeader": false,
+        "cellHeight": "sm"
       },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "nodename": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "nodename": "Node",
+              "Value": "Used"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Node",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ],
       "description": "Share of the local-lvm thin pool in use, the storage where every guest disk lives. PVELocalLVMHigh warns above 80% and PVELocalLVMCritical above 90%."
     },
     {
@@ -308,7 +554,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 12,
         "y": 1
@@ -381,7 +627,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 16,
         "y": 1
@@ -453,7 +699,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 20,
         "y": 1
@@ -519,7 +765,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 5
+        "y": 7
       },
       "targets": [
         {
@@ -603,7 +849,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 15
+        "y": 17
       },
       "panels": []
     },
@@ -619,7 +865,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 16
+        "y": 18
       },
       "targets": [
         {
@@ -709,7 +955,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 16
+        "y": 18
       },
       "targets": [
         {
@@ -809,7 +1055,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 26
+        "y": 28
       },
       "targets": [
         {
@@ -920,7 +1166,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 26
+        "y": 28
       },
       "targets": [
         {
@@ -1006,7 +1252,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 36
+        "y": 38
       },
       "panels": []
     },
@@ -1022,7 +1268,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 37
+        "y": 39
       },
       "targets": [
         {
@@ -1269,7 +1515,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 46
+        "y": 48
       },
       "targets": [
         {
@@ -1347,7 +1593,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 46
+        "y": 48
       },
       "targets": [
         {
@@ -1426,7 +1672,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 56
+        "y": 58
       },
       "targets": [
         {
@@ -1515,7 +1761,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 56
+        "y": 58
       },
       "targets": [
         {
@@ -1601,7 +1847,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 66
+        "y": 68
       },
       "panels": []
     },
@@ -1617,7 +1863,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 67
+        "y": 69
       },
       "targets": [
         {
@@ -1704,7 +1950,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 67
+        "y": 69
       },
       "targets": [
         {
@@ -1790,10 +2036,10 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 0,
-        "y": 77
+        "y": 79
       },
       "targets": [
         {
@@ -1849,7 +2095,7 @@
       "description": "Storages Proxmox reports as inactive, such as an unreachable NAS share."
     },
     {
-      "type": "stat",
+      "type": "table",
       "title": "local-lvm used",
       "id": 24,
       "datasource": {
@@ -1857,10 +2103,10 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 4,
-        "y": 77
+        "y": 79
       },
       "targets": [
         {
@@ -1869,56 +2115,138 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "100 * last_over_time(system_used{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m])",
-          "legendFormat": "{{nodename}}",
+          "expr": "100 * max by (nodename) (last_over_time(system_used{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]) / last_over_time(system_total{object=\"storages\",nodename=~\"$node\",host=\"local-lvm\"}[5m]))",
           "refId": "A",
           "instant": true,
-          "range": false
+          "range": false,
+          "format": "table"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percent",
           "noValue": "No data",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "minWidth": 60,
+            "wrapText": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
               {
-                "color": "green",
-                "value": null
+                "id": "custom.inspect",
+                "value": true
               },
               {
-                "color": "orange",
-                "value": 80
-              },
-              {
-                "color": "red",
-                "value": 90
+                "id": "filterable",
+                "value": false
               }
             ]
           },
-          "mappings": [],
-          "min": 0,
-          "max": 100,
-          "decimals": 0
-        },
-        "overrides": []
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Used"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 52
+              },
+              {
+                "id": "custom.wrapText",
+                "value": false
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 80
+                    },
+                    {
+                      "color": "red",
+                      "value": 90
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "textMode": "auto",
-        "orientation": "auto"
+        "showHeader": false,
+        "cellHeight": "sm"
       },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "nodename": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "nodename": "Node",
+              "Value": "Used"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Node",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ],
       "description": "The local-lvm thin pool, as on the overview."
     },
     {
@@ -1930,7 +2258,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 81
+        "y": 85
       },
       "panels": []
     },
@@ -1946,7 +2274,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 82
+        "y": 86
       },
       "targets": [
         {
@@ -2032,7 +2360,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 82
+        "y": 86
       },
       "targets": [
         {
@@ -2121,7 +2449,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 92
+        "y": 96
       },
       "targets": [
         {
@@ -2200,7 +2528,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 92
+        "y": 96
       },
       "targets": [
         {
@@ -2290,7 +2618,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 102
+        "y": 106
       },
       "targets": [
         {
@@ -2386,7 +2714,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 102
+        "y": 106
       },
       "targets": [
         {
@@ -2461,7 +2789,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 112
+        "y": 116
       },
       "panels": []
     },
@@ -2477,7 +2805,7 @@
         "h": 6,
         "w": 4,
         "x": 0,
-        "y": 113
+        "y": 117
       },
       "targets": [
         {
@@ -2643,7 +2971,7 @@
         "h": 6,
         "w": 4,
         "x": 4,
-        "y": 113
+        "y": 117
       },
       "targets": [
         {
@@ -2809,7 +3137,7 @@
         "h": 6,
         "w": 4,
         "x": 8,
-        "y": 113
+        "y": 117
       },
       "targets": [
         {
@@ -2869,7 +3197,7 @@
       "description": "Not filtered by the Node picker: these series come from node_exporter in the tailscale and pihole-1 containers, which read the sensors and drive of the host they run on (pve-next while they run there), so the panel follows the containers, not the picked node. Containers whose node_exporter reads the host's own sensors and drive (tailscale and pihole-1). One is enough for the temperature and drive panels; zero empties them."
     },
     {
-      "type": "stat",
+      "type": "table",
       "title": "Trim age",
       "id": 36,
       "datasource": {
@@ -2880,7 +3208,7 @@
         "h": 6,
         "w": 4,
         "x": 12,
-        "y": 113
+        "y": 117
       },
       "targets": [
         {
@@ -2889,53 +3217,138 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max by (host) (last_over_time(pve_trim_last_success_timestamp_seconds{host=~\"$node\"}[30d]))",
-          "legendFormat": "{{host}}",
+          "expr": "(time() - max by (host) (last_over_time(pve_trim_last_success_timestamp_seconds{host=~\"$node\"}[30d]))) / 86400",
           "refId": "A",
           "instant": true,
-          "range": false
+          "range": false,
+          "format": "table"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
           "noValue": "No data",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "minWidth": 60,
+            "wrapText": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
               {
-                "color": "green",
-                "value": null
+                "id": "custom.inspect",
+                "value": true
               },
               {
-                "color": "orange",
-                "value": 604800
-              },
-              {
-                "color": "red",
-                "value": 864000
+                "id": "filterable",
+                "value": false
               }
             ]
           },
-          "mappings": []
-        },
-        "overrides": []
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix:d"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 52
+              },
+              {
+                "id": "custom.wrapText",
+                "value": false
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 7
+                    },
+                    {
+                      "color": "red",
+                      "value": 10
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "textMode": "auto",
-        "orientation": "auto"
+        "showHeader": false,
+        "cellHeight": "sm"
       },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "host": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "host": "Node",
+              "Value": "Age"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Node",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ],
       "description": "Time since the weekly container trim last finished cleanly. PVETrimStale fires after 10 days."
     },
     {
@@ -2950,7 +3363,7 @@
         "h": 6,
         "w": 4,
         "x": 16,
-        "y": 113
+        "y": 117
       },
       "targets": [
         {
@@ -3013,7 +3426,7 @@
         "h": 6,
         "w": 4,
         "x": 20,
-        "y": 113
+        "y": 117
       },
       "targets": [
         {
