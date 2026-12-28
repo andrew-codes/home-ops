@@ -1,5 +1,5 @@
-"""Runs the Proxmox VE host dashboard's Node list and NVMe timer age queries in VictoriaMetrics.
-Needs docker."""
+"""Runs the Proxmox VE host dashboard's Node list, Host metrics age and NVMe timer age queries in
+VictoriaMetrics. Needs docker."""
 
 import concurrent.futures
 import itertools
@@ -59,7 +59,8 @@ NODES = ("pve-next", "second-node", "third-node")
 # day of the range at every reading time, and inside what the queries look back over.
 UNPICKED = "unpicked-node"
 UNPICKED_AGE = 47 * 3600 + 1800
-# What a picked node with no heartbeat in the last 7 days shows.
+# What a picked node shows with nothing to take its age from: no heartbeat in the last 7 days on
+# NVMe timer age, no reading in the range or the day before it on Host metrics age.
 NONE = "none"
 # The pushes of a case start an hour before its oldest last push, so each case is read
 # 7 days and 2 hours after the one before: no reading sees the pushes of another case,
@@ -70,6 +71,9 @@ NONE = "none"
 CASE_EVERY = KEPT_FOR + 2 * 3600
 FIRST_READING = 40 * DAY + 3600
 CASES_PER_STORE = 2500
+# The dashboard ranges Host metrics age is read at: shorter than a day, the dashboard's default
+# and longer than a day.
+HOST_AGE_RANGES = (3600, RANGE, 7 * DAY)
 
 
 def dashboard():
@@ -123,16 +127,16 @@ class Store(VictoriaMetrics):
 
 
 class Grafana:
-    """What Grafana sends for the dashboard at its default range with All picked: the Node
-    picker's values from its label_values query over the range, kept by its regex and
-    joined as a regex, and $__range in seconds."""
+    """What Grafana sends for the dashboard with All picked, at its default range or one of
+    seconds: the Node picker's values from its label_values query over the range, kept by its
+    regex and joined as a regex, and $__range in seconds."""
 
-    def __init__(self, store, board):
+    def __init__(self, store, board, seconds=None):
         (self.node,) = [v for v in board["templating"]["list"] if v["name"] == "node"]
         self.match, self.label = re.fullmatch(r"label_values\((.+), (\w+)\)", self.node["query"]["query"]).groups()
         # Grafana filters nothing when a variable has no regex.
         self.keep = re.compile(self.node["regex"].strip("/") or ".*")
-        self.range = int(re.fullmatch(r"now-(\d+)h", board["time"]["from"])[1]) * 3600
+        self.range = seconds or int(re.fullmatch(r"now-(\d+)h", board["time"]["from"])[1]) * 3600
         assert board["time"]["to"] == "now"
         self.store = store
 
@@ -147,6 +151,16 @@ class Grafana:
         result = self.store.get("/api/v1/query", query=expr, time=reading)
         return [(series["metric"], float(series["value"][1])) for series in result]
 
+    def tiles(self, panel, reading):
+        """What each node's tile of the panel shows at reading, by the tile's name. A list when a
+        name shows twice, which would be two tiles for one node."""
+        picked = self.picked(reading)
+        tiles = [(re.sub(r"\{\{(\w+)\}\}", lambda name: labels.get(name[1], ""), target["legendFormat"]),
+                  mapped_text(panel, target["refId"], value))
+                 for target in panel["targets"]
+                 for labels, value in self.instant(target["expr"], reading, picked)]
+        return dict(tiles) if len({name for name, _ in tiles}) == len(tiles) else tiles
+
 
 class NodeList(unittest.TestCase):
     def test_the_node_list_offers_every_host_that_reports(self):
@@ -155,6 +169,72 @@ class NodeList(unittest.TestCase):
         reading = FIRST_READING
         store.push([HOST_SERIES % (node, (reading - 10) * 1000) for node in ("pve-next", "pve")])
         self.assertEqual(sorted(Grafana(store, dashboard()).picked(reading)), ["pve", "pve-next"])
+
+
+def picker_days(reading, seconds):
+    """The first moment the Node picker looks at, and the first after it, for a dashboard range of
+    seconds that ends at reading."""
+    return (reading - seconds) // DAY * DAY, (reading // DAY + 1) * DAY
+
+
+def host_histories(reading, seconds):
+    """The last reading of each minute of host readings a node sent, by what the node did, for a
+    dashboard range of seconds that ends at reading. The Node picker lists a node with a reading
+    from the first moment of the UTC day the range starts to the last of the day it ends."""
+    first_day, day_after = picker_days(reading, seconds)
+    after = reading + 30 * 60
+    return {
+        "reporting": [reading - 10],
+        "reporting on past the range": [reading - 5, reading + 55],
+        "silent 61 minutes": [reading - 3660],
+        "silent since the range starts": [reading - seconds],
+        "silent since the first minute the Node picker looks at": [first_day + 60],
+        "silent since just before the Node picker looks": [first_day - 10],
+        "silent since just before the Node picker looks, back after the range": [first_day - 10, after],
+        "silent since two days before the range, back after it": [reading - seconds - 2 * DAY, after],
+        "first reading after the range": [after],
+        "first reading on the day after the Node picker looks": [day_after + 600],
+    }
+
+
+class HostMetricsAge(unittest.TestCase):
+    def test_each_picked_node_shows_its_own_silence_whatever_the_others_do(self):
+        """A node whose host metrics stopped more than an hour ago dropped off this panel while
+        another node kept reporting. Every combination of the histories above for three nodes, at
+        each range, with at least one node picked: each node in the Node picker shows exactly one
+        tile, the seconds since its own last reading, or none when it sent none in the range or
+        the 24 hours before it, and no other node shows."""
+        host_age = panel("Host metrics age")
+        store = Store(self.addCleanup)
+        lines, cases, reading = [], [], FIRST_READING
+        for seconds in HOST_AGE_RANGES:
+            # The queries look from a day before the range to a day after it, and a case's own
+            # readings start two days before its range. Three days between the ranges of two cases
+            # keep each out of the other's reach, and the two hours move the hour of the day.
+            apart = seconds + 3 * DAY + 2 * 3600
+            for names in itertools.product(host_histories(reading, seconds), repeat=len(NODES)):
+                reading += apart
+                histories = host_histories(reading, seconds)
+                case = {node: histories[name] for node, name in zip(NODES, names)}
+                for node, runs in case.items():
+                    lines += [HOST_SERIES % (node, sent * 1000) for last in runs for sent in range(last - 60, last + 1, 10)]
+                first_day, day_after = picker_days(reading, seconds)
+                expected = {}
+                for node, runs in case.items():
+                    if any(first_day <= last < day_after for last in runs):
+                        ages = [reading - last for last in runs if 0 <= reading - last < seconds + DAY]
+                        expected[node] = float(min(ages)) if ages else NONE
+                if expected:
+                    cases.append((seconds, reading, dict(zip(NODES, names)), expected))
+        store.push(lines)
+        board = dashboard()
+        grafanas = {seconds: Grafana(store, board, seconds) for seconds in HOST_AGE_RANGES}
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(lambda case: grafanas[case[0]].tiles(host_age, case[1]), cases))
+        wrong = [f"range {seconds} s, {names}: expected {expected}, got {got}"
+                 for (seconds, _, names, expected), got in zip(cases, results) if got != expected]
+        if wrong:
+            self.fail(f"{len(wrong)} of {len(cases)} cases differ:\n" + "\n".join(wrong[:10]))
 
 
 class NVMeTimerAge(unittest.TestCase):
@@ -215,17 +295,8 @@ class NVMeTimerAge(unittest.TestCase):
                         lines.append(f'{HEARTBEAT}{{host="{node}"}} {pushed} {pushed * 1000}')
         store.push(lines)
 
-        def shown(reading):
-            picked = grafana.picked(reading)
-            tiles = [(re.sub(r"\{\{(\w+)\}\}", lambda name: labels.get(name[1], ""), target["legendFormat"]),
-                      mapped_text(timer_age, target["refId"], value))
-                     for target in timer_age["targets"]
-                     for labels, value in grafana.instant(target["expr"], reading, picked)]
-            # A name shown twice would be two tiles for one node.
-            return dict(tiles) if len({name for name, _ in tiles}) == len(tiles) else tiles
-
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            results = list(pool.map(shown, [reading for _, reading in cases]))
+            results = list(pool.map(lambda case: grafana.tiles(timer_age, case[1]), cases))
         return len(cases), [f"{case}: expected {expected_tiles(case, reading)}, got {got}"
                             for (case, reading), got in zip(cases, results) if got != expected_tiles(case, reading)]
 

@@ -2486,9 +2486,21 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1h])",
+          "expr": "time() - max by (host) (tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[$__range]) or tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d] offset $__range))",
           "legendFormat": "{{host}}",
           "refId": "A",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "group by (host) (last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d] offset -1d)) unless on (host) (last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[$__range]) or last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d] offset $__range))",
+          "legendFormat": "{{host}}",
+          "refId": "B",
           "instant": true,
           "range": false
         }
@@ -2519,7 +2531,31 @@
           },
           "mappings": []
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "none",
+                        "color": "red",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "reduceOptions": {
@@ -2533,7 +2569,7 @@
         "textMode": "auto",
         "orientation": "auto"
       },
-      "description": "Time since the Proxmox metric stream last delivered a host reading, from the sample's own timestamp. It sends every 10 seconds; PVEHostMetricsMissing fires after 10 minutes of silence."
+      "description": "Time since the Proxmox metric stream last delivered a host reading of each picked node, from the sample's own timestamp. It sends every 10 seconds. A picked node that stopped sending keeps its own age here for as long as the Node list offers it. Only a past time range can show \"none\" in red: the node sent no reading in the range or in the 24 hours before it, only after it on the UTC day it ends. After 10 minutes of silence PVEHostMetricsMissing fires for pve-next, and PVEExpectedNodeMetricsMissing for a node named in the private pve-expected-nodes list."
     },
     {
       "type": "stat",
