@@ -28,6 +28,13 @@ STAND_IN_KUBECTL = STORE / "kubectl"
 TOKEN = "ops_eyJzaWduSW5BZGRyZXNzIjoic3RhbmQtaW4uMXBhc3N3b3JkLmNvbSJ9"
 # Noon on December 28, 2026 in New York, well clear of the nightly update.
 NOON = 1798477200
+# What time.time() reads in every Python the run starts, the launcher and its `--run` among them.
+CLOCK = VAULT / "clock"
+SITE = Path("/etc/python3.11/sitecustomize.py")
+STAND_IN_CLOCK = """import os, time
+if os.path.exists("/fixture/vault/clock"):
+    time.time = lambda: float(open("/fixture/vault/clock").read())
+"""
 RATE_LIMIT = ("[ERROR] 2026/12/27 10:00:00 could not read secret: (429) Too Many Requests. Your client has been "
               "rate-limited.\n")
 
@@ -163,7 +170,7 @@ left = None
 if behaviour.get("leave_running"):
     left = subprocess.Popen(["sleep", "300"]).pid
 found = {name: shutil.which(name) for name in ("ansible-galaxy", "ansible-playbook", "kubectl", "sshpass")}
-record(reads=reads, listed=listed, files=files, left=left, found=found, parent=os.getppid())
+record(reads=reads, listed=listed, files=files, left=left, found=found, pid=os.getpid(), parent=os.getppid())
 if behaviour.get("flood"):
     # The password, then enough output that the launcher's limit falls in the middle of it.
     password = reads["op://home-ops/unifi/password"]
@@ -197,17 +204,40 @@ with open("/fixture/vault/keygen.log", "a") as log:
 os.execv("/usr/bin/ssh-keygen.real", ["ssh-keygen"] + sys.argv[1:])
 '''
 
+# Moves the clock on while the job's keys load, as a slow preparation would.
+SSH_ADD = r'''#!/usr/bin/python3 -I
+import json, os, sys
+later = json.load(open("/fixture/vault/behaviour.json")).get("prepared_at")
+if sys.argv[1:] == ["-"] and later:
+    open("/fixture/vault/clock", "w").write(str(later))
+os.execv("/usr/bin/ssh-add.real", ["ssh-add"] + sys.argv[1:])
+'''
 
-def never_on_firstmate(job):
-    """The classes of job that never run on firstmate. A job of a project that can change one of them is only let
-    through as a read."""
-    if "target" not in job:
-        return job["changes"]
-    project, target = job["target"].split(":", 1)
-    if "restore" in target or "delete" in target:
-        return True
-    guarded = ("pve", "firstmate-vm", "unifi", "truenas", "backups", "pbs")
-    return project in guarded and (job["changes"] or not target.endswith(("probe", "plan", "verify")))
+
+# HOO-1147: "Mark each list entry that may run on firstmate. A test refuses the classes that never run there:
+# pve-next and settings both Proxmox nodes share, firstmate's own machine, router and switch changes, TrueNAS
+# deploys and upgrades, deleting or restoring backups." What a job does is in what it runs, not in what its entry
+# says of itself, so these are the routes read and found to be of none of those classes. A new or changed route
+# belongs here only once it has been read too.
+ROUTE = ("changes", "target", "command", "args", "input")
+CI_ADDRESSES = {"pattern": r"(?:\d{1,3}\.){3}\d{1,3}(,(?:\d{1,3}\.){3}\d{1,3}){0,3}", "env": "CI_MACBOOK_IPS"}
+REVIEWED_FOR_FIRSTMATE = {
+    "pihole:phone-status": {"changes": False, "target": "pihole:phone-status"},
+    "unifi:probe": {"changes": False, "target": "unifi:probe"},
+    "unifi:storage-plan": {"changes": False, "target": "unifi:storage-plan"},
+    "unifi:storage-verify": {"changes": False, "target": "unifi:storage-verify"},
+    "unifi:ci-probe": {"changes": False, "target": "unifi:ci-probe"},
+    "unifi:ci-plan": {"changes": False, "target": "unifi:ci-plan", "input": CI_ADDRESSES},
+    "unifi:ci-verify": {"changes": False, "target": "unifi:ci-verify", "input": CI_ADDRESSES},
+    "stream-token:check": {"changes": False, "command": ["bash", "scripts/bin/with-stream-token.sh", "--check"]},
+    "cluster:status": {"changes": False, "command": ["bash", "scripts/bin/home-ops-cluster-status.sh"]},
+}
+
+
+def never_on_firstmate(listing):
+    """The jobs of the list that are marked for firstmate and do not run a reviewed route."""
+    return [name for name, job in listing.items() if job.get("firstmate")
+            and {key: job[key] for key in ROUTE if key in job} != REVIEWED_FOR_FIRSTMATE.get(name)]
 
 
 def running():
@@ -256,6 +286,10 @@ class Jobs(unittest.TestCase):
         listing.write_text(json.dumps(cls.jobs, indent=2))
         (FIXTURE / "listed.json").write_text(listing.read_text())
         cls.items = items()
+        SITE.write_text(STAND_IN_CLOCK)
+        shutil.move("/usr/bin/ssh-add", "/usr/bin/ssh-add.real")
+        Path("/usr/bin/ssh-add").write_text(SSH_ADD)
+        os.chmod("/usr/bin/ssh-add", 0o755)
         # Records what the launcher's key check is handed, then lets the real ssh-keygen answer it.
         shutil.move("/usr/bin/ssh-keygen", "/usr/bin/ssh-keygen.real")
         Path("/usr/bin/ssh-keygen").write_text(KEYGEN)
@@ -281,6 +315,7 @@ class Jobs(unittest.TestCase):
             change(data)
         (VAULT / "items.json").write_text(json.dumps(data))
         (VAULT / "behaviour.json").write_text(json.dumps(behaviour))
+        CLOCK.write_text(str(NOON))
         (VAULT / "op.log").write_text("")
         (VAULT / "install.log").write_text("")
         (VAULT / "keygen.log").write_text("")
@@ -307,11 +342,11 @@ class Jobs(unittest.TestCase):
 
     def run_job(self, job, *extra, platform="linux", clock=NOON):
         command, env = self.command(job, *extra)
-        # Only the launcher itself, which checks the programs and the time, is told where and when it runs.
+        CLOCK.write_text(str(clock))
+        # Only the launcher itself, which checks the programs, is told where it runs.
         command = ["/usr/bin/python3", "-I", "-c",
-                   "import runpy, sys, time\nsys.platform, clock, sys.argv = sys.argv[1], float(sys.argv[2]), "
-                   "sys.argv[3:]\ntime.time = lambda: clock\nrunpy.run_path(sys.argv[0], run_name='__main__')",
-                   platform, str(clock), *command]
+                   "import runpy, sys\nsys.platform, sys.argv = sys.argv[1], sys.argv[2:]\n"
+                   "runpy.run_path(sys.argv[0], run_name='__main__')", platform, *command]
         done = subprocess.run(command, cwd=REPO, env=env, capture_output=True, text=True, timeout=120)
         receipt = dict(line.split("=", 1) for line in (FIXTURE / "out/receipt").read_text().splitlines())
         self.assertEqual(done.stdout + done.stderr, "")
@@ -724,25 +759,27 @@ class Jobs(unittest.TestCase):
             self.__dict__.pop("revision", None)
         self.addCleanup(back)
 
-    # HOO-1147: "Mark each list entry that may run on firstmate. A test refuses the classes that never run there:
-    # pve-next and settings both Proxmox nodes share, firstmate's own machine, router and switch changes, TrueNAS
-    # deploys and upgrades, deleting or restoring backups." The backup server holds firstmate's backups, so a
-    # change to it is one of the last. Checked on every entry of the committed list.
+    # HOO-1147: "A test refuses the classes that never run there". Checked on every entry of the committed list.
     def test_requested_no_job_marked_for_firstmate_is_of_a_class_that_never_runs_there(self):
-        for name, job in json.loads(self.listed).items():
-            with self.subTest(job=name):
-                self.assertFalse(job.get("firstmate") and never_on_firstmate(job), name)
+        self.assertEqual(never_on_firstmate(json.loads(self.listed)), [])
 
-    # The same rule's check must refuse each class, whatever such a job says about itself.
-    def test_requested_each_class_that_never_runs_on_firstmate_is_refused(self):
-        for target in ("pve:deploy", "firstmate-vm:deploy", "firstmate-vm:provision", "unifi:storage-apply",
-                       "unifi:ci-apply", "unifi:node-address-apply", "truenas:deploy", "pbs:deploy",
-                       "pbs:deploy-qdevice", "backups:restore", "grafana:restore"):
-            for changes in (True, False):
-                with self.subTest(target=target, changes=changes):
-                    self.assertTrue(never_on_firstmate({"changes": changes, "target": target}))
-        with self.subTest("a changing command, which names no project"):
-            self.assertTrue(never_on_firstmate({"changes": True, "command": ["bash", "x.sh"]}))
+    # The same list check refuses a job of one of those classes, also one that says of itself that it only reads.
+    def test_requested_a_disguised_job_of_a_class_that_never_runs_there_is_refused(self):
+        listed = json.loads(self.listed)
+        reads = {"changes": False, "firstmate": True, "timeoutSeconds": 60}
+        probe, status = listed["unifi:probe"], listed["cluster:status"]
+        disguised = {
+            "a command that deploys, listed as a read": ("pve:status", dict(reads, command=["bash", "deploy.sh"])),
+            "a change under a read's target name": ("pbs:deploy-probe", dict(reads, target="pbs:deploy-probe")),
+            "a router change under a reviewed name": ("unifi:probe", dict(probe, target="unifi:storage-apply")),
+            "a restore under a reviewed name": ("cluster:status", dict(status, command=["bash", "restore.sh"])),
+            "an argument added to a reviewed command": ("cluster:status", dict(status, args=["--apply"])),
+            "a reviewed route that now says it changes": ("unifi:probe", dict(probe, changes=True)),
+            "the backup server's deploy, marked": ("pbs:deploy", dict(listed["pbs:deploy"], firstmate=True)),
+        }
+        for what, (name, job) in disguised.items():
+            with self.subTest(what):
+                self.assertEqual(never_on_firstmate(dict(listed, **{name: job})), [name])
 
     # HOO-1147: "Keep pbs:deploy off on firstmate", and no unmarked entry runs there. Checked on every entry of the
     # committed list, with and without its mark.
@@ -771,9 +808,6 @@ class Jobs(unittest.TestCase):
         self.reset(sleep=60)
         command, env = self.command(job, *self.inputs(job))
         command[command.index("--receipt") + 1] = str(FIXTURE / "first-receipt")
-        command = ["/usr/bin/python3", "-I", "-c",
-                   "import runpy, sys, time\nclock, sys.argv = float(sys.argv[1]), sys.argv[2:]\n"
-                   "time.time = lambda: clock\nrunpy.run_path(sys.argv[0], run_name='__main__')", str(NOON), *command]
         (FIXTURE / "first-receipt").unlink(missing_ok=True)
         launcher = subprocess.Popen(command, cwd=REPO, env=env, stdout=subprocess.DEVNULL)
         deadline = time.monotonic() + 30
@@ -791,34 +825,42 @@ class Jobs(unittest.TestCase):
         return code, receipt["STAGE"], len(list(SEEN.iterdir())) - seen
 
     # HOO-1147: "One changing job at a time". Every pair of changing jobs, the second started while the first runs,
-    # and again after its launcher is killed and its job runs on.
+    # also after its launcher, or the `--run` that took the lock, is killed and its job runs on.
     def test_requested_no_changing_job_starts_while_another_runs(self):
         changing = ("pbs:deploy", "stand-in:keyed-change")
         for first in changing:
-            for killed in (False, True):
+            for lost in (None, "launcher", "run"):
                 launcher = self.start_long(first)
-                [run] = [child["parent"] for child in self.seen()]
-                if killed:
+                [child] = self.seen()
+                if lost == "launcher":
                     launcher.kill()
                     launcher.wait()
+                elif lost == "run":
+                    os.kill(child["parent"], signal.SIGKILL)
+                    launcher.wait(timeout=30)
                 try:
                     for other in changing:
-                        with self.subTest(first=first, killed=killed, second=other):
+                        with self.subTest(first=first, lost=lost, second=other):
                             self.assertEqual(self.second(other), (1, "BUSY", 0))
-                    with self.subTest("a job that changes nothing still runs", first=first, killed=killed):
+                    with self.subTest("a job that changes nothing still runs", first=first, lost=lost):
                         self.assertEqual(self.second("pihole:phone-status")[:2], (0, "OK"))
                 finally:
-                    if killed:
-                        os.kill(run, signal.SIGTERM)
+                    if lost == "launcher":
+                        os.kill(child["parent"], signal.SIGTERM)
+                    elif lost == "run":
+                        os.kill(child["pid"], signal.SIGKILL)
                     else:
                         launcher.send_signal(signal.SIGTERM)
                         launcher.wait(timeout=30)
                     deadline = time.monotonic() + 30
-                    while list(Path("/tmp").glob("hop-job-*")) and time.monotonic() < deadline:
+                    # The agent of a killed `--run` sees within seconds that it has gone.
+                    while ({child["pid"], child["parent"]} & set(running()) or "ssh-agent" in running().values()) \
+                            and time.monotonic() < deadline:
                         time.sleep(0.1)
+                    # A killed `--run` leaves its folder behind.
                     for left in Path("/tmp").glob("hop*"):
-                        shutil.rmtree(left)
-                with self.subTest("the next changing job runs once it ended", first=first, killed=killed):
+                        shutil.rmtree(left, ignore_errors=True)
+                with self.subTest("the next changing job runs once it ended", first=first, lost=lost):
                     self.assertEqual(self.second(first)[:2], (0, "OK"))
 
     # HOO-1147: "none starts if its time limit passes the 11:00 PM Infinitary update". pbs:deploy may run for 30
@@ -832,6 +874,16 @@ class Jobs(unittest.TestCase):
                 code, receipt = self.run_job("pbs:deploy", "--input", "0", clock=NOON + seconds)
                 self.assertEqual(receipt["STAGE"], stage, receipt)
                 self.assertEqual(bool(self.seen()), stage == "OK")
+        # "Preparation" is what the launcher and its `--run` do before the job starts; here the clock passes the
+        # last safe start while the job's key loads.
+        # This job may run for one minute, so its last safe start is just before two minutes to the update.
+        for prepared, stage in ((11 * 3600 - 121, "OK"), (11 * 3600 - 120, "UPDATE_WINDOW")):
+            with self.subTest(prepared_after_noon=prepared):
+                self.reset(prepared_at=NOON + prepared)
+                code, receipt = self.run_job("stand-in:keyed-change")
+                self.assertEqual(receipt["STAGE"], stage, receipt)
+                self.assertEqual(bool(self.seen()), stage == "OK")
+                self.assertNoAgent()
         with self.subTest("a job that changes nothing starts at any time"):
             self.reset()
             code, receipt = self.run_job("pihole:phone-status", clock=NOON + 11 * 3600)

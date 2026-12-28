@@ -328,9 +328,10 @@ The job reads `pihole/ip` and the `pihole-phone-ssh` item's `host-key`, `public 
 short-lived OpenSSH agent through standard input. The SSH client uses the pinned host key and the
 dedicated identity. It runs only `/usr/bin/systemctl is-active --quiet pihole-FTL`.
 
-The locked-app proof matches the receipt and Infinitary's record of the use by task, time and exit
-code. If the Secrets status command does not show the approving device, the owner checks it in
-Secrets history.
+The proof of a phone-approved run matches the receipt with Infinitary's record of the use by task,
+time and exit code, shows that the approval came from the iPhone, and records that nothing had to be
+done on the MacBook Pro or in the 1Password app. If the Secrets status command does not show the
+approving device, the owner checks it in Secrets history.
 
 ### Prepare the one-time SSH setup
 

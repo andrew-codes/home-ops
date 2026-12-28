@@ -25,10 +25,11 @@ schedules, and that server holds firstmate's backups: the `daily-pbs` job in
 [`pve-next.yml`](../../apps/pve/src/deploy/vars/pve-next.yml) sends every guest but the two it excludes there.
 It also needs `sshpass`, which firstmate does not have.
 
-On firstmate, one job that changes something runs at a time, and another one stops with `BUSY`. A job that
+On firstmate, one job that changes something runs at a time, and another one stops with `BUSY`. The job itself
+holds that lock, so it lasts until the job ends, also when the processes that started it are killed. A job that
 changes something does not start if it could still be running at 11:00 PM in New York, when the
 [nightly Infinitary update](../../resources/firstmate-vm/README.md) restarts the app, nor during that hour
-(`UPDATE_WINDOW`).
+(`UPDATE_WINDOW`). The time is checked as the job starts, after its keys are loaded.
 
 ## Run a job
 
@@ -74,10 +75,9 @@ stands alone; any other field that short stops the run with `FIELD_FORMAT`. A jo
 something returns only its receipt. Nx's cache of a run is kept in a folder that goes with it, and
 the copy of the task's output that Nx writes there is left empty.
 
-Before the first `pbs:deploy` from a phone, save two fields in the `home-ops` vault, each one public
-key line: `andrew-mbp/public-key` ([why](../../resources/pbs/README.md#andrews-ssh-key)) and
-`pbs/ssh-host-key`, the key of the PBS VM as read at its console. The job sends the login password
-only to the machine holding that key.
+No job deploys the backup server from a phone. The `pbs:deploy` entry is not marked for firstmate, and Andrew
+runs the deploy himself in Terminal on the MacBook Pro
+([PBS](../../resources/pbs/README.md)).
 
 The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage,
 the `FIELD` (`item/field`) or `TOOL` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
@@ -131,10 +131,14 @@ field once, by vault and item ID. Two items with one title in a vault stop the r
 
 The token stays in the launcher and is dropped before the job starts.
 
-On firstmate, other programs of the same account cannot read the token from `/proc`. The launcher turns off
-core dumps and tracing for itself before it reads the token, and it starts `op` from a copy in memory that the
-account can run but not read, so `op` is protected the same way and cannot leave a background daemon behind.
-The launcher is readable for the fraction of a second Python takes to start.
+On firstmate, other programs of the same account cannot read the token from `/proc` once the launcher's code
+runs. It turns off core dumps and tracing for itself first, before its other imports, and it starts `op` from a
+copy in memory that the account can run but not read, so `op` is protected the same way. It ends every process
+`op` left running as soon as the fields are read.
+
+One window remains. Until Python has started and read the launcher, its environment, the token included, can be
+read by any program of the same account. That took 10 to 15 milliseconds in 30 measured runs on firstmate. A
+program that watches for the launcher at that moment could take the token.
 
 - `op` in the job is a stand-in that answers only `op read` of the fields the entry names, from
   memory. Every other `op` command fails.

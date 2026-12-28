@@ -94,6 +94,12 @@ def holding():
 
 
 class Token(unittest.TestCase):
+    def setUp(self):
+        # After a run no other program of the account may be left, and a scan that reads none shows nothing.
+        bystander = subprocess.Popen(["sleep", "300"], env={})
+        self.addCleanup(bystander.wait)
+        self.addCleanup(bystander.kill)
+
     def receipt(self):
         path = HOME / "receipt"
         return path.read_text() if path.exists() else "no receipt"
@@ -113,19 +119,24 @@ class Token(unittest.TestCase):
             plain.kill()
             plain.wait()
 
-    # HOO-1147: "Set PR_SET_DUMPABLE to 0 before reading the token, so other programs of the account cannot read
-    # it from /proc. Prove it with a stand-in value." Looked at each time op holds the token, while the job runs,
-    # and after the run, when what op left running still has it.
-    def test_requested_no_other_program_of_the_account_can_read_the_token(self):
+    def assertNoneLeft(self, pids):
+        self.assertEqual([pid for pid in pids if Path("/proc/%d" % pid).exists()], [])
+
+    def run_to_end(self, job, calls):
+        """Runs `job`, looking at /proc at each of `calls`, where it waits. Returns the exit status, and the
+        programs op had left running."""
+        for path in SEEN.iterdir():
+            path.unlink()
+        (HOME / "receipt").unlink(missing_ok=True)
         revision = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
                                   check=True).stdout.strip()
         launcher = subprocess.Popen(
             [str(REPO / "scripts/bin/with-home-ops-secrets"), "--revision", revision, "--receipt",
-             str(HOME / "receipt"), "--job", "stand-in:hold"],
+             str(HOME / "receipt"), "--job", job],
             cwd=REPO, env={"HOME": str(HOME), "OP_SERVICE_ACCOUNT_TOKEN": TOKEN})
         daemons = []
         try:
-            for call in ("vault", "item", "read", "job"):
+            for call in calls:
                 deadline = time.monotonic() + 30
                 while not (SEEN / ("waiting-" + call)).exists():
                     if launcher.poll() is not None:
@@ -133,21 +144,39 @@ class Token(unittest.TestCase):
                     self.assertLess(time.monotonic(), deadline, call)
                     time.sleep(0.02)
                 pid, daemon = map(int, (SEEN / ("waiting-" + call)).read_text().split())
-                with self.subTest(at=call):
+                with self.subTest(job=job, at=call):
                     self.assertEqual(holding(), [])
                     self.assertClosed(launcher.pid)
-                    if call != "job":
+                    if call == "job":
+                        self.assertNoneLeft(daemons)
+                    else:
                         self.assertClosed(pid)
                         self.assertClosed(daemon)
                         daemons.append(daemon)
                 (SEEN / ("go-" + call)).touch()
-            self.assertEqual(launcher.wait(timeout=30), 0, self.receipt())
+            return launcher.wait(timeout=30), daemons
         finally:
             launcher.kill()
-        self.assertEqual(holding(), [])
+
+    # HOO-1147: "Set PR_SET_DUMPABLE to 0 before reading the token, so other programs of the account cannot read
+    # it from /proc. Prove it with a stand-in value." Looked at each time op holds the token and while the job runs.
+    def test_requested_no_other_program_of_the_account_can_read_the_token(self):
+        status, daemons = self.run_to_end("stand-in:hold", ("vault", "item", "read", "job"))
+        self.assertEqual(status, 0, self.receipt())
         self.assertEqual(len(daemons), 3)
-        for daemon in daemons:
-            self.assertClosed(daemon)
+
+    # HOO-1147, the reviewed scenario for the token: "no process is left holding it", "during the run or after it".
+    # What op leaves running keeps the token in its environment, so none of it may outlive the reads, whether
+    # they succeed or not.
+    def test_requested_nothing_op_started_is_left_after_the_run(self):
+        for job, calls, stage in (("stand-in:hold", ("vault", "item", "read", "job"), "STAGE=OK"),
+                                  ("stand-in:absent", ("vault", "item"), "STAGE=ITEM_LOOKUP")):
+            with self.subTest(job=job):
+                _, daemons = self.run_to_end(job, calls)
+                self.assertIn(stage, self.receipt())
+                self.assertTrue(daemons)
+                self.assertNoneLeft(daemons)
+                self.assertEqual(holding(), [])
 
 
 def arrange():
@@ -160,7 +189,8 @@ def arrange():
     subprocess.run(["gcc", "-o", "/nix/store/stand-in/bin/op", "/tmp/op.c"], check=True)
     (HOME / ".nix-profile/bin/op").symlink_to("/nix/store/stand-in/bin/op")
     shutil.copy("/source/bin/with-home-ops-secrets", REPO / "scripts/bin/")
-    (REPO / "scripts/bin/home-ops-jobs.json").write_text(json.dumps({"stand-in:hold": JOB}))
+    (REPO / "scripts/bin/home-ops-jobs.json").write_text(json.dumps(
+        {"stand-in:hold": JOB, "stand-in:absent": dict(JOB, reads=["op://home-ops/absent/password"])}))
     subprocess.run(["chown", "-R", "%d:%d" % (ACCOUNT, ACCOUNT), str(HOME), str(SEEN)], check=True)
     git = ["setpriv", "--reuid=%d" % ACCOUNT, "--regid=%d" % ACCOUNT, "--clear-groups", "git", "-C", str(REPO)]
     for words in (["init", "-q"], ["add", "-A"],

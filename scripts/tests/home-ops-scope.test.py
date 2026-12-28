@@ -1,4 +1,3 @@
-import fnmatch
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -11,7 +10,7 @@ import string
 import subprocess
 import sys
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -252,44 +251,14 @@ class ScopeTest(unittest.TestCase):
     def test_requested_no_job_may_run_for_an_hour(self):
         self.assertLess(module.MAX_SECONDS + module.RUN_MARGIN, 3600)
 
-    # HOO-1147: "Commit the Linux x64 packages the jobs need ... with checksums". Yarn needs every package of
-    # the lock file that fits the computer, so a dependency change that moves one has to move its archive too.
-    def test_requested_the_committed_linux_packages_are_the_lock_files(self):
-        linux, darwin = [], []
-        for block in (ROOT / "yarn.lock").read_text().split("\n\n"):
-            lines = dict(line.strip().split(": ", 1) for line in block.splitlines()
-                         if line.startswith("  ") and ": " in line)
-            if "conditions" not in lines:
-                continue
-            terms = set(lines["conditions"].split(" & "))
-            resolution = lines["resolution"].strip('"')
-            name, _, protocol = resolution[1:].partition("@")
-            slug = (resolution[0] + name).replace("/", "-") + "-" + protocol.split(":")[0] + "-"
-            if protocol.startswith("npm:"):
-                slug += lines["version"] + "-"
-            if {"os=linux", "cpu=x64"} <= terms and "libc=musl" not in terms:
-                linux.append(slug)
-            # Yarn fetches what has a checksum on every computer, and the launcher has to leave that in place.
-            if "os=darwin" in terms and "checksum" not in lines:
-                darwin.append(slug)
+    # HOO-1147: "Commit the Linux x64 packages the jobs need ... with checksums". Whether they are every package
+    # a Linux install needs is what home-ops-packages.test.sh shows, with real Yarn and no network.
+    def test_requested_each_committed_linux_package_has_its_checksum(self):
         folder = ROOT / ".yarn/linux-x64"
-        archives = sorted(path.name for path in folder.glob("*.zip"))
-        self.assertTrue(linux)
-        self.assertEqual(len(archives), len(linux), archives)
-        for slug in linux:
-            with self.subTest(package=slug):
-                self.assertEqual(len([name for name in archives if name.startswith(slug)]), 1)
         recorded = dict(reversed(line.split("  ", 1)) for line in (folder / "checksums.sha512").read_text().splitlines())
-        self.assertEqual(recorded, {name: hashlib.sha512((folder / name).read_bytes()).hexdigest()
-                                    for name in archives})
-        # What the launcher takes out of the cache on Linux is what only a Mac fetches.
-        # The committed names, which a `yarn install` on Linux takes out of the folder.
-        cache = [PurePosixPath(name).name for name in subprocess.run(
-            ["git", "-C", str(ROOT), "ls-files", "-z", ".yarn/cache/*.zip"],
-            capture_output=True, text=True, check=True).stdout.split("\0") if name]
-        removed = {name for name in cache if any(fnmatch.fnmatch(name, pattern) for pattern in module.MAC_PACKAGES)}
-        self.assertTrue(removed)
-        self.assertEqual(removed, {name for name in cache if any(name.startswith(slug) for slug in darwin)})
+        self.assertTrue(recorded)
+        self.assertEqual(recorded, {path.name: hashlib.sha512(path.read_bytes()).hexdigest()
+                                    for path in folder.glob("*.zip")})
 
 
 if __name__ == "__main__":
