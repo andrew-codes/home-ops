@@ -17,7 +17,12 @@ $NotScripts = 'dxl', 'gsync.exe', 'log.txt', 'update.lock'
 
 function Copy-Scripts([string]$From, [string]$To) {
     foreach ($item in Get-ChildItem -LiteralPath $From -Force | Where-Object Name -NotIn $NotScripts) {
-        Copy-Item -LiteralPath $item.FullName -Destination $To -Recurse -Force
+        if ($item.PSIsContainer) { Copy-Item -LiteralPath $item.FullName -Destination $To -Recurse -Force; continue }
+        # A rename puts the whole file in place at once: the nightly task reads its scripts before it can wait for
+        # the lock, and it can start at any moment of this copy.
+        $new = Join-Path $To "$($item.Name).new"
+        Copy-Item -LiteralPath $item.FullName -Destination $new -Force
+        [IO.File]::Move($new, (Join-Path $To $item.Name), $true)
     }
 }
 
@@ -31,11 +36,24 @@ function Remove-ScriptsNotIn([string]$From, [string]$To) {
     foreach ($item in $extra) { Remove-Item -LiteralPath $item.FullName -Force }
 }
 
+# The nightly task of an earlier version runs update-self.ps1 itself and takes no lock.
+function Assert-NoEarlierUpdate {
+    $script = Join-Path $Tools 'update-self.ps1'
+    $running = @(Get-ScheduledTask -TaskName 'Update-Gaming-PC' -ErrorAction SilentlyContinue |
+            Where-Object { $_.State -in 'Running', 'Queued' -and "$($_.Actions.Arguments)".Contains($script, 'OrdinalIgnoreCase') })
+    # That script, or the driver setup it started.
+    $running += Get-CimInstance Win32_Process | Where-Object {
+        "$($_.CommandLine)".Contains($script, 'OrdinalIgnoreCase') -or "$($_.ExecutablePath)".StartsWith((Join-Path $Tools 'Temp'), 'OrdinalIgnoreCase')
+    }
+    if ($running) { throw 'The nightly update of an earlier version is running and takes no lock, so the driver and DXL were left alone. Run the deploy again when it has finished.' }
+}
+
 $lock = $null
 $copying = $false
 $step = 'wait for the nightly self-update'
 try {
     $lock = Enter-UpdateLock $Tools
+    Assert-NoEarlierUpdate
 
     $step = 'save the earlier scripts'
     # run.ps1 leaves the driver it downloaded in Temp: gigabytes that need no second copy.
@@ -52,19 +70,19 @@ try {
 
     $step = 'register the tasks'
     $global:LASTEXITCODE = 0
-    & (Join-Path $Tools 'install.ps1')
+    & (Join-Path $PSScriptRoot 'install.ps1') -Tools $Tools
     if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited with code $LASTEXITCODE." }
 
     try { Remove-Item -LiteralPath $Backup -Recurse -Force } catch { Write-Host "Could not delete ${Backup}: $_ The next deploy deletes it." }
     Write-Host 'developer/tools now holds the scripts of this deploy.'
 
-    # From developer/tools, which holds this deploy's scripts for as long as the lock is held: run.ps1 looks for
-    # DXL beside itself, and restarts it through the Start-DXL task, which runs start-dxl.ps1 from there.
     $step = 'update the NVIDIA driver and DXL'
     $copying = $false
+    # Again, for one that started after the first look. None can start now: the task runs nightly-update.ps1.
+    Assert-NoEarlierUpdate
     # The nightly self-update runs it with this setting too.
     $ErrorActionPreference = 'Continue'
-    & (Join-Path $Tools 'run.ps1')
+    & (Join-Path $PSScriptRoot 'run.ps1') -Tools $Tools
     if ($LASTEXITCODE -ne 0) { throw "run.ps1 exited with code $LASTEXITCODE. The scripts and their tasks are in place." }
 }
 catch {

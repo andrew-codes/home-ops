@@ -1,15 +1,16 @@
 # Install script to create/update the Update-Gaming-PC and Start-DXL scheduled tasks
 # Automatically elevates to administrator if needed
 #
-# It registers the scripts beside it and never downloads a release: the deploy
-# runs it to put the checkout's scripts in use. Installing the latest release is
-# the nightly task's job.
+# It registers the scripts in -Tools, by default the ones beside it, and never
+# downloads a release: the deploy runs it from its own copy of src/ to put the
+# checkout's scripts in use. Installing the latest release is the nightly task's job.
+param([string]$Tools = $PSScriptRoot)
 
 $TaskName = "Update-Gaming-PC"
 $DxlTaskName = "Start-DXL"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$ScriptPath = Join-Path $ScriptDir "nightly-update.ps1"
-$DxlStartScriptPath = Join-Path $ScriptDir "start-dxl.ps1"
+$ScriptPath = Join-Path $Tools "nightly-update.ps1"
+$DxlStartScriptPath = Join-Path $Tools "start-dxl.ps1"
 
 # Load shared modules
 . (Join-Path $ScriptDir "logging.ps1")
@@ -19,7 +20,7 @@ $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIde
 if (-not $isAdmin) {
     Write-Log "Elevating to administrator..."
     $scriptFullPath = $MyInvocation.MyCommand.Definition
-    Start-Process pwsh.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptFullPath`""
+    Start-Process pwsh.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptFullPath`" -Tools `"$Tools`""
     exit 0
 }
 
@@ -27,7 +28,7 @@ if (-not $isAdmin) {
 $Action = New-ScheduledTaskAction `
     -Execute "pwsh.exe" `
     -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$ScriptPath`"" `
-    -WorkingDirectory $ScriptDir
+    -WorkingDirectory $Tools
 
 # Create the trigger - daily at midnight, wake to run
 $Trigger = New-ScheduledTaskTrigger -Daily -At "00:00"
@@ -60,7 +61,7 @@ if ($createdTask) {
     Write-Log "  Schedule: Daily at midnight"
     Write-Log "  Wake to run: Enabled"
     Write-Log "  Script: $ScriptPath"
-    Write-Log "  Working Directory: $ScriptDir"
+    Write-Log "  Working Directory: $Tools"
 }
 else {
     Write-Log "Failed to create scheduled task"
@@ -81,7 +82,7 @@ $InteractiveUser = "$env:USERDOMAIN\$env:USERNAME"
 $DxlAction = New-ScheduledTaskAction `
     -Execute "pwsh.exe" `
     -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$DxlStartScriptPath`"" `
-    -WorkingDirectory $ScriptDir
+    -WorkingDirectory $Tools
 
 $DxlTrigger = New-ScheduledTaskTrigger -AtLogOn -User $InteractiveUser
 

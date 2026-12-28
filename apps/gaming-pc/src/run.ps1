@@ -1,3 +1,7 @@
+# -Tools is the folder that holds dxl and the driver download, by default the one of
+# this script. The deploy runs this script from its own copy of src/.
+param([string]$Tools = $PSScriptRoot)
+
 # Load shared modules
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 . (Join-Path $ScriptDir "logging.ps1")
@@ -207,8 +211,7 @@ function UpdateNVIDIADriver {
                 Write-Log "Download Link: $DownloadLink"
 
                 # Setup folder paths
-                $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
-                $DownloadFolder = Join-Path $ScriptDir 'Temp'
+                $DownloadFolder = Join-Path $Tools 'Temp'
                 
                 Write-Log "Creating download folder at: $DownloadFolder"
                 if (!(Test-Path $DownloadFolder)) {
@@ -342,7 +345,7 @@ catch {
 }
 
 try {
-    Update-DXL -DxlDir (Join-Path $ScriptDir "dxl")
+    Update-DXL -DxlDir (Join-Path $Tools "dxl")
 }
 catch {
     Write-Log "DXL update failed: $($_.Exception.Message)"

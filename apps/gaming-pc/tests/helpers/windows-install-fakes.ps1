@@ -2,9 +2,9 @@
 #   pwsh -NoProfile -File windows-install-fakes.ps1 -Script <script> -Releases <folder> -Tasks <file> [-Tools <folder>]
 #
 # It stands in for what those scripts need and only Windows, NVIDIA or GitHub has: the administrator check, Task
-# Scheduler, an RTX 5080 whose driver is the latest one, and the latest releases of this repository and of DXL.
-# The update lock is the real one. Functions shadow the real cmdlets, so on Windows too nothing here registers a
-# task, elevates or installs a driver.
+# Scheduler, the running processes, an RTX 5080 whose driver is the latest one, and the latest releases of this
+# repository and of DXL. The update lock is the real one. Functions shadow the real cmdlets, so on Windows too
+# nothing here registers a task, elevates, installs a driver or stops the DXL that runs there.
 param(
     [Parameter(Mandatory = $true)][string]$Script,
     # Holds update-gaming-pc.zip, the only release of this repository, and DXL-v1.1-win64.zip.
@@ -14,7 +14,10 @@ param(
     # Passed to the script. Without it the script works in its own folder, as the nightly self-update does.
     [string]$Tools,
     # The one change that fails, counted from 1.
-    [int]$FailAt = 0
+    [int]$FailAt = 0,
+    # What else is so on the PC. The nightly update of the version before the lock runs: as its task, as the driver
+    # setup it started, or from the moment the deploy registers the tasks. Or nobody is signed in.
+    [ValidateSet('', 'earlier task', 'earlier setup', 'earlier task starts late', 'nobody signed in')][string]$Also = ''
 )
 
 class FakeIdentity { static [FakeIdentity] GetCurrent() { return [FakeIdentity]::new() } }
@@ -38,6 +41,8 @@ function Start-BitsTransfer { throw "Unexpected Start-BitsTransfer: $args" }
 $global:ProgressPreference = 'SilentlyContinue'
 # dxl.ps1 downloads to it.
 $env:TEMP = Split-Path -Parent $Tasks
+# run.ps1 runs the nvidia-smi.exe it finds in here.
+$env:SystemRoot = Join-Path $env:TEMP 'no-windows'
 
 # Global, because $script: in a function the script under test calls is that script's own scope.
 $global:FakeTasksFile = $Tasks
@@ -46,7 +51,8 @@ $global:FakeTasks = Get-Content -LiteralPath $Tasks -Raw | ConvertFrom-Json -AsH
 # Each change to a file or a task, and the start of the driver update, is one numbered change. One that is made
 # while another process could take the update lock too is reported. The probe opens the file shared, because a lock
 # that is shared by mistake would still refuse an exclusive probe.
-$global:FakeLockFile = Join-Path $(if ($Tools) { $Tools } else { Split-Path -Parent $Script }) 'update.lock'
+$global:FakeFolder = if ($Tools) { $Tools } else { Split-Path -Parent $Script }
+$global:FakeLockFile = Join-Path $global:FakeFolder 'update.lock'
 function Test-FakeLockHeld {
     try { [IO.File]::Open($global:FakeLockFile, 'Open', 'Read', 'ReadWrite').Dispose(); return $false }
     catch [IO.FileNotFoundException] { return $false }
@@ -65,9 +71,14 @@ function Step-FakeChange([string]$What) {
 foreach ($name in 'Copy-Item', 'Move-Item', 'Remove-Item', 'New-Item') {
     $real = [Management.Automation.CommandMetadata]::new((Get-Command "Microsoft.PowerShell.Management\$name"))
     $what = if ($name -eq 'Remove-Item') { '"Remove-Item $(Split-Path -Leaf @($Path + $LiteralPath)[0])"' } else { "'$name'" }
+    # A copy over a file leaves it unreadable or half written for a moment.
+    $over = if ($name -eq 'Copy-Item') {
+        '$leaf = Split-Path -Leaf @($Path + $LiteralPath)[0]; if ((Test-Path $Destination -PathType Leaf) -or (Test-Path (Join-Path $Destination $leaf) -PathType Leaf)) { Write-Host "written in place: $leaf" }'
+    }
     Set-Item "function:global:$name" @"
 $([Management.Automation.ProxyCommand]::GetCmdletBindingAttribute($real)) param($([Management.Automation.ProxyCommand]::GetParamBlock($real)))
 Step-FakeChange $what
+$over
 Microsoft.PowerShell.Management\$name @PSBoundParameters
 "@
 }
@@ -85,7 +96,17 @@ function New-ScheduledTaskSettingsSet {
 }
 function New-ScheduledTaskPrincipal { param($UserId, $LogonType, $RunLevel) $PSBoundParameters }
 function New-ScheduledTask { param($Action, $Trigger, $Settings, $Principal) $PSBoundParameters }
-function Get-ScheduledTask { [CmdletBinding()] param($TaskName) if ($global:FakeTasks.ContainsKey($TaskName)) { [pscustomobject]@{ TaskName = $TaskName } } }
+$global:FakeAlso = $Also
+$global:FakeDxl = @{ Asked = $false; Polls = 0; Started = [datetime]'1999-11-30'; State = 'Ready' }
+function Get-ScheduledTask {
+    [CmdletBinding()] param($TaskName)
+    if (-not $global:FakeTasks.ContainsKey($TaskName)) { return }
+    $arguments = $global:FakeTasks[$TaskName].Action.Argument
+    # A nightly task of this version that runs too waits for the lock.
+    $state = if ($TaskName -eq 'Start-DXL') { $global:FakeDxl.State } elseif ($global:FakeAlso -eq 'earlier task' -or $arguments -match 'nightly-update') { 'Running' } else { 'Ready' }
+    [pscustomobject]@{ TaskName = $TaskName; State = $state; Actions = [pscustomobject]@{ Arguments = $arguments } }
+    if ($TaskName -eq 'Start-DXL' -and $state -eq 'Running') { Start-FakeDxl }
+}
 function Register-ScheduledTask {
     [CmdletBinding()] param($TaskName, $InputObject, [switch]$Force)
     # The real one is in a module, which does not see the caller's $ErrorActionPreference: a failure ends the
@@ -93,18 +114,34 @@ function Register-ScheduledTask {
     if (-not $PSBoundParameters.ContainsKey('ErrorAction')) { $ErrorActionPreference = 'Continue' }
     try {
         Step-FakeChange 'Register-ScheduledTask'
+        if ($global:FakeAlso -eq 'earlier task starts late') { $global:FakeAlso = 'earlier task started' }
         if ($global:FakeTasks.ContainsKey($TaskName) -and -not $Force) { throw "Register-ScheduledTask: $TaskName already exists." }
     }
     catch { Write-Error $_; return }
     $global:FakeTasks[$TaskName] = $InputObject
     $global:FakeTasks | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $global:FakeTasksFile
 }
-# Prints the file that the real one would run in the session of the signed-in user, as it is at that moment.
-function Start-ScheduledTask {
-    [CmdletBinding()] param($TaskName)
-    $file = [regex]::Match($global:FakeTasks[$TaskName].Action.Argument, '-File "([^"]+)"').Groups[1].Value
-    Write-Host "$TaskName starts $((Get-FileHash -LiteralPath $file).Hash)"
+# Only asks, as the real one does. The task starts at the third look at it, in the session of the signed-in user,
+# and reads its script a moment later. When nobody looks, that is after the script under test has ended.
+function Start-ScheduledTask { [CmdletBinding()] param($TaskName) $global:FakeDxl.Asked = $true }
+function Get-ScheduledTaskInfo {
+    param($TaskName)
+    if ($global:FakeDxl.Asked -and $global:FakeAlso -ne 'nobody signed in' -and ++$global:FakeDxl.Polls -eq 3) { $global:FakeDxl.State = 'Running'; $global:FakeDxl.Started = Get-Date }
+    [pscustomobject]@{ LastRunTime = $global:FakeDxl.Started }
 }
+function Stop-ScheduledTask { param($TaskName) $global:FakeDxl.Asked = $false }
+function Start-FakeDxl {
+    if (-not $global:FakeDxl.Asked) { return }
+    $file = [regex]::Match($global:FakeTasks['Start-DXL'].Action.Argument, '-File "([^"]+)"').Groups[1].Value
+    Write-Host "Start-DXL runs $((Get-FileHash -LiteralPath $file).Hash)"
+    if (-not (Test-FakeLockHeld)) { Write-Host 'without the lock: Start-DXL' }
+    $global:FakeDxl.Asked = $false
+    $global:FakeDxl.State = 'Ready'
+}
+
+# The DXL of the PC under test, and never one that runs where the test runs.
+function Get-Process { [CmdletBinding()] param($Name) if ($Name -ne 'DXL') { throw "Unexpected Get-Process: $Name" } [pscustomobject]@{ Path = Join-Path $global:FakeFolder 'dxl' 'DXL.exe' } }
+function Stop-Process { param([Parameter(ValueFromPipeline = $true)]$InputObject, [switch]$Force) process { Write-Host "stops $($InputObject.Path)" } }
 
 # Every 5 seconds of a wait pass in 5 milliseconds, so a wait of 30 minutes ends in a few seconds.
 function Start-Sleep { param($Seconds) Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Seconds }
@@ -114,6 +151,14 @@ function Get-CimInstance {
     switch ($ClassName) {
         'Win32_VideoController' { [pscustomobject]@{ Name = 'NVIDIA GeForce RTX 5080' } }
         'Win32_PnPSignedDriver' { [pscustomobject]@{ DeviceClass = 'DISPLAY'; Manufacturer = 'NVIDIA'; DriverVersion = '32.0.16.2147' } }
+        'Win32_Process' {
+            [pscustomobject]@{ CommandLine = 'C:\WINDOWS\Explorer.EXE'; ExecutablePath = 'C:\WINDOWS\Explorer.EXE' }
+            # Without rights to it, Windows gives no command line.
+            [pscustomobject]@{ CommandLine = $null; ExecutablePath = $null }
+            [pscustomobject]@{ CommandLine = "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $global:FakeFolder 'nightly-update.ps1')`""; ExecutablePath = 'C:\Program Files\PowerShell\7\pwsh.exe' }
+            if ($global:FakeAlso -eq 'earlier task started') { [pscustomobject]@{ CommandLine = "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $global:FakeFolder 'update-self.ps1')`""; ExecutablePath = 'C:\Program Files\PowerShell\7\pwsh.exe' } }
+            if ($global:FakeAlso -eq 'earlier setup') { [pscustomobject]@{ CommandLine = 'setup.exe -passive -clean -noeula -nofinish'; ExecutablePath = Join-Path $global:FakeFolder 'Temp' 'NVIDIA-Driver-Extracted' 'setup.exe' } }
+        }
         default { throw "Unexpected Get-CimInstance: $ClassName" }
     }
 }
@@ -153,4 +198,5 @@ function Invoke-WebRequest {
 
 $global:LASTEXITCODE = 0
 if ($Tools) { & $Script -Tools $Tools } else { & $Script }
+Start-FakeDxl
 exit $LASTEXITCODE

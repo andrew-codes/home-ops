@@ -1205,7 +1205,8 @@ A deploy runs the scripts from the checkout you start it from, so a merged fix i
    tasks. It replaces an existing task and never removes it first, so a registration that
    fails leaves the earlier task in place.
 3. It runs `run.ps1`, which updates the NVIDIA driver and DXL. DXL restarts through the
-   `Start-DXL` task, so the scripts must be in place before this.
+   `Start-DXL` task, so the scripts must be in place before this. `dxl.ps1` waits for up to
+   a minute until that task has run, so the lock is held until then.
 
 If one of these fails, the script prints a `FAILED` line with the reason and the deploy
 stops. If the first or the second fails, it also puts every earlier script back. It leaves
@@ -1233,9 +1234,10 @@ The latest release can be older than the lock. It then has no `nightly-update.ps
 `update-lock.ps1`, so it leaves both in place and the next nightly run still takes the lock.
 Keep the lock out of `update-self.ps1` and `run.ps1`: an older release replaces those two.
 
-The `Update-Gaming-PC` task of an earlier version does not take the lock. The first deploy
-of this version can therefore meet one that is already running, and both can then change
-`developer\tools`, the driver or DXL at the same time. Later deploys find the new task.
+The `Update-Gaming-PC` task of an earlier version runs `update-self.ps1` itself and does not
+take the lock, so the first deploy of this version can meet one that is running. The deploy
+looks for it before it changes anything and again before the driver and DXL. If it finds one,
+it stops and says to run the deploy again when that update has finished.
 
 ## Transport-sensitive tasks
 

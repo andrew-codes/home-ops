@@ -39,7 +39,8 @@ function Get-ChangedFile([string]$Expected, [string]$Actual, [string]$Filter = '
     @(Compare-Object $listings[0] $listings[1] -Property Path, Hash | ForEach-Object Path | Sort-Object -Unique)
 }
 # The PC when the deploy has made its own copy of src/ and downloaded gsync.exe: with what an earlier deploy and the
-# nightly runs after it left, or rebuilt, with nothing else in developer/tools and no scheduled task.
+# nightly runs after it left and the saved copy of a deploy that was cut off, or rebuilt, with nothing else in
+# developer/tools and no scheduled task.
 function New-Pc([string]$Name, [switch]$Rebuilt) {
     $pc = New-Item -ItemType Directory -Path (Join-Path $work $Name)
     $tools = Join-Path $pc 'tools'
@@ -47,6 +48,7 @@ function New-Pc([string]$Name, [switch]$Rebuilt) {
     if ($Rebuilt) { Copy-Item -LiteralPath (Join-Path $before 'gsync.exe') -Destination (New-Item -ItemType Directory -Path $tools).FullName }
     else {
         Copy-Item -LiteralPath $before -Destination $tools -Recurse
+        Copy-Item -LiteralPath $src -Destination "$tools-before-deploy" -Recurse
         foreach ($task in @('Update-Gaming-PC', 'update-self.ps1'), @('Start-DXL', 'start-dxl.ps1')) {
             $tasks[$task[0]] = @{ Action = @{ Argument = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $tools $task[1])`"" } }
         }
@@ -63,8 +65,8 @@ function Get-Job([string]$Pc, [string]$Job) {
     '-NoProfile', '-File', $fakes, '-Script', $script, '-Releases', $releases, '-Tasks', (Join-Path $Pc 'tasks.json')
     if ($Job -eq 'deploy') { '-Tools', (Join-Path $Pc 'tools') }
 }
-function Invoke-Job([string]$Pc, [string]$Job, [int]$FailAt = 0) {
-    $output = & $pwsh @(Get-Job $Pc $Job) -FailAt $FailAt 2>&1 | Out-String
+function Invoke-Job([string]$Pc, [string]$Job, [int]$FailAt = 0, [string]$Also = '') {
+    $output = & $pwsh @(Get-Job $Pc $Job) -FailAt $FailAt -Also $Also 2>&1 | Out-String
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
 }
 # The driver update is the first change of a deploy that is not one to a script or a task.
@@ -79,8 +81,9 @@ try {
     # ones that came with the lock.
     $added = 'deploy-update.ps1', 'nightly-update.ps1', 'update-lock.ps1'
     Get-ChildItem -LiteralPath $src -Filter *.ps1 | Where-Object Name -NotIn $added | ForEach-Object {
-        $line = if ($_.Name -eq 'run.ps1') { "Write-Host 'the release''s run.ps1 runs'" } else { '# as released' }
-        Set-Content -LiteralPath (Join-Path $release $_.Name) -Value ("$line`n" + (Get-Content -LiteralPath $_.FullName -Raw))
+        $text = '# as released', (Get-Content -LiteralPath $_.FullName -Raw) -join "`n"
+        if ($_.Name -eq 'run.ps1') { $text = $text -replace '(?m)^param\(.*\)', "`$0`nWrite-Host 'the release''s run.ps1 runs'" }
+        Set-Content -LiteralPath (Join-Path $release $_.Name) -Value $text
     }
     Set-Content -LiteralPath (Join-Path $release 'retired.ps1') -Value '# as released'
     [IO.Compression.ZipFile]::CreateFromDirectory($release, (Join-Path $releases 'update-gaming-pc.zip'))
@@ -110,8 +113,12 @@ try {
     if ($deploy.ExitCode -ne 0) { Write-Host $deploy.Output }
     Assert-Equal 0 $deploy.ExitCode 'it succeeds'
     Assert-Equal '' ((Get-ChangedFile $after $tools) -join ', ') 'developer/tools holds exactly the checkout''s files, the latest DXL and gsync.exe'
+    Assert-Equal $false (Test-Path -LiteralPath "$tools-before-deploy") 'and no saved copy is left'
     Assert-Equal $true $deploy.Output.Contains('DXL 1.0 installed, 1.1 available') 'the DXL in use is left alone until its own update starts'
-    Assert-Equal $true $deploy.Output.Contains("Start-DXL starts $((Get-FileHash (Join-Path $src 'start-dxl.ps1')).Hash)") 'DXL is restarted by the checkout''s script, though the release''s was in use before'
+    Assert-Equal "stops $(Join-Path $tools 'dxl' 'DXL.exe')" (([regex]::Matches($deploy.Output, 'stops .*') | ForEach-Object { $_.Value.Trim() }) -join '; ') 'and only that DXL is stopped'
+    Assert-Equal "$((Get-FileHash (Join-Path $src 'start-dxl.ps1')).Hash) " "$([regex]::Match($deploy.Output, 'Start-DXL runs (\w+)').Groups[1].Value) $(Get-Unlocked $deploy.Output)" 'DXL is restarted by the checkout''s script, though Task Scheduler starts it late, and the lock is held until then'
+    Assert-Equal 'True False' "$(Test-Path (Join-Path $pc 'deploy-copy' 'log.txt')) $(Test-Path (Join-Path $tools 'log.txt'))" 'install.ps1 and run.ps1 run from the deploy''s own copy, where they log'
+    Assert-Equal '' ((([regex]::Matches($deploy.Output, 'written in place: .*\.ps1') | ForEach-Object Value)) -join '; ') 'no script is written in place, so a nightly task that starts meanwhile can read its own'
     $tasks = Get-Task $pc
     Assert-Equal 'Start-DXL, Update-Gaming-PC' (($tasks.PSObject.Properties.Name | Sort-Object) -join ', ') 'both scheduled tasks are registered'
     $nightly = $tasks.'Update-Gaming-PC'
@@ -153,13 +160,18 @@ try {
         Assert-Equal '' (Get-Unlocked $text) 'and holds the lock at every change it makes'
     }
 
-    Write-Host '== a deploy after one that was cut off while it replaced the scripts'
-    $pc = New-Pc 'cut-off'
-    Copy-Item -LiteralPath (Join-Path $before 'run.ps1') -Destination (New-Item -ItemType Directory -Path (Join-Path $pc 'tools-before-deploy')).FullName
-    Copy-Item -LiteralPath (Join-Path $src 'run.ps1') -Destination (Join-Path $pc 'tools')
-    $deploy = Invoke-Job $pc 'deploy'
-    Assert-Equal '0 ' "$($deploy.ExitCode) $((Get-ChangedFile $after (Join-Path $pc 'tools')) -join ', ')" 'it leaves the checkout''s scripts'
-    Assert-Equal $false (Test-Path -LiteralPath (Join-Path $pc 'tools-before-deploy')) 'and the saved copy is gone'
+    # The nightly task of the version before the lock takes none, so only the first deploy with it can meet one.
+    Write-Host '== a deploy while the nightly update of an earlier version runs'
+    foreach ($also in 'earlier task', 'earlier setup', 'earlier task starts late') {
+        $pc = New-Pc $also
+        $deploy = Invoke-Job $pc 'deploy' 0 $also
+        Assert-Equal '1 True False' "$($deploy.ExitCode) $($deploy.Output.Contains('Run the deploy again when it has finished.')) $($deploy.Output -match 'Starting NVIDIA|Checking for DXL')" "${also}: the deploy stops, says what to do and leaves the driver and DXL alone"
+        if ($also -ne 'earlier task starts late') { Assert-Equal $false $deploy.Output.Contains('change 1:') 'and changes nothing' }
+    }
+
+    Write-Host '== a deploy that updates DXL while nobody is signed in'
+    $deploy = Invoke-Job (New-Pc 'nobody') 'deploy' 0 'nobody signed in'
+    Assert-Equal '0 False' "$($deploy.ExitCode) $($deploy.Output.Contains('Start-DXL runs'))" 'it succeeds, and DXL does not start later with a script that can be the release''s'
 
     Write-Host '== a deploy in which the driver update fails'
     $pc = New-Pc 'driver'
@@ -167,45 +179,40 @@ try {
     Assert-Equal '1 FAILED step=update the NVIDIA driver and DXL run.ps1 exited with code 1. The scripts and their tasks are in place.' "$($deploy.ExitCode) $(([regex]::Matches($deploy.Output, '(FAILED|Every earlier) .*') | ForEach-Object { $_.Value.Trim() }) -join '; ')" 'it stops the deploy, and the earlier scripts are not put back'
     Assert-Equal '' ((Get-ChangedFile $after (Join-Path $pc 'tools')) -join ', ') 'and the checkout''s scripts and the latest DXL stay'
 
-    # Every change to a script or a task, because a full disk, a locked file or Task Scheduler can fail any of
-    # them. A rebuilt PC has no earlier script to go back to.
-    foreach ($rebuilt in $false, $true) {
-        $kind = if ($rebuilt) { 'a rebuilt PC' } else { 'a PC in use' }
-        Write-Host "== a deploy to $kind in which one change to the scripts or tasks fails"
-        $count = Invoke-Job (New-Pc "count-$rebuilt" -Rebuilt:$rebuilt) 'deploy'
-        $changes = Get-ScriptChangeCount $count.Output
-        $runs = 1..$changes | ForEach-Object {
-            $pc = New-Pc "fail-$rebuilt-$_" -Rebuilt:$rebuilt
-            [pscustomobject]@{ FailAt = $_; Pc = $pc; Arguments = @(Get-Job $pc 'deploy') + '-FailAt', $_ }
-        }
-        $results = $runs | ForEach-Object -ThrottleLimit 4 -Parallel {
-            $arguments = $_.Arguments
-            $output = & $using:pwsh @arguments 2>&1 | Out-String
-            [pscustomobject]@{ FailAt = $_.FailAt; Pc = $_.Pc; ExitCode = $LASTEXITCODE; Output = $output }
-        } | Sort-Object FailAt
-        $new = Get-ChildItem -LiteralPath $src -Recurse -File | ForEach-Object { [IO.Path]::GetRelativePath($src, $_.FullName) }
-        $wrong = foreach ($run in $results) {
-            $tools = Join-Path $run.Pc 'tools'
-            # After a failure every earlier file is back, and what else is there came from the checkout.
-            $changed = if ($run.ExitCode -eq 0) { Get-ChangedFile $after $tools }
-            elseif ($rebuilt) { Get-ChangedFile $src $tools | Where-Object { $_ -ne 'gsync.exe' -and (Test-Path -LiteralPath (Join-Path $tools $_)) } }
-            else { Get-ChangedFile $before $tools | Where-Object { $_ -notin $new -or (Test-Path -LiteralPath (Join-Path $before $_)) } }
-            $tasks = Get-Task $run.Pc
-            $broken = $tasks.PSObject.Properties | Where-Object { -not (Test-Path -LiteralPath (Get-TaskScript $_.Value)) } | ForEach-Object Name
-            $lost = if (-not $rebuilt) { 'Update-Gaming-PC', 'Start-DXL' | Where-Object { $_ -notin $tasks.PSObject.Properties.Name } }
-            if ($changed -or $broken -or $lost -or ($run.ExitCode -ne 0) -ne ($run.Output -match 'FAILED step=.* failed on purpose')) {
-                "change $($run.FailAt): exit $($run.ExitCode), files that are wrong: $changed, tasks without their script: $broken, tasks that are gone: $lost"
-            }
-        }
-        Assert-Equal '' (@($wrong)[0..2] -join '; ') "each of $changes failures is named, brings every earlier script back, and leaves no task without its script"
-        # Only deleting the saved copy comes after everything is in place.
-        Assert-Equal "$changes" (($results | Where-Object ExitCode -EQ 0 | ForEach-Object FailAt) -join ', ') 'only the failure of the last one lets the deploy go on'
-
-        $half = $results[-2]
-        Assert-Equal 'nightly-update.ps1' (Split-Path -Leaf (Get-TaskScript (Get-Task $half.Pc).'Update-Gaming-PC')) 'when only the second task fails to register, the nightly task is the new one'
-        $night = Invoke-Job $half.Pc 'nightly'
-        Assert-Equal '0 True ' "$($night.ExitCode) $($night.Output.Contains("the release's run.ps1 runs")) $(Get-Unlocked $night.Output)" 'and it installs the release and holds the lock'
+    # Every change to a script or a task, because a full disk, a locked file or Task Scheduler can fail any of them.
+    Write-Host '== a deploy in which one change to the scripts or tasks fails'
+    $runs = 1..$scriptChanges | ForEach-Object {
+        $pc = New-Pc "fail-$_"
+        [pscustomobject]@{ FailAt = $_; Pc = $pc; Arguments = @(Get-Job $pc 'deploy') + '-FailAt', $_ }
     }
+    $results = $runs | ForEach-Object -ThrottleLimit 4 -Parallel {
+        $arguments = $_.Arguments
+        $output = & $using:pwsh @arguments 2>&1 | Out-String
+        [pscustomobject]@{ FailAt = $_.FailAt; Pc = $_.Pc; ExitCode = $LASTEXITCODE; Output = $output }
+    } | Sort-Object FailAt
+    $new = Get-ChildItem -LiteralPath $src -Recurse -File | ForEach-Object { [IO.Path]::GetRelativePath($src, $_.FullName) }
+    $wrong = foreach ($run in $results) {
+        $tools = Join-Path $run.Pc 'tools'
+        # After a failure every earlier file is back, and what else is there came from the checkout.
+        $changed = if ($run.ExitCode -eq 0) { Get-ChangedFile $after $tools }
+        else { Get-ChangedFile $before $tools | Where-Object { $_ -notin $new -or (Test-Path -LiteralPath (Join-Path $before $_)) } }
+        $working = (Get-Task $run.Pc).PSObject.Properties | Where-Object { Test-Path -LiteralPath (Get-TaskScript $_.Value) } | ForEach-Object Name | Sort-Object
+        if ($changed -or "$working" -ne 'Start-DXL Update-Gaming-PC' -or ($run.ExitCode -ne 0) -ne ($run.Output -match 'FAILED step=.* failed on purpose')) {
+            "change $($run.FailAt): exit $($run.ExitCode), files that are wrong: $changed, tasks that have their script: $working"
+        }
+    }
+    Assert-Equal '' (@($wrong)[0..2] -join '; ') "each of $scriptChanges failures is named, brings every earlier script back, and leaves both tasks with their script"
+    # Only deleting the saved copy comes after everything is in place.
+    Assert-Equal "$scriptChanges" (($results | Where-Object ExitCode -EQ 0 | ForEach-Object FailAt) -join ', ') 'only the failure of the last one lets the deploy go on'
+
+    # It has no earlier script to go back to and no earlier task.
+    Write-Host '== a deploy to a rebuilt PC in which only the second task fails to register'
+    $count = Get-ScriptChangeCount (Invoke-Job (New-Pc 'rebuilt' -Rebuilt) 'deploy').Output
+    $pc = New-Pc 'rebuilt-fails' -Rebuilt
+    $deploy = Invoke-Job $pc 'deploy' ($count - 1)
+    Assert-Equal '1 Update-Gaming-PC' "$($deploy.ExitCode) $((Get-Task $pc).PSObject.Properties.Name)" 'the nightly task is there'
+    $night = Invoke-Job $pc 'nightly'
+    Assert-Equal '0 True ' "$($night.ExitCode) $($night.Output.Contains("the release's run.ps1 runs")) $(Get-Unlocked $night.Output)" 'and it installs the release and holds the lock'
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
