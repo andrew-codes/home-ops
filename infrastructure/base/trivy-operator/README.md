@@ -51,7 +51,7 @@ One accepted finding is in that list: the example key in the PostgreSQL image (`
 
 Reviewed vulnerabilities that are still fixable are paused in the alert, not in this file. `CriticalImageFinding` in [`deployments/production/alerting/trivy-vmrules.yaml`](../../../deployments/production/alerting/trivy-vmrules.yaml) skips a CVE only for the image it was reviewed on, and each group ends by itself on its date (local midnight):
 
-- **Until 2027-01-31:** Home Assistant, Z-Wave JS UI, the NFS subdir provisioner and imgproxy.
+- **Until 2027-01-31:** Home Assistant, Z-Wave JS UI and imgproxy.
 - **Until 2027-03-31:** kube-apiserver, kube-controller-manager, kube-scheduler, kube-proxy, etcd, CoreDNS, both Flannel images, Flux kustomize-controller and the PostgreSQL image.
 
 The alert lists the exact CVEs of each image from the live metric, and the findings in the two lists below from scans. A new CVE on a paused image, or a listed CVE on another image, still alerts, and the findings come back when the date passes. Add a CVE to a group only after review, and set the group's date to the time the fix is due.
@@ -64,7 +64,7 @@ Four newer findings from the December 24 scans are paused until their images' da
 
 Seven findings that Trivy rates Medium on its own, and another rating source rates Critical, are paused until their images' dates, so a scanner change that picks that source does not alert on them:
 
-- **CoreDNS, both Flannel images and the NFS subdir provisioner, CVE-2025-22871** (Go standard library, fixed in 1.23.8), paused until 31 March 2027, and until 31 January 2027 for the provisioner. Go's HTTP server accepts a bare line feed in chunked request bodies, which allows request smuggling only behind a proxy that reads the same bytes differently. No proxy stands in front of these images' web endpoints: no Ingress or tunnel route points at them, and the only Kubernetes Service among them is cluster DNS. The `home-guard` pod also uses the Flannel image and runs a shell script, not flanneld.
+- **CoreDNS and both Flannel images, CVE-2025-22871** (Go standard library, fixed in 1.23.8), paused until 31 March 2027. Go's HTTP server accepts a bare line feed in chunked request bodies, which allows request smuggling only behind a proxy that reads the same bytes differently. No proxy stands in front of these images' web endpoints: no Ingress or tunnel route points at them, and the only Kubernetes Service among them is cluster DNS. The `home-guard` pod also uses the Flannel image and runs a shell script, not flanneld.
 - **imgproxy, CVE-2026-8376, CVE-2026-13221 and CVE-2026-42496** (`perl-base`), paused until 31 January 2027. imgproxy does not run Perl. CVE-2026-42496 is in the `Archive::Tar` module, which the image does not carry, and CVE-2026-8376 affects 32-bit builds only. Updating imgproxy to 4.x clears all three.
 
 ## Checking the deployment
