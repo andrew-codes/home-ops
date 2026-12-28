@@ -1211,7 +1211,7 @@ A deploy runs the scripts from the checkout you start it from, so a merged fix i
    last driver download.
 3. It runs `run.ps1`, which updates the NVIDIA driver and DXL. Before `dxl.ps1` replaces DXL,
    it cancels any start of DXL that still waits or runs and stops the DXL in `developer\tools`,
-   but no DXL in another folder. If it cannot, it leaves DXL as it was and the deploy fails.
+   but no DXL in another folder. If it cannot do either, it leaves DXL as it was and the deploy fails.
    Afterwards `Start-DXL-After-Deploy` starts DXL with `start-dxl.ps1` from the deploy's own
    copy. The deploy waits for that while it holds the lock, so the start cannot come during the
    next update. If DXL has not started after 60 seconds, for example because nobody is signed in,

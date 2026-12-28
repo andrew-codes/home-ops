@@ -6,7 +6,7 @@
 # task still installs the latest release on its own schedule. The two can run at the same time, so only one of
 # them changes the scripts in use, the driver or DXL at a time. A deploy that fails leaves that task working, a
 # night that is cut off is made good by the next one, and a deploy leaves a task alone that is right already. Neither
-# goes on when Windows does not say what runs, and only the DXL in developer/tools is stopped.
+# goes on when Windows does not say what runs or does not stop DXL, and only the DXL in developer/tools is stopped.
 $ErrorActionPreference = 'Stop'
 
 $script:Failures = 0
@@ -245,8 +245,8 @@ try {
         Assert-Equal '1 False ' "$($night.ExitCode) $($night.Output -match 'Update complete|run.ps1 of|Starting NVIDIA') $(Get-Damaged (Join-Path $pc 'tools'))" "when `"$what`" fails, the night ends there, reports it and leaves no damaged script"
     }
 
-    Write-Host '== a night in which Windows does not say what runs'
-    foreach ($what in 'processes unreadable', 'tasks unreadable', 'DXL tasks unreadable', 'DXL path unreadable') {
+    Write-Host '== a night in which Windows does not say what runs, or does not stop DXL'
+    foreach ($what in 'processes unreadable', 'tasks unreadable', 'DXL tasks unreadable', 'DXL path unreadable', 'DXL cannot be stopped') {
         $pc = Copy-Pc $deployed $what
         $night = Invoke-Job $pc 'nightly' -Also $what
         $dxlOnly = $what -like 'DXL *'

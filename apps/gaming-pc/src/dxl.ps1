@@ -122,7 +122,8 @@ function Stop-DxlProcess([string]$DxlDir) {
         if (-not $_.Path) { throw "Windows does not say which DXL process $($_.Id) is, so DXL was left as it is." }
         $_.Path -eq $exe
     }
-    $running | Stop-Process -Force
+    # By default a failed stop does not end the update. The exe stays locked until the process has ended.
+    $running | Stop-Process -Force -PassThru -ErrorAction Stop | Wait-Process -Timeout 30 -ErrorAction Stop
 }
 
 function Stop-PendingDxlStart {

@@ -23,9 +23,9 @@ param(
     [int]$EarlierBegins = 9,
     # What else is so on the PC: only the driver setup of such an earlier update still runs; a start of DXL that an
     # earlier update asked for still waits, or waits and cannot be stopped; the start of DXL that the script asks for
-    # does not come; Windows does not say what runs; or, at -FailAt, the script is ended or the power fails.
+    # does not come; Windows does not say what runs, or does not stop DXL; or, at -FailAt, the script is ended or the power fails.
     [ValidateSet('', 'earlier setup', 'DXL start waits', 'DXL start is stuck', 'DXL start is held back',
-        'processes unreadable', 'tasks unreadable', 'DXL tasks unreadable', 'DXL path unreadable', 'is ended', 'power cut')][string]$Also = ''
+        'processes unreadable', 'tasks unreadable', 'DXL tasks unreadable', 'DXL path unreadable', 'DXL cannot be stopped', 'is ended', 'power cut')][string]$Also = ''
 )
 
 class FakeIdentity { static [FakeIdentity] GetCurrent() { return [FakeIdentity]::new() } }
@@ -80,8 +80,13 @@ function Get-Process {
     if ($Name -ne 'DXL') { throw "Unexpected Get-Process: $Name" }
     $global:FakeDxl | ForEach-Object { [pscustomobject]@{ Id = 1; Path = $(if ($global:FakeAlso -ne 'DXL path unreadable') { $_ }) } }
 }
+# As with the real one, a process can still run when this returns.
 function Stop-Process {
-    param([Parameter(ValueFromPipeline = $true)]$InputObject, [switch]$Force)
+    [CmdletBinding()] param([Parameter(ValueFromPipeline = $true)]$InputObject, [switch]$Force, [switch]$PassThru)
+    process { if ($global:FakeAlso -eq 'DXL cannot be stopped') { Write-Error 'Access is denied.' } elseif ($PassThru) { $InputObject } }
+}
+function Wait-Process {
+    [CmdletBinding()] param([Parameter(ValueFromPipeline = $true)]$InputObject, $Timeout)
     process { Write-Host "stops $($InputObject.Path)"; $global:FakeDxl = @($global:FakeDxl | Where-Object { $_ -ne $InputObject.Path }); if ($global:FakeStarts) { Write-Host 'a start of DXL still waits' } }
 }
 function Start-Process {
