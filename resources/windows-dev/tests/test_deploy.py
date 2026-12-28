@@ -777,10 +777,14 @@ class WaitNvidiaAppInstallTests(unittest.TestCase):
     def run_windows_wait(command, script, folder, timeout):
         windows = leftovers.windows_processes
         owner = os.environ[leftovers.OWNER]
+        ctypes.set_last_error(0)
         job = windows.create_job(None, windows.job_name(folder, owner))
+        status = ctypes.get_last_error()
         if not job:
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise ctypes.WinError(status)
         try:
+            if status == 183:  # ERROR_ALREADY_EXISTS
+                raise FileExistsError("The NVIDIA wait fixture's Windows job already exists")
             # Do not start either stand-in before PowerShell joins this fixture's job.
             gate = "if ([Console]::In.ReadLine() -eq 'start') { & ([scriptblock]::Create($env:HOME_OPS_NVIDIA_WAIT)) }"
             env = {**os.environ, "HOME_OPS_NVIDIA_WAIT": script}
@@ -817,20 +821,39 @@ class WaitNvidiaAppInstallTests(unittest.TestCase):
             folder = pathlib.Path(tmp)
             app_exe = folder / ("nvidia-app.exe" if windows else "nvidia-app")
             if exe:
-                shutil.copy(delay_exe, app_exe)
+                shutil.copy(delay_exe.with_name("cmd.exe") if windows and ui else delay_exe, app_exe)
                 app_exe.chmod(0o755)
+            installer = f"$p = {start} -FilePath '{delay_exe}' -ArgumentList '{delay_args(installer_seconds)}' -PassThru\n"
+            if windows and ui:
+                # Keep the UI alive on stdin and confirm it is visible before the installer can exit.
+                launches = (
+                    f"$info = [Diagnostics.ProcessStartInfo]::new('{app_exe}', '/d /c \"echo READY&set /p WAIT=\"')\n"
+                    "$info.UseShellExecute = $false\n"
+                    "$info.CreateNoWindow = $true\n"
+                    "$info.RedirectStandardInput = $true\n"
+                    "$info.RedirectStandardOutput = $true\n"
+                    "$ui = [Diagnostics.Process]::Start($info)\n"
+                    f"if ($ui.StandardOutput.ReadLine() -ne 'READY' -or (Get-Process -Id $ui.Id).Path -ne '{app_exe}') {{\n"
+                    "  throw 'The NVIDIA UI stand-in is not ready'\n"
+                    "}\n"
+                    + installer
+                )
+            else:
+                launches = installer + (
+                    f"$ui = {start} -FilePath '{app_exe}' -ArgumentList '{delay_args(60)}' -PassThru\n"
+                    if ui else "$ui = $null\n"
+                )
             script = (
                 "$ErrorActionPreference = 'Stop'\n"
                 f"{NVIDIA_APP_PS1.read_text(encoding='utf-8')}\n"
-                f"$p = {start} -FilePath '{delay_exe}' -ArgumentList '{delay_args(installer_seconds)}' -PassThru\n"
-                + (f"$ui = {start} -FilePath '{app_exe}' -ArgumentList '{delay_args(60)}' -PassThru\n" if ui else "$ui = $null\n")
+                + launches
                 + "try {\n"
                 f"  $r = Wait-NvidiaAppInstall -Installer $p -AppExe '{app_exe}' -PollSeconds 1 "
                 f"-Deadline (Get-Date).AddSeconds({deadline_seconds}) "
                 f"-GetInstalled {{ if ({'$true' if entry else '$false'}) {{ [pscustomobject]@{{ DisplayVersion = '1.2.3' }} }} }}\n"
                 "  Write-Output \"RESULT=$($r.DisplayVersion)\"\n"
                 "} catch { Write-Output \"THROWN=$($_.Exception.Message)\" }\n"
-                "Start-Sleep -Milliseconds 500\n"
+                "if ($ui) { [void]$ui.WaitForExit(5000) }\n"
                 "$p.Refresh()\n"
                 "Write-Output \"INSTALLER_EXITED=$($p.HasExited)\"\n"
                 "if ($ui) { $ui.Refresh(); Write-Output \"UI_EXITED=$($ui.HasExited)\" }\n"
