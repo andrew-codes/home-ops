@@ -307,9 +307,10 @@ try {
     }
     Assert-Equal '7 ' "$($results.Count) $($wrong -join '; ')" 'only one of them changes the scripts, the driver or DXL: the others stop until that update has ended, or that update finds its script gone'
     Assert-Equal 1 @($results.Runs | Where-Object { $_.Output -match 'the earlier update writes nightly-update.ps1' }).Count 'and in one of these orders, that update writes a script just before the deploy adds it'
-    foreach ($what in 'earlier setup', 'earlier DXL start') {
+    foreach ($what in 'earlier setup', 'earlier DXL start', 'DXL start just before its task was changed') {
         $deploy = Invoke-Job (New-Pc $what) 'deploy' -Also $what
-        Assert-Equal '1 True False' "$($deploy.ExitCode) $($deploy.Output.Contains('Run the deploy again when it has finished.')) $($deploy.Output.Contains('change 1:'))" "the deploy also stops for the $what, which takes no lock either, and changes nothing"
+        $step = if ($what -like 'earlier*') { 'change 1:' } else { 'Starting NVIDIA driver update' }
+        Assert-Equal '1 True False' "$($deploy.ExitCode) $($deploy.Output.Contains('Run the deploy again when it has finished.')) $($deploy.Output.Contains($step))" "the deploy also stops for the $what, which takes no lock either, and does not reach '$step'"
     }
 
     # Task Scheduler can hold that start back until the night after the deploy, whose release has that update's script.

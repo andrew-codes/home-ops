@@ -26,7 +26,7 @@ param(
     # What else is so on the PC: only the driver setup of such an earlier update still runs, or a start of DXL of that
     # version; the start of DXL that the script asks for comes at the driver update of the next run; Windows does not say
     # what runs, or does not stop DXL; or, at -FailAt, the script is ended or the power fails.
-    [ValidateSet('', 'earlier setup', 'earlier DXL start', 'DXL start is held back',
+    [ValidateSet('', 'earlier setup', 'earlier DXL start', 'DXL start just before its task was changed', 'DXL start is held back',
         'processes unreadable', 'tasks unreadable', 'DXL path unreadable', 'DXL cannot be stopped', 'is ended', 'power cut')][string]$Also = ''
 )
 
@@ -268,7 +268,7 @@ function Get-CimInstance {
             [pscustomobject]@{ CommandLine = 'C:\WINDOWS\Explorer.EXE'; ExecutablePath = 'C:\WINDOWS\Explorer.EXE' }
             # Without rights to it, Windows gives no command line.
             [pscustomobject]@{ CommandLine = $null; ExecutablePath = $null }
-            $scripts = @('nightly-update.ps1'; if ($global:FakeEarlier -eq 'begun') { 'update-self.ps1' }; if ($global:FakeAlso -eq 'earlier DXL start') { 'start-dxl.ps1' })
+            $scripts = @('nightly-update.ps1'; if ($global:FakeEarlier -eq 'begun') { 'update-self.ps1' }; if ($global:FakeAlso -eq 'earlier DXL start' -or ($global:FakeAlso -eq 'DXL start just before its task was changed' -and "$($global:FakeTasks['Start-DXL'].Actions.Arguments)".Contains('launch-dxl.ps1'))) { 'start-dxl.ps1' })
             $scripts | ForEach-Object { [pscustomobject]@{ CommandLine = "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $global:FakeFolder $_)`""; ExecutablePath = 'C:\Program Files\PowerShell\7\pwsh.exe' } }
             if ($global:FakeAlso -eq 'earlier setup') { [pscustomobject]@{ CommandLine = 'setup.exe -passive -clean -noeula -nofinish'; ExecutablePath = Join-Path $global:FakeFolder 'Temp' 'NVIDIA-Driver-Extracted' 'setup.exe' } }
             $global:FakeLooks++
