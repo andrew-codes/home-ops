@@ -412,14 +412,15 @@ needsAnsible(describe)("verify-iscsi.yml", () => {
   let closedPort = 0
 
   beforeAll(async () => {
-    // One listening port stands in for both TrueNAS ports; a bound-then-closed
-    // port stands in for an unreachable one.
+    // One listening port stands in for both TrueNAS ports. A port that stays bound
+    // but never listens stands in for an unreachable one: once closed, it could go
+    // to another program, which may listen on it.
     server = spawn("python3", [
       "-c",
       [
         "import socket,sys",
         "a=socket.socket();a.bind(('127.0.0.1',0));a.listen()",
-        "b=socket.socket();b.bind(('127.0.0.1',0));closed=b.getsockname()[1];b.close()",
+        "b=socket.socket();b.bind(('127.0.0.1',0));closed=b.getsockname()[1]",
         "print(a.getsockname()[1],closed,flush=True)",
         "sys.stdin.read()",
       ].join(";"),

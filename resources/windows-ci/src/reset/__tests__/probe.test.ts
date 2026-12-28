@@ -1,4 +1,5 @@
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
+import { once } from "node:events"
 import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
@@ -22,9 +23,10 @@ const portOf = (server: net.Server) =>
   "probe.yml connects to each target as the jobs' user and keeps states, not addresses",
   async () => {
     const open = await listen()
-    const gone = await listen()
-    const closed = portOf(gone)
-    await new Promise((resolve) => gone.close(resolve))
+    // The near end of a connection: its port refuses connections, and no other program
+    // can take it while the connection is open.
+    const held = net.connect(portOf(open), "127.0.0.1")
+    await once(held, "connect")
     const guest = windowsGuest({ users: ["ciadmin", "c4-runner"] })
     fs.mkdirSync(guest.runnerRoot, { recursive: true })
     const observed = path.join(temporaryDirectory(), "observed.json")
@@ -36,12 +38,13 @@ const portOf = (server: net.Server) =>
       {
         observed_file: observed,
         probe_request: JSON.stringify({
-          targets: [target(portOf(open)), target(closed)],
+          targets: [target(portOf(open)), target(held.localPort!)],
           public: target(portOf(open)),
           github: target(portOf(open)),
         }),
       },
     )
+    held.destroy()
     open.close()
 
     expect(result.output).toContain("failed=0")

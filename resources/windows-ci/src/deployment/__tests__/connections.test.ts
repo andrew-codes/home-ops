@@ -15,6 +15,7 @@ import {
   spawn,
   spawnSync,
 } from "node:child_process"
+import { once } from "node:events"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -50,14 +51,28 @@ const configurationApi = {
   get: async (name: string) => values[name],
 } as unknown as ConfigurationApi<Configuration>
 
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = net.createServer()
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as net.AddressInfo
-      server.close(() => resolve(port))
-    })
+const holding: Array<() => void> = []
+afterEach(() => holding.splice(0).forEach((release) => release()))
+
+/**
+ * A port that the system gives to no other program until the test ends, also while the
+ * sshd on it is stopped: the near end of a connection, which refuses connections. sshd can
+ * listen on it all the same, because both set SO_REUSEADDR: sshd by itself, and node for a
+ * connection that names its `localAddress`.
+ */
+const holdPort = async (): Promise<number> => {
+  const peer = net.createServer()
+  holding.push(() => peer.close())
+  await once(peer.listen(0, "127.0.0.1"), "listening")
+  const near = net.connect({
+    port: (peer.address() as net.AddressInfo).port,
+    host: "127.0.0.1",
+    localAddress: "127.0.0.1",
   })
+  holding.push(() => near.destroy())
+  await once(near, "connect")
+  return near.localPort!
+}
 
 type Vars = Record<string, unknown>
 
@@ -130,7 +145,7 @@ const lab = async () => {
   keygen("host")
   keygen("operator")
   keygen("another_host")
-  const port = await freePort()
+  const port = await holdPort()
   const bin = file("bin")
   fs.mkdirSync(bin)
   const environment = { ...guest.env, PATH: process.env.PATH }

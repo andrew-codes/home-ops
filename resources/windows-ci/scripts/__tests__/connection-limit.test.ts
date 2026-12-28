@@ -281,13 +281,20 @@ script, log = sys.argv[1], sys.argv[2]
 def check(port):
     return subprocess.Popen([sys.executable, script, log, "127.0.0.1", str(port), log + ".notices", "--check"],
                             stderr=subprocess.DEVNULL)
-free = socket.create_server(("127.0.0.1", 0))
-port = free.getsockname()[1]
-free.close()
+# The guest's port is the near end of a connection until the guest answers. It refuses
+# connections, and no other program can take it. A port that is only bound would do on
+# Linux, but macOS leaves a connection to one waiting. SO_REUSEPORT lets the server
+# listen on the port while the connection still holds it.
+peer = socket.create_server(("127.0.0.1", 0))
+held = socket.socket()
+held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+held.bind(("127.0.0.1", 0))
+held.connect(peer.getsockname())
+port = held.getsockname()[1]
 began = time.monotonic()
 starting = check(port)
 time.sleep(3)
-server = socket.create_server(("127.0.0.1", port))
+server = socket.create_server(("127.0.0.1", port), reuse_port=True)
 answered = starting.wait()
 took = time.monotonic() - began
 print(json.dumps([answered, took >= 14, len(open(log).read().split())]))
