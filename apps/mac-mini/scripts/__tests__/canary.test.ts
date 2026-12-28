@@ -12,8 +12,7 @@ import { sshdAvailable, withSshLab } from "../../test-support/ssh-lab"
 const root = path.resolve(__dirname, "..", "..", "..", "..")
 const entry = path.join(root, "apps", "mac-mini", "scripts", "deploy.sh")
 
-// The play reads its secrets from a pipe only on macOS, and ps shows another process's environment
-// only there.
+// The stand-in Mac is this computer, and the deploy asks it for Homebrew's Tailscale before the play.
 const available =
   process.platform === "darwin" &&
   sshdAvailable &&

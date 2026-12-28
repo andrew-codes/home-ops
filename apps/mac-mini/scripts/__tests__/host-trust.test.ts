@@ -10,9 +10,7 @@ import { connectHost } from "../host"
 import { rememberHostKey, trustArgs } from "../host-trust"
 import { runPlaybook } from "../playbook"
 
-// runPlaybook reads its secrets from a pipe only on macOS.
 const available =
-  process.platform === "darwin" &&
   sshdAvailable &&
   spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 

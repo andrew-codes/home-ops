@@ -90,66 +90,53 @@ const startDeploy = (
 // Intent: the captain's choice on the review of the Mac mini deploy, "Pass the password directly
 // for this deploy and test the entry point": started as the app's Secrets starts it, the deploy
 // hands the password to no other program's arguments or environment. ssh is the first program
-// the deploy starts after it reads the options. ps shows another process's environment only on
-// macOS, so the walk runs only there.
-;(process.platform === "darwin" ? test : test.skip)(
-  "the program the app's Secrets starts keeps the password out of every process below it",
-  () => {
-    const { run, output, sightings, opRan, canary } = startDeploy({})
-    expect(run.error).toBeUndefined()
-    expect(run.status).toBe(1)
-    expect(output).not.toContain(canary)
-    expect(opRan).toBe(false)
-    // The walk reached the process the test started (the entry, now running yarn) and read it.
-    expect(
-      sightings.find((sighting) => sighting.pid === run.pid),
-    ).toMatchObject({ held: "no" })
-    expect(sightings.filter((sighting) => sighting.held !== "no")).toEqual([])
-  },
-  90_000,
-)
+// the deploy starts after it reads the options.
+test("the program the app's Secrets starts keeps the password out of every process below it", () => {
+  const { run, output, sightings, opRan, canary } = startDeploy({})
+  expect(run.error).toBeUndefined()
+  expect(run.status).toBe(1)
+  expect(output).not.toContain(canary)
+  expect(opRan).toBe(false)
+  // The walk reached the process the test started (the entry, now running yarn) and read it.
+  expect(sightings.find((sighting) => sighting.pid === run.pid)).toMatchObject({
+    held: "no",
+  })
+  expect(sightings.filter((sighting) => sighting.held !== "no")).toEqual([])
+}, 90_000)
 
 // Intent: the same choice, and the review finding that the script must keep the password
 // unexported: a shell started with a variable of the script's own name already exported keeps it
 // exported after the script assigns the password to it, so every program below would inherit it.
-;(process.platform === "darwin" ? test : test.skip)(
-  "the entry keeps the password unexported when its own variable name came in exported",
-  () => {
-    const { run, sightings, canary, output } = startDeploy({
-      password: "exported-before-the-entry",
-    })
+test("the entry keeps the password unexported when its own variable name came in exported", () => {
+  const { run, sightings, canary, output } = startDeploy({
+    password: "exported-before-the-entry",
+  })
+  expect(run.status).toBe(1)
+  expect(output).not.toContain(canary)
+  expect(sightings.find((sighting) => sighting.pid === run.pid)).toMatchObject({
+    held: "no",
+  })
+  expect(sightings.filter((sighting) => sighting.held !== "no")).toEqual([])
+}, 90_000)
+
+// Intent: the review finding that the app's Secrets starts a private copy of the script from
+// outside the checkout, in the checkout's folder: the copy still finds the deploy and reaches ssh.
+test("a copy of the entry outside the checkout runs the checkout's deploy", () => {
+  const elsewhere = mkdtempSync(path.join(tmpdir(), "mac-mini-copy-"))
+  const copy = path.join(elsewhere, "deploy.sh")
+  copyFileSync(entry, copy)
+  try {
+    const { run, sightings, canary, output } = startDeploy({}, [copy])
     expect(run.status).toBe(1)
     expect(output).not.toContain(canary)
     expect(
       sightings.find((sighting) => sighting.pid === run.pid),
     ).toMatchObject({ held: "no" })
     expect(sightings.filter((sighting) => sighting.held !== "no")).toEqual([])
-  },
-  90_000,
-)
-
-// Intent: the review finding that the app's Secrets starts a private copy of the script from
-// outside the checkout, in the checkout's folder: the copy still finds the deploy and reaches ssh.
-;(process.platform === "darwin" ? test : test.skip)(
-  "a copy of the entry outside the checkout runs the checkout's deploy",
-  () => {
-    const elsewhere = mkdtempSync(path.join(tmpdir(), "mac-mini-copy-"))
-    const copy = path.join(elsewhere, "deploy.sh")
-    copyFileSync(entry, copy)
-    try {
-      const { run, sightings, canary, output } = startDeploy({}, [copy])
-      expect(run.status).toBe(1)
-      expect(output).not.toContain(canary)
-      expect(
-        sightings.find((sighting) => sighting.pid === run.pid),
-      ).toMatchObject({ held: "no" })
-      expect(sightings.filter((sighting) => sighting.held !== "no")).toEqual([])
-    } finally {
-      rmSync(elsewhere, { recursive: true, force: true })
-    }
-  },
-  90_000,
-)
+  } finally {
+    rmSync(elsewhere, { recursive: true, force: true })
+  }
+}, 90_000)
 
 // Intent: the same choice: Nx keeps every variable of the run in its own environment and hands it
 // to every task, so a password that came through Nx stops the deploy before it starts any program.
