@@ -2466,7 +2466,7 @@
       "panels": []
     },
     {
-      "type": "stat",
+      "type": "table",
       "title": "Host metrics age",
       "id": 33,
       "datasource": {
@@ -2474,7 +2474,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 0,
         "y": 113
@@ -2486,65 +2486,103 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - max by (host) (tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[$__range]) or tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d] offset $__range))",
-          "legendFormat": "{{host}}",
+          "expr": "time() - max by (host) (tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[$__range]) or tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d] offset $__range)) or -group by (host) (last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d] offset -1d))",
           "refId": "A",
           "instant": true,
-          "range": false
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "expr": "group by (host) (last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d] offset -1d)) unless on (host) (last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[$__range]) or last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d] offset $__range))",
-          "legendFormat": "{{host}}",
-          "refId": "B",
-          "instant": true,
-          "range": false
+          "range": false,
+          "format": "table"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
           "noValue": "No data",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 120
-              },
-              {
-                "color": "red",
-                "value": 600
-              }
-            ]
-          },
-          "mappings": []
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "minWidth": 60,
+            "wrapText": true
+          }
         },
         "overrides": [
           {
             "matcher": {
-              "id": "byFrameRefID",
-              "options": "B"
+              "id": "byName",
+              "options": "Node"
             },
             "properties": [
+              {
+                "id": "custom.inspect",
+                "value": true
+              },
+              {
+                "id": "filterable",
+                "value": false
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 88
+              },
+              {
+                "id": "custom.wrapText",
+                "value": false
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 120
+                    },
+                    {
+                      "color": "red",
+                      "value": 600
+                    }
+                  ]
+                }
+              },
               {
                 "id": "mappings",
                 "value": [
                   {
                     "type": "value",
                     "options": {
-                      "1": {
+                      "-1": {
                         "text": "none",
                         "color": "red",
                         "index": 0
@@ -2558,22 +2596,39 @@
         ]
       },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "textMode": "value_and_name",
-        "wideLayout": true,
-        "text": {
-          "titleSize": 14,
-          "valueSize": 18
-        },
-        "orientation": "horizontal"
+        "showHeader": false,
+        "cellHeight": "sm"
       },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "host": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "host": "Node",
+              "Value": "Age"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Node",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ],
       "description": "Time since the Proxmox metric stream last delivered a host reading of each picked node, from the sample's own timestamp. It sends every 10 seconds. A picked node that stopped sending keeps its own age here for as long as the Node list offers it. Only a past time range can show \"none\" in red: the node sent no reading in the range or in the 24 hours before it, only after it on the UTC day it ends. After 10 minutes of silence PVEHostMetricsMissing fires for pve-next, and PVEExpectedNodeMetricsMissing for a node named in the private pve-expected-nodes list."
     },
     {
@@ -2585,7 +2640,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 4,
         "y": 113
@@ -2691,7 +2746,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 8,
         "y": 113
@@ -2762,7 +2817,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 12,
         "y": 113
@@ -2832,7 +2887,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 16,
         "y": 113
@@ -2895,7 +2950,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 20,
         "y": 113

@@ -86,10 +86,10 @@ def panel(title):
     return found
 
 
-def mapped_text(panel, ref_id, value):
-    """The text a value of the query ref_id shows, by the value mappings of its override."""
+def mapped_text(panel, matcher, value):
+    """The text a value shows, by the value mappings of the override with this matcher."""
     for override in panel["fieldConfig"]["overrides"]:
-        if override["matcher"] == {"id": "byFrameRefID", "options": ref_id}:
+        if override["matcher"] == matcher:
             for prop in override["properties"]:
                 if prop["id"] == "mappings":
                     for mapping in prop["value"]:
@@ -152,15 +152,16 @@ class Grafana:
         result = self.store.get("/api/v1/query", query=expr, time=reading)
         return [(series["metric"], float(series["value"][1])) for series in result]
 
-    def tiles(self, panel, reading):
-        """What each node's tile of the panel shows at reading, by the tile's name. A list when a
-        name shows twice, which would be two tiles for one node."""
-        picked = self.picked(reading)
-        tiles = [(re.sub(r"\{\{(\w+)\}\}", lambda name: labels.get(name[1], ""), target["legendFormat"]),
-                  mapped_text(panel, target["refId"], value))
-                 for target in panel["targets"]
-                 for labels, value in self.instant(target["expr"], reading, picked)]
-        return dict(tiles) if len({name for name, _ in tiles}) == len(tiles) else tiles
+
+def shown_rows(panel, grafana, reading):
+    """The rows of a table panel at reading: each node's age or the text shown in its place."""
+    # One query: Grafana sends each query of a panel on its own, so a node that crosses the edge
+    # of a window between two of them could show twice, or not at all.
+    (target,) = panel["targets"]
+    rows = [(labels.get("host"), mapped_text(panel, {"id": "byName", "options": "Age"}, value))
+            for labels, value in grafana.instant(target["expr"], reading, grafana.picked(reading))]
+    # A dict would hide a node that has two rows.
+    return dict(rows) if len({name for name, _ in rows}) == len(rows) else rows
 
 
 class NodeList(unittest.TestCase):
@@ -203,13 +204,13 @@ class HostMetricsAge(unittest.TestCase):
         """A node whose host metrics stopped more than an hour ago dropped off this panel while
         another node kept reporting. Every combination of the histories above for the nodes of
         each range, with at least one node picked: each node in the Node picker shows exactly one
-        tile, the seconds since its own last reading, or none when it sent none in the range or
+        row, the seconds since its own last reading, or none when it sent none in the range or
         the 24 hours before it, and no other node shows."""
         host_age = panel("Host metrics age")
         store = Store(self.addCleanup)
         lines, cases, reading = [], [], FIRST_READING
         for seconds, nodes in HOST_AGE_RANGES.items():
-            # The queries look from a day before the range to a day after it, and a case's own
+            # The query looks from a day before the range to a day after it, and a case's own
             # readings start two days before its range. Three days between the ranges of two cases
             # keep each out of the other's reach, and the two hours move the hour of the day.
             apart = seconds + 3 * DAY + 2 * 3600
@@ -231,7 +232,7 @@ class HostMetricsAge(unittest.TestCase):
         board = dashboard()
         grafanas = {seconds: Grafana(store, board, seconds) for seconds in HOST_AGE_RANGES}
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            results = list(pool.map(lambda case: grafanas[case[0]].tiles(host_age, case[1]), cases))
+            results = list(pool.map(lambda case: shown_rows(host_age, grafanas[case[0]], case[1]), cases))
         wrong = [f"range {seconds} s, {names}: expected {expected}, got {got}"
                  for (seconds, _, names, expected), got in zip(cases, results) if got != expected]
         if wrong:
@@ -296,8 +297,17 @@ class NVMeTimerAge(unittest.TestCase):
                         lines.append(f'{HEARTBEAT}{{host="{node}"}} {pushed} {pushed * 1000}')
         store.push(lines)
 
+        def shown(reading):
+            picked = grafana.picked(reading)
+            tiles = [(re.sub(r"\{\{(\w+)\}\}", lambda name: labels.get(name[1], ""), target["legendFormat"]),
+                      mapped_text(timer_age, {"id": "byFrameRefID", "options": target["refId"]}, value))
+                     for target in timer_age["targets"]
+                     for labels, value in grafana.instant(target["expr"], reading, picked)]
+            # A name shown twice would be two tiles for one node.
+            return dict(tiles) if len({name for name, _ in tiles}) == len(tiles) else tiles
+
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            results = list(pool.map(lambda case: grafana.tiles(timer_age, case[1]), cases))
+            results = list(pool.map(shown, [reading for _, reading in cases]))
         return len(cases), [f"{case}: expected {expected_tiles(case, reading)}, got {got}"
                             for (case, reading), got in zip(cases, results) if got != expected_tiles(case, reading)]
 
