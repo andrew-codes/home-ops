@@ -59,9 +59,9 @@ NODES = ("pve-next", "second-node", "third-node")
 # day of the range at every reading time, and inside what the queries look back over.
 UNPICKED = "unpicked-node"
 UNPICKED_AGE = 47 * 3600 + 1800
-# What a picked node shows with nothing to take its age from: no heartbeat in the last 7 days on
+# What a picked node shows, and its color, with nothing to take its age from: no heartbeat in the last 7 days on
 # NVMe timer age, no reading in the range or the day before it on Host metrics age.
-NONE = "none"
+NONE = ("none", "red")
 # The pushes of a case start an hour before its oldest last push, so each case is read
 # 7 days and 2 hours after the one before: no reading sees the pushes of another case,
 # and the Node picker's days hold no host reading of another case. VictoriaMetrics takes
@@ -86,15 +86,17 @@ def panel(title):
     return found
 
 
-def mapped_text(panel, matcher, value):
-    """The text a value shows, by the value mappings of the override with this matcher."""
+def mapped(panel, matcher, value):
+    """What a value shows: the text and color it has in the value mappings of the override with this
+    matcher, otherwise the value."""
     for override in panel["fieldConfig"]["overrides"]:
         if override["matcher"] == matcher:
             for prop in override["properties"]:
                 if prop["id"] == "mappings":
                     for mapping in prop["value"]:
                         if mapping["type"] == "value" and format(value, "g") in mapping["options"]:
-                            return mapping["options"][format(value, "g")]["text"]
+                            shown = mapping["options"][format(value, "g")]
+                            return shown["text"], shown.get("color")
     return value
 
 
@@ -142,8 +144,9 @@ class Grafana:
         self.store = store
 
     def picked(self, reading):
+        # Grafana's Prometheus plugin asks for whole minutes: the start rounded down, the end up.
         values = self.store.get(f"/api/v1/label/{self.label}/values", **{
-            "match[]": self.match, "start": reading - self.range, "end": reading})
+            "match[]": self.match, "start": (reading - self.range) // 60 * 60, "end": -(-reading // 60) * 60})
         return [v for v in values if self.keep.fullmatch(v)]
 
     def instant(self, expr, reading, picked):
@@ -154,10 +157,10 @@ class Grafana:
 
 
 def shown_rows(panel, grafana, reading):
-    """The rows of a table panel at reading: each node's age or the text shown in its place."""
+    """The rows of a table panel at reading: each node's age or what shows in its place."""
     # One query, because the table shows the values of a second one in a column beside Age.
     (target,) = panel["targets"]
-    rows = [(labels.get("host"), mapped_text(panel, {"id": "byName", "options": "Age"}, value))
+    rows = [(labels.get("host"), mapped(panel, {"id": "byName", "options": "Age"}, value))
             for labels, value in grafana.instant(target["expr"], reading, grafana.picked(reading))]
     # A dict would hide a node that has two rows.
     return dict(rows) if len({name for name, _ in rows}) == len(rows) else rows
@@ -237,6 +240,18 @@ class HostMetricsAge(unittest.TestCase):
         if wrong:
             self.fail(f"{len(wrong)} of {len(cases)} cases differ:\n" + "\n".join(wrong[:10]))
 
+    def test_a_node_picked_only_by_the_rounded_end_of_the_range_shows_none(self):
+        """A range that ends 30 seconds before midnight UTC: Grafana rounds that end up to midnight, so
+        the Node picker also looks at the whole day after it and lists a node whose one reading comes
+        10 seconds before that day ends. By the rule above, each picked node has a row, it shows none."""
+        store = Store(self.addCleanup)
+        midnight = FIRST_READING // DAY * DAY
+        reading, (reporting, later, *_) = midnight - 30, NODES
+        store.push([HOST_SERIES % (reporting, (reading - 10) * 1000), HOST_SERIES % (later, (midnight + DAY - 10) * 1000)])
+        grafana = Grafana(store, dashboard())
+        self.assertEqual(sorted(grafana.picked(reading)), [reporting, later])
+        self.assertEqual(shown_rows(panel("Host metrics age"), grafana, reading), {reporting: 10.0, later: NONE})
+
 
 class NVMeTimerAge(unittest.TestCase):
     def test_each_picked_node_shows_its_own_heartbeat_age_whatever_the_others_do(self):
@@ -299,7 +314,7 @@ class NVMeTimerAge(unittest.TestCase):
         def shown(reading):
             picked = grafana.picked(reading)
             tiles = [(re.sub(r"\{\{(\w+)\}\}", lambda name: labels.get(name[1], ""), target["legendFormat"]),
-                      mapped_text(timer_age, {"id": "byFrameRefID", "options": target["refId"]}, value))
+                      mapped(timer_age, {"id": "byFrameRefID", "options": target["refId"]}, value))
                      for target in timer_age["targets"]
                      for labels, value in grafana.instant(target["expr"], reading, picked)]
             # A name shown twice would be two tiles for one node.
