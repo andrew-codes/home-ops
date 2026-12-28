@@ -4,16 +4,17 @@
 # not read from the rule. The rule file given as the second argument must list exactly the PAIRS image and CVE
 # pairs, so a CVE added to the rule without a PAIRS entry fails here, before any case runs.
 # before: each listed pair is quiet, and each paused image still fires for a CVE that another paused image lists.
-# after: each listed pair fires, and the cross-image cases still fire. test-trivy-rules.sh runs this file with the
-# dates replaced by a stand-in threshold.
-# usage: test-trivy-pairs.py before|after RULE_FILE
+# between: each pair paused until January 31 fires, and each pair paused until March 31 is still quiet.
+# after: each listed pair fires, and the cross-image cases still fire.
+# test-trivy-rules.sh replaces the dates that have passed in "between" and "after" with a stand-in threshold.
+# usage: test-trivy-pairs.py before|between|after RULE_FILE
 import json
 import re
 import sys
 
 mode = sys.argv[1] if len(sys.argv) > 1 else ""
-if mode not in ("before", "after") or len(sys.argv) != 3:
-    raise SystemExit("usage: test-trivy-pairs.py before|after RULE_FILE")
+if mode not in ("before", "between", "after") or len(sys.argv) != 3:
+    raise SystemExit("usage: test-trivy-pairs.py before|between|after RULE_FILE")
 before = mode == "before"
 rule_path = sys.argv[2]
 
@@ -21,7 +22,16 @@ rule_path = sys.argv[2]
 # kustomize-controller) come from the December 24
 # scans (Home Assistant 2026.12.2, 2026.12.3 and dev; kustomize v1.9.5),
 # not from the live metric. They use the tag the other pairs of their image use, so each image keeps one tag here.
+# CVE-2025-22871 and the imgproxy findings come from the December 28 scans (HOO-1226): Trivy's own choice of
+# source rates them Medium, and another source it knows rates them Critical.
 PAIRS = [
+    ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2025-22871", "1.23.8, 1.24.2"),
+    ("ghcr.io", "flannel-io/flannel-cni-plugin", "v1.6.2-flannel1", "CVE-2025-22871", "1.23.8, 1.24.2"),
+    ("registry.k8s.io", "coredns/coredns", "v1.11.3", "CVE-2025-22871", "1.23.8, 1.24.2"),
+    ("registry.k8s.io", "sig-storage/nfs-subdir-external-provisioner", "v4.0.2", "CVE-2025-22871", "1.23.8, 1.24.2"),
+    ("index.docker.io", "darthsim/imgproxy", "v3.31.4", "CVE-2026-8376", "5.38.2-3.2ubuntu0.3"),
+    ("index.docker.io", "darthsim/imgproxy", "v3.31.4", "CVE-2026-13221", "5.38.2-3.2ubuntu0.4"),
+    ("index.docker.io", "darthsim/imgproxy", "v3.31.4", "CVE-2026-42496", "5.38.2-3.2ubuntu0.3"),
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2025-68121", "1.24.13, 1.25.7, 1.26.0-rc.3"),
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2026-111497", "1.2.1-r0"),
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2026-31789", "3.5.6-r0"),
@@ -65,6 +75,14 @@ PAIRS = [
     ("registry.k8s.io", "sig-storage/nfs-subdir-external-provisioner", "v4.0.2", "CVE-2025-68121", "1.24.13, 1.25.7, 1.26.0-rc.3"),
 
 ]
+
+# The images paused until 2027-01-31; every other image in PAIRS is paused until 2027-03-31.
+JANUARY = {
+    "darthsim/imgproxy",
+    "homeassistant/home-assistant",
+    "sig-storage/nfs-subdir-external-provisioner",
+    "zwavejs/zwave-js-ui",
+}
 
 DASHBOARD = "https://grafana.smith-simms.family/d/trivy-operator/trivy-operator"
 DESCRIPTION = "Trivy found at least one fixable critical CVE, critical image secret or High private key. Check the dashboard for current findings. Treat an exposed secret as compromised. A fixed image may not yet be available."
@@ -122,18 +140,21 @@ all_cves = sorted(owner_of)
 
 tests = []
 for registry, repository, tag, cve, fixed in PAIRS:
+    quiet = before or (mode == "between" and repository not in JANUARY)
+    when = {"before": "before either date", "between": "between the two dates", "after": "after both dates"}[mode]
     tests.append({
-        "name": f"{repository}:{tag} {cve} is {'quiet' if before else 'firing'} {'before' if before else 'after'} its pause",
+        "name": f"{repository}:{tag} {cve} is {'quiet' if quiet else 'firing'} {when}",
         "interval": "1m",
         "input_series": [{"series": series(registry, repository, tag, fixed, cve), "values": "1x15"}],
         "alert_rule_test": [{
-            "eval_time": "6m" if before else "8m",
+            "eval_time": "6m" if quiet else "8m",
             "alertname": "CriticalImageFinding",
-            "exp_alerts": [] if before else [firing(registry, repository, tag)],
+            "exp_alerts": [] if quiet else [firing(registry, repository, tag)],
         }],
     })
 
-for (registry, repository, tag), fixed in images.items():
+# The cross-image cases do not depend on which date has passed, so they run before both and after both.
+for (registry, repository, tag), fixed in images.items() if mode != "between" else ():
     for cve in all_cves:
         if (registry, repository, tag, cve) in listed:
             continue
@@ -158,5 +179,5 @@ for (registry, repository, tag), fixed in images.items():
             }],
         })
 
-rule_file = "trivy-rules.yaml" if before else "trivy-rules-after-date.yaml"
+rule_file = {"before": "trivy-rules.yaml", "between": "trivy-rules-between-dates.yaml", "after": "trivy-rules-after-date.yaml"}[mode]
 json.dump({"rule_files": [rule_file], "evaluation_interval": "1m", "tests": tests}, sys.stdout)
