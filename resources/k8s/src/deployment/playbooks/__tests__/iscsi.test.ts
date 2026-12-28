@@ -1,8 +1,10 @@
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { ChildProcess, spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { createInterface } from "node:readline"
 import { parse, parseAllDocuments } from "yaml"
 
 const playbooks = path.join(__dirname, "..")
@@ -431,10 +433,13 @@ needsAnsible(describe)("verify-iscsi.yml", () => {
       ].join(";"),
     ])
     server = holder
-    const line: string = await new Promise((resolve) =>
-      holder.stdout.once("data", (d) => resolve(String(d))),
-    )
-    ;[port, closedPort] = line.trim().split(" ").map(Number)
+    const [ports] = await Promise.race([
+      once(holder, "close").then(([code]) => {
+        throw new Error(`python3 ended with ${code} before it named its ports`)
+      }),
+      once(createInterface({ input: holder.stdout }), "line"),
+    ])
+    ;[port, closedPort] = ports.split(" ").map(Number)
   })
 
   type Options = {

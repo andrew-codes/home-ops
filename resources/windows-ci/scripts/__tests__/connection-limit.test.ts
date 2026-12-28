@@ -7,6 +7,7 @@ import { once } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { createInterface } from "node:readline"
 
 const scripts = path.join(__dirname, "..")
 
@@ -313,9 +314,14 @@ sys.stdin.read()
     },
   )
   guests.push(guest)
-  await once(guest.stdout, "readable")
+  const [result] = await Promise.race([
+    once(guest, "close").then(([code]) => {
+      throw new Error(`python3 ended with ${code} before its result`)
+    }),
+    once(createInterface({ input: guest.stdout }), "line"),
+  ])
 
-  expect(JSON.parse(guest.stdout.read())).toEqual([0, true, 2])
+  expect(JSON.parse(result)).toEqual([0, true, 2])
 }, 60_000)
 
 test("lets three of eight simultaneous connections through at once", () => {
