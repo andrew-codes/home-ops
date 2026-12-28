@@ -1,7 +1,7 @@
 """Runs src/deployment/verify.yml on localhost against stand-in system commands.
 
 The stand-ins (`systemctl`, `id`, `passwd`, `visudo`, `sshd`, `ss`, `dpkg-query`,
-`infinitary`, `infinitary-axi`, `sudo`, `unlock-keyring`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `yarn`, `gcx`) answer from a table, so the tests check the
+`infinitary`, `infinitary-axi`, `sudo`, `unlock-keyring`, `tailscale`, `Xvfb`, `nproc`, `df`, `run-parts`, `dbus-launch`, `dbus-send`, `seahorse`, `pwsh`, `yarn`, `git-lfs`, `gcx`) answer from a table, so the tests check the
 playbook's own logic: which results PASS, which FAIL, that devtools shows as a
 named FAIL until its profile is recorded, and that the play fails when any check fails. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests -p test_verify.py`
@@ -68,8 +68,10 @@ COMMANDS = (
     "systemctl", "id", "passwd", "visudo", "sshd", "ss", "dpkg-query", "infinitary", "Xvfb", "nproc", "df", "tailscale",
     "run-parts", "dbus-launch", "dbus-send", "seahorse", "arping", "ssh", "secret-tool", "kubectl-keyring-credential", "gcx",
     "devtools-gcx", "loginctl", "findmnt", "systemd-escape", "infinitary-axi", "sudo", "pwsh", "yarn", "unlock-keyring", "otelcol-contrib", "op",
+    "git-lfs",
 )
 VARS_FILE = (APP / "src" / "deployment" / "vars" / "main.yml").read_text()
+PINNED_GIT_LFS = re.search(r'(?m)^git_lfs_version: "(.+)"$', VARS_FILE).group(1)
 PINNED_COLLECTOR = re.search(r'(?m)^otelcol_version: "(.+)"$', VARS_FILE).group(1)
 INOTIFY_LIMIT = re.search(r"(?m)^inotify_max_user_instances: (\d+)$", VARS_FILE).group(1)
 COLLECTOR_PORT = re.search(r"(?m)^otelcol_receiver_port: (\d+)$", VARS_FILE).group(1)
@@ -206,6 +208,7 @@ HEALTHY = {
     "pwsh --version": {"stdout": "PowerShell 7.7.1\n"},
     "yarn --version": {"stdout": "4.19.0\n"},
     "op --version": {"stdout": "2.44.0\n"},
+    "git-lfs version": {"stdout": f"git-lfs/{PINNED_GIT_LFS} (GitHub; linux amd64; go 1.27.3; git a662a6db)\n"},
     # What Grafana 13.3.1 answers a Viewer token.
     "gcx api /api/org": {"stdout": '{"address":{"address1":"","address2":"","city":"","zipCode":"","state":"","country":""},"id":1,"name":"Main Org."}\n'},
     "dpkg-query --show --showformat=${Status} python3-gi": {"stdout": "install ok installed"},
@@ -737,6 +740,14 @@ class VerifyTests(unittest.TestCase):
     def test_reports_op_without_a_version(self):
         self.answers["op --version"] = {"stdout": " \n"}
         self.only_failure("1Password CLI (op) starts for dev")
+
+    # Intent: the tests that need git-lfs run on the VM, with the version deploy pins.
+    def test_reports_git_lfs_in_another_version_than_the_pinned_one_or_missing(self):
+        # Ubuntu 24.04's own package.
+        self.answers["git-lfs version"] = {"stdout": "git-lfs/3.4.1 (GitHub; linux amd64; go 1.22.2)\n"}
+        self.only_failure(f"Git LFS {PINNED_GIT_LFS} starts for dev")
+        self.remove_tool("git-lfs")
+        self.only_failure(f"Git LFS {PINNED_GIT_LFS} starts for dev")
 
     def test_reports_yarn_missing(self):
         self.remove_tool("yarn")
