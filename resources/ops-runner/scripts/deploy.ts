@@ -17,7 +17,10 @@ const run = async (
   assertEnabled()
   const read = (name: keyof Configuration) =>
     requireConfig(configurationApi, name)
-  const requesters = []
+  const requesters: {
+    id: (typeof requesterIds)[number]
+    key: ReturnType<typeof ansibleKeyList>[number]
+  }[] = []
   for (const id of requesterIds) {
     const field = `ops-runner/${id}-key` as const
     const value = await requesterKey(configurationApi, field)

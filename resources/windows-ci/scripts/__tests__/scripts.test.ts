@@ -102,7 +102,7 @@ beforeEach(() => {
       steps.push(`${named(playbook, vars)}${media}`)
     })
   jest.mocked(terraform.plan).mockImplementation(async (vars) => {
-    steps.push(`plan media=${vars.installMedia}`)
+    steps.push(`plan media=${vars?.installMedia}`)
     return planOf("create")
   })
   jest.mocked(terraform.applyPlan).mockImplementation(async () => {
@@ -154,8 +154,8 @@ describe("provision", () => {
     await create()
 
     const placement = jest.mocked(terraform.plan).mock.calls.map(([vars]) => ({
-      target: vars.targetNode,
-      api: vars.pmApiUrl,
+      target: vars?.targetNode,
+      api: vars?.pmApiUrl,
     }))
     expect(placement).toEqual([
       { target: "node-b", api: "https://192.0.2.11:8006/api2/json" },

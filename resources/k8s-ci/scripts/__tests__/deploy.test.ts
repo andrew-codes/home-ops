@@ -1,4 +1,3 @@
-import { describe, expect, jest, test } from "@jest/globals"
 import { playUntilReachable } from "../deploy"
 
 // Stand-in for one run of the play: each call returns the next status the test

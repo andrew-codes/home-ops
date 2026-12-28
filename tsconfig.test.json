@@ -1,15 +1,18 @@
 {
   "extends": "./tsconfig.base.json",
+  // A plain "**/src" is resolved from this file's folder, so every project's check would read the whole
+  // repository. ${configDir} is the folder of the project that extends this file.
   "include": [
-    "**/src/**/*.{tj}s",
-    "**/scripts/**/*.{tj}s"
+    "${configDir}/src/**/*.ts",
+    "${configDir}/src/**/*.js",
+    "${configDir}/scripts/**/*.ts",
+    "${configDir}/scripts/**/*.js",
+    "${configDir}/__tests__/**/*.ts",
+    "${configDir}/__tests__/**/*.js"
   ],
   "exclude": [],
   "compilerOptions": {
     "jsx": "react",
-    "types": [
-      "@types/node",
-      "@types/jest"
-    ]
-  },
+    "types": ["@types/node", "@types/jest"]
+  }
 }

@@ -16,7 +16,7 @@ const storage = {
 
 const vm = (
   actions: string[],
-  before: Record<string, unknown>,
+  before: Record<string, unknown> | null,
   after: Record<string, unknown>,
 ): TerraformPlan => ({
   resource_changes: [

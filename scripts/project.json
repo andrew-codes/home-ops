@@ -6,7 +6,12 @@
   "targets": {
     "test": {
       "executor": "nx:run-commands",
-      "dependsOn": ["^prepare", "prepare", "test/task-graph"],
+      "dependsOn": [
+        "^prepare",
+        "prepare",
+        "test/task-graph",
+        "test/type-checked-files"
+      ],
       "inputs": [
         "{projectRoot}/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
@@ -39,6 +44,19 @@
       "cache": false,
       "options": {
         "command": "node --test ./tests/isolated-operations.test.mjs",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "test/type-checked-files": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "{projectRoot}/tests/type-checked-files.test.mjs",
+        "{workspaceRoot}/**/tsconfig*.json",
+        "{workspaceRoot}/**/*.{js,ts}"
+      ],
+      "options": {
+        "command": "node --test ./tests/type-checked-files.test.mjs",
         "cwd": "{projectRoot}"
       }
     }
