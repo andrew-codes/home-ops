@@ -23,7 +23,7 @@ const SSHD = "/usr/sbin/sshd"
 const sshdAvailable = spawnSync(SSHD, ["-V"]).error === undefined
 
 /**
- * A real sshd on a free local port, standing in for the Mac, whose host keys a test picks; it
+ * A real sshd on a local port held for it, standing in for the Mac, whose host keys a test picks; it
  * takes only the operator key, for this computer's own account, which `me` names. An ssh-agent
  * holds the operator key. `bin/ssh` is an ssh that reads a user configuration the test writes:
  * with `bin` first on PATH, the deploy and Ansible use it.

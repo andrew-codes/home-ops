@@ -9,11 +9,14 @@ import { hasPwsh, runOnWindows, windowsGuest } from "../../test-support/windows"
 // The plan the user approved: "The probe from HOO-711 runs inside Windows as c4-runner".
 // infrastructure/base/arc's test owns what the observations then prove.
 
+const holding: Array<() => void> = []
+afterAll(() => holding.forEach((release) => release()))
 afterAll(cleanUp)
 
 const listen = () =>
   new Promise<net.Server>((resolve) => {
     const server = net.createServer()
+    holding.push(() => server.close())
     server.listen(0, "127.0.0.1", () => resolve(server))
   })
 const portOf = (server: net.Server) =>
@@ -23,9 +26,10 @@ const portOf = (server: net.Server) =>
   "probe.yml connects to each target as the jobs' user and keeps states, not addresses",
   async () => {
     const open = await listen()
-    // The near end of a connection: its port refuses connections, and no other program
-    // can take it while the connection is open.
+    // The near end of a connection: its port refuses connections, and the system gives it
+    // to no other program while the connection is open.
     const held = net.connect(portOf(open), "127.0.0.1")
+    holding.push(() => held.destroy())
     await once(held, "connect")
     const guest = windowsGuest({ users: ["ciadmin", "c4-runner"] })
     fs.mkdirSync(guest.runnerRoot, { recursive: true })
@@ -44,8 +48,6 @@ const portOf = (server: net.Server) =>
         }),
       },
     )
-    held.destroy()
-    open.close()
 
     expect(result.output).toContain("failed=0")
     expect(JSON.parse(fs.readFileSync(observed, "utf8"))).toEqual({

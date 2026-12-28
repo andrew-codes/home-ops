@@ -406,8 +406,13 @@ describe("iscsi-initiator.yml", () => {
   })
 })
 
+// Runs until the test file ends, and keeps both of its ports until then.
+let server: ChildProcess | undefined
+afterAll(() => {
+  server?.kill()
+})
+
 needsAnsible(describe)("verify-iscsi.yml", () => {
-  let server: ChildProcess
   let port: number
   let closedPort = 0
 
@@ -426,13 +431,9 @@ needsAnsible(describe)("verify-iscsi.yml", () => {
       ].join(";"),
     ])
     const line: string = await new Promise((resolve) =>
-      server.stdout!.once("data", (d) => resolve(String(d))),
+      server!.stdout!.once("data", (d) => resolve(String(d))),
     )
     ;[port, closedPort] = line.trim().split(" ").map(Number)
-  })
-
-  afterAll(() => {
-    server.kill()
   })
 
   type Options = {
