@@ -4,16 +4,17 @@
 # not read from the rule. The rule file given as the second argument must list exactly the PAIRS image and CVE
 # pairs, so a CVE added to the rule without a PAIRS entry fails here, before any case runs.
 # before: each listed pair is quiet, and each paused image still fires for a CVE that another paused image lists.
-# after: each listed pair fires, and the cross-image cases still fire. test-trivy-rules.sh runs this file with the
-# dates replaced by a stand-in threshold.
-# usage: test-trivy-pairs.py before|after RULE_FILE
+# between: each pair paused until January 31 fires, and each pair paused until March 31 is still quiet.
+# after: each listed pair fires, and the cross-image cases still fire.
+# test-trivy-rules.sh replaces the dates that have passed in "between" and "after" with a stand-in threshold.
+# usage: test-trivy-pairs.py before|between|after RULE_FILE
 import json
 import re
 import sys
 
 mode = sys.argv[1] if len(sys.argv) > 1 else ""
-if mode not in ("before", "after") or len(sys.argv) != 3:
-    raise SystemExit("usage: test-trivy-pairs.py before|after RULE_FILE")
+if mode not in ("before", "between", "after") or len(sys.argv) != 3:
+    raise SystemExit("usage: test-trivy-pairs.py before|between|after RULE_FILE")
 before = mode == "before"
 rule_path = sys.argv[2]
 
@@ -75,6 +76,14 @@ PAIRS = [
 
 ]
 
+# The images paused until 2027-01-31; every other image in PAIRS is paused until 2027-03-31.
+JANUARY = {
+    "darthsim/imgproxy",
+    "homeassistant/home-assistant",
+    "sig-storage/nfs-subdir-external-provisioner",
+    "zwavejs/zwave-js-ui",
+}
+
 DASHBOARD = "https://grafana.smith-simms.family/d/trivy-operator/trivy-operator"
 DESCRIPTION = "Trivy found at least one fixable critical CVE, critical image secret or High private key. Check the dashboard for current findings. Treat an exposed secret as compromised. A fixed image may not yet be available."
 
@@ -131,18 +140,21 @@ all_cves = sorted(owner_of)
 
 tests = []
 for registry, repository, tag, cve, fixed in PAIRS:
+    quiet = before or (mode == "between" and repository not in JANUARY)
+    when = {"before": "before either date", "between": "between the two dates", "after": "after both dates"}[mode]
     tests.append({
-        "name": f"{repository}:{tag} {cve} is {'quiet' if before else 'firing'} {'before' if before else 'after'} its pause",
+        "name": f"{repository}:{tag} {cve} is {'quiet' if quiet else 'firing'} {when}",
         "interval": "1m",
         "input_series": [{"series": series(registry, repository, tag, fixed, cve), "values": "1x15"}],
         "alert_rule_test": [{
-            "eval_time": "6m" if before else "8m",
+            "eval_time": "6m" if quiet else "8m",
             "alertname": "CriticalImageFinding",
-            "exp_alerts": [] if before else [firing(registry, repository, tag)],
+            "exp_alerts": [] if quiet else [firing(registry, repository, tag)],
         }],
     })
 
-for (registry, repository, tag), fixed in images.items():
+# The cross-image cases do not depend on which date has passed, so they run before both and after both.
+for (registry, repository, tag), fixed in images.items() if mode != "between" else ():
     for cve in all_cves:
         if (registry, repository, tag, cve) in listed:
             continue
@@ -167,5 +179,5 @@ for (registry, repository, tag), fixed in images.items():
             }],
         })
 
-rule_file = "trivy-rules.yaml" if before else "trivy-rules-after-date.yaml"
+rule_file = {"before": "trivy-rules.yaml", "between": "trivy-rules-between-dates.yaml", "after": "trivy-rules-after-date.yaml"}[mode]
 json.dump({"rule_files": [rule_file], "evaluation_interval": "1m", "tests": tests}, sys.stdout)
