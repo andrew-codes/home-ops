@@ -1,6 +1,8 @@
 jest.mock("@ha/ha-entity-utils")
+import { delay } from "@ha/delay"
 import { createMqtt } from "@ha/mqtt-client"
 import { expectSaga } from "redux-saga-test-plan"
+import * as matchers from "redux-saga-test-plan/matchers"
 import { call } from "redux-saga/effects"
 import { when } from "jest-when"
 import saga from "../"
@@ -20,7 +22,11 @@ describe("registerWithHomeAssistant saga", () => {
       .mockReturnValue("Service Name")
 
     return expectSaga(saga)
-      .provide([[call(createMqtt), { publish }]])
+      .provide([
+        [call(createMqtt), { publish }],
+        // The poll this starts waits on a timer that outlives the test and keeps jest's worker from exiting.
+        [matchers.call.fn(delay), new Promise(() => {})],
+      ])
       .dispatch(registerWithHomeAssistant("serviceName"))
       .call.like({
         fn: publish,

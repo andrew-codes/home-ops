@@ -1,4 +1,5 @@
 import { expectSaga } from "redux-saga-test-plan"
+import * as matchers from "redux-saga-test-plan/matchers"
 import { delay } from "@ha/delay"
 import { createMqtt } from "@ha/mqtt-client"
 import saga from ".."
@@ -12,7 +13,11 @@ describe("registerWithHomeAssistant saga", () => {
 
   test("publishes MQTT topic to register sensor with Home Assistant", () => {
     return expectSaga(saga)
-      .provide([[call(createMqtt), { publish: jest.fn() }]])
+      .provide([
+        [call(createMqtt), { publish: jest.fn() }],
+        // The real wait's timer outlives the test and keeps jest's worker from exiting.
+        [matchers.call.fn(delay), new Promise(() => {})],
+      ])
       .dispatch(poll("service_name"))
       .put(updateHomeAssistant("service_name"))
       .call.like({ fn: delay, args: [60000] })
