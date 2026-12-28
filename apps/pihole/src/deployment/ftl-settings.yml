@@ -1,11 +1,14 @@
 ---
-# Reads the FTL settings this play owns, writes the ones that differ, and then
-# includes itself to read them again, until a reading finds nothing to write.
+# One round of bringing the FTL settings this play owns to the repository's
+# values: reads them, writes the ones that differ, and includes itself again
+# until a round finds nothing to write and the running Pi-hole has them all.
 #
-# One write is not enough. `pihole-FTL --config` writes pihole.toml and exits 0,
-# and the running FTL then restarts its resolver in process and writes the file
-# too, from what it had in memory. A setting written in that second is lost: on
-# Pi-hole FTL v6.9.1, 1 of 30 quick rounds of five writes lost one.
+# A write that is in the file is not enough. `pihole-FTL --config` reads and
+# writes pihole.toml only, and the running FTL picks the change up a moment
+# later. For some settings it then restarts its resolver in process and writes
+# the file too, from what it had in memory, so a setting written in that second
+# is lost: on Pi-hole FTL v6.9.1, 1 of 30 quick rounds of five writes lost one.
+# Once the running FTL has a setting, what it writes has the setting too.
 - name: Read the FTL settings this play owns
   ansible.builtin.command:
     argv: [pihole-FTL, --config, "{{ item.key }}"]
@@ -16,15 +19,30 @@
   changed_when: false
   check_mode: false
 
+# After the file: the other way round, FTL could still drop a setting between
+# the two readings. `timeout`, because `pihole api` asks for a password without
+# end when FTL refuses the one it keeps for root. The answer has the web
+# password's hash in it.
+- name: Read the settings of the running Pi-hole
+  ansible.builtin.command:
+    argv: [timeout, "10", pihole, api, config]
+  register: pihole_ftl_running
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+
 - name: Stop when Pi-hole does not keep a setting
   ansible.builtin.fail:
-    msg: "still {{ pihole_ftl_printed | default('empty', true) }} after {{ pihole_ftl_rounds }} writes"
+    msg: >-
+      after {{ pihole_ftl_rounds }} rounds, pihole.toml has {{ pihole_ftl_printed | default('nothing', true) }}
+      and the running Pi-hole {{ 'does not have' if item.item.key in pihole_ftl_unapplied else 'has' }} the repository's value
   loop: "{{ pihole_ftl_current.results }}"
   loop_control:
     label: "{{ item.item.key }}"
   when:
-    - pihole_ftl_rounds | default(0) | int >= 5
-    - pihole_ftl_differs | bool
+    - pihole_ftl_rounds | default(0) | int >= 10
+    - pihole_ftl_differs | bool or item.item.key in pihole_ftl_unapplied
 
 # The label shows the value Pi-hole had, so a DNS record someone added by hand
 # can be read back from the run's output.
@@ -41,11 +59,18 @@
   when: pihole_ftl_differs | bool
   register: pihole_ftl_set
 
-- name: Count the rounds that wrote a setting
+# Three tasks with one condition and not a block: a block's condition also holds
+# for every task of the file that is included inside it.
+- name: Count the round
   ansible.builtin.set_fact:
     pihole_ftl_rounds: "{{ pihole_ftl_rounds | default(0) | int + 1 }}"
-  when: pihole_ftl_set is changed
+  when: pihole_ftl_unsettled | bool
 
-- name: Read the FTL settings again after a write
+- name: Give the running Pi-hole a moment
+  ansible.builtin.wait_for:
+    timeout: "{{ pihole_ftl_round_seconds }}"
+  when: pihole_ftl_unsettled | bool
+
+- name: Start another round
   ansible.builtin.include_tasks: ftl-settings.yml
-  when: pihole_ftl_set is changed
+  when: pihole_ftl_unsettled | bool

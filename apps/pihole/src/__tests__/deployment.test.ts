@@ -1,5 +1,4 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process"
-import { once } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -37,8 +36,17 @@ type Options = {
   ftlPrintsPairs?: boolean
   // an FTL setting whose write pihole-FTL rejects, like an invalid value
   ftlRejects?: string
-  // an FTL setting whose first writes exit 0 and do not stay, and how many
-  ftlLoses?: { key: string; writes: number }
+  // an FTL setting that pihole-FTL drops again after a write was read back once,
+  // and for how many writes
+  ftlDrops?: { key: string; writes: number }
+  // how many times the running Pi-hole gives no answer about its settings
+  ftlNotReady?: number
+  // an FTL setting the running Pi-hole never takes from its settings file
+  ftlIgnores?: string
+  // the web password the host has; none when left out
+  webPassword?: string
+  // `pihole setpassword` exits 0 and changes nothing
+  passwordDropped?: boolean
   // extra vars of the caller
   vars?: Record<string, unknown>
 }
@@ -74,6 +82,7 @@ const ownedSettings = (webPort: number) => ({
     right: "[ 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4 ]",
     reset: "[]",
   },
+  "misc.dnsmasq_lines": { right: "[ all-servers ]", reset: "[]" },
   "dns.rateLimit.count": { right: "0", reset: "1000" },
   "misc.etc_dnsmasq_d": { right: "true", reset: "false" },
   "ntp.sync.active": { right: "false", reset: "true" },
@@ -82,52 +91,58 @@ const ownedSettings = (webPort: number) => ({
 type OwnedSetting = keyof ReturnType<typeof ownedSettings>
 const ownedKeys = Object.keys(ownedSettings(80)) as OwnedSetting[]
 
-const freePort = (): number => {
-  const out = spawnSync("python3", [
-    "-I",
-    "-c",
-    "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])",
-  ])
-  return Number(String(out.stdout).trim())
-}
-
-// What listens during every run, like pihole-FTL: a DNS port, a web port that asks
-// for a password, and one that does not, as Pi-hole's does when none is set.
-const dnsPort = freePort()
-const webPort = freePort()
-const openWebPort = freePort()
+// What listens during every run, like pihole-FTL: a DNS port, and a web port with
+// the part of Pi-hole's API that signs in. The web password is in a file, which
+// the stand-in for `pihole setpassword` writes; without it any password gets a 200
+// and no session, as on a Pi-hole that has none.
+let dnsPort: number
+let webPort: number
+let webPasswordFile: string
 let listener: ChildProcess
 
 beforeAll(async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pihole-deploy-"))
   tmpDirs.push(dir)
+  webPasswordFile = path.join(dir, "web-password")
   const script = path.join(dir, "listener.py")
   fs.writeFileSync(
     script,
-    `import http.server, sys, threading
-def serve(port, status):
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(status)
-            self.end_headers()
-        def log_message(self, *args):
-            pass
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    `import http.server, json, os, sys, threading
+class Api(http.server.BaseHTTPRequestHandler):
+    def answer(self, given):
+        password = open(sys.argv[1]).read() if os.path.exists(sys.argv[1]) else None
+        right = password is not None and given == password
+        self.send_response(200 if right or password is None else 401)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"session": {
+            "valid": right or password is None, "sid": "a-session" if right else None}}).encode())
+    def do_GET(self):
+        self.answer(None)
+    def do_POST(self):
+        self.answer(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["password"])
+    def do_DELETE(self):
+        self.send_response(204 if self.headers["sid"] == "a-session" else 401)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+servers = [http.server.ThreadingHTTPServer(("127.0.0.1", 0), Api) for _ in range(2)]
+for server in servers:
     threading.Thread(target=server.serve_forever).start()
-for port, status in zip(sys.argv[1:], (200, 401, 200)):
-    serve(int(port), status)
-print("listening", flush=True)
+print(json.dumps([server.server_port for server in servers]), flush=True)
 `,
   )
-  listener = spawn("python3", [
-    "-I",
-    script,
-    String(dnsPort),
-    String(webPort),
-    String(openWebPort),
-  ])
-  const [said] = await once(listener.stdout!, "data")
-  expect(String(said)).toBe("listening\n")
+  const started = spawn("python3", ["-I", script, webPasswordFile], {
+    stdio: ["ignore", "pipe", "inherit"],
+  })
+  listener = started
+  ;[dnsPort, webPort] = await new Promise<number[]>((resolve, reject) => {
+    started.stdout.once("data", (ports) => resolve(JSON.parse(String(ports))))
+    started.once("error", reject)
+    started.once("exit", (code) =>
+      reject(new Error(`the listener stopped at its start, exit code ${code}`)),
+    )
+  })
 })
 
 afterAll(() => {
@@ -153,6 +168,9 @@ const makeHost = (options: Options): Host => {
   const log = path.join(dir, "calls.log")
   ;[bin, commands, state, configDir].forEach((d) => fs.mkdirSync(d))
   fs.writeFileSync(log, "")
+  if (options.webPassword === undefined)
+    fs.rmSync(webPasswordFile, { force: true })
+  else fs.writeFileSync(webPasswordFile, options.webPassword)
 
   const write = (file: string, body: string) =>
     fs.writeFileSync(file, `#!/bin/sh\n${body}`, { mode: 0o755 })
@@ -162,6 +180,36 @@ const makeHost = (options: Options): Host => {
   // on `bin`, which is first on the PATH, that hands over to the real one. The real
   // path travels in the environment, so no quoting of it is needed.
   write(path.join(bin, "git"), `exec "$PIHOLE_TEST_REAL_GIT" "$@"\n`)
+
+  // macOS has no `timeout`, and no stand-in needs one.
+  write(path.join(bin, "timeout"), `shift; exec "$@"\n`)
+
+  // Gives a setting the value it had before the run, in one of the state files.
+  const putBack = (key: string, file: string) =>
+    `{ grep -v '^${key}=' '${state}/${file}'; grep '^${key}=' '${state}/settings.first'; } > '${state}/${file}.new'; mv '${state}/${file}.new' '${state}/${file}'`
+
+  // What `pihole api config` prints: the settings as JSON, each as its own type.
+  const apiConfig = path.join(state, "api-config.py")
+  fs.writeFileSync(
+    apiConfig,
+    `import json, sys
+config = {}
+for line in open(sys.argv[1]):
+    key, _, value = line.strip().partition("=")
+    if value.startswith("["):
+        value = [v.strip(' "') for v in value.strip("[]").split(",") if v.strip()]
+    elif value in ("true", "false"):
+        value = value == "true"
+    elif value.isdigit():
+        value = int(value)
+    *tables, leaf = key.split(".")
+    table = config
+    for name in tables:
+        table = table.setdefault(name, {})
+    table[leaf] = value
+print(json.dumps({"config": config}, indent=2))
+`,
+  )
 
   // The Pi-hole commands, in `commands`. A host that has Pi-hole has them on
   // its PATH (in `bin`); the installer stand-in copies them there.
@@ -174,7 +222,13 @@ case "$1" in
       ? `echo "gravity failed" >&2; ${options.failingStopsFtl ? `rm -f '${state}/active';` : ""} exit 1`
       : "exit 0"
   } ;;
-  setpassword) [ -n "$PIHOLE_PASSWORD" ] || exit 1 ;;
+  setpassword) [ -n "$2" ] || exit 1
+    ${options.passwordDropped ? ":" : `printf '%s' "$2" > '${webPasswordFile}'`} ;;
+  api)
+    [ "$(grep -c '^pihole api' '${log}')" -gt ${options.ftlNotReady ?? 0} ] || { echo "API not available. Please check connectivity"; exit 1; }
+    cp '${state}/settings' '${state}/running'
+    ${options.ftlIgnores ? putBack(options.ftlIgnores, "running") : ":"}
+    python3 -I '${apiConfig}' '${state}/running' ;;
 esac
 exit 0
 `,
@@ -192,13 +246,21 @@ key=$2
 if [ $# -ge 3 ]; then
   grep -q "^$key=" '${state}/settings' || { echo "Unknown config option: $key" >&2; exit 2; }
   ${options.ftlRejects ? `[ "$key" != '${options.ftlRejects}' ] || { echo "Invalid value for $key: $3" >&2; exit 3; }` : ":"}
-  ${options.ftlLoses ? `[ "$key" != '${options.ftlLoses.key}' ] || [ "$(grep -c "^pihole-FTL --config $key ." '${log}')" -gt ${options.ftlLoses.writes} ] || exit 0` : ":"}
   printed=$(printf '%s' "$3" | sed 's/^\\["/[ /; s/"]$/ ]/; s/", *"/, /g')
   grep -v "^$key=" '${state}/settings' > '${state}/settings.new'
   echo "$key=$printed" >> '${state}/settings.new'
   mv '${state}/settings.new' '${state}/settings'
 elif grep -q "^$key=" '${state}/settings'; then
-  ${options.ftlPrintsPairs ? `echo "$key = $(grep "^$key=" '${state}/settings' | cut -d= -f2-)"` : `grep "^$key=" '${state}/settings' | cut -d= -f2-`}
+  value=$(grep "^$key=" '${state}/settings' | cut -d= -f2-)
+  ${options.ftlPrintsPairs ? `echo "$key = $value"` : `echo "$value"`}
+  ${
+    options.ftlDrops
+      ? `writes=$(grep -c '^pihole-FTL --config ${options.ftlDrops.key} .' '${log}')
+  if [ "$key" = '${options.ftlDrops.key}' ] && [ "$writes" -ge 1 ] && [ "$writes" -le ${options.ftlDrops.writes} ]; then
+    ${putBack(options.ftlDrops.key, "settings")}
+  fi`
+      : ":"
+  }
 elif grep -q "^$key\\." '${state}/settings'; then
   grep "^$key\\." '${state}/settings' | sed 's/=/ = /'
 else
@@ -215,6 +277,10 @@ fi
     })
       .map(([k, v]) => `${k}=${v}`)
       .join("\n") + "\n",
+  )
+  fs.copyFileSync(
+    path.join(state, "settings"),
+    path.join(state, "settings.first"),
   )
 
   const install = (...names: string[]) =>
@@ -431,6 +497,7 @@ const runHosts = (
         pihole_web_port: webPort,
         pihole_settle_seconds: 0,
         pihole_gravity_poll_seconds: 1,
+        pihole_ftl_round_seconds: 0,
         ...vars,
       }),
     ],
@@ -550,6 +617,14 @@ describe("a host that already has a working Pi-hole", () => {
     expect(named.calls).toContain(
       "pihole-FTL --config dns.domain.name home.arpa",
     )
+  })
+
+  it("sets a DNS domain with upper case letters as it is given", () => {
+    const result = runSettings({ vars: { pihole_dns_domain: "Home.Arpa" } })
+
+    expect(result.output).toContain("failed=0")
+    expect(result.status).toBe(0)
+    expect(result.settings["dns.domain.name"]).toBe("Home.Arpa")
   })
 
   it("reads the value out of a key = value line", () => {
@@ -836,39 +911,66 @@ describe("a Pi-hole that lost any of its settings", () => {
     expect(result.installerRan()).toBe(false)
   })
 
-  // Seen on Pi-hole FTL v6.9.1: a restart caused by one write drops the next.
-  it("has a setting back that Pi-hole dropped after the first write", () => {
+  // Seen on Pi-hole FTL v6.9.1: a restart caused by one write drops the next,
+  // which the settings file still has when it is read right after the write.
+  it("has a setting back that Pi-hole dropped after it was read back", () => {
     const result = runSettings({
-      ftlLoses: { key: "ntp.sync.active", writes: 1 },
+      ftlDrops: { key: "ntp.sync.active", writes: 1 },
     })
 
+    expect(result.output).toContain("failed=0")
     expect(result.status).toBe(0)
     expect(result.settings["ntp.sync.active"]).toBe("false")
   })
 
-  it("fails, naming the setting, when Pi-hole never keeps it", () => {
-    const result = runPlay({
-      host: "installed",
-      ftlLoses: { key: "ntp.sync.active", writes: 100 },
-    })
+  it("waits for a running Pi-hole that does not answer at first", () => {
+    const result = runSettings({ ftlNotReady: 3 })
+
+    expect(result.output).toContain("failed=0")
+    expect(result.status).toBe(0)
+    expect(result.calls.filter((c) => c === "pihole api")).toHaveLength(4)
+  })
+
+  it.each([
+    [
+      "Pi-hole never keeps it",
+      { ftlDrops: { key: "ntp.sync.active", writes: 100 } },
+    ],
+    ["the running Pi-hole never takes it", { ftlIgnores: "ntp.sync.active" }],
+  ])("fails, naming the setting, when %s", (_case, options) => {
+    const result = runPlay({ host: "installed", ...options })
 
     expect(result.status).not.toBe(0)
     expect(result.output).toMatch(
-      /the step "Stop when Pi-hole does not keep a setting" failed:[^\n]*ntp\.sync\.active: still true after 5 writes/,
+      /the step "Stop when Pi-hole does not keep a setting" failed:[^\n]*ntp\.sync\.active: after 10 rounds, pihole\.toml has (true|false) and the running Pi-hole does not have the repository's value/,
     )
+    expect(result.output).not.toContain("misc.dnsmasq_lines: after")
+    expect(result.ftl).toEqual({ active: true, enabled: true })
   })
 
-  it("fails when the web interface asks for no password after the run", () => {
-    const result = runPlay({
-      host: "installed",
-      vars: { pihole_web_port: openWebPort },
-    })
+  it.each([
+    ["none", undefined, "it asks for no password"],
+    [
+      "an old one",
+      "correct-horse",
+      "it does not accept the configured password (HTTP status 401)",
+    ],
+  ])(
+    "fails when the web password is still %s after the run",
+    (_case, webPassword, says) => {
+      const result = runPlay({
+        host: "installed",
+        webPassword,
+        passwordDropped: true,
+      })
 
-    expect(result.status).not.toBe(0)
-    expect(result.output).toContain(
-      'the step "Check the web interface asks for a password" failed: Status code was 200 and not [401]',
-    )
-  })
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain(
+        `the step "Check the web interface accepts only the configured password" failed: ${says}`,
+      )
+      expect(result.output).not.toContain("hunter2")
+    },
+  )
 
   it("keeps its home names when the caller passes none", () => {
     const names = "[ 100.64.0.10 ha.smith-simms.family, 10.0.0.9 printer.lan ]"
@@ -900,8 +1002,11 @@ describe("a fresh host", () => {
     expect(installerRead(result)).toMatch(
       /\nPIHOLE_DNS_1=1\.1\.1\.1\nPIHOLE_DNS_2=1\.0\.0\.1\nPIHOLE_DNS_3=8\.8\.8\.8\nPIHOLE_DNS_4=8\.8\.4\.4\n?$/,
     )
-    const { "dns.hosts": _homeNames, ...right } = settingsWith("right")
-    expect(result.settings).toMatchObject(right)
+    ownedKeys
+      .filter((key) => key !== "dns.hosts")
+      .forEach((key) =>
+        expect(result.settings[key]).toBe(settingsWith("right")[key]),
+      )
     expect(result.calls).toContain("pihole -g")
     expect(result.ftl).toEqual({ active: true, enabled: true })
   })
