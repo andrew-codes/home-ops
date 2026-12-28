@@ -27,7 +27,9 @@ cat > "$w/run.sh" <<'INNER'
 #!/bin/sh
 set -eu
 node=/root/.volta/tools/image/node/26.15.1/bin/node
-mkdir -p /opt/homebrew/bin "$(dirname "$node")"
+# op where the launcher looks on Linux: in the Nix store, through the account's profile.
+mkdir -p /nix/store/stand-in/bin /root/.nix-profile/bin "$(dirname "$node")"
+ln -sf /nix/store/stand-in/bin/op /root/.nix-profile/bin/op
 rm -f /workspace/test-key /workspace/test-key.pub /workspace/receipt /workspace/result /workspace/agent-sock /workspace/node-entered /workspace/op-entered /workspace/.env /workspace/.env.local /workspace/.local.env
 ssh-keygen -q -t ed25519 -N '' -f /workspace/test-key
 cat > "$node" <<'CMD'
@@ -35,7 +37,7 @@ cat > "$node" <<'CMD'
 if [ "$1" != --version ]; then printf entered > /workspace/node-entered; fi
 exec /usr/local/bin/node "$@"
 CMD
-cat > /opt/homebrew/bin/op <<'CMD'
+cat > /nix/store/stand-in/bin/op <<'CMD'
 #!/bin/sh
 [ "${OP_SERVICE_ACCOUNT_TOKEN:-}" = disposable-token-marker ] || exit 9
 case "$*" in
@@ -56,7 +58,7 @@ printf '%s\n' "$SSH_AUTH_SOCK" > /workspace/agent-sock
 printf 'stand-in ssh reached 192.0.2.10\n' >&2
 printf 'real Yarn and Nx reached the fixed target without markers\n' > /workspace/result
 CMD
-chmod 755 "$node" /opt/homebrew/bin/op /usr/bin/ssh
+chmod 755 "$node" /nix/store/stand-in/bin/op /usr/bin/ssh
 printf 'YARN_MARKER=disposable-yarn-marker\n' > /workspace/.env.yarn
 printf 'NX_PROJECT_MARKER=disposable-project-marker\n' > /workspace/apps/pihole/.env
 # Yarn and Nx put this folder ahead of the search path the launcher gives the target.

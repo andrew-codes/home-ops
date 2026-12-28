@@ -27,6 +27,7 @@ generated
 node_modules
 .yarn/*
 !.yarn/cache
+!.yarn/linux-x64
 !.yarn/patches
 !.yarn/plugins
 !.yarn/releases

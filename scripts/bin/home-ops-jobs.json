@@ -1,6 +1,7 @@
 {
   "pihole:phone-status": {
     "changes": false,
+    "firstmate": true,
     "timeoutSeconds": 60,
     "target": "pihole:phone-status",
     "env": {
@@ -21,6 +22,7 @@
   },
   "unifi:probe": {
     "changes": false,
+    "firstmate": true,
     "timeoutSeconds": 300,
     "target": "unifi:probe",
     "output": true,
@@ -35,6 +37,7 @@
   },
   "unifi:storage-plan": {
     "changes": false,
+    "firstmate": true,
     "timeoutSeconds": 300,
     "target": "unifi:storage-plan",
     "output": true,
@@ -49,6 +52,7 @@
   },
   "unifi:storage-verify": {
     "changes": false,
+    "firstmate": true,
     "timeoutSeconds": 300,
     "target": "unifi:storage-verify",
     "output": true,
@@ -63,6 +67,7 @@
   },
   "unifi:ci-probe": {
     "changes": false,
+    "firstmate": true,
     "timeoutSeconds": 300,
     "target": "unifi:ci-probe",
     "output": true,
@@ -80,6 +85,7 @@
   },
   "unifi:ci-plan": {
     "changes": false,
+    "firstmate": true,
     "timeoutSeconds": 300,
     "target": "unifi:ci-plan",
     "output": true,
@@ -101,6 +107,7 @@
   },
   "unifi:ci-verify": {
     "changes": false,
+    "firstmate": true,
     "timeoutSeconds": 300,
     "target": "unifi:ci-verify",
     "output": true,
@@ -122,6 +129,7 @@
   },
   "stream-token:check": {
     "changes": false,
+    "firstmate": true,
     "timeoutSeconds": 120,
     "command": ["bash", "scripts/bin/with-stream-token.sh", "--check"],
     "reads": [
@@ -132,6 +140,7 @@
   },
   "cluster:status": {
     "changes": false,
+    "firstmate": true,
     "timeoutSeconds": 300,
     "command": ["bash", "scripts/bin/home-ops-cluster-status.sh"],
     "tools": ["kubectl"],

@@ -1,0 +1,176 @@
+"""Run by home-ops-token.test.sh. As root it lays out the programs the launcher takes, then runs the test as the
+account that runs the launcher, so that /proc refuses what it refuses any program of that account."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+ACCOUNT = 1000
+HOME = Path("/home/node")
+REPO = HOME / "repo"
+SEEN = Path("/tmp/seen")
+TOKEN = "disposable-token-marker"
+NODE = HOME / ".volta/tools/image/node/26.15.1/bin/node"
+
+# What the real op does that matters here: it is given the token in its environment, and it leaves a program
+# running that keeps that environment. It waits at each call until the test has looked at /proc.
+OP = r"""
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static void note(const char *name, const char *text) {
+    char path[256], written[256];
+    snprintf(path, sizeof path, "/tmp/seen/.%s", name);
+    snprintf(written, sizeof written, "/tmp/seen/%s", name);
+    FILE *file = fopen(path, "w");
+    fputs(text, file);
+    fclose(file);
+    rename(path, written);
+}
+
+int main(int argc, char **argv) {
+    const char *token = getenv("OP_SERVICE_ACCOUNT_TOKEN"), *bus = getenv("DBUS_SESSION_BUS_ADDRESS");
+    const char *call = "";
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "vault") || !strcmp(argv[i], "item") || !strcmp(argv[i], "read")) {
+            call = argv[i];
+            break;
+        }
+    if (!token || strcmp(token, "disposable-token-marker") || !bus || strcmp(bus, "disabled:"))
+        return 9;
+    pid_t daemon = fork();
+    if (!daemon) {
+        setsid();
+        fclose(stdin);
+        fclose(stdout);
+        fclose(stderr);
+        sleep(300);
+        _exit(0);
+    }
+    char name[64], pids[64], release[128];
+    snprintf(name, sizeof name, "waiting-%s", call);
+    snprintf(pids, sizeof pids, "%d %d", getpid(), daemon);
+    note(name, pids);
+    snprintf(release, sizeof release, "/tmp/seen/go-%s", call);
+    while (access(release, F_OK))
+        usleep(20000);
+    if (!strcmp(call, "vault"))
+        puts("[{\"name\":\"home-ops\",\"id\":\"vhomeops\"},{\"name\":\"agents\",\"id\":\"vagents\"}]");
+    else if (!strcmp(call, "item"))
+        puts("[{\"title\":\"pbs\",\"id\":\"ipbs\"}]");
+    else
+        fputs("stand-in password", stdout);
+    return 0;
+}
+"""
+
+JOB = {"changes": False, "firstmate": True, "timeoutSeconds": 60, "reads": ["op://home-ops/pbs/password"],
+       "command": ["/bin/sh", "-c", "echo $$ $$ >/tmp/seen/.job && mv /tmp/seen/.job /tmp/seen/waiting-job && "
+                                    "while [ ! -e /tmp/seen/go-job ]; do sleep 0.05; done"]}
+
+
+def holding():
+    """The processes of this account, other than this one, whose environment or command line shows the token."""
+    found, looked = [], 0
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        for name in ("environ", "cmdline"):
+            try:
+                content = (entry / name).read_bytes()
+            except OSError:
+                continue
+            looked += 1
+            if TOKEN.encode() in content:
+                found.append((int(entry.name), name))
+    assert looked, "nothing in /proc could be read, so the scan shows nothing"
+    return found
+
+
+class Token(unittest.TestCase):
+    def receipt(self):
+        path = HOME / "receipt"
+        return path.read_text() if path.exists() else "no receipt"
+
+    def assertClosed(self, pid):
+        for name in ("environ", "mem"):
+            with self.subTest(pid=pid, file=name), self.assertRaises(PermissionError):
+                with open("/proc/%d/%s" % (pid, name), "rb") as file:
+                    file.read(1)
+
+    # The scan sees a token that a program does hold in the open.
+    def test_requested_the_scan_sees_a_readable_token(self):
+        plain = subprocess.Popen(["sleep", "30"], env={"OP_SERVICE_ACCOUNT_TOKEN": TOKEN})
+        try:
+            self.assertIn((plain.pid, "environ"), holding())
+        finally:
+            plain.kill()
+            plain.wait()
+
+    # HOO-1147: "Set PR_SET_DUMPABLE to 0 before reading the token, so other programs of the account cannot read
+    # it from /proc. Prove it with a stand-in value." Looked at each time op holds the token, while the job runs,
+    # and after the run, when what op left running still has it.
+    def test_requested_no_other_program_of_the_account_can_read_the_token(self):
+        revision = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+        launcher = subprocess.Popen(
+            [str(REPO / "scripts/bin/with-home-ops-secrets"), "--revision", revision, "--receipt",
+             str(HOME / "receipt"), "--job", "stand-in:hold"],
+            cwd=REPO, env={"HOME": str(HOME), "OP_SERVICE_ACCOUNT_TOKEN": TOKEN})
+        daemons = []
+        try:
+            for call in ("vault", "item", "read", "job"):
+                deadline = time.monotonic() + 30
+                while not (SEEN / ("waiting-" + call)).exists():
+                    if launcher.poll() is not None:
+                        self.fail("the run ended with %s before %s: %s" % (launcher.returncode, call, self.receipt()))
+                    self.assertLess(time.monotonic(), deadline, call)
+                    time.sleep(0.02)
+                pid, daemon = map(int, (SEEN / ("waiting-" + call)).read_text().split())
+                with self.subTest(at=call):
+                    self.assertEqual(holding(), [])
+                    self.assertClosed(launcher.pid)
+                    if call != "job":
+                        self.assertClosed(pid)
+                        self.assertClosed(daemon)
+                        daemons.append(daemon)
+                (SEEN / ("go-" + call)).touch()
+            self.assertEqual(launcher.wait(timeout=30), 0, self.receipt())
+        finally:
+            launcher.kill()
+        self.assertEqual(holding(), [])
+        self.assertEqual(len(daemons), 3)
+        for daemon in daemons:
+            self.assertClosed(daemon)
+
+
+def arrange():
+    for folder in (NODE.parent, HOME / ".nix-profile/bin", REPO / "scripts/bin", SEEN,
+                   Path("/nix/store/stand-in/bin")):
+        folder.mkdir(parents=True, exist_ok=True)
+    NODE.write_text("#!/bin/sh\necho v26.15.1\n")
+    NODE.chmod(0o755)
+    Path("/tmp/op.c").write_text(OP)
+    subprocess.run(["gcc", "-o", "/nix/store/stand-in/bin/op", "/tmp/op.c"], check=True)
+    (HOME / ".nix-profile/bin/op").symlink_to("/nix/store/stand-in/bin/op")
+    shutil.copy("/source/bin/with-home-ops-secrets", REPO / "scripts/bin/")
+    (REPO / "scripts/bin/home-ops-jobs.json").write_text(json.dumps({"stand-in:hold": JOB}))
+    subprocess.run(["chown", "-R", "%d:%d" % (ACCOUNT, ACCOUNT), str(HOME), str(SEEN)], check=True)
+    git = ["setpriv", "--reuid=%d" % ACCOUNT, "--regid=%d" % ACCOUNT, "--clear-groups", "git", "-C", str(REPO)]
+    for words in (["init", "-q"], ["add", "-A"],
+                  ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"]):
+        subprocess.run(git + words, env={"HOME": str(HOME), "PATH": "/usr/bin:/bin"}, check=True)
+
+
+if __name__ == "__main__":
+    if os.getuid() == 0:
+        arrange()
+        os.execvp("setpriv", ["setpriv", "--reuid=%d" % ACCOUNT, "--regid=%d" % ACCOUNT, "--clear-groups",
+                              sys.executable, "-B", __file__])
+    unittest.main(verbosity=2)

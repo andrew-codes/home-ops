@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
 node=/root/.volta/tools/image/node/26.15.1/bin/node
-mkdir -p /opt/homebrew/bin /fixture/bin "$(dirname "$node")"
+op=/nix/store/stand-in/bin/op
+mkdir -p /opt/homebrew/bin /fixture/bin "$(dirname "$node")" "$(dirname "$op")" /root/.nix-profile/bin
 ssh-keygen -q -t ed25519 -N '' -f /fixture/test-key
 ssh-keygen -q -t ed25519 -N '' -f /fixture/other-key
 rm /usr/bin/git
@@ -43,6 +44,8 @@ case "$*" in
 esac
 EOF
 chmod 755 /usr/bin/git "$node" /opt/homebrew/bin/op
+cp -p /opt/homebrew/bin/op "$op"
+ln -s "$op" /root/.nix-profile/bin/op
 # HOO-1132: the documented command starts under a one-time approval and under a task approval.
 revision=0123456789012345678901234567890123456789
 printf '%s\n' '[{"name":"home-ops","id":"vhomeops"},{"name":"agents","id":"vagents"}]' > /fixture/scope
@@ -178,7 +181,7 @@ refused() { # <stage> <what is wrong>
   [ ! -e /fixture/child-ran ] && [ ! -e /fixture/op-ran ] && [ ! -e /fixture/path-used ] || { echo "ran: $2"; exit 1; }
   grep -qx "STAGE=$1" /fixture/receipt || { echo "$2"; cat /fixture/receipt; exit 1; }
 }
-for case in 'NODE_VERSION:/root/.volta/tools/image/node/26.15.1/bin/node' 'START:/usr/bin/git' 'START:/opt/homebrew/bin/op'; do
+for case in 'NODE_VERSION:/root/.volta/tools/image/node/26.15.1/bin/node' 'START:/usr/bin/git' "START:$op"; do
   stage="${case%%:*}" program="${case#*:}"
   install -D -m 755 "$program" /root/elsewhere/kept
   chmod 775 "$program"; refused "$stage" "group-writable $program"; chmod 755 "$program"
@@ -197,8 +200,8 @@ for case in 'NODE_VERSION:/root/.volta/tools/image/node/26.15.1/bin/node' 'START
 done
 rm -r /root/elsewhere
 # Every folder that decides which program is reached counts, not only the one holding it.
-for folder in /opt/homebrew /opt /root/.volta/tools/image /root/.volta /root /usr; do
-  case "$folder" in /opt*) stage=START;; /usr) stage=START;; *) stage=NODE_VERSION;; esac
+for folder in "$(dirname "$op")" /nix/store/stand-in /nix /root/.nix-profile /root/.volta/tools/image /root/.volta /root /usr; do
+  case "$folder" in /root/.volta*) stage=NODE_VERSION;; *) stage=START;; esac
   mode="$(stat -c %a "$folder")"
   chmod o+w "$folder"; refused "$stage" "world-writable $folder"; chmod "$mode" "$folder"
   chmod g+w "$folder"; refused "$stage" "group-writable $folder"; chmod "$mode" "$folder"
@@ -216,7 +219,6 @@ as_macos --revision "$revision" --receipt /fixture/receipt
 grep -qx 'STAGE=OK' /fixture/receipt
 rm /fixture/child-ran /fixture/item-reads
 printf 'Homebrew cask link in admin-writable folders on macOS: accepted\n'
-refused START 'admin-writable Homebrew folders away from macOS'
 start=as_macos
 # The link's folder decides where op leads, though the program it reaches is sound.
 chgrp 0 /opt/homebrew/bin; refused START 'link folder writable by another group'; chgrp 80 /opt/homebrew/bin

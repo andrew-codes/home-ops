@@ -16,14 +16,18 @@ BIN = FIXTURE / "bin"
 VAULT = FIXTURE / "vault"
 SEEN = FIXTURE / "seen"
 NODE_PROGRAM = Path("/root/.volta/tools/image/node/26.15.1/bin/node")
-# Where nix-darwin and Homebrew put the programs a job names in `tools`.
-PROFILE = Path("/etc/profiles/per-user/root/bin")
+# Where the launcher looks for op and the programs a job names in `tools`: the account's own Nix profile on Linux,
+# nix-darwin's profile and Homebrew on macOS.
+PROFILE = Path("/root/.nix-profile/bin")
+MAC_PROFILE = Path("/etc/profiles/per-user/root/bin")
 STORE = Path("/nix/store/stand-in/bin")
 SSHPASS = Path("/opt/homebrew/bin/sshpass")
 TOOLS = ("ansible-galaxy", "ansible-playbook", "kubectl", "sshpass")
 # The cluster job is also given its full path, so a job that misses it reaches no real kubectl.
 STAND_IN_KUBECTL = STORE / "kubectl"
 TOKEN = "ops_eyJzaWduSW5BZGRyZXNzIjoic3RhbmQtaW4uMXBhc3N3b3JkLmNvbSJ9"
+# Noon on December 28, 2026 in New York, well clear of the nightly update.
+NOON = 1798477200
 RATE_LIMIT = ("[ERROR] 2026/12/27 10:00:00 could not read secret: (429) Too Many Requests. Your client has been "
               "rate-limited.\n")
 
@@ -159,7 +163,7 @@ left = None
 if behaviour.get("leave_running"):
     left = subprocess.Popen(["sleep", "300"]).pid
 found = {name: shutil.which(name) for name in ("ansible-galaxy", "ansible-playbook", "kubectl", "sshpass")}
-record(reads=reads, listed=listed, files=files, left=left, found=found)
+record(reads=reads, listed=listed, files=files, left=left, found=found, parent=os.getppid())
 if behaviour.get("flood"):
     # The password, then enough output that the launcher's limit falls in the middle of it.
     password = reads["op://home-ops/unifi/password"]
@@ -194,6 +198,18 @@ os.execv("/usr/bin/ssh-keygen.real", ["ssh-keygen"] + sys.argv[1:])
 '''
 
 
+def never_on_firstmate(job):
+    """The classes of job that never run on firstmate. A job of a project that can change one of them is only let
+    through as a read."""
+    if "target" not in job:
+        return job["changes"]
+    project, target = job["target"].split(":", 1)
+    if "restore" in target or "delete" in target:
+        return True
+    guarded = ("pve", "firstmate-vm", "unifi", "truenas", "backups", "pbs")
+    return project in guarded and (job["changes"] or not target.endswith(("probe", "plan", "verify")))
+
+
 def running():
     """The command names of the processes still alive. This test is PID 1, so an ended orphan stays as a zombie."""
     found = {}
@@ -210,26 +226,33 @@ def running():
 class Jobs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for folder in (REPO / "scripts/bin", BIN, VAULT, SEEN, FIXTURE / "out", STORE, PROFILE, SSHPASS.parent,
-                       NODE_PROGRAM.parent):
+        for folder in (REPO / "scripts/bin", BIN, VAULT, SEEN, FIXTURE / "out", STORE, PROFILE, MAC_PROFILE,
+                       SSHPASS.parent, NODE_PROGRAM.parent):
             folder.mkdir(parents=True, exist_ok=True)
         for name in ("with-home-ops-secrets", "home-ops-jobs.json", "home-ops-cluster-status.sh",
                      "with-stream-token.sh", "home-ops-ansible.cfg"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
         unused = "#!/bin/sh\nexit 1\n"
-        for path, text in ((Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
+        for path, text in ((STORE / "op", OP), (Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused),
                            (SSHPASS, unused), (BIN / "record.py", RECORD), (BIN / "observe.sh", OBSERVE)):
             path.write_text(text)
             path.chmod(0o755)
         for name in TOOLS[:3]:
             (PROFILE / name).symlink_to(STORE / name)
+            (MAC_PROFILE / name).symlink_to(STORE / name)
+        (PROFILE / "op").symlink_to(STORE / "op")
         listing = REPO / "scripts/bin/home-ops-jobs.json"
-        cls.jobs = json.loads(listing.read_text())
+        cls.listed = listing.read_text()
+        cls.jobs = json.loads(cls.listed)
         (FIXTURE / "kubeconfig-empty").write_text("")
         cls.jobs["cluster:status"]["env"] = {"KUBECTL": str(STAND_IN_KUBECTL),
                                              "KUBECONFIG": str(FIXTURE / "kubeconfig-empty")}
         cls.jobs["stream-token:check"]["env"] = {"BASH_ENV": str(BIN / "observe.sh")}
+        # The list's one changing job stays off firstmate. These tests run it, and a keyed one, as stand-ins for the
+        # changing jobs firstmate may get.
+        cls.jobs["pbs:deploy"]["firstmate"] = True
+        cls.jobs["stand-in:keyed-change"] = dict(cls.jobs["pihole:phone-status"], changes=True)
         listing.write_text(json.dumps(cls.jobs, indent=2))
         (FIXTURE / "listed.json").write_text(listing.read_text())
         cls.items = items()
@@ -282,12 +305,13 @@ class Jobs(unittest.TestCase):
             extra += ["--output", str(FIXTURE / "out/output")]
         return extra
 
-    def run_job(self, job, *extra, platform=None):
+    def run_job(self, job, *extra, platform="linux", clock=NOON):
         command, env = self.command(job, *extra)
-        if platform:
-            # Only the launcher itself, which checks the programs, is told where it runs.
-            command = ["/usr/bin/python3", "-I", "-c", "import runpy, sys\nsys.platform, sys.argv = sys.argv[1], "
-                       "sys.argv[2:]\nrunpy.run_path(sys.argv[0], run_name='__main__')", platform, *command]
+        # Only the launcher itself, which checks the programs and the time, is told where and when it runs.
+        command = ["/usr/bin/python3", "-I", "-c",
+                   "import runpy, sys, time\nsys.platform, clock, sys.argv = sys.argv[1], float(sys.argv[2]), "
+                   "sys.argv[3:]\ntime.time = lambda: clock\nrunpy.run_path(sys.argv[0], run_name='__main__')",
+                   platform, str(clock), *command]
         done = subprocess.run(command, cwd=REPO, env=env, capture_output=True, text=True, timeout=120)
         receipt = dict(line.split("=", 1) for line in (FIXTURE / "out/receipt").read_text().splitlines())
         self.assertEqual(done.stdout + done.stderr, "")
@@ -589,7 +613,7 @@ class Jobs(unittest.TestCase):
                     self.assertRegex(found[name], r"^/tmp/hop-job-\w+/bin/%s$" % name)
 
     def test_requested_a_missing_or_loosely_held_tool_stops_before_any_vault_request(self):
-        def refused(name, platform=None):
+        def refused(name, platform="linux"):
             self.reset()
             code, receipt = self.run_job("pbs:deploy", "--input", "0", platform=platform)
             self.assertEqual((code, receipt["STAGE"], receipt.get("TOOL")), (1, "TOOL", name), receipt)
@@ -616,20 +640,27 @@ class Jobs(unittest.TestCase):
         finally:
             link.unlink()
             link.symlink_to(STORE / "ansible-galaxy")
-        # As the Nix installer leaves the store on a Mac: its build users may add to it, and it is sticky.
+        # As the Nix installer leaves the store: its build users may add to it, and it is sticky.
         store = Path("/nix/store")
         os.chown(store, 0, 30000)
         try:
-            for mode, platform, held in ((0o1775, "darwin", True), (0o1775, None, False),
-                                         (0o775, "darwin", False), (0o1777, "darwin", False)):
+            for mode, platform, held in ((0o1775, "darwin", True), (0o1775, "linux", True),
+                                         (0o775, "darwin", False), (0o775, "linux", False),
+                                         (0o1777, "darwin", False), (0o1777, "linux", False)):
                 with self.subTest("the Nix store", mode=oct(mode), platform=platform):
                     store.chmod(mode)
                     if held:
                         self.reset()
                         code, receipt = self.run_job("pbs:deploy", "--input", "0", platform=platform)
                         self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
-                    else:
+                    elif platform == "darwin":
                         refused("ansible-galaxy", platform)
+                    else:
+                        # op is in the store too, so a Linux run stops before it reads the job list.
+                        self.reset()
+                        code, receipt = self.run_job("pbs:deploy", "--input", "0", platform=platform)
+                        self.assertEqual((code, receipt["STAGE"]), (1, "START"), receipt)
+                        self.assertEqual((self.calls(), self.seen()), ([], []))
         finally:
             os.chown(store, 0, 0)
             store.chmod(0o755)
@@ -665,6 +696,146 @@ class Jobs(unittest.TestCase):
         self.assertNotIn(child["left"], running())
         self.assertIn("EXIT=1", (FIXTURE / "out/receipt").read_text())
         self.assertNoAgent()
+
+    # HOO-1147: "Accept op ... from /nix/store on Linux": op is the account's Nix profile's, not Homebrew's.
+    def test_requested_each_platform_takes_op_from_its_own_place(self):
+        for platform, path in (("linux", PROFILE / "op"), ("darwin", Path("/opt/homebrew/bin/op"))):
+            with self.subTest(platform=platform):
+                self.reset()
+                path.rename(path.with_name("op.away"))
+                try:
+                    code, receipt = self.run_job("pihole:phone-status", platform=platform)
+                    self.assertEqual((code, receipt["STAGE"]), (1, "START"), receipt)
+                    self.assertEqual((self.calls(), self.seen()), ([], []))
+                finally:
+                    path.with_name("op.away").rename(path)
+
+    def commit(self, text):
+        """Runs what follows at a revision whose job list is `text`."""
+        listing = REPO / "scripts/bin/home-ops-jobs.json"
+        git = ["git", "-C", str(REPO), "-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+        listing.write_text(text)
+        subprocess.run(git + ["commit", "-qam", "list"], check=True)
+        self.revision = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True,
+                                       check=True).stdout.strip()
+
+        def back():
+            subprocess.run(git + ["reset", "-q", "--hard", "HEAD~1"], check=True)
+            self.__dict__.pop("revision", None)
+        self.addCleanup(back)
+
+    # HOO-1147: "Mark each list entry that may run on firstmate. A test refuses the classes that never run there:
+    # pve-next and settings both Proxmox nodes share, firstmate's own machine, router and switch changes, TrueNAS
+    # deploys and upgrades, deleting or restoring backups." The backup server holds firstmate's backups, so a
+    # change to it is one of the last. Checked on every entry of the committed list.
+    def test_requested_no_job_marked_for_firstmate_is_of_a_class_that_never_runs_there(self):
+        for name, job in json.loads(self.listed).items():
+            with self.subTest(job=name):
+                self.assertFalse(job.get("firstmate") and never_on_firstmate(job), name)
+
+    # The same rule's check must refuse each class, whatever such a job says about itself.
+    def test_requested_each_class_that_never_runs_on_firstmate_is_refused(self):
+        for target in ("pve:deploy", "firstmate-vm:deploy", "firstmate-vm:provision", "unifi:storage-apply",
+                       "unifi:ci-apply", "unifi:node-address-apply", "truenas:deploy", "pbs:deploy",
+                       "pbs:deploy-qdevice", "backups:restore", "grafana:restore"):
+            for changes in (True, False):
+                with self.subTest(target=target, changes=changes):
+                    self.assertTrue(never_on_firstmate({"changes": changes, "target": target}))
+        with self.subTest("a changing command, which names no project"):
+            self.assertTrue(never_on_firstmate({"changes": True, "command": ["bash", "x.sh"]}))
+
+    # HOO-1147: "Keep pbs:deploy off on firstmate", and no unmarked entry runs there. Checked on every entry of the
+    # committed list, with and without its mark.
+    def test_requested_only_a_marked_job_runs_on_firstmate(self):
+        listed = json.loads(self.listed)
+        self.assertNotIn("firstmate", listed["pbs:deploy"])
+        for job in listed.values():
+            job.pop("firstmate", None)
+        for text in (self.listed, json.dumps(listed)):
+            self.commit(text)
+            for name, job in json.loads(text).items():
+                if job.get("firstmate"):
+                    continue
+                with self.subTest(job=name):
+                    self.reset()
+                    code, receipt = self.run_job(name, *self.inputs(name))
+                    self.assertEqual((code, receipt["STAGE"]), (1, "NOT_ON_FIRSTMATE"), receipt)
+                    self.assertEqual((self.calls(), self.seen()), ([], []))
+        with self.subTest("the owner's Mac still runs it"):
+            self.reset()
+            code, receipt = self.run_job("pbs:deploy", "--input", "0", platform="darwin")
+            self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+
+    def start_long(self, job):
+        """A run of `job` that is still going when this returns."""
+        self.reset(sleep=60)
+        command, env = self.command(job, *self.inputs(job))
+        command[command.index("--receipt") + 1] = str(FIXTURE / "first-receipt")
+        command = ["/usr/bin/python3", "-I", "-c",
+                   "import runpy, sys, time\nclock, sys.argv = float(sys.argv[1]), sys.argv[2:]\n"
+                   "time.time = lambda: clock\nrunpy.run_path(sys.argv[0], run_name='__main__')", str(NOON), *command]
+        (FIXTURE / "first-receipt").unlink(missing_ok=True)
+        launcher = subprocess.Popen(command, cwd=REPO, env=env, stdout=subprocess.DEVNULL)
+        deadline = time.monotonic() + 30
+        while not list(SEEN.glob("*")) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(list(SEEN.glob("*")))
+        time.sleep(0.2)
+        (VAULT / "behaviour.json").write_text("{}")
+        return launcher
+
+    def second(self, job):
+        (FIXTURE / "out/receipt").unlink(missing_ok=True)
+        seen = len(list(SEEN.iterdir()))
+        code, receipt = self.run_job(job, *self.inputs(job))
+        return code, receipt["STAGE"], len(list(SEEN.iterdir())) - seen
+
+    # HOO-1147: "One changing job at a time". Every pair of changing jobs, the second started while the first runs,
+    # and again after its launcher is killed and its job runs on.
+    def test_requested_no_changing_job_starts_while_another_runs(self):
+        changing = ("pbs:deploy", "stand-in:keyed-change")
+        for first in changing:
+            for killed in (False, True):
+                launcher = self.start_long(first)
+                [run] = [child["parent"] for child in self.seen()]
+                if killed:
+                    launcher.kill()
+                    launcher.wait()
+                try:
+                    for other in changing:
+                        with self.subTest(first=first, killed=killed, second=other):
+                            self.assertEqual(self.second(other), (1, "BUSY", 0))
+                    with self.subTest("a job that changes nothing still runs", first=first, killed=killed):
+                        self.assertEqual(self.second("pihole:phone-status")[:2], (0, "OK"))
+                finally:
+                    if killed:
+                        os.kill(run, signal.SIGTERM)
+                    else:
+                        launcher.send_signal(signal.SIGTERM)
+                        launcher.wait(timeout=30)
+                    deadline = time.monotonic() + 30
+                    while list(Path("/tmp").glob("hop-job-*")) and time.monotonic() < deadline:
+                        time.sleep(0.1)
+                    for left in Path("/tmp").glob("hop*"):
+                        shutil.rmtree(left)
+                with self.subTest("the next changing job runs once it ended", first=first, killed=killed):
+                    self.assertEqual(self.second(first)[:2], (0, "OK"))
+
+    # HOO-1147: "none starts if its time limit passes the 11:00 PM Infinitary update". pbs:deploy may run for 30
+    # minutes, and the launcher waits one more before it ends a run.
+    def test_requested_no_changing_job_starts_that_may_run_into_the_update(self):
+        # NOON is 12:00; the update runs from 23:00 to midnight.
+        for seconds, stage in ((10 * 3600 + 28 * 60, "OK"), (10 * 3600 + 29 * 60, "UPDATE_WINDOW"),
+                               (11 * 3600 + 30 * 60, "UPDATE_WINDOW"), (12 * 3600, "OK")):
+            with self.subTest(after_noon=seconds):
+                self.reset()
+                code, receipt = self.run_job("pbs:deploy", "--input", "0", clock=NOON + seconds)
+                self.assertEqual(receipt["STAGE"], stage, receipt)
+                self.assertEqual(bool(self.seen()), stage == "OK")
+        with self.subTest("a job that changes nothing starts at any time"):
+            self.reset()
+            code, receipt = self.run_job("pihole:phone-status", clock=NOON + 11 * 3600)
+            self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
 
 
 if __name__ == "__main__":
