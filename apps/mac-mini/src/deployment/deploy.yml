@@ -68,3 +68,8 @@
 
     - name: andrew's screen lock
       ansible.builtin.import_tasks: tasks/screen-lock.yml
+
+    # Last, because Docker Desktop needs the admin signed in: a Mac nobody has signed in to stops here with
+    # everything else done.
+    - name: Build tools for crew tasks
+      ansible.builtin.import_tasks: tasks/parts/crew-tools.yml

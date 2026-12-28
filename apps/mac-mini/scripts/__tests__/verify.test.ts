@@ -1,7 +1,20 @@
-import { spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync, spawnSync } from "node:child_process"
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import {
+  crewToolsEnvironment,
+  deployCrewTools,
+  inheritedCache,
+  itemFile,
+} from "../../test-support/crew-tools-mac"
 import healthy from "./fixtures/healthy-readings.json"
 import sshdPolicies from "./fixtures/sshd-policy-readings.json"
 import sudoPolicies from "./fixtures/sudo-policy-readings.json"
@@ -16,6 +29,11 @@ const playbook = path.join(
   "deployment",
   "verify.yml",
 )
+const crewToolsStandIn = path.join(
+  __dirname,
+  "fixtures",
+  "crew-tools-stand-in.sh",
+)
 const hasAnsible =
   spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
@@ -26,6 +44,11 @@ const operatorKey =
 const verify = (
   readings: Record<string, Reading>,
   expectedKeys: string[] = [operatorKey],
+  crewTools?: {
+    missing?: string[]
+    present?: string[]
+    vars?: Record<string, unknown>
+  },
 ) => {
   const directory = mkdtempSync(path.join(tmpdir(), "mac-mini-verify-"))
   try {
@@ -35,6 +58,26 @@ const verify = (
         `printf '%s' '${out.replace(/'/g, `'\\''`)}'; exit ${rc}`,
       ]),
     )
+    // The crew tools' own checks run against stand-in programs, and only in the tests that read their rows.
+    if (crewTools) {
+      execFileSync(crewToolsStandIn, ["setup", directory])
+      // The part itself puts the tools in place, so verify reads what a deploy leaves.
+      expect(deployCrewTools(directory).status).toBe(0)
+      writeFileSync(path.join(directory, "state", "calls"), "")
+      for (const file of crewTools.missing ?? [])
+        rmSync(path.join(directory, file), { recursive: true })
+      for (const file of crewTools.present ?? [])
+        writeFileSync(path.join(directory, file), "")
+    }
+    // Folders too: Corepack leaves an empty one when it may not download.
+    const homeEntries = () =>
+      crewTools
+        ? readdirSync(path.join(directory, "home"), {
+            recursive: true,
+            encoding: "utf8",
+          }).filter((entry) => !entry.startsWith(".ansible"))
+        : []
+    const homeBefore = homeEntries()
     const vars = path.join(directory, "vars.json")
     writeFileSync(
       vars,
@@ -44,6 +87,12 @@ const verify = (
         admin_ssh_public_keys: expectedKeys,
         // The tailnet address is reached only from a computer on the tailnet, which a test is not.
         tailnet_check_from_here: false,
+        ...(crewTools
+          ? {
+              crew_tools_shell: path.join(directory, "shell"),
+              ...crewTools.vars,
+            }
+          : { crew_tools: [] }),
       }),
     )
     const run = spawnSync(
@@ -59,7 +108,9 @@ const verify = (
       ],
       {
         encoding: "utf8",
-        env: { ...process.env, ANSIBLE_NOCOLOR: "1", ANSIBLE_FORCE_COLOR: "0" },
+        env: crewTools
+          ? crewToolsEnvironment(directory)
+          : { ...process.env, ANSIBLE_NOCOLOR: "1", ANSIBLE_FORCE_COLOR: "0" },
       },
     )
     const lines = [
@@ -68,7 +119,17 @@ const verify = (
       verdict: match[1],
       name: match[2].replace(/\\"/g, '"'),
     }))
-    return { status: run.status, lines, output: run.stdout + run.stderr }
+    return {
+      status: run.status,
+      lines,
+      output: run.stdout + run.stderr,
+      crewToolCalls: crewTools
+        ? readFileSync(path.join(directory, "state", "calls"), "utf8")
+        : "",
+      homeBefore,
+      homeAfter: homeEntries(),
+      wroteInheritedCache: existsSync(path.join(directory, inheritedCache)),
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -119,6 +180,14 @@ const expectedItems = [
   "Screen Sharing answers on port 5900",
   "macOS lets Screen Sharing read the screen and take clicks",
   "only andrew may share the screen",
+  "Corepack 0.37.0 answers",
+  "Yarn is the release a project names, and Yarn 4 outside a project",
+  "pnpm is the release a project names, and pnpm 11 outside a project",
+  "goimports is on the path and adds a missing import",
+  "Cypress 16.1.0's browser starts",
+  "Playwright 1.62.1's Chromium and WebKit draw a page, and its FFmpeg starts",
+  "Docker Desktop opens when the admin signs in",
+  "Docker Desktop's engine answers",
 ]
 
 // Intent: the captain's "Done when verify prints PASS for every item". The ansible suite is
@@ -126,7 +195,9 @@ const expectedItems = [
 const suite = hasAnsible ? describe : describe.skip
 suite("verify.yml", () => {
   it("prints PASS for every item on a healthy Mac and exits 0", () => {
-    const { status, lines, output } = verify(readings)
+    const { status, lines, output } = verify(readings, undefined, {
+      missing: [],
+    })
     expect({
       status,
       failing: failing(lines),
@@ -316,6 +387,71 @@ suite("verify.yml", () => {
     const { status, lines } = verify({ ...readings, op_version })
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual(["1Password CLI (op) returns a version"])
+  })
+
+  // Intent (HOO-1160): the deployment checks the tools crew tasks need, and names each one that is missing.
+  // The README says verify changes nothing, so a release Corepack does not hold fails its row and stays absent,
+  // and the home keeps the files and folders it had.
+  it("fails the row of each crew tool that is missing and no other, and leaves the home as it was", () => {
+    const run = verify(readings, undefined, {
+      missing: [
+        "home/.cache/node/corepack/v1/yarn/4.16.0",
+        "home/.local/bin/pnpm",
+        "state/browsers/webkit",
+        "state/docker-running",
+      ],
+    })
+    const { status, lines, crewToolCalls, homeBefore, homeAfter } = run
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual([
+      "Yarn is the release a project names, and Yarn 4 outside a project",
+      "pnpm is the release a project names, and pnpm 11 outside a project",
+      "Playwright 1.62.1's Chromium and WebKit draw a page, and its FFmpeg starts",
+      "Docker Desktop's engine answers",
+    ])
+    expect(crewToolCalls).toBe("")
+    expect(homeAfter).toEqual(homeBefore)
+    expect(run.wroteInheritedCache).toBe(false)
+  })
+
+  // Intent (HOO-1160): Docker Desktop opens at each sign-in, so a running engine must not hide an item that
+  // launchd does not hold, a file that is gone, or an item that is, or can be, off for the next sign-in.
+  it.each([
+    ["launchd does not hold it", { missing: ["state/loaded-item"] }],
+    ["its file is gone", { missing: [itemFile] }],
+    ["it is turned off", { present: ["state/turned-off"] }],
+    [
+      "launchd does not say whether it is off",
+      { present: ["state/off-list-unreadable"] },
+    ],
+  ])(
+    "fails the start-up item's row, and not the engine's, when %s",
+    (_, change) => {
+      expect(failing(verify(readings, undefined, change).lines)).toEqual([
+        "Docker Desktop opens when the admin signs in",
+      ])
+    },
+  )
+
+  // Intent (HOO-1160): Playwright's Firefox never answered on this macOS, so a check that hangs is ended, and it
+  // leaves no folder behind on each run.
+  it("ends a check that never answers and removes its folder", () => {
+    const { status, lines, crewToolCalls } = verify(readings, undefined, {
+      missing: [],
+      vars: {
+        crew_tools_check_seconds: 1,
+        crew_tools: [
+          {
+            name: "a browser that hangs",
+            check: 'pwd > "$CREW_TOOLS_STAND_IN/calls"; sleep 60',
+          },
+        ],
+      },
+    })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual(["a browser that hangs"])
+    expect(crewToolCalls).toMatch(/^\//)
+    expect(existsSync(crewToolCalls.trim())).toBe(false)
   })
 
   // Intent: the captain's Screen Sharing request.
@@ -534,10 +670,14 @@ suite("verify.yml", () => {
 
   // Intent: verify prints FAIL for an item it cannot read, rather than stopping with a template error.
   it("prints FAIL, not an error, when Tailscale's status cannot be read", () => {
-    const { lines, status, output } = verify({
-      ...readings,
-      tailscale_status: { out: "Tailscale is stopped.\n", rc: 1 },
-    })
+    const { lines, status, output } = verify(
+      {
+        ...readings,
+        tailscale_status: { out: "Tailscale is stopped.\n", rc: 1 },
+      },
+      undefined,
+      { missing: [] },
+    )
     expect(status).not.toBe(0)
     expect(output).toContain(
       `2 of ${expectedItems.length} Mac mini checks failed`,

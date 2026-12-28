@@ -1,0 +1,133 @@
+---
+# The build tools crew tasks need that devtools does not set up (crew_tools in vars/main.yml), and Docker Desktop
+# running. Everything runs as the admin, needs no password and restarts nothing.
+- name: Look for the crew tools
+  ansible.builtin.import_tasks: ../crew-tools-check.yml
+
+- name: Install the crew tools that are missing
+  ansible.builtin.command:
+    argv: ["{{ crew_tools_shell }}", -l, -c, "cd / && {{ item.item.install }}"]
+    expand_argument_vars: false
+  become: false
+  loop: "{{ crew_tools_check.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: item.rc != 0 and item.item.install is defined
+
+# devtools installs Docker Desktop and nothing starts it. macOS starts it when the admin signs in, so every task
+# finds one engine running and none starts or quits it under another.
+- name: Make the folder of the admin's start-up items
+  ansible.builtin.file:
+    path: "{{ admin_home }}/Library/LaunchAgents"
+    state: directory
+  become: false
+
+- name: Install Docker Desktop's start-up item
+  ansible.builtin.template:
+    src: docker-desktop.plist.j2
+    dest: "{{ admin_home }}/Library/LaunchAgents/{{ docker_desktop_label }}.plist"
+    mode: "0644"
+  become: false
+
+- name: Look for the admin's signed-in session
+  ansible.builtin.shell: launchctl print gui/$(id -u)
+  become: false
+  register: docker_desktop_session
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Require the admin signed in at the Mac
+  ansible.builtin.assert:
+    that: docker_desktop_session.rc == 0
+    fail_msg: >-
+      Nobody is signed in at the Mac, so Docker Desktop cannot start. The other crew tools are installed.
+      Sign {{ admin_username }} in, or restart the Mac so that automatic login does, then deploy again.
+    quiet: true
+
+- name: Ask launchd whether Docker Desktop's start-up item is turned off
+  ansible.builtin.shell: "{{ docker_desktop_item_on }}"
+  become: false
+  register: docker_desktop_on
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Turning the item off is somebody's choice, and launchd refuses to load an item that is off.
+- name: Require Docker Desktop's start-up item not turned off
+  ansible.builtin.assert:
+    that: docker_desktop_on.rc == 0
+    fail_msg: >-
+      {{ 'Docker Desktop will not open at sign-in: its start-up item is turned off. Turn it on with launchctl enable,'
+      ~ ' then deploy again.' if docker_desktop_on.stdout else
+      'launchd did not say whether the start-up item of Docker Desktop is turned off.' }}
+      This deploy left the item {{ docker_desktop_label }} as it is. The other crew tools are installed.
+      {{ docker_desktop_on.stderr }}
+    quiet: true
+
+# Read from launchd, not from whether this run wrote the file: a run that stopped between the two leaves the old
+# item loaded beside the new file.
+- name: Compare the loaded start-up item with the intended one
+  ansible.builtin.command:
+    argv: ["{{ crew_tools_shell }}", -l, -c, "{{ docker_desktop_item_loaded }}"]
+    expand_argument_vars: false
+  become: false
+  register: docker_desktop_item
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Somebody can turn the item off after the question above, so the command that unloads it asks again first.
+- name: Load Docker Desktop's start-up item
+  ansible.builtin.shell: >-
+    {{ docker_desktop_item_on }} ||
+    { echo 'launchd no longer says that the item is on, so this deploy left it as it is.' >&2; exit 1; };
+    launchctl bootout gui/$(id -u)/{{ docker_desktop_label }} 2>/dev/null;
+    launchctl bootstrap gui/$(id -u)
+    {{ (admin_home ~ '/Library/LaunchAgents/' ~ docker_desktop_label ~ '.plist') | quote }}
+  become: false
+  register: docker_desktop_load
+  when: docker_desktop_item.rc != 0
+
+- name: Ask Docker Desktop's engine for an answer
+  ansible.builtin.command:
+    argv: ["{{ crew_tools_shell }}", -l, -c, "{{ docker_desktop_check }}"]
+    expand_argument_vars: false
+  become: false
+  register: docker_desktop_engine
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Loading the item just now started it already.
+- name: Start Docker Desktop
+  ansible.builtin.shell: launchctl kickstart gui/$(id -u)/{{ docker_desktop_label }}
+  become: false
+  when: docker_desktop_engine.rc != 0 and docker_desktop_load is skipped
+
+# The report at the end names an engine that never answered, beside the tools that work.
+- name: Wait for Docker Desktop's engine
+  ansible.builtin.command:
+    argv: ["{{ crew_tools_shell }}", -l, -c, "{{ docker_desktop_check }}"]
+    expand_argument_vars: false
+  become: false
+  register: docker_desktop_started
+  until: docker_desktop_started.rc == 0
+  retries: 36
+  delay: 5
+  changed_when: false
+  ignore_errors: true
+  when: docker_desktop_engine.rc != 0
+
+- name: Check the crew tools again
+  ansible.builtin.import_tasks: ../crew-tools-check.yml
+
+- name: Report each crew tool
+  ansible.builtin.assert:
+    that: item.rc == 0
+    success_msg: "PASS - {{ item.item.name }}"
+    fail_msg: "FAIL - {{ item.item.name }}. {{ item.stderr | default('') | trim }}"
+  loop: "{{ crew_tools_check.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: not ansible_check_mode

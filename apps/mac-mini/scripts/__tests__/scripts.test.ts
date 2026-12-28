@@ -70,24 +70,41 @@ describe("deploy and verify", () => {
     expect(Object.keys(secrets)).toEqual(["admin_ssh_public_keys"])
   })
 
-  // HOO-1069: send one named part to the narrow play without the full deploy's credentials.
-  it("runs only the named CLI part over the existing SSH connection", async () => {
-    const { default: deployPart } = await import("../deploy-part")
-    await deployPart(api, undefined, { part: "op" })
-    expect(withHost).toHaveBeenCalledWith(
-      api,
-      { part: "op" },
-      expect.any(Function),
-      { knownHostOnly: true },
-    )
-    expect(runPlaybook).toHaveBeenCalledTimes(1)
-    expect(runPlaybook).toHaveBeenCalledWith(
-      expect.stringMatching(/deployment\/part\.yml$/),
-      "192.0.2.10",
-      expect.objectContaining({ mac_mini_part: "op" }),
-      {},
-    )
-    expect(tailnetJoined).not.toHaveBeenCalled()
+  // HOO-1069 and HOO-1160: send one named part to the narrow play without the full deploy's credentials.
+  it.each(["op", "crew-tools"])(
+    "runs only the named %s part over the existing SSH connection",
+    async (part) => {
+      const { default: deployPart } = await import("../deploy-part")
+      await deployPart(api, undefined, { part })
+      expect(withHost).toHaveBeenCalledWith(
+        api,
+        { part },
+        expect.any(Function),
+        { knownHostOnly: true },
+      )
+      expect(runPlaybook).toHaveBeenCalledTimes(1)
+      expect(runPlaybook).toHaveBeenCalledWith(
+        expect.stringMatching(/deployment\/part\.yml$/),
+        "192.0.2.10",
+        expect.objectContaining({ mac_mini_part: part }),
+        {},
+      )
+      expect(tailnetJoined).not.toHaveBeenCalled()
+    },
+  )
+
+  // HOO-1160: a part needs no admin password, and one in its environment would reach every program it starts.
+  it("refuses to deploy a part with a password in its environment", async () => {
+    process.env.MAC_RUNNER_PASSWORD = "never used by deploy-part"
+    try {
+      const { default: deployPart } = await import("../deploy-part")
+      await expect(
+        deployPart(api, undefined, { part: "crew-tools" }),
+      ).rejects.toThrow(/uses no password/)
+    } finally {
+      delete process.env.MAC_RUNNER_PASSWORD
+    }
+    expect(runPlaybook).not.toHaveBeenCalled()
   })
 
   it.each([undefined, "../macos-update", "deploy", "op,macos-update"])(
