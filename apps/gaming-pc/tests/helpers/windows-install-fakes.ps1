@@ -1,18 +1,19 @@
-# Runs src/switch-scripts.ps1, src/update-self.ps1 or src/run.ps1 whole, off Windows, for tests/install.test.ps1:
-#   pwsh -NoProfile -File windows-install-fakes.ps1 -Script <script> -ReleaseZip <zip> -Tasks <file> [-Tools <folder>]
+# Runs src/deploy-update.ps1 or the script of the nightly task whole, off Windows, for tests/install.test.ps1:
+#   pwsh -NoProfile -File windows-install-fakes.ps1 -Script <script> -Releases <folder> -Tasks <file> [-Tools <folder>]
 #
-# It stands in for what those scripts need and only Windows or GitHub has: the administrator check, Task
-# Scheduler, the releases of this repository, where -ReleaseZip is the only one, and the latest DXL release,
-# v0.7. The update lock is the real one. Functions shadow the real cmdlets, so on Windows too nothing here registers a task, elevates or installs
-# a driver.
+# It stands in for what those scripts need and only Windows, NVIDIA or GitHub has: the administrator check, Task
+# Scheduler, an RTX 5080 whose driver is the latest one, and the latest releases of this repository and of DXL.
+# The update lock is the real one. Functions shadow the real cmdlets, so on Windows too nothing here registers a
+# task, elevates or installs a driver.
 param(
     [Parameter(Mandatory = $true)][string]$Script,
-    [Parameter(Mandatory = $true)][string]$ReleaseZip,
-    # The tasks Task Scheduler holds, by name, as JSON. Without the file, both tasks of an earlier deploy are there.
+    # Holds update-gaming-pc.zip, the only release of this repository, and DXL-v1.1-win64.zip.
+    [Parameter(Mandatory = $true)][string]$Releases,
+    # The tasks Task Scheduler holds, by name, as JSON.
     [Parameter(Mandatory = $true)][string]$Tasks,
     # Passed to the script. Without it the script works in its own folder, as the nightly self-update does.
     [string]$Tools,
-    # The one change to a file or a task that fails, counted from 1.
+    # The one change that fails, counted from 1.
     [int]$FailAt = 0
 )
 
@@ -21,22 +22,28 @@ class FakePrincipal {
     FakePrincipal([FakeIdentity]$Identity) { }
     [bool] IsInRole([object]$Role) { return $true }
 }
-# A type accelerator wins over the .NET type of the same name, which throws off Windows.
+class FakeEnvironment {
+    static [object] $OSVersion = [pscustomobject]@{ Version = [version]'10.0.26100.0' }
+    static [bool] $Is64BitOperatingSystem = $true
+}
+# A type accelerator wins over the .NET type of the same name.
 $accelerators = [psobject].Assembly.GetType('System.Management.Automation.TypeAccelerators')
 $accelerators::Add('Security.Principal.WindowsIdentity', [FakeIdentity])
 $accelerators::Add('Security.Principal.WindowsPrincipal', [FakePrincipal])
+$accelerators::Add('Environment', [FakeEnvironment])
 
 function Start-Process { throw "Unexpected Start-Process: $args" }
 function Start-BitsTransfer { throw "Unexpected Start-BitsTransfer: $args" }
 
 $global:ProgressPreference = 'SilentlyContinue'
+# dxl.ps1 downloads to it.
+$env:TEMP = Split-Path -Parent $Tasks
 
 # Global, because $script: in a function the script under test calls is that script's own scope.
 $global:FakeTasksFile = $Tasks
-if (-not (Test-Path -LiteralPath $Tasks)) { '{ "Update-Gaming-PC": "an earlier deploy", "Start-DXL": "an earlier deploy" }' | Set-Content -LiteralPath $Tasks }
 $global:FakeTasks = Get-Content -LiteralPath $Tasks -Raw | ConvertFrom-Json -AsHashtable
 
-# Each change to a file or a task, and each line run.ps1 starts an update with, is one step. A step that is taken
+# Each change to a file or a task, and the start of the driver update, is one numbered change. One that is made
 # while another process could take the update lock too is reported. The probe opens the file shared, because a lock
 # that is shared by mistake would still refuse an exclusive probe.
 $global:FakeLockFile = Join-Path $(if ($Tools) { $Tools } else { Split-Path -Parent $Script }) 'update.lock'
@@ -49,15 +56,24 @@ $global:FakeChanges = 0
 $global:FakeFailAt = $FailAt
 function Step-FakeChange([string]$What) {
     $global:FakeChanges++
+    Write-Host "change $($global:FakeChanges): $What"
     if (-not (Test-FakeLockHeld)) { Write-Host "without the lock: $What" }
     if ($global:FakeChanges -eq $global:FakeFailAt) { throw "$What failed on purpose." }
 }
-function Copy-Item { Step-FakeChange 'Copy-Item'; Microsoft.PowerShell.Management\Copy-Item @args }
-function Remove-Item { Step-FakeChange "Remove-Item $(Split-Path -Leaf "$($args[1])")"; Microsoft.PowerShell.Management\Remove-Item @args }
-function New-Item { Step-FakeChange 'New-Item'; Microsoft.PowerShell.Management\New-Item @args }
+# With the real cmdlet's own parameters, because Expand-Archive of some PowerShell versions passes -Confirm:$false,
+# which $args does not pass on.
+foreach ($name in 'Copy-Item', 'Move-Item', 'Remove-Item', 'New-Item') {
+    $real = [Management.Automation.CommandMetadata]::new((Get-Command "Microsoft.PowerShell.Management\$name"))
+    $what = if ($name -eq 'Remove-Item') { '"Remove-Item $(Split-Path -Leaf @($Path + $LiteralPath)[0])"' } else { "'$name'" }
+    Set-Item "function:global:$name" @"
+$([Management.Automation.ProxyCommand]::GetCmdletBindingAttribute($real)) param($([Management.Automation.ProxyCommand]::GetParamBlock($real)))
+Step-FakeChange $what
+Microsoft.PowerShell.Management\$name @PSBoundParameters
+"@
+}
 function Add-Content {
     param($Path, $Value, [switch]$WhatIf)
-    if ($Value -match 'Starting NVIDIA driver update|Checking for DXL updates') { Step-FakeChange $Matches[0] }
+    if ($Value -match 'Starting NVIDIA driver update') { Step-FakeChange $Matches[0] }
     Microsoft.PowerShell.Management\Add-Content -Path $Path -Value $Value
 }
 
@@ -83,34 +99,58 @@ function Register-ScheduledTask {
     $global:FakeTasks[$TaskName] = $InputObject
     $global:FakeTasks | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $global:FakeTasksFile
 }
+# Prints the file that the real one would run in the session of the signed-in user, as it is at that moment.
+function Start-ScheduledTask {
+    [CmdletBinding()] param($TaskName)
+    $file = [regex]::Match($global:FakeTasks[$TaskName].Action.Argument, '-File "([^"]+)"').Groups[1].Value
+    Write-Host "$TaskName starts $((Get-FileHash -LiteralPath $file).Hash)"
+}
 
 # Every 5 seconds of a wait pass in 5 milliseconds, so a wait of 30 minutes ends in a few seconds.
 function Start-Sleep { param($Seconds) Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds $Seconds }
 
-$global:FakeDownload = 'https://example.invalid/update-gaming-pc.zip'
-function Invoke-RestMethod {
-    param($Uri, $Headers)
-    if ($Uri -eq 'https://api.github.com/repos/LCPD15/DXL/releases/latest') {
-        return [pscustomobject]@{
-            tag_name = 'v0.7'
-            assets   = @([pscustomobject]@{ name = 'DXL-v0.7-win64.zip'; browser_download_url = 'https://example.invalid/DXL-v0.7-win64.zip' })
-        }
-    }
-    if ($Uri -notlike 'https://api.github.com/repos/andrew-codes/home-ops/releases?*') { throw "Unexpected request: $Uri" }
-    [pscustomobject]@{
-        tag_name = 'update-gaming-pc-20261223-175501-775064d'
-        html_url = 'https://example.invalid/release'
-        assets   = @([pscustomobject]@{ name = 'update-gaming-pc.zip'; browser_download_url = $global:FakeDownload })
+function Get-CimInstance {
+    [CmdletBinding()] param($ClassName)
+    switch ($ClassName) {
+        'Win32_VideoController' { [pscustomobject]@{ Name = 'NVIDIA GeForce RTX 5080' } }
+        'Win32_PnPSignedDriver' { [pscustomobject]@{ DeviceClass = 'DISPLAY'; Manufacturer = 'NVIDIA'; DriverVersion = '32.0.16.2147' } }
+        default { throw "Unexpected Get-CimInstance: $ClassName" }
     }
 }
+function Invoke-RestMethod {
+    param($Uri, $Headers, $Method)
+    switch -Wildcard ($Uri) {
+        'https://api.github.com/repos/andrew-codes/home-ops/releases?*' {
+            return [pscustomobject]@{
+                tag_name = 'update-gaming-pc-20261223-175501-775064d'
+                html_url = 'https://example.invalid/release'
+                assets   = @([pscustomobject]@{ name = 'update-gaming-pc.zip'; browser_download_url = 'https://example.invalid/update-gaming-pc.zip' })
+            }
+        }
+        'https://api.github.com/repos/LCPD15/DXL/releases/latest' {
+            return [pscustomobject]@{
+                tag_name = 'v1.1'
+                assets   = @('DXL-v1.1-source.zip', 'DXL-v1.1-win64.zip' | ForEach-Object { [pscustomobject]@{ name = $_; browser_download_url = "https://example.invalid/$_" } })
+            }
+        }
+        'https://gfwsl.geforce.com/*&downloadID=288950' {
+            return [pscustomobject]@{ IDS = @([pscustomobject]@{ downloadInfo = [pscustomobject]@{ DownloadURL = 'https://us.download.nvidia.com/Windows/621.47/621.47-desktop-win10-win11-64bit-international-dch-whql.exe' } }) }
+        }
+    }
+    throw "Unexpected request: $Uri"
+}
 function Invoke-WebRequest {
-    param($Uri, $OutFile, $Headers)
-    if ($Uri -ne $global:FakeDownload) { throw "Unexpected download: $Uri" }
-    Microsoft.PowerShell.Management\Copy-Item -LiteralPath $ReleaseZip -Destination $OutFile
+    param($Uri, $OutFile, $Headers, [switch]$UseBasicParsing)
+    switch -Wildcard ($Uri) {
+        'https://example.invalid/*.zip' { return Microsoft.PowerShell.Management\Copy-Item -LiteralPath (Join-Path $Releases (Split-Path -Leaf $Uri)) -Destination $OutFile }
+        'https://www.nvidia.com/Download/API/lookupValueSearch.aspx?TypeID=3' {
+            return '<LookupValueSearch><LookupValues><LookupValue ParentID="131"><Name>NVIDIA GeForce RTX 5080</Name><Value>1065</Value></LookupValue></LookupValues></LookupValueSearch>'
+        }
+        'https://www.nvidia.com/Download/processDriver.aspx?psid=131&pfid=1065&*' { return [pscustomobject]@{ Content = 'https://www.nvidia.com/en-us/drivers/details/288950/' } }
+    }
+    throw "Unexpected download: $Uri"
 }
 
 $global:LASTEXITCODE = 0
 if ($Tools) { & $Script -Tools $Tools } else { & $Script }
-$exitCode = $LASTEXITCODE
-Write-Host "changes: $global:FakeChanges"
-exit $exitCode
+exit $LASTEXITCODE

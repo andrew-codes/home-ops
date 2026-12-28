@@ -1196,43 +1196,46 @@ A deploy runs the scripts from the checkout you start it from, so a merged fix i
   self-update, `Start-DXL` and the scripts to run by hand. DXL and `gsync.exe` are there
   too.
 
-`Replace the scripts in developer/tools and register their scheduled tasks` runs
-`src/switch-scripts.ps1`, which updates the second folder:
+`Replace the scripts in developer/tools and update the NVIDIA driver and DXL` runs
+`src/deploy-update.ps1`, which changes the second folder:
 
 1. It makes `developer\tools` hold exactly the scripts of the checkout. It keeps `dxl` and
    `gsync.exe`, which are not from `src/`, and deletes the last driver download.
 2. It runs `install.ps1`, which registers the `Update-Gaming-PC` and `Start-DXL` scheduled
    tasks. It replaces an existing task and never removes it first, so a registration that
    fails leaves the earlier task in place.
+3. It runs `run.ps1`, which updates the NVIDIA driver and DXL. DXL restarts through the
+   `Start-DXL` task, so the scripts must be in place before this.
 
-If one of these fails, the script puts the earlier scripts back and prints a `FAILED` line
-with the reason, and the deploy stops.
+If one of these fails, the script prints a `FAILED` line with the reason and the deploy
+stops. If the first or the second fails, it also puts every earlier script back. It leaves
+the scripts that only the checkout has, because a task that is already registered can run
+one of them.
 
 ### The nightly self-update
 
-`Update-Gaming-PC` runs `update-self.ps1` every day at midnight. If the PC was off then,
-Windows runs it after the PC starts. It copies the latest release over the scripts in
-`developer\tools` and then runs `run.ps1`, which updates the NVIDIA driver and DXL. After a
-deploy from a commit that is newer than the latest release, the next nightly run therefore
-puts the release's scripts back until the [publish](#the-publish-target) of that commit
-finishes.
+`Update-Gaming-PC` runs `nightly-update.ps1` every day at midnight. If the PC was off then,
+Windows runs it after the PC starts. It runs `update-self.ps1`, which copies the latest
+release over the scripts in `developer\tools` and then runs `run.ps1`. After a deploy from a
+commit that is newer than the latest release, the next nightly run therefore puts the
+release's scripts back until the [publish](#the-publish-target) of that commit finishes.
 
-A nightly run can start in the middle of a deploy. The deploy's scripts do not change,
-because they are in the deploy's own copy. Three jobs do change the same things, so each
-one holds a lock while it works (`src/update-lock.ps1`, the file
-`developer\tools\update.lock`):
+A nightly run can start in the middle of a deploy. The other steps do not change, because
+their scripts are in the deploy's own copy. `deploy-update.ps1` and `nightly-update.ps1` do
+change the same things, so each one holds a lock from start to end (`src/update-lock.ps1`,
+the file `developer\tools\update.lock`).
 
-- the nightly self-update, until its `run.ps1` ends
-- the deploy, while it replaces the scripts in `developer\tools`
-- the deploy, while its own `run.ps1` updates the driver and DXL
-
-A job that finds the lock taken waits for up to 30 minutes, then stops with a message and
-changes nothing. It does not stop the other job, which can be installing a driver. If a
+The one that finds the lock taken waits for up to 30 minutes, then stops with a message and
+changes nothing. It does not stop the other one, which can be installing a driver. If a
 deploy stops for this reason, run it again when the nightly self-update has ended.
 
-A self-update from a release that is older than the lock does not take it. The first deploy
-of this version can therefore meet one that is already running. The deploy still runs its
-own scripts, but both can then update the driver or DXL at the same time.
+The latest release can be older than the lock. It then has no `nightly-update.ps1` and no
+`update-lock.ps1`, so it leaves both in place and the next nightly run still takes the lock.
+Keep the lock out of `update-self.ps1` and `run.ps1`: an older release replaces those two.
+
+The `Update-Gaming-PC` task of an earlier version does not take the lock. The first deploy
+of this version can therefore meet one that is already running, and both can then change
+`developer\tools`, the driver or DXL at the same time. Later deploys find the new task.
 
 ## Transport-sensitive tasks
 

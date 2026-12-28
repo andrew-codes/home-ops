@@ -93,8 +93,8 @@ the next installed-but-unscriptable Windows app.
 
 Run it from `gaming_pc_scripts_dir`, the deploy's own copy of `src/`, never from
 `developer\tools`: the nightly self-update can put the latest release there in the
-middle of a deploy. A script that changes something the nightly self-update also
-changes takes the lock in `src/update-lock.ps1`. See
+middle of a deploy. A step that changes something the nightly self-update also
+changes belongs in `src/deploy-update.ps1`, which holds the lock against it. See
 [README.md](README.md#deploying-src-scripts-to-the-machine).
 
 # Adding a scheduled task for a GUI app
@@ -130,8 +130,8 @@ rules that are not obvious from the code:
   through the Super I/O, so do not enable its motherboard, storage or GPU classes.
 - No "PC down" alert: the PC is off most of the day. `TargetDown` skips the `gaming-pc` job.
 - `yarn nx test gaming-pc` needs `pwsh`, `ansible-playbook`, Docker and `yq`. Run it after touching
-  the FPS scripts, `switch-scripts.ps1`, `install.ps1`, `update-self.ps1`, `run.ps1`, the WinNUT-Client
-  step or the thermal alert rules.
+  the FPS scripts, `deploy-update.ps1`, `nightly-update.ps1`, `update-lock.ps1`, `install.ps1`,
+  `update-self.ps1`, `run.ps1`, `dxl.ps1`, the WinNUT-Client step or the thermal alert rules.
 
 # Confluence Sync
 

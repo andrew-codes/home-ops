@@ -972,19 +972,6 @@
         ansible_become_password: "{{ windows_password }}"
         ansible_remote_tmp: 'C:\tmp'
 
-    # For what runs outside a deploy: the nightly self-update, Start-DXL and the scripts
-    # to run by hand. Waits up to 30 minutes for a nightly self-update that is running,
-    # then stops the deploy with no script changed. It keeps dxl, whose exe is locked
-    # while DXL runs, and gsync.exe below.
-    - name: Replace the scripts in developer/tools and register their scheduled tasks
-      win_shell: |
-        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\switch-scripts.ps1" -Tools "C:\Users\{{ user }}\developer\tools"
-      become: yes
-      become_method: runas
-      vars:
-        ansible_become_user: "{{ ansible_user }}"
-        ansible_become_password: "{{ windows_password }}"
-
     - name: Get latest gsync-toggle release info
       win_uri:
         url: https://api.github.com/repos/FrogTheFrog/gsync-toggle/releases/latest
@@ -1125,19 +1112,18 @@
         ansible_become_user: "{{ ansible_user }}"
         ansible_become_password: "{{ windows_password }}"
 
-    # The NVIDIA game-ready driver. src/run.ps1 compares the installed version
-    # against NVIDIA's latest and returns without downloading anything when they
-    # match, which is what "only install if not already on latest" asks for.
-    # It is also the payload of the nightly Update-Gaming-PC task that
-    # install.ps1 registers above; running it here means a freshly rebuilt
-    # machine gets its driver during the deploy instead of at the next midnight.
-    # -Tools is where DXL lives. run.ps1 waits there for a nightly self-update that
-    # is updating the driver or DXL.
-    - name: Update the NVIDIA game-ready driver if one is available
+    # Everything the nightly self-update changes too, in one step that holds a lock
+    # against it: the scripts in developer/tools with their scheduled tasks, the NVIDIA
+    # game-ready driver and DXL. It waits up to 30 minutes for a nightly self-update that
+    # is running, then stops the deploy and changes nothing.
+    #
+    # src/run.ps1 compares the installed driver against NVIDIA's latest and returns
+    # without downloading anything when they match, which is what "only install if not
+    # already on latest" asks for. Running it here means a freshly rebuilt machine gets
+    # its driver during the deploy instead of at the next midnight.
+    - name: Replace the scripts in developer/tools and update the NVIDIA driver and DXL
       win_shell: |
-        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\run.ps1" -Tools "C:\Users\{{ user }}\developer\tools"
-      register: nvidia_driver
-      changed_when: "'No update needed' not in nvidia_driver.stdout"
+        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\deploy-update.ps1" -Tools "C:\Users\{{ user }}\developer\tools"
       become: yes
       become_method: runas
       vars:

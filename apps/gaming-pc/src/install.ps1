@@ -3,12 +3,12 @@
 #
 # It registers the scripts beside it and never downloads a release: the deploy
 # runs it to put the checkout's scripts in use. Installing the latest release is
-# update-self.ps1's job, each night.
+# the nightly task's job.
 
 $TaskName = "Update-Gaming-PC"
 $DxlTaskName = "Start-DXL"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$ScriptPath = Join-Path $ScriptDir "update-self.ps1"
+$ScriptPath = Join-Path $ScriptDir "nightly-update.ps1"
 $DxlStartScriptPath = Join-Path $ScriptDir "start-dxl.ps1"
 
 # Load shared modules
