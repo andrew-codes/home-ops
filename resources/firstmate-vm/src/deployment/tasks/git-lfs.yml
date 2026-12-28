@@ -14,7 +14,8 @@
 
 - name: Install the pinned Git LFS unless it is the installed one
   when: >-
-    (git_lfs_installed.stdout | default('')) is not match('git-lfs/' ~ (git_lfs_version | regex_escape) ~ ' ')
+    (git_lfs_installed.rc | default(1) != 0
+    or (git_lfs_installed.stdout | default('')) is not match('git-lfs/' ~ (git_lfs_version | regex_escape) ~ ' '))
     and not ansible_check_mode
   block:
     - name: Stage the Git LFS archive
@@ -31,12 +32,18 @@
         mode: "0600"
         timeout: 60
 
-    - name: Install only the git-lfs binary
+    # Not into the install folder: tar removes the installed binary before it writes the new one, so a
+    # deploy that stopped there would leave none that works. copy renames a finished file into place.
+    - name: Unpack the Git LFS archive
       ansible.builtin.unarchive:
         src: "{{ git_lfs_stage.path }}/git-lfs.tar.gz"
-        dest: "{{ git_lfs_install_dir }}"
-        include: ["git-lfs-{{ git_lfs_version }}/git-lfs"]
-        extra_opts: ["--strip-components=1"]
+        dest: "{{ git_lfs_stage.path }}"
+        remote_src: true
+
+    - name: Install only the git-lfs binary
+      ansible.builtin.copy:
+        src: "{{ git_lfs_stage.path }}/git-lfs-{{ git_lfs_version }}/git-lfs"
+        dest: "{{ git_lfs_install_dir }}/git-lfs"
         remote_src: true
         owner: "{{ system_file_owner }}"
         group: "{{ system_file_group }}"

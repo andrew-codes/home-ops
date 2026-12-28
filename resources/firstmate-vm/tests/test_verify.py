@@ -480,6 +480,8 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(self.failing(result), [], result.stdout)
         # The CLI install request requires a named result in the normal verify report.
         self.assertIn("PASS - 1Password CLI (op) starts for dev", self.lines(result))
+        # The tests that need Git LFS rely on its row, and no other test fails when it is left out.
+        self.assertIn(f"PASS - Git LFS {PINNED_GIT_LFS} starts for dev, for the repository's tests", self.lines(result))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_different_profile_recorded_fails(self):
@@ -742,7 +744,9 @@ class VerifyTests(unittest.TestCase):
         self.only_failure("1Password CLI (op) starts for dev")
 
     # Intent: the tests that need git-lfs run on the VM, with the version deploy pins.
-    def test_reports_git_lfs_in_another_version_than_the_pinned_one_or_missing(self):
+    def test_reports_git_lfs_that_fails_is_missing_or_is_another_version(self):
+        self.answers["git-lfs version"] = {**HEALTHY["git-lfs version"], "rc": 1}
+        self.only_failure(f"Git LFS {PINNED_GIT_LFS} starts for dev")
         # Ubuntu 24.04's own package.
         self.answers["git-lfs version"] = {"stdout": "git-lfs/3.4.1 (GitHub; linux amd64; go 1.22.2)\n"}
         self.only_failure(f"Git LFS {PINNED_GIT_LFS} starts for dev")
