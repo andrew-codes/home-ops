@@ -303,21 +303,5 @@ local k = import "github.com/jsonnet-libs/k8s-libsonnet/1.29/main.libsonnet";
           + k.core.v1.persistentVolumeClaim.spec.resources.withRequests({ storage: capacity }),
         ],
     },
-
-    persistentNfsVolume+: {
-      new(name, capacity)::
-        [
-          k.core.v1.persistentVolumeClaim.new(name)
-          + k.core.v1.persistentVolumeClaim.spec.withAccessModes("ReadWriteMany")
-          + k.core.v1.persistentVolumeClaim.spec.withStorageClassName("nfs")
-          + k.core.v1.persistentVolumeClaim.spec.resources.withRequests({ storage: capacity })
-          + k.core.v1.persistentVolumeClaim.metadata.withAnnotations(
-            {
-              "volume.beta.kubernetes.io/storage-provisioner": "cluster.local/nfs-subdir-external-provisioner",
-              "volume.kubernetes.io/storage-provisioner": "cluster.local/nfs-subdir-external-provisioner",
-            },
-          ),
-        ],
-    },
   },
 }
