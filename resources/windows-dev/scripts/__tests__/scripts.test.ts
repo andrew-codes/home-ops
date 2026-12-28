@@ -434,7 +434,7 @@ describe("deploy", () => {
     },
   )
 
-  // The same ask: a command line cannot turn a narrow target into a write or a full deploy.
+  // The same ask: --only on a command line cannot turn a narrow target into a write or a full deploy.
   it.each(
     [
       ["deploy-op", "op"],

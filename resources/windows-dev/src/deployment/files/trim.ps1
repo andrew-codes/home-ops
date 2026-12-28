@@ -40,7 +40,7 @@ function Get-BootTime {
   # Compared before and after a deploy, it shows whether Windows restarted. A failed read is
   # reported, never thrown, so it cannot keep trim on.
   try {
-    "Windows last booted $((Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToString('u'))."
+    "Windows last booted $((Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime.ToUniversalTime().ToString('u'))."
   } catch {
     "Windows' last boot time could not be read: $($_.Exception.Message)"
   }

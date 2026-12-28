@@ -373,19 +373,24 @@ a planned trim. It cannot fill the pool: `local-lvm` holds 1,836 GB and the thre
 full (measured Dec 27, 2026). Neither `pve-next` nor the VM's disk settings change: `discard` stays on the disk.
 
 To apply only this, and to check it, from Andrew's MacBook Pro. The first lines send 1Password a signing request
-with the guest's public key, so its approval prompt appears before `ssh` needs the key:
+with the guest's public key, so its approval prompt appears before `ssh` needs the key. Neither command runs unless
+a request is signed:
 
 ```bash
 keys="$(mktemp -d)"
+signed=no
 op read 'op://home-ops/windows-dev/public' | awk -v dir="$keys" 'NF { print > (dir "/" NR ".pub") }'
 for key in "$keys"/*.pub; do
   echo presign | SSH_AUTH_SOCK="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock" \
-    ssh-keygen -Y sign -n presign -f "$key" >/dev/null && break
+    ssh-keygen -Y sign -n presign -f "$key" >/dev/null && signed=yes && break
 done
 rm -r "$keys"
-OP_VAULT=home-ops yarn nx run windows-dev:deploy-trim
-OP_VAULT=home-ops yarn nx run windows-dev:verify
+[ "$signed" = yes ] &&
+  OP_VAULT=home-ops yarn nx run windows-dev:deploy-trim &&
+  OP_VAULT=home-ops yarn nx run windows-dev:verify
 ```
+
+To run `verify` alone later, run the same lines without the `deploy-trim` one.
 
 `deploy-trim` prints what each setting was, and Windows' last boot time before and after the change: the two times
 match when nothing restarted it. Keep the output of the first run, which [Undoing it](#undoing-it) needs.
@@ -401,19 +406,20 @@ when that is acceptable, and not Sunday 03:30 to 05:00, when `pve-next` trims it
 
 ```powershell
 & {
-  fsutil behavior set DisableDeleteNotify NTFS 0
+  $fileSystem = 'NTFS'; $drive = 'C'
+  fsutil behavior set DisableDeleteNotify $fileSystem 0
   if ($LASTEXITCODE -ne 0) { throw 'Delete notifications were not turned on, so nothing was trimmed.' }
-  try { Optimize-Volume -DriveLetter C -ReTrim -Verbose }
+  try { Optimize-Volume -DriveLetter $drive -ReTrim -Verbose }
   finally {
-    fsutil behavior set DisableDeleteNotify NTFS 1
+    fsutil behavior set DisableDeleteNotify $fileSystem 1
     if ($LASTEXITCODE -ne 0) {
-      Write-Error 'Delete notifications are STILL ON. Run: fsutil behavior set DisableDeleteNotify NTFS 1'
+      Write-Error "Delete notifications are STILL ON. Run: fsutil behavior set DisableDeleteNotify $fileSystem 1"
     }
   }
 }
 ```
 
-For a ReFS volume, use `ReFS` in both `fsutil` lines and its drive letter. Then run `verify`.
+For a ReFS volume, set `$fileSystem` to `'ReFS'` and `$drive` to its drive letter. Then run `verify`.
 
 ### Undoing it
 

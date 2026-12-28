@@ -125,9 +125,10 @@ try {{
         self.assertIn("maintenance period P7D, deadline P1M", " ".join(first["lines"]))
 
     def test_a_deploy_reads_the_boot_time_before_and_after(self):
-        answers, _, _ = self.run_tasks([self.step, self.check])
+        # A guest five hours behind UTC, so a local time shown as UTC is caught.
+        answers, _, _ = self.run_tasks([self.step, self.check], TZ="America/New_York")
         for answer in answers:
-            self.assertIn("Windows last booted 2026-12-14 09:30:00Z.", answer["lines"])
+            self.assertIn("Windows last booted 2026-12-14 14:30:00Z.", answer["lines"])
 
     def test_a_report_that_cannot_be_read_does_not_keep_trim_on(self):
         (first, checked), _, guest = self.run_tasks([self.step, self.check], STUB_UNREADABLE="1")
