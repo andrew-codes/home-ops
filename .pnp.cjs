@@ -39,6 +39,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:apps/grafana"\
     },\
     {\
+      "name": "@ha/license-db-backup",\
+      "reference": "workspace:apps/license-db-backup"\
+    },\
+    {\
       "name": "@ha/mac-mini",\
       "reference": "workspace:apps/mac-mini"\
     },\
@@ -270,6 +274,7 @@ const RAW_RUNTIME_STATE =
     ["@ha/jest-utils", ["workspace:packages/jest-utils"]],\
     ["@ha/jsonnet", ["workspace:packages/jsonnet"]],\
     ["@ha/kubectl", ["workspace:packages/kubectl"]],\
+    ["@ha/license-db-backup", ["workspace:apps/license-db-backup"]],\
     ["@ha/logger", ["workspace:packages/logger"]],\
     ["@ha/mac-mini", ["workspace:apps/mac-mini"]],\
     ["@ha/manual-deployment", ["workspace:apps/manual-deployment"]],\
@@ -4577,6 +4582,22 @@ const RAW_RUNTIME_STATE =
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.9"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"],\
           ["uuid", "npm:11.1.1"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@ha/license-db-backup", [\
+      ["workspace:apps/license-db-backup", {\
+        "packageLocation": "./apps/license-db-backup/",\
+        "packageDependencies": [\
+          ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
+          ["@ha/license-db-backup", "workspace:apps/license-db-backup"],\
+          ["@types/jest", "npm:29.5.14"],\
+          ["@types/node", "npm:18.19.76"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
+          ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.9"],\
+          ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
         ],\
         "linkType": "SOFT"\
       }]\

@@ -1,0 +1,32 @@
+{
+  "name": "license-db-backup",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "{projectRoot}/src",
+  "projectType": "application",
+  "targets": {
+    "test": {
+      "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "{workspaceRoot}/packages/configure-jest/src/**/*",
+        "{workspaceRoot}/packages/test-leftovers/leftovers.*",
+        "{workspaceRoot}/deployments/production/license-db-backup/**/*"
+      ],
+      "outputs": ["{projectRoot}/.test-runs/unit"],
+      "options": {
+        "command": "jest",
+        "cwd": "apps/license-db-backup"
+      }
+    },
+    "clean": {
+      "executor": "nx:run-commands",
+      "outputs": ["{projectRoot}/.test-runs/unit"],
+      "options": {
+        "command": "rm -rf dist .test-runs",
+        "cwd": "apps/license-db-backup"
+      }
+    }
+  },
+  "tags": [],
+  "implicitDependencies": []
+}

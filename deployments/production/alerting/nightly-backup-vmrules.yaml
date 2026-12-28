@@ -1,7 +1,9 @@
 ---
-# The two nightly offsite backups: the Velero Schedule velero-offsite (04:30 UTC,
-# infrastructure/base/velero) and the pg_dump CronJob
-# home-assistant-postgres-backup (03:30 UTC, deployments/base/home-assistant-db).
+# The three nightly offsite backups: the Velero Schedule velero-offsite (04:30 UTC,
+# infrastructure/base/velero), the pg_dump CronJob
+# home-assistant-postgres-backup (03:30 UTC, deployments/base/home-assistant-db)
+# and the CronJob license-db-backup (08:00 UTC,
+# deployments/production/license-db-backup).
 # Each run takes a few minutes at most. 26 hours is one missed night plus 2 hours,
 # the mark at which the Velero backups dashboard turns Hours since last backup
 # red. The stale rules wait 15 minutes past that mark, so a failed, partially
@@ -70,3 +72,23 @@ spec:
           annotations:
             summary: "Home Assistant database dump last-success reporting unavailable"
             description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob home-assistant-postgres-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob home-assistant-postgres-backup -n default`), that the Flux Kustomization home-assistant-db is ready, and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: HomeAssistantDatabaseBackupStale judges its age."
+        # The license service's D1 export (deployments/production/license-db-backup),
+        # judged the same way as the database dump above.
+        - alert: LicenseDatabaseBackupStale
+          expr: >-
+            time() - max by (namespace, cronjob) (max_over_time(kube_cronjob_status_last_successful_time{namespace="default",cronjob="license-db-backup"}[2d])) > 26 * 3600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No successful license database export in 26 hours"
+            description: "The last successful run of the CronJob license-db-backup finished {{ $value | humanizeDuration }} ago. The nightly D1 export at 08:00 UTC failed, did not start or is still running, or the CronJob is suspended or gone. Check `kubectl get cronjob license-db-backup -n default`, its Jobs (`kubectl get jobs -n default -l app=license-db-backup`) and the logs of their pods."
+        - alert: LicenseDatabaseBackupMissing
+          expr: >-
+            absent(kube_cronjob_status_last_successful_time{namespace="default",cronjob="license-db-backup"})
+          for: 26h
+          labels:
+            severity: warning
+          annotations:
+            summary: "License database export last-success reporting unavailable"
+            description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob license-db-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob license-db-backup -n default`), that the Flux Kustomization license-db-backup is ready, and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: LicenseDatabaseBackupStale judges its age."

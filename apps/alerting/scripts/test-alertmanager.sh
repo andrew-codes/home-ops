@@ -98,6 +98,9 @@ done
 for name in HomeAssistantDatabaseBackupStale HomeAssistantDatabaseBackupMissing; do
   nightly_backup "$name" '{"namespace": "default", "cronjob": "home-assistant-postgres-backup"}'
 done
+for name in LicenseDatabaseBackupStale LicenseDatabaseBackupMissing; do
+  nightly_backup "$name" '{"namespace": "default", "cronjob": "license-db-backup"}'
+done
 # The PS5 bridge's PlayStation sign-in alerts (logs vmalert).
 push_only ps5-vmrules.yaml PlayStationSignInLost '{"account": "ExampleGamer", "stats_result": "lost_sign_ins"}'
 push_only ps5-vmrules.yaml PlayStationSignInFailing '{"stats_result": "failed_polls"}'

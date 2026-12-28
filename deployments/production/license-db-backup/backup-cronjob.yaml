@@ -1,0 +1,73 @@
+# Nightly export of the license service's Cloudflare D1 database to the NFS share
+# that the TrueNAS Backblaze cloud sync uploads. See README.md.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: license-db-backup
+  namespace: default
+spec:
+  # UTC, the controller manager's time zone: 3 AM or 4 AM at home. An export
+  # blocks other requests to the database while it runs, and the cloud sync of
+  # the share starts at 07:00 at home.
+  schedule: "0 8 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # No retry, so a failing export never blocks the database over and over.
+      # The stale alert reports the missed night.
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app: license-db-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: d1-export
+              # node:sqlite restores the export, so the job needs no packages.
+              image: node:26.15.1-alpine
+              command: ["node", "/scripts/backup.mjs"]
+              env:
+                # The same database as control4-drivers' wrangler config.
+                - name: CLOUDFLARE_ACCOUNT_ID
+                  value: df26713ab4b3b3517a9b13f01440bc68
+                - name: D1_DATABASE_ID
+                  value: 073429a7-b041-4368-b8a6-3d205c13e454
+                # D1 Edit only, which Cloudflare requires for an export.
+                - name: CLOUDFLARE_API_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: license-db-backup
+                      key: api-token
+                - name: BACKUP_DIR
+                  value: /backups/license-service
+                - name: RETENTION_COUNT
+                  value: "30"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: backups
+                  mountPath: /backups
+          volumes:
+            - name: scripts
+              configMap:
+                name: license-db-backup
+            - name: backups
+              nfs:
+                server: 10.5.90.74
+                path: /mnt/tank/backups/home-assistant

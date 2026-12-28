@@ -47,6 +47,16 @@ const SECRET_TARGETS: Record<string, { namespace: string; directory: string }> =
     },
   }
 
+// Production values that 1Password does not hold, by the environment variable a
+// run reads each from. A run that names the Secret needs the variable. A run of
+// every Secret seals it when the variable is set, and otherwise leaves its sealed
+// file as it is and listed.
+export const ENVIRONMENT_SECRETS: Record<string, string> = {
+  // The D1 Edit token of the nightly license database export
+  // (deployments/production/license-db-backup), kept in Infinitary Secrets.
+  "license-db-backup/api-token": "CLOUDFLARE_D1_EXPORT_TOKEN",
+}
+
 // Thrown when a 1Password value cannot be sealed. The message names the field
 // and never the value, because most values are secrets.
 export class SecretValueError extends Error {}
@@ -291,13 +301,14 @@ const seal = (
 const namesToSeal = (secret: string | undefined, sealingEnv: string) => {
   // The CI cluster's seal holds only the App, and a production seal never
   // includes it, so neither key can open the other cluster's secrets.
-  const registered = sealedOnePasswordConfiguration
-    .getNames()
-    .filter((name) =>
-      sealingEnv === "ci"
-        ? name.split("/")[0] === ARC_APP_SECRET
-        : name.split("/")[0] !== ARC_APP_SECRET,
-    )
+  const registered = [
+    ...sealedOnePasswordConfiguration.getNames(),
+    ...Object.keys(ENVIRONMENT_SECRETS),
+  ].filter((name) =>
+    sealingEnv === "ci"
+      ? name.split("/")[0] === ARC_APP_SECRET
+      : name.split("/")[0] !== ARC_APP_SECRET,
+  )
   if (secret === undefined) {
     return registered
   }
@@ -351,14 +362,41 @@ export async function secretsSealGenerator(
   // list.
   const sealsOne = onlySecret !== undefined || options.env === "ci"
 
+  const infrastructureDir = `./infrastructure/${options.env}`
+  const secretsDir = path.join(infrastructureDir, DEFAULT_DIRECTORY)
+
   let secrets: Record<string, Record<string, string>> = {}
+  // Secrets left as they are, which the shared directory's list must still name.
+  const unchanged: string[] = []
   for (const name of namesToSeal(onlySecret, options.env)) {
     const k8sSecretName = name.split("/").shift()
     const k8sKeyName = name.split("/").pop()
     if (!k8sSecretName || !k8sKeyName) {
       continue
     }
-    const value = await sealedOnePasswordConfiguration.get(name)
+    const variable = ENVIRONMENT_SECRETS[name]
+    let value: string
+    if (variable === undefined) {
+      value = await sealedOnePasswordConfiguration.get(
+        name as Parameters<typeof sealedOnePasswordConfiguration.get>[0],
+      )
+    } else {
+      value = env[variable]?.trim() ?? ""
+      if (!value) {
+        if (onlySecret !== undefined) {
+          throw new SecretValueError(
+            `Sealing ${k8sSecretName} needs the environment variable ${variable}. No file changed.`,
+          )
+        }
+        if (
+          tree.exists(path.join(secretsDir, `${k8sSecretName}-sealed.yaml`))
+        ) {
+          unchanged.push(k8sSecretName)
+        }
+        console.info(`Left ${k8sSecretName} as it is: ${variable} is not set.`)
+        continue
+      }
+    }
 
     secrets = merge({}, secrets, {
       [k8sSecretName]: {
@@ -367,8 +405,6 @@ export async function secretsSealGenerator(
     })
   }
 
-  const infrastructureDir = `./infrastructure/${options.env}`
-  const secretsDir = path.join(infrastructureDir, DEFAULT_DIRECTORY)
   // Nothing in this loop catches an error, so any error stops the run before nx
   // writes a file. A run that went on and exited 0 would leave a sealed file
   // that holds an old value or that no kustomization.yaml lists, while a person
@@ -452,7 +488,7 @@ export async function secretsSealGenerator(
   tree.write(
     path.join(secretsDir, "kustomization.yaml"),
     `resources:
-${Object.keys(secrets)
+${[...Object.keys(secrets), ...unchanged]
   .filter(
     (k8sSecretName) => targetOf(k8sSecretName).directory === DEFAULT_DIRECTORY,
   )

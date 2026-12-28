@@ -424,6 +424,9 @@ OP_VAULT=home-ops yarn nx run resource-sealed-secrets:provision
 OP_VAULT=home-ops yarn nx g @ha/secrets:seal production
 ```
 
+The second command does not seal the license database export's token, which is not in 1Password. Seal it on its own, see
+[License database backup](../../deployments/production/license-db-backup/README.md#token).
+
 #### If an app has an empty volume, or its zvol is gone
 
 A volume is empty when its PV was not there before Flux connected. A zvol is gone when the pod waits in
