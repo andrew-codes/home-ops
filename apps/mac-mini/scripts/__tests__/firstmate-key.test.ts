@@ -117,7 +117,10 @@ describe("a Mac mini deploy given a keys file", () => {
   })
 
   const standInSsh = (body: string) => {
-    writeFileSync(path.join(dir, "ssh"), `#!/bin/sh\nPATH=/usr/bin:/bin\n${body}\n`)
+    writeFileSync(
+      path.join(dir, "ssh"),
+      `#!/bin/sh\nPATH=/usr/bin:/bin\n${body}\n`,
+    )
     chmodSync(path.join(dir, "ssh"), 0o755)
   }
 
