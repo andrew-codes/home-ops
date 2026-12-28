@@ -11,6 +11,11 @@
 # DXL, and only the DXL in developer/tools is stopped.
 $ErrorActionPreference = 'Stop'
 
+# .NET keeps one startup profile per user, StartupProfileData-*, and a PowerShell that ends writes it again. When two end
+# at the same moment they can damage it, and then every start aborts with code 134 until another one writes it. This test
+# ends many side by side. .NET uses no profile on a computer with fewer processors than this hexadecimal number.
+$env:DOTNET_MultiCoreJitMinNumCpus = '7FFFFFFF'
+
 $script:Failures = 0
 function Assert-Equal {
     param($Expected, $Actual, [string]$What)
