@@ -60,11 +60,13 @@ The branch `flux-manifests` holds `clusters/`, `infrastructure/` and `deployment
 
 To publish again, run the "Publish Flux manifests" workflow by hand. Run the script yourself only when GitHub Actions cannot publish, and only after the workflow has stopped. The two must take turns: when a later run of the workflow finds nothing to change, a script run still in progress can push older manifests after it.
 
-1. Disable the workflow, then list its runs. Cancel each one that has not completed, and list again until all have. If you cannot confirm that, do not run the script.
+1. Disable the workflow, then list the runs that have not completed. Cancel each one, and list again until the command prints nothing and reports no error. If you cannot confirm that, do not run the script. `--all` is needed because `gh` otherwise leaves out a disabled workflow.
 
    ```bash
    gh workflow disable flux-manifests.yml
-   gh run list --workflow flux-manifests.yml
+   for status in queued in_progress requested waiting pending; do
+     gh run list --all --workflow flux-manifests.yml --status "$status" --json databaseId --jq '.[].databaseId'
+   done
    gh run cancel <run-id>
    ```
 
