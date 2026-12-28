@@ -68,6 +68,7 @@
           "ansible-playbook --syntax-check --inventory localhost, src/dns-records/index.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/dns-records-list/index.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/index.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/update/index.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/observability/index.yml </dev/null"
         ],
         "parallel": false,

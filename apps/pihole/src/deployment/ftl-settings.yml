@@ -9,6 +9,9 @@
 # the file too, from what it had in memory, so a setting written in that second
 # is lost: on Pi-hole FTL v6.9.1, 1 of 30 quick rounds of five writes lost one.
 # Once the running FTL has a setting, what it writes has the setting too.
+#
+# The DNS records play includes this file too. It sets pihole_dns_records_only,
+# and then nothing but the settings in pihole_ftl_settings is written.
 
 # From the file: `pihole-FTL --config` prints a list as `[ a, b ]`, and a line
 # such as dhcp-option=3,192.168.1.1 has a comma of its own. The file also has the
@@ -28,6 +31,7 @@
         /^(\h*dnsmasq_lines\h*=\h*\[(?:[\s,]++|#.*+\n|"(?:[^"\\\n]++|\\.)*+"|'[^'\n]*+')*+\])/mg
       - "{{ pihole_config_dir }}/pihole.toml"
   register: pihole_dnsmasq_toml
+  when: not (pihole_dns_records_only | bool)
   changed_when: false
   check_mode: false
   no_log: true
@@ -45,6 +49,7 @@
     stdin: "{{ pihole_dnsmasq_toml.stdout }}"
   delegate_to: localhost
   become: false
+  when: not (pihole_dns_records_only | bool)
   register: pihole_dnsmasq_lines
   changed_when: false
   check_mode: false
@@ -82,6 +87,10 @@
 # (webserver.api.cli_pw). The sign-in also shows whether the password is right.
 # Pi-hole answers 401 to a wrong one. With no password set it answers 200 to any,
 # but opens no session (sid is null).
+#
+# The requests carry the web password or a session, over HTTP to 127.0.0.1. Each
+# has use_proxy and follow_redirects off. Without that, a proxy in the host's
+# environment would get them, or another host after a redirect.
 - name: Read the second factor of the web sign-in, 0 when there is none
   ansible.builtin.command:
     argv: [pihole-FTL, --totp]
@@ -98,6 +107,8 @@
     body:
       password: "{{ pihole_password | string }}"
       totp: "{{ pihole_totp.stdout | int }}"
+    use_proxy: false
+    follow_redirects: none
   register: pihole_login
   when: pihole_ftl_ask_running | bool
   failed_when: false
@@ -109,6 +120,8 @@
     url: "{{ pihole_api_url }}/config"
     headers:
       sid: "{{ pihole_session }}"
+    use_proxy: false
+    follow_redirects: none
   register: pihole_ftl_running
   when: pihole_session | length > 0
   failed_when: false
@@ -122,6 +135,8 @@
     method: DELETE
     headers:
       sid: "{{ pihole_session }}"
+    use_proxy: false
+    follow_redirects: none
   when: pihole_session | length > 0
   failed_when: false
   no_log: true
@@ -130,14 +145,15 @@
   ansible.builtin.shell: pihole setpassword "$PIHOLE_PASSWORD"
   environment:
     PIHOLE_PASSWORD: "{{ pihole_password }}"
-  when: pihole_password_wrong | bool
+  when: pihole_password_wrong | bool and not (pihole_dns_records_only | bool)
   no_log: true
   changed_when: true
 
+# A run that does not write the password has no use for another round with it.
 - name: Stop when Pi-hole does not keep what this play sets
   ansible.builtin.fail:
     msg: >-
-      after {{ pihole_ftl_max_rounds }} rounds,
+      after {{ pihole_ftl_rounds | default(0) | int + 1 }} round{{ 's' if pihole_ftl_rounds is defined else '' }},
       {% if pihole_ftl_set is changed %}pihole.toml does not keep {{ pihole_ftl_set.results | select('changed') | map(attribute='item.item.key') | join(', ') }}
       {%- elif pihole_password_wrong | bool and pihole_login.status == 200 and pihole_session | length == 0 %}the web interface asks for no password
       {%- elif pihole_password_wrong | bool %}the web interface does not accept the configured password (HTTP status {{ pihole_login.status }}, {{ pihole_login.json.session.message | default('no message') }})
@@ -146,7 +162,9 @@
       {%- endif %}
   when:
     - pihole_ftl_unsettled | bool
-    - pihole_ftl_rounds | default(0) | int + 1 >= pihole_ftl_max_rounds | int
+    - >-
+      pihole_ftl_rounds | default(0) | int + 1 >= pihole_ftl_max_rounds | int
+      or (pihole_dns_records_only | bool and pihole_password_wrong | bool)
 
 # Three tasks with one condition and not a block: a block's condition also holds
 # for every task of the file that is included inside it.

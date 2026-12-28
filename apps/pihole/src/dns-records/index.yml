@@ -1,7 +1,8 @@
 ---
 # Sets only Pi-hole's dns.hosts (Local DNS Records). Applied to both instances
 # in one run. This replaces the whole list, so records added by hand in the web
-# UI are overwritten; the previous value is printed first.
+# UI are overwritten; the previous value is printed first. Needs pihole_password,
+# the web password, to ask the running Pi-hole for its records.
 - hosts: all
   become: yes
   become_method: ansible.builtin.sudo
@@ -9,12 +10,11 @@
   gather_facts: no
   connection: ssh
   remote_user: root
+  vars_files: [../deployment/vars.yml]
 
   vars:
-    # Pi-hole v6 prints arrays as `[ ip host, ip host ]` with unquoted entries
-    # (not JSON), or quoted when set that way. Extract every "<ipv4> <hostname>"
-    # pair instead of parsing the brackets. Keep identical in both playbooks.
-    dns_host_pattern: '\d{1,3}(?:\.\d{1,3}){3}\s+[\w.-]+'
+    pihole_dns_records_only: true
+    pihole_ftl_settings: [{ key: dns.hosts, value: "{{ dnsHosts }}" }]
 
   tasks:
     - name: Read current dns.hosts
@@ -29,13 +29,7 @@
     - name: Set dns.hosts
       ansible.builtin.shell: "pihole-FTL --config dns.hosts {{ dnsHosts | to_json | quote }}"
 
-    - name: Read back dns.hosts
-      ansible.builtin.shell: pihole-FTL --config dns.hosts
-      register: applied_dns_hosts
-      changed_when: false
-
-    - name: Check every record was applied
-      ansible.builtin.assert:
-        that:
-          - (applied_dns_hosts.stdout | regex_findall(dns_host_pattern) | sort) == (dnsHosts | sort)
-        fail_msg: "dns.hosts on {{ inventory_hostname }} does not match the requested records: {{ applied_dns_hosts.stdout }}"
+    # Pi-hole can drop the change from pihole.toml, and the running Pi-hole can miss
+    # it (ftl-settings.yml says how). So no task before this one checks the write.
+    - name: Wait until pihole.toml and the running Pi-hole have the records
+      ansible.builtin.include_tasks: ../deployment/ftl-settings.yml

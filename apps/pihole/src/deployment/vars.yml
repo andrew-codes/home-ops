@@ -1,0 +1,58 @@
+---
+# The variables of ftl-settings.yml, for the deploy and the DNS records play
+# (../dns-records).
+
+# Without it Ansible writes each task to a file on the host before it runs it,
+# and the sign-in has the web password in it. Ansible's setting to keep remote
+# files (ANSIBLE_KEEP_REMOTE_FILES) turns this off again and keeps the file.
+ansible_pipelining: true
+
+pihole_config_dir: /etc/pihole
+pihole_web_port: 80
+# Seconds between two rounds of the settings, and the most rounds
+# (ftl-settings.yml). With 2FA on, Pi-hole takes each code once, and a new one
+# comes every 30 seconds, so together they are longer than that.
+pihole_ftl_round_seconds: 2
+pihole_ftl_max_rounds: 20
+# Whether the setting in `item`, a result of `pihole-FTL --config <key>`,
+# differs from the value this play wants. pihole-FTL prints a leaf key's bare
+# value. Given a table it prints one "key = value" line per setting, so the
+# line of the key is taken when there is one. A list prints as `[ a, b ]`,
+# with or without quotes, so it is compared by its entries. Their order does
+# not count: FTL asks all the upstreams at once (misc.dnsmasq_lines), and a DNS
+# record stands on its own. Upper and lower case are the same in a DNS name,
+# so the case does not count either. An entry can have a comma of its own, so
+# the wanted list is split at its commas too.
+pihole_ftl_differs: >-
+  {{ (pihole_ftl_printed | lower != item.item.value | lower) if item.item.value is string
+    else (pihole_ftl_printed | trim('[]') | split(',') | map('trim', ' "') | select | map('lower') | sort
+      != item.item.value | join(',') | split(',') | map('trim', ' "') | select | map('lower') | sort) }}
+pihole_ftl_printed: >-
+  {{ item.stdout_lines | select('match', '^' ~ (item.item.key | regex_escape) ~ ' = ')
+    | map('regex_replace', '^.*? = ', '') | first | default(item.stdout) | trim | string }}
+# The keys of the owned settings that the running Pi-hole does not have. All
+# of them while it gives no answer.
+pihole_ftl_unapplied: >-
+  {%- set missing = namespace(keys=[]) -%}
+  {%- for wanted in pihole_ftl_settings
+    if [wanted.value] | flatten | map('string') | map('lower') | sort
+      != [wanted.key.split('.') | first | extract(pihole_ftl_running_config, wanted.key.split('.')[1:]) | default('not there')]
+        | flatten | map('string') | map('lower') | sort
+  -%}
+  {%- set missing.keys = missing.keys + [wanted.key] -%}
+  {%- endfor -%}
+  {{ missing.keys }}
+pihole_ftl_running_config: "{{ pihole_ftl_running.json.config | default({}) }}"
+pihole_api_url: "http://127.0.0.1:{{ pihole_web_port }}/api"
+# Check mode writes nothing and opens no session, so it neither asks the
+# running Pi-hole nor needs another round.
+pihole_ftl_ask_running: "{{ not ansible_check_mode and pihole_ftl_set is not changed }}"
+pihole_ftl_unsettled: >-
+  {{ not ansible_check_mode and (pihole_ftl_set is changed or pihole_password_wrong | bool or pihole_ftl_unapplied | length > 0) }}
+pihole_session: "{{ pihole_login.json.session.sid | default('', true) }}"
+# Pi-hole also opens a session for its app password, and only the message tells
+# the two apart. Not true for an answer without a session object, such as a used
+# 2FA code or too many sign-ins: that says nothing about the password.
+pihole_password_wrong: >-
+  {{ pihole_login.json.session is defined
+    and (pihole_session | length == 0 or pihole_login.json.session.message | default('') == 'app-password correct') }}
