@@ -22,8 +22,8 @@ rule_path = sys.argv[2]
 # kustomize-controller) come from the December 24
 # scans (Home Assistant 2026.12.2, 2026.12.3 and dev; kustomize v1.9.5),
 # not from the live metric. They use the tag the other pairs of their image use, so each image keeps one tag here.
-# CVE-2025-22871 and the imgproxy findings come from the December 28 scans (HOO-1226): the operator's
-# severity-source order rates them Critical, and Trivy's own choice of source rates them Medium.
+# CVE-2025-22871 and the imgproxy findings come from the December 28 scans (HOO-1226): Trivy's own choice of
+# source rates them Medium, and another source it knows rates them Critical.
 PAIRS = [
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2025-22871", "1.23.8, 1.24.2"),
     ("ghcr.io", "flannel-io/flannel-cni-plugin", "v1.6.2-flannel1", "CVE-2025-22871", "1.23.8, 1.24.2"),
