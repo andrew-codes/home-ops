@@ -11,8 +11,12 @@ names the job and needs Andrew's `Allow for this task`.
 
 ## What runs on firstmate
 
-On Linux the launcher runs only an entry marked `"firstmate": true`. No entry that can change one of these
-is marked, and Andrew runs those himself in Terminal on the MacBook Pro:
+On Linux the launcher runs only a job that reads: an entry with `"changes": false` that is marked
+`"firstmate": true`. It refuses every entry with `"changes": true`, marked or not. Nothing on firstmate yet keeps
+two changing jobs apart, or ends one before the [nightly Infinitary update](../../resources/firstmate-vm/README.md)
+restarts the app, so both rules have to be in the launcher before the first deploy runs there.
+
+No entry that can change one of these is marked, and Andrew runs those himself in Terminal on the MacBook Pro:
 
 - `pve-next` and settings both Proxmox nodes share
 - firstmate's own machine
@@ -24,12 +28,6 @@ is marked, and Andrew runs those himself in Terminal on the MacBook Pro:
 schedules, and that server holds firstmate's backups: the `daily-pbs` job in
 [`pve-next.yml`](../../apps/pve/src/deploy/vars/pve-next.yml) sends every guest but the two it excludes there.
 It also needs `sshpass`, which firstmate does not have.
-
-On firstmate, one job that changes something runs at a time, and another one stops with `BUSY`. The job itself
-holds that lock, so it lasts until the job ends, also when the processes that started it are killed. A job that
-changes something does not start if it could still be running at 11:00 PM in New York, when the
-[nightly Infinitary update](../../resources/firstmate-vm/README.md) restarts the app, nor during that hour
-(`UPDATE_WINDOW`). The time is checked as the job starts, after its keys are loaded.
 
 ## Run a job
 
@@ -88,9 +86,7 @@ Infinitary records the approval and use separately.
 | `OK`                                            | Nothing                                                                     |
 | `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above               |
 | `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                           |
-| `NOT_ON_FIRSTMATE`                              | The entry is not marked to run on firstmate                                 |
-| `UPDATE_WINDOW`                                 | A changing job could run into the nightly update                            |
-| `BUSY`                                          | Another changing job is running                                             |
+| `NOT_ON_FIRSTMATE`                              | On firstmate, the entry changes something or is not marked for it           |
 | `TOOL`                                          | The program the `TOOL` line names is missing from its location or unsafe    |
 | `CHECKOUT_COPY`                                 | The private copy of `--revision` or its packages could not be made          |
 | `VAULT_SCOPE`, `ITEM_LOOKUP`, `VAULT_READ`      | The account's vaults are not `home-ops` and `agents`, or a field is missing |
@@ -161,7 +157,7 @@ code, and reviewed like code: what it names is what it can read.
 | Key                | Meaning                                                                                          |
 | ------------------ | ------------------------------------------------------------------------------------------------ |
 | `changes`          | Required. Whether the job changes anything                                                       |
-| `firstmate`        | Whether it may run on firstmate. Never for the classes under "What runs on firstmate"            |
+| `firstmate`        | Whether it may run on firstmate. Only with `changes` false, never for the classes above          |
 | `timeoutSeconds`   | Required. At most 1800                                                                           |
 | `target`/`command` | One of them: an Nx target, or a command run from the repository root                             |
 | `reads`            | `op://` references the job may `op read`                                                         |

@@ -26,15 +26,6 @@ TOOLS = ("ansible-galaxy", "ansible-playbook", "kubectl", "sshpass")
 # The cluster job is also given its full path, so a job that misses it reaches no real kubectl.
 STAND_IN_KUBECTL = STORE / "kubectl"
 TOKEN = "ops_eyJzaWduSW5BZGRyZXNzIjoic3RhbmQtaW4uMXBhc3N3b3JkLmNvbSJ9"
-# Noon on December 28, 2026 in New York, well clear of the nightly update.
-NOON = 1798477200
-# What time.time() reads in every Python the run starts, the launcher and its `--run` among them.
-CLOCK = VAULT / "clock"
-SITE = Path("/etc/python3.11/sitecustomize.py")
-STAND_IN_CLOCK = """import os, time
-if os.path.exists("/fixture/vault/clock"):
-    time.time = lambda: float(open("/fixture/vault/clock").read())
-"""
 RATE_LIMIT = ("[ERROR] 2026/12/27 10:00:00 could not read secret: (429) Too Many Requests. Your client has been "
               "rate-limited.\n")
 
@@ -170,7 +161,7 @@ left = None
 if behaviour.get("leave_running"):
     left = subprocess.Popen(["sleep", "300"]).pid
 found = {name: shutil.which(name) for name in ("ansible-galaxy", "ansible-playbook", "kubectl", "sshpass")}
-record(reads=reads, listed=listed, files=files, left=left, found=found, pid=os.getpid(), parent=os.getppid())
+record(reads=reads, listed=listed, files=files, left=left, found=found)
 if behaviour.get("flood"):
     # The password, then enough output that the launcher's limit falls in the middle of it.
     password = reads["op://home-ops/unifi/password"]
@@ -204,40 +195,36 @@ with open("/fixture/vault/keygen.log", "a") as log:
 os.execv("/usr/bin/ssh-keygen.real", ["ssh-keygen"] + sys.argv[1:])
 '''
 
-# Moves the clock on while the job's keys load, as a slow preparation would.
-SSH_ADD = r'''#!/usr/bin/python3 -I
-import json, os, sys
-later = json.load(open("/fixture/vault/behaviour.json")).get("prepared_at")
-if sys.argv[1:] == ["-"] and later:
-    open("/fixture/vault/clock", "w").write(str(later))
-os.execv("/usr/bin/ssh-add.real", ["ssh-add"] + sys.argv[1:])
-'''
-
-
 # HOO-1147: "Mark each list entry that may run on firstmate. A test refuses the classes that never run there:
 # pve-next and settings both Proxmox nodes share, firstmate's own machine, router and switch changes, TrueNAS
 # deploys and upgrades, deleting or restoring backups." What a job does is in what it runs, not in what its entry
 # says of itself, so these are the routes read and found to be of none of those classes. A new or changed route
 # belongs here only once it has been read too.
 ROUTE = ("changes", "target", "command", "args", "input")
+# An entry's variables reach the job after the launcher's own, so a name such as BASH_ENV or PATH changes what a
+# reviewed command runs.
+PIHOLE = ("HOME_OPS_IDENTITY", "HOME_OPS_KNOWN_HOSTS", "HOME_OPS_PIHOLE_HOST")
+UNIFI = ("UNIFI_TLS_FINGERPRINT",)
 CI_ADDRESSES = {"pattern": r"(?:\d{1,3}\.){3}\d{1,3}(,(?:\d{1,3}\.){3}\d{1,3}){0,3}", "env": "CI_MACBOOK_IPS"}
+# Each route with the names of the variables its entry may set.
 REVIEWED_FOR_FIRSTMATE = {
-    "pihole:phone-status": {"changes": False, "target": "pihole:phone-status"},
-    "unifi:probe": {"changes": False, "target": "unifi:probe"},
-    "unifi:storage-plan": {"changes": False, "target": "unifi:storage-plan"},
-    "unifi:storage-verify": {"changes": False, "target": "unifi:storage-verify"},
-    "unifi:ci-probe": {"changes": False, "target": "unifi:ci-probe"},
-    "unifi:ci-plan": {"changes": False, "target": "unifi:ci-plan", "input": CI_ADDRESSES},
-    "unifi:ci-verify": {"changes": False, "target": "unifi:ci-verify", "input": CI_ADDRESSES},
-    "stream-token:check": {"changes": False, "command": ["bash", "scripts/bin/with-stream-token.sh", "--check"]},
-    "cluster:status": {"changes": False, "command": ["bash", "scripts/bin/home-ops-cluster-status.sh"]},
+    "pihole:phone-status": ({"changes": False, "target": "pihole:phone-status"}, PIHOLE),
+    "unifi:probe": ({"changes": False, "target": "unifi:probe"}, UNIFI),
+    "unifi:storage-plan": ({"changes": False, "target": "unifi:storage-plan"}, UNIFI),
+    "unifi:storage-verify": ({"changes": False, "target": "unifi:storage-verify"}, UNIFI),
+    "unifi:ci-probe": ({"changes": False, "target": "unifi:ci-probe"}, UNIFI),
+    "unifi:ci-plan": ({"changes": False, "target": "unifi:ci-plan", "input": CI_ADDRESSES}, UNIFI),
+    "unifi:ci-verify": ({"changes": False, "target": "unifi:ci-verify", "input": CI_ADDRESSES}, UNIFI),
+    "stream-token:check": ({"changes": False, "command": ["bash", "scripts/bin/with-stream-token.sh", "--check"]}, ()),
+    "cluster:status": ({"changes": False, "command": ["bash", "scripts/bin/home-ops-cluster-status.sh"]}, ()),
 }
 
 
 def never_on_firstmate(listing):
     """The jobs of the list that are marked for firstmate and do not run a reviewed route."""
     return [name for name, job in listing.items() if job.get("firstmate")
-            and {key: job[key] for key in ROUTE if key in job} != REVIEWED_FOR_FIRSTMATE.get(name)]
+            and ({key: job[key] for key in ROUTE if key in job}, tuple(sorted(job.get("env", {}))))
+            != REVIEWED_FOR_FIRSTMATE.get(name)]
 
 
 def running():
@@ -279,17 +266,9 @@ class Jobs(unittest.TestCase):
         cls.jobs["cluster:status"]["env"] = {"KUBECTL": str(STAND_IN_KUBECTL),
                                              "KUBECONFIG": str(FIXTURE / "kubeconfig-empty")}
         cls.jobs["stream-token:check"]["env"] = {"BASH_ENV": str(BIN / "observe.sh")}
-        # The list's one changing job stays off firstmate. These tests run it, and a keyed one, as stand-ins for the
-        # changing jobs firstmate may get.
-        cls.jobs["pbs:deploy"]["firstmate"] = True
-        cls.jobs["stand-in:keyed-change"] = dict(cls.jobs["pihole:phone-status"], changes=True)
         listing.write_text(json.dumps(cls.jobs, indent=2))
         (FIXTURE / "listed.json").write_text(listing.read_text())
         cls.items = items()
-        SITE.write_text(STAND_IN_CLOCK)
-        shutil.move("/usr/bin/ssh-add", "/usr/bin/ssh-add.real")
-        Path("/usr/bin/ssh-add").write_text(SSH_ADD)
-        os.chmod("/usr/bin/ssh-add", 0o755)
         # Records what the launcher's key check is handed, then lets the real ssh-keygen answer it.
         shutil.move("/usr/bin/ssh-keygen", "/usr/bin/ssh-keygen.real")
         Path("/usr/bin/ssh-keygen").write_text(KEYGEN)
@@ -315,7 +294,6 @@ class Jobs(unittest.TestCase):
             change(data)
         (VAULT / "items.json").write_text(json.dumps(data))
         (VAULT / "behaviour.json").write_text(json.dumps(behaviour))
-        CLOCK.write_text(str(NOON))
         (VAULT / "op.log").write_text("")
         (VAULT / "install.log").write_text("")
         (VAULT / "keygen.log").write_text("")
@@ -340,9 +318,10 @@ class Jobs(unittest.TestCase):
             extra += ["--output", str(FIXTURE / "out/output")]
         return extra
 
-    def run_job(self, job, *extra, platform="linux", clock=NOON):
+    def run_job(self, job, *extra, platform=None):
         command, env = self.command(job, *extra)
-        CLOCK.write_text(str(clock))
+        # A job that changes something runs only on the owner's Mac.
+        platform = platform or ("darwin" if self.jobs.get(job, {}).get("changes") else "linux")
         # Only the launcher itself, which checks the programs, is told where it runs.
         command = ["/usr/bin/python3", "-I", "-c",
                    "import runpy, sys\nsys.platform, sys.argv = sys.argv[1], sys.argv[2:]\n"
@@ -648,33 +627,42 @@ class Jobs(unittest.TestCase):
                     self.assertRegex(found[name], r"^/tmp/hop-job-\w+/bin/%s$" % name)
 
     def test_requested_a_missing_or_loosely_held_tool_stops_before_any_vault_request(self):
-        def refused(name, platform="linux"):
+        # Only the Mac runs the deploy, so firstmate's tool checks are those of the read that names a tool.
+        jobs = {"linux": "cluster:status", "darwin": "pbs:deploy"}
+
+        def run_tool_job(platform):
             self.reset()
-            code, receipt = self.run_job("pbs:deploy", "--input", "0", platform=platform)
+            job = jobs[platform]
+            return self.run_job(job, *self.inputs(job), platform=platform)
+
+        def refused(name, platform):
+            code, receipt = run_tool_job(platform)
             self.assertEqual((code, receipt["STAGE"], receipt.get("TOOL")), (1, "TOOL", name), receipt)
             self.assertEqual((self.calls(), self.seen()), ([], []))
 
-        for path, name in ((SSHPASS, "sshpass"), (STORE / "ansible-playbook", "ansible-playbook")):
+        for path, name, platform in ((STAND_IN_KUBECTL, "kubectl", "linux"), (SSHPASS, "sshpass", "darwin"),
+                                     (STORE / "ansible-playbook", "ansible-playbook", "darwin")):
             with self.subTest(tool=name):
                 path.chmod(0o775)
                 try:
-                    refused(name)
+                    refused(name, platform)
                 finally:
                     path.chmod(0o755)
                 path.rename(path.with_name(name + ".away"))
                 try:
-                    refused(name)
+                    refused(name, platform)
                 finally:
                     path.with_name(name + ".away").rename(path)
-        link = PROFILE / "ansible-galaxy"
-        link.unlink()
-        link.symlink_to(SSHPASS)
-        try:
-            with self.subTest("a profile program leading out of the Nix store"):
-                refused("ansible-galaxy")
-        finally:
+        for profile, name, platform in ((PROFILE, "kubectl", "linux"), (MAC_PROFILE, "ansible-galaxy", "darwin")):
+            link = profile / name
             link.unlink()
-            link.symlink_to(STORE / "ansible-galaxy")
+            link.symlink_to(SSHPASS)
+            try:
+                with self.subTest("a profile program leading out of the Nix store", platform=platform):
+                    refused(name, platform)
+            finally:
+                link.unlink()
+                link.symlink_to(STORE / name)
         # As the Nix installer leaves the store: its build users may add to it, and it is sticky.
         store = Path("/nix/store")
         os.chown(store, 0, 30000)
@@ -685,15 +673,13 @@ class Jobs(unittest.TestCase):
                 with self.subTest("the Nix store", mode=oct(mode), platform=platform):
                     store.chmod(mode)
                     if held:
-                        self.reset()
-                        code, receipt = self.run_job("pbs:deploy", "--input", "0", platform=platform)
+                        code, receipt = run_tool_job(platform)
                         self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
                     elif platform == "darwin":
                         refused("ansible-galaxy", platform)
                     else:
                         # op is in the store too, so a Linux run stops before it reads the job list.
-                        self.reset()
-                        code, receipt = self.run_job("pbs:deploy", "--input", "0", platform=platform)
+                        code, receipt = run_tool_job(platform)
                         self.assertEqual((code, receipt["STAGE"]), (1, "START"), receipt)
                         self.assertEqual((self.calls(), self.seen()), ([], []))
         finally:
@@ -775,6 +761,8 @@ class Jobs(unittest.TestCase):
             "a restore under a reviewed name": ("cluster:status", dict(status, command=["bash", "restore.sh"])),
             "an argument added to a reviewed command": ("cluster:status", dict(status, args=["--apply"])),
             "a reviewed route that now says it changes": ("unifi:probe", dict(probe, changes=True)),
+            "a variable that changes what a reviewed command runs":
+                ("cluster:status", dict(status, env={"BASH_ENV": "scripts/bin/restore.sh"})),
             "the backup server's deploy, marked": ("pbs:deploy", dict(listed["pbs:deploy"], firstmate=True)),
         }
         for what, (name, job) in disguised.items():
@@ -788,6 +776,15 @@ class Jobs(unittest.TestCase):
         self.assertNotIn("firstmate", listed["pbs:deploy"])
         for job in listed.values():
             job.pop("firstmate", None)
+        # "Refuses every changing job on firstmate": also one whose entry is marked.
+        marked = json.loads(self.listed)
+        marked["pbs:deploy"]["firstmate"] = True
+        with self.subTest("a changing job that is marked all the same"):
+            self.commit(json.dumps(marked))
+            self.reset()
+            code, receipt = self.run_job("pbs:deploy", "--input", "0", platform="linux")
+            self.assertEqual((code, receipt["STAGE"]), (1, "NOT_ON_FIRSTMATE"), receipt)
+            self.assertEqual((self.calls(), self.seen()), ([], []))
         for text in (self.listed, json.dumps(listed)):
             self.commit(text)
             for name, job in json.loads(text).items():
@@ -795,98 +792,12 @@ class Jobs(unittest.TestCase):
                     continue
                 with self.subTest(job=name):
                     self.reset()
-                    code, receipt = self.run_job(name, *self.inputs(name))
+                    code, receipt = self.run_job(name, *self.inputs(name), platform="linux")
                     self.assertEqual((code, receipt["STAGE"]), (1, "NOT_ON_FIRSTMATE"), receipt)
                     self.assertEqual((self.calls(), self.seen()), ([], []))
         with self.subTest("the owner's Mac still runs it"):
             self.reset()
             code, receipt = self.run_job("pbs:deploy", "--input", "0", platform="darwin")
-            self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
-
-    def start_long(self, job):
-        """A run of `job` that is still going when this returns."""
-        self.reset(sleep=60)
-        command, env = self.command(job, *self.inputs(job))
-        command[command.index("--receipt") + 1] = str(FIXTURE / "first-receipt")
-        (FIXTURE / "first-receipt").unlink(missing_ok=True)
-        launcher = subprocess.Popen(command, cwd=REPO, env=env, stdout=subprocess.DEVNULL)
-        deadline = time.monotonic() + 30
-        while not list(SEEN.glob("*")) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertTrue(list(SEEN.glob("*")))
-        time.sleep(0.2)
-        (VAULT / "behaviour.json").write_text("{}")
-        return launcher
-
-    def second(self, job):
-        (FIXTURE / "out/receipt").unlink(missing_ok=True)
-        seen = len(list(SEEN.iterdir()))
-        code, receipt = self.run_job(job, *self.inputs(job))
-        return code, receipt["STAGE"], len(list(SEEN.iterdir())) - seen
-
-    # HOO-1147: "One changing job at a time". Every pair of changing jobs, the second started while the first runs,
-    # also after its launcher, or the `--run` that took the lock, is killed and its job runs on.
-    def test_requested_no_changing_job_starts_while_another_runs(self):
-        changing = ("pbs:deploy", "stand-in:keyed-change")
-        for first in changing:
-            for lost in (None, "launcher", "run"):
-                launcher = self.start_long(first)
-                [child] = self.seen()
-                if lost == "launcher":
-                    launcher.kill()
-                    launcher.wait()
-                elif lost == "run":
-                    os.kill(child["parent"], signal.SIGKILL)
-                    launcher.wait(timeout=30)
-                try:
-                    for other in changing:
-                        with self.subTest(first=first, lost=lost, second=other):
-                            self.assertEqual(self.second(other), (1, "BUSY", 0))
-                    with self.subTest("a job that changes nothing still runs", first=first, lost=lost):
-                        self.assertEqual(self.second("pihole:phone-status")[:2], (0, "OK"))
-                finally:
-                    if lost == "launcher":
-                        os.kill(child["parent"], signal.SIGTERM)
-                    elif lost == "run":
-                        os.kill(child["pid"], signal.SIGKILL)
-                    else:
-                        launcher.send_signal(signal.SIGTERM)
-                        launcher.wait(timeout=30)
-                    deadline = time.monotonic() + 30
-                    # The agent of a killed `--run` sees within seconds that it has gone.
-                    while ({child["pid"], child["parent"]} & set(running()) or "ssh-agent" in running().values()) \
-                            and time.monotonic() < deadline:
-                        time.sleep(0.1)
-                    # A killed `--run` leaves its folder behind.
-                    for left in Path("/tmp").glob("hop*"):
-                        shutil.rmtree(left, ignore_errors=True)
-                with self.subTest("the next changing job runs once it ended", first=first, lost=lost):
-                    self.assertEqual(self.second(first)[:2], (0, "OK"))
-
-    # HOO-1147: "none starts if its time limit passes the 11:00 PM Infinitary update". pbs:deploy may run for 30
-    # minutes, and the launcher waits one more before it ends a run.
-    def test_requested_no_changing_job_starts_that_may_run_into_the_update(self):
-        # NOON is 12:00; the update runs from 23:00 to midnight.
-        for seconds, stage in ((10 * 3600 + 28 * 60, "OK"), (10 * 3600 + 29 * 60, "UPDATE_WINDOW"),
-                               (11 * 3600 + 30 * 60, "UPDATE_WINDOW"), (12 * 3600, "OK")):
-            with self.subTest(after_noon=seconds):
-                self.reset()
-                code, receipt = self.run_job("pbs:deploy", "--input", "0", clock=NOON + seconds)
-                self.assertEqual(receipt["STAGE"], stage, receipt)
-                self.assertEqual(bool(self.seen()), stage == "OK")
-        # "Preparation" is what the launcher and its `--run` do before the job starts; here the clock passes the
-        # last safe start while the job's key loads.
-        # This job may run for one minute, so its last safe start is just before two minutes to the update.
-        for prepared, stage in ((11 * 3600 - 121, "OK"), (11 * 3600 - 120, "UPDATE_WINDOW")):
-            with self.subTest(prepared_after_noon=prepared):
-                self.reset(prepared_at=NOON + prepared)
-                code, receipt = self.run_job("stand-in:keyed-change")
-                self.assertEqual(receipt["STAGE"], stage, receipt)
-                self.assertEqual(bool(self.seen()), stage == "OK")
-                self.assertNoAgent()
-        with self.subTest("a job that changes nothing starts at any time"):
-            self.reset()
-            code, receipt = self.run_job("pihole:phone-status", clock=NOON + 11 * 3600)
             self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
 
 

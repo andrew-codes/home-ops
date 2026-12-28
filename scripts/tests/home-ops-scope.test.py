@@ -9,11 +9,9 @@ import stat
 import string
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 import unittest
 from unittest import mock
-from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -220,36 +218,6 @@ class ScopeTest(unittest.TestCase):
                             wrong.append((str(path), owner, group, oct(mode)))
             with self.subTest(platform=platform):
                 self.assertEqual(wrong[:5], [])
-
-    # HOO-1147: "none starts if its time limit passes the 11:00 PM Infinitary update". The update is over within
-    # the hour (resources/firstmate-vm/README.md, "Nightly update"), and no job may run for an hour, so a job
-    # meets it exactly when its first or its last second falls in the eleventh hour of the evening in New York.
-    def test_requested_a_job_that_may_run_into_the_update_is_in_its_way(self):
-        randomizer = random.Random(1147)
-        zone = ZoneInfo("America/New_York")
-        first = datetime(2026, 1, 1, tzinfo=zone).timestamp()
-        for case in range(5000):
-            day = datetime.fromtimestamp(first + 86400 * randomizer.randrange(3 * 365), zone)
-            # Most starts are around the update, where the answer changes; the rest are any time of day.
-            hour, minute = randomizer.choice([(22, randomizer.randrange(20, 60)), (23, randomizer.randrange(60)),
-                                              (0, randomizer.randrange(5)),
-                                              (randomizer.randrange(24), randomizer.randrange(60))])
-            now = day.replace(hour=hour, minute=minute, second=randomizer.randrange(60)).timestamp()
-            seconds = randomizer.choice([1, 60, 120, 660, 1860, randomizer.randint(1, 1860)])
-            meets = 23 in (datetime.fromtimestamp(now, zone).hour, datetime.fromtimestamp(now + seconds, zone).hour)
-            with self.subTest(case=case, now=datetime.fromtimestamp(now, zone).isoformat(), seconds=seconds):
-                self.assertEqual(module.update_in_the_way(now, seconds), meets)
-
-    def test_requested_a_time_limit_that_ends_at_the_update_is_in_its_way(self):
-        zone = ZoneInfo("America/New_York")
-        for second, meets in ((59, False), (60, True)):
-            with self.subTest(ends="22:59:59" if second == 59 else "23:00:00"):
-                now = datetime(2026, 12, 28, 22, 0, tzinfo=zone).timestamp()
-                self.assertEqual(module.update_in_the_way(now, 59 * 60 + second), meets)
-
-    # The bound the rule above rests on.
-    def test_requested_no_job_may_run_for_an_hour(self):
-        self.assertLess(module.MAX_SECONDS + module.RUN_MARGIN, 3600)
 
     # HOO-1147: "Commit the Linux x64 packages the jobs need ... with checksums". Whether they are every package
     # a Linux install needs is what home-ops-packages.test.sh shows, with real Yarn and no network.

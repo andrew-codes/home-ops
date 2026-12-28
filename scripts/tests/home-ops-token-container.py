@@ -75,6 +75,21 @@ JOB = {"changes": False, "firstmate": True, "timeoutSeconds": 60, "reads": ["op:
                                     "while [ ! -e /tmp/seen/go-job ]; do sleep 0.05; done"]}
 
 
+# Runs the launcher so that a cancellation reaches it just as it ends what op left running, after the reads.
+CANCEL_IN_CLEANUP = """
+import os, runpy, signal, sys
+kill, cancelled = os.kill, []
+def kill_after_a_cancellation(pid, number):
+    if not cancelled:
+        cancelled.append(True)
+        signal.raise_signal(signal.SIGTERM)
+    kill(pid, number)
+os.kill = kill_after_a_cancellation
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
 def holding():
     """The processes of this account, other than this one, whose environment or command line shows the token."""
     found, looked = [], 0
@@ -122,16 +137,16 @@ class Token(unittest.TestCase):
     def assertNoneLeft(self, pids):
         self.assertEqual([pid for pid in pids if Path("/proc/%d" % pid).exists()], [])
 
-    def run_to_end(self, job, calls):
+    def run_to_end(self, job, calls, through=()):
         """Runs `job`, looking at /proc at each of `calls`, where it waits. Returns the exit status, and the
-        programs op had left running."""
+        programs op had left running. `through` is a command that runs the launcher."""
         for path in SEEN.iterdir():
             path.unlink()
         (HOME / "receipt").unlink(missing_ok=True)
         revision = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
                                   check=True).stdout.strip()
         launcher = subprocess.Popen(
-            [str(REPO / "scripts/bin/with-home-ops-secrets"), "--revision", revision, "--receipt",
+            [*through, str(REPO / "scripts/bin/with-home-ops-secrets"), "--revision", revision, "--receipt",
              str(HOME / "receipt"), "--job", job],
             cwd=REPO, env={"HOME": str(HOME), "OP_SERVICE_ACCOUNT_TOKEN": TOKEN})
         daemons = []
@@ -177,6 +192,18 @@ class Token(unittest.TestCase):
                 self.assertTrue(daemons)
                 self.assertNoneLeft(daemons)
                 self.assertEqual(holding(), [])
+
+    # The review of HOO-1147: the cleanup finishes when the run is cancelled during it. An uncatchable kill is not
+    # covered.
+    def test_requested_a_cancellation_during_the_cleanup_leaves_nothing_op_started(self):
+        status, daemons = self.run_to_end("stand-in:hold", ("vault", "item", "read"),
+                                          through=(sys.executable, "-I", "-c", CANCEL_IN_CLEANUP))
+        self.assertEqual(status, 1, self.receipt())
+        self.assertIn("STAGE=VAULT_READ", self.receipt())
+        self.assertFalse((SEEN / "waiting-job").exists())
+        self.assertEqual(len(daemons), 3)
+        self.assertNoneLeft(daemons)
+        self.assertEqual(holding(), [])
 
 
 def arrange():
