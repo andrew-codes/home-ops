@@ -284,11 +284,12 @@
                  r.admin_screen_member.stdout is match('yes') }}
 
     # The tailnet address is checked only from a computer on the tailnet, so the item is listed only then.
+    # A Mac with no tailnet address has no reading, which counts as a failed check.
     - name: Add the tailnet address check
       ansible.builtin.set_fact:
         results: >-
           {{ results + ([{'name': 'the Mac answers SSH and Screen Sharing at its tailnet address from here',
-                          'ok': tailnet_reach is defined and tailnet_reach.rc == 0}]
+                          'ok': tailnet_reach.rc | default(1) == 0}]
                         if tailnet_check_from_here | bool else []) }}
 
     - name: Add the crew tools
