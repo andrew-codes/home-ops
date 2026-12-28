@@ -1194,7 +1194,8 @@ A deploy runs the scripts from the checkout you start it from, so a merged fix i
   and every later step runs its script from there (`gaming_pc_scripts_dir` in
   `scripts/deploy.yml`). Nothing else writes to it. Each deploy makes a new one, so two
   deploys that run at the same time each run their own checkout. A deploy deletes the copies
-  that are more than a week old.
+  that are more than a week old. It knows them by the exact form of that name, such as
+  `tools-deploy-20261228-181500-123456`, and leaves any other folder alone.
 - **`C:\Users\<user>\developer\tools`** holds what runs outside a deploy: the nightly
   self-update, `Start-DXL` and the scripts to run by hand. DXL and `gsync.exe` are there
   too.

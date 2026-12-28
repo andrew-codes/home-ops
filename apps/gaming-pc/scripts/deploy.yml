@@ -956,12 +956,14 @@
       ansible.builtin.set_fact:
         gaming_pc_deploy_id: "{{ now(utc=true).strftime('%Y%m%d-%H%M%S-%f') }}"
 
-    # Not the newer ones: another deploy can still run its steps from one of them.
+    # Not the newer ones: another deploy can still run its steps from one of them. Only the exact form of
+    # gaming_pc_deploy_id tells a deploy's copy from a folder that someone else named tools-deploy-something.
     - name: Delete the copies that deploys made more than a week ago
       ansible.windows.win_powershell:
         script: |
           $ErrorActionPreference = 'Stop'
           $old = @(Get-ChildItem -Path 'C:\Users\{{ user }}\developer\tools-deploy-*' -Directory |
+            Where-Object Name -Match '^tools-deploy-[0-9]{8}-[0-9]{6}-[0-9]{6}$' |
             Where-Object CreationTime -LT (Get-Date).AddDays(-7))
           $Ansible.Changed = $old.Count -gt 0
           if (-not $Ansible.CheckMode) {
