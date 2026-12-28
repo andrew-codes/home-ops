@@ -9,13 +9,12 @@
 #
 #   A commit never replaces a newer one as latest.
 #
-# The jobs' own conditions are evaluated for every way a run can go, as GitHub evaluates them. The
-# publish step's own script runs on a real git history with merge commits. `flux` is a stub that
+# The publish step's own script runs on a real git history with merge commits. `flux` is a stub that
 # keeps the registry in a folder and prints what flux 2.9.5 prints.
 #
 #   scripts/tests/flux-artifact.test.sh [flux-artifact.yml] [commit-main.yml]
 #
-# Requires docker, git, jq and node.
+# Requires docker, git and jq.
 
 set -uo pipefail
 
@@ -49,67 +48,28 @@ check() { # name, expected, actual
   fi
 }
 
+# Only GitHub evaluates the conditions as GitHub does, so these checks hold the order of the jobs and
+# the words of each condition. Try a new condition on GitHub before you change its words here.
+job() { # document, jq filter on its jobs
+  jq -r "def list: if type == \"array\" then join(\" \") else . // \"none\" end; .jobs | $2" "$WORK/$1.json"
+}
 # A push that reaches the publish job counts as tested, so nothing else may bring one there.
 check "a push reaches the workflow only through another workflow" "workflow_call workflow_dispatch" \
   "$(jq -r '.on | keys | join(" ")' "$WORK/flux.json")"
 check "the main build is the only workflow that calls it" "commit-main.yml" \
   "$(cd "$WORKFLOWS" && grep -lF 'uses: ./.github/workflows/flux-artifact.yml' ./*.yml | sed 's|^\./||' | paste -sd ' ' -)"
-
-cat >"$WORK/gate.mjs" <<'NODE'
-import { readFileSync } from "node:fs"
-const [flux, main] = process.argv.slice(2).map((file) => JSON.parse(readFileSync(file)))
-
-// GitHub's conditions use JavaScript's operators and strings. One that names no status function
-// also needs success(), which is false after a needed job failed or was skipped.
-const runs = (job, github, results, isCancelled) => {
-  const condition = String(job.if ?? "success()")
-  const success = () => !isCancelled && [job.needs ?? []].flat().every((name) => results[name] === "success")
-  const needs = Object.fromEntries(Object.entries(results).map(([name, result]) => [name, { result }]))
-  const holds = Function("github", "needs", "success", "cancelled", "always", `return (${condition})`)(
-    github, needs, success, () => isCancelled, () => true)
-  return Boolean(/\b(success|cancelled|always)\(/.test(condition) ? holds : success() && holds)
-}
-
-const TESTS = "./.github/workflows/tests.yml"
-const refs = new Set([flux.jobs.publish.steps.find((step) => step.uses?.startsWith("actions/checkout@"))?.with?.ref])
-let cases = 0
-const broken = []
-const judge = (name, published, expected) => {
-  cases += 1
-  if (published !== expected) broken.push(`${name}: ${published ? "published" : "not published"}`)
-}
-
-const caller = Object.values(main.jobs).find((job) => job.uses === "./.github/workflows/flux-artifact.yml")
-const callerTests = Object.keys(main.jobs).find((name) => main.jobs[name].uses === TESTS)
-const ownTests = Object.keys(flux.jobs).find((name) => flux.jobs[name].uses === TESTS)
-refs.add(main.jobs[callerTests].with?.ref).add(flux.jobs[ownTests].with?.ref)
-
-for (const isCancelled of [false, true]) {
-  const push = { event_name: "push", ref: "refs/heads/main" }
-  for (const result of ["success", "failure", "cancelled", "skipped"]) {
-    const testsRunAgain = runs(flux.jobs[ownTests], push, {}, isCancelled)
-    judge(`push to main, tests ${result}, run cancelled ${isCancelled}`,
-      !testsRunAgain && runs(caller, push, { [callerTests]: result }, isCancelled) &&
-        runs(flux.jobs.publish, push, { [ownTests]: "skipped" }, isCancelled),
-      result === "success" && !isCancelled)
-  }
-  for (const ref of ["refs/heads/main", "refs/heads/other", "refs/tags/main"]) {
-    const manual = { event_name: "workflow_dispatch", ref }
-    const results = runs(flux.jobs[ownTests], manual, {}, isCancelled) ? ["success", "failure", "cancelled"] : ["skipped"]
-    for (const result of results)
-      judge(`by hand on ${ref}, tests ${result}, run cancelled ${isCancelled}`,
-        runs(flux.jobs.publish, manual, { [ownTests]: result }, isCancelled),
-        ref === "refs/heads/main" && result === "success" && !isCancelled)
-  }
-}
-console.log([...refs].join(" and "))
-console.log(cases)
-console.log(broken.join("; ") || "none")
-NODE
-{ read -r refs && read -r cases && read -r broken; } < <(node "$WORK/gate.mjs" "$WORK/flux.json" "$WORK/main.json")
-check "the tests and the publish job take the commit that started the run" '${{ github.sha }}' "${refs-}"
-check "a run publishes if and only if it is on main and its tests passed, in all ${cases-0} ways it can go" \
-  "none" "${broken-no answer}"
+# Without an if of its own, a job waits for its needs to succeed.
+check "the main build calls it only after its tests job succeeded" "test none" \
+  "$(job main '.[] | select(.uses == "./.github/workflows/flux-artifact.yml") | "\(.needs | list) \(if has("if") then "if" else "none" end)"')"
+check "a manual run starts all tests" "./.github/workflows/tests.yml github.event_name == 'workflow_dispatch'" \
+  "$(job flux '.test | "\(.uses) \(.if)"')"
+check "the publish job waits for the tests of a manual run" "test" "$(job flux '.publish.needs | list')"
+check "the publish job runs on main, after its tests succeeded or for a push" \
+  "!cancelled() && github.ref == 'refs/heads/main' && (needs.test.result == 'success' || github.event_name == 'push')" \
+  "$(job flux '.publish.if')"
+check "the tests and the publish job take the commit that started the run" \
+  '${{ github.sha }} ${{ github.sha }} ${{ github.sha }}' \
+  "$(job main '.test.with.ref') $(job flux '.test.with.ref, (.publish.steps[] | select(.uses // "" | startswith("actions/checkout@")) | .with.ref)' | paste -sd ' ' -)"
 
 mkdir "$WORK/bin" "$WORK/runner"
 jq -r '.jobs.publish.steps[] | select(.name == "Push artifact") | .run' "$WORK/flux.json" >"$WORK/step.sh"
@@ -161,36 +121,36 @@ git init -q -b main "$REPO"
 g() { git -C "$REPO" "$@"; }
 g remote add origin https://github.com/owner/repo
 g commit -q --allow-empty -m "first commit"
-merge=("$(g rev-parse HEAD)")
+merge=("main@sha1:$(g rev-parse HEAD)")
 for n in 1 2 3; do
   g checkout -q -b "change-$n"
   g commit -q --allow-empty -m "change $n"
   g checkout -q main
   g merge -q --no-ff -m "merge $n" "change-$n"
-  merge+=("$(g rev-parse HEAD)")
+  merge+=("main@sha1:$(g rev-parse HEAD)")
 done
 
-# Runs the publish step for merge $1 with latest at commit $2, or with no latest when $2 is none.
-# Prints the commit that latest then names and the commit that merge $1's own tag names.
+# Runs the publish step for merge $1 with latest at revision $2, or with no latest when $2 is none.
+# Prints the revision that latest then has and the one that merge $1's own tag has.
 publish() {
   local REGISTRY
   REGISTRY="$(mktemp -d "$WORK/registry.XXXXXXXX")"
   mkdir "$REGISTRY/tags" "$REGISTRY/digests"
   if [ "$2" != none ]; then
     echo before >"$REGISTRY/tags/latest"
-    echo "main@sha1:$2" >"$REGISTRY/digests/before"
+    echo "$2" >"$REGISTRY/digests/before"
   fi
-  g checkout -q --detach "${merge[$1]}"
+  local commit="${merge[$1]#*:}"
+  g checkout -q --detach "$commit"
   (cd "$REPO" && PATH="$WORK/bin:$PATH" REGISTRY="$REGISTRY" RUNNER_TEMP="$WORK/runner" \
+    GITHUB_REF="${ref:-refs/heads/main}" \
     ARTIFACT=ghcr.io/owner/config CREDS=owner:token bash -e "$WORK/step.sh" >"$WORK/log" 2>&1) || printf 'failed '
   named_by "$REGISTRY" latest
   printf ' '
-  named_by "$REGISTRY" "${merge[$1]:0:7}"
+  named_by "$REGISTRY" "${commit:0:7}"
 }
 named_by() { # registry, tag
-  local revision=none
-  [ ! -f "$1/tags/$2" ] || revision="$(cat "$1/digests/$(cat "$1/tags/$2")")"
-  printf '%s' "${revision#main@sha1:}"
+  if [ -f "$1/tags/$2" ]; then printf '%s' "$(cat "$1/digests/$(cat "$1/tags/$2")")"; else printf none; fi
 }
 
 # A turn depends only on its own commit and on what latest names, so every order of merges, late
@@ -214,10 +174,14 @@ for head in 0 1 2 3; do
 done
 check "latest ends at the newer commit, and the run's commit gets its own tag, in all $turns turns" "0" "$broken"
 
-unknown=0123456789012345678901234567890123456789
 check "latest moves on from a commit that is not in the repository" \
-  "${merge[1]} ${merge[1]}" "$(publish 1 "$unknown")"
+  "${merge[1]} ${merge[1]}" "$(publish 1 main@sha1:0123456789012345678901234567890123456789)"
+check "a latest that names no commit stays, and the job fails" \
+  "failed by-hand ${merge[1]}" "$(publish 1 by-hand)"
 check "a registry that cannot be read leaves latest alone and fails the job" \
   "failed ${merge[2]} ${merge[1]}" "$(LIST_FAILS=1 publish 1 "${merge[2]}")"
+# GitHub ignores case when it compares strings, so the publish job starts for this branch.
+check "a branch whose name differs from main only in case publishes nothing" \
+  "failed ${merge[2]} none" "$(ref=refs/heads/Main publish 1 "${merge[2]}")"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }

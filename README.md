@@ -48,7 +48,7 @@ Flux reads the artifact instead of cloning the repo (the clone carries about 120
 
 A change reaches the cluster after the "Publish Flux artifact" job in the main build of its merge commit finishes, about 20 minutes after the merge. When the tests fail, nothing is published and `latest` stays where it was. The next commit whose tests pass brings that change with it. `clusters/production` is the exception: the `default` Kustomization applies it from git and does not wait for the tests. A Kustomization added there reports its path as missing until the artifact that holds it is published. Check with `kubectl get ocirepositories -n default` (`REVISION` shows `latest@sha256:...`, `READY` is `True`) and `kubectl get kustomizations -n default`.
 
-Main builds can finish out of order. When an older commit's tests end after a newer commit was published, the older one gets its short SHA tag and `latest` stays on the newer one.
+Main builds can finish out of order. When an older commit's tests end after a newer commit was published, the older one gets its short SHA tag and `latest` stays on the newer one. If `latest` names no commit, for example after a push by hand, the job fails and leaves it in place. To repair it, tag the newest short SHA as `latest` with `flux tag artifact`.
 
 To publish again without a new merge, restart the failed jobs of the main build. The tests that passed do not run again. You can also run the "Publish Flux artifact" workflow by hand on `main`: it runs all tests first. On any other branch it publishes nothing.
 

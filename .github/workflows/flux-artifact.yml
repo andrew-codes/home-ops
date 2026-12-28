@@ -60,6 +60,12 @@ jobs:
         env:
           CREDS: ${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}
         run: |
+          # The job's condition also lets a branch named Main through, because
+          # GitHub ignores case when it compares strings.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "Only main is published, not $GITHUB_REF"
+            exit 1
+          fi
           SHA="$(git rev-parse HEAD)"
           PUSHED="$(flux push artifact "oci://${ARTIFACT}:${SHA::7}" \
             --path="$RUNNER_TEMP/flux-artifact" \
@@ -75,6 +81,10 @@ jobs:
             --filter-regex='^latest$' \
             --creds="$CREDS")"
           LATEST="$(sed -nE 's/.*@sha1:([0-9a-f]{40}).*/\1/p' <<<"$LISTED")"
+          if [ -z "$LATEST" ] && grep -q ':latest' <<<"$LISTED"; then
+            echo "latest names no commit, so it stays: it can be newer than $SHA"
+            exit 1
+          fi
           if [ -n "$LATEST" ] && [ "$LATEST" != "$SHA" ] &&
             git merge-base --is-ancestor "$SHA" "$LATEST"; then
             echo "latest stays at $LATEST, which is newer than $SHA"
