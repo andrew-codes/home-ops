@@ -177,14 +177,17 @@ class NodeList(unittest.TestCase):
 
 def picker_days(reading, seconds):
     """The first moment the Node picker looks at, and the first after it, for a dashboard range of
-    seconds that ends at reading."""
+    seconds that ends at reading. Only for a range on whole minutes, as in the matrix below, where every
+    reading is on a whole hour: Grafana rounds any other range out to whole minutes first, and that
+    can move its end into the next UTC day."""
     return (reading - seconds) // DAY * DAY, (reading // DAY + 1) * DAY
 
 
 def host_histories(reading, seconds):
     """The last reading of each minute of host readings a node sent, by what the node did, for a
-    dashboard range of seconds that ends at reading. The Node picker lists a node with a reading
-    from the first moment of the UTC day the range starts to the last of the day it ends."""
+    dashboard range of seconds that ends at reading, a whole hour. For such a range the Node picker
+    lists a node with a reading from the first moment of the UTC day the range starts to the last of
+    the day it ends."""
     first_day, day_after = picker_days(reading, seconds)
     after = reading + 30 * 60
     return {
@@ -212,9 +215,9 @@ class HostMetricsAge(unittest.TestCase):
         store = Store(self.addCleanup)
         lines, cases, reading = [], [], FIRST_READING
         for seconds, nodes in HOST_AGE_RANGES.items():
-            # The query looks from a day before the range to a day after it, and a case's own
-            # readings start two days before its range. Three days between the ranges of two cases
-            # keep each out of the other's reach, and the two hours move the hour of the day.
+            # The query looks from a day before the range to a day and a minute after it, and a case's
+            # own readings start two days before its range. Three days and two hours between the ranges
+            # of two cases keep each out of the other's reach, and the hours move the time of day.
             apart = seconds + 3 * DAY + 2 * 3600
             for names in itertools.product(host_histories(reading, seconds), repeat=len(nodes)):
                 reading += apart
@@ -241,9 +244,10 @@ class HostMetricsAge(unittest.TestCase):
             self.fail(f"{len(wrong)} of {len(cases)} cases differ:\n" + "\n".join(wrong[:10]))
 
     def test_a_node_picked_only_by_the_rounded_end_of_the_range_shows_none(self):
-        """A range that ends 30 seconds before midnight UTC: Grafana rounds that end up to midnight, so
-        the Node picker also looks at the whole day after it and lists a node whose one reading comes
-        10 seconds before that day ends. By the rule above, each picked node has a row, it shows none."""
+        """A range that ends 30 seconds before midnight UTC, which the whole hours of the matrix never
+        reach: Grafana rounds that end up to midnight, so the Node picker also looks at the whole day
+        after it and lists a node whose one reading comes 10 seconds before that day ends. By the rule
+        above, each picked node has a row, it shows none."""
         store = Store(self.addCleanup)
         midnight = FIRST_READING // DAY * DAY
         reading, (reporting, later, *_) = midnight - 30, NODES
