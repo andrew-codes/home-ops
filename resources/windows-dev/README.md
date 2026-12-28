@@ -676,7 +676,8 @@ On Windows, run Python discovery directly from `resources/windows-dev` with
 Windows job membership limits process cleanup to the run and the children it started.
 Ansible does not run on native Windows, so set
 [`HOME_OPS_TESTS_WITHOUT_ANSIBLE=1`](../../README.md#tests-that-need-ansible) there to skip the tests that need it.
-Without it they fail. Some other fixtures also use POSIX tools or paths.
+Without it they fail. The run prints only how many tests it skipped. Add `-v` to see each one with its reason.
+Some other fixtures also use POSIX tools or paths.
 
 | Target              | What it does                                                                                                                                                                           |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

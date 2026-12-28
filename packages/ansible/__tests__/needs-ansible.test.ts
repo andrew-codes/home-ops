@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "@jest/globals"
 import { spawnSync } from "node:child_process"
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -15,6 +16,11 @@ import sh from "shelljs"
 // Intent: the goal of the change that added this check. A test that needs ansible-playbook "fails
 // with a message naming the missing program, instead of skipping, unless the person running it sets
 // one documented switch that says Ansible is not expected there".
+//
+// The rule, for every test that is marked: it runs where the program is installed. Where the program is
+// missing, it is skipped if the switch is exactly 1, and otherwise fails with a message that names the
+// program and the switch. It is checked for each case in `cases`, in Python, sh, bash and Jest. The gaming
+// PC's nut-client.test.ps1 has a check of its own that these cases do not run.
 const testing = join(__dirname, "..", "testing")
 const switchName = "HOME_OPS_TESTS_WITHOUT_ANSIBLE"
 const message =
@@ -128,7 +134,7 @@ describe("needs-ansible.ts", () => {
     status: string
     failureMessages: string[]
   }
-  const results: Record<string, Assertion[]> = {}
+  const results: Record<string, { tests: Assertion[]; ran: string[] }> = {}
   let focused: { status: number | null; results: Assertion[] }
 
   // Two Jest runs for all of these tests, because each start of Jest takes seconds.
@@ -148,6 +154,7 @@ process.env.PATH = ${JSON.stringify(pathWith(held))}
 delete process.env.${switchName}
 ${value === undefined ? "" : `process.env.${switchName} = ${JSON.stringify(value)}`}
 const { needsAnsible } = require(${JSON.stringify(join(testing, "needs-ansible"))})
+const ran = (what) => () => require("fs").appendFileSync(__dirname + "/ran", what + "\\n")
 ${tests}
 `,
       )
@@ -193,15 +200,22 @@ ${tests}
         value,
         `
 needsAnsible(describe)("play", () => {
-  it("runs", () => {})
-  it("runs again", () => {})
+  beforeAll(ran("beforeAll"))
+  beforeEach(ran("beforeEach"))
+  afterEach(ran("afterEach"))
+  afterAll(ran("afterAll"))
+  it("runs", ran("runs"))
+  it("runs again", ran("runs again"))
 })
 needsAnsible(describe).each(["a.yml", "b.yml"])("play %s", (name) => {
   it("runs " + name, () => {})
 })
 needsAnsible(it)("alone", () => {})
 needsAnsible(test).each(["a.yml", "b.yml"])("each %s", () => {})
-it("pure", () => {})
+describe("no Ansible", () => {
+  beforeAll(ran("own beforeAll"))
+  it("pure", ran("pure"))
+})
 `,
       ),
     )
@@ -213,7 +227,13 @@ it("pure", () => {})
     )
     for (const { name, assertionResults } of jest().files) {
       const file = basename(join(name, ".."))
-      results[cases[Number(file)]?.[0] ?? file] = assertionResults
+      const ran = join(name, "..", "ran")
+      results[cases[Number(file)]?.[0] ?? file] = {
+        tests: assertionResults,
+        ran: existsSync(ran)
+          ? readFileSync(ran, "utf8").trim().split("\n")
+          : [],
+      }
     }
     const { status, files } = jest("0/play.test.js", "-t", "^play runs again$")
     focused = { status, results: files[0].assertionResults }
@@ -225,7 +245,9 @@ it("pure", () => {})
       outcome
     ]
 
-    expect(results[name].map((r) => `${r.fullName}: ${r.status}`)).toEqual([
+    const { tests, ran } = results[name]
+
+    expect(tests.map((r) => `${r.fullName}: ${r.status}`)).toEqual([
       `play runs: ${status}`,
       `play runs again: ${status}`,
       `play a.yml runs a.yml: ${status}`,
@@ -233,12 +255,28 @@ it("pure", () => {})
       `alone: ${status}`,
       `each a.yml: ${status}`,
       `each b.yml: ${status}`,
-      "pure: passed",
+      "no Ansible pure: passed",
     ])
-    for (const { failureMessages } of results[name].filter(
+    for (const { failureMessages } of tests.filter(
       (r) => r.status === "failed",
-    ))
-      expect(failureMessages.join()).toMatch(message)
+    )) {
+      expect(failureMessages).toHaveLength(1)
+      expect(failureMessages[0]).toMatch(message)
+    }
+
+    // Intent: a review finding of that change: Jest runs the other hooks of a block after one of them
+    // fails, so a marked block still started its fixtures and then read what no play had written.
+    const play = [
+      "beforeAll",
+      ...["beforeEach", "runs", "afterEach"],
+      ...["beforeEach", "runs again", "afterEach"],
+      "afterAll",
+    ]
+    expect(ran).toEqual([
+      ...(outcome === "runs" ? play : []),
+      "own beforeAll",
+      "pure",
+    ])
   })
 
   // Intent: a review finding of that change: the replaced block had a name of its own, so a run of one
@@ -255,7 +293,7 @@ it("pure", () => {})
   // Intent: a review finding of that change: ssh-session.test.ts runs `ansible`, which can be missing
   // where ansible-playbook is there.
   test("names another program that is missing", () => {
-    const [module] = results["other-program"]
+    const [module] = results["other-program"].tests
     expect(module.status).toBe("failed")
     expect(module.failureMessages.join()).toMatch(
       /Error: ansible is not on PATH.*HOME_OPS_TESTS_WITHOUT_ANSIBLE=1/s,

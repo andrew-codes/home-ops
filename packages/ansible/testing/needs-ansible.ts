@@ -9,9 +9,10 @@ const SWITCH = "HOME_OPS_TESTS_WITHOUT_ANSIBLE"
  *
  * Where the program is missing, each test of the block fails and says so. A skip would let a run pass that
  * tested almost nothing. The tests keep their names, because a run of one name (`jest -t`) that finds no such
- * test also passes. Only a person who runs the tests where Ansible is not expected sets
- * HOME_OPS_TESTS_WITHOUT_ANSIBLE=1: the block is then skipped. Where the program is installed, the variable
- * changes nothing.
+ * test also passes. The block's hooks do not run, so set up what its tests need inside the block, with Jest's
+ * global hooks: the ones imported from `@jest/globals` still run. Only a person who runs the tests where
+ * Ansible is not expected sets HOME_OPS_TESTS_WITHOUT_ANSIBLE=1: the block is then skipped. Where the program
+ * is installed, the variable changes nothing.
  *
  * needs_ansible.py beside this file is the same check for unittest.
  */
@@ -34,7 +35,20 @@ export const needsAnsible = <T extends { skip: unknown }>(
       ? (...row) => {
           // Jest then fails every test of the block with this error and runs none of them.
           beforeAll(fail)
-          body(...row)
+          // Jest would still run the block's own hooks, which start fixtures and read what a play wrote.
+          const hooks = { beforeAll, beforeEach, afterEach, afterAll }
+          const ignore = () => {}
+          Object.assign(globalThis, {
+            beforeAll: ignore,
+            beforeEach: ignore,
+            afterEach: ignore,
+            afterAll: ignore,
+          })
+          try {
+            body(...row)
+          } finally {
+            Object.assign(globalThis, hooks)
+          }
         }
       : fail
   const { each } = block as unknown as {

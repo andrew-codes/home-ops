@@ -502,8 +502,12 @@ suite("the deploy's SSH connections", () => {
     expect(counted()[2]).toBeGreaterThan(seeded + 90)
   }, 300_000)
 
-  // Without the real collection there is no real reboot to run.
-  ;(windowsCollection ? test : test.skip)(
+  // Without the real collection there is no real reboot to run. Where ansible-playbook is
+  // missing too, this stays a test, so that it fails with the rest of the block.
+  const onlyCollectionMissing =
+    !windowsCollection &&
+    spawnSync("ansible-playbook", ["--version"]).error === undefined
+  ;(onlyCollectionMissing ? test.skip : test)(
     "refresh waits out a full limit at startup and at Windows Update's reboot",
     async () => {
       // Two of the three are taken until ninety seconds from now, past the second try.

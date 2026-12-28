@@ -66,9 +66,6 @@ const plannedVms = (): Map<boolean, Vm> => {
 }
 
 let planned: ReturnType<typeof plannedVms>
-beforeAll(() => {
-  planned = plannedVms()
-}, 120_000)
 afterAll(cleanUp)
 
 const setup = () => {
@@ -200,10 +197,13 @@ const setup = () => {
   }
 }
 
-// The reported first create reused the check from before Terraform created the VM.
-needsAnsible(test)(
-  "first create removes both credential artifacts and a completed retry does not reattach media",
-  async () => {
+needsAnsible(describe)("provision", () => {
+  beforeAll(() => {
+    planned = plannedVms()
+  }, 120_000)
+
+  // The reported first create reused the check from before Terraform created the VM.
+  test("first create removes both credential artifacts and a completed retry does not reattach media", async () => {
     const { run, vm, credentialFiles, applies } = setup()
 
     await run()
@@ -216,14 +216,10 @@ needsAnsible(test)(
 
     await run()
     expect(applies).toEqual(["create", "update", "no-op"])
-  },
-  120_000,
-)
+  }, 120_000)
 
-// The reported interrupted install already detached its media. It left credentials on the node.
-needsAnsible(test)(
-  "retry cleans both artifacts from the same detached VM without recreating or restaging",
-  async () => {
+  // The reported interrupted install already detached its media. It left credentials on the node.
+  test("retry cleans both artifacts from the same detached VM without recreating or restaging", async () => {
     const {
       run,
       vm,
@@ -250,6 +246,5 @@ needsAnsible(test)(
     expect(writes).toEqual([])
     expect(applies).toEqual(["create", "update", "no-op"])
     expect(credentialFiles()).toEqual([])
-  },
-  120_000,
-)
+  }, 120_000)
+})
