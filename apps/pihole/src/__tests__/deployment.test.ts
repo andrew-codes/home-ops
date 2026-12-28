@@ -427,11 +427,14 @@ exit 0
   // JSON and printed as `[ a, b ]`, without the quotes. In pihole.toml it changes
   // only the custom dnsmasq lines, the one setting the play reads from there. The
   // running Pi-hole takes the write, unless it ignores or drops it: then it writes
-  // what it still has over the settings file.
+  // what it still has over the settings file. An empty value is '' in the log, so a
+  // write of one does not look like a read.
   const drops = options.ftlDrops
   write(
     path.join(commands, "pihole-FTL"),
-    `echo "pihole-FTL $*" >> '${log}'
+    `empty=
+[ $# -lt 3 ] || [ -n "$3" ] || empty="''"
+echo "pihole-FTL $*$empty" >> '${log}'
 toml='${configDir}/pihole.toml'
 copy_key() {
   { grep -v "^$key=" "$2"; grep "^$key=" "$1"; } > "$2.new"
@@ -853,7 +856,7 @@ describe("a host that already has a working Pi-hole", () => {
       vars: { pihole_dns_domain: "" },
     })
     expect(empty.status).toBe(0)
-    expect(empty.calls).toContain("pihole-FTL --config dns.domain.name ")
+    expect(empty.calls).toContain("pihole-FTL --config dns.domain.name ''")
 
     const named = runPlay({
       host: "installed",
@@ -907,7 +910,7 @@ describe("a host that already has a working Pi-hole", () => {
     })
 
     expect(result.status).toBe(0)
-    expect(result.calls).toContain("pihole-FTL --config dns.domain.name ")
+    expect(result.calls).toContain("pihole-FTL --config dns.domain.name ''")
     expect(result.calls.some((c) => /--config dns\.domain( |$)/.test(c))).toBe(
       false,
     )
