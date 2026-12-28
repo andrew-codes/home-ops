@@ -56,9 +56,9 @@ beforeEach(() => {
     // What `terraform state pull` printed for a key with no state, on Terraform 1.15.3.
     JSON.stringify({ version: 4, serial: 0, lineage: "", resources: [] }),
   )
-  ;(terraform.plan as jest.Mock)
-    .mockReset()
-    .mockResolvedValue({ resource_changes: [] })
+  ;(terraform.plan as jest.Mock).mockReset().mockResolvedValue({
+    resource_changes: [{ address: "vm", change: { actions: ["create"] } }],
+  })
   ;(terraform.applyPlan as jest.Mock).mockReset().mockResolvedValue(undefined)
   ;(runPlaybook as jest.Mock).mockReset().mockResolvedValue(undefined)
 })

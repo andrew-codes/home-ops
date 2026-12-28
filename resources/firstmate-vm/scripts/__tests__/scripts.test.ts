@@ -171,6 +171,24 @@ const updatePlan = (
   }
 }
 
+// The state once provision has created the VM, with only what assertOwnState reads.
+const vmState = JSON.stringify({
+  resources: [
+    {
+      mode: "managed",
+      type: "proxmox_vm_qemu",
+      name: "firstmate",
+      instances: [{ attributes: { vmid: 30100, name: "firstmate" } }],
+    },
+  ],
+})
+
+/** The state holds the VM, and Terraform answers every plan with this one. */
+const plansForTheVm = (planned: unknown) => {
+  ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
+  ;(terraform.plan as jest.Mock).mockResolvedValue(planned)
+}
+
 const calls: string[] = []
 
 beforeEach(() => {
@@ -190,10 +208,18 @@ beforeEach(() => {
   ;(terraform.statePull as jest.Mock)
     .mockReset()
     .mockResolvedValue(emptyKeyState)
-  ;(terraform.plan as jest.Mock).mockReset().mockImplementation(async () => {
-    calls.push("plan")
-    return { resource_changes: [] }
-  })
+  // Terraform creates a VM that the state does not hold, and has nothing to change on one it does.
+  ;(terraform.plan as jest.Mock)
+    .mockReset()
+    .mockImplementation(async ({ vmExists }) => {
+      calls.push("plan")
+      const address = "proxmox_vm_qemu.firstmate"
+      return {
+        resource_changes: vmExists
+          ? []
+          : [{ address, change: { actions: ["create"] } }],
+      }
+    })
 })
 
 describe("provision", () => {
@@ -208,7 +234,7 @@ describe("provision", () => {
     "refuses a plan that would %s the VM, applies nothing and leaves the host alone",
     async (kind) => {
       const actions = kind === "delete" ? ["delete"] : ["delete", "create"]
-      ;(terraform.plan as jest.Mock).mockResolvedValue({
+      plansForTheVm({
         resource_changes: [
           {
             address: "proxmox_vm_qemu.firstmate",
@@ -237,7 +263,7 @@ describe("provision", () => {
     }
 
     it("stops on the plan a changed nameserver and memory gave on a real host, and names the nameserver", async () => {
-      ;(terraform.plan as jest.Mock).mockResolvedValue(nameserverAndMemoryPlan)
+      plansForTheVm(nameserverAndMemoryPlan)
 
       const error = await provision(configurationApi().api).catch((e) => e)
 
@@ -249,7 +275,7 @@ describe("provision", () => {
     })
 
     it("stops on the plan a moved EFI disk and memory gave on a real host, and names the EFI disk", async () => {
-      ;(terraform.plan as jest.Mock).mockResolvedValue(efiDiskAndMemoryPlan)
+      plansForTheVm(efiDiskAndMemoryPlan)
 
       const error = await provision(configurationApi().api).catch((e) => e)
 
@@ -276,7 +302,7 @@ describe("provision", () => {
           },
         ],
       }
-      ;(terraform.plan as jest.Mock).mockResolvedValue(stopped)
+      plansForTheVm(stopped)
 
       await provision(configurationApi().api)
 
@@ -356,7 +382,7 @@ describe("provision", () => {
               ...chosen.map(([, , byHand]) => byHand),
             ),
           )
-          ;(terraform.plan as jest.Mock).mockResolvedValue(planned)
+          plansForTheVm(planned)
 
           const error = await provision(configurationApi().api).then(
             () => undefined,
@@ -406,7 +432,7 @@ describe("provision", () => {
     ])(
       "stops and names %s that somebody set on the VM by hand",
       async (_name, byHand, line) => {
-        ;(terraform.plan as jest.Mock).mockResolvedValue(updatePlan({}, byHand))
+        plansForTheVm(updatePlan({}, byHand))
 
         const error = await provision(configurationApi().api).catch((e) => e)
 
@@ -691,82 +717,79 @@ describe("resize-disk", () => {
 // Intent, from the same request: provisioning declares the size of a new VM's disk and never touches the disk of
 // a VM that exists. provision.tf leaves that disk out when vmExists is true, which vm.tftest.hcl covers.
 describe("whether Terraform plans the system disk", () => {
-  const update = [{ address: "vm", change: { actions: ["update"] } }]
-  const create = [{ address: "vm", change: { actions: ["create"] } }]
-  const replace = [{ address: "vm", change: { actions: ["delete", "create"] } }]
-
-  /** The state holds the VM. Terraform answers each plan with the next of these changes. */
-  const plans = (...answers: unknown[]) => {
-    ;(terraform.statePull as jest.Mock).mockResolvedValue(
-      JSON.stringify({
-        resources: [
-          {
-            mode: "managed",
-            type: "proxmox_vm_qemu",
-            name: "firstmate",
-            instances: [{ attributes: { vmid: 30100, name: "firstmate" } }],
-          },
-        ],
-      }),
-    )
-    for (const [i, resource_changes] of answers.entries()) {
+  /** Terraform answers each plan with the next of these actions on the VM. */
+  const plans = (state: string, answers: string[]) => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(state)
+    for (const [i, actions] of answers.entries()) {
       ;(terraform.plan as jest.Mock).mockResolvedValueOnce({
-        resource_changes,
-        file: `plan ${i}`,
+        resource_changes: [
+          { address: "vm", change: { actions: actions.split(" then ") } },
+        ],
+        file: `plan ${i + 1}`,
       })
     }
   }
   const planned = () =>
     (terraform.plan as jest.Mock).mock.calls.map(([vars]) => vars.vmExists)
-  /** Which plan was applied, and with which vmExists. */
-  const applied = () =>
-    (terraform.applyPlan as jest.Mock).mock.calls.map(([{ file }, vars]) => [
-      file,
-      vars.vmExists,
-    ])
 
+  const replace = "delete then create"
+  const appeared = /was there when Terraform planned/
+  const held = "holds the VM"
+  const empty = "is empty"
+
+  // Each answer Terraform can give about a VM that provision.tf declares, to each plan. A second plan follows only when the first one creates a VM that the
+  // state held: somebody deleted that VM in Proxmox. An answer other than create to a plan with the disk means that
+  // the VM came back, or that another run created it after this one read the state.
   it.each([
-    ["changes", update],
-    ["changes nothing in", []],
-  ])("leaves it out of a plan that %s the VM", async (_, changes) => {
-    plans(changes)
-
-    await provision(configurationApi().api)
-
-    expect(planned()).toEqual([true])
-    expect(applied()).toEqual([["plan 0", true]])
-  })
-
-  it("plans it again for a VM that somebody deleted in Proxmox", async () => {
-    plans(create, create)
-
-    await provision(configurationApi().api)
-
-    expect(planned()).toEqual([true, false])
-    expect(applied()).toEqual([["plan 1", false]])
-  })
-
-  it.each([
-    ["it came back while Terraform planned", [create, update], /came back/],
-    ["the plan would replace it", [replace], /delete or replace/],
+    [held, ["no-op"], [true], "plan 1"],
+    [held, ["update"], [true], "plan 1"],
+    [held, [replace], [true], /delete or replace/],
+    [held, ["create", "create"], [true, false], "plan 2"],
+    [held, ["create", "no-op"], [true, false], appeared],
+    [held, ["create", "update"], [true, false], appeared],
+    [held, ["create", replace], [true, false], appeared],
+    [empty, ["create"], [false], "plan 1"],
+    [empty, ["no-op"], [false], appeared],
+    [empty, ["update"], [false], appeared],
+    [empty, [replace], [false], appeared],
   ])(
-    "never applies a plan with the disk to a VM that exists: %s",
-    async (_, answers, why) => {
-      plans(...answers)
+    "when the state %s and Terraform answers %j",
+    async (state, answers, vmExists, end) => {
+      plans(state === held ? vmState : emptyKeyState, answers)
 
-      await expect(provision(configurationApi().api)).rejects.toThrow(why)
+      const error = await provision(configurationApi().api).catch((e) => e)
 
-      expect(terraform.applyPlan).not.toHaveBeenCalled()
-      expect(runPlaybook).not.toHaveBeenCalled()
+      expect(planned()).toEqual(vmExists)
+      const applied = (terraform.applyPlan as jest.Mock).mock.calls.map(
+        ([{ file }, vars]) => [file, vars.vmExists],
+      )
+      if (typeof end === "string") {
+        expect(error).toBeUndefined()
+        expect(applied).toEqual([[end, vmExists[vmExists.length - 1]]])
+      } else {
+        expect(error.message).toMatch(end)
+        expect(applied).toEqual([])
+        expect(runPlaybook).not.toHaveBeenCalled()
+      }
     },
   )
 
   it("shows in plan what provision would apply", async () => {
-    plans(update)
+    plans(vmState, ["update"])
 
     await plan(configurationApi().api)
 
     expect(planned()).toEqual([true])
+  })
+
+  it("shows no change of the disk in plan when another run created the VM meanwhile", async () => {
+    plans(emptyKeyState, ["update"])
+
+    await expect(plan(configurationApi().api)).rejects.toThrow(appeared)
+
+    expect(logger.info).not.toHaveBeenCalledWith(
+      expect.stringContaining("update"),
+    )
   })
 })
 
@@ -790,7 +813,7 @@ describe("plan", () => {
 
   // plan must not promise an apply that provision refuses.
   it("names a cloud-init value that differs on the VM, and does not say that provision applies the plan", async () => {
-    ;(terraform.plan as jest.Mock).mockResolvedValue(nameserverAndMemoryPlan)
+    plansForTheVm(nameserverAndMemoryPlan)
 
     await plan(configurationApi().api)
 
@@ -805,7 +828,7 @@ describe("plan", () => {
   })
 
   it("names the EFI disk of a running VM on another storage, and does not say that provision applies the plan", async () => {
-    ;(terraform.plan as jest.Mock).mockResolvedValue(efiDiskAndMemoryPlan)
+    plansForTheVm(efiDiskAndMemoryPlan)
 
     await plan(configurationApi().api)
 

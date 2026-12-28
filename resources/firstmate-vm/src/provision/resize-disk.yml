@@ -41,6 +41,8 @@
     # other time it would end while the command went on in the guest. flock ends with 75, and has
     # not started the command, while another run's command holds the lock.
     guest_change: qm guest exec {{ vm_id }} --timeout 0 -- flock --nonblock --conflict-exit-code 75 {{ guest_lock }}
+    # What qm prints then.
+    guest_lock_refused: '"exitcode"\s*:\s*75\b'
     change_so_far: Nothing was changed.
 
     # What tasks/read-system-disk.yml registered, as numbers. Each is worked out where it is
@@ -307,7 +309,7 @@
           ansible.builtin.command: "{{ guest_change }} growpart /dev/{{ system_disk.name }} {{ root_partition.partn }}"
           register: growpart
           failed_when: false
-          changed_when: true
+          changed_when: growpart.stdout is not search(guest_lock_refused)
           when: partition_is_short | bool
 
         # Without an exit code the command can still be at work, even when qm failed: the guest
@@ -326,7 +328,7 @@
           ansible.builtin.command: "{{ guest_change }} resize2fs /dev/{{ root_partition.name }}"
           register: resize2fs
           failed_when: false
-          changed_when: "'Nothing to do!' not in resize2fs.stdout"
+          changed_when: resize2fs.stdout is not search('Nothing to do!|' ~ guest_lock_refused)
 
         - name: Require that resize2fs ended well
           ansible.builtin.assert:

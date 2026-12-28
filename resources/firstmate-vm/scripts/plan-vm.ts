@@ -13,8 +13,9 @@ const createsVm = (plan: Plan): boolean =>
  * then no apply of the plan can reach that disk, whatever became of it since. `applyPlan` needs
  * the `vars` this returns.
  *
- * `inState` says whether the state holds the VM. Terraform finds out only while it plans that
- * somebody deleted that VM in Proxmox. It then creates the VM again, and that one needs its disk.
+ * `inState` says whether the state held the VM a moment ago. Terraform finds out only while it
+ * plans that somebody deleted that VM in Proxmox. It then creates the VM again, and that one needs
+ * its disk. A plan with the disk is therefore good for creating the VM and for nothing else.
  */
 const planVm = async (
   vars: Vars,
@@ -27,17 +28,17 @@ const planVm = async (
     const plan = await terraform.plan(all, provisionDir, terraformDataDir)
     return { plan, vars: all }
   }
-  if (!inState) return planWith(false)
-  const planned = await planWith(true)
-  if (!createsVm(planned.plan)) return planned
-
-  const again = await planWith(false)
-  if (!createsVm(again.plan)) {
+  if (inState) {
+    const planned = await planWith(true)
+    if (!createsVm(planned.plan)) return planned
+  }
+  const planned = await planWith(false)
+  if (!createsVm(planned.plan)) {
     throw new Error(
-      "The VM was missing in Proxmox and came back while Terraform planned. Nothing was changed. Run this again.",
+      "The VM was missing when this run looked for it, and was there when Terraform planned. Another run of provision may be at work. Nothing was changed. Run this again.",
     )
   }
-  return again
+  return planned
 }
 
 export { planVm }

@@ -322,6 +322,7 @@ class ResizeDiskTests(unittest.TestCase):
                 self.assertIn(f"{command} failed", stops.text)
                 self.assertIn('"exitcode": 75', stops.text.replace("\\", ""))
                 self.assertIn("Run this again: it goes on from here.", stops.text)
+                self.assertEqual((stops.ansible_changed, goes_on.ansible_changed), (0, len(steps[command])))
                 self.assert_grown(command, goes_on)
                 self.assertEqual([call["command"] for call in goes_on.writes()], steps[command])
 
