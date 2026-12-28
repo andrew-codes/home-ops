@@ -1,6 +1,7 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
+  jobLogin,
   parseSshPublicKeyFields,
   probeSshLogin,
   withSshPublicKeyIdentities,
@@ -83,7 +84,8 @@ const readKeys = async (
 /**
  * Full deploy can carry over or remember the Mac's server key and use a configured proxy.
  * A scoped deploy requires the existing per-address key and a direct connection.
- * Operator keys are tried separately so the connection uses a key the Mac accepts.
+ * Login keys are tried separately so the connection uses a key the Mac accepts. They are the
+ * operator keys, except in a reviewed job, whose agent holds one key of its own.
  */
 const connectHost = async <T>(
   {
@@ -91,6 +93,7 @@ const connectHost = async <T>(
     port,
     username,
     keys,
+    loginKeys = keys,
     knownHostsFile,
     earlierKnownHostsFile,
     legacyKnownHostsFile,
@@ -100,6 +103,7 @@ const connectHost = async <T>(
     port: number
     username: string
     keys: ReadonlyArray<string>
+    loginKeys?: ReadonlyArray<string>
     knownHostsFile: string
     earlierKnownHostsFile: string
     legacyKnownHostsFile?: string
@@ -121,7 +125,7 @@ const connectHost = async <T>(
   const hostKeyArgs = trustArgs(ip, port, knownHostsFile)
 
   return withSshPublicKeyIdentities(
-    keys,
+    loginKeys,
     "publickey",
     async (select) => {
       const identity = await select((args) => probeSshLogin(destination, args))
@@ -154,7 +158,8 @@ const connectHost = async <T>(
 
 /**
  * The deploy-side connection to the Mac: its address and admin account, and the operator keys,
- * from the target's options or 1Password, over port 22. The password is not read here.
+ * from the target's options or 1Password, over port 22. The password is not read here. A reviewed
+ * job logs in with its own key and only to the host key it was given, and learns none.
  */
 const withHost = async <T>(
   configurationApi: ConfigurationApi<Configuration>,
@@ -181,15 +186,17 @@ const withHost = async <T>(
     configurationApi,
     options?.sshPublicKeysFile as string | undefined,
   )
+  const job = jobLogin()
   return connectHost(
     {
       ip,
       port: 22,
       username,
       keys,
-      knownHostsFile: knownHostsFileFor(ip),
+      loginKeys: job?.keys,
+      knownHostsFile: job?.knownHostsFile ?? knownHostsFileFor(ip),
       earlierKnownHostsFile: earlierKnownHostsFile(),
-      knownHostOnly,
+      knownHostOnly: knownHostOnly || job !== undefined,
     },
     use,
   )

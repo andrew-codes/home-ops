@@ -257,6 +257,9 @@ from Andrew's MacBook Pro with approval. It requires direct SSH and an already v
 `~/.ssh/known_hosts`. It refuses configured proxies. It does not change SSH trust or setup, or restart Windows.
 It does not install the app, configure a 1Password account, or allow windows-dev to run live Home Ops commands.
 
+In a [reviewed job](../../scripts/bin/home-ops-jobs.md) on firstmate, this target and the others that log in to the guest
+over SSH check the host key the job was given, not `~/.ssh/known_hosts`, and never set up or repair SSH.
+
 ## C++ tools
 
 `deploy` installs what Unreal Engine 5.8 and 5.9 compile C++ projects with

@@ -1,0 +1,166 @@
+"""Runs inside home-ops-mac-mini-journey.sh's container, on the checkout's files in /fixture/repo."""
+from importlib.machinery import SourceFileLoader
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+harness = SourceFileLoader("harness", str(Path(__file__).with_name("home-ops-jobs-container.py"))).load_module()
+
+MAC = Path("/mac")
+CALLS = MAC / "state/calls"
+SSHD_LOG = harness.FIXTURE / "sshd.log"
+ACCOUNT = Path("/root/.ssh")
+STAND_IN = harness.REPO / "apps/mac-mini/scripts/__tests__/fixtures/crew-tools-stand-in.sh"
+# Ansible and the rest of the container keep the real time.
+LAUNCHER_CLOCK = """
+import sys, time
+if any(word.endswith("/with-home-ops-secrets") for word in sys.orig_argv):
+    time.time = lambda: %d
+""" % harness.NOON
+
+
+def run(*command, **options):
+    return subprocess.run(command, check=True, capture_output=True, text=True, **options).stdout
+
+
+def let_in(*public_keys):
+    (MAC / "home/.ssh/authorized_keys").write_text("".join(key + "\n" for key in public_keys))
+
+
+def start_mac(host_key):
+    """A stand-in for the Mac at 127.0.0.1: OpenSSH's own server, and an account whose tools are the ones the crew-tools
+    tests stand in for."""
+    run("bash", str(STAND_IN), "setup", str(MAC))
+    Path("/Users").mkdir()
+    Path("/Users/operator").symlink_to(MAC / "home")
+    # Ubuntu already has a group of this name, so the account gets none of its own.
+    run("useradd", "--no-user-group", "--home-dir", "/Users/operator", "--shell", "/bin/bash", "--password", "*", "operator")
+    Path("/bin/zsh").symlink_to(MAC / "shell")
+    Path("/opt/homebrew/bin").mkdir(parents=True, exist_ok=True)
+    Path("/opt/homebrew/bin/brew").symlink_to(STAND_IN)
+    (MAC / "home/.ssh").mkdir()
+    let_in()
+    run("chown", "-R", "operator", str(MAC))
+    key = harness.FIXTURE / "mac_host_key"
+    key.write_text(host_key)
+    key.chmod(0o600)
+    config = harness.FIXTURE / "sshd_config"
+    config.write_text("ListenAddress 127.0.0.1\nHostKey %s\nPasswordAuthentication no\nLogLevel VERBOSE\n"
+                      "SetEnv CREW_TOOLS_STAND_IN=%s PATH=%s:/usr/bin:/bin\n" % (key, MAC / "state", MAC / "bin"))
+    Path("/run/sshd").mkdir(exist_ok=True)
+    run("/usr/sbin/sshd", "-f", str(config), "-E", str(SSHD_LOG))
+
+
+class Journey(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        harness.start_user_manager()
+        for folder in (harness.VAULT, harness.STORE, harness.PROFILE, harness.NODE_PROGRAM.parent,
+                       harness.FIXTURE / "out"):
+            folder.mkdir(parents=True, exist_ok=True)
+        with open("/etc/python3.12/sitecustomize.py", "a") as site:
+            site.write(LAUNCHER_CLOCK)
+        shutil.copy("/usr/local/bin/node", harness.NODE_PROGRAM)
+        # The launcher starts a tool only from the Nix store.
+        for name, text in (("op", harness.OP), ("ansible-playbook", '#!/bin/sh\nexec /usr/bin/ansible-playbook "$@"\n')):
+            (harness.STORE / name).write_text(text)
+            (harness.STORE / name).chmod(0o755)
+            (harness.PROFILE / name).symlink_to(harness.STORE / name)
+        cls.host_private, cls.host_public = harness.key_pair("mac")
+        cls.job_private, cls.job_public = harness.key_pair("job")
+        cls.other_public = harness.key_pair("another machine")[1]
+        start_mac(cls.host_private)
+        # A key of the account's own, where ssh looks by itself and where the account's configuration names it.
+        account_private, cls.account_public = harness.key_pair("account")
+        cls.account = {"id_ed25519": account_private, "config": "Host *\n  IdentityFile %s/id_ed25519\n" % ACCOUNT}
+        ACCOUNT.mkdir(mode=0o700, exist_ok=True)
+        for name, text in cls.account.items():
+            (ACCOUNT / name).write_text(text)
+            (ACCOUNT / name).chmod(0o600)
+        git = ["git", "-C", str(harness.REPO), "-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+        run(*git, "init", "-q")
+        run(*git, "add", "-A")
+        run(*git, "commit", "-qm", "fixture")
+        cls.revision = run(*git, "rev-parse", "HEAD").strip()
+
+    def setUp(self):
+        let_in(self.job_public, self.account_public)
+
+    def run_job(self, job, *extra, host_key):
+        vault = {"mac-mini": {"ip": "127.0.0.1", "username": "operator"},
+                 "mac-mini-firstmate-ssh": {"host-key": host_key, "public key": self.job_public,
+                                            "private key": self.job_private},
+                 "firstmate-vm": {"public": self.job_public}}
+        vaults = {"home-ops": vault, "agents": {}}
+        (harness.VAULT / "items.json").write_text(json.dumps(
+            {"token": harness.TOKEN, "vaults": vaults, "titles": {name: list(found) for name, found in vaults.items()}}))
+        for path in (harness.FIXTURE / "out").iterdir():
+            path.unlink()
+        CALLS.write_text("")
+        SSHD_LOG.write_text("")
+        receipt = harness.FIXTURE / "out/receipt"
+        done = subprocess.run([str(harness.REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision,
+                               "--receipt", str(receipt), "--job", job, *extra], cwd=harness.REPO,
+                              env={"PATH": "/usr/bin:/bin", "HOME": "/root", "OP_SERVICE_ACCOUNT_TOKEN": harness.TOKEN},
+                              capture_output=True, text=True)
+        self.assertEqual(done.stdout + done.stderr, "")
+        # "The launcher writes a pinned known_hosts beside its empty job home": the account's own folder gets nothing.
+        self.assertEqual({path.name: path.read_text() for path in ACCOUNT.iterdir()}, self.account)
+        self.assertEqual(list(Path("/tmp").glob("hop*")), [])
+        return done.returncode, dict(line.split("=", 1) for line in receipt.read_text().splitlines())
+
+    def accepted(self):
+        """The fingerprints of the keys the Mac let in."""
+        return {line.split()[-1] for line in SSHD_LOG.read_text().splitlines() if "Accepted publickey for operator" in line}
+
+    # HOO-1197: "Let ... the Mac mini deploy HOO-1180 needs, run from firstmate as reviewed jobs".
+    def test_requested_the_deploy_logs_in_with_its_own_key_and_installs_the_crew_tools(self):
+        code, receipt = self.run_job("mac-mini:deploy-crew-tools", host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (0, "OK", "yes"), SSHD_LOG.read_text())
+        calls = CALLS.read_text()
+        for installed in ("npm install --global --ignore-scripts corepack@", "brew install --formula goimports",
+                          "playwright install chromium webkit", "launchctl bootstrap com.mac-mini.docker-desktop.plist"):
+            self.assertIn(installed, calls)
+        fingerprint = run("ssh-keygen", "-lf", "-", input=self.job_public).split()[1]
+        self.assertEqual(self.accepted(), {fingerprint})
+
+    # "Without ... weakening an SSH check".
+    def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):
+        for job, extra in (("mac-mini:deploy-crew-tools", []), ("mac-mini:verify", [])):
+            with self.subTest(job=job):
+                code, receipt = self.run_job(job, *extra, host_key=self.other_public)
+                self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
+                self.assertIn("Connection", SSHD_LOG.read_text())
+                self.assertEqual((self.accepted(), CALLS.read_text()), (set(), ""))
+
+    # A standing rule of this repository: crew ssh "uses only the keys that scripts/bin/with-home-ops-secrets loads for
+    # one approved job". This Mac knows a key of the account's and not the job's.
+    def test_requested_a_job_never_logs_in_with_a_key_of_the_account(self):
+        let_in(self.account_public)
+        run("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            "operator@127.0.0.1", "true")
+        self.assertEqual(len(self.accepted()), 1)
+        for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify"):
+            with self.subTest(job=job):
+                code, receipt = self.run_job(job, host_key=self.host_public)
+                self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
+                self.assertIn("Connection", SSHD_LOG.read_text())
+                self.assertEqual((self.accepted(), CALLS.read_text()), (set(), ""))
+
+    # HOO-1180 runs the deploy "then its verify". The stand-in has none of the Mac's settings, so verify fails, and
+    # its output names what it found.
+    def test_requested_verify_reads_the_mac_and_returns_what_it_found(self):
+        output = harness.FIXTURE / "out/output"
+        code, receipt = self.run_job("mac-mini:verify", "--output", str(output), host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (1, "JOB", "no"))
+        self.assertEqual(len(self.accepted()), 1)
+        found = output.read_text()
+        self.assertIn("PASS - Corepack 0.37.0 answers", found)
+        self.assertIn("FAIL - the Mac answers SSH and Screen Sharing at its tailnet address from here", found)
+
+
+if __name__ == "__main__":
+    unittest.main()

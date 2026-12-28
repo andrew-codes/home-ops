@@ -5,6 +5,7 @@ import { logger } from "@ha/logger"
 import path from "path"
 import {
   existingHostKeyArgs,
+  jobLogin,
   parseSshPublicKeys,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
@@ -55,6 +56,10 @@ const run = async (
     throw new Error(`Unknown deploy step: ${String(only)}`)
   }
   const narrow = existingSshOnly.includes(only)
+  const job = jobLogin()
+  // A reviewed job has a key and a host key for this one machine, and none for the Proxmox node
+  // enable-ssh goes through.
+  const existingSsh = narrow || job !== undefined
   const playbook =
     narrow || only === "infinitary" || only === "tailscale"
       ? `${only}.yml`
@@ -81,7 +86,7 @@ const run = async (
       : await readOptional(configurationApi, "windows-dev/crew-signing-key")
 
   await withSshPublicKeyIdentities(
-    sshPublicKeys,
+    job?.keys ?? sshPublicKeys,
     "publickey",
     async (select) => {
       // One key per fresh connection, so a long list cannot use up the server's
@@ -89,7 +94,7 @@ const run = async (
       const login = (args: string) => canLogin(ip, username, args)
       let identity = await select(login)
       if (!identity.found) {
-        if (narrow) {
+        if (existingSsh) {
           throw new Error(
             "SSH to windows-dev failed. This target requires an already verified server key and does not change SSH setup.",
           )
@@ -137,7 +142,12 @@ const run = async (
     },
     {
       destination: `${username}@${ip}`,
-      ...(narrow ? { hostKeyArgs: existingHostKeyArgs(ip), direct: true } : {}),
+      ...(existingSsh
+        ? {
+            hostKeyArgs: existingHostKeyArgs(ip, job?.knownHostsFile),
+            direct: true,
+          }
+        : {}),
     },
   )
 }

@@ -245,7 +245,7 @@ env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_
   scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/ok-receipt
 [ ! -e /fixture/path-used ]
 # The job's stand-ins come first, in its own folder.
-case "$(cat /fixture/child-path)" in "/tmp/hop-job-"*"/bin:$(dirname "$node"):/usr/bin:/bin") :;; *) cat /fixture/child-path; exit 1;; esac
+case "$(cat /fixture/child-path)" in "/tmp/hop-"*"/job-"*"/bin:$(dirname "$node"):/usr/bin:/bin") :;; *) cat /fixture/child-path; exit 1;; esac
 rm -r /fixture/child-ran /fixture/item-reads /fixture/bin
 printf 'Programs on PATH: never used, and the target search path is fixed\n'
 for scope in '[{"name":"home-ops"},{"name":"agents"},{"name":"extra"}]' '[{"name":"home-ops"}]' '[{"name":"home-ops"},{"name":"home-ops"}]' '[null]' 'null'; do
