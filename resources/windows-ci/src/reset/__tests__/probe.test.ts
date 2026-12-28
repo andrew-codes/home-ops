@@ -19,8 +19,8 @@ const listen = () =>
     holding.push(() => server.close())
     server.listen(0, "127.0.0.1", () => resolve(server))
   })
-const portOf = (server: net.Server) =>
-  (server.address() as net.AddressInfo).port
+const portOf = (socket: net.Server | net.Socket) =>
+  (socket.address() as net.AddressInfo).port
 
 ;(hasPwsh ? needsAnsible(test) : test.skip)(
   "probe.yml connects to each target as the jobs' user and keeps states, not addresses",
@@ -42,7 +42,7 @@ const portOf = (server: net.Server) =>
       {
         observed_file: observed,
         probe_request: JSON.stringify({
-          targets: [target(portOf(open)), target(held.localPort!)],
+          targets: [target(portOf(open)), target(portOf(held))],
           public: target(portOf(open)),
           github: target(portOf(open)),
         }),

@@ -24,5 +24,5 @@ export const holdPort = async (): Promise<number> => {
   })
   holding.push(() => near.destroy())
   await once(near, "connect")
-  return near.localPort!
+  return (near.address() as net.AddressInfo).port
 }
