@@ -1,13 +1,6 @@
 import { spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
@@ -17,14 +10,9 @@ import {
 } from "../../test-support/canary-walk"
 import { runPlaybook } from "../playbook"
 
-// Jest gives a test a copy of the environment, which the real tmpdir() does not read.
-jest.mock("node:os", () => ({
-  ...jest.requireActual("node:os"),
-  tmpdir: () => process.env.TMPDIR ?? jest.requireActual("node:os").tmpdir(),
-}))
-
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
+const ansible = spawnSync("/bin/sh", ["-c", "command -v ansible-playbook"], {
+  encoding: "utf8",
+}).stdout.trim()
 const sha256 = (text: string) =>
   createHash("sha256").update(text, "utf8").digest("hex")
 
@@ -32,16 +20,18 @@ const sha256 = (text: string) =>
 // for this deploy and test the entry point": the play receives the admin password and the operator
 // keys exactly as given, a template marker included, while no process from ansible-playbook down to
 // a task's command holds the password in its arguments or environment.
-// HOO-1197: "give the secret handoff an equally private way on Linux": while the play runs, no name
-// leads to the pipe, no file of the temporary folder holds the password, and nothing is left after it.
-;(hasAnsible ? test : test.skip)(
+// HOO-1197: "give the secret handoff an equally private way on Linux". HOO-1276, linux-fifo-reader:
+// "use a channel private to the intended reader ... and test it before Ansible loads the variables":
+// before ansible-playbook starts, a program that was not handed the descriptor reads whatever its
+// arguments name, and the descriptor by its name, and gets no secret.
+;(ansible ? test : test.skip)(
   "the play receives the secrets whole, and no process it runs holds the password",
   async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "mac-mini-playbook-"))
     const saved = {
       local: process.env.ANSIBLE_LOCAL_TEMP,
       color: process.env.ANSIBLE_NOCOLOR,
-      temporary: process.env.TMPDIR,
+      path: process.env.PATH,
     }
     try {
       const marker = `canary-${randomBytes(8).toString("hex")}`
@@ -52,19 +42,22 @@ const sha256 = (text: string) =>
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHjzZ3Wb4v0fK3H5C8CwFz3oH1X2k8GgQyC0C8FJ8G9L phone",
       ]
       writeNeedle(dir, marker)
-      const temporary = path.join(dir, "tmp")
-      mkdirSync(temporary)
       const walker = path.join(dir, "walk.sh")
+      writeFileSync(walker, `${walkFunction(dir, process.pid)}\nwalk\n`)
       writeFileSync(
-        walker,
-        [
-          walkFunction(dir, process.pid),
-          "walk",
-          `/usr/bin/find '${temporary}' -name 'mac-mini-secrets-*' > '${dir}/named'`,
-          `/usr/bin/grep -rlF -f '${dir}/needle' '${temporary}' > '${dir}/on-disk'`,
-          "exit 0",
-          "",
-        ].join("\n"),
+        path.join(dir, "ansible-playbook"),
+        `#!/bin/sh
+for name in "/proc/$$/fd/3" "$@"; do
+  name=\${name#@}
+  if [ -e "$name" ]; then
+    echo "$name" >> '${dir}/tried'
+    # A subshell, since dash closes a descriptor for a command in the shell itself, which $$ names.
+    (cat "$name" 3<&-) >> '${dir}/taken' 2>/dev/null
+  fi
+done
+exec '${ansible}' "$@"
+`,
+        { mode: 0o755 },
       )
       const play = path.join(dir, "play.yml")
       writeFileSync(
@@ -83,7 +76,7 @@ const sha256 = (text: string) =>
       )
       process.env.ANSIBLE_LOCAL_TEMP = path.join(dir, "local-tmp")
       process.env.ANSIBLE_NOCOLOR = "1"
-      process.env.TMPDIR = temporary
+      process.env.PATH = `${dir}:${saved.path}`
 
       await runPlaybook(
         play,
@@ -105,12 +98,10 @@ const sha256 = (text: string) =>
       expect(
         readFileSync(path.join(dir, "hashes"), "utf8").split("\n"),
       ).toEqual([password, password, ...keys].map(sha256))
-      for (const found of ["named", "on-disk"])
-        expect({
-          found,
-          files: readFileSync(path.join(dir, found), "utf8"),
-        }).toEqual({ found, files: "" })
-      expect(readdirSync(temporary)).toEqual([])
+      expect(readFileSync(path.join(dir, "tried"), "utf8")).toContain("fd/3\n")
+      expect(readFileSync(path.join(dir, "taken"), "utf8")).not.toContain(
+        marker,
+      )
       const sightings = readSightings(dir)
       // The task's command, the module's Python, Ansible's worker and ansible-playbook itself are read.
       expect(
@@ -127,24 +118,20 @@ const sha256 = (text: string) =>
     } finally {
       process.env.ANSIBLE_LOCAL_TEMP = saved.local
       process.env.ANSIBLE_NOCOLOR = saved.color
-      process.env.TMPDIR = saved.temporary
+      process.env.PATH = saved.path
       if (saved.local === undefined) delete process.env.ANSIBLE_LOCAL_TEMP
       if (saved.color === undefined) delete process.env.ANSIBLE_NOCOLOR
-      if (saved.temporary === undefined) delete process.env.TMPDIR
       rmSync(dir, { recursive: true, force: true })
     }
   },
   60_000,
 )
 
-// HOO-1197, the same handoff: a play that ends before it asks for the secrets leaves the run neither
-// waiting on them nor with a pipe that still has a name. A process of its own shows whether it ends.
-// It exits at once, as Nx does after a target, so what is left behind is what the handoff itself left.
-test("a play that never reads the secrets ends the run and leaves nothing behind", () => {
+// HOO-1197, the same handoff: a play that ends before it reads the secrets does not leave the run
+// waiting for it. The run is a Node process of its own that ends only when nothing is left to wait for.
+test("a play that never reads the secrets ends the run", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "mac-mini-unread-"))
   try {
-    const temporary = path.join(dir, "tmp")
-    mkdirSync(temporary)
     writeFileSync(path.join(dir, "ansible-playbook"), "#!/bin/sh\nexit 7\n", {
       mode: 0o755,
     })
@@ -155,18 +142,11 @@ test("a play that never reads the secrets ends the run and leaves nothing behind
         `require("esbuild-register/dist/node").register()
         require("./playbook")
           .runPlaybook("play.yml", "192.0.2.60", {}, { admin_password: "canary" })
-          .catch((error) => {
-            console.log(error.message)
-            process.exit()
-          })`,
+          .catch((error) => console.log(error.message))`,
       ],
       {
         cwd: path.join(__dirname, ".."),
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
-          TMPDIR: temporary,
-        },
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
         encoding: "utf8",
         timeout: 20_000,
       },
@@ -175,7 +155,6 @@ test("a play that never reads the secrets ends the run and leaves nothing behind
       ended: true,
       said: "ansible-playbook play.yml ended with exit status 7.\n",
     })
-    expect(readdirSync(temporary)).toEqual([])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
