@@ -131,24 +131,20 @@ class Vault:
             raise Failed(f'the vault holds {len(found)} items titled {title}; keep one')
         return found[0] if found else None
 
-    def fields(self, title, vault=VAULT):
+    def fields(self, title):
         """Every field of an item by its name, or None when there is no such item."""
-        if (vault, title) not in self.items:
-            if vault == VAULT:
-                found = self.find(title)
-                if not found:
-                    return None
-                words = ['item', 'get', found['id'], '--vault', vault]
-            else:
-                words = ['item', 'get', title, '--vault', vault]
-            item = json.loads(self.op(*words, '--format=json'))
+        if title not in self.items:
+            found = self.find(title)
+            if not found:
+                return None
+            item = json.loads(self.op('item', 'get', found['id'], '--vault', VAULT, '--format=json'))
             fields = {}
             for field in item.get('fields', []):
                 for name in (field.get('id'), field.get('label')):
                     if name and field.get('value'):
                         fields[name] = field['value']
-            self.items[(vault, title)] = fields
-        return self.items[(vault, title)]
+            self.items[title] = fields
+        return self.items[title]
 
     def get(self, name):
         """A configuration value by the name the repository uses, such as windows-dev/ip."""
@@ -157,7 +153,7 @@ class Vault:
         return (fields.get(parts[-1]) or '').strip() or None
 
     def changed(self, title):
-        self.items.pop((VAULT, title), None)
+        self.items.pop(title, None)
         self.listing = None
 
     def set_text(self, title, name, value):
@@ -481,6 +477,8 @@ class Setup:
         self.done = []
         self.left = []
         self.failed = []
+        # Machines whose host key could not be trusted while saving: nothing is installed on them.
+        self.distrusted = set()
 
     def say(self, kind, label, message):
         print(f'{kind:<5} {label}: {message}', flush=True)
@@ -539,6 +537,7 @@ class Setup:
                     problems.append(str(error))
                 continue
             if saved and saved != found:
+                self.distrusted.add(machine.name)
                 raise Failed(f'{machine.item} holds another host key than {target["address"]} has now; '
                              'if the machine was rebuilt, delete that field and run again')
             if not saved:
@@ -572,8 +571,8 @@ class Setup:
         if self.vault.get('andrew-mbp/public-key'):
             self.say('OK', 'andrew-mbp/public-key', 'already saved')
             return
-        source = self.vault.fields('andrew-mbp', 'Private') or {}
-        found = key_data(source.get('public key') or source.get('public_key'))
+        # The one field, so that the private half of Andrew's own key is never read.
+        found = key_data(self.vault.op('read', 'op://Private/andrew-mbp/public key').decode())
         if not found:
             raise Failed('the Private item andrew-mbp has no public key to copy')
         if self.vault.find('andrew-mbp'):
@@ -637,16 +636,23 @@ class Setup:
         public = key_data(fields.get('public_key') or fields.get('public key'))
         if not public or not public.startswith('ssh-ed25519 ') or not self.ssh.readable(public):
             raise Failed(f'the vault item {machine.item} holds no readable ed25519 public key')
+        if machine.name in self.distrusted:
+            raise Skip('its host key check failed above, so no key was installed')
         marker = MARKER + machine.name
         line = f'restrict,from="{source}" {public} {marker}'
-        places = []
+        places, unverified = [], False
         for target in machine.targets:
             label = target.get('node', machine.label)
             host_key = key_data(fields.get(target['field']))
             if not host_key:
                 self.say('SKIP', label, 'no host key is saved for it, so no key was installed')
+                unverified = True
                 continue
+            failures = len(self.failed)
             self.step(label, lambda: places.append((label, self.runner(machine, target, host_key))))
+            unverified = unverified or len(self.failed) > failures
+        if unverified and 'nodes' in machine.entry:
+            raise Skip('the nodes share root\'s key file and one of them is not verified, so neither was changed')
         if places:
             # The Proxmox nodes share root's key file, so what either refuses is taken back from both.
             self.step(machine.label, lambda: self.install_on(machine, places, line, marker))
@@ -654,6 +660,10 @@ class Setup:
     def runner(self, machine, target, host_key):
         """A call that runs a script of one system on the machine, as (exit status, output)."""
         if machine.route != 'ssh':
+            # The guest agent checks no host key, so the guest says which it has.
+            if machine.read_host_key() != host_key:
+                raise Failed(f'{machine.label} has another host key than the one saved for it')
+
             def through_node(_, script):
                 status, output = machine.execute(script)
                 return status, output.decode(errors='replace')
@@ -916,7 +926,8 @@ def main():
         setup = Setup(vault, Ssh(folder, vault))
         try:
             vault.op('vault', 'get', VAULT, '--format=json')
-            source = str(ipaddress.ip_address(vault.get('firstmate-vm/ip') or ''))
+            # The restricted line, the deploys and the CI rules all take IPv4 alone.
+            source = str(ipaddress.IPv4Address(vault.get('firstmate-vm/ip') or ''))
         except (Failed, ValueError) as error:
             print(f'Nothing was changed: {error or "the vault has no firstmate-vm/ip"}')
             return 1

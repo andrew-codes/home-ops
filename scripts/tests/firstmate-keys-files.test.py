@@ -264,6 +264,78 @@ class UndoingAnInstall(unittest.TestCase):
                         self.assertEqual(changed, [], error)
 
 
+class BeforeAnyKeyIsWritten(unittest.TestCase):
+    """What stops an install before it can change who signs in."""
+
+    PIN = f'{KEY}SavedHostKey'
+
+    def install(self, machine, fields, distrusted=()):
+        """Setup.install with these vault fields: the machines written to, and what was said."""
+        written, said = [], []
+        setup = set_up.Setup(SimpleNamespace(fields=lambda _: {'public key': f'{KEY}Machine', **fields}),
+                             SimpleNamespace(readable=lambda _: True))
+        setup.distrusted.update(distrusted)
+        setup.install_on = lambda _, places, *rest: written.extend(label for label, _ in places)
+        with mock.patch('builtins.print', lambda *words, **_: said.append(' '.join(words))):
+            setup.step(machine.label, lambda: setup.install(machine, '10.0.0.5'))
+        return written, '\n'.join(said)
+
+    def guest(self, host_key):
+        return SimpleNamespace(name='k8s-main', label='k8s-main', item='k8s-main-firstmate-ssh', route='qm', entry={},
+                               targets=[{'field': 'host-key'}], read_host_key=lambda: host_key)
+
+    # Intent: the approved host-key rule: "a known host-key failure must stop the affected write".
+    def test_a_guest_with_another_host_key_is_not_written(self):
+        written, said = self.install(self.guest(f'{KEY}AnotherHostKey'), {'host-key': self.PIN})
+        self.assertEqual(written, [])
+        self.assertIn('another host key', said)
+        self.assertEqual(self.install(self.guest(self.PIN), {'host-key': self.PIN})[0], ['k8s-main'])
+
+    def test_a_machine_whose_saved_host_key_failed_the_check_is_not_written(self):
+        written, said = self.install(self.guest(self.PIN), {'host-key': self.PIN}, distrusted={'k8s-main'})
+        self.assertEqual(written, [])
+        self.assertIn('host key check failed', said)
+
+    # Intent: the same, and the shared root file: a node that is not verified leaves both as they were.
+    def test_one_unverified_proxmox_node_leaves_both_unwritten(self):
+        nodes = SimpleNamespace(name='proxmox', label='Proxmox nodes', item='proxmox-firstmate-ssh', route='ssh',
+                                login='root', entry={'nodes': ['one', 'two']}, targets=[
+                                    {'field': f'host-key-{node}', 'node': node, 'address': node} for node in ('one', 'two')])
+        both = {'host-key-one': self.PIN, 'host-key-two': self.PIN}
+
+        def connect(login, address, host_key, password=None):
+            if address == 'two':
+                raise set_up.Failed('two did not present the host key saved for it')
+
+        for fields, verifies in (({'host-key-one': self.PIN}, True), (both, False)):
+            with self.subTest(fields=sorted(fields), verifies=verifies):
+                with mock.patch.object(set_up.Setup, 'runner',
+                                       lambda _, machine, target, host_key: None if verifies else connect(
+                                           'root', target['address'], host_key)):
+                    written, said = self.install(nodes, fields)
+                self.assertEqual(written, [])
+                self.assertIn('neither was changed', said)
+
+    # Intent: the review finding that the bootstrap must reject a non-IPv4 firstmate address before writing.
+    def test_an_address_that_is_not_ipv4_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            calls = folder / 'calls'
+            item = json.dumps({'fields': [{'label': 'ip', 'value': 'fd00::5'}]})
+            for tool in ('op', 'ssh', 'ssh-keygen', 'ssh-add', 'node', 'yarn'):
+                answer = ''
+                if tool == 'op':
+                    answer = (f'case "$1 $2" in "item list") echo \'[{{"id":"a","title":"firstmate-vm"}}]\';; '
+                              f'"item get") echo \'{item}\';; *) echo "{{}}";; esac')
+                (folder / tool).write_text(f'#!/bin/sh\necho "{tool} $1 $2" >> \'{calls}\'\n{answer}\n')
+                (folder / tool).chmod(0o755)
+            done = subprocess.run([sys.executable, str(ROOT / 'scripts/bin/set-up-firstmate-keys')],
+                                  env={'PATH': f'{folder}', 'HOME': str(folder)}, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertIn('Nothing was changed', done.stdout)
+            self.assertEqual(calls.read_text().splitlines(), ['op vault get', 'op item list', 'op item get'])
+
+
 class RemovingTheCrewKey(unittest.TestCase):
     """The crew's signing files go only when nothing here can still sign with them."""
 

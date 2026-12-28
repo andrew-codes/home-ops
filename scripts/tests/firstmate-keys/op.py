@@ -61,6 +61,9 @@ elif words[:1] == ['read']:
 elif words[:2] == ['item', 'list']:
     print(json.dumps([{key: item[key] for key in ('id', 'title', 'category')} for item in state[option('--vault')]]))
 elif words[:2] == ['item', 'get']:
+    # An item of the Private vault holds Andrew's private keys, so only single fields of it may be read.
+    if option('--vault') == 'Private':
+        sys.exit('[ERROR] the stand-in refuses to hand out a whole Private item')
     print(json.dumps(find(option('--vault'), words[2])))
 elif words[:2] == ['item', 'edit']:
     item = find(option('--vault'), words[2])

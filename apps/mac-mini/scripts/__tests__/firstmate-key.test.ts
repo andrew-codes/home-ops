@@ -107,7 +107,8 @@ describe("a Mac mini deploy given a keys file", () => {
     dir = mkdtempSync(path.join(tmpdir(), "mac-mini-held-line-"))
     mkdirSync(path.join(dir, ".ssh"))
     writeFileSync(path.join(dir, "operator.pub"), `${OPERATOR_KEY}\n`)
-    process.env.PATH = `${dir}:${PATH}`
+    // The stand-in's folder alone, so that a missing stand-in fails here and never runs the real ssh.
+    process.env.PATH = dir
   })
 
   afterEach(() => {
@@ -116,7 +117,7 @@ describe("a Mac mini deploy given a keys file", () => {
   })
 
   const standInSsh = (body: string) => {
-    writeFileSync(path.join(dir, "ssh"), `#!/bin/sh\n${body}\n`)
+    writeFileSync(path.join(dir, "ssh"), `#!/bin/sh\nPATH=/usr/bin:/bin\n${body}\n`)
     chmodSync(path.join(dir, "ssh"), 0o755)
   }
 

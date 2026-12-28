@@ -160,7 +160,7 @@ Once [`set-up-firstmate-keys`](../../scripts/bin/home-ops-jobs.md#firstmates-own
 
 Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`, the first where it holds two. Reserve that address on the router first: the SSH and API allows match it exactly. Run the lines one at a time, in the home-ops checkout, and stop at the first one that fails.
 
-Set `CI_MACBOOK_IPS` to the address you reserved on the router for this Mac. `networksetup -listallhardwareports` lists the Mac's devices and `ipconfig getifaddr <device>` prints a device's address. If none shows the reserved address, stop here. Do not take it from the default route: with Tailscale up that is a tunnel with no address. A wrong address opens SSH and the Kubernetes API to that address instead, and `ci-verify` run with the same value still passes.
+Set `CI_MACBOOK_IPS` to the address you reserved on the router for this Mac and, once `set-up-firstmate-keys` has run, `firstmate-vm/ip` after it with a comma. `networksetup -listallhardwareports` lists the Mac's devices and `ipconfig getifaddr <device>` prints a device's address. If none shows the reserved address, stop here. Do not take it from the default route: with Tailscale up that is a tunnel with no address. A wrong address opens SSH and the Kubernetes API to that address instead, and `ci-verify` run with the same value still passes.
 
 ```bash
 yarn install --immutable               # after cloning, and again after a pull that changes dependencies
