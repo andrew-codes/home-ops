@@ -1,4 +1,3 @@
-import hashlib
 import importlib.machinery
 import importlib.util
 import itertools
@@ -253,15 +252,6 @@ class ScopeTest(unittest.TestCase):
             with self.subTest("every second around the update", day=day.date().isoformat()):
                 start = int((day + timedelta(hours=hour - 1)).replace(tzinfo=zone).timestamp())
                 self.assertEqual(list(itertools.islice(wrong(range(start, start + 2 * 3600), lengths), 5)), [])
-
-    # HOO-1147: "Commit the Linux x64 packages the jobs need ... with checksums". Whether they are every package
-    # a Linux install needs is what home-ops-packages.test.sh shows, with real Yarn and no network.
-    def test_requested_each_committed_linux_package_has_its_checksum(self):
-        folder = ROOT / ".yarn/linux-x64"
-        recorded = dict(reversed(line.split("  ", 1)) for line in (folder / "checksums.sha512").read_text().splitlines())
-        self.assertTrue(recorded)
-        self.assertEqual(recorded, {path.name: hashlib.sha512(path.read_bytes()).hexdigest()
-                                    for path in folder.glob("*.zip")})
 
 
 if __name__ == "__main__":

@@ -20,4 +20,8 @@ runs:
       run: corepack enable
     - name: Install deps
       shell: bash
+      # Fails when .yarn/cache does not match yarn.lock and .yarnrc.yml. By default Yarn repairs the cache in
+      # the job, and a pull request that dropped an archive passes.
+      env:
+        YARN_ENABLE_IMMUTABLE_CACHE: "true"
       run: yarn

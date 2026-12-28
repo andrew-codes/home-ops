@@ -40,7 +40,7 @@ Break-glass, when the gateway, Tailscale or Pi-hole is down: reach the services 
 
 The workflow [`flux-artifact.yml`](.github/workflows/flux-artifact.yml) publishes `clusters/`, `infrastructure/` and `deployments/` (every path a Flux Kustomization uses) to `ghcr.io/andrew-codes/home-ops-flux`, tagged `latest` and the short commit SHA. It publishes a commit only after that commit's own tests pass: the main build, "Publish affected apps", calls it once they have. The package is public, so Flux pulls it with no credentials.
 
-Flux reads the artifact instead of cloning the repo (a clone of `main` carries about 120 MB of committed `.yarn/cache` and was timing out):
+Flux reads the artifact instead of cloning the repo (a clone of `main` carries about 240 MB of committed `.yarn/cache`, and it timed out at half that size):
 
 - `OCIRepository` `default-oci` ([`clusters/production/oci-source.yaml`](clusters/production/oci-source.yaml)) follows the `latest` tag every minute.
 - Every Kustomization in [`apps.yaml`](clusters/production/apps.yaml) and [`infrastructure.yaml`](clusters/production/infrastructure.yaml) uses it as its `sourceRef`.
