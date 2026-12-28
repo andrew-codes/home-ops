@@ -46,14 +46,19 @@ op_version_shell: cd / && op --version
 infinitary_app: /Applications/Infinitary.app
 
 # The build tools crew tasks need that devtools does not set up (tasks/parts/crew-tools.yml), in install order.
-# `check` exits 0 only when the tool works; deploy and verify run it in the admin's login shell, in an empty
-# folder of its own. `install` runs, in the same shell, when the check failed.
+# `check` exits 0 only when the tool works, and downloads nothing. deploy and verify run it in the admin's login
+# shell, in an empty folder of its own. `install` runs, in the same shell, when the check failed.
 crew_tools_shell: /bin/zsh
+crew_tools_check_seconds: 120
 corepack_version: 0.37.0
 # The versions the projects pin: Cypress for andrew-codes-site, Playwright for infinitary-apps. A project that
 # moves on fetches its new version into the same cache, so an older version here breaks nothing.
 cypress_version: 16.1.0
 playwright_version: 1.62.1
+# Playwright's own command stays in a folder of this deploy. npm can clear a copy that npx fetched, and then
+# Playwright deletes the browsers that copy installed.
+playwright_folder: $HOME/.local/share/mac-mini/playwright
+playwright_command: '"{{ playwright_folder }}/node_modules/.bin/playwright"'
 crew_tools:
   - name: Corepack {{ corepack_version }} answers
     check: corepack --version | grep -Fx {{ corepack_version }}
@@ -63,16 +68,22 @@ crew_tools:
   # folder on devtools' path, so Corepack's commands answer there.
   - name: Yarn is the release a project names, and Yarn 4 outside a project
     check: >-
+      export COREPACK_ENABLE_NETWORK=0 &&
       yarn --version | grep '^4[.]' &&
       echo '{"packageManager":"yarn@4.16.0"}' > package.json &&
       yarn --version | grep -Fx 4.16.0
-    install: corepack enable --install-directory "$HOME/.local/bin" yarn && corepack install --global yarn@4
+    install: >-
+      corepack enable --install-directory "$HOME/.local/bin" yarn &&
+      corepack yarn@4.16.0 --version && corepack install --global yarn@4
   - name: pnpm is the release a project names, and pnpm 11 outside a project
     check: >-
+      export COREPACK_ENABLE_NETWORK=0 &&
       pnpm --version | grep '^11[.]' &&
       echo '{"packageManager":"pnpm@11.1.2"}' > package.json &&
       pnpm --version | grep -Fx 11.1.2
-    install: corepack enable --install-directory "$HOME/.local/bin" pnpm && corepack install --global pnpm@11
+    install: >-
+      corepack enable --install-directory "$HOME/.local/bin" pnpm &&
+      corepack pnpm@11.1.2 --version && corepack install --global pnpm@11
   - name: goimports is on the path and adds a missing import
     check: printf 'package a\n\nfunc f() { fmt.Println() }\n' | goimports | grep -F 'import "fmt"'
     install: >-
@@ -87,17 +98,36 @@ crew_tools:
   # headless build and the FFmpeg that records a page.
   - name: Playwright {{ playwright_version }}'s Chromium and WebKit draw a page, and its FFmpeg starts
     check: >-
-      npx --no -- playwright@{{ playwright_version }} screenshot --browser chromium about:blank chromium.png &&
-      npx --no -- playwright@{{ playwright_version }} screenshot --browser webkit about:blank webkit.png &&
+      {{ playwright_command }} --version | grep -Fx 'Version {{ playwright_version }}' &&
+      {{ playwright_command }} screenshot --browser chromium about:blank chromium.png &&
+      {{ playwright_command }} screenshot --browser webkit about:blank webkit.png &&
       test -s chromium.png && test -s webkit.png &&
-      "$(npx --no -- playwright@{{ playwright_version }} install --dry-run ffmpeg |
+      "$({{ playwright_command }} install --dry-run ffmpeg |
       sed -n 's/^ *Install location: *//p')/ffmpeg-mac" -version
-    install: npx --yes -- playwright@{{ playwright_version }} install chromium webkit
-  # Installed by devtools and started by the part's own tasks, so it has no install command here.
+    install: >-
+      npm install --prefix "{{ playwright_folder }}" --ignore-scripts --no-audit --no-fund
+      playwright@{{ playwright_version }} &&
+      {{ playwright_command }} install chromium webkit
+  # devtools installs Docker Desktop and the part's own tasks load and start it, so the last two have no install
+  # command here.
+  - name: Docker Desktop opens when the admin signs in
+    check: "{{ docker_desktop_item_check }}"
   - name: Docker Desktop's engine answers
     check: "{{ docker_desktop_check }}"
-docker_desktop_check: timeout 20 docker info | grep 'Server Version'
+
 docker_desktop_label: com.mac-mini.docker-desktop
+docker_desktop_open: [/usr/bin/open, -g, -a, /Applications/Docker.app]
+# launchd keeps the item as it was when it was loaded, so the item it holds is compared too, not only the file.
+docker_desktop_item_check: >-
+  [ "$(cat "$HOME/Library/LaunchAgents/{{ docker_desktop_label }}.plist")" =
+  {{ lookup('ansible.builtin.template', 'docker-desktop.plist.j2') | trim | quote }} ] &&
+  item="$(launchctl print "gui/$(id -u)/{{ docker_desktop_label }}")" &&
+  printf '%s\n' "$item" | grep 'properties = .*runatload' &&
+  [ "$(printf '%s\n' "$item" | sed -n '/arguments = {/,/}/p' | sed '1d;$d' | tr -d '\t' | tr '\n' ' ')" =
+  '{{ docker_desktop_open | join(' ') }} ' ]
+# Docker Desktop's own socket: plain `docker info` answers from whichever engine is selected.
+docker_desktop_check: >-
+  timeout 20 docker --host "unix://$HOME/.docker/run/docker.sock" info | grep 'Server Version'
 
 admin_home: "/Users/{{ admin_username }}"
 

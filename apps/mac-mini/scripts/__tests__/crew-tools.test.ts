@@ -18,18 +18,23 @@ const tools = [
   "goimports is on the path and adds a missing import",
   "Cypress 16.1.0's browser starts",
   "Playwright 1.62.1's Chromium and WebKit draw a page, and its FFmpeg starts",
+  "Docker Desktop opens when the admin signs in",
   "Docker Desktop's engine answers",
 ]
 const everyInstall = [
   "npm install --global --ignore-scripts corepack@0.37.0",
   "corepack enable yarn",
-  "corepack install yarn@4",
+  "corepack download yarn@4.16.0",
+  "corepack download yarn@4.19.0",
   "corepack enable pnpm",
-  "corepack install pnpm@11",
+  "corepack download pnpm@11.1.2",
+  "corepack download pnpm@11.31.0",
   "brew install --formula goimports",
   "npx --yes --ignore-scripts -- cypress@16.1.0 install",
-  "npx --yes -- playwright@1.62.1 install chromium webkit",
+  "npm install playwright@1.62.1",
+  "playwright install chromium webkit",
 ]
+const itemFile = "home/Library/LaunchAgents/com.mac-mini.docker-desktop.plist"
 const loadDocker = "launchctl bootstrap com.mac-mini.docker-desktop.plist"
 
 type Mac = {
@@ -121,10 +126,7 @@ suite("the crew-tools part", () => {
       rmSync(yarn)
       writeFileSync(yarn, "#!/bin/sh\necho 4.19.0\n", { mode: 0o755 })
       const result = deploy()
-      expect(result.calls).toEqual([
-        "corepack enable yarn",
-        "corepack install yarn@4",
-      ])
+      expect(result.calls).toEqual(["corepack enable yarn"])
       expect(result.rc).toBe(0)
     })
   })
@@ -140,7 +142,8 @@ suite("the crew-tools part", () => {
     })
   })
 
-  it("starts Docker Desktop again when its start-up item is loaded and its engine is down", () => {
+  // The stand-in's plain `docker info` always answers, from another engine.
+  it("starts Docker Desktop again when its own engine is down and another one answers", () => {
     withMac(({ state, deploy }) => {
       deploy()
       rmSync(state("docker-running"))
@@ -150,17 +153,18 @@ suite("the crew-tools part", () => {
     })
   })
 
-  it("reloads the start-up item when its file changed", () => {
-    withMac(({ root, deploy }) => {
+  // A run that stopped after it wrote the item's file leaves launchd holding the item from before.
+  it("replaces a loaded start-up item that differs from its file, and then changes nothing", () => {
+    withMac(({ root, state, deploy }) => {
       deploy()
+      const intended = readFileSync(path.join(root, itemFile), "utf8")
       writeFileSync(
-        path.join(
-          root,
-          "home/Library/LaunchAgents/com.mac-mini.docker-desktop.plist",
-        ),
-        "",
+        state("loaded-item"),
+        intended.replace("/Applications/Docker.app", "/Applications/Old.app"),
       )
       expect(deploy().calls).toEqual(["launchctl bootout", loadDocker])
+      expect(readFileSync(state("loaded-item"), "utf8")).toBe(intended)
+      expect(deploy().calls).toEqual([])
     })
   })
 

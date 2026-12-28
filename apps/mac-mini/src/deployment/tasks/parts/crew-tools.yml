@@ -28,7 +28,6 @@
     dest: "{{ admin_home }}/Library/LaunchAgents/{{ docker_desktop_label }}.plist"
     mode: "0644"
   become: false
-  register: docker_desktop_plist
 
 - name: Look for the admin's signed-in session
   ansible.builtin.shell: launchctl print gui/$(id -u)
@@ -46,28 +45,31 @@
       Sign {{ admin_username }} in, or restart the Mac so that automatic login does, then deploy again.
     quiet: true
 
-- name: Look for Docker Desktop's start-up item
-  ansible.builtin.shell: launchctl print gui/$(id -u)/{{ docker_desktop_label }}
+# Read from launchd, not from whether this run wrote the file: a run that stopped between the two leaves the old
+# item loaded beside the new file.
+- name: Compare the loaded start-up item with the intended one
+  ansible.builtin.command:
+    argv: ["{{ crew_tools_shell }}", -l, -c, "{{ docker_desktop_item_check }}"]
+    expand_argument_vars: false
   become: false
-  register: docker_desktop_job
+  register: docker_desktop_item
   changed_when: false
   failed_when: false
   check_mode: false
 
-- name: Unload the start-up item before its file changes
-  ansible.builtin.shell: launchctl bootout gui/$(id -u)/{{ docker_desktop_label }}
-  become: false
-  when: docker_desktop_job.rc == 0 and docker_desktop_plist.changed
-
 - name: Load Docker Desktop's start-up item
-  ansible.builtin.shell: launchctl bootstrap gui/$(id -u) {{ (admin_home ~ '/Library/LaunchAgents/' ~ docker_desktop_label ~ '.plist') | quote }}
+  ansible.builtin.shell: >-
+    launchctl bootout gui/$(id -u)/{{ docker_desktop_label }} 2>/dev/null;
+    launchctl bootstrap gui/$(id -u)
+    {{ (admin_home ~ '/Library/LaunchAgents/' ~ docker_desktop_label ~ '.plist') | quote }}
   become: false
   register: docker_desktop_load
-  when: docker_desktop_job.rc != 0 or docker_desktop_plist.changed
+  when: docker_desktop_item.rc != 0
 
-- name: Ask Docker's engine for an answer
+- name: Ask Docker Desktop's engine for an answer
   ansible.builtin.command:
     argv: ["{{ crew_tools_shell }}", -l, -c, "{{ docker_desktop_check }}"]
+    expand_argument_vars: false
   become: false
   register: docker_desktop_engine
   changed_when: false
@@ -81,9 +83,10 @@
   when: docker_desktop_engine.rc != 0 and docker_desktop_load is skipped
 
 # The report at the end names an engine that never answered, beside the tools that work.
-- name: Wait for Docker's engine
+- name: Wait for Docker Desktop's engine
   ansible.builtin.command:
     argv: ["{{ crew_tools_shell }}", -l, -c, "{{ docker_desktop_check }}"]
+    expand_argument_vars: false
   become: false
   register: docker_desktop_started
   until: docker_desktop_started.rc == 0

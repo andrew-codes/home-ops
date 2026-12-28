@@ -60,7 +60,7 @@ It does not install the 1Password app, configure an account, or allow the Mac mi
 
 ## Build tools for crew tasks
 
-`tasks/parts/crew-tools.yml` installs the tools in the `crew_tools` list of `src/deployment/vars/main.yml`. Each entry has a check and an install command. Deploy installs a tool only when its check fails, and `verify` runs the same checks and reports PASS or FAIL for each one. A check runs in a temporary folder that it removes. The Yarn and pnpm checks can download the release they ask for into Corepack's cache.
+`tasks/parts/crew-tools.yml` installs the tools in the `crew_tools` list of `src/deployment/vars/main.yml`. Each entry has a check and an install command. Deploy installs a tool only when its check fails, and `verify` runs the same checks and reports PASS or FAIL for each one. A check downloads nothing. It runs in a temporary folder that is removed afterwards, also when the check runs out of time.
 
 | Tool                                                            | What it is for                                                                                                  |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -72,7 +72,9 @@ It does not install the 1Password app, configure an account, or allow the Mac mi
 
 Corepack runs Yarn because Volta does not read `packageManager`. Volta runs its one default Yarn in every project that carries no Yarn release. With 4.19.0 as that default, `yarn install --immutable` failed in ps5-mqtt, which pins 4.16.0, because Yarn wanted to change the lockfile.
 
-One Docker engine serves every task on the Mac. A task uses the running engine and does not quit or restart Docker Desktop, because another task can be using it. Docker Desktop's engine needs a signed-in session. If nobody is signed in, the deploy installs the other tools, then stops and says so.
+Playwright's own command is in `~/.local/share/mac-mini/playwright`. Playwright deletes a browser when the copy of Playwright that installed it is gone, and npm can clear a copy that `npx` fetched.
+
+One Docker engine serves every task on the Mac. A task uses the running engine and does not quit or restart Docker Desktop, because another task can be using it. Docker Desktop's engine needs a signed-in session. The Docker checks read Docker Desktop's own socket and the start-up item that macOS has loaded. Deploy loads the item again when it differs from the one in this repository. If nobody is signed in, the deploy installs the other tools, then stops and says so.
 
 These stay out of the deploy:
 
@@ -83,7 +85,7 @@ These stay out of the deploy:
 
 When a project moves to a newer Cypress or Playwright, change its version in `src/deployment/vars/main.yml`.
 
-With approval, run `yarn nx run mac-mini:deploy-part --part=crew-tools` from Andrew's MacBook Pro to install and check only these tools.
+With approval, run `yarn nx run mac-mini:deploy-part --part=crew-tools` to install and check only these tools.
 It needs no admin password and restarts nothing. The connection rules of the 1Password CLI part apply to it too.
 
 ## Adding a deploy part

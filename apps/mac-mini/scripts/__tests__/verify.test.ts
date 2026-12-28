@@ -1,5 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import healthy from "./fixtures/healthy-readings.json"
@@ -21,6 +27,7 @@ const crewToolsStandIn = path.join(
   "fixtures",
   "crew-tools-stand-in.sh",
 )
+const itemFile = "home/Library/LaunchAgents/com.mac-mini.docker-desktop.plist"
 const hasAnsible =
   spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
@@ -31,7 +38,7 @@ const operatorKey =
 const verify = (
   readings: Record<string, Reading>,
   expectedKeys: string[] = [operatorKey],
-  crewTools?: { missing: string[] },
+  crewTools?: { missing: string[]; vars?: Record<string, unknown> },
 ) => {
   const directory = mkdtempSync(path.join(tmpdir(), "mac-mini-verify-"))
   try {
@@ -41,10 +48,9 @@ const verify = (
         `printf '%s' '${out.replace(/'/g, `'\\''`)}'; exit ${rc}`,
       ]),
     )
-    // The crew tools' own checks run against stand-in programs, and only in the tests about them.
+    // The crew tools' own checks run against stand-in programs, and only in the tests that read their rows.
     if (crewTools) {
-      execFileSync(crewToolsStandIn, ["setup", directory])
-      execFileSync(crewToolsStandIn, ["provision", directory])
+      provisionCrewTools(directory)
       for (const file of crewTools.missing) rmSync(path.join(directory, file))
     }
     const vars = path.join(directory, "vars.json")
@@ -57,7 +63,10 @@ const verify = (
         // The tailnet address is reached only from a computer on the tailnet, which a test is not.
         tailnet_check_from_here: false,
         ...(crewTools
-          ? { crew_tools_shell: path.join(directory, "shell") }
+          ? {
+              crew_tools_shell: path.join(directory, "shell"),
+              ...crewTools.vars,
+            }
           : { crew_tools: [] }),
       }),
     )
@@ -83,10 +92,51 @@ const verify = (
       verdict: match[1],
       name: match[2].replace(/\\"/g, '"'),
     }))
-    return { status: run.status, lines, output: run.stdout + run.stderr }
+    return {
+      status: run.status,
+      lines,
+      output: run.stdout + run.stderr,
+      crewToolCalls: crewTools
+        ? readFileSync(path.join(directory, "state", "calls"), "utf8")
+        : "",
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
+}
+
+// The part itself puts the tools in place, so verify reads what a deploy leaves.
+const provisionCrewTools = (root: string) => {
+  execFileSync(crewToolsStandIn, ["setup", root])
+  execFileSync(
+    "ansible-playbook",
+    [
+      "--connection",
+      "local",
+      "--inventory",
+      "localhost,",
+      "--extra-vars",
+      JSON.stringify({
+        mac_mini_part: "crew-tools",
+        admin_username: "andrew",
+        admin_home: path.join(root, "home"),
+        crew_tools_shell: path.join(root, "shell"),
+        devtools_homebrew: path.join(root, "bin", "brew"),
+        ansible_remote_tmp: path.join(root, "remote"),
+      }),
+      path.join(path.dirname(playbook), "part.yml"),
+    ],
+    {
+      stdio: "pipe",
+      env: {
+        ...process.env,
+        HOME: path.join(root, "home"),
+        CREW_TOOLS_STAND_IN: path.join(root, "state"),
+        PATH: `${path.join(root, "bin")}:${process.env.PATH}`,
+      },
+    },
+  )
+  writeFileSync(path.join(root, "state", "calls"), "")
 }
 
 jest.setTimeout(180_000)
@@ -140,6 +190,7 @@ const expectedItems = [
   "goimports is on the path and adds a missing import",
   "Cypress 16.1.0's browser starts",
   "Playwright 1.62.1's Chromium and WebKit draw a page, and its FFmpeg starts",
+  "Docker Desktop opens when the admin signs in",
   "Docker Desktop's engine answers",
 ]
 
@@ -343,9 +394,11 @@ suite("verify.yml", () => {
   })
 
   // Intent (HOO-1160): the deployment checks the tools crew tasks need, and names each one that is missing.
-  it("fails the row of each crew tool that is missing, and no other", () => {
-    const { status, lines } = verify(readings, undefined, {
+  // The README says verify changes nothing, so a release Corepack does not hold fails its row and stays absent.
+  it("fails the row of each crew tool that is missing and no other, and downloads nothing", () => {
+    const { status, lines, crewToolCalls } = verify(readings, undefined, {
       missing: [
+        "state/corepack-cache/yarn@4.16.0",
         "home/.local/bin/pnpm",
         "state/browsers/webkit",
         "state/docker-running",
@@ -353,10 +406,45 @@ suite("verify.yml", () => {
     })
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual([
+      "Yarn is the release a project names, and Yarn 4 outside a project",
       "pnpm is the release a project names, and pnpm 11 outside a project",
       "Playwright 1.62.1's Chromium and WebKit draw a page, and its FFmpeg starts",
       "Docker Desktop's engine answers",
     ])
+    expect(crewToolCalls).toBe("")
+  })
+
+  // Intent (HOO-1160): Docker Desktop opens at each sign-in, so a running engine must not hide an item that
+  // launchd does not hold, or a file that is gone and will not load at the next sign-in.
+  it.each(["state/loaded-item", itemFile])(
+    "fails the start-up item's row, and not the engine's, without %s",
+    (file) => {
+      const { lines } = verify(readings, undefined, { missing: [file] })
+      expect(failing(lines)).toEqual([
+        "Docker Desktop opens when the admin signs in",
+      ])
+    },
+  )
+
+  // Intent (HOO-1160): Playwright's Firefox never answered on this macOS, so a check that hangs is ended, and it
+  // leaves no folder behind on each run.
+  it("ends a check that never answers and removes its folder", () => {
+    const { status, lines, crewToolCalls } = verify(readings, undefined, {
+      missing: [],
+      vars: {
+        crew_tools_check_seconds: 1,
+        crew_tools: [
+          {
+            name: "a browser that hangs",
+            check: 'pwd > "$CREW_TOOLS_STAND_IN/calls"; sleep 60',
+          },
+        ],
+      },
+    })
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual(["a browser that hangs"])
+    expect(crewToolCalls).toMatch(/^\//)
+    expect(existsSync(crewToolCalls.trim())).toBe(false)
   })
 
   // Intent: the captain's Screen Sharing request.
