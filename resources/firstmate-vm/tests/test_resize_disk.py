@@ -2,17 +2,15 @@
 
 Intent, from the request for this play: a one-time resize of the VM that exists, which checks that it
 has the right VM and disk, only ever grows, changes nothing when a check fails and is safe to run again.
-From the review of it: it never grows the disk while provision is at work with a plan of the old size, and
-never goes on, nor starts again, while a command of a run that was cut off still changes the guest.
+From the review of it: it never goes on, nor starts again, while a command of a run that was cut off still
+changes the guest, and two runs that both passed the checks never change the guest at the same time.
 
 Each case is one host of a single ansible-playbook run, with its own stand-in commands (`qm`, `pvesh`,
-`pvesm`, `lvs`, `hostname`, `flock`) that read and change that case's state file: the sizes of the volume, the
+`pvesm`, `lvs`, `hostname`) that read and change that case's state file: the sizes of the volume, the
 guest's disk, its partition and its filesystem. The outputs have the shape of real ones, read on a
 Proxmox VE 9 host with an Ubuntu 24.04 guest. Needs `ansible-playbook` (skipped without it).
 """
 
-import contextlib
-import fcntl
 import json
 import os
 import pathlib
@@ -126,7 +124,6 @@ UNSAFE = {
 # keeps exactly the 150 GiB reserve.
 GROWS_THE_VOLUME = {
     "pool-too-full": (put("pool_free_gib", 722.19), "local-lvm has 722.19 GiB free"),
-    "provision-at-work": (put("disk_locked", True), "provision is at work on firstmate"),
 }
 
 # What must stop no run: the disk is slow, so what changes the guest takes longer than any limited wait.
@@ -156,6 +153,11 @@ def sizes(case):
 FULL = sizes(state(1024))
 
 
+def names(case, runs):
+    """The hosts that run the play on this case's VM."""
+    return [case, *(f"{case}-run-{run}" for run in range(2, runs + 1))]
+
+
 class Outcome:
     def __init__(self, before, after, calls, text, recap):
         self.before, self.after, self.calls, self.text = before, after, calls, text
@@ -174,18 +176,18 @@ class ResizeDiskTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = pathlib.Path(directory.name)
 
-    def run_play(self, cases, declared=None):
-        """Runs the play once with every case as a host of its own. Returns each case's Outcome."""
-        with contextlib.ExitStack() as locks:
-            return self.run_play_with(locks, cases, declared)
+    def run_play(self, cases, declared=None, runs=1):
+        """Runs the play once with every case as a host of its own. Returns each case's Outcome.
 
-    def run_play_with(self, locks, cases, declared):
+        With runs=2 every case is the VM of two hosts, and an Outcome for each. Ansible ends a task on all
+        hosts before it starts the next, so both pass every check before either changes anything.
+        """
         hosts = {}
         for name, case in cases.items():
             folder = self.root / name
             if not folder.exists():
                 (folder / "bin").mkdir(parents=True)
-                for command in ("qm", "pvesh", "pvesm", "lvs", "hostname", "flock"):
+                for command in ("qm", "pvesh", "pvesm", "lvs", "hostname"):
                     (folder / "bin" / command).symlink_to(STAND_IN)
                 # Ansible starts every module with the host's interpreter, so this is what gives
                 # each host commands of its own.
@@ -195,11 +197,8 @@ class ResizeDiskTests(unittest.TestCase):
                 )
                 interpreter.chmod(0o755)
             (folder / "state.json").write_text(json.dumps(case))
-            if case.get("disk_locked"):
-                lock = locks.enter_context(open(folder / "disk.lock", "w"))
-                fcntl.flock(lock, fcntl.LOCK_EX)
             (folder / "calls.jsonl").write_text("")
-            hosts[name] = {
+            hosts |= dict.fromkeys(names(name, runs), {
                 "ansible_connection": "local",
                 "ansible_become": False,
                 "ansible_python_interpreter": str(folder / "python"),
@@ -208,9 +207,8 @@ class ResizeDiskTests(unittest.TestCase):
                 "vm_name": "firstmate",
                 "disk_storage": "local-lvm",
                 "disk_gib": (declared or {}).get(name, 1024),
-                "disk_lock_file": str(folder / "disk.lock"),
                 "pool_reserve_gib": 150,
-            }
+            })
         inventory = self.root / "inventory.json"
         inventory.write_text(json.dumps({"all": {"hosts": hosts}}))
         result = subprocess.run(
@@ -225,18 +223,18 @@ class ResizeDiskTests(unittest.TestCase):
             capture_output=True, text=True, stdin=subprocess.DEVNULL)
         output = result.stdout + result.stderr
         recaps = dict(re.findall(r"^(\S+)\s+: (ok=.*)$", result.stdout, re.M))
-        self.assertEqual(set(recaps), set(cases), output[-3000:])
+        self.assertEqual(set(recaps), set(hosts), output[-3000:])
         outcomes = {}
-        for name, case in cases.items():
+        for host, name, case in ((host, name, case) for name, case in cases.items() for host in names(name, runs)):
             folder = self.root / name
-            text = "\n".join(line for line in output.splitlines() if f"[{name}]" in line)
-            text += "".join(re.findall(rf"\[{re.escape(name)}\][^\n]*=> {{\n.*?\n}}", output, re.S))
-            outcomes[name] = Outcome(
+            text = "\n".join(line for line in output.splitlines() if f"[{host}]" in line)
+            text += "".join(re.findall(rf"\[{re.escape(host)}\][^\n]*=> {{\n.*?\n}}", output, re.S))
+            outcomes[host] = Outcome(
                 json.loads(json.dumps(case)),
                 json.loads((folder / "state.json").read_text()),
                 [json.loads(line) for line in (folder / "calls.jsonl").read_text().splitlines()],
                 text,
-                recaps[name],
+                recaps[host],
             )
         return outcomes
 
@@ -274,13 +272,13 @@ class ResizeDiskTests(unittest.TestCase):
         self.check_state("not-grown", {**WRONG_TARGET, **UNSAFE, **GROWS_THE_VOLUME, **SLOW_GUEST})
 
     def test_finishes_a_run_that_stopped_halfway_or_stops_untouched(self):
-        # The volume has its size already, so a full pool is no reason to stop, and neither is provision.
+        # The volume has its size already, so a full pool is no reason to stop.
         self.check_state("volume-and-disk-grown", {**WRONG_TARGET, **UNSAFE, **allowed(GROWS_THE_VOLUME), **SLOW_GUEST})
 
     def test_changes_nothing_on_a_disk_that_has_its_size(self):
         # With nothing left to change, nothing that makes a change unsafe is a reason to stop.
         def everything_unsafe(case):
-            for what in ("no-backup", "filesystem-errors", "growpart-missing", "pool-too-full", "provision-at-work"):
+            for what in ("no-backup", "filesystem-errors", "growpart-missing", "pool-too-full"):
                 {**UNSAFE, **GROWS_THE_VOLUME}[what][0](case)
 
         self.check_state("grown", {**WRONG_TARGET, "everything-unsafe": (everything_unsafe, None)})
@@ -310,6 +308,22 @@ class ResizeDiskTests(unittest.TestCase):
                 else:
                     self.assertEqual(outcome.writes(), [])
                     self.assertEqual(outcome.after, outcome.before)
+
+    def test_two_runs_that_both_passed_the_checks_never_change_the_guest_at_once(self):
+        cases, steps = {}, {"growpart": GROW_PARTITION, "resize2fs": GROW_PARTITION[1:]}
+        for command, layers in (("growpart", {"partition": 500}), ("resize2fs", {"filesystem": 500})):
+            cases[command] = state(1024, **layers)
+            cases[command]["guest"]["two_runs_meet_at"] = command
+        outcomes = self.run_play(cases, runs=2)
+        for command in cases:
+            with self.subTest(command):
+                goes_on, stops = sorted((outcomes[name] for name in names(command, 2)), key=lambda o: not o.succeeded)
+                self.assertFalse(stops.succeeded)
+                self.assertIn(f"{command} failed", stops.text)
+                self.assertIn('"exitcode": 75', stops.text.replace("\\", ""))
+                self.assertIn("Run this again: it goes on from here.", stops.text)
+                self.assert_grown(command, goes_on)
+                self.assertEqual([call["command"] for call in goes_on.writes()], steps[command])
 
     def test_a_run_cut_short_says_what_is_left_and_the_next_run_finishes(self):
         faults = {

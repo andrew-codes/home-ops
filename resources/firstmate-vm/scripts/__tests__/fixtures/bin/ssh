@@ -1,7 +1,6 @@
 #!/bin/sh
 # Stands in for ssh against a server that accepts the first identity it is offered. A control
-# master runs until it is stopped, and a remote command runs on this computer, without sudo and
-# with $STAND_IN_ROOT for the host's /run. Each connection adds a line to $STAND_IN_ROOT/log.
+# master runs until it is stopped. A login that ends at once adds a line to $STAND_IN_ROOT/log.
 [ "$1" = "-G" ] && exit 0
 socket="" key="" master=""
 for a in "$@"; do
@@ -10,22 +9,12 @@ for a in "$@"; do
     IdentityFile=*) key="${a#IdentityFile=}" ;;
     -N) master=yes ;;
   esac
-  last="$a"
 done
-note() { [ -z "$STAND_IN_ROOT" ] || echo "$1" >>"$STAND_IN_ROOT/log"; }
-accept() {
-  fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)
-  echo "debug1: Server accepts key: $key ED25519 $fingerprint agent" >&2
-  echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
-}
+fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)
+echo "debug1: Server accepts key: $key ED25519 $fingerprint agent" >&2
+echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2
 if [ -n "$master" ]; then
   : >"$socket"
-  accept
   exec sleep 60
-elif [ "$last" = exit ]; then
-  note login
-  accept
-else
-  note command
-  exec sh -c "$(printf '%s' "$last" | sed "s#^sudo -n ##; s#/run/#$STAND_IN_ROOT/#")"
 fi
+[ -z "$STAND_IN_ROOT" ] || echo login >>"$STAND_IN_ROOT/log"

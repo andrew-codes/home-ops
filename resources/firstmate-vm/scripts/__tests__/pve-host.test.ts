@@ -2,7 +2,6 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
-import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -68,105 +67,13 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true })
 })
 
-/** Has every step of a provision run call `at` with its name before it ends. */
-const duringProvision = (at: (step: string) => unknown) => {
-  ;(terraform.plan as jest.Mock).mockImplementation(async () => {
-    await at("plan")
-    return { resource_changes: [] }
-  })
-  ;(runPlaybook as jest.Mock).mockImplementation(async (playbook) => {
-    await at(path.basename(playbook))
-  })
-  ;(terraform.applyPlan as jest.Mock).mockImplementation(async () => {
-    await at("apply")
-  })
-}
-
-const hasFlock = spawnSync("flock", ["--version"]).status === 0
-
-// Intent, from the review of the 1 TiB disk: the provider replaces a disk that grew after the plan
-// with an empty one, so nothing may grow it between the plan and the end of the apply.
-;(hasFlock ? describe : describe.skip)("the lock on the disk's size", () => {
-  /** The disk_lock_file resize-disk.yml gets, under the stand-in's root. */
-  const lockFile = async () => {
-    await resizeDisk(configurationApi())
-    const [[, , vars]] = (runPlaybook as jest.Mock).mock.calls
-    ;(runPlaybook as jest.Mock).mockClear()
-    return String(vars.disk_lock_file).replace(/^\/run\//, `${root}/`)
-  }
-  /** Whether resize-disk.yml could grow the disk now: it takes the lock with these words. */
-  const canGrow = (file: string) =>
-    spawnSync("flock", [
-      ...["--nonblock", "--conflict-exit-code", "75", file, "true"],
-    ]).status === 0
-
-  const steps = ["plan", "pve-prepare.yml", "apply", "provision.yml"]
-
-  it.each([["nowhere"], ...steps.map((step) => [step])])(
-    "keeps the disk from growing from the plan to the end of the apply, in a run that fails at: %s",
-    async (failing) => {
-      const file = await lockFile()
-      const growable: Record<string, boolean> = {}
-      duringProvision((step) => {
-        growable[step] = canGrow(file)
-        if (step === failing) throw new Error(`${step} failed`)
-      })
-
-      const run = provision(configurationApi())
-      if (failing === "nowhere") await run
-      else await expect(run).rejects.toThrow(`${failing} failed`)
-
-      const reached =
-        failing === "nowhere"
-          ? steps
-          : steps.slice(0, steps.indexOf(failing) + 1)
-      expect(growable).toEqual(
-        Object.fromEntries(
-          reached.map((step) => [step, step === "provision.yml"]),
-        ),
-      )
-      expect(canGrow(file)).toBe(true)
-    },
-  )
-
-  it("refuses a second provision before it plans", async () => {
-    duringProvision(async (step) => {
-      if (step !== "apply") return
-      await expect(provision(configurationApi())).rejects.toThrow(
-        /Another run is changing the firstmate VM.*Nothing was changed/,
-      )
-    })
-
-    await provision(configurationApi())
-
-    expect(terraform.plan).toHaveBeenCalledTimes(1)
-  })
-
-  it("does not apply once the connection that held the lock is gone", async () => {
-    const file = await lockFile()
-    duringProvision((step) => {
-      if (step === "pve-prepare.yml") spawnSync("fuser", ["--kill", file])
-    })
-
-    await expect(provision(configurationApi())).rejects.toThrow(
-      /kept the disk of the firstmate VM locked is gone/,
-    )
-
-    expect(terraform.applyPlan).not.toHaveBeenCalled()
-  })
-})
-
 // Intent, from the review: the plays that run on the host as root reach only the host whose key was
 // saved, and the person who runs them sees the key's approval prompt before ssh waits for it.
 describe("the login to the Proxmox host", () => {
-  const targets: Array<[string, typeof provision]> = [
+  it.each([
     ["resize-disk", resizeDisk],
-    ...(hasFlock
-      ? ([["provision", provision]] as Array<[string, typeof provision]>)
-      : []),
-  ]
-
-  it.each(targets)(
+    ["provision", provision],
+  ])(
     "%s runs its plays on the host with the saved key only",
     async (_, run) => {
       const pins: string[] = []

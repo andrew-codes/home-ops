@@ -169,6 +169,11 @@ variable "diskGiB" {
   }
 }
 
+# Whether Proxmox already has the VM. scripts/plan-vm.ts works it out from the state and the plan.
+variable "vmExists" {
+  type = bool
+}
+
 variable "keyringCredentialFile" {
   type = string
   validation {
@@ -258,10 +263,19 @@ resource "proxmox_vm_qemu" "firstmate" {
   disks {
     scsi {
       scsi0 {
-        disk {
-          size    = "${var.diskGiB}G"
-          storage = var.diskStorage
-          discard = true
+        # A VM that exists keeps its disk, and resize-disk.yml grows it. Told to ignore the slot,
+        # the provider sends Proxmox no setting for it, however large the disk is by the time the
+        # plan is applied. With a disk block it acts on any difference by itself: it grows the disk
+        # of a running VM without that play's checks, and for a planned size below the real one it
+        # detaches the disk and boots an empty new one, which the plan shows as a plain update.
+        ignore = var.vmExists ? true : null
+        dynamic "disk" {
+          for_each = var.vmExists ? [] : [var.diskGiB]
+          content {
+            size    = "${disk.value}G"
+            storage = var.diskStorage
+            discard = true
+          }
         }
       }
     }
@@ -297,11 +311,5 @@ resource "proxmox_vm_qemu" "firstmate" {
     # The VM will hold the day-to-day work: a plan that wants to destroy or
     # replace it stops here. Remove this by hand, deliberately, to rebuild.
     prevent_destroy = true
-
-    # The size counts only when the VM is created; resize-disk.yml grows the disk of a VM that
-    # exists. The provider would act on a difference by itself: it grows the disk of a running
-    # VM without that play's checks, and for a declared size below the real one it detaches the
-    # disk and boots an empty new one, which the plan shows as a plain update.
-    ignore_changes = [disks[0].scsi[0].scsi0[0].disk[0].size]
   }
 }

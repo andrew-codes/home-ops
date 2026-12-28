@@ -70,15 +70,11 @@ const cloudInitChanges = (plan: TerraformPlan): string[] =>
         )
     })
 
-/** The first block of a nested block list, as `terraform show -json` prints one. */
-const block = (parent: unknown, name: string): Settings => {
-  const list = (parent as Settings)?.[name]
-  return Array.isArray(list) ? list[0] : undefined
-}
-
 /** The storage of the EFI disk in a plan's `efidisk` block, a list of at most one. */
 const efiDiskStorage = (settings: Settings): string | undefined => {
-  const storage = block(settings, "efidisk")?.storage
+  const block = settings?.efidisk
+  const [disk] = Array.isArray(block) ? block : []
+  const storage = disk?.storage
   return typeof storage === "string" && storage !== "" ? storage : undefined
 }
 
@@ -141,37 +137,4 @@ const droppedPlanReason = (plan: TerraformPlan): string | undefined => {
   ].join("\n")
 }
 
-const gibPerUnit: Record<string, number> = {
-  K: 1 / 1024 ** 2,
-  M: 1 / 1024,
-  G: 1,
-  T: 1024,
-}
-
-/** The system disk's size in GiB. The provider writes it with the largest unit that fits: 500G, 1T. */
-const systemDiskGiB = (settings: Settings): number | undefined => {
-  const scsi = block(block(settings, "disks"), "scsi")
-  const size = block(block(scsi, "scsi0"), "disk")?.size
-  const [, amount, unit] = /^(\d+)([KMGT])$/.exec(String(size)) ?? []
-  return unit ? Number(amount) * gibPerUnit[unit] : undefined
-}
-
-/**
- * What to say when the VM that exists has a system disk of another size than `declaredGiB`.
- * provision.tf ignores that difference, so the plan does not list it as a change.
- */
-const diskSizeNote = (
-  plan: TerraformPlan,
-  declaredGiB: number,
-): string | undefined => {
-  const [actual] = (plan.resource_changes ?? [])
-    .map(({ change }) => systemDiskGiB(change.before))
-    .filter((size) => size !== undefined)
-  if (actual === undefined || actual === declaredGiB) return undefined
-  const sizes = `The VM's system disk is ${actual} GiB and this project declares ${declaredGiB} GiB. provision leaves the disk of a VM that exists as it is.`
-  return actual < declaredGiB
-    ? `${sizes} \`yarn nx run firstmate-vm:resize-disk\` grows it.`
-    : `${sizes} Nothing here makes a disk smaller: correct diskGiB in resources/firstmate-vm/scripts/vm.ts.`
-}
-
-export { destructiveAddresses, diskSizeNote, droppedPlanReason, logPlan }
+export { destructiveAddresses, droppedPlanReason, logPlan }

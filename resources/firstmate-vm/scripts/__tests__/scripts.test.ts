@@ -26,17 +26,12 @@ jest.mock("../ssh-probe", () => ({
   canLogin: jest.fn(),
   waitForPort: jest.fn(),
 }))
-// pve-host.test.ts covers the login to the host and its lock.
+// pve-host.test.ts covers the login to the host.
 jest.mock("../pve-host", () => ({
   withPveHost: (_api: unknown, use: (host: unknown) => unknown) =>
     use({
       host: "pve-next.local",
       sshVars: { ansible_ssh_common_args: "-o Pinned=yes" },
-      whileDiskLocked: async (locked: (assert: () => unknown) => unknown) => {
-        calls.push("lock")
-        await locked(() => undefined)
-        calls.push("unlock")
-      },
     }),
 }))
 jest.mock("@ha/logger", () => ({
@@ -139,15 +134,6 @@ const efiDiskAndMemoryPlan = JSON.parse(
   ),
 )
 
-// The `disks` block, with only its scsi0, of a plan of the same provider that creates the VM with a 500 GiB
-// system disk on a throwaway Proxmox VE 9 host.
-const systemDisk = JSON.parse(
-  fsSync.readFileSync(
-    path.join(__dirname, "fixtures", "system-disk.json"),
-    "utf8",
-  ),
-)
-
 /** That plan's `efidisk` block, on `storage`. */
 const efiDisk = (storage: string) => {
   const [disk] = efiDiskAndMemoryPlan.resource_changes[0].change.after.efidisk
@@ -185,16 +171,6 @@ const updatePlan = (
   }
 }
 
-/**
- * The plan of a VM whose system disk has the size the provider prints as `size`. The memory changes too. The size
- * is the same on both sides, because provision.tf ignores what it declares for a VM that exists.
- */
-const planWithSystemDisk = (size: string) => {
-  const disks = structuredClone(systemDisk)
-  disks[0].scsi[0].scsi0[0].disk[0].size = size
-  return updatePlan({ disks, memory: 4096 }, { disks })
-}
-
 const calls: string[] = []
 
 beforeEach(() => {
@@ -225,14 +201,7 @@ describe("provision", () => {
   it("plans, prepares the host, applies, then waits for the guest", async () => {
     await provision(configurationApi().api)
 
-    expect(calls).toEqual([
-      "lock",
-      "plan",
-      "playbook",
-      "apply",
-      "unlock",
-      "playbook",
-    ])
+    expect(calls).toEqual(["plan", "playbook", "apply", "playbook"])
   })
 
   it.each([["delete"], ["replace"]])(
@@ -533,6 +502,7 @@ describe("provision", () => {
       snippetStorage: "local",
       startupOrder: 5,
       keyringCredentialFile: "/var/lib/firstmate-vm/keyring.smbios",
+      vmExists: false,
     })
     expect(cwd).toMatch(/src\/provision$/)
   })
@@ -710,7 +680,6 @@ describe("resize-disk", () => {
       vm_name: "firstmate",
       disk_storage: "local-lvm",
       disk_gib: 1024,
-      disk_lock_file: "/run/firstmate-vm-disk.lock",
       pool_reserve_gib: 150,
       ansible_ssh_common_args: "-o Pinned=yes",
     })
@@ -719,57 +688,86 @@ describe("resize-disk", () => {
   })
 })
 
-// Intent, from the same request: provisioning declares the size, and leaves the disk of a VM that exists
-// to resize-disk. Its plan hides the difference, so plan and provision have to say it.
-describe("a system disk of another size than the declared one", () => {
-  const diskNotes = () =>
-    (logger.warn as jest.Mock).mock.calls
-      .map(([message]) => String(message))
-      .filter((message) => message.includes("system disk"))
+// Intent, from the same request: provisioning declares the size of a new VM's disk and never touches the disk of
+// a VM that exists. provision.tf leaves that disk out when vmExists is true, which vm.tftest.hcl covers.
+describe("whether Terraform plans the system disk", () => {
+  const update = [{ address: "vm", change: { actions: ["update"] } }]
+  const create = [{ address: "vm", change: { actions: ["create"] } }]
+  const replace = [{ address: "vm", change: { actions: ["delete", "create"] } }]
+
+  /** The state holds the VM. Terraform answers each plan with the next of these changes. */
+  const plans = (...answers: unknown[]) => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(
+      JSON.stringify({
+        resources: [
+          {
+            mode: "managed",
+            type: "proxmox_vm_qemu",
+            name: "firstmate",
+            instances: [{ attributes: { vmid: 30100, name: "firstmate" } }],
+          },
+        ],
+      }),
+    )
+    for (const [i, resource_changes] of answers.entries()) {
+      ;(terraform.plan as jest.Mock).mockResolvedValueOnce({
+        resource_changes,
+        file: `plan ${i}`,
+      })
+    }
+  }
+  const planned = () =>
+    (terraform.plan as jest.Mock).mock.calls.map(([vars]) => vars.vmExists)
+  /** Which plan was applied, and with which vmExists. */
+  const applied = () =>
+    (terraform.applyPlan as jest.Mock).mock.calls.map(([{ file }, vars]) => [
+      file,
+      vars.vmExists,
+    ])
 
   it.each([
-    ["plan", plan],
-    ["provision", provision],
-  ])("%s says so and names the target that grows it", async (_, run) => {
-    ;(terraform.plan as jest.Mock).mockResolvedValue(planWithSystemDisk("500G"))
-
-    await run(configurationApi().api)
-
-    expect(diskNotes()).toEqual([
-      expect.stringMatching(
-        /is 500 GiB and this project declares 1024 GiB.*firstmate-vm:resize-disk/s,
-      ),
-    ])
-  })
-
-  it("does not stop provision from applying the plan's other changes", async () => {
-    ;(terraform.plan as jest.Mock).mockResolvedValue(planWithSystemDisk("500G"))
+    ["changes", update],
+    ["changes nothing in", []],
+  ])("leaves it out of a plan that %s the VM", async (_, changes) => {
+    plans(changes)
 
     await provision(configurationApi().api)
 
-    expect(terraform.applyPlan).toHaveBeenCalledTimes(1)
+    expect(planned()).toEqual([true])
+    expect(applied()).toEqual([["plan 0", true]])
   })
 
-  it("says that nothing makes a larger disk smaller", async () => {
-    ;(terraform.plan as jest.Mock).mockResolvedValue(planWithSystemDisk("2T"))
+  it("plans it again for a VM that somebody deleted in Proxmox", async () => {
+    plans(create, create)
+
+    await provision(configurationApi().api)
+
+    expect(planned()).toEqual([true, false])
+    expect(applied()).toEqual([["plan 1", false]])
+  })
+
+  it.each([
+    ["it came back while Terraform planned", [create, update], /came back/],
+    ["the plan would replace it", [replace], /delete or replace/],
+  ])(
+    "never applies a plan with the disk to a VM that exists: %s",
+    async (_, answers, why) => {
+      plans(...answers)
+
+      await expect(provision(configurationApi().api)).rejects.toThrow(why)
+
+      expect(terraform.applyPlan).not.toHaveBeenCalled()
+      expect(runPlaybook).not.toHaveBeenCalled()
+    },
+  )
+
+  it("shows in plan what provision would apply", async () => {
+    plans(update)
 
     await plan(configurationApi().api)
 
-    expect(diskNotes()).toEqual([
-      expect.stringMatching(/is 2048 GiB.*Nothing here makes a disk smaller/s),
-    ])
+    expect(planned()).toEqual([true])
   })
-
-  it.each([["1T"], ["1024G"]])(
-    "says nothing about a disk of the declared size, printed as %s",
-    async (size) => {
-      ;(terraform.plan as jest.Mock).mockResolvedValue(planWithSystemDisk(size))
-
-      await plan(configurationApi().api)
-
-      expect(diskNotes()).toEqual([])
-    },
-  )
 })
 
 describe("plan", () => {

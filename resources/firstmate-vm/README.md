@@ -1171,9 +1171,8 @@ the token from the Default keyring.
 ## Growing the disk
 
 `diskGiB` in [`scripts/vm.ts`](scripts/vm.ts) declares the system disk: 1024 GiB since Dec 27, 2026, 500 GiB before.
-`provision` gives that size to a VM it creates. It never changes the disk of the VM that exists, and `plan` and
-`provision` say so when the two sizes differ. Growing that disk is a step of its own, run once after the declared size
-changed:
+`provision` gives that size to a VM it creates. It never changes the disk of the VM that exists, and says so when the two
+sizes differ. Growing that disk is a step of its own, run once after the declared size changed:
 
 ```sh
 OP_VAULT=home-ops yarn nx run firstmate-vm:resize-disk
@@ -1196,18 +1195,16 @@ It checks everything first, and stops with the reason and `Nothing was changed.`
   the last partition of that disk;
 - the newest finished backup on `pbs-nas` is at most 26 hours old, no `growpart` or `resize2fs` of an earlier run still
   works in the guest, the filesystem has recorded no errors and `growpart` can read the partition table;
-- the thin pool would keep 150 GiB free if this VM filled the whole new disk;
-- no `provision` run is at work. Its plan holds the size the disk has at that moment, and the provider would replace a
-  disk that grew after the plan with an empty one. So `provision` locks the size from its plan to the end of its apply,
-  and a second `provision` stops too.
+- the thin pool would keep 150 GiB free if this VM filled the whole new disk.
 
-The lock is an open connection to `pve-next`, so it ends with the run that holds it, also when that run is killed. After
-a computer lost its power or network in the middle of a `provision`, the lock can stay for about two hours, until
-`pve-next` drops the connection.
+**`provision` cannot reach the disk.** For a VM that exists, [`provision.tf`](src/provision/provision.tf) tells the
+provider to ignore `scsi0`, so it sends Proxmox no setting for that disk. A resize is safe before, during and after a
+`provision`. The first `plan` with this setting shows an update of the VM, because the disk leaves the Terraform state.
 
 **Growing waits for the guest.** `growpart` and `resize2fs` have no time limit, and each must say that it ended well
 before the next step starts. When the run loses sight of one, it stops and says so. That command can still be at work in
-the guest, and the next run changes nothing until it has ended.
+the guest, and the next run changes nothing until it has ended. Both commands take one lock in the guest, so two runs
+at the same time never change it together: the second one stops and says so.
 
 **Login.** `resize-disk` and `provision` log in to `pve-next` with a key of `proxmox-ssh-key/public`, and only while it
 answers with the host key saved in `pve-next/ssh-host-key`. They ask the SSH agent for a signature first, so approve the
@@ -1222,12 +1219,12 @@ about 1770 GiB, 60 GiB more than it has: that runs out only if every guest fills
 it again. The first backup after the growth reads the whole disk once instead of only what changed, so it takes longer,
 but it stores only new data.
 
-**Never run `provision` from a checkout older than this section.** It declares 500 GiB and does not ignore the
-difference, so the provider would detach the grown disk and start the VM's next boot from an empty one. Update the
+**Never run `provision` from a checkout older than this section.** It plans a disk of 500 GiB for the VM that exists
+too, so the provider would detach the grown disk and start the VM's next boot from an empty one. Update the
 clone first.
 
 `verify` accepts a root filesystem of at least 90% of the declared size. After a later change of that size, it fails its
-item for the system disk only when the filesystem is smaller than that. `plan` names every difference.
+item for the system disk only when the filesystem is smaller than that. `provision` names every difference.
 
 ## Resizing, rebuilding, removing
 
@@ -1281,7 +1278,8 @@ nobody has recorded seeing them there:
 
 - `resize-disk`: this VM was [grown by hand](#growing-the-disk) with the same three commands, so the playbook itself has
   not run on it.
-- The login of `provision` and `resize-disk` with the saved host key, and the lock that keeps the two apart.
+- The login of `provision` and `resize-disk` with the saved host key.
+- `provision` with the setting that keeps it off the disk of the VM that exists.
 - Whether the host really has one NUMA node and 32 threads (`lscpu`, `numactl -H`), and the free space in
   the thin pool. `pve-prepare.yml` checks the pool.
 - Tailscale: joining the real tailnet with the key on standard input, and the tunnel over the tailnet name.

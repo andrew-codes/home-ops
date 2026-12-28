@@ -2,7 +2,7 @@
 # Grows the system disk of the firstmate VM that exists to disk_gib, once, after that size
 # changed in scripts/vm.ts: the Proxmox disk, then the partition and the ext4 filesystem in
 # the guest. The VM keeps running and keeps its data. provision never does this: provision.tf
-# ignores the disk size of a VM that exists.
+# leaves the disk of a VM that exists alone.
 #
 # It runs on pve-next as root, as pve-prepare.yml does, and reaches the guest with
 # `qm guest exec`, so what it reads and changes in the guest belongs to the VM with this id.
@@ -17,7 +17,8 @@
 #   5. when the Proxmox disk has to grow: the thin pool keeps pool_reserve_gib free even after
 #      this VM has filled its new disk. The disk is thin, so growing it takes no space at once.
 #
-# It grows the Proxmox disk only while no provision run holds disk_lock_file (scripts/vm.ts).
+# Two runs can pass these checks at once. Each command that changes the guest therefore takes
+# guest_lock there first and holds it until it ends, also when its run has lost sight of it.
 #
 # A run that stopped halfway is finished by running it again, and a run after that changes nothing.
 - name: Grow the firstmate VM's system disk
@@ -35,9 +36,11 @@
     # and the time the backup takes.
     backup_max_age_hours: 26
     guest_exec: qm guest exec {{ vm_id }} --timeout 60 --
-    # For what changes the guest: with 0 it waits as long as the command runs. After any other
-    # time qm would end while the command went on in the guest.
-    guest_change: qm guest exec {{ vm_id }} --timeout 0 --
+    guest_lock: /run/firstmate-disk-resize.lock
+    # For what changes the guest. With the timeout 0 qm waits as long as the command runs. After any
+    # other time it would end while the command went on in the guest. flock ends with 75, and has
+    # not started the command, while another run's command holds the lock.
+    guest_change: qm guest exec {{ vm_id }} --timeout 0 -- flock --nonblock --conflict-exit-code 75 {{ guest_lock }}
     change_so_far: Nothing was changed.
 
     # What tasks/read-system-disk.yml registered, as numbers. Each is worked out where it is
@@ -73,10 +76,9 @@
           - vm_name | default('') | length > 0
           - disk_storage | default('') | length > 0
           - disk_gib | default(0) | int > 0
-          - disk_lock_file | default('') | length > 0
           - pool_reserve_gib | default(0) | int > 0
         fail_msg: >-
-          pve_node, vm_id, vm_name, disk_storage, disk_gib, disk_lock_file and pool_reserve_gib are required
+          pve_node, vm_id, vm_name, disk_storage, disk_gib and pool_reserve_gib are required
           (yarn nx run firstmate-vm:resize-disk passes them). Nothing was changed.
         quiet: true
 
@@ -277,23 +279,9 @@
           Run this again: it goes on from here.
       block:
         # The digest makes Proxmox refuse when the VM's settings changed after the checks read them.
-        # flock ends with 75 when provision holds the lock, and qm has then not started.
         - name: Grow the Proxmox disk
           ansible.builtin.command: >-
-            flock --nonblock --conflict-exit-code 75 {{ disk_lock_file }}
             qm disk resize {{ vm_id }} scsi0 {{ disk_gib }}G --digest {{ (vm_config.stdout | from_json).digest }}
-          register: grow_disk
-          failed_when: grow_disk.rc not in [0, 75]
-          changed_when: grow_disk.rc == 0
-          when: disk_must_grow | bool
-
-        - name: Require that provision was not at work
-          ansible.builtin.assert:
-            that: grow_disk.rc == 0
-            fail_msg: >-
-              provision is at work on {{ vm_name }}, with a plan that holds the size the disk has now. Wait until it ends, then
-              run this again. Nothing was changed.
-            quiet: true
           when: disk_must_grow | bool
 
         # The guest hears of the new size from QEMU by itself. The rescan covers one that did not,
@@ -329,6 +317,7 @@
             that: growpart is skipped or (growpart.rc == 0 and (growpart.stdout | from_json).exitcode | default(1) == 0)
             fail_msg: >-
               growpart failed, or did not say that it ended: {{ growpart.stdout | default('') }} {{ growpart.stderr | default('') }}
+              (Exit code 75: another run of this play is at work in the guest.)
               {{ change_so_far }}
             quiet: true
 
@@ -344,6 +333,7 @@
             that: resize2fs.rc == 0 and (resize2fs.stdout | from_json).exitcode | default(1) == 0
             fail_msg: >-
               resize2fs failed, or did not say that it ended: {{ resize2fs.stdout }} {{ resize2fs.stderr }}
+              (Exit code 75: another run of this play is at work in the guest.)
               {{ change_so_far }}
             quiet: true
 

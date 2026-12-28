@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Stands in for qm, pvesh, pvesm, lvs, hostname and flock on a Proxmox host with one VM, for test_resize_disk.py.
+"""Stands in for qm, pvesh, pvesm, lvs and hostname on a Proxmox host with one VM, for test_resize_disk.py.
 
 It answers from the state file in STAND_IN_FOLDER, whose sizes the growing commands change as the real
-ones do, and records every call with whether it changes the VM. flock takes a real lock, so the tests
-need no util-linux.
+ones do, and records every call with whether it changes the VM. The guest's flock takes a real lock.
 """
 
 import fcntl
@@ -49,6 +48,28 @@ def lsblk():
         device("sr0", 4194304, type="rom", serial="QM00003", fstype="iso9660"),
         device("sda16", 957350400, **part, partn=16, start=227328, fstype="ext4", mountpoints=["/boot"]),
     ]})
+
+
+def guest_locks(command):
+    """Takes the lock the guest's flock asks for, or says that another command holds it."""
+    if command[1:4] != ["--nonblock", "--conflict-exit-code", "75"]:
+        sys.exit(f"the stand-in guest does not know: {command}")
+    # Open until this process ends, which is when the command has.
+    lock = os.open(FOLDER / os.path.basename(command[4]), os.O_CREAT | os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def wait_for_the_other_run(command):
+    """Keeps the command at work until the other run has asked the guest for the same one."""
+    until = time.monotonic() + 30
+    while (FOLDER / "calls.jsonl").read_text().count(f'"{" ".join(command)}"') < 2:
+        if time.monotonic() > until:
+            sys.exit("the other run never came")
+        time.sleep(0.02)
 
 
 def guest_run(command):
@@ -97,7 +118,15 @@ def guest_run(command):
 def qm():
     if ARGUMENTS[:3] == ["guest", "exec", "30100"]:
         command = ARGUMENTS[ARGUMENTS.index("--") + 1:]
+        if command[0] == "flock":
+            locked, command = guest_locks(command), command[5:]
+            if not locked:
+                record(command, False)
+                print(json.dumps({"exitcode": 75, "exited": 1}))
+                return
         record(command, command[0] == "resize2fs" or (command[0] == "growpart" and "--dry-run" not in command))
+        if GUEST.get("two_runs_meet_at") == command[0] and "--dry-run" not in command:
+            wait_for_the_other_run(command)
         if GUEST.get("silent"):
             fail("QEMU guest agent is not running")
         if command[0] in ("growpart", "resize2fs") and "--dry-run" not in command:
@@ -160,22 +189,9 @@ def lvs():
     print(json.dumps({"report": [{"lv": [{"lv_size": str(STATE["volume_bytes"]), "data_percent": STATE["data_percent"]}]}]}))
 
 
-def flock():
-    lock_file = ARGUMENTS[3]
-    if ARGUMENTS[:3] != ["--nonblock", "--conflict-exit-code", "75"]:
-        sys.exit(f"the stand-in flock does not know: {ARGUMENTS}")
-    lock = os.open(lock_file, os.O_CREAT | os.O_RDONLY)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        sys.exit(75)
-    os.set_inheritable(lock, True)
-    os.execvp(ARGUMENTS[4], ARGUMENTS[4:])
-
-
 def hostname():
     record([NAME, *ARGUMENTS], False)
     print(STATE["node"])
 
 
-{"qm": qm, "pvesh": pvesh, "pvesm": pvesm, "lvs": lvs, "hostname": hostname, "flock": flock}[NAME]()
+{"qm": qm, "pvesh": pvesh, "pvesm": pvesm, "lvs": lvs, "hostname": hostname}[NAME]()

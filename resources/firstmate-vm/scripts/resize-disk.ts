@@ -5,7 +5,6 @@ import path from "path"
 import { withPveHost } from "./pve-host"
 import {
   diskGiB,
-  diskLockFile,
   diskStorage,
   nodeName,
   poolReserveGiB,
@@ -32,7 +31,6 @@ const run = async (
         vm_name: vmName,
         disk_storage: diskStorage,
         disk_gib: diskGiB,
-        disk_lock_file: diskLockFile,
         pool_reserve_gib: poolReserveGiB,
       },
     ),
