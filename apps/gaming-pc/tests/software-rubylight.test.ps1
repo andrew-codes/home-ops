@@ -27,7 +27,7 @@ function Assert-Equal {
 
 $source = Join-Path $PSScriptRoot '..' 'src' 'software.ps1'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$null)
-foreach ($name in 'ConvertTo-ComparableVersion', 'Get-RubylightInstalledVersion', 'Get-RubylightInstallFolder', 'Get-RubylightMissingPart', 'Assert-RubylightProfileKept', 'Install-Rubylight', 'Remove-Apollo', 'Invoke-Step', 'Invoke-MachinePhase') {
+foreach ($name in 'ConvertTo-ComparableVersion', 'Get-RubylightInstalledVersion', 'Get-RubylightInstallFolder', 'Get-RubylightMissingPart', 'Test-AdministratorsOnly', 'Assert-RubylightProfileKept', 'Remove-RubylightDriverRecord', 'Install-Rubylight', 'Get-ApolloService', 'Remove-Apollo', 'Invoke-Step', 'Invoke-MachinePhase') {
     $function = $ast.Find({
             param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -45,6 +45,8 @@ $script:InstalledVersion = $null
 $script:ApolloInstalled = $false
 $script:ApolloService = $null
 $script:RubylightService = 'ApolloService'
+$script:ServiceReads = $null
+$script:DuringDownload = $null
 $script:Portable = $null
 $script:Parts = @()
 $script:SetupLeaves = @()
@@ -87,6 +89,12 @@ function Get-CimInstance {
         }
         return
     }
+    if ($Filter -and $script:ServiceReads) {
+        $read = $script:ServiceReads.Dequeue()
+        if ($read -eq 'fails') { Write-Error 'The WMI service does not answer' -ErrorAction $(if ($ErrorAction) { $ErrorAction } else { $ErrorActionPreference }) }
+        elseif ($read -ne 'none') { [pscustomobject]@{ Name = 'ApolloService'; PathName = $script:Programs[$read]; State = 'Running' } }
+        return
+    }
     $services = @(
         [pscustomobject]@{ Name = 'Spooler'; PathName = 'C:\WINDOWS\System32\spoolsv.exe'; State = 'Running' }
         if ($script:ApolloService) { $script:ApolloService }
@@ -96,12 +104,20 @@ function Get-CimInstance {
     )
     $services | Where-Object { -not $Filter -or $Filter -eq "Name='$($_.Name)'" }
 }
-# What Windows prints for a file in a folder setup locked down, unless a case
-# gives the path other permissions.
+# The program ApolloService runs. Windows leaves it empty for a service it does
+# not let the caller read.
+$script:Programs = @{
+    "Apollo's"    = '"C:\Program Files\Apollo\tools\sunshinesvc.exe"'
+    "Rubylight's" = '"C:\Program Files\Rubylight\butterpollo-service.exe"'
+    'unnamed'     = $null
+}
+# What Windows prints for ProgramData, and for a file in a folder setup locked
+# down, unless a case gives the path other permissions.
+$script:ProgramDataSddl = 'O:SYG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;GA;;;CO)(A;OICI;0x1200a9;;;BU)(A;CI;DCLCRPCR;;;BU)'
 function Get-Acl {
     param($LiteralPath)
     $own = $script:Permissions.Keys | Where-Object { $LiteralPath -like "*$_" } | Select-Object -First 1
-    [pscustomobject]@{ Sddl = if ($own) { $script:Permissions[$own] } else { 'O:BAG:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)' } }
+    [pscustomobject]@{ Sddl = if ($own) { $script:Permissions[$own] } elseif ($LiteralPath -eq $env:ProgramData) { $script:ProgramDataSddl } else { 'O:BAG:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)' } }
 }
 function Get-PnpDevice {
     param([switch]$PresentOnly)
@@ -119,6 +135,7 @@ function sc.exe { $script:Calls.Add("sc $($args -join ' ')"); $global:LASTEXITCO
 function Invoke-WebRequest {
     param($Uri, $OutFile, $Headers)
     $script:Calls.Add("download $Uri")
+    if ($script:DuringDownload) { & $script:DuringDownload }
     $text = if ($Uri -like '*/SHA256SUMS') { $script:Sums } else { 'installer' }
     $bytes = [Text.Encoding]::UTF8.GetBytes($text)
     if ($OutFile) { [IO.File]::WriteAllBytes($OutFile, $bytes); return }
@@ -163,6 +180,7 @@ function Reset-Fakes {
     $script:Calls.Clear()
     $script:InstalledVersion = $null; $script:ApolloInstalled = $false; $script:ApolloService = $null
     $script:RubylightService = 'ApolloService'; $script:Permissions = @{}
+    $script:ServiceReads = $null; $script:DuringDownload = $null
     $script:Portable = $null; $script:Parts = $script:AllParts; $script:SetupLeaves = @()
     $script:ServiceState = 'Running'; $script:DeviceStatus = 'OK'; $script:DeviceProblem = 'CM_PROB_NONE'
     $script:InstallerExit = 0; $script:ScExit = 0
@@ -175,7 +193,7 @@ function Set-NewerInstalled {
 # Rubylight installed beside Apollo, as setup's --side-by-side leaves it.
 function Set-ApolloBeside {
     $script:InstalledVersion = '7.8.5'; $script:RubylightService = 'RubylightService'; $script:ApolloInstalled = $true
-    $script:ApolloService = [pscustomobject]@{ Name = 'ApolloService'; PathName = '"C:\Program Files\Apollo\tools\sunshinesvc.exe"'; State = 'Running' }
+    $script:ApolloService = [pscustomobject]@{ Name = 'ApolloService'; PathName = $script:Programs["Apollo's"]; State = 'Running' }
 }
 function Get-Thrown { param([scriptblock]$Block) try { & $Block | Out-Null; '(nothing thrown)' } catch { $_.Exception.Message } }
 function Count-Calls { param([string]$Pattern) @($script:Calls | Where-Object { $_ -like $Pattern }).Count }
@@ -258,27 +276,35 @@ foreach ($version in $null, '7.8.5') {
 # settings (prepare_profile in rust/setup/src/install/profile.rs), so the step
 # must fail before it changes anything. In every other case setup keeps the
 # profile and must run. Users' own files in nucleus-user do not count.
+# The rule for the record of drivers left out: the step deletes it, with its
+# administrator rights, only where nobody else owns or can replace a folder on
+# the way. Elsewhere it stays, and the step names the driver setup then leaves
+# out.
 $users = Join-Path $env:ProgramData 'Butterpollo' 'nucleus-user' 'S-1-5-21-1'
 New-Item -ItemType Directory -Path $users -Force | Out-Null
 $state = Join-Path $script:ProfileFolder 'sunshine_state.json'
 $installer = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 $sddls = @(
-    @{ Kept = $true; Sddl = 'O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)' }
-    @{ Kept = $true; Sddl = "O:${installer}G:${installer}D:PAI(D;;FA;;;BG)(A;CIIO;GA;;;$installer)(A;OICIIO;GA;;;CO)(A;OICIIO;GXGR;;;BU)" }
-    @{ Kept = $false; Sddl = 'O:BAG:SYD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIIOID;GA;;;CO)(A;OICIID;0x1200a9;;;BU)(A;CIID;DCLCRPCR;;;BU)' }
-    @{ Kept = $false; Sddl = 'O:S-1-5-21-1004336348-1177238915-682003330-1001G:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)' }
-    @{ Kept = $false; Sddl = 'O:BAG:SYD:NO_ACCESS_CONTROL' }
+    @{ Kept = $true; Fixed = $true; Sddl = 'O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)' }
+    @{ Kept = $true; Fixed = $true; Sddl = "O:${installer}G:${installer}D:PAI(D;;FA;;;BG)(A;CIIO;GA;;;$installer)(A;OICIIO;GA;;;CO)(A;OICIIO;GXGR;;;BU)" }
+    @{ Kept = $false; Fixed = $true; Sddl = 'O:BAG:SYD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIIOID;GA;;;CO)(A;OICIID;0x1200a9;;;BU)(A;CIID;DCLCRPCR;;;BU)' }
+    @{ Kept = $false; Fixed = $false; Sddl = 'O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;AU)' }
+    @{ Kept = $false; Fixed = $false; Sddl = 'O:S-1-5-21-1004336348-1177238915-682003330-1001G:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)' }
+    @{ Kept = $false; Fixed = $false; Sddl = 'O:BAG:SYD:NO_ACCESS_CONTROL' }
 )
+function Get-RecordStays { param([string]$Folder) "setup finished with no virtual display driver; the deploy did not touch the record of drivers left out earlier, because $Folder was a link or open to others before setup ran; deploy again, and if this repeats, correct that folder" }
 $cases = 0; $broken = @()
 foreach ($service in 'none', 'ApolloService', 'RubylightService', "Apollo's own") {
-    foreach ($path in (Split-Path $script:ProfileFolder), $script:ProfileFolder, $state, $users) {
+    foreach ($path in $env:ProgramData, (Split-Path $script:ProfileFolder), $script:ProfileFolder, $state, $users) {
         foreach ($permission in $sddls) {
             Reset-Fakes; if ($service -eq "Apollo's own") { Set-ApolloBeside } else { $script:InstalledVersion = '7.8.5' }
             if ($service -like '*Service') { $script:RubylightService = $service; $script:Parts = $script:AllParts[0, 2, 3] } else { $script:Parts = $script:AllParts[1..3] }
             $script:Permissions = @{ $path = $permission.Sddl }
             '{"declined":true}' | Set-Content $script:DriverRecord
-            $moves = $service -notlike '*Service' -and $path -ne $users -and -not $permission.Kept
-            $want = if ($moves) { "setup would move Rubylight's settings and paired devices aside, because someone other than Administrators and SYSTEM owns or can change $path; let only those two change $(Split-Path $script:ProfileFolder) and deploy again, 0 setups, record True" } else { 'Installed, 1 setups, record False' }
+            $moves = $service -notlike '*Service' -and $path -notin $env:ProgramData, $users -and -not $permission.Kept
+            # Fixed: others may add to the folder at most, as they may to ProgramData.
+            $stays = ($path -eq $env:ProgramData -and -not $permission.Fixed) -or ($path -in (Split-Path $script:ProfileFolder), $script:ProfileFolder -and -not $permission.Kept)
+            $want = if ($moves) { "setup would move Rubylight's settings and paired devices aside, because someone other than Administrators and SYSTEM owns or can change $path; let only those two change $(Split-Path $script:ProfileFolder) and deploy again, 0 setups, record True" } elseif ($stays) { "$(Get-RecordStays $path), 1 setups, record True" } else { 'Installed, 1 setups, record False' }
             $answer = try { Install-Rubylight } catch { $_.Exception.Message }
             $got = "$answer, $(Count-Calls 'start*') setups, record $(Test-Path $script:DriverRecord)"
             if ($got -ne $want) { $broken += "service $service, $path as $($permission.Sddl): wanted $want; got $got" }
@@ -286,8 +312,8 @@ foreach ($service in 'none', 'ApolloService', 'RubylightService', "Apollo's own"
         }
     }
 }
-Assert-Equal '' "$($broken | Select-Object -First 1)" "a profile setup would move aside stops the step, and no other does, in each of $cases cases"
-Assert-Equal 80 $cases 'and every service, place and set of permissions was tried'
+Assert-Equal '' "$($broken | Select-Object -First 1)" "a profile setup would move aside stops the step, and the record goes only where nobody else can lead the way, in each of $cases cases"
+Assert-Equal 120 $cases 'and every service, place and set of permissions was tried'
 
 $elsewhere = New-Item -ItemType Directory -Path (Join-Path $env:TEMP 'elsewhere')
 Move-Item $script:ProfileFolder (Join-Path $env:TEMP 'kept')
@@ -298,6 +324,28 @@ Assert-Equal "$script:ProfileFolder is a link, which setup refuses; put the real
 Assert-Equal $true (Test-Path (Join-Path $elsewhere 'driver-repair.json')) 'and nothing is deleted there'
 Remove-Item $script:ProfileFolder
 Move-Item (Join-Path $env:TEMP 'kept') $script:ProfileFolder
+
+$real = $env:ProgramData
+$env:ProgramData = Join-Path $env:TEMP 'ProgramDataLink'
+New-Item -ItemType SymbolicLink -Path $env:ProgramData -Target $real | Out-Null
+'{"declined":true}' | Set-Content $script:DriverRecord
+Reset-Fakes; $script:InstalledVersion = '7.8.5'; $script:Parts = $script:AllParts[0, 2, 3]
+Assert-Equal (Get-RecordStays $env:ProgramData) (Get-Thrown { Install-Rubylight }) 'a ProgramData that leads somewhere else fails the step'
+Assert-Equal $true (Test-Path $script:DriverRecord) 'and nothing is deleted there'
+Remove-Item $env:ProgramData
+$env:ProgramData = $real
+
+Move-Item (Split-Path $script:ProfileFolder) (Join-Path $env:TEMP 'kept')
+Reset-Fakes
+$script:DuringDownload = {
+    New-Item -ItemType Directory -Path $script:ProfileFolder -Force | Out-Null
+    '{"declined":true}' | Set-Content $script:DriverRecord
+    $script:Permissions = @{ 'Butterpollo' = 'O:S-1-5-21-1004336348-1177238915-682003330-1001G:SYD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)' }
+}
+Assert-Equal "setup would move Rubylight's settings and paired devices aside, because someone other than Administrators and SYSTEM owns or can change $(Split-Path $script:ProfileFolder); let only those two change $(Split-Path $script:ProfileFolder) and deploy again" (Get-Thrown { Install-Rubylight }) "someone else's profile that appears during the download fails the step"
+Assert-Equal $true (Test-Path $script:DriverRecord) 'and nothing is deleted there'
+Remove-Item -Recurse (Split-Path $script:ProfileFolder)
+Move-Item (Join-Path $env:TEMP 'kept') (Split-Path $script:ProfileFolder)
 
 # The rule, tried over every case: after the step, either the service and all
 # three drivers are there, or the step failed naming exactly the parts that are
@@ -357,6 +405,32 @@ Assert-Equal 0 (Count-Calls 'stop*') 'and not even stopped'
 Reset-Fakes; Set-ApolloBeside; $script:ApolloInstalled = $false
 Assert-Equal 'Removed' (Remove-Apollo) "Apollo's leftover service is Removed"
 Assert-Equal 'stop-service ApolloService|sc delete ApolloService' ($script:Calls -join '|') 'it is stopped, then deleted'
+
+# The rule, tried over every case: a service is deleted, by the step or by
+# Apollo's uninstaller, only when Windows names its program and that is not
+# Rubylight's. Each case is what the reads before and after that uninstaller say,
+# with Apollo installed or not.
+$cases = 0; $broken = @()
+foreach ($installed in $true, $false) {
+    foreach ($before in 'none', "Apollo's", "Rubylight's", 'unnamed', 'fails') {
+        foreach ($after in 'none', "Apollo's", "Rubylight's", 'unnamed', 'fails') {
+            Reset-Fakes; $script:InstalledVersion = '7.8.5'; $script:RubylightService = 'RubylightService'; $script:ApolloInstalled = $installed
+            $script:ServiceReads = [Collections.Generic.Queue[string]]::new([string[]]($before, $after))
+            $goesOn = $before -in 'none', "Apollo's"
+            $want = @(
+                if ($goesOn -and $installed) { 'winget-uninstall ClassicOldSong.Apollo' }
+                if ($goesOn -and $after -eq "Apollo's") { 'stop-service ApolloService'; 'sc delete ApolloService' }
+                if ($before -in 'unnamed', 'fails' -or ($before -eq "Rubylight's" -and $installed) -or ($goesOn -and $after -in 'unnamed', 'fails')) { 'failed' }
+            ) -join '|'
+            $failed = (Get-Thrown { Remove-Apollo }) -ne '(nothing thrown)'
+            $got = @($script:Calls; if ($failed) { 'failed' }) -join '|'
+            if ($got -ne $want) { $broken += "Apollo installed $installed, service $before then ${after}: wanted $want; got $got" }
+            $cases++
+        }
+    }
+}
+Assert-Equal '' "$($broken | Select-Object -First 1)" "no service but one known not to be Rubylight's is deleted, in each of $cases cases"
+Assert-Equal 50 $cases 'and every pair of reads was tried'
 
 # --- both steps, as the deploy runs them -----------------------------------
 $MachinePackages = @(); $UnwantedPackages = @()

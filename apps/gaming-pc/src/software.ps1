@@ -560,6 +560,26 @@ function Get-RubylightMissingPart {
     if ($devices.HardwareID -notcontains 'ROOT\USBIP_WIN2\UDE') { 'USB/IP audio and haptics driver' }
 }
 
+function Test-AdministratorsOnly {
+    <#
+    .SYNOPSIS
+        Whether nobody but Administrators, SYSTEM and TrustedInstaller owns or
+        can change a file or folder.
+    .PARAMETER OthersMay
+        The rights anyone else may have, as SDDL writes them. Reading by default.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+
+        [string]$OthersMay = 'FR|FX|GR|GX|0x1200a9'
+    )
+
+    # An entry this does not recognize counts as one that lets others change it.
+    $trusted = 'BA|SY|S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    return (Get-Acl -LiteralPath $Path).Sddl -match "^O:($trusted)(G:[^:]+)?D:[A-Z]*(\(D;[^()]*\)|\(A;[^()]*;($trusted|CO|OW)\)|\(A;[^;()]*;($OthersMay)+;;;[^()]*\))*$"
+}
+
 function Assert-RubylightProfileKept {
     <#
     .SYNOPSIS
@@ -580,11 +600,6 @@ function Assert-RubylightProfileKept {
         $_.Name -in 'ApolloService', 'RubylightService' -and "$($_.PathName)".Trim('"') -like '*\butterpollo-service.exe'
     }
 
-    # In SDDL: a trusted owner, and no entry that lets anyone else do more than
-    # read. An entry this does not recognize counts as one that does.
-    $trusted = 'BA|SY|S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
-    $onlyTrusted = "^O:($trusted)(G:[^:]+)?D:[A-Z]*(\(D;[^()]*\)|\(A;[^()]*;($trusted|CO|OW)\)|\(A;[^;()]*;(FR|FX|GR|GX|0x1200a9)+;;;[^()]*\))*$"
-
     # Each folder is checked before it is listed, so a link is never followed.
     $pending = [Collections.Generic.Queue[IO.FileSystemInfo]]::new()
     $pending.Enqueue((Get-Item -LiteralPath $root -Force))
@@ -593,13 +608,41 @@ function Assert-RubylightProfileKept {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "$($item.FullName) is a link, which setup refuses; put the real folder or file there and deploy again"
         }
-        if (-not $service -and (Get-Acl -LiteralPath $item.FullName).Sddl -notmatch $onlyTrusted) {
+        if (-not $service -and -not (Test-AdministratorsOnly -Path $item.FullName)) {
             throw "setup would move Rubylight's settings and paired devices aside, because someone other than Administrators and SYSTEM owns or can change $($item.FullName); let only those two change $root and deploy again"
         }
         if ($item.PSIsContainer -and $item.FullName -ne (Join-Path $root 'nucleus-user')) {
             Get-ChildItem -LiteralPath $item.FullName -Force | ForEach-Object { $pending.Enqueue($_) }
         }
     }
+}
+
+function Remove-RubylightDriverRecord {
+    <#
+    .SYNOPSIS
+        Deletes setup's record of the drivers an earlier install left out, so
+        that setup selects them again.
+    .DESCRIPTION
+        This runs elevated, so it deletes only where nobody else can lead the path
+        somewhere else: no folder on the way is a link, and only Administrators,
+        SYSTEM and TrustedInstaller own or can change it. Windows lets everyone
+        add to ProgramData, which does not let them replace a folder in it. The
+        root of the drive is not checked, because whoever owns it can already
+        replace the programs in Program Files.
+    .OUTPUTS
+        The folder that is a link or that others can change, when the record had
+        to stay.
+    #>
+    $config = Join-Path $env:ProgramData 'Butterpollo' 'config'
+    $record = Join-Path $config 'driver-repair.json'
+    if (-not (Test-Path -LiteralPath $record)) { return }
+
+    foreach ($folder in $env:ProgramData, (Split-Path $config), $config) {
+        $others = if ($folder -eq $env:ProgramData) { @{ OthersMay = 'FR|FX|GR|GX|0x1200a9|DC|LC|RP|CR' } } else { @{} }
+        $link = (Get-Item -LiteralPath $folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint
+        if ($link -or -not (Test-AdministratorsOnly -Path $folder @others)) { return $folder }
+    }
+    Remove-Item -LiteralPath $record -Force
 }
 
 function Install-Rubylight {
@@ -621,8 +664,8 @@ function Install-Rubylight {
         `--usbip-driver` selects the one driver setup leaves out by default. The
         virtual display and gamepad drivers have no option that selects them:
         they are on unless an earlier install left them out, which setup keeps in
-        driver-repair.json. Removing that record selects them again. It holds no
-        settings or paired devices.
+        driver-repair.json. Remove-RubylightDriverRecord removes that record. It
+        holds no settings or paired devices.
     .OUTPUTS
         'Present' when the pinned version or later is installed with every part,
         'Installed' otherwise. Throws when a part is still missing after setup.
@@ -657,8 +700,6 @@ function Install-Rubylight {
         Write-Log "  Rubylight: not installed; installing $($script:RubylightVersion)..."
     }
 
-    Assert-RubylightProfileKept
-
     $name = "rubylight-setup-$version.exe"
     $downloadDir = Join-Path $env:TEMP 'gaming-pc-software'
     New-Item -ItemType Directory -Path $downloadDir -Force | Out-Null
@@ -684,7 +725,9 @@ function Install-Rubylight {
             throw "$name has SHA256 $actual, expected $expected"
         }
 
-        Remove-Item "$env:ProgramData\Butterpollo\config\driver-repair.json" -Force -ErrorAction SilentlyContinue
+        # Not before the download, which leaves time for the folder to change.
+        Assert-RubylightProfileKept
+        $open = Remove-RubylightDriverRecord
         $process = Start-Process -FilePath $installer -ArgumentList '--quiet', '--usbip-driver' -Wait -PassThru
         if ($process.ExitCode -notin @(0, 3010)) {
             $ended = "the installer exited with code $($process.ExitCode)"
@@ -702,12 +745,26 @@ function Install-Rubylight {
 
     $missing = @(Get-RubylightMissingPart)
     if ($missing.Count -gt 0) {
-        $next = if ($process.ExitCode -eq 3010) { 'restart the PC and deploy again' } else { "see the newest butterpollo-setup-*.log in $env:TEMP" }
+        $next = if ($open) { "the deploy did not touch the record of drivers left out earlier, because $open was a link or open to others before setup ran; deploy again, and if this repeats, correct that folder" } elseif ($process.ExitCode -eq 3010) { 'restart the PC and deploy again' } else { "see the newest butterpollo-setup-*.log in $env:TEMP" }
         throw "setup finished with no $($missing -join ', '); $next"
     }
 
     Write-Log "  Rubylight: installed $version with its service and every driver"
     return 'Installed'
+}
+
+function Get-ApolloService {
+    <#
+    .SYNOPSIS
+        The Windows service called ApolloService, if there is one. Throws when
+        Windows does not say which program it runs, because that alone tells
+        Apollo's service from Rubylight's.
+    #>
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='ApolloService'" -ErrorAction Stop
+    if ($service -and -not $service.PathName) {
+        throw 'Windows does not say which program ApolloService runs, so that service is left in place'
+    }
+    return $service
 }
 
 function Remove-Apollo {
@@ -734,8 +791,9 @@ function Remove-Apollo {
         throw "Rubylight has no $($missing -join ', '), so Apollo is left in place"
     }
 
-    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='ApolloService'" -ErrorAction SilentlyContinue
-    if ($service.PathName -match 'butterpollo(-service)?\.exe') {
+    $rubylights = 'butterpollo(-service)?\.exe'
+    $service = Get-ApolloService
+    if ($service.PathName -match $rubylights) {
         if (Test-WingetPackageInstalled -Id 'ClassicOldSong.Apollo') {
             throw "Apollo is still installed, and its uninstaller would delete Rubylight's service; uninstall Apollo in Windows Settings, then deploy again to put the service back"
         }
@@ -749,8 +807,8 @@ function Remove-Apollo {
         $removed = $true
     }
 
-    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='ApolloService'" -ErrorAction SilentlyContinue
-    if ($service) {
+    $service = Get-ApolloService
+    if ($service -and $service.PathName -notmatch $rubylights) {
         Write-Log "  Apollo: removing its leftover ApolloService ($($service.PathName))"
         if ($service.State -ne 'Stopped') {
             Stop-Service -Name 'ApolloService' -Force -ErrorAction SilentlyContinue

@@ -233,7 +233,10 @@ service is usually named `ApolloService` too, and Apollo's uninstaller deletes t
 service of that name. While that service runs `butterpollo-service.exe`, the step
 deletes nothing. If Apollo is still installed then, the step fails: uninstall
 Apollo in Windows Settings, then re-run the deploy to put Rubylight's service
-back. Both steps are no-ops on a PC that is already switched over.
+back. The step reads the service again after Apollo's uninstaller, before it
+deletes a leftover one. When Windows does not say which program the service runs,
+the step fails and leaves the service in place. Both steps are no-ops on a PC that
+is already switched over.
 
 VS Code (and its Insiders edition) is kept absent whichever way it got there,
 trying each method in turn and only moving on if the one before left something
@@ -292,21 +295,28 @@ Five of those rows are not plain winget, and each for its own reason:
 
   Setup keeps the "left out" choice in
   `%ProgramData%\Butterpollo\config\driver-repair.json` and has no option that
-  reverses it, so the deploy removes that file before it runs setup. The file
-  holds no settings or paired devices. When a part is missing, the deploy runs the
-  setup program of the installed version again. Setup exits 0 even when a driver
-  fails to install, so the deploy checks the parts again afterwards and fails with
-  the name of each one that is still missing. When setup ends with an error, the
-  deploy reports its exit code and the missing parts together.
+  reverses it without opening a window, so the deploy removes that file before it
+  runs setup. The file holds no settings or paired devices. The deploy removes it
+  only when no folder on the way is a link and only Administrators and SYSTEM can
+  replace one. Otherwise the file stays, setup leaves the same drivers out, and the
+  step fails with the names of the driver and the folder. Setup repairs its own
+  folder while Rubylight's service is registered, so re-running the deploy is
+  usually enough.
+
+  When a part is missing, the deploy runs the setup program of the installed
+  version again. Setup exits 0 even when a driver fails to install, so the deploy
+  checks the parts again afterwards and fails with the name of each one that is
+  still missing. When setup ends with an error, the deploy reports its exit code
+  and the missing parts together.
 
   Setup treats the `%ProgramData%\Butterpollo` profile as its own only while
   Rubylight's service is registered. Without the service, it keeps the settings and
   paired devices only if nobody but Administrators and SYSTEM owns or can change
   that folder. Otherwise it renames the folder to `Butterpollo.untrusted-<number>`
-  and starts with new settings. The deploy checks this first and fails with the
-  path that is in the way, before it changes anything. Fix the owner and the
-  permissions of that path, then re-run the deploy. It also fails when part of the
-  profile is a link, which setup refuses. `nucleus-user` in that folder holds
+  and starts with new settings. The deploy checks this after the download, right
+  before it runs setup, and fails with the path that is in the way. Fix the owner
+  and the permissions of that path, then re-run the deploy. It also fails when part
+  of the profile is a link, which setup refuses. `nucleus-user` in that folder holds
   users' own files and is not checked.
 
   If a portable copy is running, the step fails and names its path, because setup
