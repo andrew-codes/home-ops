@@ -73,6 +73,7 @@
       {%- set schedule = truenas_cloudsync_defaults.schedule | combine(task.schedule) -%}
       {%- set pbs = task.path is regex(truenas_cloudsync_pbs_path_regex) -%}
       {%- set snapshot = false if pbs else want.snapshot -%}
+      {%- set bucket = want.bucket | default(truenas_cloudsync_bucket) -%}
       {%- set by_description = existing | selectattr('description', 'equalto', task.description) | list -%}
       {%- set by_path = existing | selectattr('path', 'equalto', task.path) | list -%}
       {%- if truenas_cloudsync_tasks | selectattr('description', 'equalto', task.description) | list | length > 1 -%}
@@ -110,7 +111,7 @@
       {%- if current.credentials.id | default(none) != truenas_cloudsync_credential_id | int -%}
       {%- set fields.update = fields.update | combine({'credentials': truenas_cloudsync_credential_id | int}) -%}
       {%- endif -%}
-      {%- set wanted_attributes = {'bucket': truenas_cloudsync_bucket} -%}
+      {%- set wanted_attributes = {'bucket': bucket} -%}
       {%- if want.folder is not none -%}
       {%- set wanted_attributes = wanted_attributes | combine({'folder': want.folder}) -%}
       {%- endif -%}
@@ -127,7 +128,7 @@
             'description': task.description,
             'path': task.path,
             'credentials': truenas_cloudsync_credential_id | int,
-            'attributes': {'bucket': truenas_cloudsync_bucket, 'folder': want.folder},
+            'attributes': {'bucket': bucket, 'folder': want.folder},
             'schedule': schedule,
             'direction': want.direction,
             'transfer_mode': want.transfer_mode,

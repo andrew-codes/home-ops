@@ -30,8 +30,8 @@ truenas_cloudsync_credential_name: Backblaze B2
 truenas_b2_key_id: "{{ lookup('env', 'TRUENAS_B2_KEY_ID') }}"
 truenas_b2_key: "{{ lookup('env', 'TRUENAS_B2_KEY') }}"
 
-# B2 bucket of every task. scripts/deploy.ts overrides it with truenas/b2-bucket
-# from 1Password when that is set.
+# B2 bucket of every task without a bucket of its own. scripts/deploy.ts
+# overrides it with truenas/b2-bucket from 1Password when that is set.
 truenas_cloudsync_bucket: smith-simms-family-truenas
 
 # A source path counts as a PBS dataset, and is never given a snapshot, when it
@@ -153,6 +153,9 @@ truenas_cloudsync_tasks:
   - description: "Backblaze B2 - /mnt/tank/backups/license-db"
     path: /mnt/tank/backups/license-db
     folder: license-db
+    # Pinned, so that truenas/b2-bucket cannot move these copies away from the
+    # bucket the off-site check reads.
+    bucket: smith-simms-family-truenas
     # The folders a killed job leaves half written.
     exclude: ["/.*.partial/**"]
     schedule: { minute: "0", hour: "6" }

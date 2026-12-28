@@ -235,6 +235,39 @@ describe("cloud sync convergence", () => {
     expect(result.output).not.toContain("fake-account-id")
   })
 
+  // Intent (the license backup's off-site check reads one bucket): a bucket set
+  // for the other tasks does not move the license backup's copies.
+  it.each([
+    { license: "exists", creates: [] },
+    { license: "is missing", creates: ["smith-simms-family-truenas"] },
+  ])(
+    "moves the other tasks, not the license backup's, to another bucket when its task $license",
+    ({ license, creates }) => {
+      const live = converged().filter(
+        (task) =>
+          license === "exists" || task.path !== "/mnt/tank/backups/license-db",
+      )
+      const result = runPlay({
+        tasks: "cloudsync",
+        live,
+        vars: { truenas_cloudsync_bucket: "another-bucket" },
+      })
+
+      expect(result.status).toBe(0)
+      const bucketsOf = (method: string) =>
+        writes(result.calls)
+          .filter((call) => call.startsWith(method))
+          .map(
+            (call) =>
+              (payload(call).attributes as Record<string, unknown>).bucket,
+          )
+      expect(bucketsOf("cloudsync.update")).toEqual(
+        Array(5).fill("another-bucket"),
+      )
+      expect(bucketsOf("cloudsync.create")).toEqual(creates)
+    },
+  )
+
   // each managed field of the mba-13 task, drifted on the host: exactly one
   // update that carries only that field
   const drift: [string, (task: Task) => void, Record<string, unknown>][] = [
@@ -846,22 +879,6 @@ describe("license database backup on TrueNAS", () => {
 
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("filters or encryption of its own")
-    expect(writes(result.calls)).toEqual([])
-  })
-
-  it("writes nothing when the tasks go to a bucket the check does not read", () => {
-    const result = runPlay({
-      tasks: "license-backup",
-      live: others(),
-      vars: {
-        observability_host: node,
-        truenas_license_backup_apply: true,
-        truenas_cloudsync_bucket: "another-bucket",
-      },
-    })
-
-    expect(result.status).not.toBe(0)
-    expect(result.output).toContain("but the Backblaze check reads")
     expect(writes(result.calls)).toEqual([])
   })
 

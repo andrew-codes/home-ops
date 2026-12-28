@@ -49,14 +49,6 @@
       ansible.builtin.assert:
         that: truenas_cloudsync_tasks | length == 1
 
-    # truenas/b2-bucket can move every sync task, and the Backblaze check would then read a bucket nothing fills.
-    - name: Require the bucket the Backblaze check reads
-      ansible.builtin.assert:
-        that: truenas_cloudsync_bucket == truenas_license_backup_bucket
-        fail_msg: >-
-          The sync task would upload to the bucket {{ truenas_cloudsync_bucket }}, but the Backblaze check reads
-          {{ truenas_license_backup_bucket }}. Nothing was changed.
-
     - name: What would change (nothing is written)
       check_mode: true
       vars:

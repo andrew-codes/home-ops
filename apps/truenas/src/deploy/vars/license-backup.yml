@@ -9,6 +9,3 @@ truenas_license_backup_path: "/mnt/{{ truenas_license_backup_dataset }}"
 # vars/home-assistant-config.yml.
 truenas_license_backup_nfs_hosts:
   - "{{ observability_host }}"
-# The bucket the Backblaze check reads (OFFSITE_BUCKET in
-# deployments/production/license-db-backup/backup.mjs).
-truenas_license_backup_bucket: smith-simms-family-truenas

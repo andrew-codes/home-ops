@@ -28,11 +28,6 @@ const run = async (
   const truenasIp = await configurationApi.get("truenas/ip")
   const truenasUsername = await configurationApi.get("truenas/username")
   const observabilityHost = await configurationApi.get("k8s/ip")
-  // The bucket truenas:deploy would use; without the field, the vars file's.
-  const bucket = await configurationApi
-    .get("truenas/b2-bucket")
-    .catch(() => undefined)
-
   const playbook = path.join(
     __dirname,
     "..",
@@ -44,7 +39,6 @@ const run = async (
     ansible_user: truenasUsername,
     observability_host: observabilityHost,
     truenas_license_backup_apply: mode === "apply",
-    ...(bucket ? { truenas_cloudsync_bucket: bucket } : {}),
   })
 }
 

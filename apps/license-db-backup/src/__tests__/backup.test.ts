@@ -604,7 +604,9 @@ const nasVars = (name: string) =>
   )
 const PREFIX = `${/path: \/mnt\/tank\/backups\/license-db\n\s+folder: (\S+)/.exec(nasVars("cloudsync"))![1]}/`
 
-const BUCKET = /truenas_cloudsync_bucket: (\S+)/.exec(nasVars("cloudsync"))![1]
+const BUCKET = /folder: license-db\n(?:\s+#.*\n)*\s+bucket: (\S+)/.exec(
+  nasVars("cloudsync"),
+)![1]
 
 type Bucket = {
   name?: string
