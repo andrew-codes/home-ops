@@ -1,4 +1,5 @@
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
+import { holdPort } from "@ha/configure-jest/src/hold-port"
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
 import net from "node:net"
@@ -13,15 +14,6 @@ const SSHD = "/usr/sbin/sshd"
 const available =
   spawnSync(SSHD, ["-V"]).error === undefined &&
   spawnSync("ssh-keygen", ["-?"]).error === undefined
-
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = net.createServer()
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as net.AddressInfo
-      server.close(() => resolve(port))
-    })
-  })
 
 const answers = (port: number): Promise<boolean> =>
   new Promise((resolve) => {
@@ -46,7 +38,7 @@ const answers = (port: number): Promise<boolean> =>
         ...["-f", path.join(dir, name)],
       ])
     }
-    port = await freePort()
+    port = await holdPort()
     const config = path.join(dir, "sshd")
     fs.writeFileSync(
       config,

@@ -1,3 +1,4 @@
+import { holdPort } from "@ha/configure-jest/src/hold-port"
 import {
   ChildProcess,
   execFileSync,
@@ -20,15 +21,6 @@ const SSHD = "/usr/sbin/sshd"
 
 /** Whether this computer has the sshd the lab runs. */
 const sshdAvailable = spawnSync(SSHD, ["-V"]).error === undefined
-
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = net.createServer()
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as net.AddressInfo
-      server.close(() => resolve(port))
-    })
-  })
 
 /**
  * A real sshd on a free local port, standing in for the Mac, whose host keys a test picks; it
@@ -61,7 +53,7 @@ const sshLab = async (dir: string, processes: ChildProcess[]) => {
     path.join(dir, "auth"),
     readFileSync(path.join(dir, "operator.pub")),
   )
-  const port = await freePort()
+  const port = await holdPort()
   let daemon: ChildProcess | undefined
   const startDaemon = async (...hostKeys: string[]) => {
     if (daemon) {

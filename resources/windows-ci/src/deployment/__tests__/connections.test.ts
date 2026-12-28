@@ -8,6 +8,7 @@ import { runPlaybook } from "@ha/ansible"
 import { isInstalled, needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { holdPort } from "@ha/configure-jest/src/hold-port"
 import { logger } from "@ha/logger"
 import {
   ChildProcess,
@@ -15,7 +16,6 @@ import {
   spawn,
   spawnSync,
 } from "node:child_process"
-import { once } from "node:events"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -50,29 +50,6 @@ const values: Record<string, string> = {
 const configurationApi = {
   get: async (name: string) => values[name],
 } as unknown as ConfigurationApi<Configuration>
-
-const holding: Array<() => void> = []
-afterEach(() => holding.splice(0).forEach((release) => release()))
-
-/**
- * A port that the system gives to no other program until the test ends, also while the
- * sshd on it is stopped: the near end of a connection, which refuses connections. sshd can
- * listen on it all the same, because both set SO_REUSEADDR: sshd by itself, and node for a
- * connection that names its `localAddress`.
- */
-const holdPort = async (): Promise<number> => {
-  const peer = net.createServer()
-  holding.push(() => peer.close())
-  await once(peer.listen(0, "127.0.0.1"), "listening")
-  const near = net.connect({
-    port: (peer.address() as net.AddressInfo).port,
-    host: "127.0.0.1",
-    localAddress: "127.0.0.1",
-  })
-  holding.push(() => near.destroy())
-  await once(near, "connect")
-  return near.localPort!
-}
 
 type Vars = Record<string, unknown>
 
