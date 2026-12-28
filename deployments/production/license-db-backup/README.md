@@ -29,7 +29,7 @@ while removing an old one: the job fails and the new copy stays. No run is retri
 requests to the database while it runs.
 
 The CronJob `license-db-backup-check` runs `backup.mjs check` every hour. It mounts the share read-only, holds no
-token and no key, and fails unless the newest folder is from the last nightly run and its two files match
+token and no key, and fails unless the newest folder is dated between the last nightly run and now, and its two files match
 `SHA256SUMS`. A run is due two hours after its 08:00 UTC schedule, so a night without a copy, or a copy removed later,
 fails the check even while the night before's is still on the share.
 
@@ -49,7 +49,7 @@ and `LicenseDatabaseCopyCheckMissing` judge the copy on the share, see
 The license service does not move to D1 until both of these have been seen:
 
 1. A scheduled run of `license-db-backup` that succeeded in the cluster, and a `license-db-backup-check` that passed
-   after it.
+   after 10:00 UTC the same day. Before 10:00 the check still accepts the copy of the night before.
 2. That run's `schema.sql.enc`, `data.sql.enc` and `SHA256SUMS` in the private Backblaze bucket after the cloud
    sync, and the two files opened with the key from 1Password and loaded as under Restore.
 

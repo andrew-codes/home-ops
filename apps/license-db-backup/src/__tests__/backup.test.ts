@@ -523,7 +523,19 @@ test.each([
     name: "the due copy missing, with one taken by hand the evening before still under a day old",
     nights: [BY_HAND_MONDAY_EVENING, TUESDAY],
     damage: (folder: string) => fs.rmSync(folder, { recursive: true }),
-    says: "is older than the run due 2026-12-29T08:00:00.000Z",
+    says: "is not dated between the run due 2026-12-29T08:00:00.000Z and now",
+  },
+  {
+    name: "a copy dated in the future beside last night's",
+    nights: [TUESDAY, scheduled("2026-12-30")],
+    damage: () => {},
+    says: "is not dated between the run due",
+  },
+  {
+    name: "a copy whose name is no date beside last night's",
+    nights: [TUESDAY, "99999999T999999Z"],
+    damage: () => {},
+    says: "is not dated between the run due",
   },
   {
     name: "a newest copy that lost its data file",

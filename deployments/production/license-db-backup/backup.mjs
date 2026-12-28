@@ -357,9 +357,10 @@ const check = async () => {
     newest.replace(/^(....)(..)(..)T(..)(..)(..)Z$/, "$1-$2-$3T$4:$5:$6Z"),
   )
   const due = lastDueRun()
-  if (taken < due) {
+  // Stated as what passes, so a name that is no date, and reads as NaN, fails.
+  if (!(taken >= due && taken <= Date.now())) {
     throw new Error(
-      `The newest copy, ${newest}, is older than the run due ${new Date(due).toISOString()}`,
+      `The newest copy, ${newest}, is not dated between the run due ${new Date(due).toISOString()} and now`,
     )
   }
   const folder = path.join(backupDir, newest)
