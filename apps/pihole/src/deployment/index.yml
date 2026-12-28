@@ -21,8 +21,10 @@
 #   - Every FTL setting is read first and written only when it differs. The web
 #     password is written only when the web interface does not accept it.
 #   - It does one Pi-hole at a time (serial), and starts with the next one only
-#     when this one answers DNS. So the household always has a Pi-hole that is
-#     not being changed, and a run that breaks one leaves the other alone.
+#     when an upstream answers a query through this one. So the run never changes
+#     two Pi-holes at once, and one that breaks a Pi-hole leaves the other alone.
+#     It does not look at the other one first: when that one is already down, the
+#     household has no DNS during the restarts of this one.
 #
 # Steps that can touch the running resolver (the only ones that can):
 #   - pihole-FTL --config <key> <value>: FTL restarts its resolver in process
@@ -97,9 +99,10 @@
     # comes every 30 seconds, so together they are longer than that.
     pihole_ftl_round_seconds: 2
     pihole_ftl_max_rounds: 20
-    # A name outside the house that a Pi-hole must answer before the next one
-    # starts, and how often to ask. A try that gets no answer takes 2 seconds.
-    pihole_dns_check_name: example.com
+    # A public domain with no records for made-up names, and how often to ask a
+    # Pi-hole for such a name before the next one starts. A try that gets no answer
+    # takes 2 seconds.
+    pihole_dns_check_domain: example.com
     pihole_dns_check_tries: 30
     pihole_dns_check_seconds: 2
     # FTL settings this play owns: key, the value it wants, a string or a list
@@ -168,11 +171,14 @@
     # running Pi-hole nor needs another round.
     pihole_ftl_ask_running: "{{ not ansible_check_mode and pihole_ftl_set is not changed }}"
     pihole_ftl_unsettled: >-
-      {{ not ansible_check_mode and (pihole_ftl_set is changed or pihole_ftl_unapplied | length > 0) }}
+      {{ not ansible_check_mode and (pihole_ftl_set is changed or pihole_password_wrong | bool or pihole_ftl_unapplied | length > 0) }}
     pihole_session: "{{ pihole_login.json.session.sid | default('', true) }}"
-    # Not true for an answer without a session in it, such as a used 2FA code or
-    # too many sign-ins: that says nothing about the password.
-    pihole_password_refused: "{{ pihole_login.json.session is defined and pihole_session | length == 0 }}"
+    # Pi-hole also opens a session for its app password, and only the message tells
+    # the two apart. Not true for an answer without a session object, such as a used
+    # 2FA code or too many sign-ins: that says nothing about the password.
+    pihole_password_wrong: >-
+      {{ pihole_login.json.session is defined
+        and (pihole_session | length == 0 or pihole_login.json.session.message | default('') == 'app-password correct') }}
     # Exact domains Pi-hole must never block (domainlist type 0, an exact
     # allow), each with the reason it is here. Added with INSERT OR IGNORE, like
     # the block lists.
@@ -409,7 +415,7 @@
           ansible.builtin.set_fact:
             pihole_added_allowlist: "{{ pihole_allowed.results | selectattr('stdout', 'defined') | map(attribute='stdout') | map('trim') | select('equalto', '1') | list | length > 0 }}"
             pihole_added_blocklist: "{{ pihole_adlists.results | selectattr('stdout', 'defined') | map(attribute='stdout') | map('trim') | select('equalto', '1') | list | length > 0 }}"
-            pihole_changed_ftl_setting: "{{ pihole_ftl_rounds | default(0) | int > 0 }}"
+            pihole_changed_ftl_setting: "{{ pihole_ftl_written | default(false) }}"
 
         - name: Update pihole gravity
           ansible.builtin.shell: pihole -g
@@ -437,24 +443,28 @@
             delay: "{{ pihole_settle_seconds if pihole_needs_install else 0 }}"
             timeout: 300
 
-        # Through an upstream, so not with a home name. dig prints a timeout on
-        # stdout too, so the answer counts only with an address in it. Not in check
-        # mode: a reset Pi-hole has no upstream until a run writes one.
-        - name: Check that Pi-hole answers DNS before the next one starts
+        # Only an upstream's answer counts. Pi-hole answers a known name from its
+        # cache, also when no upstream works, and a blocked one with an address. So
+        # this asks for a name nobody asked for before. It does not exist, and the
+        # upstream says so with the domain's SOA record, which an answer that
+        # Pi-hole makes itself does not have. Not in check mode: a reset Pi-hole has
+        # no upstream until a run writes one.
+        - name: Check that Pi-hole gets answers from an upstream DNS server
           ansible.builtin.command:
             argv:
               - dig
-              - +short
+              - +noall
+              - +authority
               - +time=2
               - +tries=1
               - "-p"
               - "{{ pihole_dns_port }}"
               - "@127.0.0.1"
-              - "{{ pihole_dns_check_name }}"
+              - "deploy-check-{{ 999999999999 | random }}.{{ pihole_dns_check_domain }}"
               - A
           when: not ansible_check_mode
           register: pihole_dns_answer
-          until: pihole_dns_answer.stdout | default('') is regex('^[0-9]+(\\.[0-9]+){3}$', multiline=True)
+          until: pihole_dns_answer.stdout | default('') is search('\\sIN\\s+SOA\\s')
           retries: "{{ pihole_dns_check_tries }}"
           delay: "{{ pihole_dns_check_seconds }}"
           changed_when: false

@@ -47,14 +47,18 @@ type Options = {
   dnsmasqLines?: string[]
   // the web password the host has; none when left out
   webPassword?: string
-  // the web sign-in needs a second factor, whose code was used this many times
+  // Pi-hole's app password, which signs in too
+  appPassword?: string
+  // the web sign-in needs a second factor, and Pi-hole gives a used code this
+  // many times before a new one comes
   usedCodes?: number
   // the web interface sends a request for its settings to another address
   webRedirects?: boolean
   // `pihole setpassword` exits 0 and changes nothing
   passwordDropped?: boolean
-  // no DNS query gets an answer
-  dnsSilent?: boolean
+  // Pi-hole answers DNS without an upstream: from its cache, or with the address
+  // it gives for a blocked name
+  dnsWithoutUpstream?: "cached" | "blocked"
   // extra vars of the caller
   vars?: Record<string, unknown>
 }
@@ -189,14 +193,19 @@ class Api(http.server.BaseHTTPRequestHandler):
         password = saved.read_text() if saved.exists() else None
         if logins <= options.get("ftlNotReady", 0):
             return
+        def session(status, valid, sid, message):
+            self.answer(status, {"session": {"valid": valid, "totp": "usedCodes" in options, "sid": sid, "message": message}})
         if password is None:
-            self.answer(200, {"session": {"valid": True, "totp": False, "sid": None}})
-        elif given["password"] != password:
-            self.answer(401, {"session": {"valid": False, "totp": False, "sid": None}})
-        elif "usedCodes" in options and (given.get("totp") != 123456 or logins <= options["usedCodes"]):
-            self.answer(401, {"error": {"key": "unauthorized", "message": "Reused 2FA token"}})
+            session(200, True, None, "password incorrect")
+        elif given["password"] == password:
+            if "usedCodes" in options and given.get("totp") != 222222:
+                self.answer(401, {"error": {"key": "unauthorized", "message": "Reused 2FA token"}})
+            else:
+                session(200, True, "a-session", "password correct")
+        elif given["password"] == options.get("appPassword"):
+            session(200, True, "a-session", "app-password correct")
         else:
-            self.answer(200, {"session": {"valid": True, "totp": "usedCodes" in options, "sid": "a-session"}})
+            session(401, False, None, "password incorrect")
     def do_DELETE(self):
         if self.host("api logout"):
             self.send_response(204 if self.headers["sid"] == "a-session" else 401)
@@ -260,10 +269,17 @@ const makeHost = (options: Options, number = 0): Host => {
   fs.writeFileSync(log, "")
   const webPort = webPorts[number]
   fs.writeFileSync(path.join(listenerDir, String(webPort)), dir)
-  const { ftlNotReady, ftlIgnores, usedCodes, webRedirects } = options
+  const { ftlNotReady, ftlIgnores, usedCodes, webRedirects, appPassword } =
+    options
   fs.writeFileSync(
     path.join(state, "api.json"),
-    JSON.stringify({ ftlNotReady, ftlIgnores, usedCodes, webRedirects }),
+    JSON.stringify({
+      ftlNotReady,
+      ftlIgnores,
+      usedCodes,
+      webRedirects,
+      appPassword,
+    }),
   )
   if (options.webPassword !== undefined)
     fs.writeFileSync(path.join(state, "web-password"), options.webPassword)
@@ -282,10 +298,35 @@ const makeHost = (options: Options, number = 0): Host => {
   // path travels in the environment, so no quoting of it is needed.
   write(path.join(bin, "git"), `exec "$PIHOLE_TEST_REAL_GIT" "$@"\n`)
 
+  // Debian 11, which Pi-hole supports, has Python 3.9.
+  write(
+    path.join(bin, "python3"),
+    `echo "ModuleNotFoundError: No module named 'tomllib'" >&2; exit 1\n`,
+  )
+
+  // Prints what a real Pi-hole v6.9.1 made dig print, for example.com, which a
+  // Pi-hole can know already, and for any other name in it, which has no records.
+  const digPrints = (answer: string, authority: string) =>
+    `case "$*" in *+short*) echo "${answer}" ;; *) echo "${authority}" ;; esac`
+  const noUpstream = 'echo ";; no servers could be reached"; exit 9'
+  const soa =
+    "example.com. 1800 IN SOA elliott.ns.cloudflare.com. dns.cloudflare.com. 2422151317 10000 2400 604800 1800"
+  const known = digPrints("104.20.23.154", "")
+  const digs = {
+    forwarded: { known, unknown: digPrints("", soa) },
+    cached: { known, unknown: noUpstream },
+    blocked: {
+      known: digPrints("0.0.0.0", ""),
+      unknown: digPrints("0.0.0.0", ""),
+    },
+  }[options.dnsWithoutUpstream ?? "forwarded"]
   write(
     path.join(bin, "dig"),
     `echo "dig $*" >> '${log}'
-${options.dnsSilent ? 'echo ";; no servers could be reached"; exit 9' : "echo 93.184.215.14"}
+case "$*" in
+  *" example.com A") ${digs.known} ;;
+  *) ${digs.unknown} ;;
+esac
 `,
   )
 
@@ -315,7 +356,11 @@ exit 0
   write(
     path.join(commands, "pihole-FTL"),
     `echo "pihole-FTL $*" >> '${log}'
-[ "$1" != --totp ] || echo ${options.usedCodes === undefined ? 0 : 123456}
+${
+  options.usedCodes === undefined
+    ? `[ "$1" != --totp ] || echo 0`
+    : `[ "$1" != --totp ] || if [ "$(grep -c -- --totp '${log}')" -le ${options.usedCodes} ]; then echo 111111; else echo 222222; fi`
+}
 [ "$1" = --config ] || exit 0
 key=$2
 if [ $# -ge 3 ]; then
@@ -1017,6 +1062,7 @@ describe("a Pi-hole that lost any of its settings", () => {
       ...settingsWith("right"),
     })
     expect(result.calls).toContain("pihole setpassword")
+    expect(result.calls).toContain("pihole reloaddns")
     expect(result.setupVars).toBeUndefined()
     expect(result.installerRan()).toBe(false)
   })
@@ -1046,9 +1092,11 @@ describe("a Pi-hole that lost any of its settings", () => {
   })
 
   // Pi-hole takes each code once, and answers 401 to a used one as it does to a
-  // wrong password.
+  // wrong password. The review of this deploy: the wait is no reason to write the
+  // password or to flush the DNS cache.
   it("waits for a new code when the web interface has a second factor", () => {
-    const result = runSettings({
+    const result = runPlay({
+      host: "installed",
       usedCodes: 2,
       ftlSettings: settingsWith("right"),
       webPassword: "hunter2",
@@ -1058,6 +1106,21 @@ describe("a Pi-hole that lost any of its settings", () => {
     expect(result.status).toBe(0)
     expect(result.calls).toContain("api config")
     expect(result.calls).not.toContain("pihole setpassword")
+    expect(result.calls).not.toContain("pihole reloaddns")
+  })
+
+  // The review of this deploy: an app password opens a session too, but it is not
+  // the password of the web interface.
+  it("restores the web password when the configured one is only the app password", () => {
+    const result = runSettings({
+      ftlSettings: settingsWith("right"),
+      webPassword: "correct-horse",
+      appPassword: "hunter2",
+    })
+
+    expect(result.output).toContain("failed=0")
+    expect(result.status).toBe(0)
+    expect(result.webPassword).toBe("hunter2")
   })
 
   // The review of this deploy: the requests carry the web password in clear text.
@@ -1122,7 +1185,7 @@ describe("a Pi-hole that lost any of its settings", () => {
     [
       "an old one",
       "correct-horse",
-      "after 6 rounds, the web interface does not accept the configured password (HTTP status 401).",
+      "after 6 rounds, the web interface does not accept the configured password (HTTP status 401, password incorrect).",
     ],
   ])(
     "fails when the web password is still %s after the run",
@@ -1206,16 +1269,20 @@ describe("two Pi-holes", () => {
     })
   })
 
-  it("leaves the second alone when the first does not answer DNS", () => {
-    const { status, output, hosts } = deployBoth({ dnsSilent: true })
+  // The review of this deploy: such an answer does not show that DNS works.
+  it.each(["cached", "blocked"] as const)(
+    "leaves the second alone when the first has only %s answers",
+    (dnsWithoutUpstream) => {
+      const { status, output, hosts } = deployBoth({ dnsWithoutUpstream })
 
-    expect(status).not.toBe(0)
-    expect(output).toContain(
-      'the step "Check that Pi-hole answers DNS before the next one starts" failed',
-    )
-    expect(hosts[0].settings["ntp.sync.active"]).toBe("false")
-    expect(hosts[1].calls).toEqual([])
-  })
+      expect(status).not.toBe(0)
+      expect(output).toContain(
+        'the step "Check that Pi-hole gets answers from an upstream DNS server" failed',
+      )
+      expect(hosts[0].settings["ntp.sync.active"]).toBe("false")
+      expect(hosts[1].calls).toEqual([])
+    },
+  )
 
   // A dry run is for looking: it opens no session on a Pi-hole and changes none.
   it("reads the settings files and nothing else in a dry run", () => {

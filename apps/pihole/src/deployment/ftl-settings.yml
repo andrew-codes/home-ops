@@ -11,20 +11,31 @@
 # Once the running FTL has a setting, what it writes has the setting too.
 
 # From the file: `pihole-FTL --config` prints a list as `[ a, b ]`, and a line
-# such as dhcp-option=3,192.168.1.1 has a comma of its own.
-- name: Read the custom dnsmasq lines Pi-hole has
+# such as dhcp-option=3,192.168.1.1 has a comma of its own. The file is read here
+# and parsed on the computer that runs Ansible, whose Python always has tomllib. A
+# host with Debian 11 has Python 3.9, which does not, and a Pi-hole without its
+# settings may not resolve the package mirrors.
+- name: Read pihole.toml
+  ansible.builtin.slurp:
+    src: "{{ pihole_config_dir }}/pihole.toml"
+  register: pihole_toml_file
+  no_log: true
+
+- name: Read the custom dnsmasq lines in it
   ansible.builtin.command:
     argv:
-      - python3
+      - "{{ ansible_playbook_python }}"
       - -Ic
       - |-
         import json, sys, tomllib
-        with open(sys.argv[1], "rb") as file:
-            print(json.dumps(tomllib.load(file).get("misc", {}).get("dnsmasq_lines", [])))
-      - "{{ pihole_config_dir }}/pihole.toml"
+        print(json.dumps(tomllib.load(sys.stdin.buffer).get("misc", {}).get("dnsmasq_lines", [])))
+    stdin: "{{ pihole_toml_file.content | b64decode }}"
+  delegate_to: localhost
+  become: false
   register: pihole_dnsmasq_lines
   changed_when: false
   check_mode: false
+  no_log: true
 
 - name: Read the FTL settings this play owns
   ansible.builtin.command:
@@ -106,7 +117,7 @@
   ansible.builtin.shell: pihole setpassword "$PIHOLE_PASSWORD"
   environment:
     PIHOLE_PASSWORD: "{{ pihole_password }}"
-  when: pihole_password_refused | bool
+  when: pihole_password_wrong | bool
   no_log: true
   changed_when: true
 
@@ -115,8 +126,8 @@
     msg: >-
       after {{ pihole_ftl_max_rounds }} rounds,
       {% if pihole_ftl_set is changed %}pihole.toml does not keep {{ pihole_ftl_set.results | select('changed') | map(attribute='item.item.key') | join(', ') }}
-      {%- elif pihole_password_refused | bool and pihole_login.status == 200 %}the web interface asks for no password
-      {%- elif pihole_password_refused | bool %}the web interface does not accept the configured password (HTTP status {{ pihole_login.status }})
+      {%- elif pihole_password_wrong | bool and pihole_login.status == 200 and pihole_session | length == 0 %}the web interface asks for no password
+      {%- elif pihole_password_wrong | bool %}the web interface does not accept the configured password (HTTP status {{ pihole_login.status }}, {{ pihole_login.json.session.message | default('no message') }})
       {%- elif pihole_ftl_running.status | default(0) == 200 %}the running Pi-hole does not take {{ pihole_ftl_unapplied | join(', ') }} from pihole.toml
       {%- else %}the web interface on port {{ pihole_web_port }} does not give the running settings: {{ pihole_login.json.error.message | default(pihole_ftl_running.msg | default(pihole_login.msg, true), true) }}
       {%- endif %}
@@ -129,6 +140,7 @@
 - name: Count the round
   ansible.builtin.set_fact:
     pihole_ftl_rounds: "{{ pihole_ftl_rounds | default(0) | int + 1 }}"
+    pihole_ftl_written: "{{ pihole_ftl_written | default(false) or pihole_ftl_set is changed }}"
   when: pihole_ftl_unsettled | bool
 
 - name: Give the running Pi-hole a moment
