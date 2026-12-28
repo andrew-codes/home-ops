@@ -1,0 +1,30 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: default
+resources:
+  - helm-source.yaml
+  - helm-release.yaml
+  - ingress.yaml
+# The HelmRelease mounts this ConfigMap by name (dashboardsConfigMaps), so it
+# cannot carry the content hash suffix. Grafana rescans the dashboard directory
+# on its own, so an edited dashboard is picked up without a pod restart.
+configMapGenerator:
+  - name: grafana-dashboards-custom
+    files:
+      - dashboards/alert-history.json
+      - dashboards/gaming-pc.json
+      - dashboards/hardware-health.json
+      - dashboards/infinitary-computers.json
+      - dashboards/infinitary-spend.json
+      - dashboards/kubernetes-pods.json
+      - dashboards/logs.json
+      - dashboards/pbs.json
+      - dashboards/pihole.json
+      - dashboards/pve.json
+      - dashboards/tailscale-exit-node.json
+      - dashboards/truenas.json
+      - dashboards/trivy-operator.json
+      - dashboards/velero.json
+      - dashboards/wan.json
+generatorOptions:
+  disableNameSuffixHash: true

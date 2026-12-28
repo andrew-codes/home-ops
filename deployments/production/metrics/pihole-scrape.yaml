@@ -1,0 +1,167 @@
+# Scrapes the two Pi-holes (apps/pihole). Four jobs, all labelled `pihole`
+# (pihole-1, pihole-2) so one dashboard variable and one alert label cover them:
+#
+#   pihole-exporter  the Pi-hole v6 API through the in-cluster exporter
+#                    (deployments/base/pihole-monitoring): queries per second,
+#                    blocked share, query types, upstreams, cache, top clients,
+#                    whether blocking is on.
+#   pihole-host      node_exporter on each Pi-hole's own host (apps/pihole,
+#                    src/observability): memory, disk, network. Its CPU, load and
+#                    pressure series show the hypervisor, not the Pi-hole, so
+#                    they are not used; its `up` says the host is reachable.
+#   pihole-dns       a real DNS question to each Pi-hole from the cluster, through
+#                    the blackbox exporter: `probe_success` and
+#                    `probe_duration_seconds`. This is the "is it answering" signal.
+#
+#   pihole-web-api   a request to each Pi-hole's web API (http://<ip>/api/auth) from
+#                    the cluster, through the blackbox exporter: `probe_success`.
+#                    The exporter above keeps its last values when the API stops
+#                    answering, so a failing probe is the sign they may be stale.
+#
+# The addresses are not in the repo. They come from the `pihole` and `pihole2`
+# sealed secrets (key `ip`, from 1Password pihole/ip and pihole2/ip) through the
+# PIHOLE_1_IP and PIHOLE_2_IP environment variables, and vmagent expands
+# `%{PIHOLE_1_IP}` in the scrape config. The secrets are optional: until they
+# exist vmagent keeps running every other job and the host scrape and the DNS and
+# web probe jobs drop their targets, and it picks the addresses up only when the pod
+# is recreated after the secrets exist (the variables are read at startup).
+#
+# This patch appends to the env and extraScrapeConfigs lists that
+# gaming-pc-scrape.yaml creates, so it must stay after that patch in
+# kustomization.yaml.
+- op: add
+  path: /spec/values/env/-
+  value:
+    name: PIHOLE_1_IP
+    valueFrom:
+      secretKeyRef:
+        name: pihole
+        key: ip
+        optional: true
+- op: add
+  path: /spec/values/env/-
+  value:
+    name: PIHOLE_2_IP
+    valueFrom:
+      secretKeyRef:
+        name: pihole2
+        key: ip
+        optional: true
+- op: add
+  path: /spec/values/extraScrapeConfigs/-
+  value:
+    job_name: "pihole-exporter"
+    # Each scrape makes eight API calls per Pi-hole. The exporter has its own 5s
+    # timeout per call and collects both Pi-holes in parallel.
+    scrape_interval: "30s"
+    scrape_timeout: "20s"
+    static_configs:
+      - targets:
+          - "pihole-exporter.default.svc.cluster.local:9617"
+    metric_relabel_configs:
+      # The exporter labels every series with the address it read from. Replace
+      # that with the name the logs and the dashboard use. An unset variable
+      # leaves the pattern literal, which matches nothing.
+      - source_labels: ["hostname"]
+        regex: "%{PIHOLE_1_IP}"
+        target_label: "pihole"
+        replacement: "pihole-1"
+      - source_labels: ["hostname"]
+        regex: "%{PIHOLE_2_IP}"
+        target_label: "pihole"
+        replacement: "pihole-2"
+      # The top domains are a long tail of names, one series per domain. The
+      # dashboard shows top clients and query types; the domains are in the
+      # Pi-hole's own interface and in its logs.
+      - source_labels: ["__name__"]
+        regex: "pihole_top_(queries|ads)"
+        action: "drop"
+- op: add
+  path: /spec/values/extraScrapeConfigs/-
+  value:
+    job_name: "pihole-host"
+    scrape_interval: "15s"
+    scrape_timeout: "10s"
+    static_configs:
+      - targets:
+          - "%{PIHOLE_1_IP}:9100"
+        labels:
+          pihole: "pihole-1"
+      - targets:
+          - "%{PIHOLE_2_IP}:9100"
+        labels:
+          pihole: "pihole-2"
+    relabel_configs:
+      # Without the secrets vmagent leaves the placeholder as written
+      # ("%{PIHOLE_1_IP}:9100") or the address is empty (":9100"). vmagent
+      # scrapes ":9100" as http://:9100/metrics, which fails and pages as
+      # PiholeHostDown. Keeping only an address made of digits and dots drops
+      # both. It does not check that the address is a valid IPv4 address.
+      - source_labels: ["__address__"]
+        regex: "[0-9.]+:9100"
+        action: "keep"
+- op: add
+  path: /spec/values/extraScrapeConfigs/-
+  value:
+    job_name: "pihole-dns"
+    scrape_interval: "15s"
+    scrape_timeout: "10s"
+    metrics_path: "/probe"
+    params:
+      module: ["dns_udp"]
+    static_configs:
+      - targets:
+          - "%{PIHOLE_1_IP}:53"
+        labels:
+          pihole: "pihole-1"
+      - targets:
+          - "%{PIHOLE_2_IP}:53"
+        labels:
+          pihole: "pihole-2"
+    relabel_configs:
+      # Without the secrets vmagent leaves the placeholder as written
+      # ("%{PIHOLE_1_IP}:53") or the address is empty (":53"). Probing either
+      # would fail and page as a Pi-hole outage. Keeping only an address made of
+      # digits and dots drops both. It does not check that the address is a valid
+      # IPv4 address.
+      - source_labels: ["__address__"]
+        regex: "[0-9.]+:53"
+        action: "keep"
+      - source_labels: ["__address__"]
+        target_label: "__param_target"
+      - source_labels: ["__param_target"]
+        target_label: "instance"
+      - target_label: "__address__"
+        replacement: "pihole-blackbox.default.svc.cluster.local:9115"
+- op: add
+  path: /spec/values/extraScrapeConfigs/-
+  value:
+    job_name: "pihole-web-api"
+    scrape_interval: "30s"
+    scrape_timeout: "10s"
+    metrics_path: "/probe"
+    params:
+      module: ["pihole_web_api"]
+    static_configs:
+      - targets:
+          - "http://%{PIHOLE_1_IP}/api/auth"
+        labels:
+          pihole: "pihole-1"
+      - targets:
+          - "http://%{PIHOLE_2_IP}/api/auth"
+        labels:
+          pihole: "pihole-2"
+    relabel_configs:
+      # Without the secrets vmagent leaves the placeholder as written
+      # ("http://%{PIHOLE_1_IP}/api/auth") or the address is empty. Probing either
+      # would fail and alert as a Pi-hole outage, so a target without a real
+      # address is dropped. The address is never "%" or "/".
+      - source_labels: ["__address__"]
+        regex: "http://[^%/]+/api/auth"
+        action: "keep"
+      - source_labels: ["__address__"]
+        target_label: "__param_target"
+      - source_labels: ["__param_target"]
+        target_label: "instance"
+      - target_label: "__address__"
+        replacement: "pihole-blackbox.default.svc.cluster.local:9115"

@@ -1,0 +1,226 @@
+# The official iXsystems TrueNAS CSI driver (csi.truenas.io). It provisions one
+# ZFS volume (zvol) per PVC under fast/k8s and serves it over iSCSI, through the
+# TrueNAS API. See README.md in this directory for the TrueNAS side, the node
+# prerequisites and the rollout.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: truenas-csi
+  namespace: truenas-csi
+spec:
+  interval: 5m
+  chart:
+    spec:
+      chart: truenas-csi
+      # Chart 1.4.0 carries driver 1.4.0. The index at the HelmRepository URL
+      # lists a sha256 digest for this archive, so re-check it when bumping.
+      version: 1.4.0
+      sourceRef:
+        kind: HelmRepository
+        name: truenas-csi
+        namespace: default
+  install:
+    # Until the API key is sealed and committed the driver pods cannot start,
+    # so the install fails its readiness wait. Keep retrying instead of
+    # stalling, so the driver comes up on its own once the secret lands.
+    remediation:
+      retries: -1
+  upgrade:
+    remediation:
+      retries: 3
+  # The chart hardcodes --v=5 on its five sidecars, which makes each log every
+  # lease renewal (every 5 seconds) and every call, and has no value for it. Each
+  # patch tests the container name and the argument before replacing it, so a
+  # chart bump that moves either fails the release instead of leaving the noise
+  # in place or changing another container's argument. A patch whose target
+  # matches no object is skipped without error, so a rename of the workloads
+  # needs the rendered chart read again (helm template, then the patches).
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Deployment
+              name: truenas-csi-controller
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/1/name
+                value: csi-provisioner
+              - op: test
+                path: /spec/template/spec/containers/1/args/1
+                value: --v=5
+              - op: replace
+                path: /spec/template/spec/containers/1/args/1
+                value: --v=2
+          - target:
+              kind: Deployment
+              name: truenas-csi-controller
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/2/name
+                value: csi-attacher
+              - op: test
+                path: /spec/template/spec/containers/2/args/1
+                value: --v=5
+              - op: replace
+                path: /spec/template/spec/containers/2/args/1
+                value: --v=2
+          - target:
+              kind: Deployment
+              name: truenas-csi-controller
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/3/name
+                value: csi-snapshotter
+              - op: test
+                path: /spec/template/spec/containers/3/args/1
+                value: --v=5
+              - op: replace
+                path: /spec/template/spec/containers/3/args/1
+                value: --v=2
+          - target:
+              kind: Deployment
+              name: truenas-csi-controller
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/4/name
+                value: csi-resizer
+              - op: test
+                path: /spec/template/spec/containers/4/args/1
+                value: --v=5
+              - op: replace
+                path: /spec/template/spec/containers/4/args/1
+                value: --v=2
+          - target:
+              kind: DaemonSet
+              name: truenas-csi-node
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/1/name
+                value: csi-node-driver-registrar
+              - op: test
+                path: /spec/template/spec/containers/1/args/2
+                value: --v=5
+              - op: replace
+                path: /spec/template/spec/containers/1/args/2
+                value: --v=2
+  values:
+    # The driver's own verbosity. 4 logs every gRPC call and probe, 245k lines a
+    # day; 2 keeps errors and state changes.
+    logLevel: 2
+    truenas:
+      # The TrueNAS host by IP. Not nas.smith-simms.family: that name resolves
+      # to the tailnet gateway and not to the NAS.
+      url: wss://10.5.90.74
+      # The driver looks up an existing TrueNAS iSCSI portal on this address and
+      # does not create one. Without it, volume creation fails. This is the NAS on
+      # the storage network (VLAN 20, apps/truenas): the address a new volume's
+      # session is made to. The portal has to listen on this address first: without
+      # it, creating a volume fails, and a volume attached after its pod restarts
+      # gets an address the node cannot log in to (README, "Moving iSCSI to the
+      # storage network"). Applying this also restarts the driver pods, because the
+      # chart checksums this config. The API URL above stays on the management address.
+      iscsiPortal: 192.168.20.1:3260
+      defaultPool: fast
+      # The certificate TrueNAS ships with is self-signed and issued for
+      # localhost only, so a CA bundle cannot make it verify. The connection
+      # stays on the LAN, so verification is skipped. To verify, issue a
+      # certificate for 10.5.90.74 in TrueNAS (Credentials, Certificates), then
+      # set insecureSkipTLS to false and truenas.caBundle to its CA.
+      insecureSkipTLS: true
+      # The API key of the dedicated k8s-csi user, sealed as the Secret
+      # `truenas` (1Password item truenas, field csi-api-key). The chart reads
+      # it only at startup, so restart the controller and node pods after the
+      # sealed secret changes.
+      existingSecret: truenas
+      existingSecretKey: csi-api-key
+    image:
+      driver:
+        # Pinned here as well, so a chart bump does not move the driver.
+        tag: v1.4.0
+      # Chart 1.4.0 still ships older sidecars with Critical findings in their
+      # libraries, so the tags are set here by hand. Each is the latest release
+      # that scans clean. Do not take provisioner v6.1.2 or v6.2.1, or
+      # resizer v2.2.1: they still have findings. Remove an override to return to
+      # the chart's tag. On a chart bump, drop each override the chart has caught
+      # up with, or it holds that sidecar back.
+      csiProvisioner:
+        tag: v6.4.1
+      csiAttacher:
+        tag: v4.13.1
+      csiSnapshotter:
+        tag: v8.7.1
+      csiResizer:
+        tag: v2.3.1
+      nodeDriverRegistrar:
+        tag: v2.18.1
+      livenessProbe:
+        tag: v2.20.1
+    # The VolumeSnapshotClass below is the only one. The snapshot CRDs come
+    # from the snapshot-controller Kustomization, which this one depends on.
+    volumeSnapshotClass:
+      enabled: true
+      name: truenas-snapshotclass
+      # Retain keeps the ZFS snapshot when its VolumeSnapshot object goes away,
+      # the same stance as the Retain reclaim policy on the StorageClasses.
+      deletionPolicy: Retain
+    # One class: every PVC becomes a zvol in fast/k8s, formatted ext4 on the node.
+    # The reclaim policy is Retain, so deleting a PVC never reaches ZFS. Block
+    # volumes are ReadWriteOnce in practice. Parameters are immutable once a class
+    # exists, so add a class instead of editing one.
+    storageClasses:
+      - name: truenas-iscsi
+        # The default class of the cluster once the Kustomizations are on. The
+        # nfs class is not a default, so there is no clash.
+        isDefault: true
+        reclaimPolicy: Retain
+        volumeBindingMode: Immediate
+        allowVolumeExpansion: true
+        parameters:
+          protocol: iscsi
+          csi.storage.k8s.io/fstype: ext4
+          pool: fast
+          datasetPath: k8s
+          compression: LZ4
+          sync: STANDARD
+          volblocksize: 16K
+          # Only the k8s-main node may log in. The IQN is fixed by hand in
+          # /etc/iscsi/initiatorname.iscsi on the node, see README.md. There is
+          # no CHAP: its secret would have to sit in the StorageClass.
+          iscsi.initiators: iqn.2026-12.family.smith-simms:k8s-main
+          snapshot.schedule: "0 2 * * *"
+          snapshot.retention: "2"
+          snapshot.retentionUnit: WEEK
+          snapshot.recursive: "false"
+      # NFS volumes for ReadWriteMany: every PVC becomes its own dataset
+      # fast/nfs/<pv name> with its own share, created by the driver. The parent
+      # fast/nfs and the NFS service come from apps/truenas (see README.md,
+      # "NFS volumes"). Not the default class. Parameters are immutable once the
+      # class exists, so add a class instead of editing one.
+      - name: truenas-nfs
+        isDefault: false
+        reclaimPolicy: Retain
+        volumeBindingMode: Immediate
+        allowVolumeExpansion: true
+        mountOptions:
+          - hard
+          - nfsvers=4.1
+        parameters:
+          protocol: nfs
+          pool: fast
+          datasetPath: nfs
+          compression: LZ4
+          sync: STANDARD
+          # Only the k8s-main node may mount the share. A host, not a /32
+          # network: TrueNAS 27 rejects a /32 network as a duplicate.
+          nfs.hosts: 10.2.0.144
+          # no_root_squash: numeric ownership is kept as with iSCSI volumes, and
+          # a pod fsGroup can own the volume root. The host allow-list is the
+          # protection.
+          nfs.rootSquash: "false"
+          # The driver creates a snapshot task per volume from these, the same
+          # as truenas-iscsi, so the fast/nfs replication carries them. A class
+          # without snapshot.schedule is neither snapshotted nor replicated.
+          snapshot.schedule: "0 2 * * *"
+          snapshot.retention: "2"
+          snapshot.retentionUnit: WEEK
+          snapshot.recursive: "false"

@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: truenas-csi
+  labels:
+    name: truenas-csi
+    # The node plugin is privileged, runs on the host network and mounts
+    # /var/lib/kubelet with bidirectional mount propagation, so the namespace
+    # must opt out of the restricted Pod Security profile.
+    pod-security.kubernetes.io/enforce: privileged

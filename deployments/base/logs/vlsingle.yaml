@@ -1,0 +1,44 @@
+---
+apiVersion: operator.victoriametrics.com/v1
+kind: VLSingle
+metadata:
+  name: vlsingle
+spec:
+  retentionPeriod: "14d"
+  # Safety limit. When the data exceeds this size VictoriaLogs drops the oldest
+  # per-day partitions and keeps ingesting. It only goes read-only if the disk
+  # itself runs out of space, so the cap sits well under the 50Gi volume: usage
+  # is checked periodically and VictoriaLogs recommends at least 20% free. See
+  # https://docs.victoriametrics.com/victorialogs/#retention-by-disk-space-usage
+  # The size is in bytes, not a percentage, so it does not move with the
+  # volume size.
+  retentionMaxDiskSpaceUsageBytes: "40GiB"
+  image:
+    repository: victoriametrics/victoria-logs
+    tag: v1.54.0
+  # The "data" volume is mounted at storageDataPath. Naming the volume "data"
+  # makes the operator use it instead of creating its own.
+  storageDataPath: /victoria-logs-data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: victoria-logs-data
+  disableSelfServiceScrape: true
+  extraArgs:
+    # RFC 3164 syslog timestamps carry no timezone, so appliances not running in
+    # UTC would land hours off. Stamp messages with the time they are received.
+    syslog.useLocalTimestamp.tcp: "true"
+    syslog.useLocalTimestamp.udp: "true"
+  # Syslog listeners for Proxmox, Proxmox Backup Server and TrueNAS. They use an
+  # unprivileged container port; the victoria-logs-syslog-node-port Service publishes them.
+  syslogSpec:
+    tcpListeners:
+      - listenPort: 5140
+    udpListeners:
+      - listenPort: 5140
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi

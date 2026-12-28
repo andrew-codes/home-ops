@@ -1,0 +1,153 @@
+# Holds every write of the firstmate ServiceAccount to one field, whatever RBAC
+# allows. It matches only that ServiceAccount, so no other user is affected.
+#
+#   Flux objects: an update may change only the reconcile.fluxcd.io requestedAt,
+#                 forceAt and resetAt annotations (reconcile, force, reset).
+#   Workloads:    an update may change only the pod template annotation
+#                 kubectl.kubernetes.io/restartedAt (rollout restart). The API
+#                 server also moves the DaemonSet annotation
+#                 deprecated.daemonset.template.generation when the template
+#                 changes, so that one annotation may differ too.
+#   Backups:      a create must carry the label velero.io/schedule-name=velero-offsite
+#                 and the includedNamespaces, includedResources, labelSelector,
+#                 storageLocation, snapshotVolumes, snapshotMoveData and ttl of the
+#                 velero-offsite Schedule, which is the policy's parameter, and no
+#                 hooks. Otherwise a Backup could pass as an offsite run while it
+#                 uploads nothing or lives for any time.
+#
+# failurePolicy is Fail and the binding denies, so a CEL error, a missing
+# Schedule or a missing field refuses the write. Firstmate then loses its writes
+# and keeps its reads.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: firstmate-write-limits
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: velero.io/v1
+    kind: Schedule
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [kustomize.toolkit.fluxcd.io]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: [kustomizations, kustomizations/*]
+      - apiGroups: [helm.toolkit.fluxcd.io]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: [helmreleases, helmreleases/*]
+      - apiGroups: [source.toolkit.fluxcd.io]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources:
+          - ocirepositories
+          - ocirepositories/*
+          - gitrepositories
+          - gitrepositories/*
+          - helmrepositories
+          - helmrepositories/*
+          - helmcharts
+          - helmcharts/*
+      - apiGroups: [apps]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources:
+          - deployments
+          - deployments/*
+          - statefulsets
+          - statefulsets/*
+          - daemonsets
+          - daemonsets/*
+      - apiGroups: [velero.io]
+        apiVersions: ["*"]
+        operations: ["*"]
+        resources: [backups, backups/*]
+  matchConditions:
+    - name: firstmate-only
+      expression: request.userInfo.username == 'system:serviceaccount:default:firstmate'
+  # Variables are evaluated only where a validation uses them, so a Backup
+  # create never reads oldObject and a Flux update never reads params.
+  variables:
+    - name: flux
+      expression: request.resource.group.endsWith('.toolkit.fluxcd.io')
+    - name: workload
+      expression: request.resource.group == 'apps'
+    - name: backup
+      expression: request.resource.group == 'velero.io'
+    - name: update
+      expression: request.operation == 'UPDATE' && !(has(request.subResource) && request.subResource != '')
+    # Every key of the object outside metadata and spec is unchanged.
+    - name: topSame
+      expression: >-
+        object.all(k, k in ['metadata', 'spec'] || (k in oldObject && object[k] == oldObject[k])) &&
+        oldObject.all(k, k in ['metadata', 'spec'] || k in object)
+    # Every metadata key outside annotations and the ones the API server sets is unchanged.
+    - name: metaSame
+      expression: >-
+        object.metadata.all(k, k in ['annotations', 'managedFields', 'resourceVersion', 'generation'] || (k in oldObject.metadata && object.metadata[k] == oldObject.metadata[k])) &&
+        oldObject.metadata.all(k, k in ['annotations', 'managedFields', 'resourceVersion', 'generation'] || k in object.metadata)
+    - name: newAnn
+      expression: >-
+        has(object.metadata.annotations) ? object.metadata.annotations : {}
+    - name: oldAnn
+      expression: >-
+        has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}
+    - name: fluxAnn
+      expression: >-
+        ['reconcile.fluxcd.io/requestedAt', 'reconcile.fluxcd.io/forceAt', 'reconcile.fluxcd.io/resetAt']
+    - name: newTplAnn
+      expression: >-
+        has(object.spec.template.metadata) && has(object.spec.template.metadata.annotations) ? object.spec.template.metadata.annotations : {}
+    - name: oldTplAnn
+      expression: >-
+        has(oldObject.spec.template.metadata) && has(oldObject.spec.template.metadata.annotations) ? oldObject.spec.template.metadata.annotations : {}
+  validations:
+    - message: Firstmate may only change the reconcile.fluxcd.io requestedAt, forceAt and resetAt annotations of a Flux object.
+      expression: >-
+        !variables.flux || (
+          variables.update && variables.topSame && variables.metaSame &&
+          object.spec == oldObject.spec &&
+          variables.newAnn.all(k, k in variables.fluxAnn || (k in variables.oldAnn && variables.newAnn[k] == variables.oldAnn[k])) &&
+          variables.oldAnn.all(k, k in variables.fluxAnn || k in variables.newAnn))
+    - message: Firstmate may only change the kubectl.kubernetes.io/restartedAt annotation of a workload's pod template.
+      expression: >-
+        !variables.workload || (
+          variables.update && variables.topSame && variables.metaSame &&
+          variables.newAnn.all(k, k == 'deprecated.daemonset.template.generation' || (k in variables.oldAnn && variables.newAnn[k] == variables.oldAnn[k])) &&
+          variables.oldAnn.all(k, k == 'deprecated.daemonset.template.generation' || k in variables.newAnn) &&
+          object.spec.all(k, k == 'template' || (k in oldObject.spec && object.spec[k] == oldObject.spec[k])) &&
+          oldObject.spec.all(k, k == 'template' || k in object.spec) &&
+          object.spec.template.all(k, k == 'metadata' || (k in oldObject.spec.template && object.spec.template[k] == oldObject.spec.template[k])) &&
+          oldObject.spec.template.all(k, k == 'metadata' || k in object.spec.template) &&
+          (has(object.spec.template.metadata) ? object.spec.template.metadata : {}).all(k, k == 'annotations' || (has(oldObject.spec.template.metadata) && k in oldObject.spec.template.metadata && object.spec.template.metadata[k] == oldObject.spec.template.metadata[k])) &&
+          (has(oldObject.spec.template.metadata) ? oldObject.spec.template.metadata : {}).all(k, k == 'annotations' || (has(object.spec.template.metadata) && k in object.spec.template.metadata)) &&
+          variables.newTplAnn.all(k, k == 'kubectl.kubernetes.io/restartedAt' || (k in variables.oldTplAnn && variables.newTplAnn[k] == variables.oldTplAnn[k])) &&
+          variables.oldTplAnn.all(k, k == 'kubectl.kubernetes.io/restartedAt' || k in variables.newTplAnn))
+    - message: Firstmate may only create a Backup of the velero-offsite Schedule with that Schedule's namespaces, resources, label selector and storage location.
+      expression: >-
+        !variables.backup || (
+          request.operation == 'CREATE' && !(has(request.subResource) && request.subResource != '') &&
+          params.metadata.name == 'velero-offsite' &&
+          has(object.metadata.labels) && 'velero.io/schedule-name' in object.metadata.labels &&
+          object.metadata.labels['velero.io/schedule-name'] == 'velero-offsite' &&
+          has(object.spec.includedNamespaces) && object.spec.includedNamespaces == params.spec.template.includedNamespaces &&
+          has(object.spec.includedResources) && object.spec.includedResources == params.spec.template.includedResources &&
+          has(object.spec.labelSelector) && object.spec.labelSelector == params.spec.template.labelSelector &&
+          has(object.spec.storageLocation) && object.spec.storageLocation == params.spec.template.storageLocation &&
+          has(object.spec.snapshotVolumes) && object.spec.snapshotVolumes == params.spec.template.snapshotVolumes &&
+          has(object.spec.snapshotMoveData) && object.spec.snapshotMoveData == params.spec.template.snapshotMoveData &&
+          has(object.spec.ttl) && duration(object.spec.ttl) == duration(params.spec.template.ttl) &&
+          (!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0))
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: firstmate-write-limits
+spec:
+  policyName: firstmate-write-limits
+  validationActions: [Deny]
+  paramRef:
+    name: velero-offsite
+    namespace: velero
+    parameterNotFoundAction: Deny

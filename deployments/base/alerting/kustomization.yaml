@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: default
+resources:
+  - vmalertmanager.yaml
+  - vmalert.yaml
+  - vmalert-storage-link.yaml
+  - vmalert-logs.yaml
+  - storage-link-vmrule.yaml
+  - vmrules.yaml
+  - incident-sync.yaml
+# The script is a file so it can be tested (apps/alerting) and linted. kustomize
+# adds a hash to the name, so a changed script starts the next run on the new one.
+configMapGenerator:
+  - name: incident-ack-sync
+    files:
+      - ack-sync.cjs=incident-sync/ack-sync.cjs

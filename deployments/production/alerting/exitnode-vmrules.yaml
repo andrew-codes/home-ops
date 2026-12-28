@@ -1,0 +1,105 @@
+# Tailscale exit node rules (apps/tailscale, the `tailscale` LXC the phone uses as
+# its exit node). They read the series vmagent builds from two jobs, see
+# deployments/production/metrics/exitnode-scrape.yaml:
+#
+#   exitnode-dns   a DNS question asked from the exit node (blackbox on the LXC),
+#                  labelled `resolver`: pihole-1 and pihole-2
+#   exitnode-host  node_exporter on the LXC, with the tunnel series its textfile
+#                  timer writes (`tailscale_*`, `tailscaled_*`)
+#
+# The phone's DNS goes phone -> tunnel -> tailscaled's peerapi on the LXC -> the
+# LXC's OS resolver (both Pi-holes). It does not use tailscaled's 100.100.100.100
+# proxy on the LXC: the exit node runs --accept-dns=false, so that address answers
+# with no records, and it is not probed. A Pi-hole that answers the cluster's probe
+# (pihole-vmrules.yaml) can still be out of reach of this path, which is what the
+# `exitnode-dns` rules catch. The host job stays out of TargetDown in
+# base/vmrules.yaml because ExitNodeDown covers it with the exit node's name and a
+# critical severity; the probe job stays in it (a down target there means the
+# blackbox exporter on the LXC broke).
+#
+# The tunnel-health rule (DNS forward errors) counts lines tailscaled logged in the
+# last five minutes. Its threshold comes from one week of the exit node's logs: a
+# handful of errors per hour with the worst bursts at 10 to 25 per five minutes.
+# It is a warning and is expected to be tuned once the series have history.
+#
+# There is deliberately no rule on tailscale_derp_route_removals_5m. tailscaled
+# rate-limits the `removing route` line to one per 5 seconds after a burst of 5, so
+# the gauge tops out near 65 per five minutes (the burst explains readings above
+# 60), and a healthy phone session holds it at 51 to 63.
+# No threshold on it separates a flapping peer from a phone in use; the gauge
+# stays on the dashboard as context only.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: exitnode
+spec:
+  groups:
+    - name: exitnode-availability
+      rules:
+        # Two minutes is eight failed probes at 15 seconds. The phone's DNS ends at
+        # the Pi-holes the LXC's OS resolver lists, asked from the LXC, so this is
+        # the probe of that path: it fires when no Pi-hole answers the exit node.
+        # A single Pi-hole down is the warning below.
+        - alert: ExitNodeDnsUnavailable
+          expr: max(probe_success{job="exitnode-dns", resolver=~"pihole-.*"}) == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The exit node cannot get DNS from either Pi-hole"
+            description: "A DNS query for example.com sent from the exit node straight to each Pi-hole (10.2.0.130 and 10.2.0.131) has failed or returned no answer for 2 minutes. Phones using the exit node get no DNS: tailscaled forwards their queries to the LXC's OS resolvers. Check on the LXC: `dig @10.2.0.130 example.com`, `dig @10.2.0.131 example.com`, the nameserver lines in /etc/resolv.conf, and `journalctl -u tailscaled | grep -i 'handleDNS'`. The Pi-hole probes on the Tailscale exit node dashboard say which one fails."
+            dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+        - alert: ExitNodePiholeUnreachable
+          expr: probe_success{job="exitnode-dns", resolver=~"pihole-.*"} == 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The exit node cannot get DNS from {{ $labels.resolver }}"
+            description: "A DNS query for example.com sent from the exit node straight to {{ $labels.resolver }} ({{ $labels.instance }}) has failed for 2 minutes. If the Pi-hole dashboard shows it answering the cluster, the LXC's network path to it is the problem. The exit node resolves through both Pi-holes, so DNS only fails for phones when both are unreachable (ExitNodeDnsUnavailable)."
+            dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+        - alert: ExitNodeDown
+          expr: up{job="exitnode-host"} == 0
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The Tailscale exit node is unreachable"
+            description: "The host metrics of the exit node ({{ $labels.instance }}) have not been scraped for 3 minutes. The LXC or its network is down, or node_exporter stopped. Phones using it as their exit node have no internet through it. Check the LXC in Proxmox (`pct status`) and the Tailscale exit node dashboard."
+            dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+        - alert: ExitNodeTailscaledNotRunning
+          expr: tailscale_backend_running == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "tailscaled on the exit node is not connected"
+            description: "tailscaled on the exit node ({{ $labels.instance }}) reports a backend state other than Running for 2 minutes, so it relays nothing. Check `tailscale status` and `systemctl status tailscaled` on the LXC."
+            dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+        # The textfile writer reads three sources. When one fails the matching
+        # series go stale or missing and the rules below would stay quiet, so this
+        # says the blind spot exists.
+        - alert: ExitNodeMetricsSourceFailing
+          expr: tailscale_textfile_source_ok == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The exit node metrics writer cannot read its {{ $labels.source }} source"
+            description: "The tailscale-textfile-metrics timer on the exit node ({{ $labels.instance }}) has failed to read `{{ $labels.source }}` (status is `tailscale status --json`, journal is tailscaled's journal, metrics is `tailscale metrics write`) for 10 minutes. The tunnel panels and rules that depend on it have no data. Run `systemctl status tailscale-textfile-metrics.service` on the LXC."
+            dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node
+    - name: exitnode-tunnel
+      rules:
+        # `peerapi: handleDNS fwd error` is a DNS query the exit node could not
+        # forward before the client gave up (usually `context canceled`: the phone
+        # stopped waiting). A few are normal; ten in five minutes for ten minutes is
+        # the tunnel or the resolver stalling.
+        - alert: ExitNodeDnsForwardErrors
+          expr: tailscale_dns_forward_errors_5m > 10
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: '{{ $value | printf "%.0f" }} DNS forward errors in 5 minutes on the exit node'
+            description: 'tailscaled on the exit node ({{ $labels.instance }}) has failed to forward more than 10 DNS queries in every 5 minute window for 10 minutes (now {{ $value | printf "%.0f" }}). `context canceled` means the phone gave up waiting, so look at its path first (the peer path panel). If ExitNodePiholeUnreachable is also firing the resolver is the problem.'
+            dashboard_url: https://grafana.smith-simms.family/d/tailscale-exit-node/tailscale-exit-node

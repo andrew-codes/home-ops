@@ -1,0 +1,55 @@
+# Read access. The built-in `view` role and the two roles that
+# infrastructure/base/firstmate-readonly defines are reused, so the Mac's
+# read-only identity and this one cannot drift apart. They come from the
+# firstmate-readonly Kustomization, which this one depends on.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: firstmate-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: firstmate
+    namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: firstmate-cluster-scoped
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: firstmate-readonly-cluster-scoped
+subjects:
+  - kind: ServiceAccount
+    name: firstmate
+    namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: firstmate-velero-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: firstmate-readonly-velero
+subjects:
+  - kind: ServiceAccount
+    name: firstmate
+    namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: firstmate-read-extra
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: firstmate-read-extra
+subjects:
+  - kind: ServiceAccount
+    name: firstmate
+    namespace: default

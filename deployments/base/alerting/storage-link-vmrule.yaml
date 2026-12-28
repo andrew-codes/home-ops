@@ -1,0 +1,34 @@
+---
+# Read by the storage-link vmalert (vmalert-storage-link.yaml) against its own
+# small store, not by the main vmalert: the label below is what selects it, and the
+# main vmalert skips every VMRule that carries it. Only the storage port's traffic
+# counters are in that store (the remoteWrite in deployments/base/metrics/helm-release.yaml).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: storage-link
+  labels:
+    home-ops/rule-engine: storage-link
+spec:
+  groups:
+    - name: storage-link
+      interval: 15s
+      rules:
+        # node_network_carrier is no use here: it stayed 1 for the whole outage of
+        # 2026-12-21, when the chip lost its connection to the host but the
+        # link was still up. The receive counter stopped, and it never stops for a
+        # minute on a working link (the quietest minute in 88 hours had 29 packets).
+        # The 1 minute window and the 2 minute for together turn a drop that is
+        # repaired within a minute into no alert; the push arrives about 3.5 minutes
+        # after the drop, because Alertmanager gives this alert its own route that
+        # sends at once (vmalertmanager.yaml) instead of the shared critical group.
+        # node and device name the storage port of k8s-main only: the same interface
+        # name standing still on another node must not fire it.
+        - alert: StorageLinkDown
+          expr: increase(node_network_receive_packets_total{job="node-exporter",node="k8s-main",device="enp6s19"}[1m]) == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Storage link down: node {{ $labels.node }} has received nothing from the NAS for 3 minutes"
+            description: "The storage port ({{ $labels.device }}) of node {{ $labels.node }} received no packets for 3 minutes. Disks on the NAS stall and apps wait up to 60 minutes for them before they crash. Repair the port by hand within that time: in the Proxmox host's Shell, remove the storage NIC's PCI device, rescan the bus, put the NIC back into the storage bridge and check its speed. The commands are in deployments/base/alerting/README.md (Storage link) and in Confluence, Storage network (VLAN 20)."

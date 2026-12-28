@@ -1,0 +1,414 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: grafana
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: sealed-secrets
+    - name: secrets
+    - name: metrics
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/grafana
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: golinks
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: sealed-secrets
+    - name: secrets
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/golinks
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: homebox
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: sealed-secrets
+    - name: secrets
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/homebox
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: couch-colors
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: sealed-secrets
+    - name: secrets
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/couch-colors
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: asset-catalog
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/asset-catalog
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: remodel-gallery
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/remodel-gallery
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: nas
+  namespace: default
+spec:
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/nas
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: remodel
+  namespace: default
+spec:
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/remodel
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: home-assistant-db
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: sealed-secrets
+    - name: secrets
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/home-assistant-db
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: home-assistant
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: sealed-secrets
+    - name: secrets
+    - name: home-assistant-db
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/home-assistant
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: logs
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: metrics
+    - name: vm-operator
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/logs
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: metrics
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: vm-operator
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/metrics
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: exporters
+  namespace: default
+spec:
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/exporters
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: pihole-monitoring
+  namespace: default
+spec:
+  # Its own Kustomization, so a missing pihole secret (the exporter cannot start
+  # without it) never blocks `metrics`, `grafana` or `alerting`.
+  dependsOn:
+    - name: sealed-secrets
+    - name: secrets
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/pihole-monitoring
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: alerting
+  namespace: default
+spec:
+  dependsOn:
+    - name: metrics
+    - name: vm-operator
+    - name: sealed-secrets
+    - name: secrets
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/alerting
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: pve-expected-nodes
+  namespace: default
+spec:
+  # Its own Kustomization, so the substitution of the private host names touches only these
+  # rules: the alerting manifests hold ${...} text that must stay as written.
+  dependsOn:
+    - name: alerting
+    - name: sealed-secrets
+    - name: secrets
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/pve-expected-nodes
+  prune: true
+  wait: true
+  timeout: 5m0s
+  postBuild:
+    # Without it Flux skips substitution when it has no variables, and with the optional secret
+    # missing the rule would keep the literal ${PVE_EXPECTED_NODE_2:-pve-next} instead of its default.
+    substituteStrategy: Always
+    substituteFrom:
+      # Optional: while the Secret does not exist in the cluster (not sealed, not applied yet, or not decrypted), the rule's default applies.
+      - kind: Secret
+        name: pve-expected-nodes
+        optional: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: mqtt
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: sealed-secrets
+    - name: secrets
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/mqtt
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ps5
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: sealed-secrets
+    - name: secrets
+    - name: mqtt
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/ps5
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: zwavejs
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/zwavejs
+  prune: true
+  wait: true
+  timeout: 5m0s
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: control4-licenses
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: sealed-secrets
+    - name: secrets
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/control4-licenses
+  prune: true
+  wait: true
+  timeout: 5m0s
+# ---
+# apiVersion: kustomize.toolkit.fluxcd.io/v1
+# kind: Kustomization
+# metadata:
+#   name: alexa
+#   namespace: default
+# spec:
+#   dependsOn:
+#     - name: sealed-secrets
+#     - name: secrets
+#   interval: 10m0s
+#   sourceRef:
+#     kind: OCIRepository
+#     name: default-oci
+#   path: ./deployments/production/alexa
+#   prune: true
+#   wait: true
+#   timeout: 5m0s
+# ---
+# apiVersion: kustomize.toolkit.fluxcd.io/v1
+# kind: Kustomization
+# metadata:
+#   name: voice-agent
+#   namespace: default
+# spec:
+#   dependsOn:
+#     - name: home-assistant
+#     - name: sealed-secrets
+#     - name: secrets
+#   interval: 10m0s
+#   sourceRef:
+#     kind: OCIRepository
+#     name: default-oci
+#   path: ./deployments/production/voice-agent
+#   prune: true
+#   wait: true
+#   timeout: 5m0s
+---

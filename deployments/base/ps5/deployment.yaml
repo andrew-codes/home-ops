@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ps5
+  namespace: default
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ps5
+  template:
+    metadata:
+      labels:
+        app: ps5
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      containers:
+        - name: ps5
+          image: ghcr.io/andrew-codes/ps5-mqtt:edge
+          imagePullPolicy: Always
+          command:
+
+          args:
+            - "-c"
+            - /app/run-standalone.sh
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: CONFIG_PATH
+              value: /config/config.json
+            - name: DEBUG
+              value: "@ha:ps5:*"
+            # Every start signs in with these tokens. Sony expires a token after
+            # about two months, and a start after that loses the account until
+            # the token is renewed. This list is laid over psn_accounts in
+            # config.json by position, so both must keep the accounts in the same
+            # order. Optional: without the secret, the bridge starts with the
+            # accounts in config.json. Text that is not JSON stops the whole
+            # bridge, so check the value before sealing it.
+            - name: PSN_ACCOUNTS
+              valueFrom:
+                secretKeyRef:
+                  name: psn-accounts
+                  key: accounts
+                  optional: true
+          volumeMounts:
+            - name: ps5-config
+              mountPath: /config
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          startupProbe:
+            httpGet:
+              path: /
+              port: 8080
+            failureThreshold: 30
+            periodSeconds: 10
+      volumes:
+        - name: ps5-config
+          persistentVolumeClaim:
+            claimName: ps5-config

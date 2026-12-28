@@ -1,0 +1,26 @@
+# The old local volume of the database. The StatefulSet no longer uses it: its
+# data moved to a truenas-iscsi volume. This PV (Retain) and the directory on
+# k8s-main stay as the rollback copy, so keep this file in the Kustomization:
+# with prune on, removing it would let Flux delete the PV object. See
+# infrastructure/base/truenas-csi/migration/README.md.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: home-assistant-postgres-pv
+spec:
+  capacity:
+    storage: 20Gi
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: local-home-assistant-postgres
+  local:
+    path: /mnt/data/home-assistant-postgres
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - k8s-main

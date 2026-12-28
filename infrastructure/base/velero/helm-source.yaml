@@ -1,0 +1,10 @@
+# The upstream Velero chart. A plain HTTP Helm repository, so the HelmRelease
+# pins the chart version.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: vmware-tanzu
+  namespace: default
+spec:
+  interval: 1h
+  url: https://vmware-tanzu.github.io/helm-charts

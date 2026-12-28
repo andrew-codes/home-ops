@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zwavejs
+  namespace: default
+spec:
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: zwavejs
+  template:
+    metadata:
+      labels:
+        app: zwavejs
+    spec:
+      containers:
+        - name: zwavejs
+          image: zwavejs/zwave-js-ui:11.28.1@sha256:3cb6d586b87213e376a91705ad0ad1bbf22e30189e2e26c63e3aadfce79b2f5e
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8091
+              protocol: TCP
+            - name: websocket
+              containerPort: 3000
+              protocol: TCP
+          volumeMounts:
+            - name: zwave
+              mountPath: /usr/src/app/store
+          securityContext:
+            privileged: true
+            allowPrivilegeEscalation: true
+      volumes:
+        - name: zwave
+          persistentVolumeClaim:
+            claimName: zwave

@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Run the probe in a pod built from the pinned runner template."""
+import base64
+import copy
+import json
+import os
+import pathlib
+import subprocess
+import uuid
+
+class Unproven(Exception):
+    pass
+
+def capture(argv, data=None, timeout=20):
+    try:
+        return subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Unproven('Runner pod operation failed') from None
+
+def template(root):
+    manifest = pathlib.Path(root) / 'infrastructure/base/arc/helm-release-runner-set.yaml'
+    code = 'require "yaml"; require "json"; print JSON.generate(YAML.safe_load(File.read(ARGV[0])).dig("spec", "values", "template", "spec"))'
+    result = capture(['/usr/bin/ruby', '-e', code, str(manifest)])
+    if result.returncode:
+        raise Unproven('Runner template is unreadable')
+    try:
+        data = json.loads(result.stdout)
+        if not isinstance(data, dict) or len(data['containers']) != 1 or len(data['initContainers']) != 1 or (data['initContainers'][0]['name'] != 'egress'):
+            raise ValueError()
+        return data
+    except (ValueError, KeyError, TypeError):
+        raise Unproven('Runner template is incomplete') from None
+
+def run(kubectl, config, root, agent, inventory, probe, evidence):
+    if not os.path.isabs(kubectl) or not os.path.isabs(config):
+        raise Unproven('Runner connection is incomplete')
+    base = [kubectl, '--kubeconfig', config, '--namespace', 'arc-runners']
+    expected = template(root)
+    fetched = capture(base + ['get', 'helmrelease', 'control4-drivers-linux', '-o', 'json'])
+    try:
+        if fetched.returncode or json.loads(fetched.stdout)['spec']['values']['template']['spec'] != expected:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError):
+        raise Unproven('The deployed runner template does not match the pinned source') from None
+    spec = copy.deepcopy(expected)
+    runner = spec['containers'][0]
+    runner['command'] = ['python3', '-u', '-c', pathlib.Path(agent).read_text()]
+    runner['stdin'] = True
+    runner.pop('args', None)
+    podname = 'ci-isolation-' + uuid.uuid4().hex[:16]
+    pod = {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': podname, 'namespace': 'arc-runners'}, 'spec': spec}
+    evidence = pathlib.Path(evidence)
+    evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle = evidence / 'pod-cleanup.json'
+    with handle.open('x') as file:
+        json.dump({'name': podname, 'namespace': 'arc-runners', 'kubeconfig': config}, file)
+    made = False
+    confirmed = False
+    failure = None
+    result_bytes = None
+    try:
+        made = True
+        response = capture(base + ['create', '-f', '-'], json.dumps(pod).encode(), timeout=40)
+        if response.returncode:
+            raise Unproven('Runner probe pod creation failed')
+        confirmed = True
+        response = capture(base + ['wait', '--for=condition=Ready', 'pod/' + podname, '--timeout=120s'], timeout=130)
+        if response.returncode:
+            raise Unproven('Runner probe pod did not become ready')
+        packet = {'probe': base64.b64encode(probe).decode(), 'inventory': base64.b64encode(inventory).decode()}
+        response = capture(base + ['attach', '-i', '-q', 'pod/' + podname], json.dumps(packet).encode() + b'\n', timeout=150)
+        if response.returncode or len(response.stdout) > 1024 * 1024:
+            raise Unproven('Runner probe did not pass')
+        try:
+            answer = json.loads(response.stdout)
+            if answer.get('ok') is not True:
+                raise ValueError()
+            result_bytes = base64.b64decode(answer['pod'], validate=True)
+        except (ValueError, KeyError, TypeError):
+            raise Unproven('Runner probe returned invalid evidence') from None
+    except Unproven as error:
+        failure = error
+    finally:
+        if made:
+            try:
+                cleanup = capture(base + ['delete', 'pod', podname, '--ignore-not-found=true', '--wait=true', '--timeout=60s'], timeout=70)
+                if cleanup.returncode or not confirmed:
+                    raise Unproven('Runner pod cleanup is unconfirmed')
+                handle.unlink()
+            except BaseException:
+                raise Unproven('Runner pod cleanup is unconfirmed') from None
+    if failure:
+        raise failure
+    return result_bytes

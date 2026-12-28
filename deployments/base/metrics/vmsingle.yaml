@@ -1,0 +1,49 @@
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMSingle
+metadata:
+  name: vmsingle
+spec:
+  retentionPeriod: "2y"
+  image:
+    repository: victoriametrics/victoria-metrics
+    tag: v1.156.0
+  # The "data" volume is mounted at storageDataPath. Naming the volume "data"
+  # makes the operator use it instead of creating its own.
+  storageDataPath: /victoria-metrics-data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: victoria-metrics-data
+  # vmagent is the only scraper; the operator-managed scrape config is not used.
+  ingestOnlyMode: true
+  disableSelfServiceScrape: true
+  extraArgs:
+    # Graphite plaintext listener (TCP and UDP) for the TrueNAS Reporting
+    # Exporter. The vmsingle-graphite-node-port Service publishes it.
+    graphiteListenAddr: ":2003"
+    # The Internet (WAN) dashboard reads minute by minute over the chosen range.
+    # The default of 100000 points refuses ranges over 69 days; this covers the
+    # whole retention period.
+    search.maxPointsSubqueryPerTimeseries: "1100000"
+    # The TrueNAS exporter sends its 5-minute charts (pool usage and disk
+    # temperature) 15 to 20 minutes after their own timestamps. Any sample older
+    # than this offset (default 5m) makes VMSingle flush its whole rollup result
+    # cache, checked every 5 seconds, so queries were never cached. 30m is above
+    # the worst lag seen; the newest 30 minutes of a query is read from raw data.
+    search.cacheTimestampOffset: 30m
+    # Forward Grafana's rules and alerts API calls (/api/v1/rules, /api/v1/alerts)
+    # to vmalert. Without it VMSingle answers them with an empty list, so
+    # Grafana's Alert rules page shows nothing. The vmalert Service is
+    # deployments/base/alerting/vmalert.yaml.
+    vmalert.proxyURL: http://vmalert-vmalert.default.svc.cluster.local:8080
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      memory: 2Gi
+  podMetadata:
+    annotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "8429"

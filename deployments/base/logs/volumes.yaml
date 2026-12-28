@@ -1,0 +1,14 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: victoria-logs-data
+spec:
+  resources:
+    requests:
+      # The zvol is exactly this size. VictoriaLogs stays under it with
+      # retentionMaxDiskSpaceUsageBytes on the VLSingle.
+      storage: 50Gi
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: truenas-iscsi

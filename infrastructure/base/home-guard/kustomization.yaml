@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - daemonset.yaml
+# The name suffix changes with the content, so a change to the rule or the
+# script restarts the pod.
+configMapGenerator:
+  - name: home-guard-rules
+    namespace: home-guard
+    files:
+      - guard.nft
+  - name: home-guard-script
+    namespace: home-guard
+    files:
+      - start.sh

@@ -1,0 +1,356 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: sealed-secrets
+  namespace: default
+spec:
+  interval: 1h
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/sealed-secrets
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: cloudflared
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 5m
+  dependsOn:
+    - name: sealed-secrets
+    - name: secrets
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/cloudflared
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: secrets
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 5m
+  dependsOn:
+    - name: sealed-secrets
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/secrets
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: cert-manager
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 10m
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/cert-manager
+  prune: true
+  wait: true
+---
+# Let's Encrypt ClusterIssuers (Cloudflare DNS-01) and the wildcard Certificate
+# for the tailnet gateway. Separate from cert-manager so the CRDs exist before a
+# ClusterIssuer is applied, and so it can wait for the sealed Cloudflare token.
+#
+# wait is off on purpose: the Certificate cannot become Ready until the
+# cloudflare-dns sealed secret is committed and the Cloudflare token works. With
+# wait on, this Kustomization would stay unready and hold back the gateway.
+# Check the certificate itself with
+# `kubectl get certificate -n gateway smith-simms-family-wildcard`.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: cert-manager-issuers
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 5m
+  dependsOn:
+    - name: cert-manager
+    - name: sealed-secrets
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/cert-manager-issuers
+  prune: true
+  wait: false
+---
+# Traefik behind a Tailscale LoadBalancer Service, one Ingress per home service.
+# The home service names are tailnet-only: pihole resolves them to the gateway's
+# tailnet address. Only remodel stays on the Cloudflare tunnel.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: gateway
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 10m
+  dependsOn:
+    - name: cert-manager-issuers
+    - name: tailscale-operator
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/gateway
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: traffic-manager
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 5m
+  dependsOn:
+    - name: cert-manager
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/traffic-manager
+  prune: true
+  wait: true
+---
+# Runs the Tailscale Kubernetes operator in its own namespace. The operator pod
+# needs the tailscale-operator-oauth sealed secret in that namespace. Until it is
+# sealed and committed the HelmRelease stays unready. That only holds back the
+# gateway, which depends on it, and the tailnet Ingress of Grafana.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: tailscale-operator
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 10m
+  dependsOn:
+    - name: sealed-secrets
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/tailscale-operator
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: vm-operator
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 10m
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/vm-operator
+  prune: true
+  wait: true
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kube-system
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: firstmate-readonly
+  namespace: default
+spec:
+  interval: 1h
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/firstmate-readonly
+  prune: true
+  wait: true
+---
+# The cluster identity of the first mate on firstmate-vm: reads everything but
+# Secrets and has a few writes held to one field each by an admission policy.
+# It binds the roles of firstmate-readonly and needs the velero namespace and
+# the Schedule CRD, so it waits for both.
+#
+# See infrastructure/base/firstmate/README.md.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: firstmate
+  namespace: default
+spec:
+  interval: 1h
+  retryInterval: 1m
+  timeout: 5m
+  dependsOn:
+    - name: firstmate-readonly
+    - name: velero
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/firstmate
+  prune: true
+  wait: true
+---
+# The external snapshot controller and the VolumeSnapshot CRDs, which the
+# truenas-csi driver needs for VolumeSnapshots.
+#
+# See infrastructure/base/truenas-csi/README.md for the TrueNAS and node prerequisites.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: snapshot-controller
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/snapshot-controller
+  prune: true
+  wait: true
+---
+# The TrueNAS CSI driver (csi.truenas.io): one iSCSI block volume per PVC under
+# fast/k8s. Every deployed PVC has moved, and the app Kustomizations that own
+# them depend on this one. The API key Secret (truenas/csi-api-key) is sealed in
+# infrastructure/production/truenas-csi.
+#
+# See infrastructure/base/truenas-csi/README.md for the TrueNAS and node prerequisites.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: truenas-csi
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 10m
+  dependsOn:
+    - name: sealed-secrets
+    - name: snapshot-controller
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/truenas-csi
+  prune: true
+  wait: true
+---
+# Velero: offsite backup of the in-scope block volumes (PVCs labelled
+# backup.smith-simms.family/offsite) to Backblaze B2, through CSI snapshots and
+# the kopia data mover.
+#
+# Needs the truenas-csi driver, the B2 bucket and the velero and
+# velero-repo-credentials sealed secrets. See infrastructure/base/velero/README.md.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: velero
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 10m
+  dependsOn:
+    - name: sealed-secrets
+    - name: snapshot-controller
+    - name: truenas-csi
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/velero
+  prune: true
+  wait: true
+---
+# The home guard: a host-network DaemonSet that loads an nftables table which
+# drops routed IPv4 unicast packets from the home or storage network addressed to
+# anything but the node's own address, and Flannel's tunnel port on the home
+# interface, so a device on the home network cannot use the node as a router into
+# the pod, Service or tailnet gateway addresses. It needs
+# nothing else, and nothing depends on it.
+#
+# See infrastructure/base/home-guard/README.md.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: home-guard
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 5m
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/home-guard
+  prune: true
+  wait: true
+---
+# Saves an etcd snapshot and /etc/kubernetes/pki every 6 hours and uploads them,
+# encrypted by restic, to the etcd/ prefix of Velero's Backblaze bucket. Reads the
+# velero and velero-repo-credentials Secrets, so it waits for velero.
+#
+# See infrastructure/base/etcd-backup/README.md.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: etcd-backup
+  namespace: default
+spec:
+  interval: 10m0s
+  retryInterval: 1m
+  timeout: 5m
+  dependsOn:
+    - name: velero
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/etcd-backup
+  prune: true
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: trivy-operator
+  namespace: default
+spec:
+  interval: 1h
+  retryInterval: 1m
+  timeout: 10m
+  dependsOn:
+    - name: sealed-secrets
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./infrastructure/production/trivy-operator
+  prune: true
+  wait: true

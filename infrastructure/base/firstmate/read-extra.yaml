@@ -1,0 +1,92 @@
+# What `view` and the firstmate-readonly roles leave out, so Firstmate can read
+# every resource except Secrets. Only get/list/watch, only named resources.
+# No secrets, no pods/exec, pods/attach, pods/portforward, nodes/proxy,
+# services/proxy, impersonate, escalate, bind or wildcards.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: firstmate-read-extra
+rules:
+  - apiGroups: [""]
+    resources: [componentstatuses, podtemplates]
+    verbs: [get, list, watch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list, watch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [apiregistration.k8s.io]
+    resources: [apiservices]
+    verbs: [get, list, watch]
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [volumeattachments, volumeattributesclasses, csistoragecapacities]
+    verbs: [get, list, watch]
+  - apiGroups: [certificates.k8s.io]
+    resources: [certificatesigningrequests]
+    verbs: [get, list, watch]
+  - apiGroups: [flowcontrol.apiserver.k8s.io]
+    resources: [flowschemas, prioritylevelconfigurations]
+    verbs: [get, list, watch]
+  # Velero's request objects, which firstmate-readonly-velero omits.
+  - apiGroups: [velero.io]
+    resources: [downloadrequests, serverstatusrequests]
+    verbs: [get, list, watch]
+  # Installed CRD groups that no aggregated role covers, named from what the
+  # repository installs: external-snapshotter v8.7.1 (group snapshots), the
+  # Traefik chart's CRDs and the tailscale-operator kinds that
+  # firstmate-readonly-cluster-scoped omits. Flux, cert-manager and
+  # VictoriaMetrics ship `view` aggregation; Velero has its own role. The
+  # SealedSecret kind holds only ciphertext. A new operator's CRDs need a rule here.
+  - apiGroups: [groupsnapshot.storage.k8s.io]
+    resources: [volumegroupsnapshots, volumegroupsnapshotcontents, volumegroupsnapshotclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [traefik.io]
+    resources:
+      - ingressroutes
+      - ingressroutetcps
+      - ingressrouteudps
+      - middlewares
+      - middlewaretcps
+      - serverstransports
+      - serverstransporttcps
+      - tlsoptions
+      - tlsstores
+      - traefikservices
+    verbs: [get, list, watch]
+  - apiGroups: [hub.traefik.io]
+    resources:
+      - accesscontrolpolicies
+      - aiservices
+      - apiauths
+      - apibundles
+      - apicatalogitems
+      - apiplans
+      - apiportalauths
+      - apiportals
+      - apiratelimits
+      - apis
+      - apiversions
+      - contentitems
+      - managedapplications
+      - managedsubscriptions
+      - uplinks
+    verbs: [get, list, watch]
+  - apiGroups: [tailscale.com]
+    resources: [peerrelays, proxygrouppolicies, tailnets]
+    verbs: [get, list, watch]
+  - apiGroups: [bitnami.com]
+    resources: [sealedsecrets]
+    verbs: [get, list, watch]

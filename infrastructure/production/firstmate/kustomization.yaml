@@ -1,0 +1,4 @@
+# No `namespace:` here: the base names its namespaces (default and velero) and a
+# kustomize namespace override would move the velero Role into default.
+resources:
+  - ../../base/firstmate

@@ -1,0 +1,77 @@
+# The only writes Firstmate has. Each one is held to a single field by the
+# ValidatingAdmissionPolicy in admission-policy.yaml, so RBAC alone is not the
+# limit: remove the policy and these verbs grow, so keep the two together.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: firstmate-flux-reconcile
+rules:
+  - apiGroups: [kustomize.toolkit.fluxcd.io]
+    resources: [kustomizations]
+    verbs: [patch]
+  - apiGroups: [helm.toolkit.fluxcd.io]
+    resources: [helmreleases]
+    verbs: [patch]
+  - apiGroups: [source.toolkit.fluxcd.io]
+    resources: [ocirepositories, gitrepositories, helmrepositories, helmcharts]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: firstmate-flux-reconcile
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: firstmate-flux-reconcile
+subjects:
+  - kind: ServiceAccount
+    name: firstmate
+    namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: firstmate-rollout-restart
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: firstmate-rollout-restart
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: firstmate-rollout-restart
+subjects:
+  - kind: ServiceAccount
+    name: firstmate
+    namespace: default
+---
+# A Role in the velero namespace, so Backups can be created nowhere else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: firstmate-velero-backup
+  namespace: velero
+rules:
+  - apiGroups: [velero.io]
+    resources: [backups]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: firstmate-velero-backup
+  namespace: velero
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: firstmate-velero-backup
+subjects:
+  - kind: ServiceAccount
+    name: firstmate
+    namespace: default

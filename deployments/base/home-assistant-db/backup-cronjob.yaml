@@ -1,0 +1,74 @@
+# Nightly pg_dump of the Home Assistant database to the NFS share that the
+# TrueNAS Backblaze cloud sync already uploads (tank/backups/home-assistant, task
+# at 07:00). The dump goes into the subdirectory postgres/, next to Home
+# Assistant's own backups. See backup-dump.sh and infrastructure/base/velero/README.md.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: home-assistant-postgres-backup
+  namespace: default
+spec:
+  # UTC, the controller manager's time zone. Before the Velero schedule at 04:30
+  # and long before the cloud sync at 07:00.
+  schedule: "30 3 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app: home-assistant-postgres-backup
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: pg-dump
+              # The client must be the same major version as the server, or newer.
+              # Keep it equal to the image in statefulset.yaml.
+              image: postgres:18.3
+              command: ["/bin/sh", "/scripts/backup-dump.sh"]
+              env:
+                - name: PGHOST
+                  value: home-assistant-postgres
+                - name: PGDATABASE
+                  value: homeassistant
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: home-assistant-postgres
+                      key: username
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: home-assistant-postgres
+                      key: password
+                - name: BACKUP_DIR
+                  value: /backups/postgres
+                - name: RETENTION_COUNT
+                  value: "14"
+              securityContext:
+                allowPrivilegeEscalation: false
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: backups
+                  mountPath: /backups
+          volumes:
+            - name: scripts
+              configMap:
+                name: home-assistant-postgres-backup
+            - name: backups
+              nfs:
+                server: 10.5.90.74
+                path: /mnt/tank/backups/home-assistant

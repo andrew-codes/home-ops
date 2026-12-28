@@ -1,0 +1,22 @@
+- op: add
+  path: /spec/values/config/scrape_configs/-
+  value:
+    job_name: ci-node
+    static_configs:
+      - targets:
+          - &ci_vm 192.168.50.10
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __address__
+        replacement: "${1}:9100"
+- op: add
+  path: /spec/values/config/scrape_configs/-
+  value:
+    job_name: ci-listener
+    static_configs:
+      - targets:
+          - *ci_vm
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __address__
+        replacement: "${1}:30080"

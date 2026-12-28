@@ -1,0 +1,21 @@
+---
+# The Control4 license service's public address, probed by vmagent's job
+# control4-licenses-public. Licensed drivers run for 30 days without it, so an
+# outage is silent for the people using them.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: license-service
+spec:
+  groups:
+    - name: license-service
+      rules:
+        - alert: LicenseServiceUnreachable
+          expr: probe_success{job="control4-licenses-public"} == 0
+          for: 1h
+          labels:
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: "The driver license service is not answering"
+            description: "{{ $labels.instance }} has not answered for an hour. Licensed drivers keep working for up to 30 days, but installs, updates and approvals fail. Check the control4-licenses and cloudflared pods."

@@ -1,0 +1,339 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: vmagent
+  namespace: default
+spec:
+  chart:
+    spec:
+      chart: victoria-metrics-agent
+      sourceRef:
+        kind: HelmRepository
+        name: vm
+      version: 0.52.0
+  interval: 1m0s
+  values:
+    extraVolumes:
+      - name: ha-bearer-token
+        secret:
+          secretName: home-assistant-token
+    extraVolumeMounts:
+      - name: ha-bearer-token
+        mountPath: /etc/secrets/ha-bearer-token
+        readOnly: true
+    remoteWrite:
+      - url: "http://vmsingle-vmsingle.default.svc.cluster.local:8428/api/v1/write"
+        # Caps the queue on the node's disk that holds metrics while VictoriaMetrics
+        # is down or refuses writes. It grew by about 13 GB a day in the outage of
+        # December 21, 2026, so there is room for more than 3 days while the pod
+        # stays: the queue is on the pod's emptyDir, and a new pod starts empty.
+        # At the cap vmagent drops the oldest metrics. Without one the queue grows
+        # until the node runs out of disk space and the kubelet evicts pods.
+        maxDiskUsagePerURL: 50GB
+      # The second, small VMSingle on the node's own disk
+      # (vmsingle-storage-link.yaml). It gets only the storage port's traffic
+      # counters, which the storage-link vmalert reads while the main VMSingle, on
+      # a disk behind the storage link, is unreachable. The chart turns this list
+      # into a config file for -remoteWrite.urlRelabelConfig of this url alone. Each
+      # remoteWrite has its own queue, so a stuck main VMSingle never holds this one
+      # back. enp6s19 is the storage NIC of k8s-main, and the node label keeps the
+      # same name on another node out; change both here and in
+      # deployments/base/alerting/storage-link-vmrule.yaml together.
+      # maxDiskUsagePerURL bounds this destination's queue on the node's disk if the
+      # store is unreachable. The port's four series need well under 2 MiB a day, but
+      # vmagent v1.156 rounds any value under 536,871,040 bytes up to that (it logs
+      # the rounding). 600MiB is above that floor, so it is used as written. It is
+      # positional per url and leaves the first destination's policy as it was.
+      - url: "http://vmsingle-storage-link.default.svc.cluster.local:8428/api/v1/write"
+        maxDiskUsagePerURL: "600MiB"
+        urlRelabelConfig:
+          - source_labels: ["job", "node", "device", "__name__"]
+            regex: "node-exporter;k8s-main;enp6s19;node_network_(receive|transmit)_(packets|bytes)_total"
+            action: "keep"
+    rbac:
+      # The chart stopped granting nodes/proxy by default (chart v0.31.0), but the
+      # kubelet and cAdvisor jobs below scrape through the API server node proxy.
+      extraRules:
+        - apiGroups: [""]
+          resources:
+            - nodes/proxy
+          verbs: ["get"]
+    config:
+      global:
+        scrape_interval: "10s"
+        # The Kubernetes dashboards filter every query by a cluster label.
+        external_labels:
+          cluster: "home-ops"
+      scrape_configs:
+        - job_name: "trivy-operator"
+          scrape_interval: "60s"
+          static_configs:
+            - targets:
+                - "trivy-operator.trivy-system.svc.cluster.local:80"
+          metric_relabel_configs:
+            - source_labels: [__name__, severity]
+              regex: "trivy_vulnerability_id;(Critical|High)"
+              target_label: __tmp_trivy_keep
+              replacement: keep
+            - source_labels: [__name__, __tmp_trivy_keep]
+              regex: "trivy_vulnerability_id;"
+              action: drop
+        - job_name: "hass"
+          scrape_interval: "60s"
+          metrics_path: "/api/prometheus"
+          bearer_token_file: /etc/secrets/ha-bearer-token/token
+          scheme: "http"
+          static_configs:
+            - targets:
+                - "home-assistant:8123"
+        # The gateway runs a speed test and counts bytes itself; UnPoller reads
+        # it on each scrape. UnPoller also exports every client on the network
+        # with its name and addresses, so only the internet port and speed test
+        # readings the WAN dashboard draws are kept.
+        - job_name: "unpoller"
+          scrape_interval: "60s"
+          static_configs:
+            - targets:
+                - "unpoller:9130"
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: "unpoller_(device_wan_(receive_bytes_total|transmit_bytes_total|speed_bps)|speedtest_(download_mbps|upload_mbps|timestamp_seconds))"
+              action: keep
+        # During a rolling update the old and the new pod both scrape themselves as
+        # localhost:8429. In one series, every switch from the new pod's low count
+        # back to the old pod's high one counts as an increase, so the counters
+        # carry the pod's name. Everything else keeps one series for all pods:
+        # ProcessRestartingTooOften counts start times across pods, and the vmagent
+        # dashboard matches vm_app_start_timestamp with `up`. The chart sets
+        # POD_NAME in the container.
+        - job_name: "vmagent"
+          static_configs:
+            - targets:
+                - "localhost:8429"
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: ".+_(total|sum|count|bucket)"
+              target_label: "pod"
+              replacement: "%{POD_NAME}"
+        - job_name: "victoria-metrics"
+          static_configs:
+            - targets:
+                - "vmsingle-vmsingle.default.svc.cluster.local:8428"
+        - job_name: "vmalert"
+          static_configs:
+            - targets:
+                - "vmalert-vmalert.default.svc.cluster.local:8080"
+        # The storage link alert's own store and rule engine
+        # (deployments/base/alerting/vmalert-storage-link.yaml). Their series go to the
+        # main store, which the main vmalert reads: StorageLinkAlertingDown watches them.
+        - job_name: "victoria-metrics-storage-link"
+          static_configs:
+            - targets:
+                - "vmsingle-storage-link.default.svc.cluster.local:8428"
+        - job_name: "vmalert-storage-link"
+          static_configs:
+            - targets:
+                - "vmalert-storage-link.default.svc.cluster.local:8080"
+        # The rule engine for LogsQL rules (deployments/base/alerting/vmalert-logs.yaml),
+        # so TargetDown and VMAlertRuleErrors cover it like the main vmalert.
+        - job_name: "vmalert-logs"
+          static_configs:
+            - targets:
+                - "vmalert-logs.default.svc.cluster.local:8080"
+        - job_name: "alertmanager"
+          static_configs:
+            - targets:
+                - "vmalertmanager-vmalertmanager.default.svc.cluster.local:9093"
+        # The incident acknowledgement sync (deployments/base/alerting) and its
+        # last-success heartbeat for IncidentAckSyncFailing.
+        - job_name: "incident-ack-sync"
+          static_configs:
+            - targets:
+                - "incident-ack-sync.default.svc.cluster.local:9100"
+        # VictoriaLogs and its pod log collector (deployments/base/logs), so a
+        # log pipeline that stops shows up in TargetDown.
+        - job_name: "victoria-logs"
+          static_configs:
+            - targets:
+                - "vlsingle-vlsingle.default.svc.cluster.local:9428"
+        - job_name: "vlagent"
+          kubernetes_sd_configs:
+            - role: "endpoints"
+          relabel_configs:
+            - source_labels:
+                - "__meta_kubernetes_namespace"
+                - "__meta_kubernetes_service_name"
+                - "__meta_kubernetes_endpoint_port_name"
+              action: "keep"
+              regex: "default;vlagent-vlagent;http"
+            - source_labels:
+                - "__meta_kubernetes_endpoint_node_name"
+              target_label: "node"
+        - job_name: "kubernetes-apiservers"
+          kubernetes_sd_configs:
+            - role: "endpoints"
+          scheme: "https"
+          tls_config:
+            ca_file: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+            insecure_skip_verify: true
+          bearer_token_file: "/var/run/secrets/kubernetes.io/serviceaccount/token"
+          relabel_configs:
+            - source_labels:
+                - "__meta_kubernetes_namespace"
+                - "__meta_kubernetes_service_name"
+                - "__meta_kubernetes_endpoint_port_name"
+              action: "keep"
+              regex: "default;kubernetes;https"
+        # Host metrics from the node-exporter DaemonSet (deployments/base/exporters),
+        # one target per node.
+        - job_name: "node-exporter"
+          kubernetes_sd_configs:
+            - role: "endpoints"
+          relabel_configs:
+            - source_labels:
+                - "__meta_kubernetes_namespace"
+                - "__meta_kubernetes_service_name"
+                - "__meta_kubernetes_endpoint_port_name"
+              action: "keep"
+              regex: "default;node-exporter;metrics"
+            - source_labels:
+                - "__meta_kubernetes_endpoint_node_name"
+              target_label: "node"
+        # etcd's own metrics (WAL fsync and backend commit latency). etcd runs as a
+        # static pod on the control plane node and serves them over plain HTTP on
+        # port 2381, on the node address as well as loopback (the
+        # listen-metrics-urls etcd flag set in resources/k8s). Each node is
+        # scraped on its own InternalIP, so no address is written down here.
+        - job_name: "etcd"
+          kubernetes_sd_configs:
+            - role: "node"
+          relabel_configs:
+            # Only control plane nodes run etcd.
+            - source_labels:
+                - "__meta_kubernetes_node_labelpresent_node_role_kubernetes_io_control_plane"
+              action: "keep"
+              regex: "true"
+            - source_labels:
+                - "__meta_kubernetes_node_name"
+              target_label: "node"
+            - source_labels:
+                - "__address__"
+              regex: "([^:]+)(?::\\d+)?"
+              target_label: "__address__"
+              replacement: "${1}:2381"
+        # Kubernetes object state (deployments/base/exporters). No namespace, pod
+        # or node target labels are added here: they would collide with the labels
+        # kube-state-metrics puts on its own series.
+        - job_name: "kube-state-metrics"
+          kubernetes_sd_configs:
+            - role: "endpoints"
+          relabel_configs:
+            - source_labels:
+                - "__meta_kubernetes_namespace"
+                - "__meta_kubernetes_service_name"
+                - "__meta_kubernetes_endpoint_port_name"
+              action: "keep"
+              regex: "default;kube-state-metrics;http"
+        # Velero's server metrics (infrastructure/base/velero): backup, restore and
+        # schedule counters, and the backup storage location status. The chart's
+        # Service `velero` exposes port 8085 as http-monitoring. As with
+        # kube-state-metrics, no namespace or pod target labels are added.
+        - job_name: "velero"
+          kubernetes_sd_configs:
+            - role: "endpoints"
+              namespaces:
+                names:
+                  - "velero"
+          relabel_configs:
+            - source_labels:
+                - "__meta_kubernetes_namespace"
+                - "__meta_kubernetes_service_name"
+                - "__meta_kubernetes_endpoint_port_name"
+              action: "keep"
+              regex: "velero;velero;http-monitoring"
+        # The node agent DaemonSet serves the data mover metrics (DataUpload and
+        # DataDownload counters) on the same port, but no Service fronts it, so it
+        # is scraped per pod. The pod label name=node-agent is set by the chart.
+        # The data mover series carry their own node label; both hold the node
+        # name, and vmagent keeps the series' value as exported_node.
+        - job_name: "velero-node-agent"
+          kubernetes_sd_configs:
+            - role: "pod"
+              namespaces:
+                names:
+                  - "velero"
+          relabel_configs:
+            - source_labels:
+                - "__meta_kubernetes_namespace"
+                - "__meta_kubernetes_pod_label_name"
+                - "__meta_kubernetes_pod_container_port_name"
+              action: "keep"
+              regex: "velero;node-agent;http-monitoring"
+            - source_labels:
+                - "__meta_kubernetes_pod_node_name"
+              target_label: "node"
+        - job_name: "kubernetes-nodes"
+          scheme: "https"
+          tls_config:
+            ca_file: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+            insecure_skip_verify: true
+          bearer_token_file: "/var/run/secrets/kubernetes.io/serviceaccount/token"
+          kubernetes_sd_configs:
+            - role: "node"
+          relabel_configs:
+            - action: "labelmap"
+              regex: "__meta_kubernetes_node_label_(.+)"
+            - source_labels:
+                - "__meta_kubernetes_node_name"
+              target_label: "node"
+            - target_label: "__address__"
+              replacement: "kubernetes.default.svc:443"
+            - source_labels:
+                - "__meta_kubernetes_node_name"
+              regex: "(.+)"
+              target_label: "__metrics_path__"
+              replacement: "/api/v1/nodes/$1/proxy/metrics"
+        - job_name: "kubernetes-nodes-cadvisor"
+          scheme: "https"
+          tls_config:
+            ca_file: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+            insecure_skip_verify: true
+          bearer_token_file: "/var/run/secrets/kubernetes.io/serviceaccount/token"
+          kubernetes_sd_configs:
+            - role: "node"
+          relabel_configs:
+            - action: "labelmap"
+              regex: "__meta_kubernetes_node_label_(.+)"
+            - source_labels:
+                - "__meta_kubernetes_node_name"
+              target_label: "node"
+            - target_label: "__address__"
+              replacement: "kubernetes.default.svc:443"
+            - source_labels:
+                - "__meta_kubernetes_node_name"
+              regex: "(.+)"
+              target_label: "__metrics_path__"
+              replacement: "/api/v1/nodes/$1/proxy/metrics/cadvisor"
+          metric_relabel_configs:
+            - action: "replace"
+              source_labels:
+                - "pod"
+              regex: "(.+)"
+              target_label: "pod_name"
+              replacement: "${1}"
+            - action: "replace"
+              source_labels:
+                - "container"
+              regex: "(.+)"
+              target_label: "container_name"
+              replacement: "${1}"
+            - action: "replace"
+              target_label: "name"
+              replacement: "k8s_stub"
+            - action: "replace"
+              source_labels:
+                - "id"
+              regex: "^/system\\.slice/(.+)\\.service$"
+              target_label: "systemd_service_name"
+              replacement: "${1}"

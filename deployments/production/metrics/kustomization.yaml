@@ -1,0 +1,41 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: default
+resources:
+  - ../../base/metrics
+components:
+  - ci-monitoring
+patches:
+  # The gaming PC's sensors and FPS (apps/gaming-pc). The job lives in
+  # gaming-pc-scrape.yaml so the scrape config stays readable as YAML.
+  - target:
+      group: helm.toolkit.fluxcd.io
+      version: v2
+      kind: HelmRelease
+      name: vmagent
+    path: gaming-pc-scrape.yaml
+  # The two Pi-holes' metrics, host memory and disk, and DNS and web API probes (apps/pihole). It appends
+  # to the lists the patch above creates, so it must come after it.
+  - target:
+      group: helm.toolkit.fluxcd.io
+      version: v2
+      kind: HelmRelease
+      name: vmagent
+    path: pihole-scrape.yaml
+  # The Tailscale exit node's tunnel metrics and a DNS probe run from it
+  # (apps/tailscale). It reads the Pi-hole addresses the patch above sets up, so it
+  # must come after it.
+  - target:
+      group: helm.toolkit.fluxcd.io
+      version: v2
+      kind: HelmRelease
+      name: vmagent
+    path: exitnode-scrape.yaml
+  # Asks whether the license service's public address answers
+  # (deployments/production/control4-licenses).
+  - target:
+      group: helm.toolkit.fluxcd.io
+      version: v2
+      kind: HelmRelease
+      name: vmagent
+    path: control4-licenses-scrape.yaml

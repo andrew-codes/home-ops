@@ -1,0 +1,59 @@
+---
+# The Proxmox VE nodes that must report their metrics and their NVMe health, other than pve-next
+# (whose rules are PVEHostMetricsMissing and PVENVMeHealthMetricsMissing in the pve VMRule). A node
+# that never reported, or whose history is gone, has no series for a rule to find, so its host name
+# has to be known beforehand. That name is private: it comes from the sealed secret
+# pve-expected-nodes (1Password item of the same name, field PVE_EXPECTED_NODE_2) through Flux's
+# postBuild substitution, and is never in this repository.
+# Without the secret the default is pve-next, which each alert leaves out, so nothing fires; the
+# membership record lists pve-next either way.
+# Adding another node means adding a field, a line in each rule below and its entry in apps.yaml.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: pve-expected-nodes
+spec:
+  groups:
+    # One series per monitored node, pve-next included. The pve NVMe reports panel of the Hardware
+    # health dashboard shows only these nodes and keeps one listed while it is silent. It reads the
+    # last 2 minutes of the record as VictoriaMetrics evaluates it, 30 seconds behind the clock, so
+    # once Flux applies a node's removal here, the node leaves the panel at the dashboard's first
+    # refresh (every 5 minutes) after the record has not named it for 2 minutes 30 seconds.
+    # A dashboard cannot take the Flux substitution, whose syntax its Grafana variables share, so
+    # the private name reaches it only through this record. Without the secret both lines name
+    # pve-next and the or keeps one of them.
+    - name: pve-node-membership
+      rules:
+        - record: pve:expected_node
+          expr: >-
+            label_replace(vector(1), "host", "pve-next", "", "")
+            or label_replace(vector(1), "host", "${PVE_EXPECTED_NODE_2:-pve-next}", "", "")
+    - name: pve-expected-nodes
+      rules:
+        - alert: PVEExpectedNodeMetricsMissing
+          expr: >-
+            label_replace(vector(1), "host", "${PVE_EXPECTED_NODE_2:-pve-next}", "", "")
+            unless on (host)
+            (last_over_time(memory_memtotal{object="nodes"}[5m]) or label_replace(vector(1), "host", "pve-next", "", ""))
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Proxmox node {{ $labels.host }} is not reporting metrics"
+            description: "No host metrics have arrived from the Proxmox metric stream for {{ $labels.host }}, a node named in the sealed secret pve-expected-nodes, for 10 minutes. It may never have been set up (run `PVE_NODE=<its 1Password item> OP_VAULT=home-ops yarn nx run pve:deploy-metrics`), be down, or have lost the InfluxDB metric server entry of its cluster."
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host
+        # The NVMe health timer that deploy-observability installs on each node (apps/pve,
+        # src/deploy/files/nvme-health.py) pushes a heartbeat under the node's host name every 5
+        # minutes. 20 minutes without one, held for 5, is the 25 minutes of pve-next's rule.
+        - alert: PVENVMeHealthMetricsMissing
+          expr: >-
+            label_replace(vector(1), "host", "${PVE_EXPECTED_NODE_2:-pve-next}", "", "")
+            unless on (host)
+            (last_over_time(nvme_health_push_timestamp_seconds[20m]) or label_replace(vector(1), "host", "pve-next", "", ""))
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Proxmox host {{ $labels.host }} is not reporting its NVMe drive health"
+            description: "The NVMe health timer on {{ $labels.host }}, a node named in the sealed secret pve-expected-nodes, has not pushed for 25 minutes, or never has, so a failing drive on that host would go unnoticed. Its timer may never have been set up, or it stopped: on the host run `systemctl status nvme-health.timer nvme-health.service` and `journalctl -u nvme-health`, and run `PVE_NODE=<its 1Password item> OP_VAULT=home-ops yarn nx run pve:deploy-observability` to set it up or put it back."
+            dashboard_url: https://grafana.smith-simms.family/d/pve-host/proxmox-ve-host

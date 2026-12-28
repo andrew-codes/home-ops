@@ -1,0 +1,131 @@
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: trivy-security
+  labels:
+    category: security
+spec:
+  groups:
+    - name: trivy-security
+      rules:
+        - alert: CriticalImageFinding
+          # Reviewed findings are paused per image and CVE, not per image alone, so a new CVE on a
+          # paused image still alerts. Each group ends by itself: vector(time()) < date is false from
+          # that local midnight (1806465600 is 2027-03-31 00:00 America/New_York, 1801371600 is
+          # 2027-01-31 00:00 America/New_York). The lists are the CVEs seen at review: the live metric
+          # for the listed images, the December 24 scans for the findings the live metric then stored as
+          # Unknown, and the December 28 scans for the findings that another rating source than Trivy's own choice rates Critical.
+          expr: |
+            count by (image_registry, image_repository, image_tag) (
+              max by (image_registry, image_repository, image_tag, vuln_id) (trivy_vulnerability_id{severity="Critical", fixed_version!=""})
+              unless on (image_repository, vuln_id) (
+                (
+                  trivy_vulnerability_id{image_repository="kube-apiserver", vuln_id=~"CVE-2026-33186|CVE-2026-37236"}
+                  or trivy_vulnerability_id{image_repository="kube-controller-manager", vuln_id=~"CVE-2026-33186|CVE-2026-37236"}
+                  or trivy_vulnerability_id{image_repository="kube-scheduler", vuln_id=~"CVE-2026-33186|CVE-2026-37236"}
+                  or trivy_vulnerability_id{image_repository="kube-proxy", vuln_id=~"CVE-2026-31789|CVE-2026-33186|CVE-2026-37236"}
+                  or trivy_vulnerability_id{image_repository="etcd", vuln_id=~"CVE-2025-68121|CVE-2026-33186|CVE-2026-37236"}
+                  or trivy_vulnerability_id{image_repository="coredns/coredns", vuln_id=~"CVE-2025-22871|CVE-2025-68121|CVE-2026-33186"}
+                  or trivy_vulnerability_id{image_repository="flannel-io/flannel", vuln_id=~"CVE-2025-22871|CVE-2025-68121|CVE-2026-31789|CVE-2026-33186|CVE-2026-111497"}
+                  or trivy_vulnerability_id{image_repository="flannel-io/flannel-cni-plugin", vuln_id=~"CVE-2025-22871|CVE-2025-68121|CVE-2026-31789"}
+                  or trivy_vulnerability_id{image_repository="fluxcd/kustomize-controller", vuln_id=~"CVE-2026-111497|CVE-2026-60002|CVE-2026-123158"}
+                  or trivy_vulnerability_id{image_repository="library/postgres", vuln_id=~"CVE-2025-68121|CVE-2026-8376|CVE-2026-13221|CVE-2026-33845|CVE-2026-42010|CVE-2026-42496"}
+                ) and on () (vector(time()) < 1806465600)
+                or (
+                  trivy_vulnerability_id{image_repository="homeassistant/home-assistant", vuln_id=~"CVE-2026-135736|CVE-2026-58016|CVE-2026-115490|CVE-2026-116375|CVE-2026-123158"}
+                  or trivy_vulnerability_id{image_repository="zwavejs/zwave-js-ui", vuln_id=~"CVE-2026-137199|CVE-2026-90711"}
+                  or trivy_vulnerability_id{image_repository="sig-storage/nfs-subdir-external-provisioner", vuln_id=~"CVE-2025-22871|CVE-2022-23806|CVE-2023-24538|CVE-2023-24540|CVE-2024-24790|CVE-2025-68121"}
+                  or trivy_vulnerability_id{image_repository="darthsim/imgproxy", vuln_id=~"CVE-2026-8376|CVE-2026-13221|CVE-2026-42496"}
+                ) and on () (vector(time()) < 1801371600)
+              )
+            ) > 0
+            or max by (image_registry, image_repository, image_tag) (trivy_image_exposedsecrets{severity="Critical"}) > 0
+            or max by (image_registry, image_repository, image_tag) (trivy_exposedsecrets_info{severity="High", secret_rule_id="private-key"}) > 0
+          for: 5m
+          keep_firing_for: 2h
+          labels:
+            category: security
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: "Critical security findings in {{ $labels.image_registry }}/{{ $labels.image_repository }}:{{ $labels.image_tag }}"
+            description: "Trivy found at least one fixable critical CVE, critical image secret or High private key. Check the dashboard for current findings. Treat an exposed secret as compromised. A fixed image may not yet be available."
+            dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+        - alert: CriticalConfigurationFinding
+          expr: max by (namespace, resource_kind, resource_name) (trivy_resource_configaudits{severity="Critical"}) > 0
+          for: 5m
+          keep_firing_for: 2h
+          labels:
+            category: security
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: "Critical configuration finding on {{ $labels.namespace }}/{{ $labels.resource_kind }}/{{ $labels.resource_name }}"
+            description: "Trivy found a critical configuration issue. Inspect the report before changing the workload."
+            dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+        - alert: CriticalClusterConfigurationFinding
+          expr: max by (resource_kind, resource_name) (kube_trivy_cluster_config_critical) > 0
+          for: 5m
+          keep_firing_for: 2h
+          labels:
+            category: security
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: "Critical configuration finding on {{ $labels.resource_kind }}/{{ $labels.resource_name }}"
+            description: "Trivy found a critical cluster configuration issue. Inspect the report before changing the resource."
+            dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+        - alert: CriticalRoleFinding
+          expr: |
+            max by (namespace, kind, role, check_id) (kube_trivy_rbac_check_success{severity="CRITICAL"} == 0)
+            unless on (namespace, kind, role, check_id)
+            kube_trivy_rbac_check_success{namespace="velero", kind="Role", role="velero-server", check_id=~"AVD-KSV-0044|AVD-KSV-0112"}
+          for: 5m
+          keep_firing_for: 2h
+          labels:
+            category: security
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: "Critical RBAC finding {{ $labels.check_id }} on {{ $labels.namespace }}/{{ $labels.kind }}/{{ $labels.role }}"
+            description: "Trivy found a critical RBAC issue. Inspect the report before changing the role."
+            dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+        - alert: CriticalClusterRoleFinding
+          expr: |
+            max by (kind, role, check_id) (kube_trivy_cluster_rbac_check_success{severity="CRITICAL"} == 0)
+            unless on (kind, role, check_id) (
+              kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"cluster-admin", check_id=~"AVD-KSV-0044|AVD-KSV-0046"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"admin|edit", check_id=~"AVD-KSV-0041|AVD-KSV-0046"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="system:aggregate-to-edit", check_id="AVD-KSV-0041"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="view", check_id="AVD-KSV-0046"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"kube-state-metrics|secrets-unsealer|system:node|system:controller:legacy-service-account-token-cleaner", check_id="AVD-KSV-0041"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="system:kube-controller-manager", check_id=~"AVD-KSV-0041|AVD-KSV-0046"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"system:controller:namespace-controller|system:controller:generic-garbage-collector|system:controller:resourcequota-controller|system:controller:horizontal-pod-autoscaler", check_id="AVD-KSV-0046"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="crd-controller-default", check_id=~"AVD-KSV-0041|AVD-KSV-0046"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"flux-edit-default|flux-view-default", check_id="AVD-KSV-0046"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="vmoperator-victoria-metrics-operator", check_id=~"AVD-KSV-0041|AVD-KSV-0045|AVD-KSV-0046|AVD-KSV-0050"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role="cert-manager-cainjector", check_id=~"AVD-KSV-0041|AVD-KSV-0114"}
+              or kube_trivy_cluster_rbac_check_success{kind="ClusterRole", role=~"cert-manager-controller-certificates|cert-manager-controller-challenges|cert-manager-controller-clusterissuers|cert-manager-controller-issuers|cert-manager-controller-orders|traefik-gateway", check_id="AVD-KSV-0041"}
+            )
+          for: 5m
+          keep_firing_for: 2h
+          labels:
+            category: security
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: "Critical RBAC finding {{ $labels.check_id }} on {{ $labels.kind }}/{{ $labels.role }}"
+            description: "Trivy found a critical cluster RBAC issue. Inspect the report before changing the role."
+            dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator
+        - alert: TrivyReportsMissing
+          expr: absent(trivy_image_vulnerabilities)
+          for: 2h
+          keep_firing_for: 2h
+          labels:
+            category: security
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: "Trivy image reports are missing"
+            description: "No image vulnerability reports have been available for two hours. Check the operator and scan jobs."
+            dashboard_url: https://grafana.smith-simms.family/d/trivy-operator/trivy-operator

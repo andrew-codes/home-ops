@@ -1,0 +1,256 @@
+---
+# The PS5 bridge's PlayStation sign-in, from the bridge's own log in VictoriaLogs.
+# These are LogsQL rules, so the label below sends them to the logs vmalert
+# (deployments/base/alerting/vmalert-logs.yaml) and the main vmalert skips them.
+#
+# Home Assistant's availability of the account's entities is not used: it drops
+# to unavailable a few minutes after a failed start, but every Home Assistant
+# restart shows the last values as available again for about 3 minutes. Nor is
+# the age of the values: in normal operation they went 37 hours without a change.
+#
+# The bridge's log lines are upstream text (ps5-mqtt); a new image that rewords
+# them silences these rules, and apps/alerting/tests/ps5-bridge-log.json holds
+# the lines they match.
+#
+# VictoriaLogs keeps 14 days, which bounds the windows: a bridge that runs for
+# 14 days after a failed start without restarting resolves PlayStationSignInLost.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: ps5
+  labels:
+    home-ops/rule-engine: logs
+spec:
+  groups:
+    - name: ps5
+      type: vlogs
+      interval: 1m
+      rules:
+        # At start the bridge signs in to each account once and never tries again.
+        # A refused sign-in logs this line for the account, and its entities stay
+        # unavailable until the next start. The rule counts each such line as soon
+        # as it is logged and keeps it until a later start finishes its sign-ins:
+        # the bridge starts its web server, and logs "Server listening on PORT",
+        # only after every account has a result. A start that crashes or stalls
+        # before that, such as production's "getaddrinfo EAI_AGAIN mqtt" starts or
+        # one that stalls on a later account, clears nothing. A start's own
+        # "Server listening" line comes after its refusals, so it does not count
+        # for them, and the deployment's Recreate strategy keeps two starts from
+        # overlapping. running_stats adds the lines up in time order, the line
+        # itself included. Both rules make _time the microseconds since 1970 and
+        # sort by it before running_stats, for two of its sharp edges in
+        # VictoriaLogs v1.54: it orders the lines by the text of _time, where a
+        # time on the second, 08:00:01Z, comes after 08:00:01.5Z, and 16 digits,
+        # true until 2286, order as text as they do in time; and it does not ask
+        # for _time, so a block that the time filter covers whole can reach it
+        # without one, which the sort's request prevents.
+        - alert: PlayStationSignInLost
+          expr: |-
+            _time:14d {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
+              ("Activity for this account will not be tracked" OR "Server listening on PORT")
+            | format if ("Server listening on PORT") "1" as finish
+            | format if (finish:="") "0" as finish
+            | total_stats sum(finish) as finishes
+            | total_stats by (kubernetes.container_id) sum(finish) as own_finishes
+            | math round(_time / 1000) as _time
+            | sort by (_time)
+            | running_stats sum(finish) as finishes_so_far
+            | filter "Activity for this account will not be tracked"
+            | math finishes - finishes_so_far - own_finishes as later_finishes
+            | filter later_finishes:=0
+            | extract "Account '<account>' retrieval failed"
+            | stats by (account) count() as lost_sign_ins
+          labels:
+            severity: warning
+            namespace: default
+          annotations:
+            summary: "PS5 bridge lost the PlayStation sign-in of {{ $labels.account }}: renew its token"
+            description: >-
+              When the PS5 bridge started, PlayStation refused the sign-in of account {{ $labels.account }} and the
+              bridge logged "Activity for this account will not be tracked", and no later start has finished its
+              sign-ins. The bridge does not try again until it restarts, so the account's PlayStation entities in
+              Home Assistant stay unavailable. Renew the
+              NPSSO token in the psn-accounts secret and restart the bridge, as
+              https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458 says. If the lines before it in the
+              bridge's log name another cause than an expired NPSSO, such as a network error, a restart alone
+              (kubectl rollout restart deploy/ps5) may be enough.
+            runbook_url: https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458
+            dashboard_url: https://grafana.smith-simms.family/d/logs/logs?orgId=1&from=now-24h&to=now&var-namespace=default&var-container=ps5
+        # While running, the bridge polls each account every minute (every 5
+        # seconds while a console is awake) and renews its sign-in when the access
+        # token expires. When PlayStation refuses that, for example after a
+        # password change, the bridge falls back to the NPSSO token at every poll,
+        # and once that is also refused the poll logs "Is your NPSSO code valid?".
+        # Every poll ends by publishing the account's availability over MQTT, and
+        # a good poll publishes its state just before it. The bridge logs each
+        # message it receives, so each account's own messages tell its polls
+        # apart: a poll with a state message was good, one without failed. The
+        # refusal line names no account, and the bridge publishes apart from its
+        # polls, so another account's messages can come between a refusal and its
+        # poll's availability. A good poll is never refused, so the rule gives each
+        # refusal to the next failed poll in log order. A refusal at start, which
+        # the bridge follows with "Activity for this account will not be tracked",
+        # counts for none. A poll counts once its availability is logged, so a new
+        # refusal changes nothing until a failed poll finishes after it. An
+        # account fails now when its newest counted poll in the last 5 minutes was
+        # not good, and fails on a refusal when that poll was given one. When the
+        # messages of two failing accounts overlap, a refusal can go to the other
+        # account's poll, and then neither account's next good poll shows that the
+        # refused one recovered. So after the newest refusal given to a poll, the
+        # rule also keeps the row while an account can still be the refused one:
+        # its first poll to finish after that refusal ended within 2.5 seconds of
+        # it (2500000, as the rule counts time in microseconds), and since the
+        # refusal it has had no good poll and finished fewer than two polls. The
+        # bridge logs a refusal as the refused poll ends and publishes that
+        # poll's availability at once, which the local broker returns within
+        # milliseconds, and each round of polls starts 5 seconds or a minute
+        # after the one before, so a poll of the next round that ends later
+        # cannot be the refused one. An account's second poll after a refusal
+        # surely started after it. The rule gives one row for the bridge while an
+        # account fails on a refusal or can still be the refused one, valued at
+        # the failed polls of every failing account. The refused account's first
+        # good poll clears it, unless another account's poll that ended within
+        # 2.5 seconds of the last refusal failed: then that account's next poll
+        # clears it, up to one poll later. Either clears it and starts the hour
+        # of `for:` over. An account refused at start is never polled, which
+        # PlayStationSignInLost covers.
+        #
+        # The row has no account label, because the refusal line does not name its
+        # account, and a label that changes makes vmalert start a new alert and its
+        # hour over. The summary's query names the account only while it is the
+        # one account whose polls failed in the last 5 minutes and one of the
+        # refusals in them must be its own: every account has finished a poll
+        # since the newest refusal, so none belongs to an unfinished poll, or the
+        # refusals while running are at least as many as the accounts, more than
+        # the unfinished polls of the other accounts, one each, can hold. It reads
+        # each account's polls from its own messages and counts only finished
+        # ones, so the state message of a poll whose availability is not logged
+        # yet counts for nothing.
+        - alert: PlayStationSignInFailing
+          expr: |-
+            _time:5m {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
+              ("MQTT Message received ps5-mqtt/account/" OR "Is your NPSSO code valid?"
+                OR "Activity for this account will not be tracked")
+              kubernetes.container_id:in(
+                _time:14d {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
+                | sort by (_time desc) | limit 1 | fields kubernetes.container_id
+              )
+            | extract_regexp "ps5-mqtt/account/(?P<account_id>[0-9]+)(?P<topic>/availability)?$"
+            | format if (topic:"/availability") "1" as completes
+            | format if (completes:="") "0" as completes
+            | format if (account_id:!"" topic:"") "1" as states
+            | format if (states:="") "0" as states
+            | math round(_time / 1000) as _time
+            | sort by (_time)
+            | running_stats by (account_id) sum(completes) as account_completed
+            | math account_completed + 1 - completes as account_poll
+            | total_stats by (account_id, account_poll) sum(states) as poll_states
+            | format if (completes:=1 poll_states:=0) "1" as fails
+            | format if (fails:="") "0" as fails
+            | sort by (_time)
+            | running_stats sum(fails) as failed_so_far
+            | math failed_so_far + 1 - fails as failed_poll
+            | format if ("Is your NPSSO code valid?") "1" as refusal
+            | format if (refusal:="") "0" as refusal
+            | format if ("Activity for this account will not be tracked") "1" as start_refusal
+            | format if (start_refusal:="") "0" as start_refusal
+            | format if (refusal:=1) "<_time>" as refusal_at
+            | format if (refusal_at:="") "0" as refusal_at
+            | total_stats by (failed_poll)
+                sum(refusal) as refusals,
+                sum(start_refusal) as start_refusals,
+                max(refusal_at) as refusal_line_at
+            | filter completes:=1
+            | math refusals - start_refusals as refused
+            | format if (fails:=1 refused:>0) "<refusal_line_at>" as refused_at
+            | format if (refused_at:="") "0" as refused_at
+            | total_stats max(refused_at) as last_refused_at
+            | math _time - last_refused_at as after_refused
+            | stats by (account_id)
+                count() as polls,
+                count() if (poll_states:>0) as good_polls,
+                count() if (after_refused:>0) as polls_after_refused,
+                count() if (after_refused:>0 poll_states:>0) as good_polls_after_refused,
+                min(after_refused) if (after_refused:>0) as first_after_refused,
+                max(account_poll) as last_poll,
+                max(account_poll) if (poll_states:>0) as last_good_poll,
+                max(account_poll) if (fails:=1 refused:>0) as last_refused_poll
+            | format if (first_after_refused:<=2500000 good_polls_after_refused:=0 polls_after_refused:<2) "1" as unclear
+            | format if (unclear:="") "0" as unclear
+            | total_stats sum(unclear) as unclear_accounts
+            | math polls - good_polls as failed_polls,
+                last_poll - last_good_poll as polls_since_good,
+                last_poll - last_refused_poll as polls_since_refused
+            | filter good_polls:=0 or polls_since_good:>0
+            | stats
+                count() if (polls_since_refused:=0) as refused_now,
+                sum(failed_polls) as failed_polls,
+                max(unclear_accounts) as unclear_accounts
+            | filter refused_now:>0 or unclear_accounts:>0
+            | fields failed_polls
+          for: 1h
+          labels:
+            severity: warning
+            namespace: default
+          annotations:
+            summary: |-
+              {{- $failed := query `
+                _time:5m {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
+                  ("MQTT Message received ps5-mqtt/account/" OR "Is your NPSSO code valid?"
+                    OR "Activity for this account will not be tracked")
+                  kubernetes.container_id:in(
+                    _time:14d {kubernetes.pod_namespace="default", kubernetes.container_name="ps5"}
+                    | sort by (_time desc) | limit 1 | fields kubernetes.container_id
+                  )
+                | extract_regexp "ps5-mqtt/account/(?P<account_id>[0-9]+)(?P<topic>/availability)?$"
+                | format if (topic:"/availability") "1" as completes
+                | format if (completes:="") "0" as completes
+                | format if ("Is your NPSSO code valid?") "1" as refusal
+                | format if (refusal:="") "0" as refusal
+                | format if ("Activity for this account will not be tracked") "1" as start_refusal
+                | format if (start_refusal:="") "0" as start_refusal
+                | math round(_time / 1000) as _time
+                | format if (refusal:=1) "<_time>" as refusal_at
+                | format if (refusal_at:="") "0" as refusal_at
+                | total_stats
+                    sum(refusal) as refusals,
+                    sum(start_refusal) as start_refusals,
+                    max(refusal_at) as last_refusal_at
+                | filter account_id:!""
+                | sort by (_time)
+                | running_stats by (account_id) sum(completes) as account_completed
+                | math account_completed + 1 - completes as account_poll
+                | stats by (account_id, account_poll)
+                    count() if (topic:"/availability") as availability,
+                    count() if (topic:"") as states,
+                    max(_time) as done_at,
+                    max(refusals) as refusals,
+                    max(start_refusals) as start_refusals,
+                    max(last_refusal_at) as last_refusal_at
+                | filter availability:>0
+                | math done_at - last_refusal_at as after_refusal
+                | stats by (account_id)
+                    count() as polls,
+                    count() if (states:>0) as good_polls,
+                    count() if (after_refusal:>0) as polls_after_refusal,
+                    max(refusals) as refusals,
+                    max(start_refusals) as start_refusals
+                | total_stats count() as accounts, min(polls_after_refusal) as fewest_polls_after_refusal
+                | math polls - good_polls as failed_polls, refusals - start_refusals - accounts as spare_refusals
+                | filter failed_polls:>0 (spare_refusals:>=0 or fewest_polls_after_refusal:>0)
+                | fields account_id, failed_polls
+              ` -}}
+              PS5 bridge cannot sign in to {{ if eq (len $failed) 1 }}PlayStation account {{ $failed | first | label "account_id" }}{{ else }}a PlayStation account{{ end }}: renew its token
+            description: >-
+              For an hour the running PS5 bridge has failed to poll a PlayStation account right after PlayStation
+              refused a sign-in ({{ $value }} failed polls in the last 5 minutes): PlayStation refused the saved
+              sign-in and the NPSSO token, and the bridge's log says "Is your NPSSO code valid?". The account's
+              PlayStation entities in Home Assistant stay unavailable. When the summary names the account, it is the
+              Home Assistant MQTT device "PSN <username>" whose topics start with ps5-mqtt/account/<that id>. When it
+              names none, polls of more than one account failed in the last 5 minutes, or a refusal can still belong
+              to another account's poll that has not finished, and the log does not say which account PlayStation
+              refused: restart the bridge, and PlayStationSignInLost names each account whose sign-in PlayStation
+              refuses at start. Renew the NPSSO token in the psn-accounts secret and restart the
+              bridge, as https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458 says.
+            runbook_url: https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458
+            dashboard_url: https://grafana.smith-simms.family/d/logs/logs?orgId=1&from=now-24h&to=now&var-namespace=default&var-container=ps5

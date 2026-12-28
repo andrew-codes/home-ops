@@ -1,0 +1,35 @@
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: telepresence-oss
+  namespace: default
+spec:
+  interval: 10m
+  url: oci://ghcr.io/telepresenceio/telepresence-oss
+  ref:
+    tag: 2.33.3
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: traffic-manager
+  namespace: ambassador
+spec:
+  interval: 5m
+  chartRef:
+    kind: OCIRepository
+    name: telepresence-oss
+    namespace: default
+  values:
+    agentInjector:
+      certificate:
+        # The default (helm) method generates a 365 day certificate once and then
+        # reuses the existing Secret on every upgrade, so it silently expires.
+        # cert-manager issues a 90 day certificate and renews it on its own. The
+        # chart creates the self-signed Issuer and Certificate and injects the CA
+        # into the MutatingWebhookConfiguration.
+        method: certmanager

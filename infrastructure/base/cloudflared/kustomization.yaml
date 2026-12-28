@@ -1,0 +1,18 @@
+namespace: default
+resources:
+  - deployment.yaml
+
+patches:
+  - target:
+      kind: Deployment
+      name: cloudflared
+    patch: |
+      - op: replace
+        path: /spec/template/spec/containers/0/args
+        value:
+          - tunnel
+          - --config
+          - /etc/cloudflared/config/config.yaml
+          - --protocol
+          - http2
+          - run

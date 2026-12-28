@@ -1,0 +1,7 @@
+#!/usr/local/bin/python3
+import json, os, sys
+if 'route' in sys.argv:
+    device = 'other0' if os.environ.get('FAIL') == 'route' and '1.1.1.1' not in sys.argv else 'eth0'
+    print(json.dumps([{'dev': device, 'gateway': '192.168.50.1'}]))
+else:
+    print(json.dumps([{'ifname': 'eth0', **({'xdp': {'attached': 'drv'}} if os.environ.get('FAIL') == 'xdp' else {})}]))

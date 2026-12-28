@@ -1,0 +1,20 @@
+#!/usr/local/bin/python3
+import json, os, sys
+with open(os.environ['STATE'] + '/log', 'a') as f:
+    f.write('router\n')
+request = json.load(sys.stdin)
+if request.get('pin') != ':'.join(['AA'] * 32):
+    sys.exit(1)
+network = lambda name, ip: {'name': name, 'purpose': 'corporate', 'enabled': True, 'ip_subnet': ip, 'ipv6_interface_type': 'none'}
+failure = os.environ.get('FAIL')
+networks = [network('Home', '10.0.0.1/8'), {'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}, network('CI', '192.168.50.1/24'), {'name': 'WAN', 'purpose': 'wan', 'enabled': True, 'networkgroup': 'WAN', 'ipv6_interface_type': 'none'}]
+if failure == 'missing-storage':
+    networks = [row for row in networks if row['name'] != 'Storage']
+if failure == 'missing-ci':
+    networks = [row for row in networks if row['name'] != 'CI']
+if failure == 'ambiguous-wan':
+    networks.append({'name': 'WAN2', 'purpose': 'wan', 'enabled': True, 'networkgroup': 'WAN', 'ipv6_interface_type': 'none'})
+forwards = [{'enabled': True, 'proto': 'udp', 'pfwd_interface': 'wan', 'dst_port': '443'}] if failure == 'udp' else []
+if failure == 'ambiguous-forward':
+    forwards = [{'enabled': True, 'proto': 'tcp', 'pfwd_interface': 'wan1', 'dst_port': '443'}]
+print(json.dumps({'dynamic_forwards_excluded': True, 'networks': networks, 'forwards': forwards, 'clients': [{'ip': '10.0.0.42'}], 'health': [{'subsystem': 'wan', 'wan_ip': '8.8.8.8'}]}))

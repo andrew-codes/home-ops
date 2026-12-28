@@ -1,0 +1,6 @@
+FROM ghcr.io/flannel-io/flannel:v0.26.4@sha256:b4dcecb6192041d99f57999d70e101c22536c2b058b99f6d00497ca99c470f53 AS nft
+FROM ghcr.io/actions/actions-runner:2.339.1
+USER root
+COPY --from=nft /usr/sbin/nft /opt/probe-nft/nft
+COPY --from=nft /usr/lib/ /opt/probe-nft/usr-lib/
+COPY --from=nft /lib/ /opt/probe-nft/lib/

@@ -1,0 +1,30 @@
+{
+  "id": "ci:network-isolation",
+  "script": "infrastructure/base/arc/isolation-job/job.py",
+  "timeoutSeconds": 1500,
+  "vaultFields": [
+    "unifi/ip",
+    "unifi/username",
+    "unifi/password",
+    "k8s/ip",
+    "pve-node-2/host",
+    "pve-node-2/hostname"
+  ],
+  "sshKeys": ["k8s-main", "ci-host"],
+  "launcherArguments": [
+    "--pin-file",
+    "--evidence-dir",
+    "--agent-socket",
+    "--control-identity",
+    "--control-known-hosts",
+    "--host-identity",
+    "--host-known-hosts"
+  ],
+  "authorization": "The reviewed router-read route must first be authorized under the current UniFi project rule, and the captain must separately approve this one phone run.",
+  "effects": [
+    "Read the router configuration and make bounded TCP connection attempts",
+    "Create and delete one CI runner-template probe pod",
+    "Make TCP connection attempts from both hosts",
+    "Check CI host links for XDP attachments and capture the job's own TCP probes"
+  ]
+}

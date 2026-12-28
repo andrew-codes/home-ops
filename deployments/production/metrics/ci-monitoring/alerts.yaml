@@ -1,0 +1,26 @@
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: ci-runners
+spec:
+  groups:
+    - name: ci-runners
+      rules:
+        - alert: CIVMDown
+          expr: up{job="ci-node"} == 0
+          for: 5m
+          labels:
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: CI VM metrics are unreachable
+            description: The CI VM node exporter has been unreachable for five minutes; the VM or its metrics path may be down.
+        - alert: CIRunnerListenerDown
+          expr: up{job="ci-listener"} == 0
+          for: 5m
+          labels:
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: CI runner listener metrics are unreachable
+            description: The runner listener has been unreachable for five minutes; runner jobs may not start.

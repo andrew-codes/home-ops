@@ -1,0 +1,2075 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "description": "Infinitary's estimated spend and tokens, from two independent paths. The provider, model, token and failed-point panels come from Infinitary's Usage reporting connection through the OpenTelemetry Collector on firstmate-vm (resources/firstmate-vm, tasks/otel-collector.yml); each batch is delta data sent once, so those panels sum the points in their window (sum_over_time), never rate or increase, and their data starts when Usage reporting is saved. The Projects and Control4 drivers row comes from the home cost exporter, which writes infinitary_attributed_cost_usd and a heartbeat straight to the same store; its panels count one value per minute and label set, and read through the victoriametrics-cost data source, which skips the store's query cache. The Tasks and pull requests row comes from the same exporter's running totals infinitary_tasks_closed_total and infinitary_changes_merged_total, each snapshot followed by a marker (infinitary_task_counts_complete_since_seconds); its panels subtract the total at the start of their window from the total at its end, never sum_over_time or increase(), count a total only at the exact point of a marker (a range ending within 15 minutes of now may read the newest complete snapshot up to 15 minutes old), count a point at or before the record's origin as zero, and show a gap or Unavailable where a total is unknown (the README's Tasks and pull requests section has the rule). Driver labels cover Control4 work in any project, including Scratch. All-time driver snapshots are separate from range totals and use current tags.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "type": "row",
+      "title": "Estimated spend and tokens",
+      "id": 1,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Estimated spend",
+      "id": 2,
+      "description": "Infinitary's estimated cost of model calls in US dollars over the chosen range, summed from the batches Infinitary reports (each batch says only what it adds). An estimate from its own price list, not an invoice.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(sum_over_time({\"infinitary.cost.usage\"}[$__range]))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Spend, last 24 h",
+      "id": 3,
+      "description": "Estimated spend for the 24 hours before the end of the range, whatever the range is. The first panel covers the whole range.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(sum_over_time({\"infinitary.cost.usage\"}[24h]))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Token sum",
+      "id": 4,
+      "description": "Tokens, the sum of every token type Infinitary reports (input, output, cache read, cache creation) over the chosen range. The types can overlap, because a provider's input count may already include cache reads, so this is not a count of unique tokens.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(sum_over_time({\"gen_ai.client.token.usage_sum\"}[$__range]))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Failed points",
+      "id": 5,
+      "description": "Failed metric points: metric points of Infinitary's report (a cost point or a token point, many to a report) that the Collector could not pass to the metrics store and did not retry, over the chosen range. Each is lost usage. Empty means none reported. The Collector keeps this count in memory, so a restart before it was exported can erase it; look at the spend panels for a gap.",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase_pure(otelcol_exporter_send_failed_metric_points{exporter=\"otlp_http/victoriametrics\"}[$__range]))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "None reported",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "row",
+      "title": "By provider and model",
+      "id": 6,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "bargauge",
+      "title": "Spend by provider",
+      "id": 7,
+      "description": "Estimated US dollars over the chosen range for each provider.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (\"gen_ai.provider.name\") (sum_over_time({\"infinitary.cost.usage\"}[$__range]))",
+          "legendFormat": "{{gen_ai.provider.name}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Spend by model",
+      "id": 8,
+      "description": "Estimated US dollars over the chosen range for each model. Infinitary names the model the provider served when it knows it, and the model that was asked for otherwise; both are shown in this one column.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (model) (label_replace(label_replace(sum_over_time({\"infinitary.cost.usage\"}[$__range]), \"model\", \"$1\", \"gen_ai.request.model\", \"(.+)\"), \"model\", \"$1\", \"gen_ai.response.model\", \"(.+)\"))",
+          "legendFormat": "{{model}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "First mate and crewmates",
+      "id": 9,
+      "description": "Estimated US dollars over the chosen range for the first mate's work and the crewmates' work.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 6
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (\"infinitary.role\") (sum_over_time({\"infinitary.cost.usage\"}[$__range]))",
+          "legendFormat": "{{infinitary.role}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "type": "row",
+      "title": "Trend",
+      "id": 10,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 14
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Spend, rolling 24 hours",
+      "id": 11,
+      "description": "Estimated US dollars in the 24 hours before each point, for each provider. A point is the sum of the batches in that window, so a stretch with no reports shows as a gap.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 15
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (\"gen_ai.provider.name\") (sum_over_time({\"infinitary.cost.usage\"}[24h]))",
+          "legendFormat": "{{gen_ai.provider.name}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "pointSize": 5,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "row",
+      "title": "Tokens",
+      "id": 12,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 23
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "bargauge",
+      "title": "Tokens by type",
+      "id": 13,
+      "description": "Tokens over the chosen range for each gen_ai.token.type. Cache reads and cache creations are kept apart from input, because a provider's input count may or may not include them.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 24
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (\"gen_ai.token.type\") (sum_over_time({\"gen_ai.client.token.usage_sum\"}[$__range]))",
+          "legendFormat": "{{gen_ai.token.type}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Token sum by provider",
+      "id": 14,
+      "description": "The sum of every reported token type over the chosen range for each provider. The types can overlap (see Tokens by type), so this is not a count of unique tokens.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 24
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (\"gen_ai.provider.name\") (sum_over_time({\"gen_ai.client.token.usage_sum\"}[$__range]))",
+          "legendFormat": "{{gen_ai.provider.name}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Tokens, rolling 24 hours",
+      "id": 15,
+      "description": "Tokens in the 24 hours before each point, by gen_ai.token.type. The types can overlap (see Tokens by type), so stacking them sums reported categories, not unique tokens.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 24
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (\"gen_ai.token.type\") (sum_over_time({\"gen_ai.client.token.usage_sum\"}[24h]))",
+          "legendFormat": "{{gen_ai.token.type}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "pointSize": 5,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "row",
+      "title": "Reporting",
+      "id": 16,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Failed points over time",
+      "id": 17,
+      "description": "Metric points of Infinitary's report that did not reach the metrics store, in each interval. The Collector sends each report once, so these are lost, not late. A restart before the count was exported can erase it.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 33
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase_pure(otelcol_exporter_send_failed_metric_points{exporter=\"otlp_http/victoriametrics\"}[$__interval]))",
+          "legendFormat": "Failed points",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "pointSize": 8,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "row",
+      "title": "Projects and Control4 drivers",
+      "id": 18,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 41
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Exporter confirmed through",
+      "id": 19,
+      "description": "The minute the home cost exporter has confirmed in the store, from its heartbeat. Spend after it is not in the panels below yet. No heartbeat means the exporter is stopped, held or has never run; it does not mean zero spend.",
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 42
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "last_over_time(infinitary_cost_export_confirmed_through_seconds[1d]) * 1000",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsLocal",
+          "noValue": "No heartbeat",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Exporter lag",
+      "id": 20,
+      "description": "How far behind now the confirmed minute is. The exporter seals a minute ten minutes after it ends, so about ten to fifteen minutes is normal; a longer lag means the totals below are low, not that spend stopped.",
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 12,
+        "y": 42
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "time() - last_over_time(infinitary_cost_export_confirmed_through_seconds[1d])",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No heartbeat",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "orange",
+                "value": 1800
+              },
+              {
+                "color": "red",
+                "value": 7200
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "No heartbeat",
+                  "color": "orange",
+                  "index": 0
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Spend by project",
+      "id": 21,
+      "description": "Estimated US dollars for each project from the home cost exporter. Project is a listed project key, other, firstmate (the first mate's own work) or unattributed (cost with no task). Each minute's regular bucket and late bucket (a cost posted after its minute was sealed) are both counted, once per project and driver, so a resent minute adds nothing. It always covers the 7 days before the end of the dashboard's range, whatever its length.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 46
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "sort_desc(sum by (project) (sum_over_time(max_over_time(infinitary_attributed_cost_usd{bucket_kind=~\"regular|late\"}[1m])[7d:1m])))",
+          "legendFormat": "{{project}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Spend by Control4 driver",
+      "id": 22,
+      "description": "List-price estimate for the selected range, not a bill. Includes Control4 work in Scratch. Range figures start at 7:00 PM EST on December 22, 2026; earlier spend is only in the all-time panels. Driver names were switched on at 10:22 AM EST on December 27, 2026, and show from the first Control4 work after that. Between those times, COD minutes remain unattributed and Scratch minutes are not in this breakdown. Each minute keeps the driver label it had when first exported. Shared and unattributed are separate rows. Tested up to one year; longer ranges can exceed the store query limit.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 46
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "sum by(driver)(sum_over_time(max_over_time(infinitary_attributed_cost_usd{driver!=\"not_applicable\"}[1m])[$__range:1m]))",
+          "legendFormat": "{{driver}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        },
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Control4 spend in selected range",
+      "id": 29,
+      "description": "The sum of the selected-range driver rows, including shared and unattributed and Control4 work in Scratch. This is not the all-time total. Tested up to one year; longer ranges can exceed the store query limit.",
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 54
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "sum(sum by(driver)(sum_over_time(max_over_time(infinitary_attributed_cost_usd{driver!=\"not_applicable\"}[1m])[$__range:1m])))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "text",
+      "title": "About driver estimates",
+      "id": 30,
+      "gridPos": {
+        "h": 5,
+        "w": 16,
+        "x": 8,
+        "y": 54
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Amounts are **list-price estimates, not bills**. Range figures start at 7:00 PM EST on December 22, 2026; earlier spend is only in the all-time panels. Driver names were switched on at 10:22 AM EST on December 27, 2026, and show from the first Control4 work after that. Between those times, COD spend stays unattributed and Scratch spend is missing from the driver breakdown. All-time and range figures are separate and must not be added."
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "All-time spend by Control4 driver",
+      "id": 31,
+      "description": "All-time list-price estimate, not a bill. The rows use current task tags at the latest complete snapshot, including Scratch; they cannot be added to selected-range costs. With no snapshot for an hour, the panel shows no data.",
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 59
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) last_over_time(infinitary_control4_driver_cost_all_time_usd[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0)))",
+          "legendFormat": "{{driver}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        },
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "All-time unpriced calls by Control4 driver",
+      "id": 32,
+      "description": "Calls without a known price, by current driver tag, at the same complete snapshot. These calls are not included in estimated dollar amounts.",
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 59
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) last_over_time(infinitary_control4_driver_unpriced_calls_all_time[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0)))",
+          "legendFormat": "{{driver}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "mappings": [],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "auto",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "legend": {
+          "showLegend": false
+        },
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Control4 spend, all time",
+      "id": 33,
+      "description": "All-time list-price estimate, not a bill. The rows use current task tags at the latest complete snapshot, including Scratch; they cannot be added to selected-range costs. With no snapshot for an hour, the panel shows no data.",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 69
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) sum(last_over_time(infinitary_control4_driver_cost_all_time_usd[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0))))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Control4 unpriced calls, all time",
+      "id": 34,
+      "description": "Calls without a known price, summed across the all-time driver rows at the same complete snapshot.",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 69
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) sum(last_over_time(infinitary_control4_driver_unpriced_calls_all_time[1s] @ (last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[1h] @ toE) or vector(0))))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "All-time snapshot age",
+      "id": 35,
+      "description": "Age of the latest complete all-time snapshot at the earlier of now and the end of the selected range. The all-time panels show no data after one hour without a complete snapshot.",
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 69
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now()))) toE - last_over_time(infinitary_control4_driver_cost_all_time_as_of_seconds[7d] @ toE)",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No recent snapshot",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "orange",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "orange",
+                "value": 900
+              },
+              {
+                "color": "red",
+                "value": 3600
+              }
+            ]
+          },
+          "mappings": [],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Project spend, rolling 24 hours",
+      "id": 23,
+      "description": "Estimated US dollars in the 24 hours before each point, for each project, from the home cost exporter. Each minute's regular bucket and late bucket (a cost posted after its minute was sealed) are both counted, once per project and driver, so a resent minute adds nothing. It ends at the same time as the panels above and follows the dashboard's range; a range of a year draws about one point a day. The store refuses a range past its query limit (about 763 days) with an error.",
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 73
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics-cost"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics-cost"
+          },
+          "editorMode": "code",
+          "expr": "sum by (project) (sum_over_time(max_over_time(infinitary_attributed_cost_usd{bucket_kind=~\"regular|late\"}[1m])[24h:1m]))",
+          "legendFormat": "{{project}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 0,
+            "fillOpacity": 60,
+            "showPoints": "never",
+            "pointSize": 5,
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "mappings": []
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "maxDataPoints": 200
+    },
+    {
+      "type": "row",
+      "title": "Tasks and pull requests",
+      "id": 24,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 83
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Tasks completed",
+      "id": 25,
+      "description": "Tasks Infinitary closed with the reason answered, finished, merged, landed, released or settled, over the dashboard's range. Superseded and the dropped reasons are not counted. The series are running totals, so the panel subtracts the total at the range's start from the total at its end; a deleted task lowers the count, and a resend changes nothing. increase() would read a drop as a counter reset, and sum_over_time would add the totals up. The exporter sends a complete snapshot of its running totals every five minutes and then a marker. A total counts only at the exact five-minute point of a marker, and a snapshot with no series of a family is that family at zero; a point at or before the record's origin counts 0; any other point is unknown, never 0. The one allowance is the end of a range within 15 minutes of now, which reads the newest complete snapshot up to 15 minutes old because the newest marker trails now. A range that ends after now (Today, This week, This month, This year) reads its end as now. The panel shows Unavailable when either end is unknown, for example inside a pause of the exporter.",
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 84
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now())), sel = infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"}, snap = infinitary_task_counts_complete_since_seconds, g(t) = (t - t % 300), markX(t) = tlast_over_time(snap[1s] @ g(t)), live(t) = (vector(now()) < (g(t) + 900)), markL(t) = tlast_over_time(snap[15m] @ g(t)) and on() live(t) unless on() markX(t), wholeL(t) = markL(t) and on() absent(tlast_over_time(sel[15m] @ g(t)) != on() group_left() markL(t)), origin(t) = last_over_time(snap[15m] @ g(t)), exactTotal(t) = (((sum(last_over_time(sel[1s] @ g(t))) or vector(0)) and on() markX(t)) or (vector(0) and on() (origin(toE) >= g(t)))), atTo(t) = exactTotal(t) or ((sum(last_over_time(sel[15m] @ g(t))) or vector(0)) and on() wholeL(t))) atTo(toE) - exactTotal(($__from/1000))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unavailable",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Pull requests merged",
+      "id": 26,
+      "description": "Tasks whose change Infinitary merged (kind merged) over the dashboard's range, one per task, not one per GitHub pull request, so it can differ a little from a GitHub count of merged pull requests: a task merged without a pull request (a local-only project or a direct commit) counts, a task that merged several pull requests counts once, and a pull request merged outside Infinitary does not count. The series are running totals, so the panel subtracts the total at the range's start from the total at its end; a deleted task lowers the count, and a resend changes nothing. increase() would read a drop as a counter reset, and sum_over_time would add the totals up. The exporter sends a complete snapshot of its running totals every five minutes and then a marker. A total counts only at the exact five-minute point of a marker, and a snapshot with no series of a family is that family at zero; a point at or before the record's origin counts 0; any other point is unknown, never 0. The one allowance is the end of a range within 15 minutes of now, which reads the newest complete snapshot up to 15 minutes old because the newest marker trails now. A range that ends after now (Today, This week, This month, This year) reads its end as now. The panel shows Unavailable when either end is unknown, for example inside a pause of the exporter.",
+      "gridPos": {
+        "h": 4,
+        "w": 12,
+        "x": 12,
+        "y": 84
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now())), sel = infinitary_changes_merged_total{kind=\"merged\"}, snap = infinitary_task_counts_complete_since_seconds, g(t) = (t - t % 300), markX(t) = tlast_over_time(snap[1s] @ g(t)), live(t) = (vector(now()) < (g(t) + 900)), markL(t) = tlast_over_time(snap[15m] @ g(t)) and on() live(t) unless on() markX(t), wholeL(t) = markL(t) and on() absent(tlast_over_time(sel[15m] @ g(t)) != on() group_left() markL(t)), origin(t) = last_over_time(snap[15m] @ g(t)), exactTotal(t) = (((sum(last_over_time(sel[1s] @ g(t))) or vector(0)) and on() markX(t)) or (vector(0) and on() (origin(toE) >= g(t)))), atTo(t) = exactTotal(t) or ((sum(last_over_time(sel[15m] @ g(t))) or vector(0)) and on() wholeL(t))) atTo(toE) - exactTotal(($__from/1000))",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unavailable",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "Tasks completed per day",
+      "id": 27,
+      "description": "Tasks closed as answered, finished, merged, landed, released or settled in each day, stacked by project. A bar is one day, from its time to the next midnight; the panel allows enough points for a day's step across the two years the store keeps. Grafana puts the steps at midnight UTC for absolute ranges and at midnight in the browser's offset for relative ranges. The first bar is cut at the range's start and the last at its end, so, over a range without a pause, the bars and the legend total add up to the Tasks completed stat; a day with none reads 0. The chart is a bar chart with one labelled slot per day, so the clipped first and last days are always drawn at the same width as the others; a day with no bar is an empty slot, a range with no bar at all shows empty slots, and a range that ends exactly at midnight has no slot for the day after it. Each slot is labelled with its start time in the browser's time zone, so an absolute range shows the UTC midnight (7 PM the evening before in New York) and a relative range shows the browser's midnight. Each bar is the total at its end minus the total at its start, so a deleted task lowers it and a project new that day counts from zero. The exporter sends a complete snapshot of its running totals every five minutes and then a marker. A total counts only at the exact five-minute point of a marker, and a snapshot with no series of a family is that family at zero; a point at or before the record's origin counts 0; any other point is unknown, never 0. The one allowance is the end of a range within 15 minutes of now, which reads the newest complete snapshot up to 15 minutes old because the newest marker trails now. A range that ends after now (Today, This week, This month, This year) reads its end as now. A bar is left out when either end is unknown (the bars' interior midnights use exact markers only), so a pause shows as a gap and not as one day's change; the stat over the same range still includes what closed during the pause, so the bars add up to it only where the range holds none.",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 88
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now())), sel = infinitary_tasks_closed_total{reason=~\"answered|finished|merged|landed|released|settled\"}, snap = infinitary_task_counts_complete_since_seconds, g(t) = (t - t % 300), markX(t) = tlast_over_time(snap[1s] @ g(t)), live(t) = (vector(now()) < (g(t) + 900)), markL(t) = tlast_over_time(snap[15m] @ g(t)) and on() live(t) unless on() markX(t), wholeL(t) = markL(t) and on() absent(tlast_over_time(sel[15m] @ g(t)) != on() group_left() markL(t)), origin(t) = last_over_time(snap[15m] @ g(t)), inside = vector(time() + 86400) < g(toE), afterStart = vector(time()) >= g(($__from/1000)), hiS = (last_over_time(sel[1s] offset -1d) and on() inside) or ((last_over_time(sel[1s] @ g(toE)) and on() markX(toE)) or (last_over_time(sel[15m] @ g(toE)) and on() wholeL(toE))) unless on() inside, hiK = (count_over_time(snap[1s] offset -1d) and on() inside) or (((count_over_time(snap[1s] @ g(toE))) or wholeL(toE)) unless on() inside), hiO = (last_over_time(snap[1s] offset -1d) and on() inside) or (origin(toE) unless on() inside), loS = (last_over_time(sel[1s]) and on() afterStart) or ((last_over_time(sel[1s] @ g(($__from/1000))) and on() markX(($__from/1000))) unless on() afterStart), loK = (count_over_time(snap[1s]) and on() afterStart) or (count_over_time(snap[1s] @ g(($__from/1000))) unless on() afterStart), top = sum by (project) (hiS), bottom = sum by (project) (loS)) (((top or (bottom * 0)) - (bottom or (top * 0))) and on() hiK and on() (loK or (hiO >= scalar(clamp_min(vector(time()), g(($__from/1000))))))) and on() (vector(time()) < ($__to/1000))",
+          "legendFormat": "{{project}}",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "interval": "1d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "vector(0) and on() (vector(time()) < ($__to/1000))",
+          "legendFormat": "grid",
+          "refId": "B",
+          "instant": false,
+          "range": true,
+          "interval": "1d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 1
+          },
+          "mappings": []
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "grid"
+            },
+            "properties": [
+              {
+                "id": "custom.hideFrom",
+                "value": {
+                  "legend": true,
+                  "tooltip": true,
+                  "viz": false
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "hidden"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:MM/DD HH:mm"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xField": "Time",
+        "stacking": "normal",
+        "showValue": "never",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 100,
+        "barWidth": 0.9,
+        "groupWidth": 0.9,
+        "orientation": "vertical",
+        "fullHighlight": false
+      },
+      "maxDataPoints": 1000,
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "Time",
+            "mode": "outer"
+          }
+        }
+      ]
+    },
+    {
+      "type": "barchart",
+      "title": "Pull requests merged per day",
+      "id": 28,
+      "description": "Tasks whose change Infinitary merged (kind merged) in each day, stacked by project, one per task, not one per GitHub pull request, so it can differ a little from a GitHub count of merged pull requests: a task merged without a pull request (a local-only project or a direct commit) counts, a task that merged several pull requests counts once, and a pull request merged outside Infinitary does not count. A bar is one day, from its time to the next midnight; the panel allows enough points for a day's step across the two years the store keeps. Grafana puts the steps at midnight UTC for absolute ranges and at midnight in the browser's offset for relative ranges. The first bar is cut at the range's start and the last at its end, so, over a range without a pause, the bars and the legend total add up to the Pull requests merged stat; a day with none reads 0. The chart is a bar chart with one labelled slot per day, so the clipped first and last days are always drawn at the same width as the others; a day with no bar is an empty slot, a range with no bar at all shows empty slots, and a range that ends exactly at midnight has no slot for the day after it. Each slot is labelled with its start time in the browser's time zone, so an absolute range shows the UTC midnight (7 PM the evening before in New York) and a relative range shows the browser's midnight. Each bar is the total at its end minus the total at its start, so a deleted task lowers it and a project new that day counts from zero. The exporter sends a complete snapshot of its running totals every five minutes and then a marker. A total counts only at the exact five-minute point of a marker, and a snapshot with no series of a family is that family at zero; a point at or before the record's origin counts 0; any other point is unknown, never 0. The one allowance is the end of a range within 15 minutes of now, which reads the newest complete snapshot up to 15 minutes old because the newest marker trails now. A range that ends after now (Today, This week, This month, This year) reads its end as now. A bar is left out when either end is unknown (the bars' interior midnights use exact markers only), so a pause shows as a gap and not as one day's change; the stat over the same range still includes what closed during the pause, so the bars add up to it only where the range holds none.",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 88
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "WITH (toE = scalar(clamp_max(vector($__to/1000), now())), sel = infinitary_changes_merged_total{kind=\"merged\"}, snap = infinitary_task_counts_complete_since_seconds, g(t) = (t - t % 300), markX(t) = tlast_over_time(snap[1s] @ g(t)), live(t) = (vector(now()) < (g(t) + 900)), markL(t) = tlast_over_time(snap[15m] @ g(t)) and on() live(t) unless on() markX(t), wholeL(t) = markL(t) and on() absent(tlast_over_time(sel[15m] @ g(t)) != on() group_left() markL(t)), origin(t) = last_over_time(snap[15m] @ g(t)), inside = vector(time() + 86400) < g(toE), afterStart = vector(time()) >= g(($__from/1000)), hiS = (last_over_time(sel[1s] offset -1d) and on() inside) or ((last_over_time(sel[1s] @ g(toE)) and on() markX(toE)) or (last_over_time(sel[15m] @ g(toE)) and on() wholeL(toE))) unless on() inside, hiK = (count_over_time(snap[1s] offset -1d) and on() inside) or (((count_over_time(snap[1s] @ g(toE))) or wholeL(toE)) unless on() inside), hiO = (last_over_time(snap[1s] offset -1d) and on() inside) or (origin(toE) unless on() inside), loS = (last_over_time(sel[1s]) and on() afterStart) or ((last_over_time(sel[1s] @ g(($__from/1000))) and on() markX(($__from/1000))) unless on() afterStart), loK = (count_over_time(snap[1s]) and on() afterStart) or (count_over_time(snap[1s] @ g(($__from/1000))) unless on() afterStart), top = sum by (project) (hiS), bottom = sum by (project) (loS)) (((top or (bottom * 0)) - (bottom or (top * 0))) and on() hiK and on() (loK or (hiO >= scalar(clamp_min(vector(time()), g(($__from/1000))))))) and on() (vector(time()) < ($__to/1000))",
+          "legendFormat": "{{project}}",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "interval": "1d"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "vector(0) and on() (vector(time()) < ($__to/1000))",
+          "legendFormat": "grid",
+          "refId": "B",
+          "instant": false,
+          "range": true,
+          "interval": "1d"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 1
+          },
+          "mappings": []
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "grid"
+            },
+            "properties": [
+              {
+                "id": "custom.hideFrom",
+                "value": {
+                  "legend": true,
+                  "tooltip": true,
+                  "viz": false
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "hidden"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:MM/DD HH:mm"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "xField": "Time",
+        "stacking": "normal",
+        "showValue": "never",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 100,
+        "barWidth": 0.9,
+        "groupWidth": 0.9,
+        "orientation": "vertical",
+        "fullHighlight": false
+      },
+      "maxDataPoints": 1000,
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "Time",
+            "mode": "outer"
+          }
+        }
+      ]
+    }
+  ],
+  "refresh": "5m",
+  "schemaVersion": 39,
+  "tags": [
+    "infinitary",
+    "spend"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "refresh": 1,
+        "regex": "/^(?!victoriametrics-cost$).*/",
+        "skipUrlSync": false
+      }
+    ]
+  },
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Infinitary spend",
+  "uid": "infinitary-spend",
+  "version": 1,
+  "weekStart": ""
+}

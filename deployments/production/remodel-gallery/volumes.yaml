@@ -1,0 +1,14 @@
+---
+# The captain copies captures into this volume by hand, with a pod (a block volume has no share to copy to); the pod that serves it only reads it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: remodel-gallery-captures
+spec:
+  resources:
+    requests:
+      storage: 50Gi
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: truenas-iscsi
+---

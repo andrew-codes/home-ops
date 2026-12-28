@@ -1,0 +1,25 @@
+---
+# Door locks, from Home Assistant's Prometheus metrics (vmagent job hass).
+#
+# Only the two physical Z-Wave locks are named. Home Assistant has three more lock
+# entities that must not alert: lock.front_door_lock and lock.carport_door_lock are
+# lock-only template copies of these two (they would push every outage twice), and
+# lock.boltchecked_carport_door is unavailable in every recorded sample.
+#
+# Home Assistant being down leaves no series here; TargetDown covers that.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: door-locks
+spec:
+  groups:
+    - name: door-locks
+      rules:
+        - alert: DoorLockUnavailable
+          expr: homeassistant_entity_available{entity=~"lock[.](front_door|carport_door)"} == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.friendly_name }} lock is unavailable"
+            description: "Home Assistant has reported {{ $labels.entity }} unavailable for 10 minutes, so it cannot lock, unlock or report the door. Check the zwavejs pod and the lock's node in Z-Wave JS UI."

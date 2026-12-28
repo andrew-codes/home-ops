@@ -1,0 +1,475 @@
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: watchdog
+spec:
+  groups:
+    - name: watchdog
+      rules:
+        # Always fires. Alertmanager forwards it to Healthchecks.io as a
+        # heartbeat; when the pings stop, something between vmalert, VMSingle,
+        # Alertmanager, the cluster or the network is down. Never pushed to
+        # Home Assistant.
+        - alert: Watchdog
+          expr: vector(1)
+          labels:
+            severity: none
+          annotations:
+            summary: Alerting pipeline heartbeat
+            description: Always firing. If Healthchecks.io stops receiving it, the monitoring stack or its network path is down.
+---
+# Every rule below must carry a summary (what is wrong, naming the target) and a
+# description (the affected instance, job or service and the measured value).
+# The Home Assistant push is built from these, plus an optional dashboard_url.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: scrape-targets
+spec:
+  groups:
+    - name: scrape-targets
+      rules:
+        # gaming-pc is excluded because the PC is off or asleep for much of the day, so its
+        # targets are down on purpose. Its thermal rules only see data while it is on.
+        # pihole-host is excluded because PiholeHostDown (pihole-vmrules.yaml) covers it
+        # with a critical severity and the Pi-hole name. exitnode-host is excluded for the
+        # same reason: ExitNodeDown (exitnode-vmrules.yaml).
+        # incident="true" makes a down service open a Jira work item although it is
+        # only a warning. Critical alerts open one by their severity (see the
+        # routes in vmalertmanager.yaml).
+        - alert: TargetDown
+          expr: up{job!~"kubernetes-nodes|kubernetes-apiservers|gaming-pc|pihole-host|exitnode-host|victoria-metrics-storage-link|vmalert-storage-link|ci-node|ci-listener"} == 0
+          for: 5m
+          labels:
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: "{{ $labels.job }} is down{{ if $labels.kubernetes_io_hostname }} on node {{ $labels.kubernetes_io_hostname }}{{ end }}"
+            description: "Scrape target {{ $labels.instance }} (job {{ $labels.job }}{{ if $labels.kubernetes_io_hostname }}, node {{ $labels.kubernetes_io_hostname }}{{ end }}) has reported up={{ $value }} for 5 minutes. Its metrics are not being collected and the service may be down."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=VictoriaMetrics
+        - alert: KubeletDown
+          expr: up{job="kubernetes-nodes"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Kubernetes node {{ $labels.kubernetes_io_hostname }} is unreachable"
+            description: "The kubelet on node {{ $labels.kubernetes_io_hostname }} (job {{ $labels.job }}) has reported up={{ $value }} for 5 minutes. The node may be down or not ready, and the pods on it may be offline."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+        - alert: KubeletTargetsMissing
+          expr: absent(up{job="kubernetes-nodes"})
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No kubelets are being scraped (job {{ $labels.job }})"
+            description: "vmagent has no scrape target at all for job {{ $labels.job }} (the kubelet metrics of each Kubernetes node, read through the API server) for 10 minutes. One target per node is expected. Node discovery, the API server proxy or vmagent is broken, so a node going down would go unnoticed."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+        - alert: CAdvisorTargetsMissing
+          expr: absent(up{job="kubernetes-nodes-cadvisor"})
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No cAdvisor targets are being scraped (job {{ $labels.job }})"
+            description: "vmagent has no scrape target at all for job {{ $labels.job }} (the per-container CPU and memory metrics of each Kubernetes node) for 10 minutes. One target per node is expected. Container metrics are not being collected."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+        - alert: NodeExporterTargetsMissing
+          expr: absent(up{job="node-exporter"})
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No node-exporter targets are being scraped (job {{ $labels.job }})"
+            description: "vmagent has no scrape target at all for job {{ $labels.job }} (the host metrics of each Kubernetes node) for 10 minutes. One target per node is expected. The node disk space alerts cannot fire without it."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Node%20Exporter
+        - alert: KubeStateMetricsTargetsMissing
+          expr: absent(up{job="kube-state-metrics"})
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "No kube-state-metrics targets are being scraped (job {{ $labels.job }})"
+            description: "vmagent has no scrape target at all for job {{ $labels.job }} (the Kubernetes object state exporter) for 10 minutes. The crash loop alerts cannot fire without it."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+        - alert: KubeAPIServerDown
+          expr: up{job="kubernetes-apiservers"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: Kubernetes API server is unreachable
+            description: "The Kubernetes API server ({{ $labels.instance }}, job {{ $labels.job }}) has reported up={{ $value }} for 5 minutes. The cluster cannot be managed and Flux cannot deploy."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: victoriametrics
+spec:
+  groups:
+    - name: victoriametrics
+      rules:
+        - alert: VictoriaMetricsLowDiskSpace
+          expr: vm_free_disk_space_bytes{job="victoria-metrics"} < 10 * 1024 * 1024 * 1024
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: VictoriaMetrics storage is running low on space
+            description: "VictoriaMetrics ({{ $labels.instance }}) has {{ $value | humanize1024 }}B free on its data volume, below the 10 GiB threshold. At the built-in minimum it stops accepting writes."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=VictoriaMetrics
+        # Counts how often the newest start time seen changes. vmagent scrapes
+        # itself as localhost:8429, so during a rolling update the old and new pods
+        # write to the same series and their start times alternate; a plain
+        # changes() counts that as several restarts. distinct_over_time() does not
+        # fit either: VictoriaMetrics can return one fractional start time
+        # (Alertmanager's) as two values that differ in the last digit, which
+        # changes() tolerates.
+        - alert: ProcessRestartingTooOften
+          expr: changes(max_over_time(process_start_time_seconds{job=~"victoria-metrics|vmagent|vmalert|alertmanager"}[30m])[30m:10s]) > 2
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.job }} keeps restarting"
+            description: "{{ $labels.job }} ({{ $labels.instance }}) restarted {{ $value }} times in the last 30 minutes. It is crash-looping or being killed."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=VictoriaMetrics
+    # vmagent's counters carry the pod that wrote them. These rules leave it out of
+    # the alert's labels, so an alert that outlives a rollout stays one alert: it
+    # keeps its `for` timer and its incident.
+    - name: vmagent
+      rules:
+        - alert: VMAgentDroppingData
+          expr: sum(increase(vmagent_remotewrite_packets_dropped_total[5m])) without (url, pod) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: vmagent is losing metrics
+            description: "vmagent ({{ $labels.instance }}) dropped {{ $value }} blocks of samples in the last 5 minutes before they reached VictoriaMetrics. Those metrics are lost; VictoriaMetrics is rejecting or not accepting writes."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+        # vlagent exports the same metric for the queue of pod logs, so the job is
+        # named here. VLAgentQueueDroppingData reads that one.
+        - alert: VMAgentQueueDroppingData
+          expr: sum(increase(vm_persistentqueue_bytes_dropped_total{job="vmagent"}[5m])) without (path, pod) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: vmagent is losing queued metrics
+            description: "vmagent ({{ $labels.instance }}) dropped {{ $value | humanize1024 }}B of queued samples in the last 5 minutes because its disk queue is full. Those metrics are lost; VictoriaMetrics has been unreachable or too slow for a long time."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+        - alert: VMAgentRemoteWriteRetries
+          expr: sum(rate(vmagent_remotewrite_retries_count_total[5m])) without (url, pod) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: vmagent cannot write to VictoriaMetrics reliably
+            description: "vmagent ({{ $labels.instance }}) has been retrying remote writes to VictoriaMetrics for 15 minutes ({{ $value | humanize }} retries/s)."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+        - alert: VMAgentScrapeErrorsHigh
+          expr: >-
+            sum(increase(vm_promscrape_scrapes_failed_total[10m])) without (job, instance, pod)
+            / sum(increase(vm_promscrape_scrapes_total[10m])) without (job, instance, pod) > 0.25
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Many scrapes are failing
+            description: "{{ $value | humanizePercentage }} of vmagent scrapes failed over the last 10 minutes. Several targets may be down; see which ones in the TargetDown alerts or the vmagent dashboard."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=vmagent
+    # vlagent sends the pod logs to VictoriaLogs (deployments/base/logs). Its
+    # instance is the pod's address, which changes with every restart, so these rules
+    # leave it out of the alert's labels: an alert that outlives a restart stays one
+    # alert, and a critical one stays one incident. The node says which vlagent it is.
+    - name: vlagent
+      rules:
+        # VictoriaLogs answered 400 or 404, so vlagent skipped the block. Both are up
+        # then, and TargetDown stays quiet.
+        - alert: VLAgentDroppingData
+          expr: sum(increase(vlagent_remotewrite_packets_dropped_total{job="vlagent"}[5m])) without (url, instance) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "vlagent is losing pod logs on node {{ $labels.node }}"
+            description: "vlagent on node {{ $labels.node }} dropped {{ $value }} blocks of pod logs in the last 5 minutes because VictoriaLogs rejected them. Those logs are lost. The log of the vlagent pod on that node (kubectl logs) has the reason; check that vlagent and VictoriaLogs run the same version and that the remoteWrite URL is right."
+        - alert: VLAgentQueueDroppingData
+          expr: sum(increase(vm_persistentqueue_bytes_dropped_total{job="vlagent"}[5m])) without (path, name, instance) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "vlagent is losing queued pod logs on node {{ $labels.node }}"
+            description: "vlagent on node {{ $labels.node }} dropped {{ $value | humanize1024 }}B of queued pod logs in the last 5 minutes because its disk queue is full. The oldest queued logs are lost; VictoriaLogs has been unreachable, read-only or too slow for a long time."
+        # Early warning for the queue above. vlagent keeps a block and tries it again
+        # when it cannot reach VictoriaLogs, or when the answer is an error other than
+        # 400 or 404 (429 when VictoriaLogs is read-only). The rule counts those failed
+        # writes, not the queue: that stays empty while vlagent holds the block that it
+        # retries, and it can take long to drain after a refusal. It does not count the
+        # retries either: vlagent counts one after its wait, so once more after a
+        # recovery. Each window is longer than the time between two failures, or the 15
+        # minutes would start over. A refusal repeats within 126 seconds (a wait of 66
+        # and a timeout of 60). When vlagent loses the connection it tries twice before
+        # it counts one error, so errors can be 186 seconds apart. The refusals keep the
+        # shorter window: those of 12 minutes are out of it before the 15 are over.
+        - alert: VLAgentRemoteWriteRetries
+          expr: |
+            sum(
+              rate(vlagent_remotewrite_requests_total{job="vlagent", status_code!~"2XX|400|404"}[150s])
+                or rate(vlagent_remotewrite_errors_total{job="vlagent"}[210s])
+            ) without (url, instance, status_code) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "vlagent on node {{ $labels.node }} cannot write to VictoriaLogs reliably"
+            description: "vlagent on node {{ $labels.node }} has been retrying writes to VictoriaLogs for 15 minutes ({{ $value | humanize }} failed writes/s). The pod logs wait in vlagent, whose disk queue drops the oldest ones when it is full. The log of the vlagent pod on that node (kubectl logs) says why the writes fail: VictoriaLogs refuses them, for example because its disk is full, or vlagent cannot reach it."
+    - name: alerting-pipeline
+      rules:
+        # The storage link alert (storage-link-vmrule.yaml) runs on its own store and
+        # rule engine, which the main vmalert cannot see into. When either is down
+        # the critical alert cannot fire, so this says so. It reads the scrape
+        # status that vmagent writes to the main store. If the storage link itself
+        # is what dropped, this rule cannot be evaluated either, but then the critical
+        # alert is the one that matters and it does not depend on the main store.
+        # Left out of TargetDown, which would say the same thing less clearly.
+        - alert: StorageLinkAlertingDown
+          expr: up{job=~"victoria-metrics-storage-link|vmalert-storage-link"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The storage link alert cannot fire: {{ $labels.job }} is down"
+            description: 'The {{ if eq $labels.job "vmalert-storage-link" }}rule engine{{ else }}small metrics store{{ end }} behind the critical StorageLinkDown alert ({{ $labels.instance }}, job {{ $labels.job }}) has not answered scrapes for 5 minutes. Until it is back, a lost storage link raises no alert. Check the pods of the VMSingle and VMAlert named storage-link.'
+        - alert: VMAlertRuleErrors
+          expr: increase(vmalert_execution_errors_total[5m]) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Alert rules are failing to evaluate
+            description: "vmalert ({{ $labels.instance }}) hit {{ $value }} rule evaluation errors in the last 5 minutes, for 10 minutes running. Alerts may not fire."
+        - alert: VMAlertSendErrors
+          expr: increase(vmalert_alerts_send_errors_total[5m]) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: vmalert cannot send alerts to Alertmanager
+            description: "vmalert ({{ $labels.instance }}) failed to deliver {{ $value }} alerts to Alertmanager ({{ $labels.addr }}) in the last 5 minutes, for 10 minutes running."
+        - alert: AlertmanagerNotificationsFailing
+          expr: sum(rate(alertmanager_notifications_failed_total[10m])) by (integration) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Alertmanager cannot deliver notifications
+            description: "Alertmanager has been failing to deliver {{ $labels.integration }} notifications for 10 minutes ({{ $value | humanize }} failures/s). Check the receiver URLs in the alertmanager-receivers secret and that Home Assistant is reachable."
+        # Without a successful iteration, acknowledged incidents are not silenced and
+        # pushes for them keep coming. The service starts its heartbeat at its own
+        # start time, so one that never succeeds is caught too. A service that is
+        # gone or unreachable stops the heartbeat series, which TargetDown reports.
+        - alert: IncidentAckSyncFailing
+          expr: >-
+            time() - incident_ack_sync_last_success_timestamp_seconds{job="incident-ack-sync"} > 1800
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Incident acknowledgement sync is failing
+            description: "The incident-ack-sync service has not succeeded for {{ $value | humanizeDuration }}. Work items moved to In Progress no longer silence their alerts, so pushes for them continue. Check the pod logs of the incident-ack-sync Deployment in the default namespace, and the jira-user and jira-api-token fields of the alertmanager-receivers secret."
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: kubernetes-storage
+spec:
+  groups:
+    - name: kubernetes-storage
+      rules:
+        - alert: PersistentVolumeFillingUp
+          expr: (kubelet_volume_stats_available_bytes / kubelet_volume_stats_capacity_bytes) < 0.10
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Volume {{ $labels.persistentvolumeclaim }} is almost full"
+            description: "PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} has only {{ $value | humanizePercentage }} of its space left (node {{ $labels.kubernetes_io_hostname }})."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+        - alert: PersistentVolumeAlmostFull
+          expr: (kubelet_volume_stats_available_bytes / kubelet_volume_stats_capacity_bytes) < 0.03
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Volume {{ $labels.persistentvolumeclaim }} is nearly out of space"
+            description: "PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} has only {{ $value | humanizePercentage }} of its space left (node {{ $labels.kubernetes_io_hostname }}). The workload using it will start failing."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+---
+# Node file system selector shared by the rules below: real disks only. Pseudo,
+# memory backed, read-only image and network file systems are left out (network
+# volumes are covered by the PersistentVolume rules above).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: node-disk
+spec:
+  groups:
+    - name: node-disk
+      rules:
+        - alert: NodeFilesystemFillingUp
+          expr: >-
+            (
+              node_filesystem_avail_bytes{job="node-exporter",fstype!~"tmpfs|ramfs|overlay|squashfs|erofs|iso9660|fuse.*|nfs.*|cifs|smb.*"}
+              / node_filesystem_size_bytes{job="node-exporter",fstype!~"tmpfs|ramfs|overlay|squashfs|erofs|iso9660|fuse.*|nfs.*|cifs|smb.*"}
+              < 0.40
+            and
+              predict_linear(node_filesystem_avail_bytes{job="node-exporter",fstype!~"tmpfs|ramfs|overlay|squashfs|erofs|iso9660|fuse.*|nfs.*|cifs|smb.*"}[6h], 24 * 3600) < 0
+            and
+              node_filesystem_readonly{job="node-exporter"} == 0
+            )
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Disk {{ $labels.mountpoint }} on node {{ $labels.node }} will fill up within a day"
+            description: "{{ $labels.mountpoint }} ({{ $labels.device }}, {{ $labels.fstype }}) on node {{ $labels.node }} has {{ $value | humanizePercentage }} of its space left and, at the rate of the last 6 hours, will run out within 24 hours."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Node%20Exporter
+        - alert: NodeFilesystemSpaceLow
+          expr: >-
+            (
+              node_filesystem_avail_bytes{job="node-exporter",fstype!~"tmpfs|ramfs|overlay|squashfs|erofs|iso9660|fuse.*|nfs.*|cifs|smb.*"}
+              / node_filesystem_size_bytes{job="node-exporter",fstype!~"tmpfs|ramfs|overlay|squashfs|erofs|iso9660|fuse.*|nfs.*|cifs|smb.*"}
+              < 0.10
+            and
+              node_filesystem_readonly{job="node-exporter"} == 0
+            )
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Disk {{ $labels.mountpoint }} on node {{ $labels.node }} is almost full"
+            description: "{{ $labels.mountpoint }} ({{ $labels.device }}, {{ $labels.fstype }}) on node {{ $labels.node }} has only {{ $value | humanizePercentage }} of its space left."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Node%20Exporter
+        - alert: NodeFilesystemAlmostFull
+          expr: >-
+            (
+              node_filesystem_avail_bytes{job="node-exporter",fstype!~"tmpfs|ramfs|overlay|squashfs|erofs|iso9660|fuse.*|nfs.*|cifs|smb.*"}
+              / node_filesystem_size_bytes{job="node-exporter",fstype!~"tmpfs|ramfs|overlay|squashfs|erofs|iso9660|fuse.*|nfs.*|cifs|smb.*"}
+              < 0.03
+            and
+              node_filesystem_readonly{job="node-exporter"} == 0
+            )
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Disk {{ $labels.mountpoint }} on node {{ $labels.node }} is nearly out of space"
+            description: "{{ $labels.mountpoint }} ({{ $labels.device }}, {{ $labels.fstype }}) on node {{ $labels.node }} has only {{ $value | humanizePercentage }} of its space left. Pods on the node will start failing and the kubelet will evict them."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Node%20Exporter
+---
+# Storage stalls. The node's single NVMe has stalled writes for minutes at a
+# time, which blocks etcd on fdatasync, makes the API server miss deadlines and
+# restarts kube-controller-manager and kube-scheduler. These rules watch the
+# chain from the disk up so the cause shows before the restarts do. The node was
+# an LXC container, whose node-exporter reported the disks of the host, so
+# nvme0n1 was the physical drive. The node is now a VM and node-exporter sees only
+# its virtual disk (sda), so NodeDiskWriteLatencyHigh, which selects
+# nvme[0-9]+n[0-9]+, matches nothing for it.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: storage-stalls
+spec:
+  groups:
+    - name: storage-stalls
+      rules:
+        # Average time a write took over the last 5 minutes. Normal is about
+        # 2.5 ms; the stalls reached 0.2 to 1.3 s. Divides by the write rate, so
+        # an idle disk gives no value instead of a false zero.
+        - alert: NodeDiskWriteLatencyHigh
+          expr: >-
+            (
+              rate(node_disk_write_time_seconds_total{job="node-exporter",device=~"nvme[0-9]+n[0-9]+"}[5m])
+              / rate(node_disk_writes_completed_total{job="node-exporter",device=~"nvme[0-9]+n[0-9]+"}[5m])
+            ) > 0.1
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Disk {{ $labels.device }} on node {{ $labels.node }} is writing slowly"
+            description: "Writes to {{ $labels.device }} on node {{ $labels.node }} took {{ $value | humanizeDuration }} on average over the last 5 minutes (normal is a few milliseconds). The drive is stalling, which slows etcd and the API server and can restart the control plane components."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Node%20Exporter
+        # Share of the time that tasks on the node were stalled waiting for I/O
+        # (pressure stall information). 0.2 means a fifth of the time; the
+        # stalls reached 0.7.
+        - alert: NodeIOStallPressureHigh
+          expr: rate(node_pressure_io_stalled_seconds_total{job="node-exporter"}[5m]) > 0.2
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Node {{ $labels.node }} is stalled on disk I/O"
+            description: "All tasks on node {{ $labels.node }} were stalled waiting for disk I/O {{ $value | humanizePercentage }} of the time over the last 5 minutes. The disk is not completing requests."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Node%20Exporter
+        # etcd flushes its write ahead log with fdatasync on every write, and
+        # recommends staying under 10 ms at p99. 0.5 s is far past anything but a
+        # stalled disk. Needs the etcd scrape job (deployments/base/metrics).
+        - alert: EtcdSlowFsync
+          expr: >-
+            histogram_quantile(0.99,
+              sum by (le, instance, node) (rate(etcd_disk_wal_fsync_duration_seconds_bucket{job="etcd"}[5m]))
+            ) > 0.5
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "etcd on node {{ $labels.node }} is syncing to disk slowly"
+            description: "The 99th percentile of etcd's write ahead log fsync on {{ $labels.instance }} is {{ $value | humanizeDuration }} over the last 5 minutes (it should be milliseconds). The disk under /var/lib/etcd is stalling, and the API server will be slow or time out."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+        # Long running requests (watches, exec and port-forward connections) last
+        # for as long as the client keeps them open, so they are left out.
+        - alert: KubeAPIServerSlow
+          expr: >-
+            histogram_quantile(0.99,
+              sum by (le, instance) (rate(apiserver_request_duration_seconds_bucket{job="kubernetes-apiservers",verb!~"WATCH|CONNECT"}[5m]))
+            ) > 5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Kubernetes API server is answering slowly"
+            description: "The 99th percentile of API server request time on {{ $labels.instance }} is {{ $value | humanizeDuration }} over the last 5 minutes. Controllers can miss their leader election deadline and restart. The usual cause is etcd waiting on a stalled disk, see EtcdSlowFsync and NodeDiskWriteLatencyHigh."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: kubernetes-workloads
+spec:
+  groups:
+    - name: kubernetes-workloads
+      rules:
+        # The value is the container's lifetime restart count, taken from the
+        # series that is also in CrashLoopBackOff.
+        - alert: KubePodCrashLooping
+          expr: >-
+            kube_pod_container_status_restarts_total{job="kube-state-metrics"}
+            and on (namespace, pod, container)
+            (max_over_time(kube_pod_container_status_waiting_reason{job="kube-state-metrics",reason="CrashLoopBackOff"}[5m]) >= 1)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.pod }} is crash looping"
+            description: "Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} has been in CrashLoopBackOff for 10 minutes and has restarted {{ $value }} times in total. It starts, crashes and is restarted with a growing delay."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
+        # Catches loops that exit too fast or too slowly to be seen in
+        # CrashLoopBackOff on a scrape, and containers killed for running out of memory.
+        - alert: KubePodRestartingTooOften
+          expr: increase(kube_pod_container_status_restarts_total{job="kube-state-metrics"}[1h]) > 5
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.pod }} keeps restarting"
+            description: "Container {{ $labels.container }} in pod {{ $labels.namespace }}/{{ $labels.pod }} restarted {{ $value | humanize }} times in the last hour."
+            dashboard_url: https://grafana.smith-simms.family/dashboards?query=Kubernetes
