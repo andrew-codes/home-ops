@@ -28,7 +28,6 @@ PAIRS = [
     ("ghcr.io", "flannel-io/flannel", "v0.26.4", "CVE-2025-22871", "1.23.8, 1.24.2"),
     ("ghcr.io", "flannel-io/flannel-cni-plugin", "v1.6.2-flannel1", "CVE-2025-22871", "1.23.8, 1.24.2"),
     ("registry.k8s.io", "coredns/coredns", "v1.11.3", "CVE-2025-22871", "1.23.8, 1.24.2"),
-    ("registry.k8s.io", "sig-storage/nfs-subdir-external-provisioner", "v4.0.2", "CVE-2025-22871", "1.23.8, 1.24.2"),
     ("index.docker.io", "darthsim/imgproxy", "v3.31.4", "CVE-2026-8376", "5.38.2-3.2ubuntu0.3"),
     ("index.docker.io", "darthsim/imgproxy", "v3.31.4", "CVE-2026-13221", "5.38.2-3.2ubuntu0.4"),
     ("index.docker.io", "darthsim/imgproxy", "v3.31.4", "CVE-2026-42496", "5.38.2-3.2ubuntu0.3"),
@@ -68,11 +67,6 @@ PAIRS = [
     ("registry.k8s.io", "kube-proxy", "v1.32.13", "CVE-2026-37236", "2.29.0"),
     ("registry.k8s.io", "kube-scheduler", "v1.32.13", "CVE-2026-33186", "1.79.3"),
     ("registry.k8s.io", "kube-scheduler", "v1.32.13", "CVE-2026-37236", "2.29.0"),
-    ("registry.k8s.io", "sig-storage/nfs-subdir-external-provisioner", "v4.0.2", "CVE-2022-23806", "1.16.14, 1.17.7"),
-    ("registry.k8s.io", "sig-storage/nfs-subdir-external-provisioner", "v4.0.2", "CVE-2023-24538", "1.19.8, 1.20.3"),
-    ("registry.k8s.io", "sig-storage/nfs-subdir-external-provisioner", "v4.0.2", "CVE-2023-24540", "1.19.9, 1.20.4"),
-    ("registry.k8s.io", "sig-storage/nfs-subdir-external-provisioner", "v4.0.2", "CVE-2024-24790", "1.21.11, 1.22.4"),
-    ("registry.k8s.io", "sig-storage/nfs-subdir-external-provisioner", "v4.0.2", "CVE-2025-68121", "1.24.13, 1.25.7, 1.26.0-rc.3"),
 
 ]
 
@@ -80,7 +74,6 @@ PAIRS = [
 JANUARY = {
     "darthsim/imgproxy",
     "homeassistant/home-assistant",
-    "sig-storage/nfs-subdir-external-provisioner",
     "zwavejs/zwave-js-ui",
 }
 
