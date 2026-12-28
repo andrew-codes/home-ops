@@ -41,17 +41,21 @@ name = os.path.basename(sys.argv[0])
 argv = sys.argv[1:]
 answers = json.load(open(os.environ["STUB_ANSWERS"]))
 for length in range(len(argv), -1, -1):
-    answer = answers.get(" ".join([name] + argv[:length]))
+    command = " ".join([name] + argv[:length])
+    answer = answers.get(command)
     if answer is not None:
         break
 answer = answer or {{"rc": 127}}
-# A list is one answer per call, in order; its last one stays.
+# A list is one answer per call of that command, in order; its last one stays.
 if isinstance(answer, list):
-    with open(os.environ["STUB_ANSWERS"] + "." + name, "a+") as calls:
+    with open(os.environ["STUB_ANSWERS"] + "." + command.replace("/", "_"), "a+") as calls:
         calls.write(".")
         calls.flush()
         answer = answer[min(calls.tell(), len(answer)) - 1]
 time.sleep(answer.get("seconds", 0))
+# Files that exist by the time of this answer.
+for path, text in answer.get("writes", {{}}).items():
+    open(path, "w").write(text)
 # Over SSH anything but /dev/null can be a terminal, where the unlock program waits for a password.
 if name == "unlock-keyring" and os.fstat(0).st_rdev != os.stat(os.devnull).st_rdev:
     answer = {{"rc": 2}}
@@ -140,6 +144,9 @@ GIT_IDENTITY = {
     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
 }
+INFINITARY_PATH = re.search(r'(?m)^infinitary_path: "(.+)"$', VARS_FILE).group(1).replace("{{ admin_home }}", "/home/dev")
+INFINITARY_START = "3f1c9a52e7d84b06a1f2c4d5e6f70819"
+SHOW_SERVICE = "systemctl --user show --property={} --value com.getinfinitary.infinitary.run.service"
 HEALTHY = {
     "systemctl is-active qemu-guest-agent": {"stdout": "active\n"},
     "systemctl is-active lightdm": {"stdout": "active\n"},
@@ -182,6 +189,11 @@ HEALTHY = {
     "run-parts --list": {"stdout": XSESSION_ORDER},
     "systemctl --user is-enabled com.getinfinitary.infinitary.run.service": {"stdout": "enabled\n"},
     "systemctl --user is-active com.getinfinitary.infinitary.run.service": {"stdout": "active\n"},
+    SHOW_SERVICE.format("NeedDaemonReload"): {"stdout": "no\n"},
+    SHOW_SERVICE.format("Environment"): {
+        "stdout": f"INFINITARY_RUN_AGENT=com.getinfinitary.infinitary.run PATH={INFINITARY_PATH}\n"
+    },
+    SHOW_SERVICE.format("InvocationID"): {"stdout": f"{INFINITARY_START}\n"},
     "loginctl list-sessions": {"stdout": "c1 1000 dev seat0 tty7\n2 1000 dev - -\n"},
     "loginctl show-session c1": {"stdout": "lightdm-autologin\n"},
     "dpkg-query --show --showformat=${Status} cifs-utils": {"stdout": "install ok installed"},
@@ -241,6 +253,7 @@ class VerifyTests(unittest.TestCase):
             os.environ,
             PATH=f"{bin_dir}:{os.environ['PATH']}",
             STUB_ANSWERS=str(self.root / "answers.json"),
+            XDG_RUNTIME_DIR=str(self.root / "runtime"),
             ANSIBLE_LOCAL_TEMP=str(self.root / "tmp"),
             ANSIBLE_HOME=str(self.root / "home"),
             MODULE_CODE_CACHE=str(MODULE_CODE_CACHE),
@@ -281,6 +294,9 @@ class VerifyTests(unittest.TestCase):
         self.unit.write_text("[Service]\n")
         self.unit_link = self.unit_dir / "default.target.wants" / "com.getinfinitary.infinitary.run.service"
         self.unit_link.symlink_to(self.unit)
+        self.start_record = self.root / "runtime" / "firstmate-infinitary-path"
+        self.start_record.parent.mkdir(mode=0o700)
+        self.start_record.write_text(f"{INFINITARY_START} PATH={INFINITARY_PATH}\n")
         self.update = self.root / "infinitary-update"
         self.update.mkdir()
         for name in ("infinitary-update", "infinitary-update-needrestart.conf", "infinitary-update.timer"):
@@ -911,8 +927,47 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(any("user service" in line for line in failing), failing)
 
     def test_reports_infinitarys_user_service_not_running(self):
+        """The record of its last start is still there, but it says nothing of a running one (HOO-1168)."""
         self.answers[SERVICE_ACTIVE] = {"stdout": "inactive\n", "rc": 3}
-        self.only_failure("user service")
+        self.profile.write_text("personal\n")
+        failing = self.failing(self.run_play())
+        self.assertEqual(len(failing), 2, failing)
+        self.assertIn("user service", failing[0])
+        self.assertIn("restart com.getinfinitary.infinitary.run.service once", failing[1])
+
+    def test_reports_an_infinitary_that_restarts_during_every_read(self):
+        """HOO-1168: each read prints the PATH of a start that is no longer the running one."""
+        ids = [HEALTHY[SHOW_SERVICE.format("InvocationID")], {"stdout": "b07d2e6f4a9c4d1893e5f6a7b8c9d0e1\n"}]
+        self.answers[SHOW_SERVICE.format("InvocationID")] = ids * 7
+        self.only_failure("restart com.getinfinitary.infinitary.run.service once")
+
+    # Intent of the next two: HOO-1168, crew shells find the Nix profile after every start of Infinitary.
+    def test_reports_a_service_that_systemd_starts_without_the_crews_tool_folders(self):
+        without = {"stdout": "INFINITARY_RUN_AGENT=com.getinfinitary.infinitary.run\n"}
+        for prop, answer in (("Environment", without), ("NeedDaemonReload", {"stdout": "yes\n"})):
+            with self.subTest(prop):
+                self.answers = {**HEALTHY, SHOW_SERVICE.format(prop): answer}
+                self.only_failure("systemd starts Infinitary with the crew's tool folders")
+
+    def test_reports_a_running_infinitary_that_was_started_without_the_crews_tool_folders(self):
+        """Every other state of the record; the one that passes is setUp's (test_passes_completely...).
+
+        systemd's own settings are current in each, as after a start between deploy's write and
+        systemd's reload: that start ran with what systemd read before.
+        """
+        earlier = "b07d2e6f4a9c4d1893e5f6a7b8c9d0e1"
+        system = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
+        for name, record in (
+            ("no start recorded", None),
+            ("this start, another PATH", f"{INFINITARY_START} PATH={system}\n"),
+            ("an earlier start, this PATH", f"{earlier} PATH={INFINITARY_PATH}\n"),
+            ("an earlier start, another PATH", f"{earlier} PATH={system}\n"),
+        ):
+            with self.subTest(name):
+                self.start_record.unlink(missing_ok=True)
+                if record:
+                    self.start_record.write_text(record)
+                self.only_failure("restart com.getinfinitary.infinitary.run.service once")
 
     # The nightly Infinitary update has to be shown broken here, or a night that never
     # updates would pass verify ("Make a failed or missed update visible").
@@ -1016,10 +1071,21 @@ class VerifyTests(unittest.TestCase):
 
     def test_an_infinitary_that_restarts_during_verify_passes(self):
         # Intent: a verify run failed the update status check alone, most likely because the app
-        # restarted during it. Such a restart must not fail the check of the app's service either.
+        # restarted during it. Such a restart must not fail the check of the app's service either, nor
+        # ask for one more restart when the new start has the crew's tool folders.
         self.profile.write_text("personal\n")
         # What systemd 255 says in the 10 seconds before it starts the app again.
-        self.answers[SERVICE_ACTIVE] = [{"stdout": "activating\n", "rc": 3}, HEALTHY[SERVICE_ACTIVE]]
+        activating = {"stdout": "activating\n", "rc": 3}
+        active = HEALTHY[SERVICE_ACTIVE]
+        # The start from before deploy recorded nothing. It ends during the first read; during the
+        # second, the new start has its id but has not written its record.
+        self.start_record.unlink()
+        record = {str(self.start_record): f"{INFINITARY_START} PATH={INFINITARY_PATH}\n"}
+        self.answers[SERVICE_ACTIVE] = [active, activating, {**active, "writes": record}]
+        self.answers[SHOW_SERVICE.format("InvocationID")] = [
+            {"stdout": "b07d2e6f4a9c4d1893e5f6a7b8c9d0e1\n"},
+            HEALTHY[SHOW_SERVICE.format("InvocationID")],
+        ]
         healthy = HEALTHY[UPDATE_STATUS]
         # The closing app can leave a request hanging. This one's late answer fails the check, so a
         # pass also shows that verify did not wait for it.

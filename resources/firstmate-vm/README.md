@@ -421,8 +421,10 @@ it).
    is not a symlink to that same unit file (missing, a plain file, a hard link, a dangling link or a link to
    another file all count). The command restarts a running service, so a wrong link on a live guest does
    stop the first mate and every crewmate once, while it is repaired.
+4. **The crew finds its tools at every start.** `deploy` gives that service its PATH, see
+   [The crew's PATH](#the-crews-path).
 
-`verify` checks the drop-in (the resolved `[Seat:*]` values name the admin, timeout 0 and `xfce`), linger,
+`verify` checks the LightDM drop-in (the resolved `[Seat:*]` values name the admin, timeout 0 and `xfce`), linger,
 the service (a working enabling link, enabled and active) and the hook, and prints an `INFO` line with the
 console seat's sessions. A `lightdm-autologin` session there means the boot login worked; another service
 after a manual login is not a fault. While Infinitary restarts, its service is not active, so `verify` asks for
@@ -558,6 +560,46 @@ minute. That restart cuts the steps that are running. The app's own update first
 them. Both stop the crew's background jobs, and the crew carries on afterwards.
 
 Sign in to Infinitary and your AI accounts by hand after the first deploy.
+
+### The crew's PATH
+
+`deploy` sets the PATH that Infinitary's user service starts with
+([`tasks/infinitary-path.yml`](src/deployment/tasks/infinitary-path.yml), `infinitary_path` in
+[`vars/main.yml`](src/deployment/vars/main.yml)). It names the Nix profile, which holds `ansible-playbook`, and
+the other folders of the admin's interactive zsh, in the same order.
+
+Without it, a slow start hides those tools from the crew. At each start Infinitary asks two shells for their
+PATH at the same time: the interactive zsh, and a login shell that is not interactive. It waits 3 seconds for the
+interactive one. On a busy VM zsh can take longer, and Infinitary then uses the other answer until it stops. That
+shell does not read `/etc/zsh/zshrc`, where the Nix installer adds its folders. Tests that need
+`ansible-playbook` then skip and do not fail. The first start after a restart of the VM did this on Dec 27, 2026.
+
+With it, both answers hold the same folders. The order differs: the login shell puts `~/.local/bin`,
+`~/.volta/bin` and `~/go/bin` ahead of the two Nix folders. If a program is in both groups, the crew gets the
+one from the first group after a slow start.
+
+The setting is a drop-in beside the unit, `com.getinfinitary.infinitary.run.service.d/firstmate-path.conf`, because
+`infinitary start-at-boot` writes the unit itself. The tasks that set it have systemd read it and do not restart
+Infinitary, so the running app takes it at its next start. Other parts of `deploy` can restart Infinitary: a new
+package version (see [Infinitary](#infinitary)) and the repair of its boot link (see
+[After a restart](#after-a-restart)).
+
+Each start writes its id and its PATH to `$XDG_RUNTIME_DIR/firstmate-infinitary-path`. Until the running start has
+the setting, `verify` fails with **the running Infinitary was started with the crew's tool folders on its PATH**.
+To take it at once, pick a moment when a restart of the crew is fine, then run this in the guest:
+
+```sh
+systemctl --user restart com.getinfinitary.infinitary.run.service
+```
+
+Infinitary logs which shell answered at each start. To read the last five starts:
+
+```sh
+journalctl _COMM=infinitary -g 'children search' -n 5 --no-pager
+```
+
+`login path (interactive shell: timeout)` means that zsh was too slow. With the drop-in the crew still finds
+its tools. If you add a folder to the PATH in devtools, add it to `infinitary_path` too.
 
 ### Nightly update
 
