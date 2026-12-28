@@ -13,6 +13,16 @@ jobs:
       # Not main: another merge can land before the tests start.
       ref: ${{ github.sha }}
 
+  flux_artifact:
+    name: Publish Flux artifact
+    needs:
+      - test
+    # A called workflow gets no more than its caller grants.
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/flux-artifact.yml
+
   publish:
     name: Package and publish affected apps
     runs-on: ubuntu-latest

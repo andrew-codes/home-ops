@@ -1,32 +1,51 @@
 name: "Publish Flux artifact"
 
 # Publishes the cluster config as an OCI artifact that Flux pulls instead of
-# cloning the repo. Runs on its own, not behind the test jobs, so the cluster
-# sees a merge as soon as this job finishes.
+# cloning the repo. A commit is published only after its own tests pass: the main
+# build (commit-main.yml) calls this once they have, and a manual run tests first.
 
 on:
-  push:
-    branches:
-      - main
+  workflow_call:
   workflow_dispatch:
 
-concurrency:
-  group: flux-artifact
-  cancel-in-progress: false
-
 jobs:
+  test:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/tests.yml
+    secrets: inherit
+    with:
+      ref: ${{ github.sha }}
+
   publish:
     name: Push cluster config to ghcr.io
+    needs:
+      - test
+    # A push gets here only through the main build, which has tested the commit,
+    # so the job above is skipped. !cancelled() lets this job run after a skipped one.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (needs.test.result == 'success' || github.event_name == 'push')
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    # One at a time, so no other run moves latest between reading and tagging it.
+    # Without queue: max, a job that starts waiting cancels the one already
+    # waiting, which can be the one for the newer commit.
+    concurrency:
+      group: flux-artifact
+      cancel-in-progress: false
+      queue: max
     env:
       ARTIFACT: ghcr.io/andrew-codes/home-ops-flux
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          # Not main: another merge can land while the tests run.
+          ref: ${{ github.sha }}
+          # The push step compares commits, so it needs the history but no old files.
+          fetch-depth: 0
+          filter: blob:none
       - name: Setup Flux CLI
         uses: fluxcd/flux2/action@main
       - name: Stage cluster paths
@@ -41,6 +60,12 @@ jobs:
         env:
           CREDS: ${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}
         run: |
+          # The job's condition also lets a branch named Main through, because
+          # GitHub ignores case when it compares strings.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "Only main is published, not $GITHUB_REF"
+            exit 1
+          fi
           SHA="$(git rev-parse HEAD)"
           PUSHED="$(flux push artifact "oci://${ARTIFACT}:${SHA::7}" \
             --path="$RUNNER_TEMP/flux-artifact" \
@@ -51,6 +76,23 @@ jobs:
           # Tag by digest, so latest can only name what this run pushed.
           DIGEST_URL="$(jq -er .url <<<"$PUSHED")"
           echo "Pushed $DIGEST_URL"
+          # An older commit's tests can end after a newer commit was published.
+          LISTED="$(flux list artifacts "oci://${ARTIFACT}" \
+            --filter-regex='^latest$' \
+            --creds="$CREDS")"
+          LATEST_ROW="$(grep ':latest' <<<"$LISTED" || true)"
+          # The fourth field is the revision. Only a whole one counts, so the start
+          # of a malformed one is not read as a commit.
+          LATEST="$(cut -f4 <<<"$LATEST_ROW" | sed -nE 's/^[^@]+@sha1:([0-9a-f]{40})$/\1/p')"
+          if [ -n "$LATEST_ROW" ] && [ -z "$LATEST" ]; then
+            echo "latest names no commit, so it stays: it can be newer than $SHA"
+            exit 1
+          fi
+          if [ -n "$LATEST" ] && [ "$LATEST" != "$SHA" ] &&
+            git merge-base --is-ancestor "$SHA" "$LATEST"; then
+            echo "latest stays at $LATEST, which is newer than $SHA"
+            exit 0
+          fi
           # ghcr.io can answer MANIFEST_UNKNOWN just after accepting a push.
           for delay in 2 4 8 16 0; do
             flux tag artifact "$DIGEST_URL" \
