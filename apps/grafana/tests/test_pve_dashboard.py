@@ -100,7 +100,7 @@ def mapped(panel, matcher, value):
     return value
 
 
-def expected_tiles(case, reading):
+def expected_rows(case, reading):
     """What the panel must show at reading for each node's (heartbeat, host readings), by
     the rule: every node in the Node picker shows its own age while it pushed in the last
     7 days, otherwise none, and no other node shows."""
@@ -262,7 +262,7 @@ class NVMeTimerAge(unittest.TestCase):
         """A node whose NVMe health timer stopped more than an hour ago dropped off this
         panel while another node kept pushing. Every combination of the heartbeat and host
         reading states above for three nodes beside the unpicked host, with at least one
-        node picked: each node in the Node picker shows exactly one tile, the seconds since
+        node picked: each node in the Node picker shows exactly one row, the seconds since
         its own last heartbeat while it pushed in the last 7 days, otherwise none, and no
         other node shows."""
         timer_age = panel("NVMe timer age")
@@ -286,6 +286,16 @@ class NVMeTimerAge(unittest.TestCase):
         cases = [{NODES[0]: ("never pushed", host), **others} for host in EDGE_DAYS]
         self.assertEqual(self.wrong_cases(timer_age, cases), (len(cases), []))
 
+    def test_a_pushing_node_whose_clock_runs_ahead_shows_its_age(self):
+        """A push VictoriaMetrics takes 5 seconds before a read, from a node whose clock runs 6
+        seconds ahead, carries a time 1 second after the read. The node pushed in the last
+        7 days, so by the rule it shows an age, 0, and not none."""
+        store = Store(self.addCleanup)
+        reading, node = FIRST_READING, NODES[0]
+        store.push([HOST_SERIES % (node, (reading - 10) * 1000),
+                    f'{HEARTBEAT}{{host="{node}"}} {reading + 1} {(reading - 5) * 1000}'])
+        self.assertEqual(shown_rows(panel("NVMe timer age"), Grafana(store, dashboard()), reading), {node: 0.0})
+
     def wrong_cases(self, timer_age, chunk):
         """How many cases of chunk it checked, and a line for each the panel shows wrong."""
         store = Store(self.addCleanup)
@@ -299,7 +309,7 @@ class NVMeTimerAge(unittest.TestCase):
         readings = [FIRST_READING + number * CASE_EVERY for number in range(len(chunk))]
         # With no node in the picker the panel has no node to show, and what Grafana puts in
         # place of $node then is not what this check is about, so those cases are left out.
-        cases = [(case, reading) for case, reading in zip(chunk, readings) if expected_tiles(case, reading)]
+        cases = [(case, reading) for case, reading in zip(chunk, readings) if expected_rows(case, reading)]
         lines = []
         for case, reading in cases:
             host_ages = {node: EDGE_READINGS[host] for node, (_, host) in case.items()} | {UNPICKED: UNPICKED_AGE}
@@ -315,19 +325,10 @@ class NVMeTimerAge(unittest.TestCase):
                         lines.append(f'{HEARTBEAT}{{host="{node}"}} {pushed} {pushed * 1000}')
         store.push(lines)
 
-        def shown(reading):
-            picked = grafana.picked(reading)
-            tiles = [(re.sub(r"\{\{(\w+)\}\}", lambda name: labels.get(name[1], ""), target["legendFormat"]),
-                      mapped(timer_age, {"id": "byFrameRefID", "options": target["refId"]}, value))
-                     for target in timer_age["targets"]
-                     for labels, value in grafana.instant(target["expr"], reading, picked)]
-            # A name shown twice would be two tiles for one node.
-            return dict(tiles) if len({name for name, _ in tiles}) == len(tiles) else tiles
-
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            results = list(pool.map(shown, [reading for _, reading in cases]))
-        return len(cases), [f"{case}: expected {expected_tiles(case, reading)}, got {got}"
-                            for (case, reading), got in zip(cases, results) if got != expected_tiles(case, reading)]
+            results = list(pool.map(lambda case: shown_rows(timer_age, grafana, case[1]), cases))
+        return len(cases), [f"{case}: expected {expected_rows(case, reading)}, got {got}"
+                            for (case, reading), got in zip(cases, results) if got != expected_rows(case, reading)]
 
 
 if __name__ == "__main__":
