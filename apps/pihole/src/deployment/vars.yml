@@ -1,12 +1,6 @@
 ---
-# What the deploy shares with the DNS records play (../dns-records) and the update
-# play (../update): the block lists, and the variables of ftl-settings.yml.
-
-pihole_blocklists:
-  - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
-  - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt"
-  - "https://raw.githubusercontent.com/Perflyst/PiHoleBlocklist/master/SmartTV.txt"
-  - "https://phishing.army/download/phishing_army_blocklist.txt"
+# The variables of ftl-settings.yml, for the deploy and the DNS records play
+# (../dns-records).
 
 # Without it Ansible writes each task to a file on the host before it runs it,
 # and the sign-in has the web password in it. Ansible's setting to keep remote

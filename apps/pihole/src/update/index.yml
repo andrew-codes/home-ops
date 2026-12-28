@@ -6,7 +6,7 @@
   gather_facts: no
   connection: ssh
   remote_user: root
-  vars_files: [../deployment/vars.yml]
+  vars_files: [../deployment/blocklists.yml]
 
   tasks:
     - name: Update Pi-hole

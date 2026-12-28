@@ -1,0 +1,8 @@
+---
+# The block lists that the deploy and the update play (../update) add.
+
+pihole_blocklists:
+  - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt"
+  - "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt"
+  - "https://raw.githubusercontent.com/Perflyst/PiHoleBlocklist/master/SmartTV.txt"
+  - "https://phishing.army/download/phishing_army_blocklist.txt"
