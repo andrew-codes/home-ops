@@ -223,6 +223,10 @@ start=as_macos
 # The link's folder decides where op leads, though the program it reaches is sound.
 chgrp 0 /opt/homebrew/bin; refused START 'link folder writable by another group'; chgrp 80 /opt/homebrew/bin
 chmod 775 "$cask/op"; refused START 'program writable by the admin group'; chmod 755 "$cask/op"
+for folder in /opt/homebrew /opt; do
+  mode="$(stat -c %a "$folder")"
+  chmod o+w "$folder"; refused START "world-writable $folder on macOS"; chmod "$mode" "$folder"
+done
 for folder in /opt /usr /usr/bin /root/.volta "$(dirname "$node")"; do
   case "$folder" in /root*) stage=NODE_VERSION;; *) stage=START;; esac
   mode="$(stat -c %a "$folder")"
