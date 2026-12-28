@@ -11,7 +11,7 @@ name="$(basename "$0")"
 if [ "${1:-}" = setup ]; then
   root="$2"
   self="$(cd "$(dirname "$0")" && pwd)/$name"
-  mkdir -p "$root/state/corepack-cache" "$root/home/.local/bin" "$root/home/.volta/bin" \
+  mkdir -p "$root/state" "$root/home/.local/bin" "$root/home/.volta/bin" \
     "$root/home/Library/LaunchAgents" "$root/bin"
   touch "$root/state/calls"
   for program in brew docker launchctl npm npx; do ln -s "$self" "$root/bin/$program"; done
@@ -23,20 +23,26 @@ fi
 
 record() { echo "$name $*" >> "$S/calls"; }
 
-# Corepack downloads a release it does not hold, unless its network is off.
+# Corepack 0.37.0 downloads a release it does not hold. With its network off it refuses, after it made a folder
+# in its cache that it leaves there.
+corepack_home="${COREPACK_HOME:-${HOME:-}/.cache/node/corepack}"
 fetch() {
-  [ -e "$S/corepack-cache/$1" ] && return
+  local release="$corepack_home/v1/${1%@*}/${1#*@}" folder="$corepack_home/v1/corepack-$$"
+  [ -e "$release" ] && return
+  mkdir -p "$folder"
   if [ "${COREPACK_ENABLE_NETWORK:-1}" = 0 ]; then
     echo "Network access disabled by the environment; can't reach https://registry.npmjs.org/$1" >&2
     exit 1
   fi
   echo "corepack download $1" >> "$S/calls"
-  touch "$S/corepack-cache/$1"
+  mkdir -p "$(dirname "$release")" && mv "$folder" "$release"
 }
+set_default() { fetch "$1@$2"; echo "  \"$1\": \"$2\"" >> "$corepack_home/lastKnownGood.json"; }
 # A project's own release when the folder names one, or else the default the installer set.
 release() {
   local version
-  if [ -e package.json ]; then version="$(sed -E "s/.*\"$1@([^\"]*)\".*/\1/" package.json)"; else version="$(cat "$S/default-$1")" || exit 1; fi
+  if [ -e package.json ]; then version="$(sed -E "s/.*\"$1@([^\"]*)\".*/\1/" package.json)"; else version="$(sed -n "s/^  \"$1\": \"\(.*\)\"$/\1/p" "$corepack_home/lastKnownGood.json" | tail -1)"; fi
+  [ -n "$version" ] || exit 1
   fetch "$1@$version"
   echo "$version"
 }
@@ -51,8 +57,8 @@ case "$name $*" in
     record enable "${4}"
     ln -sf "$0" "$3/$4" ;;
   "corepack yarn@4.16.0 --version" | "corepack pnpm@11.1.2 --version") fetch "$1" ;;
-  "corepack install --global yarn@4") echo 4.19.0 > "$S/default-yarn"; fetch yarn@4.19.0 ;;
-  "corepack install --global pnpm@11") echo 11.31.0 > "$S/default-pnpm"; fetch pnpm@11.31.0 ;;
+  "corepack install --global yarn@4") set_default yarn 4.19.0 ;;
+  "corepack install --global pnpm@11") set_default pnpm 11.31.0 ;;
   "yarn --version") release yarn ;;
   "pnpm --version") release pnpm ;;
   "brew install --formula goimports")
@@ -89,8 +95,12 @@ case "$name $*" in
       exit 1
     fi ;;
   # launchd: a session unless $S/signed-out, and an item that starts Docker when it loads or is started. Like
-  # the real one it keeps the item it loaded ($S/loaded-item) when the file changes later, and prints it in the
-  # form of macOS 27.3.
+  # the real one it keeps the item it loaded ($S/loaded-item) when the file changes later or the item is turned
+  # off ($S/turned-off), loads no item that is off, and prints in the form of macOS 27.3.
+  "launchctl print-disabled gui/"*)
+    printf '\tdisabled services = {\n\t\t"com.docker.helper" => enabled\n'
+    [ ! -e "$S/turned-off" ] || printf '\t\t"com.mac-mini.docker-desktop" => disabled\n'
+    printf '\t}\n' ;;
   "launchctl print gui/"*/*)
     [ -e "$S/loaded-item" ] || exit 113
     printf '%s = {\n\tactive count = 0\n\ttype = LaunchAgent\n\tstate = not running\n\n\targuments = {\n' "$2"
@@ -100,7 +110,7 @@ case "$name $*" in
   "launchctl print gui/"*) [ ! -e "$S/signed-out" ] ;;
   "launchctl bootstrap gui/"*)
     record bootstrap "$(basename "$3")"
-    [ -e "$S/loaded-item" ] && exit 5
+    { [ -e "$S/loaded-item" ] || [ -e "$S/turned-off" ]; } && exit 5
     cp "$3" "$S/loaded-item" && touch "$S/docker-running" ;;
   "launchctl bootout gui/"*)
     [ -e "$S/loaded-item" ] || exit 3

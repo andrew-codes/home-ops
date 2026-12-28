@@ -60,7 +60,7 @@ It does not install the 1Password app, configure an account, or allow the Mac mi
 
 ## Build tools for crew tasks
 
-`tasks/parts/crew-tools.yml` installs the tools in the `crew_tools` list of `src/deployment/vars/main.yml`. Each entry has a check and an install command. Deploy installs a tool only when its check fails, and `verify` runs the same checks and reports PASS or FAIL for each one. A check downloads nothing. It runs in a temporary folder that is removed afterwards, also when the check runs out of time.
+`tasks/parts/crew-tools.yml` installs the tools in the `crew_tools` list of `src/deployment/vars/main.yml`. Each entry has a check and an install command. Deploy installs a tool only when its check fails, and `verify` runs the same checks and reports PASS or FAIL for each one. A check downloads nothing and leaves Corepack's cache as it was. It runs in a temporary folder that is removed afterwards, also when the check runs out of time.
 
 | Tool                                                            | What it is for                                                                                                  |
 | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -74,7 +74,7 @@ Corepack runs Yarn because Volta does not read `packageManager`. Volta runs its 
 
 Playwright's own command is in `~/.local/share/mac-mini/playwright`. Playwright deletes a browser when the copy of Playwright that installed it is gone, and npm can clear a copy that `npx` fetched.
 
-One Docker engine serves every task on the Mac. A task uses the running engine and does not quit or restart Docker Desktop, because another task can be using it. Docker Desktop's engine needs a signed-in session. The Docker checks read Docker Desktop's own socket and the start-up item that macOS has loaded. Deploy loads the item again when it differs from the one in this repository. If nobody is signed in, the deploy installs the other tools, then stops and says so.
+One Docker engine serves every task on the Mac. A task uses the running engine and does not quit or restart Docker Desktop, because another task can be using it. Docker Desktop's engine needs a signed-in session. The Docker checks read Docker Desktop's own socket and the start-up item that macOS has loaded. Deploy loads the item again when it differs from the one in this repository. If the item is turned off in launchd, deploy leaves it off, stops and says so, and `verify` fails its row. If nobody is signed in, the deploy installs the other tools, then stops and says so.
 
 These stay out of the deploy:
 

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process"
 import {
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -38,7 +39,11 @@ const operatorKey =
 const verify = (
   readings: Record<string, Reading>,
   expectedKeys: string[] = [operatorKey],
-  crewTools?: { missing: string[]; vars?: Record<string, unknown> },
+  crewTools?: {
+    missing?: string[]
+    present?: string[]
+    vars?: Record<string, unknown>
+  },
 ) => {
   const directory = mkdtempSync(path.join(tmpdir(), "mac-mini-verify-"))
   try {
@@ -51,8 +56,20 @@ const verify = (
     // The crew tools' own checks run against stand-in programs, and only in the tests that read their rows.
     if (crewTools) {
       provisionCrewTools(directory)
-      for (const file of crewTools.missing) rmSync(path.join(directory, file))
+      for (const file of crewTools.missing ?? [])
+        rmSync(path.join(directory, file), { recursive: true })
+      for (const file of crewTools.present ?? [])
+        writeFileSync(path.join(directory, file), "")
     }
+    // Folders too: Corepack leaves an empty one when it may not download.
+    const homeEntries = () =>
+      crewTools
+        ? readdirSync(path.join(directory, "home"), {
+            recursive: true,
+            encoding: "utf8",
+          }).filter((entry) => !entry.startsWith(".ansible"))
+        : []
+    const homeBefore = homeEntries()
     const vars = path.join(directory, "vars.json")
     writeFileSync(
       vars,
@@ -83,7 +100,11 @@ const verify = (
       ],
       {
         encoding: "utf8",
-        env: { ...process.env, ANSIBLE_NOCOLOR: "1", ANSIBLE_FORCE_COLOR: "0" },
+        env: {
+          ...(crewTools ? crewToolsEnvironment(directory) : process.env),
+          ANSIBLE_NOCOLOR: "1",
+          ANSIBLE_FORCE_COLOR: "0",
+        },
       },
     )
     const lines = [
@@ -99,11 +120,22 @@ const verify = (
       crewToolCalls: crewTools
         ? readFileSync(path.join(directory, "state", "calls"), "utf8")
         : "",
+      homeBefore,
+      homeAfter: homeEntries(),
     }
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
 }
+
+// The whole play gets the test's home and stand-ins, so a check that skips the login shell still never reads the
+// home or the Docker socket of the computer that runs the test.
+const crewToolsEnvironment = (root: string) => ({
+  ...process.env,
+  HOME: path.join(root, "home"),
+  CREW_TOOLS_STAND_IN: path.join(root, "state"),
+  PATH: `${path.join(root, "bin")}:${process.env.PATH}`,
+})
 
 // The part itself puts the tools in place, so verify reads what a deploy leaves.
 const provisionCrewTools = (root: string) => {
@@ -126,15 +158,7 @@ const provisionCrewTools = (root: string) => {
       }),
       path.join(path.dirname(playbook), "part.yml"),
     ],
-    {
-      stdio: "pipe",
-      env: {
-        ...process.env,
-        HOME: path.join(root, "home"),
-        CREW_TOOLS_STAND_IN: path.join(root, "state"),
-        PATH: `${path.join(root, "bin")}:${process.env.PATH}`,
-      },
-    },
+    { stdio: "pipe", env: crewToolsEnvironment(root) },
   )
   writeFileSync(path.join(root, "state", "calls"), "")
 }
@@ -394,16 +418,18 @@ suite("verify.yml", () => {
   })
 
   // Intent (HOO-1160): the deployment checks the tools crew tasks need, and names each one that is missing.
-  // The README says verify changes nothing, so a release Corepack does not hold fails its row and stays absent.
-  it("fails the row of each crew tool that is missing and no other, and downloads nothing", () => {
-    const { status, lines, crewToolCalls } = verify(readings, undefined, {
+  // The README says verify changes nothing, so a release Corepack does not hold fails its row and stays absent,
+  // and the home keeps the files and folders it had.
+  it("fails the row of each crew tool that is missing and no other, and leaves the home as it was", () => {
+    const run = verify(readings, undefined, {
       missing: [
-        "state/corepack-cache/yarn@4.16.0",
+        "home/.cache/node/corepack/v1/yarn/4.16.0",
         "home/.local/bin/pnpm",
         "state/browsers/webkit",
         "state/docker-running",
       ],
     })
+    const { status, lines, crewToolCalls, homeBefore, homeAfter } = run
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual([
       "Yarn is the release a project names, and Yarn 4 outside a project",
@@ -412,15 +438,19 @@ suite("verify.yml", () => {
       "Docker Desktop's engine answers",
     ])
     expect(crewToolCalls).toBe("")
+    expect(homeAfter).toEqual(homeBefore)
   })
 
   // Intent (HOO-1160): Docker Desktop opens at each sign-in, so a running engine must not hide an item that
-  // launchd does not hold, or a file that is gone and will not load at the next sign-in.
-  it.each(["state/loaded-item", itemFile])(
-    "fails the start-up item's row, and not the engine's, without %s",
-    (file) => {
-      const { lines } = verify(readings, undefined, { missing: [file] })
-      expect(failing(lines)).toEqual([
+  // launchd does not hold, a file that is gone, or an item that is turned off for the next sign-in.
+  it.each([
+    ["launchd does not hold it", { missing: ["state/loaded-item"] }],
+    ["its file is gone", { missing: [itemFile] }],
+    ["it is turned off", { present: ["state/turned-off"] }],
+  ])(
+    "fails the start-up item's row, and not the engine's, when %s",
+    (_, change) => {
+      expect(failing(verify(readings, undefined, change).lines)).toEqual([
         "Docker Desktop opens when the admin signs in",
       ])
     },

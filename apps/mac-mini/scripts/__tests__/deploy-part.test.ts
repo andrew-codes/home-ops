@@ -66,6 +66,8 @@ suite("the Mac mini deploy-part target", () => {
       "Install Docker Desktop's start-up item",
       "Look for the admin's signed-in session",
       "Require the admin signed in at the Mac",
+      "Look for a start-up item that was turned off",
+      "Require Docker Desktop's start-up item not turned off",
       "Compare the loaded start-up item with the intended one",
       "Load Docker Desktop's start-up item",
       "Ask Docker Desktop's engine for an answer",

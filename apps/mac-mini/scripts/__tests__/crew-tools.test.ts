@@ -168,6 +168,18 @@ suite("the crew-tools part", () => {
     })
   })
 
+  // Somebody can turn the item off for the next sign-in while it stays loaded. The deploy leaves that as it is.
+  it("fails on a start-up item that was turned off, and neither unloads nor loads it", () => {
+    withMac(({ state, deploy }) => {
+      deploy()
+      writeFileSync(state("turned-off"), "")
+      const result = deploy()
+      expect(result.rc).not.toBe(0)
+      expect(result.calls).toEqual([])
+      expect(result.output).toContain("is turned off on the Mac")
+    })
+  })
+
   // macOS starts apps only in a signed-in session, so the deploy says what to do instead of waiting for Docker.
   it("installs the other tools and says to sign in when nobody is signed in at the Mac", () => {
     withMac(({ state, deploy }) => {

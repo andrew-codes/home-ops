@@ -45,6 +45,23 @@
       Sign {{ admin_username }} in, or restart the Mac so that automatic login does, then deploy again.
     quiet: true
 
+- name: Look for a start-up item that was turned off
+  ansible.builtin.shell: "{{ docker_desktop_turned_off }}"
+  become: false
+  register: docker_desktop_off
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Turning the item off is somebody's choice, and launchd refuses to load an item that is off.
+- name: Require Docker Desktop's start-up item not turned off
+  ansible.builtin.assert:
+    that: docker_desktop_off.rc != 0
+    fail_msg: >-
+      Docker Desktop's start-up item {{ docker_desktop_label }} is turned off on the Mac, and this deploy leaves it
+      off. The other crew tools are installed. Turn it on with launchctl enable, then deploy again.
+    quiet: true
+
 # Read from launchd, not from whether this run wrote the file: a run that stopped between the two leaves the old
 # item loaded beside the new file.
 - name: Compare the loaded start-up item with the intended one

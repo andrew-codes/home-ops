@@ -51,6 +51,12 @@ infinitary_app: /Applications/Infinitary.app
 crew_tools_shell: /bin/zsh
 crew_tools_check_seconds: 120
 corepack_version: 0.37.0
+# Corepack makes a folder in its cache before it finds that its network is off, and leaves it there. The Yarn and
+# pnpm checks give it a cache in their own folder that links to the releases of the real one.
+corepack_read_only: >-
+  export COREPACK_ENABLE_NETWORK=0 COREPACK_HOME="$PWD/corepack" && mkdir -p corepack/v1 &&
+  ln -s "$HOME/.cache/node/corepack/v1/"* corepack/v1 &&
+  cp "$HOME/.cache/node/corepack/lastKnownGood.json" corepack
 # The versions the projects pin: Cypress for andrew-codes-site, Playwright for infinitary-apps. A project that
 # moves on fetches its new version into the same cache, so an older version here breaks nothing.
 cypress_version: 16.1.0
@@ -68,7 +74,7 @@ crew_tools:
   # folder on devtools' path, so Corepack's commands answer there.
   - name: Yarn is the release a project names, and Yarn 4 outside a project
     check: >-
-      export COREPACK_ENABLE_NETWORK=0 &&
+      {{ corepack_read_only }} &&
       yarn --version | grep '^4[.]' &&
       echo '{"packageManager":"yarn@4.16.0"}' > package.json &&
       yarn --version | grep -Fx 4.16.0
@@ -77,7 +83,7 @@ crew_tools:
       corepack yarn@4.16.0 --version && corepack install --global yarn@4
   - name: pnpm is the release a project names, and pnpm 11 outside a project
     check: >-
-      export COREPACK_ENABLE_NETWORK=0 &&
+      {{ corepack_read_only }} &&
       pnpm --version | grep '^11[.]' &&
       echo '{"packageManager":"pnpm@11.1.2"}' > package.json &&
       pnpm --version | grep -Fx 11.1.2
@@ -117,8 +123,12 @@ crew_tools:
 
 docker_desktop_label: com.mac-mini.docker-desktop
 docker_desktop_open: [/usr/bin/open, -g, -a, /Applications/Docker.app]
-# launchd keeps the item as it was when it was loaded, so the item it holds is compared too, not only the file.
+docker_desktop_turned_off: >-
+  launchctl print-disabled "gui/$(id -u)" | grep -F '"{{ docker_desktop_label }}" => disabled'
+# launchd keeps the item as it was when it was loaded, so the item it holds is compared too, not only the file. It
+# also keeps an item loaded that was turned off for the next sign-in.
 docker_desktop_item_check: >-
+  ! {{ docker_desktop_turned_off }} &&
   [ "$(cat "$HOME/Library/LaunchAgents/{{ docker_desktop_label }}.plist")" =
   {{ lookup('ansible.builtin.template', 'docker-desktop.plist.j2') | trim | quote }} ] &&
   item="$(launchctl print "gui/$(id -u)/{{ docker_desktop_label }}")" &&
