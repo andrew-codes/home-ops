@@ -5289,7 +5289,7 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@hono/node-server", "virtual:7e30592d96b6e4806582d8f5e82c357b87c4f4c33a598a982659bd5a5d5d7cf48a573f6b72278f4c4154d580288d0e12df2a50bb4e4307fda4328a576f512e07#npm:2.1.11"],\
           ["@types/hono", null],\
-          ["hono", "npm:4.13.24"]\
+          ["hono", "npm:4.13.28"]\
         ],\
         "packagePeers": [\
           "@types/hono",\
@@ -5313,7 +5313,7 @@ const RAW_RUNTIME_STATE =
           ["@hono/node-ws", "virtual:7e30592d96b6e4806582d8f5e82c357b87c4f4c33a598a982659bd5a5d5d7cf48a573f6b72278f4c4154d580288d0e12df2a50bb4e4307fda4328a576f512e07#npm:1.3.1"],\
           ["@types/hono", null],\
           ["@types/hono__node-server", null],\
-          ["hono", "npm:4.13.24"],\
+          ["hono", "npm:4.13.28"],\
           ["ws", "virtual:30b3c046622fc7f5b0f26e93e84f623a7805eb7f3640a688e54d4f5345af7a1b3576c6720b03642934eb81ce8f25676e9ea43b974b80d731a78013fbd38f6101#npm:8.23.0"]\
         ],\
         "packagePeers": [\
@@ -5339,7 +5339,7 @@ const RAW_RUNTIME_STATE =
           ["@hono/zod-validator", "virtual:7e30592d96b6e4806582d8f5e82c357b87c4f4c33a598a982659bd5a5d5d7cf48a573f6b72278f4c4154d580288d0e12df2a50bb4e4307fda4328a576f512e07#npm:0.7.6"],\
           ["@types/hono", null],\
           ["@types/zod", null],\
-          ["hono", "npm:4.13.24"],\
+          ["hono", "npm:4.13.28"],\
           ["zod", "npm:4.6.7"]\
         ],\
         "packagePeers": [\
@@ -6045,7 +6045,7 @@ const RAW_RUNTIME_STATE =
           ["dedent", "virtual:f7679858c638e2e5ade31901dd2b1e5007918fdc7d84fefb11f4200f46ba2e43b9d662fb793507b517bb1e725144e51f6d68f60f9f6100fd52144f042f58f0bc#npm:1.7.2"],\
           ["dotenv", "npm:16.6.1"],\
           ["exit-hook", "npm:4.0.0"],\
-          ["hono", "npm:4.13.24"],\
+          ["hono", "npm:4.13.28"],\
           ["langsmith", "virtual:3bda92c588ffef2ad850deb7b535e5896dbf71b5d2da497290f7e82e65857176d6a0a0bf2f8def6f4c4da198348d53f5bb2915f905432c11002ea63ebb145d38#npm:0.14.6"],\
           ["open", "npm:10.2.0"],\
           ["semver", "npm:7.8.6"],\
@@ -6557,7 +6557,7 @@ const RAW_RUNTIME_STATE =
           ["@nx/devkit", "virtual:46848a7360f690843c1ef9a2da07fbb28dfe00ed4ee20b303e3828b7fb18221de7599c8e54333a6f0e33d38e3c7075852123b9e85cc08337a1f256a9293891c6#npm:24.1.1"],\
           ["@types/nx", null],\
           ["ejs", "npm:5.0.1"],\
-          ["minimatch", "npm:11.0.8"],\
+          ["minimatch", "npm:11.0.12"],\
           ["nx", "virtual:85c0f521a8514f30adb5df44e947480f889fddbd4d831b7a7931b9b48ec636974b64721eaf015f6c33825b027d85f89b8520b643715314ce34e26dfb4936c1a3#npm:24.1.1"],\
           ["semver", "npm:7.8.6"],\
           ["tslib", "npm:2.9.1"],\
@@ -6575,7 +6575,7 @@ const RAW_RUNTIME_STATE =
           ["@nx/devkit", "virtual:67c2aad2b1bd47fe7a2a41d331ce53a09742994e6e4cf897b697836ad2af8b3577c1b4c3128f4d1437800d10106137809a85386ab3553d979a125a47045c5628#npm:24.1.1"],\
           ["@types/nx", null],\
           ["ejs", "npm:5.0.1"],\
-          ["minimatch", "npm:11.0.8"],\
+          ["minimatch", "npm:11.0.12"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["semver", "npm:7.8.6"],\
           ["tslib", "npm:2.9.1"],\
@@ -6593,7 +6593,7 @@ const RAW_RUNTIME_STATE =
           ["@nx/devkit", "virtual:ca093c23fdff6e0005c7990a50845889a85a4af2c51f371f2d13e2dc2868ec620940906e9c3d268430821a2a0df6fba94b626d42101abccb65e6795a4581d77a#npm:24.1.1"],\
           ["@types/nx", null],\
           ["ejs", "npm:5.0.1"],\
-          ["minimatch", "npm:11.0.8"],\
+          ["minimatch", "npm:11.0.12"],\
           ["nx", null],\
           ["semver", "npm:7.8.6"],\
           ["tslib", "npm:2.9.1"],\
@@ -6611,7 +6611,7 @@ const RAW_RUNTIME_STATE =
           ["@nx/devkit", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
           ["@types/nx", null],\
           ["ejs", "npm:5.0.1"],\
-          ["minimatch", "npm:11.0.8"],\
+          ["minimatch", "npm:11.0.12"],\
           ["nx", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
           ["semver", "npm:7.8.6"],\
           ["tslib", "npm:2.9.1"],\
@@ -6787,7 +6787,7 @@ const RAW_RUNTIME_STATE =
           ["jest-config", "virtual:3ecae31e56ea9f88de6c58a1b9e5870c5e0d8da09f15236f4125e7cc36d058842651f09387fcac5f76c1869aa0eaca4ba9d91e6f82f39a196eba089b00eeebc2#npm:30.5.2"],\
           ["jest-resolve", "npm:30.5.1"],\
           ["jsonc-parser", "npm:3.3.1"],\
-          ["minimatch", "npm:11.0.8"],\
+          ["minimatch", "npm:11.0.12"],\
           ["picomatch", "npm:4.0.7"],\
           ["resolve.exports", "npm:2.0.3"],\
           ["semver", "npm:7.8.6"],\
@@ -6821,7 +6821,7 @@ const RAW_RUNTIME_STATE =
           ["jest-config", "virtual:3ecae31e56ea9f88de6c58a1b9e5870c5e0d8da09f15236f4125e7cc36d058842651f09387fcac5f76c1869aa0eaca4ba9d91e6f82f39a196eba089b00eeebc2#npm:30.5.2"],\
           ["jest-resolve", "npm:30.5.1"],\
           ["jsonc-parser", "npm:3.3.1"],\
-          ["minimatch", "npm:11.0.8"],\
+          ["minimatch", "npm:11.0.12"],\
           ["picomatch", "npm:4.0.7"],\
           ["resolve.exports", "npm:2.0.3"],\
           ["semver", "npm:7.8.6"],\
@@ -6855,7 +6855,7 @@ const RAW_RUNTIME_STATE =
           ["jest-config", "virtual:3ecae31e56ea9f88de6c58a1b9e5870c5e0d8da09f15236f4125e7cc36d058842651f09387fcac5f76c1869aa0eaca4ba9d91e6f82f39a196eba089b00eeebc2#npm:30.5.2"],\
           ["jest-resolve", "npm:30.5.1"],\
           ["jsonc-parser", "npm:3.3.1"],\
-          ["minimatch", "npm:11.0.8"],\
+          ["minimatch", "npm:11.0.12"],\
           ["picomatch", "npm:4.0.7"],\
           ["resolve.exports", "npm:2.0.3"],\
           ["semver", "npm:7.8.6"],\
@@ -10073,7 +10073,7 @@ const RAW_RUNTIME_STATE =
           ["cacheable-request", "npm:7.0.4"],\
           ["clone-response", "npm:1.0.3"],\
           ["get-stream", "npm:5.2.0"],\
-          ["http-cache-semantics", "npm:4.1.1"],\
+          ["http-cache-semantics", "npm:4.3.0"],\
           ["keyv", "npm:4.5.4"],\
           ["lowercase-keys", "npm:2.0.0"],\
           ["normalize-url", "npm:6.1.0"],\
@@ -12481,10 +12481,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["hono", [\
-      ["npm:4.13.24", {\
-        "packageLocation": "./.yarn/cache/hono-npm-4.13.24-45dbdbe8ee-13c73f9cd8.zip/node_modules/hono/",\
+      ["npm:4.13.28", {\
+        "packageLocation": "./.yarn/cache/hono-npm-4.13.28-36d3bbbb73-59f7b03bf1.zip/node_modules/hono/",\
         "packageDependencies": [\
-          ["hono", "npm:4.13.24"]\
+          ["hono", "npm:4.13.28"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -12508,10 +12508,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["http-cache-semantics", [\
-      ["npm:4.1.1", {\
-        "packageLocation": "./.yarn/cache/http-cache-semantics-npm-4.1.1-1120131375-362d5ed66b.zip/node_modules/http-cache-semantics/",\
+      ["npm:4.3.0", {\
+        "packageLocation": "./.yarn/cache/http-cache-semantics-npm-4.3.0-ee45f76976-3f7b17565d.zip/node_modules/http-cache-semantics/",\
         "packageDependencies": [\
-          ["http-cache-semantics", "npm:4.1.1"]\
+          ["http-cache-semantics", "npm:4.3.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -15292,15 +15292,6 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "HARD"\
       }],\
-      ["npm:11.0.8", {\
-        "packageLocation": "./.yarn/cache/minimatch-npm-11.0.8-2245e2af86-c72623c8c3.zip/node_modules/minimatch/",\
-        "packageDependencies": [\
-          ["@isaacs/nonrecursive-glob-match", "npm:1.1.0"],\
-          ["brace-expansion", "npm:5.1.4"],\
-          ["minimatch", "npm:11.0.8"]\
-        ],\
-        "linkType": "HARD"\
-      }],\
       ["npm:3.1.5", {\
         "packageLocation": "./.yarn/cache/minimatch-npm-3.1.5-86958baf50-b11a7ee577.zip/node_modules/minimatch/",\
         "packageDependencies": [\
@@ -15502,7 +15493,7 @@ const RAW_RUNTIME_STATE =
           ["hosted-git-info", "npm:2.8.9"],\
           ["normalize-package-data", "npm:2.5.0"],\
           ["resolve", "patch:resolve@npm%3A1.22.10#optional!builtin<compat/resolve>::version=1.22.10&hash=c3c19d"],\
-          ["semver", "npm:5.7.2"],\
+          ["semver", "npm:5.7.3"],\
           ["validate-npm-package-license", "npm:3.0.4"]\
         ],\
         "linkType": "HARD"\
@@ -15652,7 +15643,7 @@ const RAW_RUNTIME_STATE =
           ["lines-and-columns", "npm:2.0.3"],\
           ["log-symbols", "npm:4.1.0"],\
           ["mimic-fn", "npm:2.1.0"],\
-          ["minimatch", "npm:11.0.8"],\
+          ["minimatch", "npm:11.0.12"],\
           ["minimist", "npm:1.2.8"],\
           ["npm-run-path", "npm:4.0.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -15772,7 +15763,7 @@ const RAW_RUNTIME_STATE =
           ["lines-and-columns", "npm:2.0.3"],\
           ["log-symbols", "npm:4.1.0"],\
           ["mimic-fn", "npm:2.1.0"],\
-          ["minimatch", "npm:11.0.8"],\
+          ["minimatch", "npm:11.0.12"],\
           ["minimist", "npm:1.2.8"],\
           ["npm-run-path", "npm:4.0.1"],\
           ["nx", "virtual:85c0f521a8514f30adb5df44e947480f889fddbd4d831b7a7931b9b48ec636974b64721eaf015f6c33825b027d85f89b8520b643715314ce34e26dfb4936c1a3#npm:24.1.1"],\
@@ -15892,7 +15883,7 @@ const RAW_RUNTIME_STATE =
           ["lines-and-columns", "npm:2.0.3"],\
           ["log-symbols", "npm:4.1.0"],\
           ["mimic-fn", "npm:2.1.0"],\
-          ["minimatch", "npm:11.0.8"],\
+          ["minimatch", "npm:11.0.12"],\
           ["minimist", "npm:1.2.8"],\
           ["npm-run-path", "npm:4.0.1"],\
           ["nx", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
@@ -17235,10 +17226,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["semver", [\
-      ["npm:5.7.2", {\
-        "packageLocation": "./.yarn/cache/semver-npm-5.7.2-938ee91eaa-fca14418a1.zip/node_modules/semver/",\
+      ["npm:5.7.3", {\
+        "packageLocation": "./.yarn/cache/semver-npm-5.7.3-2620585b81-a3df348ccd.zip/node_modules/semver/",\
         "packageDependencies": [\
-          ["semver", "npm:5.7.2"]\
+          ["semver", "npm:5.7.3"]\
         ],\
         "linkType": "HARD"\
       }],\
