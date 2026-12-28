@@ -19,11 +19,14 @@ const run = async (
 
   const ip = await configurationApi.get("pihole/ip")
   const ip2 = await configurationApi.get("pihole2/ip")
+  const password = await configurationApi.get("pihole/password")
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "dns-records", "index.yml"),
     [ip, ip2],
     { dnsHosts },
+    undefined,
+    { pihole_password: password },
   )
 }
 

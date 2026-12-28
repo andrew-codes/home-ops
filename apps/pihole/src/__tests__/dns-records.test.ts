@@ -59,12 +59,17 @@ describe("dns-records", () => {
         "home-gateway/ip": "100.101.102.103\n",
         "pihole/ip": "10.0.0.2",
         "pihole2/ip": "10.0.0.3",
+        "pihole/password": "correct-horse",
       }),
     )
     expect(mockedRunPlaybook).toHaveBeenCalledTimes(1)
-    const [playbook, hosts, vars] = mockedRunPlaybook.mock.calls[0]
+    const [playbook, hosts, vars, , secretVars] =
+      mockedRunPlaybook.mock.calls[0]
     expect(playbook).toMatch(/src\/dns-records\/index\.yml$/)
     expect(hosts).toEqual(["10.0.0.2", "10.0.0.3"])
-    expect(vars.dnsHosts).toEqual(buildDnsHosts("100.101.102.103"))
+    expect(vars).toEqual({ dnsHosts: buildDnsHosts("100.101.102.103") })
+    // The play signs in with it to read the records of the running Pi-hole. Among
+    // `vars` it would be on ansible-playbook's command line.
+    expect(secretVars).toEqual({ pihole_password: "correct-horse" })
   })
 })

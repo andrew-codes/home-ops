@@ -1,8 +1,8 @@
 ---
 # Brings every setting this deploy owns to the repository's value: the FTL
 # settings in `pihole_ftl_settings` and the web password. A Pi-hole that lost
-# some or all of them gets them back in one run. index.yml includes this file,
-# and holds the variables.
+# some or all of them gets them back in one run. index.yml includes this file.
+# It and vars.yml hold the variables.
 
 # Pi-hole's updater takes this file for the settings of a Pi-hole v5 that was
 # never migrated: it resets pihole.toml to the defaults and then imports the few

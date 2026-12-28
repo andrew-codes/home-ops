@@ -643,18 +643,18 @@ const here = {
   connection: "local",
   environment: { PATH: "{{ test_dir }}/bin:{{ test_path }}" },
 }
-const readPlay = () =>
-  parse(fs.readFileSync(path.join(deployment, "index.yml"), "utf8"))[0]
+const readPlay = (folder = deployment) =>
+  parse(fs.readFileSync(path.join(folder, "index.yml"), "utf8"))[0]
 
 // The whole play, as it is in index.yml.
 const wholePlay = () => ({ ...readPlay(), ...here })
 
 // Only what brings the settings back on a host that has Pi-hole: settings.yml,
-// with index.yml's variables. The whole play takes too long for many hosts.
+// with the play's variables. The whole play takes too long for many hosts.
 const settingsPlay = () => ({
   ...here,
   gather_facts: false,
-  module_defaults: readPlay().module_defaults,
+  vars_files: readPlay().vars_files,
   vars: {
     ...readPlay().vars,
     pihole_toml: { stat: { exists: true } },
@@ -674,15 +674,19 @@ const runHosts = (
 ) => {
   const { dir } = hosts[0]
 
-  const realPlaybook = path.join(dir, "real.yml")
+  // In a folder with the name of the deploy's own, where the other plays look for
+  // the files they share with it.
+  const folder = path.join(dir, "deployment")
+  fs.mkdirSync(folder)
+  const realPlaybook = path.join(folder, "real.yml")
   fs.writeFileSync(
     realPlaybook,
     stringify([play])
       // the test does not run as root, so it cannot chown
       .replace(/^\s*owner: root\n/m, ""),
   )
-  for (const file of ["settings.yml", "ftl-settings.yml"])
-    fs.copyFileSync(path.join(deployment, file), path.join(dir, file))
+  for (const file of ["settings.yml", "ftl-settings.yml", "vars.yml"])
+    fs.copyFileSync(path.join(deployment, file), path.join(folder, file))
   const inventory = path.join(dir, "inventory.json")
   fs.writeFileSync(
     inventory,
@@ -1589,5 +1593,141 @@ describe("a half installed host", () => {
     expect(result.installerRan()).toBe(false)
     expect(result.setupVars).toBeUndefined()
     expect(stopsFtl(result.calls)).toEqual([])
+  })
+})
+
+// The ask: the update play adds the block lists the deploy adds. Its own two
+// HaGeZi addresses answered 404.
+describe("the update play", () => {
+  const addedLists = ({ calls }: { calls: string[] }) =>
+    calls.flatMap((c) => /INTO adlist .* VALUES \('(.*?)'/.exec(c)?.[1] ?? [])
+
+  it("adds the same block lists as the deploy", () => {
+    const play = readPlay(path.join(deployment, "..", "update"))
+    const host = makeHost({ host: "installed" })
+    const run = runHosts(
+      {
+        ...play,
+        ...here,
+        // Ansible waits this long before it looks at a gravity run at all.
+        tasks: play.tasks.map((task: object) =>
+          "poll" in task ? { ...task, poll: 1 } : task,
+        ),
+      },
+      [host],
+      {},
+    )
+
+    expect(run.output).toContain("failed=0")
+    expect(run.status).toBe(0)
+    const added = addedLists(host.result())
+    expect(added).not.toEqual([])
+    expect(added).toEqual(addedLists(runPlay({ host: "installed" })))
+  })
+})
+
+// The rule, from the ask: the DNS records play ends well only when the running
+// Pi-hole has exactly the requested records, whatever it had before. It writes
+// nothing else, and names the reason when it fails.
+describe("the DNS records play", () => {
+  const records = printedList(homeNames)
+  const earlier = [
+    "[]",
+    records,
+    "[ 100.64.0.9 ha.smith-simms.family, 10.0.0.9 printer.lan ]",
+    printedList([...homeNames, "10.0.0.9 printer.lan"]),
+  ]
+  const running: [string, Partial<Options>][] = [
+    ["takes the write", {}],
+    ["never takes it", { ftlIgnores: "dns.hosts" }],
+    ["drops it once", { ftlDrops: { key: "dns.hosts", writes: 1 } }],
+    ["always drops it", { ftlDrops: { key: "dns.hosts", writes: 100 } }],
+  ]
+  const passwords: [string | undefined, string][] = [
+    ["hunter2", ""],
+    [
+      "correct-horse",
+      "the web interface does not accept the configured password (HTTP status 401, password incorrect)",
+    ],
+    [undefined, "the web interface asks for no password"],
+  ]
+  const starts = earlier.flatMap((had) =>
+    running.flatMap(([pihole, options]) =>
+      passwords.map(([webPassword, refusal]) => ({
+        had,
+        pihole,
+        webPassword,
+        options,
+        says:
+          refusal ||
+          (had !== records && /never|always/.test(pihole)
+            ? "the running Pi-hole does not take dns.hosts from pihole.toml"
+            : ""),
+      })),
+    ),
+  )
+
+  it(`confirms the records from the running Pi-hole, from each of ${starts.length} start states`, () => {
+    const hosts = starts.map(({ had, webPassword, options }, n) =>
+      makeHost(
+        {
+          host: "installed",
+          webPassword,
+          ftlSettings: { "dns.hosts": had },
+          // the play does not need the custom lines, so their form is no reason to fail
+          tomlByHand: n % 2 ? "dotted" : undefined,
+          ...options,
+        },
+        n,
+      ),
+    )
+    const run = runHosts(
+      { ...readPlay(path.join(deployment, "..", "dns-records")), ...here },
+      hosts,
+      { dnsHosts: homeNames, pihole_ftl_max_rounds: 4 },
+    )
+
+    const failures = Object.fromEntries(
+      [
+        ...run.output.matchAll(/^fatal: \[host-(\d+)\]: FAILED! => (.*)$/gm),
+      ].map(([, n, result]) => [n, JSON.parse(result).msg as string]),
+    )
+    expect(
+      hosts.map((host, n) => {
+        const { calls, settings, webPassword } = host.result()
+        const says = failures[n] ?? ""
+        return {
+          had: starts[n].had,
+          pihole: starts[n].pihole,
+          says: says.replace(/^after \d rounds?, /, ""),
+          records: says ? "" : settings["dns.hosts"],
+          written: [
+            ...new Set(
+              calls
+                .filter((c) => /^pihole-FTL --config \S+ ./.test(c))
+                .map((c) => c.split(" ")[2]),
+            ),
+          ],
+          webPassword,
+          passwordWrites: calls.filter((c) => c === "pihole setpassword")
+            .length,
+          refusedSignIns:
+            webPassword === "hunter2"
+              ? 0
+              : calls.filter((c) => c.startsWith("api login")).length,
+        }
+      }),
+    ).toEqual(
+      starts.map(({ had, pihole, webPassword, says }) => ({
+        had,
+        pihole,
+        says,
+        records: says ? "" : records,
+        written: ["dns.hosts"],
+        webPassword,
+        passwordWrites: 0,
+        refusedSignIns: webPassword === "hunter2" ? 0 : 1,
+      })),
+    )
   })
 })

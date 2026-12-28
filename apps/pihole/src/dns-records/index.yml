@@ -1,7 +1,8 @@
 ---
 # Sets only Pi-hole's dns.hosts (Local DNS Records). Applied to both instances
 # in one run. This replaces the whole list, so records added by hand in the web
-# UI are overwritten; the previous value is printed first.
+# UI are overwritten; the previous value is printed first. Needs pihole_password,
+# the web password, to ask the running Pi-hole for its records.
 - hosts: all
   become: yes
   become_method: ansible.builtin.sudo
@@ -9,12 +10,15 @@
   gather_facts: no
   connection: ssh
   remote_user: root
+  vars_files: [../deployment/vars.yml]
 
   vars:
     # Pi-hole v6 prints arrays as `[ ip host, ip host ]` with unquoted entries
     # (not JSON), or quoted when set that way. Extract every "<ipv4> <hostname>"
     # pair instead of parsing the brackets. Keep identical in both playbooks.
     dns_host_pattern: '\d{1,3}(?:\.\d{1,3}){3}\s+[\w.-]+'
+    pihole_dns_records_only: true
+    pihole_ftl_settings: [{ key: dns.hosts, value: "{{ dnsHosts }}" }]
 
   tasks:
     - name: Read current dns.hosts
@@ -39,3 +43,8 @@
         that:
           - (applied_dns_hosts.stdout | regex_findall(dns_host_pattern) | sort) == (dnsHosts | sort)
         fail_msg: "dns.hosts on {{ inventory_hostname }} does not match the requested records: {{ applied_dns_hosts.stdout }}"
+
+    # The check above reads pihole.toml only. The running Pi-hole can miss the
+    # change, or drop it again (ftl-settings.yml says how).
+    - name: Wait until the running Pi-hole has the records
+      ansible.builtin.include_tasks: ../deployment/ftl-settings.yml

@@ -6,6 +6,7 @@
   gather_facts: no
   connection: ssh
   remote_user: root
+  vars_files: [../deployment/vars.yml]
 
   tasks:
     - name: Update Pi-hole
@@ -15,11 +16,7 @@
       ansible.builtin.shell: >
         sqlite3 /etc/pihole/gravity.db
         "INSERT OR IGNORE INTO adlist (address, enabled, comment) VALUES ('{{ item }}', 1, 'Added by Ansible');"
-      loop:
-        - "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklist@latest/hosts/pro.txt"
-        - "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklist@latest/hosts/tif.txt"
-        - "https://raw.githubusercontent.com/Perflyst/PiHoleBlocklist/master/SmartTV.txt"
-        - "https://phishing.army/download/phishing_army_blocklist.txt"
+      loop: "{{ pihole_blocklists }}"
 
     - name: Update pihole gravity
       ansible.builtin.shell: pihole -g
