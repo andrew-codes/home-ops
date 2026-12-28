@@ -40,7 +40,6 @@ def vm_constant(name):
     return match.group(1).strip().strip('"')
 
 
-@needs_ansible
 class DeployTaskTests(unittest.TestCase):
     def names(self):
         out = subprocess.run(
@@ -50,6 +49,7 @@ class DeployTaskTests(unittest.TestCase):
             text=True, stdin=subprocess.DEVNULL).stdout
         return [line.split("TAGS:")[0].strip() for line in out.splitlines() if "TAGS:" in line]
 
+    @needs_ansible
     def test_tasks_run_in_dependency_order(self):
         names = self.names()
         wanted = [
@@ -96,6 +96,7 @@ class DeployTaskTests(unittest.TestCase):
         positions = [names.index(next(n for n in names if n.endswith(w))) for w in wanted]
         self.assertEqual(positions, sorted(positions))
 
+    @needs_ansible
     def test_cli_only_deploy_checks_its_archive_and_changes_nothing_on_rerun(self):
         # The CLI install request requires a checked download and a no-op second deploy.
         with tempfile.TemporaryDirectory() as tmp:
@@ -175,6 +176,7 @@ class DeployTaskTests(unittest.TestCase):
         self.assertNotIn("echo", text)
         self.assertIn("-stdin", text)
 
+    @needs_ansible
     def test_every_operator_key_is_authorised_once_and_other_keys_stay(self):
         # Intent: HOO-3. Runs the real lineinfile task of admin-user.yml on a temp file.
         import json, sys, tempfile
@@ -205,6 +207,7 @@ class DeployTaskTests(unittest.TestCase):
             lines = (home / ".ssh" / "authorized_keys").read_text().splitlines()
             self.assertEqual(lines, ["ssh-ed25519 AAAAexisting old", *keys])
 
+    @needs_ansible
     def test_tailscale_installs_from_the_pinned_official_repository(self):
         out = subprocess.run(
             [ANSIBLE.replace("ansible-playbook", "ansible"), "localhost", "--connection", "local",
@@ -226,6 +229,7 @@ class DeployTaskTests(unittest.TestCase):
         self.assertNotIn("passwd:", code.replace("lock_passwd:", ""))
         self.assertIn("lock_passwd: true", code)
 
+    @needs_ansible
     def test_devtools_is_on_by_default(self):
         out = subprocess.run(
             [ANSIBLE.replace("ansible-playbook", "ansible"), "localhost", "--connection", "local",

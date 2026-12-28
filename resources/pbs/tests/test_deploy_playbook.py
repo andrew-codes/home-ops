@@ -75,6 +75,7 @@ def without_pipelining(task):
 
 
 @needs_ansible
+@unittest.skipIf(ANSIBLE_PLAYBOOK and not ANSIBLE, "ansible is not installed")
 class SecretTaskTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

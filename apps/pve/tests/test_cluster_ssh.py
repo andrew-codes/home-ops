@@ -52,6 +52,7 @@ def add_host_task():
 
 
 @needs_ansible
+@unittest.skipIf(ANSIBLE_PLAYBOOK and not ANSIBLE, "ansible is not installed")
 @unittest.skipUnless(os.path.exists(SSHD) and KEYGEN, "needs sshd and ssh-keygen")
 class ClusterSshTests(unittest.TestCase):
     def setUp(self):

@@ -97,7 +97,7 @@ Many tests run `ansible-playbook`. Where it is missing, they fail with a message
 
 If Ansible is not expected on a computer, such as on native Windows, set `HOME_OPS_TESTS_WITHOUT_ANSIBLE=1` for the run. The tests that need `ansible-playbook` are then skipped, and all other tests still run. Any other value counts as not set. Where `ansible-playbook` is installed, the variable changes nothing.
 
-[`packages/ansible/testing`](packages/ansible/testing) holds the check for Python (`needs_ansible.py`) and for Jest (`needs-ansible.ts`).
+[`packages/ansible/testing`](packages/ansible/testing) holds the check for Python (`needs_ansible.py`), for Jest (`needs-ansible.ts`) and for shell tests (`needs-ansible.sh`). Mark only the tests that need Ansible, so that the others still run with the variable set.
 
 ## Machine operations
 

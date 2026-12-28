@@ -407,6 +407,8 @@ class DesktopSessionTaskTests(unittest.TestCase):
         self.assertEqual(self.lines(self.ini).count("xrdp.override_keyboard_subtype=0x01"), 1)
         self.assertNotIn("xrdp.override_keyboard_subtype=0x03", self.lines(self.ini))
 
+
+class StaticChecks(unittest.TestCase):
     def test_the_pinned_layout_id_names_the_login_screen_key_table_xrdp_ships(self):
         # verify looks for /etc/xrdp/km-<layout id as 8 hex digits>.ini; xrdp 0.9.24's package
         # ships km-00000409.ini (US) next to the default_rdp_layouts entry for 0x00000409.
@@ -415,8 +417,6 @@ class DesktopSessionTaskTests(unittest.TestCase):
         self.assertEqual("km-%08x.ini" % int(layout, 16), "km-00000409.ini")
         self.assertIn(f"rdp_layout_us={layout}", (FIXTURES / "xrdp_keyboard.ini.ubuntu-24.04").read_text())
 
-
-class StaticChecks(unittest.TestCase):
     def test_nothing_makes_xrdp_kill_a_disconnected_session(self):
         # A disconnect must not end work running in the desktop (agents, Infinitary).
         for path in list((DEPLOYMENT).rglob("*.yml")) + [HOOK]:

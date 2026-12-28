@@ -90,7 +90,7 @@ describe("withSshSession", () => {
     expect(fs.existsSync(seen)).toBe(false)
   })
 
-  needsAnsible(test)(
+  needsAnsible(test, "ansible")(
     "ssh reads the run's options with the host key check and known_hosts file unchanged",
     async () => {
       await withSshSession(async (ssh) => {

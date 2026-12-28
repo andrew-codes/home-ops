@@ -21,7 +21,6 @@ DEPLOYMENT = pathlib.Path(__file__).resolve().parent.parent / "src" / "deploymen
 PWSH = shutil.which("pwsh")
 
 
-@needs_ansible
 @unittest.skipUnless(PWSH, "pwsh is not installed")
 class OpDeployTests(unittest.TestCase):
     def listed_tasks(self, playbook):
@@ -60,6 +59,7 @@ $fixtureSha = '{digest}'
                 text=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
             )
 
+    @needs_ansible
     def test_normal_and_narrow_deploy_include_the_cli_steps(self):
         scoped = self.listed_tasks("op.yml")
         self.assertEqual(scoped, [
@@ -72,6 +72,7 @@ $fixtureSha = '{digest}'
         start = full.index(scoped[0])
         self.assertEqual(full[start:start + len(scoped)], scoped)
 
+    @needs_ansible
     def test_install_and_rerun_through_winget_and_the_fallback(self):
         tasks = plays_of(DEPLOYMENT / "tasks" / "op.yml")
         install, verify = [

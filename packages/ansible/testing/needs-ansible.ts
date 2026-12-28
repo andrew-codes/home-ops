@@ -1,42 +1,56 @@
-import { accessSync, constants } from "node:fs"
-import { delimiter, join } from "node:path"
+import sh from "shelljs"
 
 const SWITCH = "HOME_OPS_TESTS_WITHOUT_ANSIBLE"
 
-const hasAnsible = (process.env.PATH ?? "").split(delimiter).some((folder) => {
-  try {
-    accessSync(join(folder, "ansible-playbook"), constants.X_OK)
-    return true
-  } catch {
-    return false
-  }
-})
-
-const fail = () => {
-  throw new Error(
-    "ansible-playbook is not on PATH, and these tests need it. Install Ansible, or set " +
-      `${SWITCH}=1 to skip them on a computer where Ansible is not expected.`,
-  )
-}
-
 /**
  * Marks a Jest block whose tests run ansible-playbook: `needsAnsible(describe)("deploy.yml", ...)`.
- * It takes `describe`, `it` or `test`, and what it returns has `each` too.
+ * It takes `describe`, `it` or `test`, and what it returns has `each` too. Name `program` for tests that run
+ * another of Ansible's programs instead.
  *
- * Where ansible-playbook is missing, the block becomes one failing test that says so. A skip would let a run
- * pass that tested almost nothing. Only a person who runs the tests where Ansible is not expected sets
- * HOME_OPS_TESTS_WITHOUT_ANSIBLE=1: the block is then skipped. Where ansible-playbook is installed, the
- * variable changes nothing.
+ * Where the program is missing, each test of the block fails and says so. A skip would let a run pass that
+ * tested almost nothing. The tests keep their names, because a run of one name (`jest -t`) that finds no such
+ * test also passes. Only a person who runs the tests where Ansible is not expected sets
+ * HOME_OPS_TESTS_WITHOUT_ANSIBLE=1: the block is then skipped. Where the program is installed, the variable
+ * changes nothing.
  *
  * needs_ansible.py beside this file is the same check for unittest.
  */
-export const needsAnsible = <T extends { skip: unknown }>(block: T): T => {
-  if (hasAnsible) return block
+export const needsAnsible = <T extends { skip: unknown }>(
+  block: T,
+  program = "ansible-playbook",
+): T => {
+  if (sh.which(program)) return block
   if (process.env[SWITCH] === "1") return block.skip as T
-  return Object.assign((name: string) => test(name, fail), {
-    each:
-      (...table: Parameters<typeof test.each>) =>
-      (name: string) =>
-        test.each(...table)(name, fail),
-  }) as unknown as T
+
+  type Body = (...row: unknown[]) => void
+  const fail = () => {
+    throw new Error(
+      `${program} is not on PATH, and these tests need it. Install Ansible, or set ` +
+        `${SWITCH}=1 to skip them on a computer where Ansible is not expected.`,
+    )
+  }
+  const failing = (body: Body): Body =>
+    (block as unknown) === describe
+      ? (...row) => {
+          // Jest then fails every test of the block with this error and runs none of them.
+          beforeAll(fail)
+          body(...row)
+        }
+      : fail
+  const { each } = block as unknown as {
+    each: (...table: unknown[]) => (name: string, body: Body) => void
+  }
+  return Object.assign(
+    (name: string, body: Body) =>
+      (block as unknown as (name: string, body: Body) => void)(
+        name,
+        failing(body),
+      ),
+    {
+      each:
+        (...table: unknown[]) =>
+        (name: string, body: Body) =>
+          each(...table)(name, failing(body)),
+    },
+  ) as unknown as T
 }

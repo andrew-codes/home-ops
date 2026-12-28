@@ -20,23 +20,36 @@ const switchName = "HOME_OPS_TESTS_WITHOUT_ANSIBLE"
 const message =
   /ansible-playbook is not on PATH.*HOME_OPS_TESTS_WITHOUT_ANSIBLE=1/s
 
+type OnPath = "nothing" | "a folder" | "the program"
 type Outcome = "fails" | "is skipped" | "runs"
-const cases: [string, boolean, string | undefined, Outcome][] = [
-  ["missing, switch unset", false, undefined, "fails"],
-  ["missing, switch empty", false, "", "fails"],
-  ["missing, switch 0", false, "0", "fails"],
-  ["missing, switch true", false, "true", "fails"],
-  ["missing, switch 1", false, "1", "is skipped"],
-  ["installed, switch unset", true, undefined, "runs"],
-  ["installed, switch 1", true, "1", "runs"],
+const cases: [string, OnPath, string | undefined, Outcome][] = [
+  ["missing, switch unset", "nothing", undefined, "fails"],
+  ["missing, switch empty", "nothing", "", "fails"],
+  ["missing, switch 0", "nothing", "0", "fails"],
+  ["missing, switch true", "nothing", "true", "fails"],
+  ["missing, switch 1", "nothing", "1", "is skipped"],
+  ["only a folder of that name, switch unset", "a folder", undefined, "fails"],
+  ["installed, switch unset", "the program", undefined, "runs"],
+  ["installed, switch 1", "the program", "1", "runs"],
 ]
 
-/** A folder that is the whole PATH: it holds nothing, or only an ansible-playbook. */
-const pathWith = (installed: boolean): string => {
+/** A folder that is the whole PATH: what it holds under the name ansible-playbook, and nothing else. */
+const pathWith = (held: OnPath): string => {
   const bin = mkdtempSync(join(tmpdir(), "bin-"))
-  if (installed)
-    writeFileSync(join(bin, "ansible-playbook"), "#!/bin/sh\n", { mode: 0o755 })
+  const program = join(bin, "ansible-playbook")
+  if (held === "a folder") mkdirSync(program)
+  if (held === "the program")
+    writeFileSync(program, "#!/bin/sh\n", { mode: 0o755 })
   return bin
+}
+
+const environment = (held: OnPath, value: string | undefined) => {
+  const { [switchName]: _, ...env } = process.env
+  return {
+    ...env,
+    PATH: pathWith(held),
+    ...(value === undefined ? {} : { [switchName]: value }),
+  }
 }
 
 describe("needs_ansible.py", () => {
@@ -50,14 +63,15 @@ class Deploy(unittest.TestCase):
     def test_first(self): print("first ran")
     def test_second(self): print("second ran")
 
-class Pure(unittest.TestCase):
+class Mixed(unittest.TestCase):
+    @needs_ansible
+    def test_play(self): print("play ran")
     def test_pure(self): print("pure ran")
 `
 
-  test.each(cases)("%s", (_name, installed, value, outcome) => {
+  test.each(cases)("%s", (_name, held, value, outcome) => {
     const folder = mkdtempSync(join(tmpdir(), "needs-ansible-"))
     writeFileSync(join(folder, "test_play.py"), suite)
-    const { [switchName]: _, ...env } = process.env
     const { status, stdout, stderr } = spawnSync(
       python,
       ["-B", "-m", "unittest", "-v", "test_play"],
@@ -65,23 +79,46 @@ class Pure(unittest.TestCase):
         cwd: folder,
         encoding: "utf8",
         env: {
-          ...env,
-          PATH: pathWith(installed),
+          ...environment(held, value),
           PYTHONPATH: testing,
           PYTHON_COLORS: "0",
-          ...(value === undefined ? {} : { [switchName]: value }),
         },
       },
     )
 
     expect(stdout.match(/\w+ ran/g)?.sort()).toEqual(
       outcome === "runs"
-        ? ["first ran", "pure ran", "second ran"]
+        ? ["first ran", "play ran", "pure ran", "second ran"]
         : ["pure ran"],
     )
     expect(status).toBe(outcome === "fails" ? 1 : 0)
-    if (outcome === "fails") expect(stderr).toMatch(message)
-    if (outcome === "is skipped") expect(stderr).toContain("OK (skipped=2)")
+    if (outcome === "fails") {
+      const problems = stderr.split("=".repeat(70)).slice(1)
+      expect(problems.map((p) => p.match(/(ERROR|FAIL): (\w+)/)?.[2])).toEqual([
+        "setUpClass",
+        "test_play",
+      ])
+      for (const problem of problems) expect(problem).toMatch(message)
+    }
+    if (outcome === "is skipped") expect(stderr).toContain("OK (skipped=3)")
+  })
+})
+
+describe.each(["sh", "bash"])("needs-ansible.sh in %s", (shell) => {
+  const program = sh.which(shell)!.toString()
+
+  test.each(cases)("%s", (_name, held, value, outcome) => {
+    const { status, stdout, stderr } = spawnSync(
+      program,
+      ["-c", `. '${join(testing, "needs-ansible.sh")}'; echo ran`],
+      { encoding: "utf8", env: environment(held, value) },
+    )
+
+    expect(status).toBe(outcome === "fails" ? 1 : 0)
+    expect(stdout).toMatch(
+      { fails: /^$/, "is skipped": /^skip - .*\n$/, runs: /^ran\n$/ }[outcome],
+    )
+    expect(stderr).toMatch(outcome === "fails" ? message : /^$/)
   })
 })
 
@@ -92,94 +129,136 @@ describe("needs-ansible.ts", () => {
     failureMessages: string[]
   }
   const results: Record<string, Assertion[]> = {}
+  let focused: { status: number | null; results: Assertion[] }
 
-  // One Jest run with a file for each case, because each start of Jest takes seconds.
+  // Two Jest runs for all of these tests, because each start of Jest takes seconds.
   beforeAll(() => {
     const folder = realpathSync(mkdtempSync(join(tmpdir(), "needs-ansible-")))
-    const report = join(folder, "report.json")
-    cases.forEach(([, installed, value], index) => {
-      mkdirSync(join(folder, String(index)))
+    const write = (
+      name: string,
+      held: OnPath,
+      value: string | undefined,
+      tests: string,
+    ) => {
+      mkdirSync(join(folder, name))
       writeFileSync(
-        join(folder, String(index), "play.test.js"),
+        join(folder, name, "play.test.js"),
         `
-process.env.PATH = ${JSON.stringify(pathWith(installed))}
+process.env.PATH = ${JSON.stringify(pathWith(held))}
 delete process.env.${switchName}
 ${value === undefined ? "" : `process.env.${switchName} = ${JSON.stringify(value)}`}
 const { needsAnsible } = require(${JSON.stringify(join(testing, "needs-ansible"))})
+${tests}
+`,
+      )
+    }
+    const jest = (...args: string[]) => {
+      const report = join(folder, "report.json")
+      const done = spawnSync(
+        process.execPath,
+        [
+          require.resolve("jest/bin/jest"),
+          "--json",
+          `--outputFile=${report}`,
+          "--config",
+          JSON.stringify({
+            rootDir: folder,
+            cacheDirectory: join(folder, "cache"),
+            moduleFileExtensions: ["js", "ts"],
+            transform: {
+              "\\.ts$": [
+                require.resolve("ts-jest"),
+                {
+                  tsconfig: { types: [], esModuleInterop: true },
+                  diagnostics: false,
+                },
+              ],
+            },
+          }),
+          ...args,
+        ],
+        { cwd: folder, encoding: "utf8" },
+      )
+      if (done.error || done.stderr.includes("failed to run"))
+        throw done.error ?? new Error(done.stderr)
+      const files: { name: string; assertionResults: Assertion[] }[] =
+        JSON.parse(readFileSync(report, "utf8")).testResults
+      return { status: done.status, files }
+    }
+
+    cases.forEach(([, held, value], index) =>
+      write(
+        String(index),
+        held,
+        value,
+        `
 needsAnsible(describe)("play", () => {
   it("runs", () => {})
   it("runs again", () => {})
+})
+needsAnsible(describe).each(["a.yml", "b.yml"])("play %s", (name) => {
+  it("runs " + name, () => {})
 })
 needsAnsible(it)("alone", () => {})
 needsAnsible(test).each(["a.yml", "b.yml"])("each %s", () => {})
 it("pure", () => {})
 `,
-      )
-    })
-    const done = spawnSync(
-      process.execPath,
-      [
-        require.resolve("jest/bin/jest"),
-        "--json",
-        `--outputFile=${report}`,
-        "--config",
-        JSON.stringify({
-          rootDir: folder,
-          cacheDirectory: join(folder, "cache"),
-          moduleFileExtensions: ["js", "ts"],
-          transform: {
-            "\\.ts$": [
-              require.resolve("ts-jest"),
-              { tsconfig: { types: [] }, diagnostics: false },
-            ],
-          },
-        }),
-      ],
-      { cwd: folder, encoding: "utf8" },
+      ),
     )
-    if (done.error || done.stderr.includes("failed to run"))
-      throw done.error ?? new Error(done.stderr)
-    for (const { name, assertionResults } of JSON.parse(
-      readFileSync(report, "utf8"),
-    ).testResults) {
-      const [caseName] = cases[Number(basename(join(name, "..")))]
-      results[caseName] = assertionResults
+    write(
+      "other-program",
+      "the program",
+      undefined,
+      `needsAnsible(it, "ansible")("module", () => {})`,
+    )
+    for (const { name, assertionResults } of jest().files) {
+      const file = basename(join(name, ".."))
+      results[cases[Number(file)]?.[0] ?? file] = assertionResults
     }
+    const { status, files } = jest("0/play.test.js", "-t", "^play runs again$")
+    focused = { status, results: files[0].assertionResults }
     rmSync(folder, { recursive: true, force: true })
   }, 120_000)
 
-  test.each(cases)("%s", (name, _installed, _value, outcome) => {
-    const found = results[name].map((r) => `${r.fullName}: ${r.status}`)
-    const failed = results[name].filter((r) => r.status === "failed")
+  test.each(cases)("%s", (name, _held, _value, outcome) => {
+    const status = { fails: "failed", "is skipped": "pending", runs: "passed" }[
+      outcome
+    ]
 
-    expect(found).toEqual(
-      {
-        fails: [
-          "play: failed",
-          "alone: failed",
-          "each a.yml: failed",
-          "each b.yml: failed",
-          "pure: passed",
-        ],
-        "is skipped": [
-          "play runs: pending",
-          "play runs again: pending",
-          "alone: pending",
-          "each a.yml: pending",
-          "each b.yml: pending",
-          "pure: passed",
-        ],
-        runs: [
-          "play runs: passed",
-          "play runs again: passed",
-          "alone: passed",
-          "each a.yml: passed",
-          "each b.yml: passed",
-          "pure: passed",
-        ],
-      }[outcome],
-    )
-    for (const { failureMessages } of failed)
+    expect(results[name].map((r) => `${r.fullName}: ${r.status}`)).toEqual([
+      `play runs: ${status}`,
+      `play runs again: ${status}`,
+      `play a.yml runs a.yml: ${status}`,
+      `play b.yml runs b.yml: ${status}`,
+      `alone: ${status}`,
+      `each a.yml: ${status}`,
+      `each b.yml: ${status}`,
+      "pure: passed",
+    ])
+    for (const { failureMessages } of results[name].filter(
+      (r) => r.status === "failed",
+    ))
       expect(failureMessages.join()).toMatch(message)
+  })
+
+  // Intent: a review finding of that change: the replaced block had a name of its own, so a run of one
+  // of its tests by name found no test and passed.
+  test("a run of one marked test by its name fails", () => {
+    expect(focused.status).toBe(1)
+    const failed = focused.results.filter((r) => r.status !== "pending")
+    expect(failed.map((r) => `${r.fullName}: ${r.status}`)).toEqual([
+      "play runs again: failed",
+    ])
+    expect(failed[0].failureMessages.join()).toMatch(message)
+  })
+
+  // Intent: a review finding of that change: ssh-session.test.ts runs `ansible`, which can be missing
+  // where ansible-playbook is there.
+  test("names another program that is missing", () => {
+    const [module] = results["other-program"]
+    expect(module.status).toBe("failed")
+    expect(module.failureMessages.join()).toMatch(
+      /Error: ansible is not on PATH.*HOME_OPS_TESTS_WITHOUT_ANSIBLE=1/s,
+    )
   })
 })

@@ -18,7 +18,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import leftovers  # noqa: E402
 from needs_ansible import needs_ansible  # noqa: E402
-from test_deploy_playbook import ANSIBLE_PLAYBOOK, ROOT, plays_of  # noqa: E402
+from test_deploy_playbook import ANSIBLE, ANSIBLE_PLAYBOOK, ROOT, plays_of  # noqa: E402
 
 leftovers.begin()
 
@@ -27,6 +27,7 @@ OWN_KEY = "ssh-ed25519 AAAAown admin@laptop"
 
 
 @needs_ansible
+@unittest.skipIf(ANSIBLE_PLAYBOOK and not ANSIBLE, "ansible is not installed")
 class LeftoverSetupKeyTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

@@ -588,6 +588,39 @@ const updateOnce = (
 
 jest.setTimeout(120_000)
 
+describe("the look for a running installer", () => {
+  // Intent: two runs of this suite on one computer both pass: an installer belongs to the test whose folder its
+  // command line names.
+  it("finds its own installer alone while a test run beside it has one too", () => {
+    withOtherInstaller((directory, installer) =>
+      withOtherInstaller(() => {
+        const { status, stdout } = lookForInstallers(directory)
+        expect({ status, stdout }).toEqual({
+          status: 0,
+          stdout: `${installer}\n`,
+        })
+      }),
+    )
+  })
+
+  // Intent: the review finding that a look that failed read as "none runs", which would let a test
+  // pass while its own installer runs. macOS's ps can also fail with status 0 and no rows.
+  it.each([1, 0])(
+    "reports a failure, not an absence, when ps lists nothing and exits %i",
+    (exit) => {
+      withOtherInstaller((directory) => {
+        const failing = path.join(directory, "failing")
+        mkdirSync(failing)
+        writeFileSync(path.join(failing, "ps"), `#!/bin/sh\nexit ${exit}\n`, {
+          mode: 0o755,
+        })
+        const { status, stdout } = lookForInstallers(directory, `${failing}:`)
+        expect({ status, stdout }).toEqual({ status: 3, stdout: "" })
+      })
+    },
+  )
+})
+
 // Intent: the captain's "I never see the password": it is a secret held by the app and reaches the
 // installer only as its input.
 const suite = needsAnsible(describe)
@@ -748,36 +781,6 @@ suite("the macOS update task and the admin password", () => {
       })
     })
   })
-
-  // Intent: the same: an installer belongs to the test whose folder its command line names.
-  it("finds its own installer alone while a test run beside it has one too", () => {
-    withOtherInstaller((directory, installer) =>
-      withOtherInstaller(() => {
-        const { status, stdout } = lookForInstallers(directory)
-        expect({ status, stdout }).toEqual({
-          status: 0,
-          stdout: `${installer}\n`,
-        })
-      }),
-    )
-  })
-
-  // Intent: the review finding that a look that failed read as "none runs", which would let a test
-  // pass while its own installer runs. macOS's ps can also fail with status 0 and no rows.
-  it.each([1, 0])(
-    "reports a failure, not an absence, when ps lists nothing and exits %i",
-    (exit) => {
-      withOtherInstaller((directory) => {
-        const failing = path.join(directory, "failing")
-        mkdirSync(failing)
-        writeFileSync(path.join(failing, "ps"), `#!/bin/sh\nexit ${exit}\n`, {
-          mode: 0o755,
-        })
-        const { status, stdout } = lookForInstallers(directory, `${failing}:`)
-        expect({ status, stdout }).toEqual({ status: 3, stdout: "" })
-      })
-    },
-  )
 
   // Intent: the deploy never restarts the Mac under a softwareupdate it did not start; the state keeps
   // the restart for the next deploy.
