@@ -945,13 +945,23 @@
         scope: user
         state: present
 
-    # win_copy is documented as unreliable at detecting *changed* existing
-    # files during a directory-mode copy (it diffs new files fine, but a
-    # modified file already present at the destination can silently keep its
-    # old content) - confirmed here when a rewritten nut-client.ps1 stayed
-    # stale on a real host across a re-deploy. Emptying the directory first
-    # forces every deploy to get an exact, fresh copy regardless of what
-    # win_copy's own diffing decides.
+    # The self-update copies the latest release over developer/tools. If the PC was
+    # off at midnight, Windows starts the missed run about 10 minutes after the PC
+    # starts, which can be in the middle of this deploy. So the task goes before the
+    # scripts it runs do, and install.ps1 registers it again once they are back.
+    - name: Remove the nightly self-update until its scripts are back
+      community.windows.win_scheduled_task:
+        name: Update-Gaming-PC
+        state: absent
+      become: yes
+      become_method: runas
+      vars:
+        ansible_become_user: "{{ ansible_user }}"
+        ansible_become_password: "{{ windows_password }}"
+
+    # win_copy compares checksums, so it replaces every changed file, but it never
+    # deletes one. Emptying the directory first removes scripts that src/ no
+    # longer has, so the later steps can only find this checkout's.
     #
     # `dxl` is the one entry kept: src/dxl.ps1 owns that folder (it installs
     # and version-checks DXL there), and DXL runs from it all day, so its exe
@@ -986,8 +996,19 @@
         ansible_become_password: "{{ windows_password }}"
         ansible_remote_tmp: 'C:\tmp'
 
-    # Downloaded after the copy: the step above empties developer/tools, so
-    # anything fetched into it earlier would be deleted again.
+    # Straight after the copy, so a deploy that stops at a later step still leaves the
+    # nightly self-update registered. Its first start is more than 6 hours away.
+    - name: Run install.ps1
+      win_shell: |
+        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\install.ps1"
+      become: yes
+      become_method: runas
+      vars:
+        ansible_become_user: "{{ ansible_user }}"
+        ansible_become_password: "{{ windows_password }}"
+
+    # Downloaded after "Empty developer/tools" above, which would delete
+    # anything fetched into that directory earlier.
     - name: Get latest gsync-toggle release info
       win_uri:
         url: https://api.github.com/repos/FrogTheFrog/gsync-toggle/releases/latest
@@ -1122,15 +1143,6 @@
         name: DefaultAssociationsConfiguration
         data: C:\ProgramData\gaming-pc\default-associations.xml
         type: string
-      become: yes
-      become_method: runas
-      vars:
-        ansible_become_user: "{{ ansible_user }}"
-        ansible_become_password: "{{ windows_password }}"
-
-    - name: Run install.ps1
-      win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\install.ps1"
       become: yes
       become_method: runas
       vars:

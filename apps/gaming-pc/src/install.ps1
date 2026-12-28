@@ -1,5 +1,10 @@
 # Install script to create/update the Update-Gaming-PC and Start-DXL scheduled tasks
 # Automatically elevates to administrator if needed
+#
+# It registers the scripts beside it and never downloads a release. The deploy
+# runs it straight after copying src/ here and runs more of these scripts
+# after it, so a release copied over them would replace what is being deployed.
+# Installing the latest release is update-self.ps1's job, each night.
 
 $TaskName = "Update-Gaming-PC"
 $DxlTaskName = "Start-DXL"
@@ -9,7 +14,6 @@ $DxlStartScriptPath = Join-Path $ScriptDir "start-dxl.ps1"
 
 # Load shared modules
 . (Join-Path $ScriptDir "logging.ps1")
-. (Join-Path $ScriptDir "github-release.ps1")
 
 # Check if running as administrator, elevate if not
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -20,30 +24,13 @@ if (-not $isAdmin) {
     exit 0
 }
 
-# Download latest release artifact
-Write-Log "Fetching latest release from GitHub..."
-$tmpDir = Get-ReleaseArtifact -WorkingDirectory $ScriptDir
-if (-not $tmpDir) {
-    Write-Log "Failed to download release artifact"
-    exit 1
+# The first midnight more than 6 hours after the registration, because the deploy
+# runs these scripts for a while after it registers the task, and the self-update
+# would replace them. Never a midnight that has passed: Windows can count that
+# start as missed, and StartWhenAvailable then runs it minutes later.
+function Get-FirstSelfUpdateStart([datetime]$RegisteredAt) {
+    return $RegisteredAt.AddHours(6).Date.AddDays(1)
 }
-
-# Check if the target script exists in the extracted files
-$extractedScript = Join-Path $tmpDir "update-self.ps1"
-if (-not (Test-Path $extractedScript)) {
-    Write-Log "Cannot find update-self.ps1 in downloaded release"
-    exit 1
-}
-
-# Copy extracted files to script directory (overwrite existing)
-Write-Log "Installing files..."
-Get-ChildItem -Path $tmpDir -File | ForEach-Object {
-    Write-Log "  Copying $($_.Name)"
-    Copy-Item -Path $_.FullName -Destination $ScriptDir -Force
-}
-
-# Clean up tmp directory
-Remove-Item $tmpDir -Recurse -Force
 
 # Remove existing task if it exists
 $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -59,7 +46,8 @@ $Action = New-ScheduledTaskAction `
     -WorkingDirectory $ScriptDir
 
 # Create the trigger - daily at midnight, wake to run
-$Trigger = New-ScheduledTaskTrigger -Daily -At "00:00"
+$FirstStart = Get-FirstSelfUpdateStart (Get-Date)
+$Trigger = New-ScheduledTaskTrigger -Daily -At $FirstStart
 
 # Create settings - wake to run, run whether user is logged on or not
 $Settings = New-ScheduledTaskSettingsSet `
@@ -84,7 +72,7 @@ Register-ScheduledTask -TaskName $TaskName -InputObject $Task | Out-Null
 $createdTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($createdTask) {
     Write-Log "Successfully created scheduled task '$TaskName'"
-    Write-Log "  Schedule: Daily at midnight"
+    Write-Log "  Schedule: Daily at midnight, first on $($FirstStart.ToString('yyyy-MM-dd'))"
     Write-Log "  Wake to run: Enabled"
     Write-Log "  Script: $ScriptPath"
     Write-Log "  Working Directory: $ScriptDir"

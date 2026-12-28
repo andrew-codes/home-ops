@@ -121,7 +121,7 @@ rules that are not obvious from the code:
   through the Super I/O, so do not enable its motherboard, storage or GPU classes.
 - No "PC down" alert: the PC is off most of the day. `TargetDown` skips the `gaming-pc` job.
 - `yarn nx test gaming-pc` needs `pwsh`, `ansible-playbook`, Docker and `yq`. Run it after touching
-  the FPS scripts, the WinNUT-Client step or the thermal alert rules.
+  the FPS scripts, `install.ps1`, the WinNUT-Client step or the thermal alert rules.
 
 # Confluence Sync
 

@@ -1185,16 +1185,33 @@ which no script can do. Neither delivers one-command setup on a fresh machine.
 
 ## Deploying `src/` scripts to the machine
 
-`Copy scripts to developer/tools` (`win_copy`, `src/` -> `C:\Users\<user>\developer\tools\`)
-is preceded by a task that deletes that destination directory first.
-`win_copy` is documented as unreliable at detecting a _changed_ existing file
-during a directory-mode copy - it diffs new files fine, but a modified file
-already present at the destination can silently keep its old content. This
-was confirmed on a real deploy: a rewritten `src/nut-client.ps1` stayed stale
-on the machine across a re-deploy with no error. Deleting the destination
-first forces every deploy to get an exact, fresh copy regardless of what
-`win_copy`'s own diffing decides, at the cost of always re-copying rather than
-skipping unchanged files - cheap here since these are small script files.
+A deploy runs the scripts from the checkout you start it from, so a merged fix in
+`src/` takes effect on the next deploy. The deploy never downloads this app's
+[release](#the-publish-target). Four tasks in `scripts/deploy.yml` make that so, in
+this order:
+
+1. **`Remove the nightly self-update until its scripts are back`** removes the
+   `Update-Gaming-PC` scheduled task. If the PC was off at midnight, Windows starts that
+   task's missed run about 10 minutes after the PC starts. A run in the middle of a
+   deploy would copy the latest release over the scripts that the later steps use.
+2. **`Empty developer/tools before copying fresh (keeping dxl)`** clears
+   `C:\Users\<user>\developer\tools\`. `win_copy` replaces a file whose checksum
+   changed, but it never deletes one, so this removes scripts that `src/` no longer
+   has.
+3. **`Copy scripts to developer/tools`** copies `src/` there.
+4. **`Run install.ps1`** registers the `Update-Gaming-PC` and `Start-DXL` scheduled
+   tasks, and leaves the copied scripts as they are. It runs straight after the copy, so
+   a deploy that stops at a later step still leaves the nightly task registered.
+
+Each night `Update-Gaming-PC` runs `update-self.ps1`, which copies the latest release
+over `developer\tools`. Its first start is the first midnight more than 6 hours after the
+deploy registers it, so a deploy that crosses midnight keeps its own scripts to the end.
+A deploy after 6 PM skips that night. The deploy already ran the same `run.ps1`, so the
+skipped night loses no driver or DXL update.
+
+After a deploy from a commit that is newer than the latest release, the next nightly run
+puts the release's scripts back until the [publish](#the-publish-target) of that commit
+finishes.
 
 ## Transport-sensitive tasks
 
@@ -1227,6 +1244,6 @@ throwaway Windows host first.
 
 `yarn nx publish gaming-pc` packages the PowerShell scripts in `src/` as a
 GitHub release, which the machine's own `Update-Gaming-PC` scheduled task
-downloads to update itself. It is the machine's self-update path and is not part
-of deploying: nothing in the `deploy` target invokes it, which is why `deploy`
-pins its own `dependsOn` above.
+downloads each night to update itself. It is the machine's self-update path and is
+not part of deploying: nothing in the `deploy` target invokes it or installs its
+release, which is why `deploy` pins its own `dependsOn` above.
