@@ -3,7 +3,8 @@
 # Tests scripts/bin/publish-flux-manifests.sh, which writes the branch that Flux clones to configure the
 # cluster. It checks three rules, asked for in December 2026 when Flux moved to that branch:
 #
-#   The branch's three folders equal those of the main commit that its newest commit names.
+#   The branch's three folders equal those of the commit that its newest commit names: main's, or one on
+#   top of it.
 #
 #   The branch holds nothing else.
 #
@@ -11,8 +12,10 @@
 #
 # Bounded check: the script depends only on main's head and on the branch's newest commit, so this runs
 # every checkout of main from every such pair that any order of merges and runs can reach, over the
-# five-commit history below. It then repeats each publishing run with another run, after 0 or more
-# merges, landing between its read of the branch and its write.
+# five-commit history below. It then repeats each publishing run with a second run landing before each of
+# its reads and writes of the remote, in both orders: a second run of the same or a newer main, and a
+# second run of an older main that was checked before main moved on. It does not reach a second run that
+# finds nothing to publish and ends between this run's check of main and its write.
 #
 #   scripts/tests/publish-flux-manifests.test.sh [script]
 #
@@ -142,52 +145,100 @@ for ((s = 0; s < ${#states[@]}; s++)); do
   done
 done
 
-# This git runs the other run once, after this run has read the branch and before it writes it.
+# This git runs the second run once, before the given command of this run that reads or writes the remote.
+# PLAN holds that command's number, main's head during the second run, the commit it checks out and
+# main's head afterwards.
 export REAL_GIT="$(command -v git)" HOOK_PLAN="$WORK/plan" ORIGIN SCRIPT OTHER="$WORK/b"
 mkdir "$WORK/bin"
 cat >"$WORK/bin/git" <<'STUB'
 #!/usr/bin/env bash
-if [ "$1" = commit-tree ] && [ -f "$HOOK_PLAN" ]; then
-  read -r head commit <"$HOOK_PLAN"
-  rm "$HOOK_PLAN"
-  "$REAL_GIT" -C "$ORIGIN" update-ref refs/heads/main "$head"
-  "$REAL_GIT" -C "$OTHER" checkout -q --detach "$commit"
-  # Its own time, or two runs of one commit within a second would make the identical commit.
-  (cd "$OTHER" && GIT_COMMITTER_DATE="@0 +0000" "$SCRIPT") >"$OTHER.out" 2>&1
-  echo ran >"$HOOK_PLAN.ran"
-fi
+case "$1" in ls-remote | fetch | push)
+  if [ -f "$HOOK_PLAN" ]; then
+    read -r at during commit after <"$HOOK_PLAN"
+    echo >>"$HOOK_PLAN.commands"
+    if [ "$(wc -l <"$HOOK_PLAN.commands")" -eq "$at" ]; then
+      rm "$HOOK_PLAN"
+      "$REAL_GIT" -C "$ORIGIN" update-ref refs/heads/main "$during"
+      "$REAL_GIT" -C "$OTHER" checkout -q --detach "$commit"
+      # Its own time, or two runs of one commit within a second would make the identical commit.
+      (cd "$OTHER" && GIT_COMMITTER_DATE="@0 +0000" "$SCRIPT") >"$OTHER.out" 2>&1
+      "$REAL_GIT" -C "$ORIGIN" update-ref refs/heads/main "$after"
+      echo ran >"$HOOK_PLAN.ran"
+    fi
+  fi
+  ;;
+esac
 exec "$REAL_GIT" "$@"
 STUB
 chmod +x "$WORK/bin/git"
 PATH="$WORK/bin:$PATH"
 
 races=0
+# Runs commit $1 with main at $1, and a second run of commit $4 with main at $3 before command $2, after
+# which main is at $5. Sets outcome, and returns false when this run ended before it reached that command.
+overlap() { # head, command, main during, second run, main after
+  main_at "$1"
+  branch_at "$commit"
+  rm -f "$HOOK_PLAN.ran" "$HOOK_PLAN.commands"
+  echo "$2 ${commits[$3]} ${commits[$4]} ${commits[$5]}" >"$HOOK_PLAN"
+  outcome="$(run a "${commits[$1]}")"
+  rm -f "$HOOK_PLAN"
+  [ -f "$HOOK_PLAN.ran" ] || return 1
+  races=$((races + 1))
+}
 for state in "${states[@]}"; do
   read -r head name commit <<<"$state"
-  # Only a run that publishes gets as far as the other run's entry point.
-  [ "$(after "$head" "$name")" != "$name" ] || continue
-  for ((then = head; then <= last; then++)); do
-    for ((i = 0; i <= then; i++)); do
-      main_at "$head"
-      branch_at "$commit"
-      case="main at $head, branch naming $name, run of $head with a run of $i at main $then in between"
-      echo "${commits[then]} ${commits[i]}" >"$HOOK_PLAN"
-      rm -f "$HOOK_PLAN.ran"
-      outcome="$(run a "${commits[head]}")"
-      races=$((races + 1))
-      check "$case: the other run ran" ran "$(cat "$HOOK_PLAN.ran" 2>/dev/null)"
-      other="$name"
-      [ "$i" != "$then" ] || other="$(after "$i" "$name")"
-      if [ "$other" != "$name" ]; then
-        check "$case: the overtaken run fails" refused "$outcome"
-        holds "$case" "$other"
-      else
-        check "$case: exit" ok "$outcome"
-        holds "$case" "$head"
-      fi
+
+  # The second run is of the same or a newer main. Only a run that publishes can take the branch back.
+  if [ "$(after "$head" "$name")" != "$name" ]; then
+    for ((then = head; then <= last; then++)); do
+      at=1
+      while overlap "$head" "$at" "$then" "$then" "$then"; do
+        case="main at $head, branch naming $name, run of $head, run of $then before command $at"
+        other="$(after "$then" "$name")"
+        if [ "$other" != "$name" ]; then
+          holds "$case" "$other"
+          if [ "$then" = "$head" ]; then
+            check "$case: exit" ok "$outcome"
+          else
+            check "$case: the overtaken run fails" refused "$outcome"
+          fi
+        elif [ "$outcome" = ok ]; then
+          holds "$case" "$head"
+        else
+          check "$case: a refused run writes nothing" "$commit" "$(tip)"
+        fi
+        at=$((at + 1))
+      done
+      check "main at $head, run of $head, run of $then: the second run had its turn" true \
+        "$([ "$at" -gt 1 ] && echo true)"
+    done
+  fi
+
+  # The second run is of an older main, no older than what the branch names, checked before main moved on.
+  for ((i = 0; i < head; i++)); do
+    [ "$name" = none ] || [ "$i" -ge "$name" ] || continue
+    [ "$(after "$i" "$name")" != "$name" ] || continue
+    at=1
+    while overlap "$head" "$at" "$i" "$i" "$head"; do
+      case="main at $head, branch naming $name, run of $head, older run of $i before command $at"
+      check "$case: exit" ok "$outcome"
+      for folder in clusters deployments infrastructure; do
+        check "$case: $folder is that of main" "$(git -C "$ORIGIN" rev-parse "${commits[head]}:$folder")" \
+          "$(git -C "$ORIGIN" rev-parse "$(tip):$folder")"
+      done
+      at=$((at + 1))
     done
   done
 done
+
+# A push that the server refuses while the branch stays put ends the run.
+main_at 1
+branch_at none
+printf '#!/bin/sh\nexit 1\n' >"$ORIGIN/hooks/pre-receive"
+chmod +x "$ORIGIN/hooks/pre-receive"
+check "a refused push fails the run" "refused none" "$(run a "${commits[1]}") $(tip)"
+rm "$ORIGIN/hooks/pre-receive"
 
 # The branch is published from a pull request's commit before the merge, on top of main.
 main_at 1

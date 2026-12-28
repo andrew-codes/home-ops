@@ -10,22 +10,29 @@ const run = async (
   const env = await configurationApi.get("env")
   const flux = createFluxCd(configurationApi)
 
-  // Without --version, a newer CLI installs and commits its own Flux release.
-  const componentsPath = path.join(
-    __dirname,
-    `../../../clusters/${env}/default/gotk-components.yaml`,
-  )
-  const version = (await fs.readFile(componentsPath, "utf8")).match(
-    /^# Flux Version: (v\S+)$/m,
-  )?.[1]
-  if (!version) {
-    throw new Error(`No Flux version in ${componentsPath}`)
+  const readCommitted = async (file: string, pattern: RegExp) => {
+    const filePath = path.join(
+      __dirname,
+      `../../../clusters/${env}/default/${file}`,
+    )
+    const value = (await fs.readFile(filePath, "utf8")).match(pattern)?.[1]
+    if (!value) {
+      throw new Error(`Nothing matches ${pattern} in ${filePath}`)
+    }
+    return value
   }
+  // Bootstrap commits the branch and release it is given over the committed ones, so both come from the
+  // committed files. A change of either, such as a rollback to main, then survives a rebuild.
+  const branch = await readCommitted("gotk-sync.yaml", /^ {4}branch: (\S+)$/m)
+  const version = await readCommitted(
+    "gotk-components.yaml",
+    /^# Flux Version: (v\S+)$/m,
+  )
 
   await flux.exec(`flux bootstrap github \
   --owner=andrew-codes \
   --repository=home-ops \
-  --branch=flux-manifests \
+  --branch=${branch} \
   --version=${version} \
   --namespace=default \
   --path=clusters/${env} \

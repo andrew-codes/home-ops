@@ -5,13 +5,13 @@ Bootstraps and self-manages Flux on the production cluster.
 ## How Flux is managed here
 
 `yarn nx run resource-fluxcd:provision` (`scripts/provision.ts`) runs
-`flux bootstrap github` with `--branch=flux-manifests`, `--namespace=default`,
-`--path=clusters/${env}` and the `--version` named at the top of `gotk-components.yaml`,
+`flux bootstrap github` with `--namespace=default`, `--path=clusters/${env}`, the `--branch`
+that `gotk-sync.yaml` names and the `--version` at the top of `gotk-components.yaml`,
 against the cluster in `resources/k8s/._secrets/${env}/.kube/config`.
-`flux-manifests` is a copy of the three manifest folders of `main`
+The branch is normally `flux-manifests`, a copy of the three manifest folders of `main`
 ([README](../../README.md#flux-manifests-branch)). The `GitRepository`/`Kustomization`
 pair in `clusters/<env>/default/gotk-sync.yaml` (both named `default`, in the `default`
-namespace, not `flux-system`) clones that branch, and the `default` Kustomization
+namespace, not `flux-system`) clones it, and the `default` Kustomization
 applies `clusters/production`, including its own `gotk-components.yaml`.
 
 `flux bootstrap` commits to the branch it is given, and the next copy from `main`
