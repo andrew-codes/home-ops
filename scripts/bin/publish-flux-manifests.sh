@@ -6,6 +6,8 @@
 #   scripts/bin/publish-flux-manifests.sh [branch]        the branch defaults to flux-manifests
 #
 # The checked-out commit must hold everything main holds: main itself, or a commit on top of it.
+# Run it by hand only while the workflow is disabled and idle (README, "flux-manifests branch"): a
+# workflow run with nothing to publish does not stop an older run in progress from pushing.
 set -euo pipefail
 branch="${1:-flux-manifests}"
 folders=(clusters infrastructure deployments)

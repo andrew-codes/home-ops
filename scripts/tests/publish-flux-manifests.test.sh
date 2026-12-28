@@ -16,7 +16,7 @@
 # its reads and writes of the remote, in both orders: a second run of the same or a newer main, and a
 # second run of an older main that was checked before main moved on. A second run of a newer main that finds nothing to publish
 # and ends between this run's check of main and its write leaves this run's older manifests on the
-# branch, and the check accepts that.
+# branch, and the check accepts that. The README keeps a by-hand run and the workflow from overlapping.
 #
 #   scripts/tests/publish-flux-manifests.test.sh [script]
 #
@@ -148,7 +148,7 @@ done
 
 # This git runs the second run once, before the given command of this run that reads or writes the remote.
 # PLAN holds that command's number, main's head during the second run, the commit it checks out and
-# main's head afterwards.
+# main's head afterwards. A commit of - runs no second run and only moves main.
 export REAL_GIT="$(command -v git)" HOOK_PLAN="$WORK/plan" ORIGIN SCRIPT OTHER="$WORK/b"
 mkdir "$WORK/bin"
 cat >"$WORK/bin/git" <<'STUB'
@@ -160,9 +160,11 @@ case "$1" in ls-remote | fetch | push)
     if [ "$(wc -l <"$HOOK_PLAN.commands")" -eq "$at" ]; then
       rm "$HOOK_PLAN"
       "$REAL_GIT" -C "$ORIGIN" update-ref refs/heads/main "$during"
-      "$REAL_GIT" -C "$OTHER" checkout -q --detach "$commit"
-      # Its own time, or two runs of one commit within a second would make the identical commit.
-      (cd "$OTHER" && GIT_COMMITTER_DATE="@0 +0000" "$SCRIPT") >"$OTHER.out" 2>&1
+      if [ "$commit" != - ]; then
+        "$REAL_GIT" -C "$OTHER" checkout -q --detach "$commit"
+        # Its own time, or two runs of one commit within a second would make the identical commit.
+        (cd "$OTHER" && GIT_COMMITTER_DATE="@0 +0000" "$SCRIPT") >"$OTHER.out" 2>&1
+      fi
       "$REAL_GIT" -C "$ORIGIN" update-ref refs/heads/main "$after"
       echo ran >"$HOOK_PLAN.ran"
     fi
@@ -232,6 +234,20 @@ for state in "${states[@]}"; do
     done
   done
 done
+
+# A by-hand run takes its turn while the workflow is disabled, so no workflow run starts when main reverts
+# to what the branch holds before the by-hand run writes (its 4th remote command, the push). The workflow
+# run made after it is enabled again puts main's manifests back. Commits 2, 3 and 4 hold manifests A, B, A.
+main_at 2
+branch_at none
+check "by-hand handoff: A publishes" ok "$(run a "${commits[2]}")"
+main_at 3
+rm -f "$HOOK_PLAN.ran" "$HOOK_PLAN.commands"
+echo "4 ${commits[4]} - ${commits[4]}" >"$HOOK_PLAN"
+check "by-hand handoff: the by-hand run publishes B" ok "$(run a "${commits[3]}")"
+check "by-hand handoff: main reverted before it wrote" ran "$(cat "$HOOK_PLAN.ran" 2>/dev/null)"
+check "by-hand handoff: the enabled workflow publishes" ok "$(run b "${commits[4]}")"
+holds "by-hand handoff: A is back" 4
 
 # A push that the server refuses while the branch stays put ends the run.
 main_at 1
