@@ -188,7 +188,8 @@ time. What it does, in order (the full list is in [the README](../README.md)):
    exactly two empty NVMe drives, creates the pool `GamesPool`, a Simple (striped,
    no redundancy) virtual disk `Games` with 2 columns, and formats it NTFS as `G:`.
 5. Installs software with winget (Steam, Tailscale, Zed, smartmontools,
-   and the rest), Rubylight (the streaming host, from its release installer), the
+   and the rest), Rubylight (the streaming host, from its release installer, with its
+   Windows service and all three drivers), the
    NVIDIA app, Logi Options+ and MoonDeck Buddy. On a PC that still has Apollo,
    Rubylight's installer imports its settings and paired devices, then Apollo is
    removed.

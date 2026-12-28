@@ -227,9 +227,16 @@ Chocolatey originally, so removal uses the same package manager.
 **Apollo was removed in favour of Rubylight.** `software.ps1` installs Rubylight
 first, and only then removes Apollo (`winget uninstall` of
 `ClassicOldSong.Apollo`, plus its `ApolloService` service if it is still
-registered and does not run `butterpollo.exe`). It refuses to remove Apollo
-while Rubylight is missing, so a failed install never leaves the PC with no
-streaming host. Both steps are no-ops on a PC that is already switched over.
+registered). It refuses while Rubylight or any part of it is missing, so a failed
+install or repair never leaves the PC with no streaming host. Rubylight's own
+service is usually named `ApolloService` too, and Apollo's uninstaller deletes the
+service of that name. While that service runs `butterpollo-service.exe`, the step
+deletes nothing. If Apollo is still installed then, the step fails: uninstall
+Apollo in Windows Settings, then re-run the deploy to put Rubylight's service
+back. The step reads the service again after Apollo's uninstaller, before it
+deletes a leftover one. When Windows does not say which program the service runs,
+the step fails and leaves the service in place. Both steps are no-ops on a PC that
+is already switched over.
 
 VS Code (and its Insiders edition) is kept absent whichever way it got there,
 trying each method in turn and only moving on if the one before left something
@@ -262,21 +269,64 @@ Five of those rows are not plain winget, and each for its own reason:
   has no manifest in the community winget source, so `Install-Rubylight` in
   `src/software.ps1` downloads the release installer
   (`rubylight-setup-<version>.exe`), checks it against the release's
-  `SHA256SUMS`, and runs it with `--quiet`. The version is pinned in
-  `$script:RubylightVersion` and is bumped by editing it; an installed version at
-  or above the pin is left alone, because Rubylight updates itself from its
-  console and its installer refuses downgrades. Idempotency comes from the
-  `DisplayVersion` of the `Butterpollo` uninstall key (Rubylight's former name,
-  which the key, `butterpollo.exe` and the `%ProgramData%\Butterpollo` profile
-  keep). A quiet install replaces Apollo on its own: it imports Apollo's settings
-  and paired devices, so clients stay paired, and uninstalls it. It installs the
-  Windows service (named `ApolloService`, as Apollo's was), the virtual display and
-  gamepad drivers and a Windows Firewall rule for `butterpollo.exe`, and serves
-  the same default ports as Apollo (base port 47989, console
-  `https://localhost:47990`), so the deploy opens nothing itself. The console's
-  first administrator account is created in a browser on the PC once; an imported
-  Apollo sign-in carries over. If a stream is running the installer refuses
-  rather than ending it, which fails the step: re-run the deploy afterwards.
+  `SHA256SUMS`, and runs it with `--quiet --usbip-driver`. It never uses the
+  portable zip. The version is pinned in `$script:RubylightVersion` and is bumped
+  by editing it; an installed version at or above the pin keeps its version,
+  because Rubylight updates itself from its console and its installer refuses
+  downgrades. The version comes from the `DisplayVersion` of the `Butterpollo`
+  uninstall key (Rubylight's former name, which the key, `butterpollo.exe` and the
+  `%ProgramData%\Butterpollo` profile keep). A quiet install replaces Apollo on
+  its own: it imports Apollo's settings and paired devices, so clients stay
+  paired, and uninstalls it. It serves the same default ports as Apollo (base port
+  47989, console `https://localhost:47990`) and adds its own Windows Firewall
+  rule, so the deploy opens nothing itself. The console's first administrator
+  account is created in a browser on the PC once; an imported Apollo sign-in
+  carries over. If a stream is running the installer refuses rather than ending
+  it, which fails the step: re-run the deploy afterwards.
+
+  A full install has four parts, and the deploy checks for each one:
+
+  | Part                            | How setup selects it                      | How the deploy finds it                                      |
+  | ------------------------------- | ----------------------------------------- | ------------------------------------------------------------ |
+  | Windows service                 | always                                    | a running service whose program is `butterpollo-service.exe` |
+  | Virtual display driver          | on, unless an earlier install left it out | a device with the hardware ID `Root\RubylightVDisplay`       |
+  | Virtual gamepad driver          | on, unless an earlier install left it out | a device with the hardware ID `Root\RubylightVirtualGamepad` |
+  | USB/IP audio and haptics driver | off, unless `--usbip-driver` is passed    | a device with the hardware ID `ROOT\USBIP_WIN2\UDE`          |
+
+  Setup keeps the "left out" choice in
+  `%ProgramData%\Butterpollo\config\driver-repair.json` and has no option that
+  reverses it without opening a window, so the deploy removes that file before it
+  runs setup. The file holds no settings or paired devices. The deploy removes it
+  only when no folder on the way is a link and only Administrators and SYSTEM can
+  replace one. Otherwise the file stays, setup leaves the same drivers out, and the
+  step fails with the names of the driver and the folder. Setup repairs its own
+  folder while Rubylight's service is registered, so re-running the deploy is
+  usually enough.
+
+  When a part is missing, the deploy runs the setup program of the installed
+  version again. Setup exits 0 even when a driver fails to install, so the deploy
+  checks the parts again afterwards and fails with the name of each one that is
+  still missing. When setup ends with an error, the deploy reports its exit code
+  and the missing parts together.
+
+  Setup treats the `%ProgramData%\Butterpollo` profile as its own only while
+  Rubylight's service is registered. Without the service, it keeps the settings and
+  paired devices only if nobody but Administrators and SYSTEM owns or can change
+  that folder. Otherwise it renames the folder to `Butterpollo.untrusted-<number>`
+  and starts with new settings. The deploy checks this after the download, right
+  before it runs setup, and fails with the path that is in the way. Fix the owner
+  and the permissions of that path, then re-run the deploy. It also fails when part
+  of the profile is a link, which setup refuses. `nucleus-user` in that folder holds
+  users' own files and is not checked.
+
+  If a portable copy is running, the step fails and names its path, because setup
+  ends every `butterpollo.exe`. Any `butterpollo.exe` other than the one directly in
+  the installed folder counts as a portable copy. Close the copy, then re-run the
+  deploy. The deploy never touches a portable copy's files. Without its service,
+  Rubylight also runs on the portable profile
+  (`%LOCALAPPDATA%\ButterpolloRust\config`). The service does not read that
+  profile, so a client paired there must pair again.
+
 - **NVIDIA App** has no manifest in the community winget source (the `Nvidia`
   publisher there carries CUDA, FrameView, PhysX and so on, but not the app), so
   Chocolatey stays for it alone.
