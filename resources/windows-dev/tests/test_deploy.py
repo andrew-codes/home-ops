@@ -761,43 +761,89 @@ class InstallWingetPackageTests(unittest.TestCase):
 
 
 NVIDIA_APP_PS1 = APP / "src" / "deployment" / "files" / "nvidia-app.ps1"
+# OpenSSH uses Windows PowerShell for deployment. Store PowerShell can start children outside the job.
+WINDOWS_POWERSHELL = (
+    pathlib.Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    if os.name == "nt" else None
+)
 
 
-@unittest.skipUnless(PWSH, "pwsh is not installed")
+@unittest.skipUnless(WINDOWS_POWERSHELL or PWSH, "PowerShell is not installed")
 class WaitNvidiaAppInstallTests(unittest.TestCase):
-    """Runs files/nvidia-app.ps1 under pwsh with a real `sleep` process as the installer."""
+    """Runs files/nvidia-app.ps1 with real stand-in processes."""
 
     def run_wait(self, installer_seconds, entry=True, exe=True, ui=False, deadline_seconds=30):
+        windows = os.name == "nt"
+        delay_exe = pathlib.Path(os.environ["SystemRoot"]) / "System32" / "PING.EXE" if windows else shutil.which("sleep")
+        # Direct process creation keeps the Windows stand-ins in the test job.
+        start = "Start-Process -NoNewWindow" if windows else "Start-Process"
+
+        def delay_args(seconds):
+            # The first loopback ping is immediate.
+            return f"-n {seconds + 1} 127.0.0.1" if windows else str(seconds)
+
         with tempfile.TemporaryDirectory() as tmp:
-            app_exe = pathlib.Path(tmp) / "nvidia-app"
+            folder = pathlib.Path(tmp)
+            app_exe = folder / ("nvidia-app.exe" if windows else "nvidia-app")
             if exe:
-                shutil.copy(shutil.which("sleep"), app_exe)
+                shutil.copy(delay_exe.with_name("cmd.exe") if windows and ui else delay_exe, app_exe)
                 app_exe.chmod(0o755)
+            installer = f"$p = {start} -FilePath '{delay_exe}' -ArgumentList '{delay_args(installer_seconds)}' -PassThru\n"
+            if windows and ui:
+                # Confirm the UI is visible before the installer can exit.
+                launches = (
+                    f"$info = [Diagnostics.ProcessStartInfo]::new('{app_exe}', "
+                    "'/d /s /c \"echo READY&\"%SystemRoot%\\System32\\PING.EXE\" -n 9 127.0.0.1 >NUL&exit /b 0\"')\n"
+                    "$info.UseShellExecute = $false\n"
+                    "$info.CreateNoWindow = $true\n"
+                    "$info.RedirectStandardOutput = $true\n"
+                    "$ui = [Diagnostics.Process]::Start($info)\n"
+                    f"if ($ui.StandardOutput.ReadLine() -ne 'READY' -or (Get-Process -Id $ui.Id).Path -ne '{app_exe}') {{\n"
+                    "  throw 'The NVIDIA UI stand-in is not ready'\n"
+                    "}\n"
+                    + installer
+                )
+            else:
+                launches = installer + (
+                    f"$ui = {start} -FilePath '{app_exe}' -ArgumentList '{delay_args(60)}' -PassThru\n"
+                    if ui else "$ui = $null\n"
+                )
             script = (
-                f". '{NVIDIA_APP_PS1}'\n"
                 "$ErrorActionPreference = 'Stop'\n"
-                f"$p = Start-Process -FilePath '{shutil.which('sleep')}' -ArgumentList '{installer_seconds}' -PassThru\n"
-                + (f"$ui = Start-Process -FilePath '{app_exe}' -ArgumentList '60' -PassThru\n" if ui else "$ui = $null\n")
+                f"{NVIDIA_APP_PS1.read_text(encoding='utf-8')}\n"
+                + launches
                 + "try {\n"
                 f"  $r = Wait-NvidiaAppInstall -Installer $p -AppExe '{app_exe}' -PollSeconds 1 "
                 f"-Deadline (Get-Date).AddSeconds({deadline_seconds}) "
                 f"-GetInstalled {{ if ({'$true' if entry else '$false'}) {{ [pscustomobject]@{{ DisplayVersion = '1.2.3' }} }} }}\n"
                 "  Write-Output \"RESULT=$($r.DisplayVersion)\"\n"
                 "} catch { Write-Output \"THROWN=$($_.Exception.Message)\" }\n"
-                "Start-Sleep -Milliseconds 500\n"
+                "if ($ui) { [void]$ui.WaitForExit(5000) }\n"
                 "$p.Refresh()\n"
                 "Write-Output \"INSTALLER_EXITED=$($p.HasExited)\"\n"
-                "if ($ui) { $ui.Refresh(); Write-Output \"UI_EXITED=$($ui.HasExited)\" }\n"
+                "if ($ui) { $ui.Refresh(); Write-Output \"UI_EXITED=$($ui.HasExited)\"; "
+                "if ($ui.HasExited) { Write-Output \"UI_EXIT_CODE=$($ui.ExitCode)\" } }\n"
                 "Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue\n"
                 "if ($ui) { Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue }\n"
             )
-            return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+            command = [WINDOWS_POWERSHELL or PWSH, "-NoProfile", "-NonInteractive", "-Command"]
+            timeout = deadline_seconds + 10
+            if windows:
+                # A child can outlive PowerShell briefly. Do not wait for it to close a capture pipe.
+                with tempfile.TemporaryFile(mode="w+", dir=folder) as output:
+                    subprocess.run([*command, script], stdout=output, stderr=subprocess.DEVNULL,
+                                   stdin=subprocess.DEVNULL, timeout=timeout)
+                    output.seek(0)
+                    return output.read()
+            return subprocess.run(
+                [*command, script], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout,
+            ).stdout
 
     def test_returns_the_entry_once_the_installer_exited_and_the_app_is_in_place(self):
         self.assertIn("RESULT=1.2.3", self.run_wait(1))
 
     def test_fails_when_the_installer_is_still_running_at_the_limit_and_leaves_it_alone(self):
-        out = self.run_wait(60, deadline_seconds=2)
+        out = self.run_wait(8 if os.name == "nt" else 60, deadline_seconds=2)
         self.assertIn("THROWN=The NVIDIA app installer", out)
         self.assertIn("still running at the time limit", out)
         self.assertNotIn("RESULT=", out)
@@ -816,6 +862,9 @@ class WaitNvidiaAppInstallTests(unittest.TestCase):
     def test_stops_the_app_ui_but_not_the_installer(self):
         out = self.run_wait(3, ui=True)
         self.assertIn("UI_EXITED=True", out)
+        if os.name == "nt":
+            # A killed Windows process exits with -1; the short-lived UI exits with 0 on its own.
+            self.assertIn("UI_EXIT_CODE=-1", out)
         self.assertIn("RESULT=1.2.3", out)
 
 
