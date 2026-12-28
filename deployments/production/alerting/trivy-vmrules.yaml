@@ -14,7 +14,7 @@ spec:
           # that local midnight (1806465600 is 2027-03-31 00:00 America/New_York, 1801371600 is
           # 2027-01-31 00:00 America/New_York). The lists are the CVEs seen at review: the live metric
           # for the listed images, the December 24 scans for the findings the live metric then stored as
-          # Unknown, and the December 28 scans for the findings that another rating source than Trivy's own choice rates Critical.
+          # Unknown, and the December 28 scans for those the operator's severity-source order rates Critical.
           expr: |
             count by (image_registry, image_repository, image_tag) (
               max by (image_registry, image_repository, image_tag, vuln_id) (trivy_vulnerability_id{severity="Critical", fixed_version!=""})
