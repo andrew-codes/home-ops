@@ -2466,7 +2466,7 @@
       "panels": []
     },
     {
-      "type": "stat",
+      "type": "table",
       "title": "Host metrics age",
       "id": 33,
       "datasource": {
@@ -2474,7 +2474,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 0,
         "y": 113
@@ -2486,54 +2486,150 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "time() - tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1h])",
-          "legendFormat": "{{host}}",
+          "expr": "time() - max by (host) (tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[$__range]) or tlast_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d] offset $__range)) or -group by (host) (last_over_time(memory_memtotal{object=\"nodes\",host=~\"$node\"}[1d1m] offset -1d1m))",
           "refId": "A",
           "instant": true,
-          "range": false
+          "range": false,
+          "format": "table"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
           "noValue": "No data",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+          "custom": {
+            "align": "left",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "minWidth": 60,
+            "wrapText": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Node"
+            },
+            "properties": [
               {
-                "color": "green",
-                "value": null
+                "id": "custom.inspect",
+                "value": true
               },
               {
-                "color": "orange",
-                "value": 120
-              },
-              {
-                "color": "red",
-                "value": 600
+                "id": "filterable",
+                "value": false
               }
             ]
           },
-          "mappings": []
-        },
-        "overrides": []
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 88
+              },
+              {
+                "id": "custom.wrapText",
+                "value": false
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 120
+                    },
+                    {
+                      "color": "red",
+                      "value": 600
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "-1": {
+                        "text": "none",
+                        "color": "red",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       },
       "options": {
-        "reduceOptions": {
-          "calcs": ["lastNotNull"],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "textMode": "auto",
-        "orientation": "auto"
+        "showHeader": false,
+        "cellHeight": "sm"
       },
-      "description": "Time since the Proxmox metric stream last delivered a host reading, from the sample's own timestamp. It sends every 10 seconds; PVEHostMetricsMissing fires after 10 minutes of silence."
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "host": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "host": "Node",
+              "Value": "Age"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Node",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ],
+      "description": "Time since the Proxmox metric stream last delivered a host reading of each picked node, from the sample's own timestamp. It sends every 10 seconds. A picked node that stopped sending keeps its own age here for as long as the Node list offers it. It shows \"none\" in red when VictoriaMetrics finds no reading of the node in the range or in the 24 hours before it, only later ones. A range that ends now can show that for about 30 seconds after a node starts to report, because VictoriaMetrics reads 30 seconds behind the clock. A past range shows it for a node that only reported after the range, on the last UTC day the Node list looks at. After 10 minutes of silence PVEHostMetricsMissing fires for pve-next, and PVEExpectedNodeMetricsMissing for a node named in the private pve-expected-nodes list."
     },
     {
       "type": "stat",
@@ -2544,7 +2640,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 4,
         "y": 113
@@ -2650,7 +2746,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 8,
         "y": 113
@@ -2721,7 +2817,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 12,
         "y": 113
@@ -2791,7 +2887,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 16,
         "y": 113
@@ -2854,7 +2950,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 4,
         "x": 20,
         "y": 113
