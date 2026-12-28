@@ -183,8 +183,10 @@ time. What it does, in order (the full list is in [the README](../README.md)):
    UAC, unwanted apps removed.
 2. Chocolatey, PowerShell 7, rsync, small tools; SSH server config and keys; the
    `andrew` account; Remote Desktop.
-3. Puts `apps/gaming-pc/src` in `C:\Users\<user>\developer\tools` and registers the
-   nightly `Update-Gaming-PC` task and the `Start-DXL` task (`switch-scripts.ps1`).
+3. Copies `apps/gaming-pc/src` to `C:\Users\<user>\developer\tools-deploy`, where the
+   steps below run it. Puts the same scripts in `C:\Users\<user>\developer\tools` and
+   registers the nightly `Update-Gaming-PC` task and the `Start-DXL` task
+   (`switch-scripts.ps1`).
 4. **Build the games drive** (`storage.ps1`). On the rebuilt machine it finds
    exactly two empty NVMe drives, creates the pool `GamesPool`, a Simple (striped,
    no redundancy) virtual disk `Games` with 2 columns, and formats it NTFS as `G:`.

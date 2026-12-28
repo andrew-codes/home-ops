@@ -181,7 +181,7 @@
 
     - name: Check the step and clean up
       block:
-        - name: Make a folder for the scripts, as the deploy's developer/tools
+        - name: Make a folder for the scripts, as the deploy's own copy of src/
           ansible.windows.win_tempfile:
             state: directory
             suffix: nut-client-check

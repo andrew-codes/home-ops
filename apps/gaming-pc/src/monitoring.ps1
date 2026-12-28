@@ -249,8 +249,8 @@ function Install-PresentMon {
     Get-ChildItem -Path $MonitoringRoot -Filter 'PresentMon-*-x64.exe' -File |
         Where-Object { $_.Name -ne $exeName } | Remove-Item -Force
 
-    # The scripts the task runs are copied out of developer/tools, where the
-    # deploy replaces them, into the locked-down monitoring directory.
+    # The scripts the task runs are copied out of the deploy's own copy of src/,
+    # which the next deploy clears, into the locked-down monitoring directory.
     $scripts = 'fps-exporter.ps1', 'fps-summary.ps1', 'vdf.ps1'
     foreach ($script in $scripts) {
         $source = Join-Path $ScriptDir $script

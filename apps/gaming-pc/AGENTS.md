@@ -89,6 +89,14 @@ shipped release). Reuse whichever mechanism that reveals - registry keys here,
 reflection into a compiled Settings class elsewhere - before inventing a new one for
 the next installed-but-unscriptable Windows app.
 
+# Adding a deploy step that runs a script
+
+Run it from `gaming_pc_scripts_dir`, the deploy's own copy of `src/`, never from
+`developer\tools`: the nightly self-update can put the latest release there in the
+middle of a deploy. A script that changes something the nightly self-update also
+changes takes the lock in `src/update-lock.ps1`. See
+[README.md](README.md#deploying-src-scripts-to-the-machine).
+
 # Adding a scheduled task for a GUI app
 
 `Start-DXL` (in `src/install.ps1`) is the precedent for a task that launches a
@@ -115,13 +123,15 @@ rules that are not obvious from the code:
 
 - Versions and SHA-256 hashes are pinned at the top of `monitoring.ps1`. Bump them there.
 - Binaries and the SYSTEM task's scripts live in `C:\ProgramData\gaming-pc\monitoring`, never in
-  `developer\tools`, because the deploy deletes what is not from `src/` there. The monitoring
-  directory is locked to administrators: a SYSTEM task runs what is in it.
+  `developer\tools` or the deploy's own copy of `src/`, because the deploy deletes what is not
+  from `src/` in both. The monitoring directory is locked to administrators: a SYSTEM task runs
+  what is in it.
 - OhmGraphite stays CPU-class only. FanControl already polls the same hardware and controls fans
   through the Super I/O, so do not enable its motherboard, storage or GPU classes.
 - No "PC down" alert: the PC is off most of the day. `TargetDown` skips the `gaming-pc` job.
 - `yarn nx test gaming-pc` needs `pwsh`, `ansible-playbook`, Docker and `yq`. Run it after touching
-  the FPS scripts, `switch-scripts.ps1`, `install.ps1`, the WinNUT-Client step or the thermal alert rules.
+  the FPS scripts, `switch-scripts.ps1`, `install.ps1`, `update-self.ps1`, `run.ps1`, the WinNUT-Client
+  step or the thermal alert rules.
 
 # Confluence Sync
 

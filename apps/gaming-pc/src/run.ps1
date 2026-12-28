@@ -1,7 +1,13 @@
+# -Tools is the folder that holds DXL, the driver download and the update lock. The nightly self-update runs this
+# script from there, and the deploy runs its own copy from another folder.
+param([string]$Tools)
+
 # Load shared modules
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 . (Join-Path $ScriptDir "logging.ps1")
 . (Join-Path $ScriptDir "dxl.ps1")
+. (Join-Path $ScriptDir "update-lock.ps1")
+if (-not $Tools) { $Tools = $ScriptDir }
 
 function UpdateNVIDIADriver {
     param (
@@ -207,8 +213,7 @@ function UpdateNVIDIADriver {
                 Write-Log "Download Link: $DownloadLink"
 
                 # Setup folder paths
-                $ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
-                $DownloadFolder = Join-Path $ScriptDir 'Temp'
+                $DownloadFolder = Join-Path $Tools 'Temp'
                 
                 Write-Log "Creating download folder at: $DownloadFolder"
                 if (!(Test-Path $DownloadFolder)) {
@@ -333,20 +338,35 @@ function UpdateNVIDIADriver {
 # software.ps1 - and the exit code still reflects a real failure in either.
 $script:StepFailed = $false
 
+# A deploy and the nightly self-update can reach this at the same time, and two
+# driver installs at once break each other.
 try {
-    UpdateNVIDIADriver -Clean
+    $lock = Enter-UpdateLock $Tools
 }
 catch {
-    Write-Log "NVIDIA driver update failed: $($_.Exception.Message)"
-    $script:StepFailed = $true
+    Write-Log "Nothing was updated: $($_.Exception.Message)"
+    exit 1
 }
 
 try {
-    Update-DXL -DxlDir (Join-Path $ScriptDir "dxl")
+    try {
+        UpdateNVIDIADriver -Clean
+    }
+    catch {
+        Write-Log "NVIDIA driver update failed: $($_.Exception.Message)"
+        $script:StepFailed = $true
+    }
+
+    try {
+        Update-DXL -DxlDir (Join-Path $Tools "dxl")
+    }
+    catch {
+        Write-Log "DXL update failed: $($_.Exception.Message)"
+        $script:StepFailed = $true
+    }
 }
-catch {
-    Write-Log "DXL update failed: $($_.Exception.Message)"
-    $script:StepFailed = $true
+finally {
+    Exit-UpdateLock $lock
 }
 
 if ($script:StepFailed) {

@@ -1,41 +1,20 @@
-# Replaces the scripts in developer/tools with the ones beside this script. The deploy copies src/ to a
-# staging folder and runs this from there:
-#   pwsh -NoProfile -File <staging folder>\switch-scripts.ps1 -Tools <developer\tools>
+# Replaces the scripts in developer/tools with the ones beside this script and registers their scheduled tasks.
+# The deploy copies src/ to a folder of its own, runs its steps from there and runs this once:
+#   pwsh -NoProfile -File <the deploy's copy>\switch-scripts.ps1 -Tools <developer\tools>
 #
-# The nightly self-update, the Update-Gaming-PC task, copies the latest release over the same folder. So this
-# waits for one that is running, removes the task, puts the scripts in place and has install.ps1 register the
-# task again. If a step fails, the earlier scripts and tasks come back.
-param(
-    [Parameter(Mandatory = $true)][string]$Tools,
-    # A self-update can be installing a graphics driver, which takes minutes and must not be cut off.
-    [double]$WaitMinutes = 30
-)
+# developer/tools holds what runs outside a deploy: the nightly self-update, which installs the latest release
+# there, Start-DXL and the scripts to run by hand.
+param([Parameter(Mandatory = $true)][string]$Tools)
 $ErrorActionPreference = 'Stop'
 
-$TaskName = 'Update-Gaming-PC'
+. (Join-Path $PSScriptRoot 'update-lock.ps1')
+
 $Backup = "$Tools-before-deploy"
-# Not scripts: src/dxl.ps1 owns dxl, whose exe is locked while DXL runs, and the deploy downloads gsync.exe.
-$Kept = 'dxl', 'gsync.exe'
+# Not scripts: src/dxl.ps1 owns dxl, whose exe is locked while DXL runs, the deploy downloads gsync.exe, and
+# this script holds update.lock open.
+$Kept = 'dxl', 'gsync.exe', 'update.lock'
 
-function Test-SelfUpdateRunning {
-    # Both, because a run that has just started has no process yet, and a task that was removed has no state.
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($task.State -eq 'Running') { return $true }
-    return @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'pwsh.exe'" | Where-Object CommandLine -like '*update-self.ps1*').Count -gt 0
-}
-
-$clock = [Diagnostics.Stopwatch]::StartNew()
-function Wait-SelfUpdate {
-    for ($looks = 0; Test-SelfUpdateRunning; $looks++) {
-        if ($clock.Elapsed.TotalMinutes -ge $WaitMinutes) {
-            throw "The nightly self-update still runs after $WaitMinutes minutes. It can be installing a driver, so it was left alone. Run the deploy again when it has ended."
-        }
-        if ($looks -eq 0) { Write-Host "Waiting up to $WaitMinutes minutes for the nightly self-update to end" }
-        Start-Sleep -Seconds 5
-    }
-}
-
-# Copies before it deletes, so that $To holds a whole set of scripts all the time.
+# Copies before it deletes, so that a script is missing from $To at no time.
 function Copy-Scripts([string]$From, [string]$To) {
     foreach ($item in Get-ChildItem -LiteralPath $From -Force | Where-Object Name -NotIn $Kept) {
         Copy-Item -LiteralPath $item.FullName -Destination $To -Recurse -Force
@@ -49,57 +28,40 @@ function Copy-Scripts([string]$From, [string]$To) {
     foreach ($item in $extra) { Remove-Item -LiteralPath $item.FullName -Force }
 }
 
-$changing = $false
-$step = 'wait'
+$copying = $false
+$lock = $null
+$step = 'wait for the nightly self-update'
 try {
-    Wait-SelfUpdate
+    $lock = Enter-UpdateLock $Tools
 
     $step = 'save the earlier scripts'
-    if (Test-Path -LiteralPath $Backup) { Remove-Item -LiteralPath $Backup -Recurse -Force }
+    # run.ps1 leaves the driver it downloaded there: gigabytes that need no second copy.
+    foreach ($old in $Backup, (Join-Path $Tools 'Temp')) {
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
+    }
     New-Item -ItemType Directory -Path $Backup | Out-Null
     Copy-Scripts $Tools $Backup
-    $earlierTasks = @{}
-    foreach ($name in $TaskName, 'Start-DXL') {
-        if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { $earlierTasks[$name] = Export-ScheduledTask -TaskName $name }
-    }
-
-    $step = 'remove the nightly task'
-    $changing = $true
-    if ($earlierTasks[$TaskName]) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
-    # A run can start between the last look and the removal, and the removal does not stop it.
-    Wait-SelfUpdate
 
     $step = 'copy the scripts'
+    $copying = $true
     Copy-Scripts $PSScriptRoot $Tools
 
     $step = 'register the tasks'
     $global:LASTEXITCODE = 0
     & (Join-Path $Tools 'install.ps1')
     if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited with code $LASTEXITCODE." }
+
+    try { Remove-Item -LiteralPath $Backup -Recurse -Force } catch { Write-Host "Could not delete ${Backup}: $_ The next deploy deletes it." }
 }
 catch {
     Write-Host "FAILED step=$step $_"
-    if ($changing) {
-        # Each on its own: with either set of scripts in the folder, a registered task works.
-        $putBack = [ordered]@{
-            'tasks'   = {
-                foreach ($name in $earlierTasks.Keys) {
-                    if (-not (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) { Register-ScheduledTask -TaskName $name -Xml $earlierTasks[$name] | Out-Null }
-                }
-            }
-            'scripts' = { Copy-Scripts $Backup $Tools }
-        }
-        foreach ($what in $putBack.Keys) {
-            try { & $putBack[$what]; Write-Host "The earlier $what are back." }
-            catch { Write-Host "FAILED to put the earlier $what back: $_ The next deploy that succeeds replaces them." }
-        }
-        if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) { Write-Host 'The nightly self-update is NOT registered. The next deploy that succeeds registers it.' }
+    if ($copying) {
+        try { Copy-Scripts $Backup $Tools; Write-Host 'The earlier scripts are back.' }
+        catch { Write-Host "FAILED to put the earlier scripts back: $_ The next deploy that succeeds replaces them." }
     }
-    else {
-        Write-Host 'Nothing was changed.'
-    }
+    else { Write-Host 'No script was changed.' }
     exit 1
 }
+finally { Exit-UpdateLock $lock }
 
-try { Remove-Item -LiteralPath $Backup -Recurse -Force } catch { Write-Host "Could not delete ${Backup}: $_ The next deploy deletes it." }
 Write-Host 'developer/tools now holds the scripts of this deploy.'

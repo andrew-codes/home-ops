@@ -16,6 +16,11 @@
     gaming_pc_storage_wipe: false
     gaming_pc_storage_required: false
 
+    # The deploy's own copy of src/. Every step below runs its script from here and not
+    # from developer/tools, where the nightly self-update can put the latest release at
+    # any time. See README.md#deploying-src-scripts-to-the-machine.
+    gaming_pc_scripts_dir: C:\Users\{{ user }}\developer\tools-deploy
+
   tasks:
     - name: Set timezone to Eastern Time
       win_shell: tzutil /s "Eastern Standard Time"
@@ -945,12 +950,10 @@
         scope: user
         state: present
 
-    # Not straight into developer/tools: a copy that fails here has changed no script
-    # yet, and the nightly self-update can be writing to that folder. win_copy never
-    # deletes a file, so what an earlier deploy staged goes first.
-    - name: Clear the staging folder
+    # win_copy never deletes a file, so an earlier deploy's copy goes first.
+    - name: Clear the deploy's copy of the scripts
       win_file:
-        path: C:\Users\{{ user }}\developer\tools-staged
+        path: "{{ gaming_pc_scripts_dir }}"
         state: absent
       become: yes
       become_method: runas
@@ -958,10 +961,10 @@
         ansible_become_user: "{{ ansible_user }}"
         ansible_become_password: "{{ windows_password }}"
 
-    - name: Copy scripts to the staging folder
+    - name: Copy this checkout's scripts for the deploy
       ansible.windows.win_copy:
         src: ../src/
-        dest: C:\Users\{{ user }}\developer\tools-staged\
+        dest: "{{ gaming_pc_scripts_dir }}\\"
       become: yes
       become_method: runas
       vars:
@@ -969,14 +972,13 @@
         ansible_become_password: "{{ windows_password }}"
         ansible_remote_tmp: 'C:\tmp'
 
-    # Waits up to 30 minutes for a nightly self-update that is running, then stops the
-    # deploy with nothing changed. It keeps dxl, whose exe is locked while DXL runs, and
-    # gsync.exe below. It also runs install.ps1, so a deploy that stops at a later step
-    # still leaves the nightly self-update registered. See
-    # README.md#deploying-src-scripts-to-the-machine.
-    - name: Switch developer/tools to this checkout's scripts
+    # For what runs outside a deploy: the nightly self-update, Start-DXL and the scripts
+    # to run by hand. Waits up to 30 minutes for a nightly self-update that is running,
+    # then stops the deploy with no script changed. It keeps dxl, whose exe is locked
+    # while DXL runs, and gsync.exe below.
+    - name: Replace the scripts in developer/tools and register their scheduled tasks
       win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools-staged\switch-scripts.ps1" -Tools "C:\Users\{{ user }}\developer\tools"
+        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\switch-scripts.ps1" -Tools "C:\Users\{{ user }}\developer\tools"
       become: yes
       become_method: runas
       vars:
@@ -1012,7 +1014,7 @@
     # scripts/deploy.ts (GAMING_PC_STORAGE_WIPE, GAMING_PC_STORAGE_REQUIRED).
     - name: Build the games drive (two NVMe drives striped with Storage Spaces)
       win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\storage.ps1" -PoolName '{{ gaming_pc_storage_pool_name }}' -VirtualDiskName '{{ gaming_pc_storage_virtual_disk_name }}' -DriveLetter '{{ gaming_pc_storage_drive_letter }}' -FileSystem '{{ gaming_pc_storage_file_system }}' -Interleave {{ gaming_pc_storage_interleave }} -NumberOfColumns {{ gaming_pc_storage_columns }}{{ ' -AllowWipe' if (gaming_pc_storage_wipe | bool) else '' }}{{ ' -RequireArray' if (gaming_pc_storage_required | bool) else '' }}
+        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\storage.ps1" -PoolName '{{ gaming_pc_storage_pool_name }}' -VirtualDiskName '{{ gaming_pc_storage_virtual_disk_name }}' -DriveLetter '{{ gaming_pc_storage_drive_letter }}' -FileSystem '{{ gaming_pc_storage_file_system }}' -Interleave {{ gaming_pc_storage_interleave }} -NumberOfColumns {{ gaming_pc_storage_columns }}{{ ' -AllowWipe' if (gaming_pc_storage_wipe | bool) else '' }}{{ ' -RequireArray' if (gaming_pc_storage_required | bool) else '' }}
       register: storage
       changed_when: "'changed=0 ' not in storage.stdout"
       become: yes
@@ -1037,7 +1039,7 @@
     # reads; see src/software.ps1.
     - name: Install and remove software (machine scope)
       win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\software.ps1" -Phase Machine
+        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\software.ps1" -Phase Machine
       register: software_machine
       changed_when: "'changed=0 ' not in software_machine.stdout"
       become: yes
@@ -1053,7 +1055,7 @@
 
     - name: Install software (user scope, including Microsoft Store apps)
       win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\software.ps1" -Phase User
+        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\software.ps1" -Phase User
       register: software_user
       changed_when: "'changed=0 ' not in software_user.stdout"
 
@@ -1064,7 +1066,7 @@
     # Steam's default install location: see README.md#games-drive-and-steam-library.
     - name: Register the games drive as a Steam library
       win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\steam-library.ps1" -DriveLetter '{{ gaming_pc_storage_drive_letter }}'
+        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\steam-library.ps1" -DriveLetter '{{ gaming_pc_storage_drive_letter }}'
       register: steam_library
       when: "'array=Ready' in storage.stdout"
       changed_when: "'changed=0 ' not in steam_library.stdout"
@@ -1129,9 +1131,11 @@
     # It is also the payload of the nightly Update-Gaming-PC task that
     # install.ps1 registers above; running it here means a freshly rebuilt
     # machine gets its driver during the deploy instead of at the next midnight.
+    # -Tools is where DXL lives. run.ps1 waits there for a nightly self-update that
+    # is updating the driver or DXL.
     - name: Update the NVIDIA game-ready driver if one is available
       win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\run.ps1"
+        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\run.ps1" -Tools "C:\Users\{{ user }}\developer\tools"
       register: nvidia_driver
       changed_when: "'No update needed' not in nvidia_driver.stdout"
       become: yes
@@ -1190,7 +1194,7 @@
     # a profile the owner has already chosen. See README.md#fancontrol-profiles.
     - name: Install the FanControl profiles and shortcuts
       win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\fancontrol.ps1"
+        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\fancontrol.ps1"
       register: fancontrol
       changed_when: "'changed=0 ' not in fancontrol.stdout"
       become: yes
@@ -1210,7 +1214,7 @@
     # when every exporter already matches its pinned version and settings.
     - name: Install and configure the metrics exporters
       win_shell: |
-        pwsh -NoProfile -File "C:\Users\{{ user }}\developer\tools\monitoring.ps1"
+        pwsh -NoProfile -File "{{ gaming_pc_scripts_dir }}\monitoring.ps1"
       register: monitoring
       changed_when: "'changed=0 ' not in monitoring.stdout"
       become: yes
@@ -1237,4 +1241,4 @@
     - name: Configure and start WinNUT-Client (UPS monitoring)
       ansible.builtin.import_tasks: tasks/nut-client.yml
       vars:
-        nut_client_tools_dir: C:\Users\{{ user }}\developer\tools
+        nut_client_tools_dir: "{{ gaming_pc_scripts_dir }}"

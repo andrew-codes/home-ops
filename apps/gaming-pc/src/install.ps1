@@ -1,10 +1,9 @@
 # Install script to create/update the Update-Gaming-PC and Start-DXL scheduled tasks
 # Automatically elevates to administrator if needed
 #
-# It registers the scripts beside it and never downloads a release. The deploy
-# runs it through switch-scripts.ps1 and runs more of these scripts after it, so
-# a release copied over them would replace what is being deployed.
-# Installing the latest release is update-self.ps1's job, each night.
+# It registers the scripts beside it and never downloads a release: the deploy
+# runs it to put the checkout's scripts in use. Installing the latest release is
+# update-self.ps1's job, each night.
 
 $TaskName = "Update-Gaming-PC"
 $DxlTaskName = "Start-DXL"
@@ -24,21 +23,6 @@ if (-not $isAdmin) {
     exit 0
 }
 
-# The midnight after next, so more than 24 hours on the clock. The deploy runs these
-# scripts for a while after it registers the task, and the self-update would replace
-# them. Never a midnight that has passed: Windows can count that start as missed,
-# and StartWhenAvailable then runs it minutes later.
-function Get-FirstSelfUpdateStart([datetime]$RegisteredAt) {
-    return $RegisteredAt.Date.AddDays(2)
-}
-
-# Remove existing task if it exists
-$existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-if ($existingTask) {
-    Write-Log "Removing existing task '$TaskName'..."
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-}
-
 # Create the action - run pwsh with the script, working directory set to script location
 $Action = New-ScheduledTaskAction `
     -Execute "pwsh.exe" `
@@ -46,8 +30,7 @@ $Action = New-ScheduledTaskAction `
     -WorkingDirectory $ScriptDir
 
 # Create the trigger - daily at midnight, wake to run
-$FirstStart = Get-FirstSelfUpdateStart (Get-Date)
-$Trigger = New-ScheduledTaskTrigger -Daily -At $FirstStart
+$Trigger = New-ScheduledTaskTrigger -Daily -At "00:00"
 
 # Create settings - wake to run, run whether user is logged on or not
 $Settings = New-ScheduledTaskSettingsSet `
@@ -63,16 +46,18 @@ $Principal = New-ScheduledTaskPrincipal `
     -LogonType ServiceAccount `
     -RunLevel Highest
 
-# Register the scheduled task
+# Register the scheduled task. -Force replaces an existing one without removing it
+# first, so a registration that fails leaves the earlier task in place. The check
+# below then finds that task, so -ErrorAction Stop is what reports the failure.
 $Task = New-ScheduledTask -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal
 
-Register-ScheduledTask -TaskName $TaskName -InputObject $Task | Out-Null
+Register-ScheduledTask -TaskName $TaskName -InputObject $Task -Force -ErrorAction Stop | Out-Null
 
 # Verify the task was created
 $createdTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($createdTask) {
     Write-Log "Successfully created scheduled task '$TaskName'"
-    Write-Log "  Schedule: Daily at midnight, first on $($FirstStart.ToString('yyyy-MM-dd'))"
+    Write-Log "  Schedule: Daily at midnight"
     Write-Log "  Wake to run: Enabled"
     Write-Log "  Script: $ScriptPath"
     Write-Log "  Working Directory: $ScriptDir"
@@ -80,13 +65,6 @@ if ($createdTask) {
 else {
     Write-Log "Failed to create scheduled task"
     exit 1
-}
-
-# Remove existing DXL task if it exists
-$existingDxlTask = Get-ScheduledTask -TaskName $DxlTaskName -ErrorAction SilentlyContinue
-if ($existingDxlTask) {
-    Write-Log "Removing existing task '$DxlTaskName'..."
-    Unregister-ScheduledTask -TaskName $DxlTaskName -Confirm:$false
 }
 
 # DXL is a visible GUI app, unlike Update-Gaming-PC's headless maintenance -
@@ -118,7 +96,7 @@ $DxlPrincipal = New-ScheduledTaskPrincipal `
 
 $DxlTask = New-ScheduledTask -Action $DxlAction -Trigger $DxlTrigger -Settings $DxlSettings -Principal $DxlPrincipal
 
-Register-ScheduledTask -TaskName $DxlTaskName -InputObject $DxlTask | Out-Null
+Register-ScheduledTask -TaskName $DxlTaskName -InputObject $DxlTask -Force -ErrorAction Stop | Out-Null
 
 $createdDxlTask = Get-ScheduledTask -TaskName $DxlTaskName -ErrorAction SilentlyContinue
 if ($createdDxlTask) {
