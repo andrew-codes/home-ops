@@ -14,12 +14,6 @@
     },
     "test": {
       "executor": "nx:run-commands",
-      "inputs": [
-        "default",
-        "^default",
-        "{workspaceRoot}/**/tsconfig*.json",
-        "{workspaceRoot}/**/*.{js,ts}"
-      ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "command": "jest",

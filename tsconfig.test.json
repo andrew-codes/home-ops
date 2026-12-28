@@ -6,7 +6,9 @@
     "${configDir}/src/**/*.ts",
     "${configDir}/src/**/*.js",
     "${configDir}/scripts/**/*.ts",
-    "${configDir}/scripts/**/*.js"
+    "${configDir}/scripts/**/*.js",
+    "${configDir}/__tests__/**/*.ts",
+    "${configDir}/__tests__/**/*.js"
   ],
   "exclude": [],
   "compilerOptions": {
