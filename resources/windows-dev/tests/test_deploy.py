@@ -7,6 +7,7 @@ then the repos directory, then the clone, then the setup). Skipped without
 resources/windows-dev.
 """
 
+import ctypes
 import itertools
 import json
 import os
@@ -761,11 +762,46 @@ class InstallWingetPackageTests(unittest.TestCase):
 
 
 NVIDIA_APP_PS1 = APP / "src" / "deployment" / "files" / "nvidia-app.ps1"
+# OpenSSH uses Windows PowerShell for deployment. Store PowerShell can start children outside the job.
+WINDOWS_POWERSHELL = (
+    pathlib.Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    if os.name == "nt" else None
+)
 
 
-@unittest.skipUnless(PWSH, "pwsh is not installed")
+@unittest.skipUnless(WINDOWS_POWERSHELL or PWSH, "PowerShell is not installed")
 class WaitNvidiaAppInstallTests(unittest.TestCase):
-    """Runs files/nvidia-app.ps1 under pwsh with real stand-in processes."""
+    """Runs files/nvidia-app.ps1 with real stand-in processes."""
+
+    @staticmethod
+    def run_windows_wait(command, script, folder, timeout):
+        windows = leftovers.windows_processes
+        owner = os.environ[leftovers.OWNER]
+        job = windows.create_job(None, windows.job_name(folder, owner))
+        if not job:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            # Do not start either stand-in before PowerShell joins this fixture's job.
+            gate = "if ([Console]::In.ReadLine() -eq 'start') { & ([scriptblock]::Create($env:HOME_OPS_NVIDIA_WAIT)) }"
+            env = {**os.environ, "HOME_OPS_NVIDIA_WAIT": script}
+            # Windows drains captured pipes after a timeout; a surviving stand-in could keep them open.
+            with tempfile.TemporaryFile(mode="w+", dir=folder) as output, subprocess.Popen(
+                [*command, gate], stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL, env=env,
+            ) as process:
+                if not windows.assign_job(job, int(process._handle)):
+                    error = ctypes.WinError(ctypes.get_last_error())
+                    process.kill()
+                    raise error
+                try:
+                    process.communicate(b"start\n", timeout=timeout)
+                finally:
+                    if not windows.stop_run(folder, owner, finishing=False):
+                        process.kill()
+                        raise TimeoutError("The NVIDIA wait fixture's Windows job did not stop")
+                output.seek(0)
+                return output.read()
+        finally:
+            windows.close_handle(job)
 
     def run_wait(self, installer_seconds, entry=True, exe=True, ui=False, deadline_seconds=30):
         windows = os.name == "nt"
@@ -778,13 +814,14 @@ class WaitNvidiaAppInstallTests(unittest.TestCase):
             return f"-n {seconds + 1} 127.0.0.1" if windows else str(seconds)
 
         with tempfile.TemporaryDirectory() as tmp:
-            app_exe = pathlib.Path(tmp) / ("nvidia-app.exe" if windows else "nvidia-app")
+            folder = pathlib.Path(tmp)
+            app_exe = folder / ("nvidia-app.exe" if windows else "nvidia-app")
             if exe:
                 shutil.copy(delay_exe, app_exe)
                 app_exe.chmod(0o755)
             script = (
-                f". '{NVIDIA_APP_PS1}'\n"
                 "$ErrorActionPreference = 'Stop'\n"
+                f"{NVIDIA_APP_PS1.read_text(encoding='utf-8')}\n"
                 f"$p = {start} -FilePath '{delay_exe}' -ArgumentList '{delay_args(installer_seconds)}' -PassThru\n"
                 + (f"$ui = {start} -FilePath '{app_exe}' -ArgumentList '{delay_args(60)}' -PassThru\n" if ui else "$ui = $null\n")
                 + "try {\n"
@@ -800,9 +837,12 @@ class WaitNvidiaAppInstallTests(unittest.TestCase):
                 "Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue\n"
                 "if ($ui) { Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue }\n"
             )
+            command = [WINDOWS_POWERSHELL or PWSH, "-NoProfile", "-NonInteractive", "-Command"]
+            timeout = deadline_seconds + 10
+            if windows:
+                return self.run_windows_wait(command, script, folder, timeout)
             return subprocess.run(
-                [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
-                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=deadline_seconds + 10,
+                [*command, script], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout,
             ).stdout
 
     def test_returns_the_entry_once_the_installer_exited_and_the_app_is_in_place(self):
