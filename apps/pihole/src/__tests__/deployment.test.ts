@@ -571,7 +571,7 @@ ${options.failing === "sqlite3" ? 'echo "database is locked" >&2; exit 1' : `cas
             }),
         ),
         dnsmasqLines: JSON.parse(
-          /^  dnsmasq_lines = (\[.*?\])/ms.exec(
+          /^ {2}dnsmasq_lines = (\[.*?\])/ms.exec(
             readIfThere(path.join(configDir, "pihole.toml")) ?? "",
           )?.[1] ?? "[]",
         ),
@@ -1163,9 +1163,12 @@ describe("a Pi-hole that lost any of its settings", () => {
 
   // Seen on Pi-hole FTL v6.9.1: a restart caused by one write drops the next,
   // which the settings file still has when it is read right after the write.
+  // The web password is right from the start: a round that sets it would write the
+  // dropped setting again too, whether or not the running Pi-hole is asked.
   it("has a setting back that Pi-hole dropped after it was read back", () => {
     const result = runSettings({
       ftlDrops: { key: "ntp.sync.active", writes: 1 },
+      webPassword: "hunter2",
     })
 
     expect(result.output).toContain("failed=0")
