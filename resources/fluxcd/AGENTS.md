@@ -5,20 +5,29 @@ Bootstraps and self-manages Flux on the production cluster.
 ## How Flux is managed here
 
 `yarn nx run resource-fluxcd:provision` (`scripts/provision.ts`) runs
-`flux bootstrap github --owner=andrew-codes --repository=home-ops --branch=main
---namespace=default --path=clusters/${env}` against the cluster in
-`resources/k8s/._secrets/${env}/.kube/config`. There is no CI workflow that applies
-Flux manifests - `flux bootstrap` writes `clusters/<env>/default/gotk-components.yaml`
-(CRDs + controller Deployments in one file) and `gotk-sync.yaml` (the `GitRepository`/
-`Kustomization` pair, both named `default`, in the `default` namespace - not
-`flux-system`) back into the repo, and from then on Flux reconciles itself: the
-`default` Kustomization applies `clusters/production` (including its own
-`gotk-components.yaml`) on every sync.
+`flux bootstrap github` with `--namespace=default`, `--path=clusters/${env}`, the `--branch`
+that `gotk-sync.yaml` names and the `--version` at the top of `gotk-components.yaml`,
+against the cluster in `resources/k8s/._secrets/${env}/.kube/config`. The installed `flux` CLI must
+be of that version's minor release: a newer minor release refuses it.
+The branch is normally `flux-manifests`, a copy of the three manifest folders of `main`
+([README](../../README.md#flux-manifests-branch)). The `GitRepository`/`Kustomization`
+pair in `clusters/<env>/default/gotk-sync.yaml` (both named `default`, in the `default`
+namespace, not `flux-system`) clones it, and the `default` Kustomization
+applies `clusters/production`, including its own `gotk-components.yaml`.
 
-`gotk-components.yaml` is regenerated wholesale by `flux bootstrap`/`flux install`,
-never hand-edited. Each regeneration is one atomic commit (author `Flux <>`) that
-replaces the whole file, so the CRDs and controller images it contains are always an
-internally consistent set from a single upstream Flux release.
+`flux bootstrap` commits to the branch it is given, and the next copy from `main`
+overwrites what it wrote. So change `gotk-components.yaml` and `gotk-sync.yaml` by pull
+request to `main`, never by bootstrap. To upgrade Flux, regenerate the components with
+the new release's CLI and merge the result:
+
+```bash
+flux install --version=vX.Y.Z --namespace=default \
+  --components-extra=image-reflector-controller,image-automation-controller \
+  --export > clusters/production/default/gotk-components.yaml
+```
+
+`gotk-components.yaml` is replaced wholesale, never hand-edited, so its CRDs and
+controller images always come from one upstream Flux release.
 
 ## The real GitOps install lives in namespace `default`, not `flux-system`
 
@@ -172,8 +181,8 @@ kubectl -n default describe kustomization <name>   # expect no validation error
 ## Per-environment manifests must stay in lockstep with the CRD versions they bootstrap
 
 `infrastructure/<env>/*` and `deployments/<env>/*` are hand-maintained, per-cluster
-copies (not templated) - a Flux CRD/controller version bump via
-`yarn nx run resource-fluxcd:provision` does not update `apiVersion`s already committed
+copies (not templated) - a Flux CRD/controller version bump in
+`gotk-components.yaml` does not update `apiVersion`s already committed
 under `infrastructure/`/`deployments/`. When bumping the Flux release, grep for
 stale `source.toolkit.fluxcd.io`/`helm.toolkit.fluxcd.io` versions across those
 trees (compare against `spec.versions` in `gotk-components.yaml`) and cross-check
