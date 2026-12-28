@@ -4,7 +4,7 @@ Creates the storage VLAN on the UDM and puts the ports of the storage link into 
 
 It also builds the [CI network](#ci-network) for the two CI VMs.
 
-It runs on the captain's machine with his own UniFi login. No agent runs it.
+The writes run on the captain's machine with his own UniFi login, and no agent runs them. An agent may run the reads (`probe`, `storage-plan`, `storage-verify`, `ci-probe`, `ci-plan` and `ci-verify`) only through the [reviewed job list](../../scripts/bin/home-ops-jobs.md), after the captain approves the run. Live crew runs wait until the launcher supports firstmate.
 
 ## What it manages
 
@@ -19,6 +19,8 @@ The addresses (`192.168.20.0/29`, NAS `.1`, k8s-main `.2`) live on the hosts. Un
 Everything is found by name or by switch MAC, never by position. Names that are not ours are never changed: a network called `Storage` that is not `vlan-only` on VLAN 20, or another network on VLAN 20, stops the run.
 
 ## Run order
+
+The commands in this README are the owner's, typed at a terminal with his own 1Password sign-in. An agent does not run them as written: it runs the reads as jobs of the [reviewed list](../../scripts/bin/home-ops-jobs.md), which saves what each printed.
 
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 

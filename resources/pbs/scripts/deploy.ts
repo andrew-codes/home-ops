@@ -1,26 +1,11 @@
-import { execFile as execFileCb } from "child_process"
 import path from "path"
-import { promisify } from "util"
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-
-const execFile = promisify(execFileCb)
-
-/**
- * Andrew's personal SSH key lives in the "Private" 1Password vault as
- * the "andrew-mbp" item, independent of OP_VAULT (the shared infra-secrets
- * vault every other configurationApi.get() call reads from), so it is read
- * directly here rather than through configurationApi/secretNames.
- */
-const getAndrewSshPublicKey = async (): Promise<string> => {
-  const { stdout } = await execFile("op", [
-    "read",
-    "--no-newline",
-    "op://Private/andrew-mbp/public key",
-  ])
-  return stdout
-}
+import {
+  parseSshPublicKeys,
+  withPinnedPasswordLogin,
+} from "@ha/ssh-public-keys"
 
 type Nut = {
   serverHost: string
@@ -41,12 +26,26 @@ const getNut = async (
   monitorPassword: await configurationApi.get("nut/monitor-password"),
 })
 
+/** The field's one public key. The play changes the host before it installs a key, so a bad one stops here. */
+const onePublicKey = (name: string, value: string): string => {
+  const keys = parseSshPublicKeys(name, value)
+  if (keys.length !== 1) {
+    throw new Error(
+      `${name}: holds more than one public key. Save one in that item of OP_VAULT.`,
+    )
+  }
+  return keys[0]!
+}
+
 /**
  * The login password, the backup user's password and the NUT monitor password
  * go to the play through runPlaybook's `secretVars`, in ansible-playbook's
  * environment rather than a file, never on a command line. Andrew's public key
  * goes the same way, so its comment may hold any character. The other values
  * are not secrets and go as extra vars.
+ *
+ * With PBS_REQUIRE_HOST_KEY=1, as the phone job sets, the password goes only to the machine that holds
+ * the host key saved as pbs/ssh-host-key: nobody is at a terminal to notice another machine answering.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -57,41 +56,68 @@ const run = async (
   const backupUsername = await configurationApi.get("pbs/backup-username")
   const backupPassword = await configurationApi.get("pbs/backup-password")
   const observabilityHost = await configurationApi.get("k8s/ip")
-  const andrewSshPublicKey = await getAndrewSshPublicKey()
+  const andrewSshPublicKey = onePublicKey(
+    "andrew-mbp/public-key",
+    await configurationApi.get("andrew-mbp/public-key"),
+  )
+  const hostKey =
+    process.env["PBS_REQUIRE_HOST_KEY"] === "1"
+      ? onePublicKey(
+          "pbs/ssh-host-key",
+          await (configurationApi.get as (name: string) => Promise<string>)(
+            "pbs/ssh-host-key",
+          ),
+        )
+      : undefined
   const nut =
     process.env["PBS_ENABLE_NUT"] === "1"
       ? await getNut(configurationApi)
       : undefined
 
-  await runPlaybook(
-    path.join(__dirname, "deploy.yml"),
-    [ip],
-    {
-      ansible_user: username,
-      // The host is reached with its password, never a key.
-      ansible_ssh_common_args:
-        "-o PreferredAuthentications=password -o PubkeyAuthentication=no",
-      // Ansible hands the password to ssh through sshpass and a pipe. Its default
-      // since ansible-core 2.19, ssh's askpass helper, puts the password in a
-      // /dev/shm segment for every ssh command, and a deploy ended by kill -9
-      // leaves that segment until the computer restarts.
-      ansible_ssh_password_mechanism: "sshpass",
-      pbs_backup_username: backupUsername,
-      observability_host: observabilityHost,
-      pbs_nut_enabled: nut !== undefined,
-      ...(nut && {
-        nut_server_host: nut.serverHost,
-        nut_monitor_username: nut.monitorUsername,
-      }),
-    },
-    undefined,
-    {
-      ansible_password: password,
-      pbs_backup_password: backupPassword,
-      andrew_ssh_public_key: andrewSshPublicKey,
-      ...(nut && { nut_monitor_password: nut.monitorPassword }),
-    },
-  )
+  const play = async (pinned?: Record<string, string>): Promise<void> => {
+    await runPlaybook(
+      path.join(__dirname, "deploy.yml"),
+      [ip],
+      {
+        ansible_user: username,
+        // The host is reached with its password, never a key.
+        ansible_ssh_common_args:
+          "-o PreferredAuthentications=password -o PubkeyAuthentication=no",
+        // Ansible hands the password to ssh through sshpass and a pipe. Its default
+        // since ansible-core 2.19, ssh's askpass helper, puts the password in a
+        // /dev/shm segment for every ssh command, and a deploy ended by kill -9
+        // leaves that segment until the computer restarts.
+        ansible_ssh_password_mechanism: "sshpass",
+        ...pinned,
+        // A shared connection ssh keeps open can outlive the phone job, so the pinned login opens none.
+        ...(pinned && {
+          // -F keeps out the ssh settings of the account, which can run programs.
+          ansible_ssh_args:
+            "-F /dev/null -C -o ControlMaster=no -o ControlPath=none",
+        }),
+        pbs_backup_username: backupUsername,
+        observability_host: observabilityHost,
+        pbs_nut_enabled: nut !== undefined,
+        ...(nut && {
+          nut_server_host: nut.serverHost,
+          nut_monitor_username: nut.monitorUsername,
+        }),
+      },
+      undefined,
+      {
+        ansible_password: password,
+        pbs_backup_password: backupPassword,
+        andrew_ssh_public_key: andrewSshPublicKey,
+        ...(nut && { nut_monitor_password: nut.monitorPassword }),
+      },
+    )
+  }
+
+  if (hostKey === undefined) {
+    await play()
+  } else {
+    await withPinnedPasswordLogin(`${username}@${ip}`, hostKey, play)
+  }
 }
 
 export default run

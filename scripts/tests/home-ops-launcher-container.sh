@@ -11,6 +11,8 @@ cat > /usr/bin/git <<'EOF'
 case "$1 $2" in
 'rev-parse --show-toplevel') if [ -e /fixture/git-root ]; then cat /fixture/git-root; else printf '%s\n' /source; fi;;
 'rev-parse HEAD') if [ -e /fixture/git-head ]; then cat /fixture/git-head; else printf '%s\n' 0123456789012345678901234567890123456789; fi;;
+'--no-replace-objects cat-file') cat scripts/bin/home-ops-jobs.json;;
+'--no-replace-objects archive') tar -cf "${4#--output=}" scripts;;
 'status --porcelain') if [ -e /fixture/git-dirty ]; then printf '%s\n' ' M script'; fi;;
 *) exit 1;;
 esac
@@ -19,9 +21,10 @@ cat > "$node" <<'EOF'
 #!/bin/sh
 [ -z "${OP_SERVICE_ACCOUNT_TOKEN+x}" ] || exit 9
 if [ "${1:-}" = --version ]; then if [ -e /fixture/bad-node ]; then echo v26.13.1; else echo v26.15.1; fi; exit 0; fi
+[ "${2:-}" != install ] || exit 0
 [ -S "$SSH_AUTH_SOCK" ] && [ "${OP_VAULT:-}" = home-ops ] && [ "${NX_DAEMON:-}" = false ] || exit 1
 [ "${NX_LOAD_DOT_ENV_FILES:-}" = false ] && [ "${YARN_INJECT_ENVIRONMENT_FILES:-}" = /dev/null ] || exit 1
-printf '%s\n' "$SSH_AGENT_PID" > /fixture/agent-pid
+printf '%s\n' "$SSH_AUTH_SOCK" > /fixture/agent-sock
 printf '%s\n' "$PATH" > /fixture/child-path
 printf '%s\n' invoked > /fixture/child-ran
 EOF
@@ -32,16 +35,17 @@ printf op >> /fixture/op-ran
 case "$*" in *' read '*) printf read >> /fixture/item-reads;; esac
 case "$*" in
 *'vault list'*) cat /fixture/scope;;
-*'op://home-ops/pihole/ip'*) printf '%s\n' 192.0.2.10;;
-*'op://home-ops/pihole-phone-ssh/host-key'*|*'op://home-ops/pihole-phone-ssh/public key'*) cat /fixture/test-key.pub;;
-*'op://home-ops/pihole-phone-ssh/private key'*) cat /fixture/test-key;;
+*'item list --vault vhomeops '*) printf '%s\n' '[{"id":"ipihole","title":"pihole"},{"id":"iphonessh","title":"pihole-phone-ssh"}]';;
+*'op://vhomeops/ipihole/ip'*) printf '%s\n' 192.0.2.10;;
+*'op://vhomeops/iphonessh/host-key'*|*'op://vhomeops/iphonessh/public key'*) cat /fixture/test-key.pub;;
+*'op://vhomeops/iphonessh/private key'*) cat /fixture/test-key;;
 *) exit 1;;
 esac
 EOF
 chmod 755 /usr/bin/git "$node" /opt/homebrew/bin/op
 # HOO-1132: the documented command starts under a one-time approval and under a task approval.
 revision=0123456789012345678901234567890123456789
-printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
+printf '%s\n' '[{"name":"home-ops","id":"vhomeops"},{"name":"agents","id":"vagents"}]' > /fixture/scope
 # What Infinitary 0.8.22 does for a one-time approval (src/core/secrets/recipient.ts): the script runs from a
 # private 0500 copy through its #! interpreter, and each argument naming a file becomes a private 0400 copy.
 one_time() {
@@ -116,10 +120,10 @@ for root_matches in yes no; do
 done
 rm -f /fixture/git-root /fixture/git-head /fixture/git-dirty
 mkdir -p /fixture/reviewed/scripts/bin /fixture/reviewed/scripts/lib
-cp /source/scripts/bin/with-home-ops-secrets /fixture/reviewed/scripts/bin/
+cp /source/scripts/bin/with-home-ops-secrets /source/scripts/bin/home-ops-jobs.json /fixture/reviewed/scripts/bin/
 cp /fixture/untrusted/scripts/lib/home_ops_scope.py /fixture/reviewed/scripts/lib/
 printf '%s\n' /fixture/reviewed > /fixture/git-root
-printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
+printf '%s\n' '[{"name":"home-ops","id":"vhomeops"},{"name":"agents","id":"vagents"}]' > /fixture/scope
 cd /fixture/reviewed
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision 0123456789012345678901234567890123456789 --receipt /fixture/reviewed-receipt
@@ -128,14 +132,14 @@ grep -qx 'STAGE=OK' /fixture/reviewed-receipt
 rm /fixture/git-root /fixture/child-ran /fixture/item-reads
 printf 'Clean pinned worktree: ignored helper code was not imported\n'
 cd /source
-printf '%s\n' '[{"name":"home-ops"},{"name":"agents"}]' > /fixture/scope
+printf '%s\n' '[{"name":"home-ops","id":"vhomeops"},{"name":"agents","id":"vagents"}]' > /fixture/scope
 revision=0123456789012345678901234567890123456789
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/receipt
 [ "$(cat /fixture/child-ran)" = invoked ]
-if kill -0 "$(cat /fixture/agent-pid)" 2>/dev/null; then exit 1; fi
+[ ! -e "$(cat /fixture/agent-sock)" ]
 [ "$(stat -c %a /fixture/receipt)" = 600 ]
-printf 'TARGET=pihole:phone-status\nREVISION=%s\nSTAGE=OK\nEXIT=0\n' "$revision" > /fixture/expected
+printf 'TARGET=pihole:phone-status\nREVISION=%s\nCHANGES=no\nSTAGE=OK\nEXIT=0\n' "$revision" > /fixture/expected
 cmp /fixture/receipt /fixture/expected
 printf "Simulated allowed scope:\n"
 cat /fixture/receipt
@@ -234,7 +238,8 @@ printf 'Refused: a loose link folder or program, and the admin group outside Hom
 env -i HOME=/fixture TMPDIR=/fixture PATH=/fixture/bin:/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable-token-marker \
   scripts/bin/with-home-ops-secrets --revision "$revision" --receipt /fixture/ok-receipt
 [ ! -e /fixture/path-used ]
-[ "$(cat /fixture/child-path)" = "$(dirname "$node"):/usr/bin:/bin" ]
+# The job's stand-ins come first, in its own folder.
+case "$(cat /fixture/child-path)" in "/tmp/hop-job-"*"/bin:$(dirname "$node"):/usr/bin:/bin") :;; *) cat /fixture/child-path; exit 1;; esac
 rm -r /fixture/child-ran /fixture/item-reads /fixture/bin
 printf 'Programs on PATH: never used, and the target search path is fixed\n'
 for scope in '[{"name":"home-ops"},{"name":"agents"},{"name":"extra"}]' '[{"name":"home-ops"}]' '[{"name":"home-ops"},{"name":"home-ops"}]' '[null]' 'null'; do

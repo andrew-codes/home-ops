@@ -57,14 +57,16 @@ timeout 20 gcx api "/api/datasources/proxy/uid/<victorialogs-uid>/select/logsql/
 
 # Diagnosing the cluster with kubectl
 
-Commands that reach the live cluster run from Andrew's MacBook Pro. A crew on firstmate-vm (the Linux guest `resources/firstmate-vm` builds) does not run `kubectl` against the cluster; it reads metrics, logs and alert state with `gcx` as above. Kubernetes object reads have no route from firstmate-vm yet: a crew requests a reviewed job on the isolated home-ops runner once that runner is available, and until then it stops and reports the read.
+Commands that reach the live cluster run from Andrew's MacBook Pro. A crew on firstmate-vm (the Linux guest `resources/firstmate-vm` builds) does not run `kubectl` against the cluster; it reads metrics, logs and alert state with `gcx` as above. Any other Kubernetes object read has no route from firstmate-vm yet: a crew requests a reviewed job on the isolated home-ops runner once that runner is available, and until then it stops and reports the read.
 `~/.kube/config` on firstmate-vm is read-only on purpose: never chmod, edit or replace it. Never read the keyring item that holds the cluster token, and do not look for another credential. If a crew on firstmate-vm needs a cluster read that `gcx` cannot give, stop and report it (resources/firstmate-vm/README.md, "Cluster access and Grafana").
 
 On every computer, give a throwaway cluster (kind, k3d, minikube) its own kubeconfig and pass it to every command until the cluster is deleted: `kind create cluster --kubeconfig <temp file>`, `kubectl --kubeconfig <temp file>` and `kind delete cluster --kubeconfig <temp file>`, or export `KUBECONFIG=<temp file>` in a subshell that runs them all. Without one, kind makes its context current in `~/.kube/config`, and `kind delete cluster` leaves that file with no current context.
 
 When a test replaces kubectl with a stand-in, run it with `KUBECONFIG` set to an empty file, the stand-in called by its full path (a script that calls kubectl through a `KUBECTL` variable takes the stand-in's path from it), and no network, for example in a container started with `--network none` (`unshare -rn` also works on Linux). Without the network block, a test that misses its stand-in falls back to kubectl's default local server, so the block is required. A script written for the captain's terminal is never run by the crew outside that setup.
 
-The rest of this section is for Andrew's MacBook Pro, the only computer where `kubectl` reads the cluster through 1Password.
+The `cluster:status` job of the protected launcher ([scripts/bin/home-ops-jobs.md](scripts/bin/home-ops-jobs.md)) reads pods, warning events and Flux state with the same kubeconfig, through the Home Ops service account, and nothing saves it. A crew requests no live run of it yet: live crew runs wait until the launcher supports firstmate, and then need Andrew's `Allow for this task`.
+
+The rest of this section is for Andrew's MacBook Pro, where `kubectl` reads the cluster through 1Password with a prompt there.
 
 You have read-only Kubernetes access: no Secrets, no writes, no exec.
 The kubeconfig exists only in 1Password at `op://agents/k8s-firstmate-readonly/kubeconfig`.

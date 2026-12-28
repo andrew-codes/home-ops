@@ -9,8 +9,9 @@ A field with a single key, with or without a trailing newline, behaves as it alw
 `configurationApi.get()` still returns the field as one string; each script that deploys keys parses it here, before it writes to any target.
 
 The fields that take a list: `proxmox-ssh-key/public`, `proxmox/ssh-key/public`, `dev/ssh-key/public`, `home-assistant/ssh-key-public`, `firstmate-vm/public` and `windows-dev/public`.
-Each deploy keeps reading the same fields as before, so a host is never authorized from a field it did not use.
-`resources/pbs` is unchanged: it reads one key from `op://Private/andrew-mbp/public key`.
+A host is authorized only from the fields its deploy names.
+`resources/pbs` authorizes one key, from `andrew-mbp/public-key`: it parses the field here and stops on more than one key.
+Its phone job reads the server's host key, `pbs/ssh-host-key`, the same way.
 
 ## What the parser does
 

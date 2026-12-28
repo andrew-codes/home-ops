@@ -1,0 +1,175 @@
+{
+  "pihole:phone-status": {
+    "changes": false,
+    "timeoutSeconds": 60,
+    "target": "pihole:phone-status",
+    "env": {
+      "HOME_OPS_PIHOLE_HOST": "{field:op://home-ops/pihole/ip}",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/pihole/ip",
+        "hostKey": "op://home-ops/pihole-phone-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/pihole-phone-ssh/public key"
+      }
+    },
+    "sshKeys": ["op://home-ops/pihole-phone-ssh/private key?ssh-format=openssh"]
+  },
+  "unifi:probe": {
+    "changes": false,
+    "timeoutSeconds": 300,
+    "target": "unifi:probe",
+    "output": true,
+    "reads": [
+      "op://home-ops/unifi/ip",
+      "op://home-ops/unifi/username",
+      "op://home-ops/unifi/password"
+    ],
+    "env": {
+      "UNIFI_TLS_FINGERPRINT": "{field:op://home-ops/unifi/tls-fingerprint}"
+    }
+  },
+  "unifi:storage-plan": {
+    "changes": false,
+    "timeoutSeconds": 300,
+    "target": "unifi:storage-plan",
+    "output": true,
+    "reads": [
+      "op://home-ops/unifi/ip",
+      "op://home-ops/unifi/username",
+      "op://home-ops/unifi/password"
+    ],
+    "env": {
+      "UNIFI_TLS_FINGERPRINT": "{field:op://home-ops/unifi/tls-fingerprint}"
+    }
+  },
+  "unifi:storage-verify": {
+    "changes": false,
+    "timeoutSeconds": 300,
+    "target": "unifi:storage-verify",
+    "output": true,
+    "reads": [
+      "op://home-ops/unifi/ip",
+      "op://home-ops/unifi/username",
+      "op://home-ops/unifi/password"
+    ],
+    "env": {
+      "UNIFI_TLS_FINGERPRINT": "{field:op://home-ops/unifi/tls-fingerprint}"
+    }
+  },
+  "unifi:ci-probe": {
+    "changes": false,
+    "timeoutSeconds": 300,
+    "target": "unifi:ci-probe",
+    "output": true,
+    "reads": [
+      "op://home-ops/unifi/ip",
+      "op://home-ops/unifi/username",
+      "op://home-ops/unifi/password",
+      "op://home-ops/k8s/ip",
+      "op://home-ops/pve-node-2/host",
+      "op://home-ops/pve-node-2/hostname"
+    ],
+    "env": {
+      "UNIFI_TLS_FINGERPRINT": "{field:op://home-ops/unifi/tls-fingerprint}"
+    }
+  },
+  "unifi:ci-plan": {
+    "changes": false,
+    "timeoutSeconds": 300,
+    "target": "unifi:ci-plan",
+    "output": true,
+    "reads": [
+      "op://home-ops/unifi/ip",
+      "op://home-ops/unifi/username",
+      "op://home-ops/unifi/password",
+      "op://home-ops/k8s/ip",
+      "op://home-ops/pve-node-2/host",
+      "op://home-ops/pve-node-2/hostname"
+    ],
+    "env": {
+      "UNIFI_TLS_FINGERPRINT": "{field:op://home-ops/unifi/tls-fingerprint}"
+    },
+    "input": {
+      "pattern": "(?:\\d{1,3}\\.){3}\\d{1,3}(,(?:\\d{1,3}\\.){3}\\d{1,3}){0,3}",
+      "env": "CI_MACBOOK_IPS"
+    }
+  },
+  "unifi:ci-verify": {
+    "changes": false,
+    "timeoutSeconds": 300,
+    "target": "unifi:ci-verify",
+    "output": true,
+    "reads": [
+      "op://home-ops/unifi/ip",
+      "op://home-ops/unifi/username",
+      "op://home-ops/unifi/password",
+      "op://home-ops/k8s/ip",
+      "op://home-ops/pve-node-2/host",
+      "op://home-ops/pve-node-2/hostname"
+    ],
+    "env": {
+      "UNIFI_TLS_FINGERPRINT": "{field:op://home-ops/unifi/tls-fingerprint}"
+    },
+    "input": {
+      "pattern": "(?:\\d{1,3}\\.){3}\\d{1,3}(,(?:\\d{1,3}\\.){3}\\d{1,3}){0,3}",
+      "env": "CI_MACBOOK_IPS"
+    }
+  },
+  "stream-token:check": {
+    "changes": false,
+    "timeoutSeconds": 120,
+    "command": ["bash", "scripts/bin/with-stream-token.sh", "--check"],
+    "reads": [
+      "op://home-ops/cloudflare/stream-api-token",
+      "op://home-ops/cloudflare/account-id"
+    ],
+    "output": true
+  },
+  "cluster:status": {
+    "changes": false,
+    "timeoutSeconds": 300,
+    "command": ["bash", "scripts/bin/home-ops-cluster-status.sh"],
+    "tools": ["kubectl"],
+    "reads": ["op://agents/k8s-firstmate-readonly/kubeconfig"],
+    "output": true
+  },
+  "pbs:deploy": {
+    "changes": true,
+    "timeoutSeconds": 1800,
+    "target": "pbs:deploy",
+    "tools": ["ansible-galaxy", "ansible-playbook", "sshpass"],
+    "reads": [
+      "op://home-ops/pbs/ip",
+      "op://home-ops/pbs/username",
+      "op://home-ops/pbs/password",
+      "op://home-ops/pbs/backup-username",
+      "op://home-ops/pbs/backup-password",
+      "op://home-ops/k8s/ip",
+      "op://home-ops/andrew-mbp/public-key",
+      "op://home-ops/pbs/ssh-host-key"
+    ],
+    "inputReads": {
+      "1": [
+        "op://home-ops/truenas/ip",
+        "op://home-ops/nut/monitor-username",
+        "op://home-ops/nut/monitor-password"
+      ]
+    },
+    "publicKeys": [
+      "op://home-ops/andrew-mbp/public-key",
+      "op://home-ops/pbs/ssh-host-key"
+    ],
+    "env": {
+      "PBS_REQUIRE_HOST_KEY": "1"
+    },
+    "input": {
+      "pattern": "[01]",
+      "env": "PBS_ENABLE_NUT"
+    }
+  }
+}

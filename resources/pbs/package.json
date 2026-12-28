@@ -2,6 +2,7 @@
   "name": "@ha/pbs",
   "devDependencies": {
     "@ha/ansible": "workspace:^0.0.1",
+    "@ha/configuration-1password": "workspace:^0.0.1",
     "@ha/configuration-api": "workspace:^0.0.1",
     "@ha/configuration-workspace": "workspace:^0.0.1",
     "@ha/configure-jest": "workspace:^0.0.1",

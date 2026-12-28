@@ -4800,6 +4800,7 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./resources/pbs/",\
         "packageDependencies": [\
           ["@ha/ansible", "workspace:packages/ansible"],\
+          ["@ha/configuration-1password", "workspace:packages/configuration-1password"],\
           ["@ha/configuration-api", "workspace:packages/configuration-api"],\
           ["@ha/configuration-workspace", "workspace:packages/configuration-workspace"],\
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\

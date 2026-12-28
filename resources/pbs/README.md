@@ -42,34 +42,36 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 OP_VAULT=<vault-name> yarn nx run pbs:deploy
 ```
 
-[`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/password`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password) and runs `ansible-playbook` with them through `runPlaybook` ([`packages/ansible`](../../packages/ansible)). The passwords, and Andrew's key below, go to `ansible-playbook` in its environment, never on its command line or in a file; the other values go as extra vars. The backup user's password goes to the host in a pipelined task, and the NUT monitor password in `upsmon.conf`, which the `secret_file` module ([`packages/ansible/library`](../../packages/ansible/library)) writes, also pipelined. Ansible writes no temporary copy of either on the deploying computer, which a killed deploy would leave behind.
+It is also the `pbs:deploy` job of [`scripts/bin/with-home-ops-secrets`](../../scripts/bin/with-home-ops-secrets), which runs it from a phone with no 1Password prompt ([its jobs](../../scripts/bin/home-ops-jobs.md)). The job takes `--input 0` or `--input 1` for `PBS_ENABLE_NUT`, and has to be told: a deploy without NUT removes the UPS monitoring a deploy with it set up. Before the first run of the job, save [Andrew's public key](#andrews-ssh-key) and `pbs/ssh-host-key` in the `home-ops` vault. The job sets `PBS_REQUIRE_HOST_KEY=1`, so the login password goes only to the machine holding that host key, as for [`deploy-qdevice`](#third-vote-of-the-proxmox-cluster). It reads no ssh or Ansible settings of the account and opens no shared SSH connection, so none stays open after the job.
+
+[`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/password`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password) and runs `ansible-playbook` with them through `runPlaybook` ([`packages/ansible`](../../packages/ansible)). The passwords, and Andrew's public key, go to `ansible-playbook` in its environment, never on its command line or in a file; the other values go as extra vars. The backup user's password goes to the host in a pipelined task, and the NUT monitor password in `upsmon.conf`, which the `secret_file` module ([`packages/ansible/library`](../../packages/ansible/library)) writes, also pipelined. Ansible writes no temporary copy of either on the deploying computer, which a killed deploy would leave behind.
 
 `deploy.ts` sets `ansible_ssh_common_args` to `-o PreferredAuthentications=password -o PubkeyAuthentication=no`, so SSH logs in with the password only. Without it, SSH offers every key in the SSH agent first (for example the 1Password agent), and a fresh host disconnects with "Too many authentication failures" before the password is tried. The agent in `SSH_AUTH_SOCK` no longer matters.
 
 `deploy.ts` also sets `ansible_ssh_password_mechanism: sshpass`, so Ansible hands the login password to `ssh` through `sshpass` and a pipe. Its default since ansible-core 2.19, ssh's askpass helper, keeps the password in a `/dev/shm` segment for each `ssh` command, and a deploy ended by `kill -9` leaves that segment until the computer restarts.
 
-### Andrew's SSH key is a special case
+### Andrew's SSH key
 
-`pbs/*` above all come from `OP_VAULT`, the shared infra-secrets vault every other `configurationApi.get()` call in this repo reads from. Andrew's own SSH key is different: it is a personal credential that lives in the **`Private`** 1Password vault as the `andrew-mbp` item, independent of whatever `OP_VAULT` is set to. [`scripts/deploy.ts`](scripts/deploy.ts) reads it directly with `op read "op://Private/andrew-mbp/public key"` rather than through `configurationApi`, and installs it as an `authorized_key` for the account the playbook connects as.
+The deploy installs Andrew's public key as an `authorized_key` for the account the playbook connects as. [`scripts/deploy.ts`](scripts/deploy.ts) reads it as `andrew-mbp/public-key` from `OP_VAULT` like every other value, so it never needs the `Private` vault. Save the public key line in the `public-key` field of an `andrew-mbp` item there. The deploy stops before the play unless the field is one public key line.
 
 ### Configuration
 
-| Secret                               | 1Password location          | Needed when                     |
-| ------------------------------------ | --------------------------- | ------------------------------- |
-| `pbs/ip`                             | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/username`                       | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/password`                       | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/backup-username`                | infra vault (`OP_VAULT`)    | always                          |
-| `pbs/backup-password`                | infra vault (`OP_VAULT`)    | always                          |
-| `k8s/ip`                             | infra vault (`OP_VAULT`)    | always (the observability node) |
-| `pbs/ssh-host-key`                   | infra vault (`OP_VAULT`)    | only for `deploy-qdevice`       |
-| `pve-next/host`, `pve-node-2/host`   | infra vault (`OP_VAULT`)    | only for `deploy-qdevice`       |
-| `op://Private/andrew-mbp/public key` | `Private` vault, fixed item | always                          |
-| `truenas/ip`                         | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
-| `nut/monitor-username`               | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
-| `nut/monitor-password`               | infra vault (`OP_VAULT`)    | only with `PBS_ENABLE_NUT=1`    |
+| Secret                             | 1Password location       | Needed when                     |
+| ---------------------------------- | ------------------------ | ------------------------------- |
+| `pbs/ip`                           | infra vault (`OP_VAULT`) | always                          |
+| `pbs/username`                     | infra vault (`OP_VAULT`) | always                          |
+| `pbs/password`                     | infra vault (`OP_VAULT`) | always                          |
+| `pbs/backup-username`              | infra vault (`OP_VAULT`) | always                          |
+| `pbs/backup-password`              | infra vault (`OP_VAULT`) | always                          |
+| `k8s/ip`                           | infra vault (`OP_VAULT`) | always (the observability node) |
+| `pbs/ssh-host-key`                 | infra vault (`OP_VAULT`) | `deploy-qdevice`, the phone job |
+| `pve-next/host`, `pve-node-2/host` | infra vault (`OP_VAULT`) | only for `deploy-qdevice`       |
+| `andrew-mbp/public-key`            | infra vault (`OP_VAULT`) | always                          |
+| `truenas/ip`                       | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`    |
+| `nut/monitor-username`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`    |
+| `nut/monitor-password`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`    |
 
-A default deploy needs no new 1Password field. Save `pbs/ssh-host-key` before the first `deploy-qdevice`: run `cat /etc/ssh/ssh_host_ed25519_key.pub` at the VM's console and save that line.
+A default deploy needs `andrew-mbp/public-key` saved in `OP_VAULT` (see above). Save `pbs/ssh-host-key` before the first `deploy-qdevice` or phone deploy: run `cat /etc/ssh/ssh_host_ed25519_key.pub` at the VM's console and save that line.
 
 `pbs/backup-username` and `pbs/backup-password` are the credentials the PBS-side backup user is created with and the ones any client (`pve`, or a manual `proxmox-backup-client`) authenticates as against the `main` datastore. The play creates the user only when it is missing, and never changes the password of an existing one.
 
@@ -257,9 +259,9 @@ Every task either checks existing state before changing it (hostname, apt source
 
 ## What was verified, and what was not
 
-The 1Password field name (`public key`, not `public-key`) and vault (`Private`) for the `andrew-mbp` SSH key item were confirmed with `op item get andrew-mbp` and a live `op read`, not assumed. The official PBS installation docs URL was fetched and confirmed live.
+The official PBS installation docs URL was fetched and confirmed live.
 
-**This playbook has never been run against the real host.** Verification here is `ansible-playbook --syntax-check`, the unit tests for the health script and the alert rules, `eslint` and `prettier` against the changed files, and a read-only look at the host: it runs PBS 4 on Debian trixie, has a local `main` datastore with jobs and an ACL already in place, no NFS mount, no enterprise source and no NUT. The storage tasks were also run against a stand-in `proxmox-backup-manager` that returns that state. They made no change, and they made the five expected changes against an empty one. A real run is a manually supervised action after PR review.
+**This playbook has never been run against the real host.** Verification here is `ansible-playbook --syntax-check`, the unit tests for the health script and the alert rules, `eslint` and `prettier` against the changed files, and a read-only look at the host: it runs PBS 4 on Debian trixie, has a local `main` datastore with jobs and an ACL already in place, no NFS mount, no enterprise source and no NUT. The storage tasks were also run against a stand-in `proxmox-backup-manager` that returns that state. They made no change, and they made the five expected changes against an empty one. A real run follows PR review: by hand, watched at a terminal, or as the [phone job](../../scripts/bin/home-ops-jobs.md), which the owner approves and reads by its receipt.
 
 ## Nx targets
 
