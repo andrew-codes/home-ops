@@ -1714,7 +1714,10 @@ describe("the DNS records play", () => {
 
     const reasons = Object.fromEntries(
       [
-        ...run.output.matchAll(/^fatal: \[host-(\d+)\]: FAILED! => (.*)$/gm),
+        // a failed assert has its result on several lines
+        ...run.output.matchAll(
+          /^fatal: \[host-(\d+)\]: FAILED! => (\{.+\}|\{\n[^]*?\n\})$/gm,
+        ),
       ].map(([, n, result]) => [n, JSON.parse(result).msg as string]),
     )
     // Ansible's own count for each host, so a host it never finished has none
