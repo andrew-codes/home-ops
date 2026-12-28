@@ -103,6 +103,9 @@ revision. For an Nx target, Yarn installs the packages there from the committed 
 or build scripts. The checkout needs no install of its own, and nothing in it reaches the job, during
 the run or left from before. What a job writes in its copy is deleted with it.
 
+The worktree still has to be clean. On Linux a `yarn install` in it swaps packages in the committed cache, so
+start a job from a worktree without one, or restore `.yarn/cache` first.
+
 The committed cache holds macOS on Apple silicon. On Linux the launcher takes the packages only a Mac
 installs out of the copy's cache and puts in the Linux x64 ones from [`.yarn/linux-x64`](../../.yarn/linux-x64).
 Yarn needs all of them, also those no job loads. A change that moves one of these packages to another version

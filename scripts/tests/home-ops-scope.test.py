@@ -1,3 +1,4 @@
+import fnmatch
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -10,7 +11,7 @@ import string
 import subprocess
 import sys
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import unittest
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -282,11 +283,13 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(recorded, {name: hashlib.sha512((folder / name).read_bytes()).hexdigest()
                                     for name in archives})
         # What the launcher takes out of the cache on Linux is what only a Mac fetches.
-        cache = ROOT / ".yarn/cache"
-        removed = {path.name for pattern in module.MAC_PACKAGES for path in cache.glob(pattern)}
+        # The committed names, which a `yarn install` on Linux takes out of the folder.
+        cache = [PurePosixPath(name).name for name in subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z", ".yarn/cache/*.zip"],
+            capture_output=True, text=True, check=True).stdout.split("\0") if name]
+        removed = {name for name in cache if any(fnmatch.fnmatch(name, pattern) for pattern in module.MAC_PACKAGES)}
         self.assertTrue(removed)
-        self.assertEqual(removed, {path.name for path in cache.glob("*.zip")
-                                   if any(path.name.startswith(slug) for slug in darwin)})
+        self.assertEqual(removed, {name for name in cache if any(name.startswith(slug) for slug in darwin)})
 
 
 if __name__ == "__main__":
