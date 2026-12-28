@@ -9,7 +9,9 @@ import json
 import os
 from pathlib import Path
 import random
+import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -72,25 +74,32 @@ class Installing(unittest.TestCase):
                 second = install(folder)
                 self.assertEqual((second.returncode, second.stdout.split()[-1], load(folder)), (0, 'PRESENT', stored))
 
-    def script(self, system, name, account):
-        values = set_up.assignments(system, {'account': account, 'line': LINE, 'marker': MARKER})
+    def script(self, system, name, account, line=LINE):
+        values = set_up.assignments(system, {'account': account, 'line': line, 'marker': MARKER})
         return values + (ROOT / 'scripts/bin/firstmate-keys' / name).read_text()
 
-    def test_on_linux_and_macos(self):
+    def unix(self, folder, line=LINE, **options):
         account = subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(['sh', '-s'], input=self.script('unix', 'authorize.sh', account, line),
+                              env={**os.environ, 'HOME': str(folder)}, capture_output=True, text=True, **options)
 
+    def windows(self, folder, env=(), **options):
+        # The command line the set-up command sends, with the script on standard input.
+        return subprocess.run(
+            [shutil.which('pwsh'), *set_up.POWERSHELL[1:]],
+            input=self.script('windows', 'authorize.ps1', 'ciadmin'), capture_output=True, text=True, **options,
+            env={**os.environ, **dict(env), 'ProgramData': str(folder / 'ProgramData'),
+                 'PUBLIC': str(folder / 'Users/Public')})
+
+    def test_on_linux_and_macos(self):
         def save(folder, text):
             (folder / '.ssh').mkdir()
             (folder / '.ssh/authorized_keys').write_text(text)
 
-        self.check(lambda folder: subprocess.run(['sh', '-s'], input=self.script('unix', 'authorize.sh', account),
-                                                 env={**os.environ, 'HOME': str(folder)}, capture_output=True,
-                                                 text=True),
-                   save, lambda folder: (folder / '.ssh/authorized_keys').read_text())
+        self.check(self.unix, save, lambda folder: (folder / '.ssh/authorized_keys').read_text())
 
     def test_on_windows_scripts(self):
-        pwsh = shutil.which('pwsh')
-        self.assertIsNotNone(pwsh, 'PowerShell is needed for the Windows script')
+        self.assertIsNotNone(shutil.which('pwsh'), 'PowerShell is needed for the Windows script')
 
         def save(folder, text):
             (folder / 'Users/Public').mkdir(parents=True)
@@ -98,31 +107,78 @@ class Installing(unittest.TestCase):
             (folder / 'ProgramData/ssh/sshd_config').write_text('Match Group administrators\n')
             (folder / 'ProgramData/ssh/administrators_authorized_keys').write_text(text)
 
-        def install(folder):
-            # The command line the set-up command sends, with the script on standard input.
-            return subprocess.run(
-                [pwsh, *set_up.POWERSHELL[1:]],
-                input=self.script('windows', 'authorize.ps1', 'ciadmin'), capture_output=True, text=True,
-                env={**os.environ, 'ProgramData': str(folder / 'ProgramData'), 'PUBLIC': str(folder / 'Users/Public')})
-
-        self.check(install, save,
+        self.check(self.windows, save,
                    lambda folder: (folder / 'ProgramData/ssh/administrators_authorized_keys').read_text())
 
-    def test_through_truenas_middleware(self):
-        def save(folder, text):
-            (folder / 'bin').mkdir()
-            shutil.copy(TESTS / 'firstmate-keys/midclt.py', folder / 'bin/midclt')
-            (folder / 'bin/midclt').chmod(0o755)
-            (folder / '.ssh').mkdir()
-            (folder / '.ssh/authorized_keys').write_text(text)
-            (folder / 'midclt.json').write_text(json.dumps(
-                {'users': [{'id': 70, 'username': 'admin', 'home': str(folder), 'sshpubkey': text}]}))
+    # Intent: "keep old logins", also when the disk fills or a write fails halfway.
+    def test_a_write_that_fails_keeps_every_login(self):
+        # Long enough that no other file either shell writes reaches the limit.
+        old = f'{KEY}PlainOperator {"a" * 200000}\nrestrict,from="10.0.0.4" {KEY}OldKey {MARKER}\n{KEY}Last phone\n'
 
-        self.check(lambda folder: subprocess.run(
+        def limited():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (100000, 100000))
+
+        for system, file, install in (
+                ('unix', '.ssh/authorized_keys', self.unix),
+                ('windows', 'ProgramData/ssh/administrators_authorized_keys', lambda folder, **options: self.windows(
+                    # .NET maps its code through a file larger than the limit unless this is off.
+                    folder, env={'DOTNET_EnableWriteXorExecute': '0'}, **options))):
+            with self.subTest(system=system), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / file
+                path.parent.mkdir(parents=True)
+                path.write_text(old)
+                if system == 'windows':
+                    (path.parent / 'sshd_config').write_text('Match Group administrators\n')
+                done = install(Path(folder), preexec_fn=limited)
+                self.assertNotEqual(done.returncode, 0, done.stdout)
+                self.assertEqual(path.read_text(), old)
+                self.assertEqual(sorted(entry.name for entry in path.parent.iterdir() if 'firstmate' in entry.name), [])
+
+    # Intent: a system that refuses is left out, so the accounts already written get back what they had.
+    def test_a_written_account_can_be_put_back(self):
+        stale = f'restrict,from="10.0.0.4" {KEY}OldKey {MARKER}'
+        for before in ([f'{KEY}PlainOperator andrew@mbp'], [f'{KEY}PlainOperator andrew@mbp', stale]):
+            with self.subTest(before=before), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / '.ssh/authorized_keys'
+                path.parent.mkdir()
+                path.write_text('\n'.join(before) + '\n')
+                done = self.unix(Path(folder))
+                was = [line[4:] for line in done.stdout.splitlines() if line.startswith('WAS ')]
+                self.assertEqual(was, before[1:])
+                self.assertEqual(self.unix(Path(folder), line=was[-1] if was else '').returncode, 0)
+                self.assertEqual(path.read_text(), '\n'.join(before) + '\n')
+
+    # Intent: the same, for TrueNAS, whose middleware can store something other than what it was given.
+    def test_truenas_gets_its_keys_back_after_a_bad_update(self):
+        before = f'{KEY}PlainOperator andrew@mbp\n{KEY}Last phone\n'
+        for drops, status, kept in (('once', 1, True), ('always', 4, False)):
+            with self.subTest(drops=drops), tempfile.TemporaryDirectory() as folder:
+                folder = Path(folder)
+                self.truenas_save(folder, before)
+                (folder / f'drop-{drops}').touch()
+                self.assertEqual(self.truenas(folder).returncode, status)
+                user, = json.loads((folder / 'midclt.json').read_text())['users']
+                self.assertEqual(user['sshpubkey'] == before, kept)
+
+    def truenas_save(self, folder, text):
+        (folder / 'bin').mkdir()
+        shutil.copy(TESTS / 'firstmate-keys/midclt.py', folder / 'bin/midclt')
+        (folder / 'bin/midclt').chmod(0o755)
+        (folder / '.ssh').mkdir()
+        (folder / '.ssh/authorized_keys').write_text(text)
+        (folder / 'midclt.json').write_text(json.dumps(
+            {'users': [{'id': 70, 'username': 'admin', 'home': str(folder), 'sshpubkey': text}]}))
+
+    def truenas(self, folder):
+        return subprocess.run(
             [sys.executable, '-'], input=self.script('truenas', 'authorize-truenas.py', 'admin'), capture_output=True,
             text=True, env={**os.environ, 'MIDCLT_FOLDER': str(folder),
-                            'PATH': f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}"}),
-            save, lambda folder: (folder / '.ssh/authorized_keys').read_text())
+                            'PATH': f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+
+    def test_through_truenas_middleware(self):
+        self.check(self.truenas, self.truenas_save,
+                   lambda folder: (folder / '.ssh/authorized_keys').read_text())
 
 
 class RemovingTheCrewBlock(unittest.TestCase):

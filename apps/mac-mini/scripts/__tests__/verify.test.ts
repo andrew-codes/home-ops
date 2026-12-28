@@ -8,7 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
+import { tmpdir, userInfo } from "node:os"
 import path from "node:path"
 import {
   crewToolsEnvironment,
@@ -233,6 +233,54 @@ suite("verify.yml", () => {
     it("fails when the Mac holds a key outside the expected list", () => {
       const { lines } = verify(withKeys(oldKey, addedKey), [oldKey])
       expect(failing(lines)).toEqual([keyItem])
+    })
+
+    // Intent: "keep the new keys through Mac mini deploys": the line keeps its limits on disk.
+    it("passes the file the SSH tasks write, firstmate's line and its limits kept", () => {
+      const line = `restrict,from="10.2.0.70" ${addedKey} home-ops-firstmate:mac-mini`
+      const home = mkdtempSync(path.join(tmpdir(), "mac-mini-home-"))
+      try {
+        const play = path.join(home, "ssh-play.yml")
+        const tasks = path.join(playbook, "..", "tasks", "ssh.yml")
+        writeFileSync(
+          play,
+          JSON.stringify([
+            {
+              hosts: "localhost",
+              gather_facts: false,
+              tasks: [{ "ansible.builtin.include_tasks": tasks }],
+            },
+          ]),
+        )
+        // The task after the file turns passwords off as root, which only a Mac allows here.
+        spawnSync("ansible-playbook", [
+          "--connection",
+          "local",
+          "--inventory",
+          "localhost,",
+          "--extra-vars",
+          JSON.stringify({
+            admin_home: home,
+            admin_username: userInfo().username,
+            admin_ssh_public_keys: [oldKey, line],
+            sshd_dropin: path.join(home, "sshd-dropin"),
+          }),
+          play,
+        ])
+        const written = readFileSync(
+          path.join(home, ".ssh", "authorized_keys"),
+          "utf8",
+        )
+
+        expect(written).toBe(`${oldKey}\n${line}\n`)
+        const { lines } = verify(
+          { ...readings, authorized_keys: { out: written } },
+          [oldKey, line],
+        )
+        expect(failing(lines)).toEqual([])
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
     })
   })
 

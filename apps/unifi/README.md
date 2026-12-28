@@ -158,14 +158,14 @@ A zone added later gets its two blocks the next time `ci-apply` runs, and `ci-ve
 
 Once [`set-up-firstmate-keys`](../../scripts/bin/home-ops-jobs.md#firstmates-own-keys) has run, the rules also admit firstmate: give `CI_MACBOOK_IPS` both addresses, separated by a comma (the MacBook Pro's, then `firstmate-vm/ip`), or `ci-apply` takes firstmate out again.
 
-Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`. Reserve that address on the router first: the SSH and API allows match it exactly. Run the lines one at a time, in the home-ops checkout, and stop at the first one that fails.
+Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`, the first where it holds two. Reserve that address on the router first: the SSH and API allows match it exactly. Run the lines one at a time, in the home-ops checkout, and stop at the first one that fails.
 
 Set `CI_MACBOOK_IPS` to the address you reserved on the router for this Mac. `networksetup -listallhardwareports` lists the Mac's devices and `ipconfig getifaddr <device>` prints a device's address. If none shows the reserved address, stop here. Do not take it from the default route: with Tailscale up that is a tunnel with no address. A wrong address opens SSH and the Kubernetes API to that address instead, and `ci-verify` run with the same value still passes.
 
 ```bash
 yarn install --immutable               # after cloning, and again after a pull that changes dependencies
 export OP_VAULT='<vault>'
-export CI_MACBOOK_IPS='<address on the router network>'
+export CI_MACBOOK_IPS='<MacBook Pro address>,<firstmate-vm/ip>'  # the MacBook Pro's alone before set-up-firstmate-keys has run
 yarn nx run unifi:ci-probe             # first run: shows the router's fingerprint, sends no login
 export UNIFI_TLS_FINGERPRINT='<fingerprint read on the router>'
 yarn nx run unifi:ci-probe             # read-only: the field names, whether the VLAN is free, the node's port

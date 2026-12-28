@@ -146,7 +146,10 @@ describe("deploy", () => {
 
   // Intent: standing direction d-bazooo, "it sends a signing request first (ssh-keygen -Y sign with that
   // key's public half), so 1Password shows its approval prompt at once".
-  it("asks the agent for a signature by Andrew's key before the sign-in", async () => {
+  const withSigningAgent = async (
+    answer: number,
+    run: (key: string, log: string) => Promise<void>,
+  ) => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "pbs-agent-"))
     const socket = path.join(folder, "agent")
     const before = { ...process.env }
@@ -166,12 +169,23 @@ describe("deploy", () => {
       const real = execFileSync("sh", ["-c", "command -v ssh-keygen"], {
         encoding: "utf8",
       }).trim()
+      // As 1Password answers a request that nobody approves, when `answer` is not 0.
       fs.writeFileSync(
         path.join(folder, "ssh-keygen"),
-        `#!/bin/sh\necho "$*" >> '${log}'\nexec ${real} "$@"\n`,
+        `#!/bin/sh\necho "$*" >> '${log}'\n[ ${answer} -eq 0 ] || exit ${answer}\nexec ${real} "$@"\n`,
         { mode: 0o755 },
       )
       process.env.PATH = `${folder}${path.delimiter}${process.env.PATH}`
+      await run(key, log)
+    } finally {
+      process.env = before
+      process.kill(Number(pid))
+      fs.rmSync(folder, { recursive: true, force: true })
+    }
+  }
+
+  it("asks the agent for a signature by Andrew's key before the sign-in", async () => {
+    await withSigningAgent(0, async (key, log) => {
       let signedBeforeSignIn = ""
       ;(withSshPublicKeyIdentities as jest.Mock).mockImplementationOnce(
         async (_keys, _methods, use) =>
@@ -184,11 +198,24 @@ describe("deploy", () => {
       await deploy(withField("andrew-mbp/public-key", key))
 
       expect(signedBeforeSignIn).toMatch(/^-Y sign -f \S+ -n home-ops$/m)
-    } finally {
-      process.env = before
-      process.kill(Number(pid))
-      fs.rmSync(folder, { recursive: true, force: true })
-    }
+    })
+  })
+
+  // Intent: the same direction; a sign-in that nobody approved would only time out.
+  it("stops before any sign-in when the signing request is not approved", async () => {
+    await withSigningAgent(1, async (key) => {
+      const signIn = jest.fn(async () => ({ found: true, ansibleVars: {} }))
+      ;(withSshPublicKeyIdentities as jest.Mock).mockImplementationOnce(
+        async (_keys, _methods, use) => use(signIn),
+      )
+
+      await expect(
+        deploy(withField("andrew-mbp/public-key", key)),
+      ).rejects.toThrow("signing request was not approved")
+
+      expect(signIn).not.toHaveBeenCalled()
+      expect(runPlaybook).not.toHaveBeenCalled()
+    })
   })
 
   it("stops before the play when no key is accepted", async () => {

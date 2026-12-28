@@ -6,6 +6,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
+  configuredFor,
   parseSshPublicKeys,
   probeSshLogin,
   withSshPublicKeyIdentities,
@@ -77,13 +78,8 @@ const requestSigning = async (
   destination: string,
   publicKey: string,
 ): Promise<void> => {
-  const configuration = await output("ssh", ["-G", destination], process.env)
-  const named = /^identityagent (.*)$/m.exec(configuration ?? "")?.[1]
-  const agent =
-    named === undefined || named === "SSH_AUTH_SOCK"
-      ? process.env["SSH_AUTH_SOCK"]
-      : named.replace(/^~(?=\/)/, process.env["HOME"] ?? "~")
-  if (!agent || agent === "none") {
+  const { agent } = await configuredFor("ssh", destination)
+  if (!agent) {
     return
   }
   const env = { ...process.env, SSH_AUTH_SOCK: agent }
@@ -95,12 +91,17 @@ const requestSigning = async (
   try {
     const file = path.join(folder, "key.pub")
     await writeFile(file, `${publicKey}\n`, { mode: 0o600 })
-    await output(
+    const signature = await output(
       "ssh-keygen",
       ["-Y", "sign", "-f", file, "-n", "home-ops"],
       env,
       "home-ops pbs deploy\n",
     )
+    if (signature === undefined) {
+      throw new Error(
+        "The signing request was not approved, so nothing signs in. Approve it in 1Password and run the deploy again.",
+      )
+    }
   } finally {
     await rm(folder, { recursive: true, force: true })
   }

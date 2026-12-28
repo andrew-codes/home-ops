@@ -994,9 +994,10 @@ const firstmateKeyLine = async (
     if (/isn't an item/.test(String(error))) return undefined
     throw error
   }
-  const [type, data] = key.trim().split(/\s+/)
-  if (type !== "ssh-ed25519" || !/^[A-Za-z0-9+/]+={0,3}$/.test(data ?? "")) {
-    throw new SshPublicKeyError(`${name} holds no ed25519 public key.`)
+  const keys = parseSshPublicKeys(name, key)
+  const [type, data] = keys[0]!.split(" ")
+  if (keys.length !== 1 || type !== "ssh-ed25519") {
+    throw new SshPublicKeyError(name, undefined, "holds no one ed25519 key")
   }
   const source = (await get("firstmate-vm/ip")).trim()
   if (!isIPv4(source)) {
@@ -1007,6 +1008,7 @@ const firstmateKeyLine = async (
 
 export {
   firstmateKeyLine,
+  configuredFor,
   directSshConfiguration,
   existingHostKeyArgs,
   jobLogin,

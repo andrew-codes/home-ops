@@ -77,6 +77,10 @@ describePlay("deploy.yml", () => {
 
     expect(first.output).toContain("failed=0")
     expect(fs.readFileSync(file, "utf8")).toBe(`${operator}\r\n${line}\r\n`)
+    // The snapshot is taken of the powered-off disk, so the line has to be there before the shutdown.
+    expect(
+      fs.readFileSync(path.join(guest.root, "keys-at-shutdown"), "utf8"),
+    ).toBe(`${operator}\r\n${line}\r\n`)
 
     const second = run()
 

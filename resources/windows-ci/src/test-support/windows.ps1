@@ -131,7 +131,11 @@ function Get-CimInstance { [CmdletBinding()] param($ClassName, $Filter)
   if ($null -ne $status) { [pscustomobject]@{ LicenseStatus = $status } } }
 # Asking Windows to activate moves it to the status the test gives, if any.
 function cscript.exe { $s = Read-State; if ($null -ne $s.licenseAfterActivation) { $s.license = $s.licenseAfterActivation; Write-State $s }; Log 'slmgr /ato' }
-function shutdown.exe { Log "shutdown $($args -join ' ')"; $global:LASTEXITCODE = 0 }
+# Keeps administrators' keys as they are when Windows shuts down: that disk is what the snapshot holds.
+function shutdown.exe {
+  $keys = Join-Path $env:ProgramData 'ssh/administrators_authorized_keys'
+  if (Test-Path -LiteralPath $keys) { [IO.File]::Copy($keys, (Join-Path $Stub 'keys-at-shutdown'), $true) }
+  Log "shutdown $($args -join ' ')"; $global:LASTEXITCODE = 0 }
 
 # A scheduled task, which runs at once on this computer. The password is only asked for.
 $env:COMPUTERNAME = 'WINDOWS-CI'

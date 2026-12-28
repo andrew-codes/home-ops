@@ -37,7 +37,8 @@ SIGNING_SCOPE = 'Infinitary Mac mini crew signing v1'
 CREW_KEY = '.ssh/infinitary_crew_signing_ed25519'
 CREW_BEGIN = '# home-ops begin: Infinitary crew commit signing'
 CREW_END = '# home-ops end: Infinitary crew commit signing'
-WORK_FOLDER = 'Library/Application Support/infinitary/work'
+# Git signs with the crew key in repositories under these folders, so a crew works from one of them.
+SIGNING_ROOTS = ('Library/Application Support/infinitary', '.config/infinitary')
 
 # Each entry: where the address and accounts come from, and how the machine is reached.
 #   route     ssh: straight to it. qm / pct: through the guest agent or container of a Proxmox node.
@@ -55,7 +56,7 @@ MACHINES = (
     {'name': 'mac-mini', 'label': 'Mac mini', 'route': 'ssh', 'system': 'unix',
      'accounts': ['{mac-mini/username}'], 'address': '{mac-mini/ip}'},
     {'name': 'k8s-main', 'label': 'k8s-main', 'route': 'qm', 'system': 'unix', 'accounts': ['root', 'ubuntu'],
-     'vmid': 'from-address', 'address': '{k8s/ip}'},
+     'vmid': 'from-address', 'prefix': '1', 'address': '{k8s/ip}'},
     {'name': 'tailscale', 'label': 'Tailscale exit node', 'route': 'pct', 'system': 'unix', 'accounts': ['root'],
      'vmid': 'from-address', 'address': '{tailscale/ip}'},
     {'name': 'truenas', 'label': 'TrueNAS', 'route': 'ssh', 'system': 'truenas',
@@ -213,6 +214,10 @@ class Ssh:
                     keys.add(key_data(line))
         return keys - revoked
 
+    def readable(self, line):
+        """Whether OpenSSH reads the line as a public key."""
+        return run(['ssh-keygen', '-l', '-f', str(self.temporary(f'{line}\n'))]).returncode == 0
+
     def temporary(self, text):
         self.count += 1
         path = self.folder / f'file-{self.count}'
@@ -249,7 +254,8 @@ class Ssh:
         return ['ssh', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
                 # ssh reads an -o value as a config line, which splits at spaces unless quoted.
                 '-o', f'UserKnownHostsFile="{pin}"', '-o', 'HostKeyAlgorithms=ssh-ed25519',
-                '-o', 'UpdateHostKeys=no', '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
+                # Either of these would trust a host key beside the pinned one.
+                '-o', 'KnownHostsCommand=none', '-o', 'VerifyHostKeyDNS=no', '-o', 'UpdateHostKeys=no', '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
                 '-o', 'ForwardAgent=no', '-o', 'ConnectTimeout=10']
 
     def connect(self, login, address, host_key, password=None):
@@ -328,7 +334,7 @@ SCRIPT = {'unix': 'authorize.sh', 'windows': 'authorize.ps1', 'truenas': 'author
 
 def assignments(system, values):
     for value in values.values():
-        if not re.fullmatch(r'[A-Za-z0-9 ._+/=:,"@-]+', value):
+        if not re.fullmatch(r'[A-Za-z0-9 ._+/=:,"@-]*', value):
             raise Failed('an account name or key holds a character no script is given')
     shape = "${} = '{}'\n" if system == 'windows' else "{} = '{}'\n" if system == 'truenas' else "{}='{}'\n"
     return ''.join(shape.format(name, value) for name, value in values.items())
@@ -365,7 +371,8 @@ class Machine:
         self.login = fill(entry['login']) if 'login' in entry else self.accounts[0]
         self.vmid = entry.get('vmid')
         if self.vmid == 'from-address':
-            self.vmid = '1' + ''.join(self.targets[0]['address'].split('.')[1:])
+            # As each guest's own provisioning numbers it (resources/k8s, apps/tailscale).
+            self.vmid = entry.get('prefix', '') + ''.join(self.targets[0]['address'].split('.')[1:])
 
     # Reaching a guest through its node.
 
@@ -450,7 +457,7 @@ class Setup:
         except Skip as error:
             self.say('SKIP', label, str(error))
         except Refused as error:
-            self.say('SKIP', label, f'refused the restricted key, so it has none: {error}')
+            self.say('SKIP', label, f'refused the restricted key and is left as it was: {error}')
         except (Failed, OSError, ValueError, KeyError) as error:
             self.say('FAIL', label, str(error) or type(error).__name__)
 
@@ -590,6 +597,8 @@ class Setup:
         if fields is None:
             raise Skip('it has no key in the vault yet')
         public = key_data(fields.get('public_key') or fields.get('public key'))
+        if not public or not public.startswith('ssh-ed25519 ') or not self.ssh.readable(public):
+            raise Failed(f'the vault item {machine.item} holds no readable ed25519 public key')
         marker = MARKER + machine.name
         line = f'restrict,from="{source}" {public} {marker}'
         for target in machine.targets:
@@ -607,34 +616,49 @@ class Setup:
             route = self.ssh.connect(machine.login, address, host_key,
                                      password=machine.entry.get('password'))
         snapshot = machine.snapshot()
-        added = []
+        added, changed = [], []
+
+        def authorize(account, wanted):
+            values = {'account': account, 'line': wanted, 'marker': marker}
+            script = assignments(machine.system, values) + (HERE / 'firstmate-keys' / SCRIPT[machine.system]).read_text()
+            if route:
+                # Joined without quoting: cmd.exe would keep the quotes, and no word here holds a space.
+                done = remote(route, ' '.join(INTERPRETER[machine.system]), script.encode())
+                return done.returncode, done.stdout.decode(errors='replace')
+            status, output = machine.execute(script)
+            return status, output.decode(errors='replace')
+
         for position, account in enumerate(machine.accounts):
-            values = {'account': account, 'line': line, 'marker': marker}
-            preamble = assignments(machine.system, values)
-            script = preamble + (HERE / 'firstmate-keys' / SCRIPT[machine.system]).read_text()
             if snapshot:
                 # A rollback drops anything written now, so only a key already in the snapshot counts.
                 if self.holds(machine, account, line):
                     self.say('OK', label, f'{account} already has the key')
                     continue
                 raise Skip(f'it rolls back to its snapshot {snapshot}, so its next deploy from clean adds the key')
-            if route:
-                # Joined without quoting: cmd.exe would keep the quotes, and no word here holds a space.
-                done = remote(route, ' '.join(INTERPRETER[machine.system]), script.encode())
-                status, output = done.returncode, done.stdout
-            else:
-                status, output = machine.execute(script)
+            status, output = authorize(account, line)
             if status == 3:
                 if position:
                     continue
                 raise Failed(f'it has no account {account}')
-            if status or output.decode(errors='replace').strip().split()[-1:] not in (['ADDED'], ['PRESENT']):
+            if status == 4:
+                raise Failed(f'installing for {account} failed and its old keys could not be put back; check them')
+            if status or output.strip().split()[-1:] not in (['ADDED'], ['PRESENT']):
+                # A system that refuses is left out whole: the accounts written in this run get back what they had.
+                for earlier, before in changed:
+                    if authorize(earlier, before)[0]:
+                        raise Failed(f'it refused the key for {account}, and it could not be taken back from {earlier}')
                 raise Refused(f'installing for {account} ended with status {status}')
-            added.append(f'{account}' + (' (already there)' if b'PRESENT' in output else ''))
+            present = output.strip().split()[-1] == 'PRESENT'
+            if not present:
+                was = [text[4:] for text in output.splitlines() if text.startswith('WAS ')]
+                changed.append((account, was[-1] if was else ''))
+            added.append(account + (' (already there)' if present else ''))
         extra = machine.entry.get('also')
         if route and extra:
             # This computer's own key, unrestricted as its deploy expects it.
             own = key_data(self.vault.get(extra))
+            if own and not self.ssh.readable(own):
+                raise Failed(f'{extra} holds no readable public key')
             if own:
                 script = assignments('unix', {'account': machine.accounts[0], 'line': own, 'marker': own.split()[1]})
                 if remote(route, 'sh -s', (script + (HERE / 'firstmate-keys/authorize.sh').read_text()).encode()
@@ -668,7 +692,10 @@ def router(setup, source):
         if ipaddress.ip_address(own[0]) in ipaddress.ip_network('100.64.0.0/10'):
             raise Skip('this computer reaches the router over Tailscale; run this again with '
                        'CI_MACBOOK_IPS set to its reserved address on the home network')
-    both = own + ([] if source in own else [source])
+    macbook = [address for address in own if address != source]
+    if not macbook:
+        raise Failed('CI_MACBOOK_IPS names no address of this computer, only firstmate\'s')
+    both = macbook + [source]
     environment = {**os.environ, 'OP_VAULT': VAULT, 'UNIFI_TLS_FINGERPRINT': fingerprint, 'NX_DAEMON': 'false',
                    'NX_TUI': 'false'}
 
@@ -685,13 +712,12 @@ def router(setup, source):
     if nx('ci-verify', both).returncode == 0:
         setup.say('OK', 'router', 'the CI network already admits both addresses')
         return
-    if not given:
-        # A rule that passes with this address alone proves it is the one the router knows.
-        before = nx('ci-verify', own)
-        if before.returncode:
-            sys.stdout.write(before.stdout.decode(errors='replace'))
-            raise Skip(f'the CI rule does not match this computer\'s address {own[0]}; run this again with '
-                       'CI_MACBOOK_IPS set to its reserved address on the router')
+    # Rules that pass with these addresses alone show they are the ones the router already admits.
+    before = nx('ci-verify', macbook)
+    if before.returncode:
+        sys.stdout.write(before.stdout.decode(errors='replace'))
+        raise Skip(f'the CI rules do not match {", ".join(macbook)}; run this again with CI_MACBOOK_IPS set to '
+                   'the address this computer has reserved on the router')
     for target, extra in (('ci-apply', {'UNIFI_CI': 'apply'}), ('ci-verify', {})):
         done = nx(target, both, **extra)
         sys.stdout.write(done.stdout.decode(errors='replace'))
@@ -701,23 +727,22 @@ def router(setup, source):
 
 
 def working_crew():
-    """Processes whose working folder is one of the crew's task folders."""
-    work = Path.home() / WORK_FOLDER
-    folders = [str((work / name).resolve()) + os.sep for name in ('worktrees', 'tasks') if (work / name).is_dir()]
-    if not folders:
-        return []
+    """Processes whose working folder is under a folder where git signs with the crew key."""
+    roots = tuple(str((Path.home() / root).resolve()) + os.sep for root in SIGNING_ROOTS)
     lsof = shutil.which('lsof') or '/usr/sbin/lsof'
-    done = run([lsof, '-a', '-d', 'cwd', '-Fpn'], timeout=120)
-    # lsof exits 1 when some process could not be read, with the rest still listed.
-    if done.returncode not in (0, 1) or not done.stdout:
-        raise Failed('the running processes could not be listed, so nothing was removed')
-    found, process = [], None
+    done = run([lsof, '-a', '-u', str(os.getuid()), '-d', 'cwd', '-Fpn'], timeout=120)
+    folders, process = {}, None
     for line in done.stdout.decode(errors='replace').splitlines():
         if line.startswith('p'):
             process = line[1:]
-        elif line.startswith('n') and any((line[1:] + os.sep).startswith(folder) for folder in folders):
-            found.append(process)
-    return found
+        elif line.startswith('n'):
+            folders[process] = line[1:] + os.sep
+    # lsof exits 1 when some process could not be read, with the rest still listed. This process in the list
+    # shows that the list could be read at all.
+    own = str(os.getpid())
+    if done.returncode not in (0, 1) or own not in folders:
+        raise Failed('the running processes could not be listed, so nothing was removed')
+    return [process for process, folder in folders.items() if process != own and folder.startswith(roots)]
 
 
 def without_crew_block(text):
@@ -743,6 +768,9 @@ def remove_crew_key(setup):
     home = Path.home()
     config = home / '.gitconfig.local'
     files = [home / CREW_KEY, home / f'{CREW_KEY}.pub', home / '.ssh/.infinitary_crew_signing_ed25519.pending',
+             home / '.ssh/.infinitary_crew_signing_ed25519.pending.pub',
+             # What the installer's atomic writes leave when it is killed.
+             *[path for folder in ('.ssh', '.config/infinitary') for path in (home / folder).glob('.crew-signing-*')],
              *[home / '.config/infinitary' / name
                for name in ('crew-signing.gitconfig', 'crew-allowed-signers', 'crew-ssh-keygen')]]
     staging = home / '.ssh/.infinitary-crew-signing'
@@ -754,7 +782,7 @@ def remove_crew_key(setup):
     busy = working_crew()
     if busy:
         raise Skip(f'a crew task still works on this computer (process {", ".join(busy[:5])}), so nothing was '
-                   'removed; run this again when it has finished')
+                   'removed; run this again when it has finished, or with Infinitary quit here')
     if block:
         target = config.resolve()
         lock = Path(f'{target}.lock')

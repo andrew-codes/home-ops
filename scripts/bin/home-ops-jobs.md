@@ -61,10 +61,12 @@ reach the machines today. In order, it:
    mini already has), `pbs/ssh-host-key` and `andrew-mbp/public-key`;
 2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
    terminal and no forwarding. It reaches the Proxmox guests through their node. Old logins stay. A
-   machine that refuses the line is left without a key;
-3. lets firstmate into the CI network beside the MacBook Pro (`unifi:ci-apply`);
+   machine that refuses the line is left without a key, with what it had;
+3. lets firstmate into the CI network beside the MacBook Pro (`unifi:ci-apply`), once `ci-verify` shows
+   that the router admits the MacBook Pro's address it was given;
 4. removes the crew's commit signing key from the MacBook Pro, its files and its block in
-   `~/.gitconfig.local`. It refuses while a crew task still works there.
+   `~/.gitconfig.local`. It leaves them while a process still works in a folder that signs with that key,
+   so quit Infinitary on the MacBook Pro first.
 
 It signs a request before it first uses each 1Password SSH key, so the approval prompt shows at once. A
 machine that is off is skipped and named, a rerun does only what is left, and a run that ends with `DONE`
@@ -111,18 +113,18 @@ put Node 26.15.1 in place. A job that needs more than macOS ships names it in `t
 The programs of a Nix profile must lead into `/nix/store`. `~` is the account's home folder
 as the system records it, not `HOME`.
 
-| Job                                          | Changes anything | On firstmate | `--input`                               | `--output` |
-| -------------------------------------------- | ---------------- | ------------ | --------------------------------------- | ---------- |
-| `pihole:phone-status`                        | no               | yes          |                                         | no         |
-| `unifi:probe`, `unifi:ci-probe`              | no               | yes          |                                         | yes        |
-| `unifi:storage-plan`, `unifi:storage-verify` | no               | yes          |                                         | yes        |
-| `unifi:ci-plan`, `unifi:ci-verify`           | no               | yes          | `CI_MACBOOK_IPS`, such as `192.0.2.10`  | yes        |
-| `stream-token:check`                         | no               | yes          |                                         | yes        |
-| `cluster:status`                             | no               | yes          |                                         | yes        |
-| `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                         | no         |
-| `mac-mini:verify`                            | no               | yes          |                                         | yes        |
-| `<machine>:ssh-check`                        | no               | yes          |                                         | yes        |
-| `pbs:deploy`                                 | yes              | no           | `PBS_ENABLE_NUT`, `0` or `1` (required) | no         |
+| Job                                          | Changes anything | On firstmate | `--input`                                                                             | `--output` |
+| -------------------------------------------- | ---------------- | ------------ | ------------------------------------------------------------------------------------- | ---------- |
+| `pihole:phone-status`                        | no               | yes          |                                                                                       | no         |
+| `unifi:probe`, `unifi:ci-probe`              | no               | yes          |                                                                                       | yes        |
+| `unifi:storage-plan`, `unifi:storage-verify` | no               | yes          |                                                                                       | yes        |
+| `unifi:ci-plan`, `unifi:ci-verify`           | no               | yes          | `CI_MACBOOK_IPS`, such as `192.0.2.10,192.0.2.5`: the MacBook Pro's, then firstmate's | yes        |
+| `stream-token:check`                         | no               | yes          |                                                                                       | yes        |
+| `cluster:status`                             | no               | yes          |                                                                                       | yes        |
+| `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
+| `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
+| `<machine>:ssh-check`                        | no               | yes          |                                                                                       | yes        |
+| `pbs:deploy`                                 | yes              | no           | `PBS_ENABLE_NUT`, `0` or `1` (required)                                               | no         |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
 setting shorter than four characters (an address, host name or user name) is replaced only where it

@@ -2,6 +2,7 @@ import {
   SshPublicKeyError,
   ansibleKeyList,
   encodeSshPublicKeysForPowerShell,
+  firstmateKeyLine,
   jobLogin,
   joinSshPublicKeys,
   parseSshPublicKeyFields,
@@ -670,5 +671,28 @@ describe("jobLogin", () => {
     process.env.HOME_OPS_KNOWN_HOSTS = join(dir, "known_hosts")
     process.env.HOME_OPS_IDENTITY = identity("not a key\n")
     expect(() => jobLogin()).toThrow("HOME_OPS_IDENTITY")
+  })
+})
+
+// HOO-1148: "keep the new keys through Mac mini deploys" and "keep old logins". A deploy writes this
+// line into the whole key list, so a saved value that is no usable key must stop it.
+describe("firstmateKeyLine", () => {
+  const saved = (key: string) => async (name: string) =>
+    name === "firstmate-vm/ip" ? "192.0.2.5" : key
+
+  it("limits the saved key to firstmate's address", async () => {
+    await expect(firstmateKeyLine(saved(ED), "mac-mini")).resolves.toBe(
+      `restrict,from="192.0.2.5" ${ED} home-ops-firstmate:mac-mini`,
+    )
+  })
+
+  it.each([
+    ["cut short", "ssh-ed25519 AAAA"],
+    ["another type", RSA],
+    ["two keys", `${ED}\n${sk()}`],
+  ])("refuses a saved key that is %s", async (_, key) => {
+    await expect(firstmateKeyLine(saved(key), "mac-mini")).rejects.toThrow(
+      SshPublicKeyError,
+    )
   })
 })

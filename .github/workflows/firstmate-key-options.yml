@@ -24,7 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts
+          sparse-checkout: |
+            scripts
+            packages/test-leftovers
 
       - name: Start Windows' OpenSSH server
         if: runner.os == 'Windows'

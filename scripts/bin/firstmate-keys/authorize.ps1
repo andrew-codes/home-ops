@@ -28,14 +28,22 @@ $mine = @($lines | Where-Object { @($_.Trim() -split '\s+')[-1] -ceq $marker })
 if ($mine.Count -eq 1 -and $mine[0] -ceq $line) {
     'PRESENT'
 } else {
-    if ($mine.Count -gt 0) {
-        $kept = @($lines | Where-Object { @($_.Trim() -split '\s+')[-1] -cne $marker }) + $line
-        [IO.File]::WriteAllLines($file, [string[]]$kept)
-    } else {
-        $text = [IO.File]::ReadAllText($file)
-        $lead = if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { "`r`n" } else { '' }
-        [IO.File]::AppendAllText($file, "$lead$line`r`n")
+    # The new file takes the old one's place whole, so that a write that fails leaves every login as it was.
+    # Replace keeps the old file's permissions.
+    $new = "$file.firstmate"
+    try {
+        if ($mine.Count -gt 0) {
+            $kept = @($lines | Where-Object { @($_.Trim() -split '\s+')[-1] -cne $marker }) + $line
+            [IO.File]::WriteAllLines($new, [string[]]$kept)
+        } else {
+            $text = [IO.File]::ReadAllText($file)
+            $lead = if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { "`r`n" } else { '' }
+            [IO.File]::WriteAllText($new, "$text$lead$line`r`n")
+        }
+        if (@([IO.File]::ReadAllLines($new)) -cnotcontains $line) { exit 1 }
+        [IO.File]::Replace($new, $file, [NullString]::Value)
+    } finally {
+        if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force }
     }
-    if (@([IO.File]::ReadAllLines($file)) -cnotcontains $line) { exit 1 }
     'ADDED'
 }

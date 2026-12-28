@@ -17,6 +17,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'packages/test-leftovers'))
+import leftovers  # noqa: E402
+
 SCRIPTS = Path(__file__).resolve().parents[1] / 'bin/firstmate-keys'
 WINDOWS = os.name == 'nt'
 MARKER = 'home-ops-firstmate:options-check'
@@ -52,6 +55,8 @@ def authorize(folder, account, line):
 
 
 def main():
+    # Before the temporary folder and sshd, so that a killed run's are removed by the next.
+    leftovers.begin()
     folder = Path(tempfile.mkdtemp(prefix='firstmate-key-options-'))
     account = getpass.getuser()
     server = None
