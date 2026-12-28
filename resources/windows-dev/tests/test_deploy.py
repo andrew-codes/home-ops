@@ -765,19 +765,28 @@ NVIDIA_APP_PS1 = APP / "src" / "deployment" / "files" / "nvidia-app.ps1"
 
 @unittest.skipUnless(PWSH, "pwsh is not installed")
 class WaitNvidiaAppInstallTests(unittest.TestCase):
-    """Runs files/nvidia-app.ps1 under pwsh with a real `sleep` process as the installer."""
+    """Runs files/nvidia-app.ps1 under pwsh with real stand-in processes."""
 
     def run_wait(self, installer_seconds, entry=True, exe=True, ui=False, deadline_seconds=30):
+        windows = os.name == "nt"
+        delay_exe = pathlib.Path(os.environ["SystemRoot"]) / "System32" / "PING.EXE" if windows else shutil.which("sleep")
+        # Direct process creation keeps the Windows stand-ins in the test job.
+        start = "Start-Process -NoNewWindow" if windows else "Start-Process"
+
+        def delay_args(seconds):
+            # The first loopback ping is immediate.
+            return f"-n {seconds + 1} 127.0.0.1" if windows else str(seconds)
+
         with tempfile.TemporaryDirectory() as tmp:
-            app_exe = pathlib.Path(tmp) / "nvidia-app"
+            app_exe = pathlib.Path(tmp) / ("nvidia-app.exe" if windows else "nvidia-app")
             if exe:
-                shutil.copy(shutil.which("sleep"), app_exe)
+                shutil.copy(delay_exe, app_exe)
                 app_exe.chmod(0o755)
             script = (
                 f". '{NVIDIA_APP_PS1}'\n"
                 "$ErrorActionPreference = 'Stop'\n"
-                f"$p = Start-Process -FilePath '{shutil.which('sleep')}' -ArgumentList '{installer_seconds}' -PassThru\n"
-                + (f"$ui = Start-Process -FilePath '{app_exe}' -ArgumentList '60' -PassThru\n" if ui else "$ui = $null\n")
+                f"$p = {start} -FilePath '{delay_exe}' -ArgumentList '{delay_args(installer_seconds)}' -PassThru\n"
+                + (f"$ui = {start} -FilePath '{app_exe}' -ArgumentList '{delay_args(60)}' -PassThru\n" if ui else "$ui = $null\n")
                 + "try {\n"
                 f"  $r = Wait-NvidiaAppInstall -Installer $p -AppExe '{app_exe}' -PollSeconds 1 "
                 f"-Deadline (Get-Date).AddSeconds({deadline_seconds}) "
@@ -791,7 +800,10 @@ class WaitNvidiaAppInstallTests(unittest.TestCase):
                 "Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue\n"
                 "if ($ui) { Stop-Process -Id $ui.Id -Force -ErrorAction SilentlyContinue }\n"
             )
-            return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+            return subprocess.run(
+                [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=deadline_seconds + 10,
+            ).stdout
 
     def test_returns_the_entry_once_the_installer_exited_and_the_app_is_in_place(self):
         self.assertIn("RESULT=1.2.3", self.run_wait(1))
