@@ -70,30 +70,33 @@ route "jira-incidents,home-assistant" severity=critical incident=true alertname=
 route "home-assistant" severity=warning alertname=KubePodCrashLooping
 route "healthchecks" severity=none alertname=Watchdog
 route "jira-incidents,home-assistant" severity=critical alertname=StorageLinkDown
-# push_only <rule file> <rule> <labels its query returns...>
-# The alert pushes and opens no work item. Its labels come from the rule file: the
-# rule's own labels and the alertgroup label vmalert adds, then the labels its query
-# returns, which the file does not list.
+# push_only <rule file> <rule> <labels its query returns, as a map>
+# The alert is a warning: it pushes and opens no work item. The query's labels are
+# given here because the rule file does not list them. As in vmalert, the group's
+# labels, the rule's labels and then the two names override them. amtool reads each
+# value as matcher syntax, so the values are quoted.
 push_only() {
-  local rule_file="$root/../../deployments/production/alerting/$1" alert="$2" labels
-  shift 2
-  labels="$(yq -r '.spec.groups[] | .name as $group | .rules[] | select(.alert == "'"$alert"'") |
-    (["alertname=" + .alert, "alertgroup=" + $group] + (.labels | to_entries | map(.key + "=" + .value)))[]' <"$rule_file")"
+  local rule_file="$root/../../deployments/production/alerting/$1" alert="$2" query_labels="$3" labels
+  labels="$(yq -r '.spec.groups[] | . as $group | .rules[] | select(.alert == "'"$alert"'") |
+    ('"$query_labels"' * ($group.labels // {}) * (.labels // {}) * {"alertname": .alert, "alertgroup": $group.name}) |
+    to_entries[] | .key + "=" + (.value | @json)' <"$rule_file")"
   [[ -n "$labels" ]] || fail "no rule $alert in $rule_file"
   local -a rule_labels
   mapfile -t rule_labels <<<"$labels"
-  route "home-assistant" "${rule_labels[@]}" "$@"
+  route "home-assistant" "${rule_labels[@]}"
+  # A severity such as none reaches the push too, so the route alone does not show it.
+  grep -qxF 'severity="warning"' <<<"$labels" || fail "$alert is not a warning: ${rule_labels[*]}"
 }
 # The nightly backup warnings.
 for name in VeleroBackupStale VeleroBackupMissing; do
-  push_only nightly-backup-vmrules.yaml "$name" schedule=velero-offsite
+  push_only nightly-backup-vmrules.yaml "$name" '{"schedule": "velero-offsite"}'
 done
 for name in HomeAssistantDatabaseBackupStale HomeAssistantDatabaseBackupMissing; do
-  push_only nightly-backup-vmrules.yaml "$name" namespace=default cronjob=home-assistant-postgres-backup
+  push_only nightly-backup-vmrules.yaml "$name" '{"namespace": "default", "cronjob": "home-assistant-postgres-backup"}'
 done
 # The PS5 bridge's PlayStation sign-in alerts (logs vmalert).
-push_only ps5-vmrules.yaml PlayStationSignInLost account=ExampleGamer stats_result=lost_sign_ins
-push_only ps5-vmrules.yaml PlayStationSignInFailing stats_result=failed_polls
+push_only ps5-vmrules.yaml PlayStationSignInLost '{"account": "ExampleGamer", "stats_result": "lost_sign_ins"}'
+push_only ps5-vmrules.yaml PlayStationSignInFailing '{"stats_result": "failed_polls"}'
 
 # The storage link push must not wait in the shared critical group (group_wait
 # 30s, group_interval 5m), which can hold a new member for minutes after another
