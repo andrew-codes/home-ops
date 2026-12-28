@@ -2629,7 +2629,7 @@
           }
         }
       ],
-      "description": "Time since the Proxmox metric stream last delivered a host reading of each picked node, from the sample's own timestamp. It sends every 10 seconds. A picked node that stopped sending keeps its own age here for as long as the Node list offers it. Only a past time range can show \"none\" in red: the node sent no reading in the range or in the 24 hours before it, only after it on the UTC day it ends. After 10 minutes of silence PVEHostMetricsMissing fires for pve-next, and PVEExpectedNodeMetricsMissing for a node named in the private pve-expected-nodes list."
+      "description": "Time since the Proxmox metric stream last delivered a host reading of each picked node, from the sample's own timestamp. It sends every 10 seconds. A picked node that stopped sending keeps its own age here for as long as the Node list offers it. It shows \"none\" in red when VictoriaMetrics finds no reading of the node in the range or in the 24 hours before it, only later ones. A range that ends now can show that for about 30 seconds after a node starts to report, because VictoriaMetrics reads 30 seconds behind the clock. A past range shows it for a node that only reported later on the UTC day the range ends. After 10 minutes of silence PVEHostMetricsMissing fires for pve-next, and PVEExpectedNodeMetricsMissing for a node named in the private pve-expected-nodes list."
     },
     {
       "type": "stat",

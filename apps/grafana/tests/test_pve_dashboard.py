@@ -155,8 +155,7 @@ class Grafana:
 
 def shown_rows(panel, grafana, reading):
     """The rows of a table panel at reading: each node's age or the text shown in its place."""
-    # One query: Grafana sends each query of a panel on its own, so a node that crosses the edge
-    # of a window between two of them could show twice, or not at all.
+    # One query, because the table shows the values of a second one in a column beside Age.
     (target,) = panel["targets"]
     rows = [(labels.get("host"), mapped_text(panel, {"id": "byName", "options": "Age"}, value))
             for labels, value in grafana.instant(target["expr"], reading, grafana.picked(reading))]
