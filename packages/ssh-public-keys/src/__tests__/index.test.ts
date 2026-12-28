@@ -2,6 +2,7 @@ import {
   SshPublicKeyError,
   ansibleKeyList,
   encodeSshPublicKeysForPowerShell,
+  jobLogin,
   joinSshPublicKeys,
   parseSshPublicKeyFields,
   parseSshPublicKeys,
@@ -621,5 +622,53 @@ describe("probeSshLogin", () => {
     await expect(
       probeSshLogin("root@10.0.0.1", "-o IdentitiesOnly=yes"),
     ).rejects.toThrow("identity file")
+  })
+})
+
+// HOO-1197: the Mac mini and Windows targets "must accept that file", the known_hosts a reviewed job is
+// given, "without weakening an SSH check": half a login must not fall back to the account's own files.
+describe("jobLogin", () => {
+  const names = ["HOME_OPS_KNOWN_HOSTS", "HOME_OPS_IDENTITY"] as const
+  const saved = names.map((name) => process.env[name])
+  let dir: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "job-login-"))
+    names.forEach((name) => delete process.env[name])
+  })
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true })
+    names.forEach((name, at) => {
+      if (saved[at] === undefined) delete process.env[name]
+      else process.env[name] = saved[at]
+    })
+  })
+  const identity = (text: string) => {
+    const file = join(dir, "identity.pub")
+    writeFileSync(file, text)
+    return file
+  }
+
+  it("is absent in a run that is no reviewed job", () => {
+    expect(jobLogin()).toBeUndefined()
+  })
+
+  it("names the job's known_hosts file and reads the public half of its key", () => {
+    process.env.HOME_OPS_KNOWN_HOSTS = join(dir, "known_hosts")
+    process.env.HOME_OPS_IDENTITY = identity(`${ED}\n`)
+    expect(jobLogin()).toEqual({
+      knownHostsFile: join(dir, "known_hosts"),
+      keys: [ED],
+    })
+  })
+
+  it.each(names)("refuses a job that was given only %s", (name) => {
+    process.env[name] = identity(`${ED}\n`)
+    expect(() => jobLogin()).toThrow("needs both")
+  })
+
+  it("refuses an identity that is no public key", () => {
+    process.env.HOME_OPS_KNOWN_HOSTS = join(dir, "known_hosts")
+    process.env.HOME_OPS_IDENTITY = identity("not a key\n")
+    expect(() => jobLogin()).toThrow("HOME_OPS_IDENTITY")
   })
 })

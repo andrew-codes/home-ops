@@ -735,6 +735,70 @@ describe("deploy", () => {
     expect(offered).toEqual([`${SECOND_KEY}\n`])
   })
 
+  // HOO-1197: "the Windows target [hardcodes] HOME/.ssh/known_hosts, while the launcher writes a pinned
+  // known_hosts ... so the targets must accept that file", without "weakening an SSH check". A target that
+  // repairs SSH through the Proxmox node must not do so in a job, which has no key for that node.
+  describe("in a reviewed job", () => {
+    let directory: string
+    beforeEach(() => {
+      directory = fs.mkdtempSync(path.join(os.tmpdir(), "windows-dev-job-"))
+      fs.writeFileSync(path.join(directory, "identity.pub"), `${SECOND_KEY}\n`)
+      process.env.HOME_OPS_KNOWN_HOSTS = path.join(directory, "known_hosts")
+      process.env.HOME_OPS_IDENTITY = path.join(directory, "identity.pub")
+    })
+    afterEach(() => {
+      delete process.env.HOME_OPS_KNOWN_HOSTS
+      delete process.env.HOME_OPS_IDENTITY
+      fs.rmSync(directory, { recursive: true, force: true })
+    })
+    const targets = ["verify", "deploy-op", "deploy-trim", "deploy-infinitary"]
+
+    it.each(targets)(
+      "%s checks the host key it was given and offers its own key alone",
+      async (target) => {
+        const pinned = `-o UserKnownHostsFile=${path.join(directory, "known_hosts")} `
+        const connections: string[] = []
+        const offered: string[] = []
+        const see = (args: string) => {
+          connections.push(args)
+          for (const [, file] of args.matchAll(/IdentityFile=(\S+)/g))
+            offered.push(fs.readFileSync(file, "utf8"))
+        }
+        ;(canLogin as jest.Mock).mockImplementation(
+          async (_ip: string, _user: string, args: string) => {
+            see(args)
+            return true
+          },
+        )
+        ;(runPlaybook as jest.Mock).mockImplementation(async (_p, _h, vars) =>
+          see(vars.ansible_ssh_common_args),
+        )
+
+        await runTarget(target, configurationApi())
+
+        expect(connections).toHaveLength(2)
+        for (const args of connections) {
+          expect(args).toContain(pinned)
+          expect(args).toContain("-o StrictHostKeyChecking=yes")
+          expect(args).toContain("-o GlobalKnownHostsFile=/dev/null")
+        }
+        expect(new Set(offered)).toEqual(new Set([`${SECOND_KEY}\n`]))
+      },
+    )
+
+    it.each(targets)(
+      "%s stops when it cannot log in, and repairs nothing",
+      async (target) => {
+        ;(canLogin as jest.Mock).mockResolvedValue(false)
+        await expect(runTarget(target, configurationApi())).rejects.toThrow(
+          "requires an already verified server key",
+        )
+        expect(runPlaybook).not.toHaveBeenCalled()
+        expect(waitForPort).not.toHaveBeenCalled()
+      },
+    )
+  })
+
   it("stops before any login or write when the list holds a malformed line", async () => {
     await expect(
       deploy(configurationApi({ "windows-dev/public": `${KEY}\nnot a key` })),

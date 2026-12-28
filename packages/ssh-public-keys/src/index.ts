@@ -632,6 +632,30 @@ const openConnection = async (
   return { close }
 }
 
+/**
+ * What a job of the reviewed list (scripts/bin/home-ops-jobs.json) is given to log in to its one
+ * machine: the known_hosts file the launcher wrote from 1Password, and the public half of the only
+ * key in the job's agent. Undefined in every other run, which keeps to the account's own files.
+ */
+const jobLogin = (): { knownHostsFile: string; keys: string[] } | undefined => {
+  const knownHostsFile = process.env.HOME_OPS_KNOWN_HOSTS
+  const identity = process.env.HOME_OPS_IDENTITY
+  if (!knownHostsFile && !identity) return undefined
+  // With one of them alone, the other check would fall back to the account's own file.
+  if (!knownHostsFile || !identity) {
+    throw new Error(
+      "A job's login needs both HOME_OPS_KNOWN_HOSTS and HOME_OPS_IDENTITY.",
+    )
+  }
+  return {
+    knownHostsFile,
+    keys: parseSshPublicKeys(
+      "HOME_OPS_IDENTITY",
+      readFileSync(identity, "utf8"),
+    ),
+  }
+}
+
 /** Check only the saved server key for this address. Even a successful login must not update it. */
 const existingHostKeyArgs = (
   host: string,
@@ -954,6 +978,7 @@ const withPinnedPasswordLogin = async <T>(
 export {
   directSshConfiguration,
   existingHostKeyArgs,
+  jobLogin,
   withPinnedPasswordLogin,
   parseHostKey,
   probeSshLogin,
