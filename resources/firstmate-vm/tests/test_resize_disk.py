@@ -331,6 +331,7 @@ class ResizeDiskTests(unittest.TestCase):
             "guest-misses-the-new-size": (put("guest", "needs_restart", True), "This VM needs a restart"),
             "growpart-fails": (put("guest", "growpart", "fails"), "FAILED: failed to resize"),
             "resize2fs-fails": (put("guest", "resize2fs", "fails"), "Permission denied to resize filesystem"),
+            "resize2fs-ends-well-and-grows-nothing": (put("guest", "resize2fs", "sees-the-old-partition"), "Nothing to do!"),
             "growpart-out-of-sight": (put("guest", "agent_lost_during", "growpart"), "growpart failed, or did not say that it ended"),
             "resize2fs-out-of-sight": (put("guest", "agent_lost_during", "resize2fs"), "resize2fs failed, or did not say that it ended"),
         }

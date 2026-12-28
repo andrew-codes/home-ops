@@ -107,7 +107,8 @@ def guest_run(command):
     if command == ["resize2fs", "/dev/sda1"]:
         if GUEST.get("resize2fs") == "fails":
             return "resize2fs: Permission denied to resize filesystem\n", 1
-        if GUEST["filesystem_blocks"] == GUEST["root_bytes"] // 4096:
+        # Its answer also when the guest's kernel has not taken over the partition's new size.
+        if GUEST.get("resize2fs") == "sees-the-old-partition" or GUEST["filesystem_blocks"] == GUEST["root_bytes"] // 4096:
             return f"The filesystem is already {GUEST['filesystem_blocks']} (4k) blocks long.  Nothing to do!\n", 0
         GUEST["filesystem_blocks"] = GUEST["root_bytes"] // 4096
         save()
