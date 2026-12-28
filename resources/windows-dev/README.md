@@ -19,12 +19,12 @@ The `nx` commands on this page read 1Password. If the terminal loads an
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
 provider, same pinned version, state in the shared bucket) defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ---- | --------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                                                                                                                                          |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                                                                                                                                       |
-| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                                                                   |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, the NVIDIA driver and app, Remote Desktop on, UAC off and [sudo](#sudo) on, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon, and the crew's commit signing. |
+| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---- | --------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                                                                                                                                                             |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                                                                                                                                                          |
+| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, [trim](#trim) off, the NVIDIA driver and app, Remote Desktop on, UAC off and [sudo](#sudo) on, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon, and the crew's commit signing. |
 
 [`resources/windows-ci`](../windows-ci/README.md) builds its VM with parts of this project:
 [`tasks/`](src/provision/tasks) (the install media), the templates in
@@ -352,6 +352,62 @@ that has not happened: run `deploy` again.
 The guest GPU check runs after the same reboot, so a Code 43 caused by Hyper-V's hypervisor
 (the NVIDIA driver now sees Microsoft's, not only KVM's) shows up there.
 
+## Trim
+
+windows-dev's disk and `k8s-main`'s are both on the one NVMe drive of `pve-next`. A large trim (discard) from
+windows-dev stalls that drive, `k8s-main`'s disk flushes and etcd's syncs slow down with it, and `EtcdSlowFsync` can
+fire. On Dec 27, 2026, 39 GB trimmed in a minute took etcd's WAL fsync p99 to 1.5 s. So `deploy` stops windows-dev
+sending trims ([`trim.ps1`](src/deployment/files/trim.ps1)):
+
+- **Live delete notifications.** `fsutil behavior set DisableDeleteNotify NTFS 1`, and the same for `ReFS` when
+  there is a ReFS volume, which a Dev Drive is. Windows needs no restart for it
+  ([Microsoft, fsutil behavior](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-behavior)).
+  A Dev Drive made later is covered by the next `deploy` or `deploy-trim`.
+- **The scheduled retrim.** The task `\Microsoft\Windows\Defrag\ScheduledDefrag` (Optimize Drives) is disabled. Its
+  retrim sends every free block of a volume at once, which is the burst that stalls the drive. It is turned off and
+  not moved, because etcd syncs around the clock, so there is no quiet time to move it to. The play prints the
+  task's schedule as it found it.
+
+The cost: space Windows frees stays allocated in `pve-next`'s thin pool, and the drive is not told it is free, until
+a planned trim. It cannot fill the pool: `local-lvm` holds 1,836 GB and the three VM disks on it total 1,220 GiB when
+full (measured Dec 27, 2026). Neither `pve-next` nor the VM's disk settings change: `discard` stays on the disk.
+
+To apply only this, and to check it, from Andrew's MacBook Pro:
+
+```bash
+OP_VAULT=home-ops yarn nx run windows-dev:deploy-trim
+OP_VAULT=home-ops yarn nx run windows-dev:verify
+```
+
+Both need an SSH server that already works and a host key already in `~/.ssh/known_hosts`, and neither restarts
+Windows. `verify` changes nothing, and fails naming what can still send trims.
+
+### Running one planned trim by hand
+
+Expect the trim to stall the drive: `EtcdSlowFsync` can fire and readings can go missing while it runs. Pick a time
+when that is acceptable, and not Sunday 03:30 to 05:00, when `pve-next` trims its containers
+([Weekly TRIM](../../apps/pve/README.md#weekly-trim-taskstrimyml)). In an administrator PowerShell on windows-dev:
+
+```powershell
+fsutil behavior set DisableDeleteNotify NTFS 0
+try { Optimize-Volume -DriveLetter C -ReTrim -Verbose }
+finally { fsutil behavior set DisableDeleteNotify NTFS 1 }
+```
+
+For a ReFS volume, use `ReFS` in both `fsutil` lines and its drive letter. Then run `verify`.
+
+### Undoing it
+
+Revert the change that added these steps first, or the next `deploy` turns trim off again. Then, in an administrator
+PowerShell on windows-dev:
+
+```powershell
+fsutil behavior set DisableDeleteNotify NTFS 0
+Enable-ScheduledTask -TaskPath '\Microsoft\Windows\Defrag\' -TaskName 'ScheduledDefrag'
+```
+
+`deploy-trim` prints what each setting was before. Run the first line with `ReFS` too if it changed the ReFS value.
+
 ## Infinitary
 
 windows-dev runs tasks for the first mate on firstmate-vm that need Windows. `deploy` (or
@@ -555,6 +611,7 @@ Over SSH, idempotently, with at most one reboot:
   Skipped by the same test when installed. The app is left at its defaults and needs a manual first sign-in over RDP.
 - **Tailscale.** Installed and joined first of these, see [Tailscale](#tailscale).
 - **Remote Desktop and UAC.** See the warning below.
+- **Trim.** Live delete notifications and the scheduled retrim are turned off and checked, see [Trim](#trim).
 - **sudo.** Turned on, see [sudo](#sudo).
 - **Hyper-V.** Enables the Windows features of Hyper-V (see [Hyper-V and nested virtualization](#hyper-v-and-nested-virtualization)).
 - **WSL.** Docker Desktop (installed by [devtools](#devtools)) runs its engine in WSL2 and stops with
@@ -593,6 +650,8 @@ Over SSH, idempotently, with at most one reboot:
 | `enable-ssh`        | Repairs an installed VM that has no SSH server, see [No SSH](#if-it-goes-wrong). Runs on `pve-next` through the guest agent. `deploy` runs it by itself when SSH does not work.        |
 | `deploy`            | Step 3 above.                                                                                                                                                                          |
 | `deploy-infinitary` | Only the [Infinitary](#infinitary) steps of `deploy`, on a guest `deploy` has set up.                                                                                                  |
+| `deploy-trim`       | Only the [Trim](#trim) steps of `deploy`, on the SSH server already there. No reboot.                                                                                                  |
+| `verify`            | Read only: fails when windows-dev can still send trims, see [Trim](#trim).                                                                                                             |
 | `deploy-tailscale`  | Only the [Tailscale](#tailscale) step of `deploy`, over LAN SSH. No reboot; an upgrade can briefly interrupt tailnet access.                                                           |
 | `plan`              | Read-only: plans the finished VM against the shared state and prints each change. Create, delete or replace means the state does not hold this VM.                                     |
 | `clean/provision`   | Removes the clone's Terraform working files and any leftover local state. Not before the bucket holds the VM's state.                                                                  |
@@ -746,6 +805,9 @@ on Dec 17, 2026. Two more ended without a failed step on Dec 22, 2026. SSH did n
 (`yarn nx run windows-dev:test`) run the scripts against stand-ins, not against Windows or `pve-next`. These have never
 run on windows-dev or its host:
 
+- **[Trim](#trim).** The steps, `deploy-trim`, `verify` and the trim by hand have run only against stand-ins. Also
+  not tried: whether `Optimize-Volume -ReTrim` sends anything while delete notifications are off, which is why the
+  trim by hand turns them on around it.
 - **48 GiB and 32 cores.** Set in `provision.tf` on 2026-12-22. Nobody has recorded applying them with
   `finish-install` and a **Reboot**, or Windows and the card starting with 32 cores.
 - **`provision` and `finish-install` as they are now.** Both last ran on Dec 11, 2026. Added since then: the

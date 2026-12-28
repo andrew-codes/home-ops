@@ -1,0 +1,9 @@
+---
+# Read only: changes nothing on windows-dev.
+- name: Verify windows-dev
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    - name: Check trim is off
+      ansible.builtin.import_tasks: tasks/trim-verify.yml

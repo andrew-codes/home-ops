@@ -28,8 +28,9 @@ import { canLogin, waitForPort } from "./ssh-probe"
  *
  * With `only: "infinitary"` or `only: "tailscale"` (the `deploy-infinitary` and
  * `deploy-tailscale` targets) only those steps run.
- * `deploy-op` uses the existing SSH server without repairing it.
- * It needs neither the Windows password nor any of the other deploy secrets.
+ * `deploy-op`, `deploy-trim` and `verify` use the existing SSH server without repairing it,
+ * and never restart Windows. They need neither the Windows password nor any of the other
+ * deploy secrets.
  *
  * The crew's commit-signing key (`windows-dev/crew-signing-key`), which the Infinitary
  * steps restore on the guest, goes the same way as the password. The Tailscale auth key
@@ -37,6 +38,8 @@ import { canLogin, waitForPort } from "./ssh-probe"
  * already on the tailnet needs none. So a killed deploy leaves no file with any of them.
  */
 const sshWaitMs = 120_000
+// The targets that run one playbook over the SSH server already there, without repairing it.
+const existingSshOnly: unknown[] = ["op", "trim", "verify"]
 
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -44,9 +47,9 @@ const run = async (
   options?: Record<string, unknown>,
 ): Promise<void> => {
   const only = options?.only
-  const cliOnly = only === "op"
+  const narrow = existingSshOnly.includes(only)
   const playbook =
-    cliOnly || only === "infinitary" || only === "tailscale"
+    narrow || only === "infinitary" || only === "tailscale"
       ? `${only}.yml`
       : "deploy.yml"
   const ip = await requireConfig(configurationApi, "windows-dev/ip")
@@ -55,18 +58,18 @@ const run = async (
     "windows-dev/public",
     await requireConfig(configurationApi, "windows-dev/public"),
   )
-  const password = cliOnly
+  const password = narrow
     ? undefined
     : await requireConfig(configurationApi, "windows-dev/password")
   const tailscaleAuthKey =
-    cliOnly || only === "infinitary"
+    narrow || only === "infinitary"
       ? ""
       : await readOptional(configurationApi, "tailscale/auth-key")
 
   // The crew's commit-signing key, only for the steps that set it up. Optional: without it
   // the play says so and writes nothing.
   const crewSigningKey =
-    cliOnly || only === "tailscale"
+    narrow || only === "tailscale"
       ? ""
       : await readOptional(configurationApi, "windows-dev/crew-signing-key")
 
@@ -79,9 +82,9 @@ const run = async (
       const login = (args: string) => canLogin(ip, username, args)
       let identity = await select(login)
       if (!identity.found) {
-        if (cliOnly) {
+        if (narrow) {
           throw new Error(
-            "SSH to windows-dev failed. The CLI-only deploy requires an already verified server key and does not change SSH setup.",
+            "SSH to windows-dev failed. This target requires an already verified server key and does not change SSH setup.",
           )
         }
         logger.info(
@@ -99,7 +102,7 @@ const run = async (
       // Set for this call only, because shelljs writes the whole environment to a
       // temporary file whenever it runs a command synchronously. Without a key in
       // 1Password it is empty, so the play never uses one from the caller's shell.
-      if (!cliOnly) process.env.TAILSCALE_AUTH_KEY = tailscaleAuthKey
+      if (!narrow) process.env.TAILSCALE_AUTH_KEY = tailscaleAuthKey
       try {
         await runPlaybook(
           path.join(__dirname, "..", "src", "deployment", playbook),
@@ -114,7 +117,7 @@ const run = async (
             windows_timezone: "Eastern Standard Time",
           },
           undefined,
-          cliOnly
+          narrow
             ? undefined
             : {
                 windows_password: password,
@@ -122,14 +125,12 @@ const run = async (
               },
         )
       } finally {
-        if (!cliOnly) delete process.env.TAILSCALE_AUTH_KEY
+        if (!narrow) delete process.env.TAILSCALE_AUTH_KEY
       }
     },
     {
       destination: `${username}@${ip}`,
-      ...(cliOnly
-        ? { hostKeyArgs: existingHostKeyArgs(ip), direct: true }
-        : {}),
+      ...(narrow ? { hostKeyArgs: existingHostKeyArgs(ip), direct: true } : {}),
     },
   )
 }

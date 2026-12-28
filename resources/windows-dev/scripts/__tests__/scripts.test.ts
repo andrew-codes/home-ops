@@ -376,20 +376,30 @@ const targetOptions = (name: string): Record<string, unknown> =>
   ).targets[name].options
 
 describe("deploy", () => {
-  // The CLI-only install request excludes SSH changes and unrelated credentials.
-  it.each([true, false])(
-    "scopes deploy-op to the CLI when SSH works: %s",
-    async (sshWorks) => {
+  // The CLI-only install request excludes SSH changes and unrelated credentials. The user's
+  // ask to stop windows-dev's trims forbids restarting it, so the targets that apply and check
+  // that are as narrow.
+  it.each(
+    [
+      ["deploy-op", "op"],
+      ["deploy-trim", "trim"],
+      ["verify", "verify"],
+    ].flatMap(([target, name]) =>
+      [true, false].map((sshWorks) => ({ target, name, sshWorks })),
+    ),
+  )(
+    "scopes $target to its own playbook when SSH works: $sshWorks",
+    async ({ target, name, sshWorks }) => {
       const api = configurationApi({ "windows-dev/password": null })
       ;(canLogin as jest.Mock).mockResolvedValue(sshWorks)
-      const run = deploy(api, undefined, targetOptions("deploy-op"))
+      const run = deploy(api, undefined, targetOptions(target))
 
       if (sshWorks) {
         await run
         expect(runPlaybook).toHaveBeenCalledTimes(1)
         const [playbook, , vars, , secrets] = (runPlaybook as jest.Mock).mock
           .calls[0]
-        expect(playbook).toMatch(/src\/deployment\/op\.yml$/)
+        expect(playbook).toMatch(new RegExp(`src/deployment/${name}\\.yml$`))
         expect(vars.ansible_host_key_checking).toBe("true")
         expect(vars.ansible_ssh_common_args).toMatch(
           /^-o HostName=\S+ .* -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\S+\/known_hosts /,
@@ -400,7 +410,7 @@ describe("deploy", () => {
         expect(secrets).toBeUndefined()
       } else {
         await expect(run).rejects.toThrow(
-          "The CLI-only deploy requires an already verified server key and does not change SSH setup",
+          "This target requires an already verified server key and does not change SSH setup",
         )
         expect(runPlaybook).not.toHaveBeenCalled()
       }
