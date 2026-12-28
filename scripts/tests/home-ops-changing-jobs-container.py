@@ -29,9 +29,13 @@ LOGIN = {"sshKeys": ["op://home-ops/mac-mini-firstmate-ssh/private key?ssh-forma
 LIMIT = 3
 GONE = LIMIT + 2
 
-# Moves the clock on while the job's key loads, as a slow preparation would.
+# Moves the clock on while the job's key loads, as a slow preparation would. While `slow-key` is there it holds the key
+# on its way, and says so with `key-held`.
 SSH_ADD = r'''#!/usr/bin/python3 -I
-import json, os, sys
+import json, os, sys, time
+while sys.argv[1:] == ["-"] and os.path.exists("/fixture/vault/slow-key"):
+    open("/fixture/vault/key-held", "w").close()
+    time.sleep(0.02)
 later = json.load(open("/fixture/vault/behaviour.json")).get("prepared_at")
 if sys.argv[1:] == ["-"] and later:
     open("/fixture/vault/clock", "w").write(str(later))
@@ -98,7 +102,7 @@ class ChangingJobs(Harness):
 
     def tearDown(self):
         subprocess.run(["systemctl", "--user", "stop", UNIT], env=SYSTEMD, stderr=subprocess.DEVNULL)
-        for name in ("hold", "slow-start", "answer-late", "asked", "answered"):
+        for name in ("hold", "slow-start", "slow-key", "key-held", "answer-late", "asked", "answered"):
             (VAULT / name).unlink(missing_ok=True)
         # A killed launcher leaves its folder behind.
         for left in Path("/tmp").glob("hop*"):
@@ -380,21 +384,32 @@ class ChangingJobs(Harness):
                     pass
         return b"".join(taken)
 
+    def assertOutOfReach(self, private, process):
+        """Other programs can take none of the private keys while `process`, words of its command line, is there."""
+        taken = b""
+        for _ in range(3):
+            taken += self.reachable()
+            time.sleep(0.3)
+        self.assertIn(process, taken)
+        self.assertEqual([key for key in private if key.encode() in taken], [])
+
     # HOO-1276, unit-secret-pipe: "keep the systemd relay out of the secret channel and test that boundary with a
     # canary", which is the private key of the job's login. A job that only reads starts in no unit.
+    # HOO-1276, ssh-key-load-pipe: "extend the stand-in canary through actual key loading", to ssh-add, which then puts
+    # the key into the agent.
     def test_requested_no_other_program_can_take_a_jobs_secrets_while_it_starts(self):
         for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify"):
             with self.subTest(job=job):
                 private = self.reset()["private"]
+                (VAULT / "slow-key").touch()
                 launcher, _ = self.held(job)
-                taken = b""
-                for _ in range(10):
-                    taken += self.reachable()
-                    time.sleep(0.1)
-                self.assertIn(b"--run", taken)
-                self.assertEqual([key for key in private if key.encode() in taken], [])
+                self.assertOutOfReach(private, b"--run")
                 (VAULT / "slow-start").unlink()
+                self.wait_for((VAULT / "key-held").exists)
+                self.assertOutOfReach(private, b"/usr/bin/ssh-add")
+                (VAULT / "slow-key").unlink()
                 self.assertEqual(launcher.wait(timeout=60), 0)
+                (VAULT / "key-held").unlink()
                 [child] = self.seen()
                 self.assertIn(self.items["home-ops"]["mac-mini-firstmate-ssh"]["public key"].split()[1], child["agent"])
 

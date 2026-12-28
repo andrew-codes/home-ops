@@ -162,7 +162,8 @@ copy in memory that the account can run but not read, so `op` is protected the s
 
 The fields and the SSH keys then go from the launcher to the process that runs the job over a socket. The launcher
 answers only that process, which has turned off tracing for itself by then. No pipe, argument, environment or file
-holds them on the way, and neither does `systemd-run`, which starts a changing job's unit.
+holds them on the way, and neither does `systemd-run`, which starts a changing job's unit. `ssh-add` is also given
+each key over a socket, because another program of the account can open a pipe it holds.
 
 One window remains. Until Python has started and read the launcher, its environment, the token included, can be
 read by any program of the same account. That took 10 to 15 milliseconds in 30 measured runs on firstmate. A
