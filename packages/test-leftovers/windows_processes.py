@@ -1,31 +1,18 @@
-"""Windows process identity and ownership for test-run cleanup."""
+"""Windows test-run ownership through named job objects."""
 
+import _winapi
 import ctypes as c
 from ctypes import wintypes as w
 import functools
-import ntpath
+import hashlib
 import os
-from pathlib import Path
-
+import subprocess
+import sys
+import time
 
 kernel = c.WinDLL("kernel32", use_last_error=True)
 security = c.WinDLL("advapi32", use_last_error=True)
 native = c.WinDLL("ntdll")
-shell = c.WinDLL("shell32", use_last_error=True)
-
-
-class UnicodeString(c.Structure):
-    _fields_ = [("length", w.USHORT), ("capacity", w.USHORT), ("buffer", w.LPVOID)]
-
-
-class ProcessInformation(c.Structure):
-    # The prefix of SYSTEM_PROCESS_INFORMATION through its parent process ID.
-    _fields_ = [
-        ("next_entry", w.ULONG), ("threads", w.ULONG), ("working_set", c.c_longlong),
-        ("faults", w.ULONG), ("peak_threads", w.ULONG), ("cycles", c.c_ulonglong),
-        ("created", c.c_longlong), ("user_time", c.c_longlong), ("kernel_time", c.c_longlong),
-        ("image", UnicodeString), ("priority", w.LONG), ("pid", w.HANDLE), ("parent", w.HANDLE),
-    ]
 
 
 def api(library, name, result, *args):
@@ -50,44 +37,31 @@ length_sid = api(security, "GetLengthSid", w.DWORD, w.LPVOID)
 file_security = api(security, "GetNamedSecurityInfoW", w.DWORD, w.LPWSTR, c.c_int, w.DWORD,
                     out_ptr, out_ptr, out_ptr, out_ptr, out_ptr)
 system_information = api(native, "NtQuerySystemInformation", w.LONG, c.c_int, w.LPVOID, w.ULONG, out_dword)
-process_information = api(native, "NtQueryInformationProcess", w.LONG, w.HANDLE, c.c_int, w.LPVOID, w.ULONG, out_dword)
-argv_from_line = api(shell, "CommandLineToArgvW", c.POINTER(w.LPWSTR), w.LPCWSTR, c.POINTER(c.c_int))
+create_job = api(kernel, "CreateJobObjectW", w.HANDLE, w.LPVOID, w.LPCWSTR)
+open_job = api(kernel, "OpenJobObjectW", w.HANDLE, w.DWORD, w.BOOL, w.LPCWSTR)
+assign_job = api(kernel, "AssignProcessToJobObject", w.BOOL, w.HANDLE, w.HANDLE)
+in_job = api(kernel, "IsProcessInJob", w.BOOL, w.HANDLE, w.HANDLE, c.POINTER(w.BOOL))
+query_job = api(kernel, "QueryInformationJobObject", w.BOOL, w.HANDLE, c.c_int, w.LPVOID, w.DWORD, out_dword)
+terminate_job = api(kernel, "TerminateJobObject", w.BOOL, w.HANDLE, w.UINT)
 
 QUERY_AND_WAIT = 0x1000 | 0x100000  # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
-TERMINATE = 0x0001
+PROCESS_TERMINATE = 0x0001
+JOB_QUERY, JOB_TERMINATE = 0x0004, 0x0008
 WAIT_TIMEOUT = 258
 UNKNOWN = object()
-BUFFER_TOO_SMALL = {-1073741820, -1073741789}  # STATUS_INFO_LENGTH_MISMATCH, STATUS_BUFFER_TOO_SMALL
-
-
-def read_information(call, *args, size=512):
-    needed = w.DWORD()
-    while True:
-        buffer = c.create_string_buffer(size)
-        status = call(*args, buffer, size, c.byref(needed))
-        if status == 0:
-            return buffer
-        if status not in BUFFER_TOO_SMALL:
-            return None
-        size = max(2 * size, needed.value)
 
 
 def boot_id():
     # SystemBootEnvironmentInformation starts with the current boot's GUID.
-    data = read_information(system_information, 90)
-    if data is None:
+    data = c.create_string_buffer(64)
+    if system_information(90, data, len(data), None) != 0:
         raise RuntimeError("leftovers: could not identify the Windows boot")
     return bytes(data[:16]).hex()
 
 
-def creation_time(process):
-    created, exited, kernel_time, user_time = (w.FILETIME() for _ in range(4))
-    if not process_times(process, *(c.byref(value) for value in (created, exited, kernel_time, user_time))):
-        return UNKNOWN
-    return (created.dwHighDateTime << 32) | created.dwLowDateTime
-
-
 def started(pid):
+    if not 0 < pid < 2**32:
+        return UNKNOWN
     process = open_process(QUERY_AND_WAIT, False, pid)
     if not process:
         # Access denied is not evidence the run ended.
@@ -96,30 +70,29 @@ def started(pid):
         state = wait(process, 0)
         if state == 0:
             return None
-        created = creation_time(process) if state == WAIT_TIMEOUT else UNKNOWN
-        return UNKNOWN if created is UNKNOWN else str(created)
+        created, exited, kernel_time, user_time = (w.FILETIME() for _ in range(4))
+        if state != WAIT_TIMEOUT or not process_times(process, *(c.byref(value) for value in
+                                                               (created, exited, kernel_time, user_time))):
+            return UNKNOWN
+        return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
     finally:
         close_handle(process)
 
 
-def process_user(process):
+@functools.lru_cache(maxsize=None)
+def own_user():
     token, size = w.HANDLE(), w.DWORD()
-    if not open_token(process, 0x0008, c.byref(token)):  # TOKEN_QUERY
-        return None
+    if not open_token(current_process(), 0x0008, c.byref(token)):  # TOKEN_QUERY
+        raise c.WinError(c.get_last_error())
     try:
         token_information(token, 1, None, 0, c.byref(size))  # TokenUser begins with a SID pointer.
         buffer = c.create_string_buffer(size.value)
-        if token_information(token, 1, buffer, size, c.byref(size)):
-            sid = w.LPVOID.from_buffer(buffer)
-            return c.string_at(sid, length_sid(sid))
-        return None
+        if not token_information(token, 1, buffer, size, c.byref(size)):
+            raise c.WinError(c.get_last_error())
+        sid = w.LPVOID.from_buffer(buffer)
+        return c.string_at(sid, length_sid(sid))
     finally:
         close_handle(token)
-
-
-@functools.lru_cache(maxsize=None)
-def own_user():
-    return process_user(current_process())
 
 
 def owns_folder(folder):
@@ -133,90 +106,112 @@ def owns_folder(folder):
         local_free(descriptor)
 
 
-def processes():
-    # The snapshot binds each PID and parent PID to the process's creation time.
-    data = read_information(system_information, 5, size=64 * 1024)  # SystemProcessInformation
-    if data is None:
-        raise RuntimeError("leftovers: could not list Windows processes")
-    rows, offset = {}, 0
-    while True:
-        row = ProcessInformation.from_buffer(data, offset)
-        if row.pid:
-            rows[row.pid] = (row.parent, row.created)
-        if not row.next_entry:
-            return rows
-        offset += row.next_entry
+def job_name(folder, owner):
+    key = f"{os.path.normcase(folder.resolve())}\n{owner}"
+    return "Global\\home-ops-test-run-" + hashlib.sha256(key.encode()).hexdigest()
 
 
-def arguments(process):
-    # ProcessCommandLineInformation copies the line without remote memory reads.
-    data = read_information(process_information, process, 60)
-    if data is None:
-        return ()
-    line = UnicodeString.from_buffer(data)
-    if not line.length:
-        return ()
-    count = c.c_int()
-    parsed = argv_from_line(c.wstring_at(line.buffer, line.length // 2), c.byref(count))
-    if not parsed:
-        return ()
+def record_run(folder, owner):
+    name = job_name(folder, owner)
+    c.set_last_error(0)
+    job = create_job(None, name)
+    status = c.get_last_error()
+    if not job:
+        raise c.WinError(status)
     try:
-        return tuple(parsed[:count.value])
+        if status == 183:  # ERROR_ALREADY_EXISTS
+            raise FileExistsError("leftovers: the Windows test job already exists")
+        if not assign_job(job, current_process()):
+            raise c.WinError(c.get_last_error())
+        retain_job_name(job)
     finally:
-        local_free(parsed)
+        close_handle(job)
 
 
-def names_folder(argument, folders):
-    _, equals, value = argument.partition("=")
-    candidate = value if equals and argument.startswith("-") else argument
-    drive, tail = ntpath.splitdrive(candidate)
-    if not drive or not tail.startswith(("\\", "/")):
+def retain_job_name(job):
+    # An open handle keeps the job discoverable by name after an abrupt owner exit.
+    # The keeper inherits job membership too, so that same job's cleanup stops it.
+    current = current_process()
+    retained = _winapi.DuplicateHandle(current, job, current, 0, True, _winapi.DUPLICATE_SAME_ACCESS)
+    try:
+        subprocess.Popen([sys.executable, "-I", "-S", "-c", "import threading; threading.Event().wait()"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": [retained]}))
+    finally:
+        _winapi.CloseHandle(retained)
+
+
+def lookup_job(folder, owner, rights):
+    job = open_job(rights, False, job_name(folder, owner))
+    if not job and c.get_last_error() != 2:  # ERROR_FILE_NOT_FOUND
+        raise c.WinError(c.get_last_error())
+    return job
+
+
+def is_member(process, job):
+    member = w.BOOL()
+    if not in_job(process, job, c.byref(member)):
+        raise c.WinError(c.get_last_error())
+    return bool(member.value)
+
+
+def inherited_run(folder, owner):
+    job = lookup_job(folder, owner, JOB_QUERY)
+    if not job:
         return False
-    path = Path(ntpath.normpath(candidate))
-    for part in (path, *path.parents):
-        for folder in folders:
-            if part == folder:
-                try:
-                    # Windows directories can opt into case sensitivity.
-                    if part.samefile(folder):
-                        return True
-                except OSError:
-                    continue
-    return False
+    try:
+        return is_member(current_process(), job)
+    finally:
+        close_handle(job)
 
 
-def stop_owned_processes(folders, ancestors_of, live_owners):
-    rows = processes()
-    user = own_user()
-    if user is None:
-        return []
+def job_members(job):
+    count = 16
+    while True:
+        pids_type = c.c_size_t * count
+        data = c.create_string_buffer(2 * c.sizeof(w.DWORD) + c.sizeof(pids_type))
+        if query_job(job, 3, data, len(data), None):  # JobObjectBasicProcessIdList
+            assigned, listed = (w.DWORD * 2).from_buffer(data)
+            if assigned == listed:
+                return set(pids_type.from_buffer(data, 2 * c.sizeof(w.DWORD))[:listed])
+        elif c.get_last_error() != 234:  # ERROR_MORE_DATA
+            raise c.WinError(c.get_last_error())
+        count *= 2
 
-    def lineage(pid):
-        seen = set()
-        while pid in rows and pid not in seen:
-            seen.add(pid)
-            parent, created = rows[pid]
-            yield pid
-            # A reused parent PID is not an ancestor of a process that predates it.
-            if parent not in rows or rows[parent][1] > created:
-                break
-            pid = parent
 
-    spared = {ancestor for pid in ancestors_of for ancestor in lineage(pid)}
-    stopped = []
-    for pid, (_, created) in rows.items():
-        if pid in spared or live_owners.intersection(lineage(pid)):
-            continue
-        process = open_process(QUERY_AND_WAIT | TERMINATE, False, pid)
-        if not process:
-            continue
-        try:
-            if wait(process, 0) != WAIT_TIMEOUT or creation_time(process) != created or process_user(process) != user:
-                continue
-            if any(names_folder(argument, folders) for argument in arguments(process)):
-                # Do not signal a bare PID after checking the process behind it.
-                if terminate(process, 1):
-                    stopped.append(pid)
-        finally:
-            close_handle(process)
-    return stopped
+def stop_member(pid, job):
+    process = open_process(QUERY_AND_WAIT | PROCESS_TERMINATE, False, pid)
+    if not process:
+        return
+    try:
+        # The PID list can be stale. Keep the checked handle through termination.
+        if wait(process, 0) == WAIT_TIMEOUT and is_member(process, job):
+            terminate(process, 1)
+    finally:
+        close_handle(process)
+
+
+def stop_run(folder, owner, finishing):
+    job = lookup_job(folder, owner, JOB_QUERY | JOB_TERMINATE)
+    if not job:
+        return True
+    try:
+        # A surviving descendant cannot leave its inherited job or reap that job itself.
+        if is_member(current_process(), job) != finishing:
+            return False
+        if not finishing and not terminate_job(job, 1):
+            return False
+        exempt = {os.getpid()} if finishing else set()
+        deadline = time.monotonic() + 5
+        while True:
+            members = job_members(job) - exempt
+            if not members:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            if finishing:
+                for pid in members:
+                    stop_member(pid, job)
+            time.sleep(0.05)
+    finally:
+        close_handle(job)

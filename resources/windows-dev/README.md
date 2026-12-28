@@ -586,6 +586,7 @@ Over SSH, idempotently, with at most one reboot:
 
 On Windows, run Python discovery directly from `resources/windows-dev` with
 `python -m unittest discover -s tests`. The shared cleanup does not require Git symlinks.
+Windows job membership limits process cleanup to the run and the children it started.
 Ansible tests need a POSIX control machine. Some other fixtures also use POSIX tools or paths.
 
 | Target              | What it does                                                                                                                                                                           |

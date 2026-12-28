@@ -1,37 +1,36 @@
-"""HOO-1151: native Windows cleanup reaps an ended run without stopping another run or process."""
+"""HOO-1151: native Windows cleanup stops only members of the run it cleans."""
 
 import json
 import os
 from pathlib import Path
+import queue
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 import leftovers
 
+if os.name == "nt":
+    import _winapi
+
 leftovers.begin()
 
 
-BLOCK = "import sys; sys.stdin.read()"
+BLOCK = "import threading; threading.Event().wait()"
 RUN = f"""
 import json, os, subprocess, sys
 sys.path.insert(0, {str(Path(leftovers.__file__).parent)!r})
 import leftovers
 leftovers.begin()
-print(os.environ[leftovers.FOLDER])
 child = None
-try:
-    for request in sys.stdin:
-        argument = json.loads(request)
-        if argument:
-            child = subprocess.Popen([sys.executable, '-B', '-c', {BLOCK!r}, argument], stdin=subprocess.PIPE)
-        print(child.poll() is None)
-finally:
-    if child:
-        child.stdin.close()
-        child.wait(timeout=5)
+if sys.argv[1] == 'start-child':
+    child = subprocess.Popen([sys.executable, '-B', '-c', {BLOCK!r}, *sys.argv[2:]],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+print(json.dumps([os.environ[leftovers.FOLDER], child.pid if child else None]))
+sys.stdin.read()
 """
 
 
@@ -60,49 +59,66 @@ class CleanupTests(unittest.TestCase):
         finally:
             process.stdout.close()
 
-    def run_owner(self):
-        owner = self.start(RUN)
-        line = owner.stdout.readline().strip()
-        self.assertTrue(line, "the test owner did not report a run folder")
-        return owner, Path(line)
+    @staticmethod
+    def release_child(child):
+        try:
+            if _winapi.WaitForSingleObject(child, 0) == _winapi.WAIT_TIMEOUT:
+                _winapi.TerminateProcess(child, 1)
+                if _winapi.WaitForSingleObject(child, 5000) != _winapi.WAIT_OBJECT_0:
+                    raise TimeoutError("the test's child did not exit")
+        finally:
+            _winapi.CloseHandle(child)
 
-    def child_alive(self, owner, new_argument=None):
-        owner.stdin.write(json.dumps(new_argument) + "\n")
-        owner.stdin.flush()
-        return owner.stdout.readline().strip() == "True"
+    def run_owner(self, *child_arguments, start_child=True):
+        owner = self.start(RUN, "start-child" if start_child else "owner-only", *child_arguments)
+        ready = queue.Queue()
+        threading.Thread(target=lambda: ready.put(owner.stdout.readline()), daemon=True).start()
+        try:
+            line = ready.get(timeout=10)
+        except queue.Empty:
+            self.fail("the test owner did not report its run folder within ten seconds")
+        self.assertTrue(line, "the test owner exited before reporting its run folder")
+        folder, child_pid = json.loads(line)
+        child = None
+        if start_child:
+            self.assertIsInstance(child_pid, int)
+            # Retain the exact child process even if its owner dies and Windows reuses the PID.
+            child = _winapi.OpenProcess(_winapi.SYNCHRONIZE | 0x0001, False, child_pid)  # PROCESS_TERMINATE
+            self.addCleanup(self.release_child, child)
+            self.assertEqual(_winapi.WaitForSingleObject(child, 0), _winapi.WAIT_TIMEOUT)
+        return owner, Path(folder), child
 
-    def test_next_run_only_stops_processes_owned_by_the_ended_run(self):
-        abandoned, old = self.run_owner()
-        active, used = self.run_owner()
-        self.assertTrue(self.child_alive(active, str(old / "notes.log")))
-        output = old / "test output.log"
+    def assert_child_stopped(self, child):
+        self.assertEqual(_winapi.WaitForSingleObject(child, 1000), _winapi.WAIT_OBJECT_0, "the run's child survived cleanup")
+
+    def test_next_run_reaps_abandoned_members_without_touching_a_live_run_or_an_outsider(self):
+        abandoned, old, child = self.run_owner()
+        argument = str(old / "test output.log")
+        active, used, other_child = self.run_owner(argument)
+        outsider = self.start("import sys; sys.stdin.read()", argument)
+        output = Path(argument)
         output.write_text("abandoned test output\n")
         output.chmod(stat.S_IREAD)
-
-        cases = {
-            "folder argument": (str(old), True),
-            "option value": (f"--config={old / 'test config.json'}", True),
-            "path using forward slashes": ((old / "config.json").as_posix(), True),
-            "same basename in another directory": (str(old.parent / "archive" / old.name / "config.json"), False),
-            "folder with a longer name": (str(old.with_name(old.name + "2") / "config.json"), False),
-            "relative path": (str(Path(old.name) / "config.json"), False),
-            "path that leaves the folder": (str(old / ".." / "config.json"), False),
-            "active run path": (str(used / "config.json"), False),
-        }
-        probes = {name: self.start(BLOCK, argument) for name, (argument, _) in cases.items()}
-        self.assertTrue(all(probe.poll() is None for probe in probes.values()))
+        self.assertIsNone(outsider.poll())
         abandoned.kill()
         abandoned.wait(timeout=5)
-        self.assertTrue(old.is_dir(), "abrupt exit must leave the abandoned run for the next run")
+        self.assertTrue(old.is_dir(), "abrupt exit must leave the run record for the next run")
+        self.assertEqual(_winapi.WaitForSingleObject(child, 0), _winapi.WAIT_TIMEOUT)
 
-        self.run_owner()
-        self.assertFalse(old.exists(), "the next run removes the abandoned folder")
+        self.run_owner(start_child=False)
+        self.assertIsNone(outsider.poll(), "the exact run path did not make the outsider a member")
+        self.assertIsNone(active.poll())
+        self.assertEqual(_winapi.WaitForSingleObject(other_child, 0), _winapi.WAIT_TIMEOUT)
         self.assertTrue(used.is_dir())
-        self.assertTrue(self.child_alive(active), "the active run's child mentions the abandoned path but must stay alive")
-        for name, (_, stopped) in cases.items():
-            with self.subTest(argument=name):
-                probe = probes[name]
-                if stopped:
-                    self.assertEqual(probe.wait(timeout=5), 1)
-                else:
-                    self.assertIsNone(probe.poll())
+        self.assert_child_stopped(child)
+        self.assertFalse(old.exists())
+
+    def test_normal_exit_reaps_its_members_without_touching_an_outsider(self):
+        ending, folder, child = self.run_owner()
+        outsider = self.start("import sys; sys.stdin.read()", str(folder))
+        self.assertIsNone(outsider.poll())
+        ending.stdin.close()
+        self.assertEqual(ending.wait(timeout=10), 0)
+        self.assertIsNone(outsider.poll(), "normal cleanup must leave exact-path outsiders alone too")
+        self.assert_child_stopped(child)
+        self.assertFalse(folder.exists())

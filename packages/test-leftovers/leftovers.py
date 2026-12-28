@@ -6,11 +6,13 @@ everything it makes carries that owner:
 
 - TMPDIR is a folder of the run's own, which holds what tempfile and os.tmpdir() make.
   A shell test passes mktemp a template under "$TMPDIR", because macOS mktemp -d ignores TMPDIR.
-- A process belongs to the run when its command line names a path in that folder, such as a server's config file
-  or an agent's socket. That holds for any process of the same user, so a `tail` of a log in the folder is stopped
-  with the run too, but never a process that a run still going was started from. A server that names no such path
-  is not found: give it one.
-- The first `docker` on PATH labels each container, network and volume it makes and each image it builds. It also
+- On POSIX, a process belongs to the run when its command line names a path in that folder, such as a server's
+  config file or an agent's socket. That holds for any process of the same user, so a `tail` of a log in the folder
+  is stopped with the run too, but never a process that a run still going was started from. A server that names no
+  such path is not found: give it one.
+- On native Windows, the run and the children it starts belong to a Windows job object. A path in another
+  process's command line does not make that process a member.
+- On POSIX, the first `docker` on PATH labels each container, network and volume it makes and each image it builds. It also
   removes a container's anonymous volumes with the container, since nothing links those to the run afterwards. A
   volume that `docker run --volume name:/path` makes has a name but no label, so nothing removes it: leave the name
   out, or make the volume with `docker volume create` first. An image that is pulled or loaded has no label and stays.
@@ -27,8 +29,6 @@ anything makes a temporary folder or looks docker up:
     @ha/configure-jest                              does it for every jest project
 
 A run that begins inside another one, such as a script a test starts, belongs to the outer one.
-On native Windows, pass a full run path as an argument or as the value of an option. The Docker
-shell shim is for POSIX tests; the native Windows tests use process and folder cleanup.
 """
 
 import atexit
@@ -151,9 +151,7 @@ def ended(owner):
 
 
 def real_docker():
-    """The docker that PATH has apart from a run's own POSIX shim."""
-    if windows_processes:
-        return None
+    """The docker that PATH has apart from a run's own."""
     folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
     return shutil.which("docker", path=os.pathsep.join(f for f in folders if not pathlib.Path(f).parent.name.startswith(PREFIX)))
 
@@ -194,16 +192,8 @@ def remove_from_docker(chosen):
         print(f"leftovers: docker did not answer, so its leftovers stay: {error}", file=sys.stderr)
 
 
-def stop_processes(folders, spared, live_owners):
-    """Stops processes whose command lines name a run path, without stopping a live run."""
-    if windows_processes:
-        for _ in range(10):
-            found = windows_processes.stop_owned_processes(folders, {*spared, *live_owners}, live_owners)
-            if not found:
-                return
-            time.sleep(0.05)
-        print(f"leftovers: still running: {found}", file=sys.stderr)
-        return
+def stop_processes(folders, spared):
+    """Stops POSIX processes whose command lines name a run path, except the spared and what started them."""
     # By name, because a path can reach the folder through a link: on macOS /tmp is one.
     names = {folder.name for folder in folders}
     # Again, because a process can start another one before it is stopped.
@@ -213,7 +203,7 @@ def stop_processes(folders, spared, live_owners):
         rows = re.findall(r"^ *(\d+) +(\d+) +(\d+)(.*)$", listed.stdout, re.MULTILINE)
         parents = {int(pid): int(parent) for pid, parent, _, _ in rows}
         kept = set()
-        for pid in (*spared, *live_owners):
+        for pid in spared:
             while pid in parents and pid not in kept:
                 kept.add(pid)
                 pid = parents[pid]
@@ -271,44 +261,69 @@ def retry_readonly(remove_entry, path, exc):
         pass
 
 
-def remove(chosen, temporary):
+def remove(chosen, temporary, *, finishing=False):
     """Removes what belongs to each owner that `chosen` accepts."""
+    if windows_processes:
+        remove_windows(chosen, temporary, finishing)
+        return
     folders = []
     # A shell can name an ended run's folder and then start a run: stopping it would stop that run's work.
-    going = set()
+    going = [os.getpid()]
     for folder in pathlib.Path(temporary).glob(f"{PREFIX}*"):
         try:
-            if windows_processes:
-                about = folder.lstat()
-                if (not stat.S_ISDIR(about.st_mode) or about.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                        or not windows_processes.owns_folder(folder)):
-                    continue
-            else:
-                about = folder.stat()
-                if about.st_uid != os.getuid():
-                    continue
+            about = folder.stat()
+            if about.st_uid != os.getuid():
+                continue
             owner = owner_of_folder(folder)
         except FileNotFoundError:
             continue  # Another run removed it first.
         if chosen(owner) if owner else time.time() - about.st_mtime > DAY:
             folders.append(folder)
         elif owner and not ended(owner):
-            going.update(map(int, re.findall(rf"^{here()}\.(\d+)\.", owner)))
+            going += map(int, re.findall(rf"^{here()}\.(\d+)\.", owner))
     # First, because a script the run left can still make containers and files. The folders go last: they are what
     # the next run finds the processes by, should this one be killed on the way.
     if folders:
-        stop_processes(folders, {os.getpid()}, going)
+        stop_processes(folders, going)
     remove_from_docker(chosen)
     for folder in folders:
         remove_folder(folder)
 
 
+def remove_windows(chosen, temporary, finishing):
+    for folder in pathlib.Path(temporary).glob(f"{PREFIX}*"):
+        try:
+            about = folder.lstat()
+            if (not stat.S_ISDIR(about.st_mode) or about.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    or not windows_processes.owns_folder(folder)):
+                continue
+            owner = owner_of_folder(folder)
+            if owner:
+                if not chosen(owner):
+                    continue
+                if not windows_processes.stop_run(folder, owner, finishing):
+                    print(f"leftovers: {folder} still has unconfirmed job members", file=sys.stderr)
+                    continue
+            elif time.time() - about.st_mtime <= DAY:
+                continue
+            remove_folder(folder)
+        except FileNotFoundError:
+            continue  # Another run removed it first.
+        except OSError as error:
+            print(f"leftovers: keeping {folder}: {error}", file=sys.stderr)
+
+
 def new_run(pid):
     """Removes what ended runs left and returns the environment of a new run owned by the process, or an empty one inside a run."""
     outer, folder = os.environ.get(OWNER), os.environ.get(FOLDER)
-    # Jest's watch mode ends a run and begins the next in one process: the folder tells the two apart.
-    if outer and not ended(outer) and os.path.isdir(folder):
-        return {}
+    if outer and folder and os.path.isdir(folder):
+        if windows_processes and windows_processes.inherited_run(pathlib.Path(folder), outer):
+            return {}
+        # Jest's watch mode ends a run and begins the next in one process: the folder tells the two apart.
+        if not windows_processes and not ended(outer):
+            return {}
+    if windows_processes and pid != os.getpid():
+        raise ValueError("leftovers: a Windows test process must register its own job")
     temporary = os.path.dirname(folder) if folder else tempfile.gettempdir()
     remove(ended, temporary)
     owner = owner_of(pid)
@@ -316,7 +331,9 @@ def new_run(pid):
     (folder / "owner").write_text(owner)
     environment = {OWNER: owner, FOLDER: str(folder), "TMPDIR": str(folder)}
     if windows_processes:
-        environment.update(TEMP=str(folder), TMP=str(folder))
+        # A missing owner file must mean that the run never got far enough to register processes.
+        windows_processes.record_run(folder, owner)
+        return {**environment, "TEMP": str(folder), "TMP": str(folder)}
     docker = real_docker()
     if docker:
         shim = folder / "bin" / "docker"
@@ -346,7 +363,7 @@ def end(owner, folder, pid=None):
     """Removes what the owner's run made."""
     # A child that a test forks inherits begin's atexit handler, and its parent's run goes on.
     if pid in (None, os.getpid()):
-        remove(lambda other: other == owner, pathlib.Path(folder).parent)
+        remove(lambda other: other == owner, pathlib.Path(folder).parent, finishing=True)
 
 
 def main(action, pid):
