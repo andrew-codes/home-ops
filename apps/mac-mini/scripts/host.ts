@@ -106,8 +106,11 @@ const connectHost = async <T>(
     username: string
     keys: ReadonlyArray<string>
     loginKeys?: ReadonlyArray<string>
-    /** authorized_keys lines the Mac holds that this computer never signs in with. */
-    restrictedKeys?: ReadonlyArray<string>
+    /**
+     * authorized_keys lines the Mac keeps that this computer never signs in with. "held" keeps
+     * firstmate's line as the Mac has it, for a run that reads nothing from 1Password.
+     */
+    restrictedKeys?: ReadonlyArray<string> | "held"
     knownHostsFile: string
     earlierKnownHostsFile: string
     legacyKnownHostsFile?: string
@@ -143,12 +146,10 @@ const connectHost = async <T>(
           `SSH to ${destination} rejects every key in the operator list, the Mac does not answer, or its host key is not the one ${knownHostsFile} holds. Check that Remote Login is on and that one of the keys is in the account's authorized_keys; after a wipe, remove that file and the Mac's record in ${earlierKnownHostsFile} (README, "By-hand first steps, and after a wipe").`,
         )
       }
-      return use({
+      const host: Host = {
         ip,
         username,
-        secretVars: {
-          admin_ssh_public_keys: [...keys, ...restrictedKeys],
-        },
+        secretVars: {},
         hostVars: {
           ansible_user: username,
           ansible_connection: "ssh",
@@ -156,7 +157,14 @@ const connectHost = async <T>(
           ansible_port: port,
           admin_username: username,
         },
-      })
+      }
+      host.secretVars.admin_ssh_public_keys = [
+        ...keys,
+        ...(restrictedKeys === "held"
+          ? await heldFirstmateLines(host)
+          : restrictedKeys),
+      ]
+      return use(host)
     },
     { destination, hostKeyArgs, direct: knownHostOnly },
   )
@@ -188,15 +196,18 @@ const withHost = async <T>(
     ),
     "The Mac's admin account",
   )
-  const keys = await readKeys(
-    configurationApi,
-    options?.sshPublicKeysFile as string | undefined,
-  )
-  // The play writes authorized_keys exactly, so a list without this line removes the key.
-  const firstmate = await firstmateKeyLine(
-    configurationApi.get as (name: string) => Promise<string>,
-    "mac-mini",
-  )
+  const keysFile = options?.sshPublicKeysFile as string | undefined
+  const keys = await readKeys(configurationApi, keysFile)
+  // The play writes authorized_keys exactly, so a list without this line removes the key. A run
+  // given a keys file may have no way into 1Password, so it takes the line from the Mac instead.
+  let restrictedKeys: ReadonlyArray<string> | "held" = "held"
+  if (!keysFile) {
+    const firstmate = await firstmateKeyLine(
+      configurationApi.get as (name: string) => Promise<string>,
+      "mac-mini",
+    )
+    restrictedKeys = firstmate === undefined ? [] : [firstmate]
+  }
   const job = jobLogin()
   return connectHost(
     {
@@ -205,7 +216,7 @@ const withHost = async <T>(
       username,
       keys,
       loginKeys: job?.keys,
-      restrictedKeys: firstmate === undefined ? [] : [firstmate],
+      restrictedKeys,
       knownHostsFile: job?.knownHostsFile ?? knownHostsFileFor(ip),
       earlierKnownHostsFile: earlierKnownHostsFile(),
       knownHostOnly: knownHostOnly || job !== undefined,
@@ -213,6 +224,49 @@ const withHost = async <T>(
     use,
   )
 }
+
+const connectionArgs = (host: Host): string[] => [
+  ...String(host.hostVars.ansible_ssh_common_args ?? "")
+    .split(/\s+/)
+    .filter((part) => part !== ""),
+  "-p",
+  String(host.hostVars.ansible_port ?? 22),
+  "-o",
+  "BatchMode=yes",
+  `${host.username}@${host.ip}`,
+]
+
+/** firstmate's line as this deploy wrote it: limited, one ed25519 key, marked for this Mac. */
+const firstmateLine =
+  /^restrict,from="[0-9.]+" ssh-ed25519 [A-Za-z0-9+/=]+ home-ops-firstmate:mac-mini$/
+
+/** Fails when the file is there and unread, so a key is never dropped for want of a reading. */
+const heldFirstmateLines = (
+  host: Host,
+  sshCommand = "ssh",
+): Promise<string[]> =>
+  new Promise((resolve, reject) => {
+    execFile(
+      sshCommand,
+      [
+        ...connectionArgs(host),
+        "[ ! -e .ssh/authorized_keys ] || cat .ssh/authorized_keys",
+      ],
+      // env is named so that the PATH in force here finds ssh.
+      { encoding: "utf8", env: process.env, timeout: 60_000 },
+      (error, stdout) => {
+        if (error) {
+          reject(
+            new Error(
+              "The Mac's authorized_keys cannot be read, so the deploy stops rather than drop firstmate's key.",
+            ),
+          )
+          return
+        }
+        resolve(stdout.split("\n").filter((line) => firstmateLine.test(line)))
+      },
+    )
+  })
 
 /**
  * Whether the Mac is on the tailnet already, read over the deploy's own connection: `tailscale status
@@ -222,21 +276,9 @@ const withHost = async <T>(
  */
 const tailnetJoined = (host: Host, sshCommand = "ssh"): Promise<boolean> =>
   new Promise((resolve, reject) => {
-    const common = String(host.hostVars.ansible_ssh_common_args ?? "")
-      .split(/\s+/)
-      .filter((part) => part !== "")
-    const port = String(host.hostVars.ansible_port ?? 22)
     execFile(
       sshCommand,
-      [
-        ...common,
-        "-p",
-        port,
-        "-o",
-        "BatchMode=yes",
-        `${host.username}@${host.ip}`,
-        "/opt/homebrew/bin/tailscale status --json",
-      ],
+      [...connectionArgs(host), "/opt/homebrew/bin/tailscale status --json"],
       { encoding: "utf8", timeout: 60_000 },
       (error, stdout) => {
         if (error) {

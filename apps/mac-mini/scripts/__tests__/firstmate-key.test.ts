@@ -1,4 +1,13 @@
 import { onePasswordConfiguration } from "@ha/configuration-1password"
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import { withHost } from "../host"
 
 jest.mock("../host-trust", () => ({
@@ -83,5 +92,80 @@ describe("firstmate's own key through a Mac mini deploy", () => {
     await expect(authorized(configuration)).rejects.toThrow(
       "authorization timeout",
     )
+  })
+})
+
+// Intent: the same, and that a run given every option reads nothing from 1Password (entry.test.ts):
+// firstmate's line is then the one the Mac holds. ssh is a stand-in that runs the command in a
+// folder standing in for the admin's home.
+describe("a Mac mini deploy given a keys file", () => {
+  const held = `restrict,from="10.2.0.70" ${FIRSTMATE_KEY} home-ops-firstmate:mac-mini`
+  let dir: string
+  const PATH = process.env.PATH
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "mac-mini-held-line-"))
+    mkdirSync(path.join(dir, ".ssh"))
+    writeFileSync(path.join(dir, "operator.pub"), `${OPERATOR_KEY}\n`)
+    process.env.PATH = `${dir}:${PATH}`
+  })
+
+  afterEach(() => {
+    process.env.PATH = PATH
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const standInSsh = (body: string) => {
+    writeFileSync(path.join(dir, "ssh"), `#!/bin/sh\n${body}\n`)
+    chmodSync(path.join(dir, "ssh"), 0o755)
+  }
+
+  const fromKeysFile = async (): Promise<string[]> => {
+    let lines: string[] = []
+    await withHost(
+      // Every read fails, as 1Password does for a program that has no way into it.
+      {
+        get: async (name: string) => {
+          throw new Error(`no 1Password here: ${name}`)
+        },
+      } as any,
+      {
+        host: "192.0.2.60",
+        user: "andrew",
+        sshPublicKeysFile: path.join(dir, "operator.pub"),
+      },
+      async (host) => {
+        lines = [...host.secretVars.admin_ssh_public_keys]
+      },
+    )
+    return lines
+  }
+
+  const runInHome = () =>
+    standInSsh(
+      `cd '${dir}' || exit 255\nfor command in "$@"; do :; done\nexec sh -c "$command"`,
+    )
+
+  it("keeps firstmate's line as the Mac holds it, and no other line from there", async () => {
+    runInHome()
+    const without = await fromKeysFile()
+    writeFileSync(
+      path.join(dir, ".ssh", "authorized_keys"),
+      [
+        `${FIRSTMATE_KEY} home-ops-firstmate:mac-mini`,
+        `${OPERATOR_KEY}-removed-from-the-list`,
+        held,
+        "",
+      ].join("\n"),
+    )
+
+    expect(await fromKeysFile()).toEqual([...without, held])
+    expect(without).toContain(OPERATOR_KEY)
+  })
+
+  it("stops when the Mac's file cannot be read", async () => {
+    standInSsh("exit 255")
+
+    await expect(fromKeysFile()).rejects.toThrow("cannot be read")
   })
 })
