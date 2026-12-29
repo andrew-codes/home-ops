@@ -82,7 +82,6 @@ def items():
             "andrew-mbp": {"public-key": public},
             "truenas": {"ip": "192.0.2.20", "b2-key-id": "005" + "a1" * 6 + "0000000003"},
             "velero": {"key-id": "005" + "a1" * 6 + "0000000004"},
-            "terraform-state": {"key-id": "005" + "a1" * 6 + "0000000005"},
             "nut": {"monitor-username": "monitor", "monitor-password": "ups-watcher-9931"},
             "k8s-firstmate-readonly": {"kubeconfig": KUBECONFIG},
             "mac-mini": {"ip": "192.0.2.60", "username": "operator"},
@@ -94,7 +93,7 @@ def items():
             "proxmox-ssh-key": {"public": public},
             "dev-ssh-key": {"public": public},
             "terraform-state": {"bucket": "stand-in-states", "s3-url": "https://s3.us-west-004.backblazeb2.com",
-                                "key-id": "004standinkeyid", "application-key": "K004standInApplicationKey"},
+                                "key-id": "005" + "a1" * 6 + "0000000005", "application-key": "K004standInApplicationKey"},
         },
         # The second vault the account sees; no job reads it.
         "agents": {},
@@ -112,6 +111,9 @@ def items():
                     "pihole2", "gaming-pc", "pbs"):
         found[machine + "-firstmate-ssh"] = {"public key": machine_public, "private key": machine_private,
                                              "host-key": key_pair(machine + "-host")[1]}
+    # The backup server has a key of its own, so a job that signs in to it and the NAS has to load both.
+    pbs_private, pbs_public = key_pair("backup-server")
+    found["pbs-firstmate-ssh"].update({"public key": pbs_public, "private key": pbs_private})
     del found["proxmox-firstmate-ssh"]["host-key"]
     # Each node has a host key of its own, so a job that pins one node's for the other shows.
     found["proxmox-firstmate-ssh"].update({"host-key-pve-next": machine_public,
@@ -453,7 +455,7 @@ class Harness(unittest.TestCase):
         titles = {name: list(found) for name, found in vaults.items()}
         private = [vaults["home-ops"][item]["private key"].splitlines()[1]
                    for item in ("pihole-phone-ssh", "mac-mini-firstmate-ssh", "pbs-firstmate-ssh", "proxmox-firstmate-ssh",
-                                "windows-ci-firstmate-ssh", "k8s-ci-firstmate-ssh")]
+                                "windows-ci-firstmate-ssh", "k8s-ci-firstmate-ssh", "truenas-firstmate-ssh")]
         data = {"token": TOKEN, "vaults": vaults, "titles": titles, "private": private,
                 "markers": [TOKEN, *private, APP_KEY_TEXT.splitlines()[1], "c3RhbmQtaW4ta3ViZWNvbmZpZy10b2tlbg", "Harbor $7", "correct horse"]}
         if change:
@@ -694,12 +696,25 @@ class Jobs(WindowsCiJobs, Harness):
                         # The check asks its machine for its name over one sign-in, and nothing else.
                         self.assertEqual([child["argv"][-1] for child in self.seen()], ["hostname"])
                     if entry.get("sshKeys"):
-                        keys = [data["vaults"]["home-ops"][reference.split("/")[3]]["public key"].split()[1]
-                                for reference in entry["sshKeys"]]
-                        self.assertEqual(sorted(line.split()[1] for line in child["agent"].splitlines()), sorted(keys))
+                        items = [reference.split("/")[3] for reference in entry["sshKeys"]]
+                        keys = [data["vaults"]["home-ops"][item]["public key"].split()[1] for item in items]
+                        # ssh-agent holds a key once, however many of the items share it.
+                        self.assertEqual(sorted(line.split()[1] for line in child["agent"].splitlines()), sorted(set(keys)))
                     else:
                         self.assertIsNone(child["agent"])
                 self.assertNoAgent()
+
+    # HOO-1328: the NAS's key is found by comparing key IDs only, those 1Password holds included.
+    def test_requested_the_key_id_job_gets_each_saved_key_id_in_its_own_variable(self):
+        data = self.reset()
+        code, receipt = self.run_job("truenas:b2-key-ids", *self.inputs("truenas:b2-key-ids"))
+        self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (0, "OK", "no"), receipt)
+        [child] = self.seen()
+        home = data["vaults"]["home-ops"]
+        for name, item, field in (("HOME_OPS_B2_TRUENAS_KEY_ID", "truenas", "b2-key-id"),
+                                  ("HOME_OPS_B2_VELERO_KEY_ID", "velero", "key-id"),
+                                  ("HOME_OPS_B2_TERRAFORM_KEY_ID", "terraform-state", "key-id")):
+            self.assertEqual(child["env"][name], home[item][field])
 
     # HOO-1145: the move's reads on the Proxmox nodes sign in with firstmate's key, each node only to its saved host
     # key.
