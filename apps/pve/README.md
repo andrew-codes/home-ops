@@ -1346,9 +1346,9 @@ the same as every other host app in this repo, from the 1Password vault `home-op
 secret `item/field` is the field `field` of the item `item`.
 
 **The old host's entries are not reused for pve-next.** `proxmox/ip`, `proxmox/password`,
-`proxmox2/ip` and `pve-nas-iso/*` still hold the old host's values. `resources/k8s`, `apps/pihole` (Pi-hole 1; Pi-hole 2 is on
-TrueNAS, not here) and `apps/tailscale` sign in with `pve-next/host` and `pve-next/password`, and read only SSH keys from
-`proxmox/*`. pve-next has entries of its own.
+`proxmox2/ip` and `pve-nas-iso/*` still hold the old host's values, and nothing signs in with them. `resources/k8s`,
+`apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here) and `apps/tailscale` sign in with `pve-next/host` and
+`pve-next/password`. pve-next has entries of its own.
 
 **Create these (new):**
 

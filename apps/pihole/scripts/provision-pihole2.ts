@@ -72,8 +72,8 @@ const provisionOnTrueNAS = async (
 
 /**
  * Provisions only Pi-hole 2 on the TrueNAS host, then deploys both Pi-holes.
- * It reads no Proxmox setting and never runs Terraform, so it works while
- * `pihole:provision` (the Pi-hole 1 Terraform) is not safe to run.
+ * It reads no Proxmox setting and never runs Terraform, so it leaves Pi-hole 1
+ * alone.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
