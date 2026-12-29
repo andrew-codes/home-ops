@@ -667,6 +667,7 @@
       "op://home-ops/k8s/ip",
       "op://home-ops/unifi/ip",
       "op://home-ops/proxmox-host/pve",
+      "op://home-ops/pve-next/host",
       "op://home-ops/proxmox/username",
       "op://home-ops/proxmox/password",
       "op://home-ops/proxmox-ssh-key/public",
@@ -676,6 +677,22 @@
       "op://home-ops/terraform-state/s3-url",
       "op://home-ops/terraform-state/key-id",
       "op://home-ops/terraform-state/application-key"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/pve-next/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
     ]
   },
   "tailscale:ssh-check": {

@@ -25,8 +25,15 @@ provider "proxmox" {
   pm_api_url      = var.pmApiUrl
   pm_user         = var.pmUsername
   pm_password     = var.pmPassword
-  pm_tls_insecure = true
+  pm_tls_insecure = var.pmTlsInsecure
   pm_log_enable   = false
+}
+
+# False for the job that checks from a phone (scripts/vm-plan-no-change.ts), which trusts the
+# cluster's CA first. The other runs do not check the certificate.
+variable "pmTlsInsecure" {
+  type    = bool
+  default = true
 }
 
 variable "vmId" {

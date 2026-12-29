@@ -116,8 +116,10 @@ sign-in from firstmate to `pve-node-2`, since `pve-next` has no key of the job's
 
 What these jobs leave on a machine is the record of the sign-in. The `iscsi` checks run Ansible on `k8s-main`, which
 keeps temporary files there while a task runs. `vm-no-change` reads the Terraform state and the Proxmox API, and takes
-no state lock, because the backend configures none. It signs in to the API with the Proxmox password, and accepts the
-API's certificate unchecked, as `vm-plan` does anywhere.
+no state lock, because the backend configures none. It signs in to the API with the Proxmox password, so it first reads
+the cluster's CA from `pve-next` over the job's SSH login, to the saved host key, and Terraform refuses any certificate
+that CA or the system does not vouch for, before it sends the password. The address in `proxmox-host/pve` has to be
+listed on the node's certificate. `vm-plan` and `provision` do not check the certificate.
 
 `k8s-main:iscsi-verify` needs the storage cables. Pass `--input confirmed` only after Andrew has said the cables are in;
 it sets `STORAGE_LINKS_CABLED` for that run, and the job refuses without it.

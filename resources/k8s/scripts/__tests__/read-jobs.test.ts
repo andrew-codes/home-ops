@@ -1,7 +1,14 @@
 import { runPlaybook } from "@ha/ansible"
 import * as terraform from "@ha/terraform"
 import type { TerraformPlan } from "@ha/terraform"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import iscsiThroughput from "../iscsi-throughput"
@@ -173,6 +180,93 @@ describe("vm-plan/no-change", () => {
     await expect(vmPlanNoChange(configurationApi)).rejects.toThrow(
       "The plan is not empty. Nothing was changed.",
     )
+  })
+})
+
+// Intent: the user's answer to the review of HOO-1145, "Keep the phone check and verify the server".
+describe("vm-plan/no-change, the Proxmox certificate", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "vm-job-"))
+  const knownHosts = path.join(folder, "known_hosts")
+  const identity = path.join(folder, "identity.pub")
+  const asked = path.join(folder, "ssh-asked")
+  const answer = path.join(folder, "ssh-answer")
+  const before = { ...process.env }
+  writeFileSync(
+    identity,
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ job\n",
+  )
+  // Stands in for ssh: records what it was asked and prints the node's certificate.
+  writeFileSync(
+    path.join(folder, "ssh"),
+    `#!/bin/sh\nprintf '%s\\n' "$@" >"${asked}"\ncat "${answer}"\n`,
+  )
+  chmodSync(path.join(folder, "ssh"), 0o755)
+  afterAll(() => rmSync(folder, { recursive: true, force: true }))
+  beforeEach(() => {
+    rmSync(asked, { force: true })
+    writeFileSync(answer, "-----BEGIN CERTIFICATE-----\nnode\n")
+    process.env.PATH = `${folder}:${before.PATH}`
+    delete process.env.SSL_CERT_FILE
+  })
+  afterEach(() => {
+    process.env = { ...before }
+  })
+  const inJob = () => {
+    process.env.HOME_OPS_KNOWN_HOSTS = knownHosts
+    process.env.HOME_OPS_IDENTITY = identity
+  }
+  const jobConfiguration = {
+    get: async (name: string) =>
+      name === "pve-next/host" ? "192.0.2.10" : values[name],
+  } as any
+  /** What Terraform was started with. */
+  const planned = () => {
+    const seen: { verifies?: boolean; trusted?: string } = {}
+    ;(terraform.plan as jest.Mock).mockImplementation(async (vars) => {
+      seen.verifies = vars.pmTlsInsecure === false
+      const file = process.env.SSL_CERT_FILE
+      seen.trusted = file && readFileSync(file, "utf8")
+      return plans.unchanged
+    })
+    return seen
+  }
+
+  it("trusts the CA it reads over the job's login, and verifies", async () => {
+    inJob()
+    const seen = planned()
+    await vmPlanNoChange(jobConfiguration)
+    expect(seen).toEqual({
+      verifies: true,
+      trusted: "-----BEGIN CERTIFICATE-----\nnode\n",
+    })
+    const args = readFileSync(asked, "utf8").split("\n")
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "StrictHostKeyChecking=yes",
+        `UserKnownHostsFile=${knownHosts}`,
+        "GlobalKnownHostsFile=/dev/null",
+        "root@192.0.2.10",
+        "cat /etc/pve/pve-root-ca.pem",
+      ]),
+    )
+  })
+
+  it("plans nothing when the CA cannot be read", async () => {
+    inJob()
+    rmSync(answer)
+    await expect(vmPlanNoChange(jobConfiguration)).rejects.toThrow(
+      "Could not read the cluster's certificate",
+    )
+    expect(terraform.plan).not.toHaveBeenCalled()
+  })
+
+  it("still verifies outside a job, with the computer's own trust", async () => {
+    delete process.env.HOME_OPS_KNOWN_HOSTS
+    delete process.env.HOME_OPS_IDENTITY
+    const seen = planned()
+    await vmPlanNoChange(jobConfiguration)
+    expect(seen).toEqual({ verifies: true, trusted: undefined })
+    expect(existsSync(asked)).toBe(false)
   })
 })
 

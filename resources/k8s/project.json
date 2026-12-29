@@ -182,7 +182,8 @@
           "ansible-playbook --syntax-check src/deployment/playbooks/verify-storage-network.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/backup-state.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/restore-state.yml </dev/null",
-          "terraform -chdir=src/provision fmt -check"
+          "terraform -chdir=src/provision fmt -check",
+          "bash scripts/test-terraform.sh"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"
