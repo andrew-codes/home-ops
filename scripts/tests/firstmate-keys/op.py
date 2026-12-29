@@ -69,6 +69,9 @@ elif words[:2] == ['item', 'get']:
     print(json.dumps(find(option('--vault'), words[2])))
 elif words[:2] == ['item', 'edit']:
     item = find(option('--vault'), words[2])
+    # The real CLI's own refusal of this category.
+    if item['category'] == 'SSH_KEY':
+        sys.exit('SSH Key item editing in the CLI is not yet supported.')
     for word in words[3:]:
         if '[text]=' in word:
             assign(item, word)

@@ -720,6 +720,16 @@ class Setup:
                          'was changed') from None
         return own
 
+    def saved_host_key(self, machine, field):
+        """The host key the vault holds for a machine, or None.
+
+        A container's changes with each rebuild, and 1Password's CLI edits no SSH Key item, so it is kept in the
+        machine's ordinary item and not beside its key.
+        """
+        if 'container' in machine.entry:
+            return key_data(self.vault.get(f'{machine.name}/ssh-host-key'))
+        return key_data((self.vault.fields(machine.item) or {}).get(field))
+
     # Vault writes.
 
     def save_keys(self, machine):
@@ -731,7 +741,7 @@ class Setup:
         problems, failures, compared = [], [], {}
         contained = 'container' in machine.entry
         for target in machine.targets:
-            saved = key_data((fields or {}).get(target['field']))
+            saved = self.saved_host_key(machine, target['field'])
             try:
                 if 'node' in target:
                     found = self.host_key_of(target['node'], target['address'])
@@ -752,21 +762,28 @@ class Setup:
             if saved and saved != found and not contained:
                 self.distrusted[machine.name] = 'its host key check failed above'
                 raise Failed(f'{machine.item} holds another host key than {target["address"]} has now; '
-                             'if the machine was rebuilt, delete that field and run again')
-            if saved != found:
+                             'if the machine was rebuilt, delete that item and run again')
+            if saved != found and not contained:
                 texts[target['field']] = found
         # A guest's address is in no other vault item, and a check of the machine needs it.
         if not (fields or {}).get('address') and machine.route != 'ssh':
             texts['address'] = machine.targets[0]['address']
-        if fields is None:
+        # 1Password's CLI edits no SSH Key item, so one is made only once it can be given all it will hold.
+        if fields is None and (problems or failures):
+            self.say('NOTE', machine.label, f'{machine.item} is saved by a later run, once its host key can be read')
+        elif fields is None:
             self.vault.create_key(machine.item, texts)
             self.say('OK', machine.label, f'saved a new key as {machine.item}')
+        elif texts:
+            raise Failed(f'{machine.item} lacks {", ".join(texts)} and 1Password\'s CLI cannot edit an SSH Key item; '
+                         'delete the item and run again')
         else:
-            for name, value in texts.items():
-                self.vault.set_text(machine.item, name, value)
-            self.say('OK', machine.label, f'{machine.item} is already saved' if not texts else
-                     f'saved {", ".join(texts)} in {machine.item}')
+            self.say('OK', machine.label, f'{machine.item} is already saved')
         if contained:
+            for field, found in compared.items():
+                if self.saved_host_key(machine, field) != found:
+                    self.vault.set_text(machine.name, 'ssh-host-key', found)
+                    self.say('OK', f'{machine.name}/ssh-host-key', 'saved')
             self.confirmed[machine.name] = compared
         if problems:
             self.say('NOTE', machine.label, 'host key not saved or checked: ' + '; '.join(problems))
@@ -853,9 +870,11 @@ class Setup:
             raise Skip(f'{reason}, so no key was installed')
         fields = self.vault.fields(machine.item)
         # The vault is read again after a write, and can answer with another pin or no item by then.
-        if any(key_data((fields or {}).get(field)) != pin
-               for field, pin in self.confirmed.get(machine.name, {}).items()):
-            raise Failed(f'{machine.item} no longer holds the host key compared in this run, so no key was installed')
+        compared = self.confirmed.get(machine.name, {})
+        if (compared and fields is None) or any(self.saved_host_key(machine, field) != pin
+                                                for field, pin in compared.items()):
+            raise Failed(f'the vault no longer holds {machine.item} or the host key compared in this run, so no key '
+                         'was installed')
         if fields is None:
             raise Skip('it has no key in the vault yet')
         public = key_data(fields.get('public_key') or fields.get('public key'))
@@ -866,7 +885,7 @@ class Setup:
         places = []
         for target in machine.targets:
             label = target.get('node', machine.label)
-            host_key = key_data(fields.get(target['field']))
+            host_key = self.saved_host_key(machine, target['field'])
             if not host_key:
                 self.say('SKIP', label, 'no host key is saved for it, so no key was installed')
                 continue

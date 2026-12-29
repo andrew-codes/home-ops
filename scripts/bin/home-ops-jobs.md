@@ -61,8 +61,10 @@ so that Infinitary can be quit before the long part. In order, it:
    Proxmox nodes share `proxmox-firstmate-ssh`. It also saves `mac-mini-crew-signing` (the key the Mac
    mini already has), `pbs/ssh-host-key`, `andrew-mbp/public-key` and `firstmate-vm/ssh-host-key`, firstmate's
    own host key. It reads a Proxmox guest's host key through the guest agent or the node, not from the
-   guest's address. It never replaces a saved `firstmate-vm/ssh-host-key`: after a rebuild of firstmate,
-   delete that field and run the command again;
+   guest's address. 1Password's CLI cannot edit an SSH Key item, so an item is saved only once the machine's
+   host key can be read, and a run that finds another key than the saved one says to delete that item and run
+   again. Pi-hole 2's host key is the exception: it is in `pihole2/ssh-host-key`. It never replaces a saved
+   `firstmate-vm/ssh-host-key`: after a rebuild of firstmate, delete that field and run the command again;
 2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
    terminal and no forwarding. It reaches the Proxmox guests through their node. Old logins stay. A
    machine that refuses the line is left without a key, with what it had. The two Proxmox nodes share root's
@@ -76,8 +78,8 @@ so that Infinitary can be quit before the long part. In order, it:
    that signs with that key, so quit Infinitary on the MacBook Pro first.
 
 Pi-hole 2 is a container on the NAS. The command reads its host key from the container's own files over the
-TrueNAS sign-in, and saves it only when Pi-hole 2's address presents that same key, which also replaces the
-key saved before a rebuild. When the two differ, it changes nothing for Pi-hole 2. It installs a key there
+TrueNAS sign-in, and saves it as `pihole2/ssh-host-key` only when Pi-hole 2's address presents that same key,
+which also replaces the key saved before a rebuild. When the two differ, it changes nothing for Pi-hole 2. It installs a key there
 only in a run that made this comparison and holds its result in the vault.
 
 The Windows guest agent sometimes loses an answer. The command sends the same script again, up to 5 times,

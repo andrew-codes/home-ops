@@ -775,7 +775,7 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/pihole2/ip",
-        "hostKey": "op://home-ops/pihole2-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/pihole2/ssh-host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/pihole2-firstmate-ssh/public key"
