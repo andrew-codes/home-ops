@@ -1,7 +1,7 @@
 ---
 # Saves the clean snapshot of the shut down VM and removes the older clean ones.
-# Run by scripts/snapshot.ts only after deploy.yml succeeded, whose last steps require
-# an activated Windows and shut it down.
+# Run by scripts/snapshot.ts only after deploy.yml succeeded, which requires an activated
+# Windows, and shutdown.yml shut it down.
 - name: Save the clean snapshot of the Windows CI VM
   hosts: all
   become: true

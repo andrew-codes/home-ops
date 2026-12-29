@@ -239,6 +239,19 @@ class ProbeTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Public address: unproven", result.stdout)
 
+    # HOO-795: the private list must "include the CI and node targets", held to it where the probe runs.
+    def test_a_list_without_a_required_target_is_refused_without_naming_it(self):
+        before = self.root / "before.json"
+        held = ["--require", f"127.0.0.1:{self.ports[0]}"]
+        self.assertEqual(self.probe("control-before", *held, "--out", before).returncode, 0)
+        for missing in (f"127.0.0.2:{self.ports[0]}", f"127.0.0.1:{self.ports[3]}"):
+            with self.subTest(missing=missing):
+                before.unlink(missing_ok=True)
+                result = self.probe("control-before", *held, "--require", missing, "--out", before)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("lacks a required SSH target", result.stderr)
+                self.assertFalse(before.exists())
+
     def test_a_reachable_target_and_wrong_inventory_cannot_pass(self):
         before, host, after, pod_file = (self.root / name for name in ("before.json", "host.json", "after.json", "pod.json"))
         self.assertEqual(self.probe("control-before", "--out", before).returncode, 0)

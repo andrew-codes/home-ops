@@ -6,8 +6,9 @@ import os from "node:os"
 import path from "node:path"
 import { cleanUp, temporaryDirectory } from "../../test-support/proxmox"
 
-// HOO-1144: "loading both the node and guest keys safely". A job's agent holds both, and the plays of
-// src/ssh.yml have to offer each machine its own, through the ssh the launcher puts first on PATH.
+// HOO-1144: "loading both the node and guest keys safely" and "both host keys pinned". A job's agent
+// holds both keys, and Ansible, with the settings of src/ssh.yml, has to offer each machine its own and
+// take only the server key the job was given, through an ssh like the one the launcher puts first on PATH.
 
 afterAll(cleanUp)
 
@@ -16,11 +17,11 @@ const available = spawnSync(SSHD, ["-V"]).error === undefined
 
 needsAnsible(available ? describe : describe.skip)("a job's login", () => {
   it.each(["sh", "powershell"])(
-    "offers only its own key for a %s connection",
+    "offers only its own key, and takes only the pinned server key, for a %s connection",
     async (shellType) => {
       const dir = temporaryDirectory()
       const file = (name: string) => path.join(dir, name)
-      for (const name of ["host", "node", "guest"]) {
+      for (const name of ["host", "node", "guest", "changed"]) {
         execFileSync("ssh-keygen", [
           "-q",
           "-t",
@@ -72,7 +73,10 @@ needsAnsible(available ? describe : describe.skip)("a job's login", () => {
           if (wait > 100) throw new Error(`sshd or ssh-agent did not start`)
           await new Promise((resolve) => setTimeout(resolve, 50))
         }
-        const env = { ...process.env, SSH_AUTH_SOCK: socket }
+        const env: NodeJS.ProcessEnv = {
+          ...process.env,
+          SSH_AUTH_SOCK: socket,
+        }
         // The other machine's key first, which ssh would offer first.
         for (const name of own === "node"
           ? ["guest", "node"]
@@ -80,62 +84,81 @@ needsAnsible(available ? describe : describe.skip)("a job's login", () => {
           execFileSync("ssh-add", ["-q", file(name)], { env })
           fs.rmSync(file(name))
         }
+        const pin = (name: string) =>
+          fs.writeFileSync(
+            file(name === "host" ? "known_hosts" : "pinned_other"),
+            `[127.0.0.1]:${port} ${read(`${name}.pub`)}`,
+          )
+        pin("host")
+        pin("changed")
+        // The computer's own global file trusts the server, as one left on a computer would. The
+        // ssh first on PATH stands for the launcher's, which reads no config file of the account.
+        fs.copyFileSync(file("known_hosts"), file("global_known_hosts"))
         fs.writeFileSync(
-          file("known_hosts"),
-          `[127.0.0.1]:${port} ${read("host.pub")}`,
+          file("ssh_config"),
+          `GlobalKnownHostsFile "${file("global_known_hosts")}"\nIdentityFile none\n`,
+        )
+        const real = execFileSync("sh", ["-c", "command -v ssh"], {
+          encoding: "utf8",
+        }).trim()
+        fs.mkdirSync(file("bin"))
+        fs.writeFileSync(
+          file("bin/ssh"),
+          `#!/bin/sh\nexec '${real}' -F '${file("ssh_config")}' "$@"\n`,
+          { mode: 0o755 },
         )
         fs.writeFileSync(
-          file("args.yml"),
+          file("login.yml"),
           [
             "- hosts: all",
             "  gather_facts: false",
-            "  connection: local",
+            "  connection: ssh",
             `  vars_files: ["${path.join(__dirname, "../../../../k8s-ci/src/ssh.yml")}"]`,
             "  tasks:",
-            "    - ansible.builtin.debug:",
-            "        msg: ARGS={{ ansible_ssh_common_args | b64encode }}",
+            "    - ansible.builtin.raw: exit 0",
             "",
           ].join("\n"),
         )
-        const rendered = execFileSync(
-          "ansible-playbook",
-          [
-            "-i",
-            "localhost,",
-            file("args.yml"),
-            "-e",
-            JSON.stringify({ ansible_shell_type: shellType }),
-          ],
-          {
-            encoding: "utf8",
-            env: {
-              ...env,
-              HOME_OPS_KNOWN_HOSTS: file("known_hosts"),
-              HOME_OPS_IDENTITY: file("node.pub"),
-              HOME_OPS_GUEST_IDENTITY: file("guest.pub"),
-              ANSIBLE_NOCOLOR: "1",
-              ANSIBLE_LOCALHOST_WARNING: "False",
-            },
-          },
-        )
-        const encoded = /ARGS=([A-Za-z0-9+/=]+)/.exec(rendered)![1]
-        const args = Buffer.from(encoded, "base64").toString()
-        // As the launcher's stand-in runs ssh (write_stand_ins), with the options split as
-        // Ansible splits them, which is as a shell does.
-        const login = () =>
+        const login = (knownHosts = "known_hosts") =>
           spawnSync(
-            "sh",
+            "ansible-playbook",
             [
-              "-c",
-              `exec ssh -F none -o IdentityFile=none ${args} -o BatchMode=yes -p ${port} ${os.userInfo().username}@127.0.0.1 true`,
+              "-i",
+              "127.0.0.1,",
+              file("login.yml"),
+              "-e",
+              JSON.stringify({
+                ansible_shell_type: shellType,
+                ansible_port: port,
+                ansible_user: os.userInfo().username,
+              }),
             ],
-            { encoding: "utf8", env, timeout: 30_000 },
+            {
+              encoding: "utf8",
+              timeout: 30_000,
+              env: {
+                ...env,
+                PATH: `${file("bin")}:${env.PATH}`,
+                HOME_OPS_KNOWN_HOSTS: file(knownHosts),
+                HOME_OPS_IDENTITY: file("node.pub"),
+                HOME_OPS_GUEST_IDENTITY: file("guest.pub"),
+                ANSIBLE_HOME: file("ansible"),
+                ANSIBLE_LOCAL_TEMP: file("ansible-tmp"),
+                ANSIBLE_NOCOLOR: "1",
+              },
+            },
           )
         const signedIn = login()
-        expect({ status: signedIn.status, error: signedIn.stderr }).toEqual({
+        expect({ status: signedIn.status, said: signedIn.stdout }).toEqual({
           status: 0,
-          error: expect.any(String),
+          said: expect.any(String),
         })
+
+        const changed = login("pinned_other")
+        expect(changed.status).not.toBe(0)
+        expect(changed.stdout).toMatch(
+          /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/,
+        )
 
         // A server that takes no key is offered every key ssh would ever offer it.
         fs.writeFileSync(file("authorized"), "")

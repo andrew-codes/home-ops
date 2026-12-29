@@ -83,6 +83,19 @@ def inventory(path, test_private_public=False):
     return targets, (str(public_ip), public_port), fingerprint
 
 
+def require_targets(targets, required):
+    """A list that lacks a path the run must show closed proves nothing about that path."""
+    listed = {(address, number) for _, address, number, _ in targets}
+    for value in required:
+        address, _, number = value.rpartition(":")
+        try:
+            needed = (str(ipaddress.ip_address(address)), port(int(number)))
+        except ValueError:
+            raise ValueError("A required target is invalid") from None
+        if needed not in listed:
+            raise ValueError("A required target is missing")
+
+
 def connect(address, number, timeout):
     try:
         with socket.create_connection((address, number), timeout=timeout):
@@ -143,6 +156,8 @@ def main():
     parser.add_argument("--observed")
     parser.add_argument("--local-subnet")
     parser.add_argument("--inventory", required=True)
+    # address:port, once for each target the list must hold.
+    parser.add_argument("--require", action="append", default=[])
     parser.add_argument("--before")
     parser.add_argument("--host-result")
     parser.add_argument("--pod-result")
@@ -156,6 +171,7 @@ def main():
         if not 0 < args.timeout <= 30:
             raise ValueError("The timeout is invalid")
         targets, public, fingerprint = inventory(args.inventory, args.test_private_public)
+        require_targets(targets, args.require)
         if args.mode == "guest-targets":
             # What the guest is to connect to. It holds addresses, so keep it private.
             print(json.dumps({
@@ -256,6 +272,8 @@ def main():
     except ValueError as error:
         if str(error) == "UDP forwards require independent evidence":
             print("UDP forwards: unproven; the probe uses TCP only", file=sys.stderr)
+        elif str(error) == "A required target is missing":
+            print("The target list lacks a required SSH target of the CI machine or of its Proxmox node", file=sys.stderr)
         else:
             print("Probe input or evidence is missing, invalid or unproven", file=sys.stderr)
         return 1

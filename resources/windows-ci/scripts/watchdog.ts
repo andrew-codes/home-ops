@@ -1,3 +1,4 @@
+import { logger } from "@ha/logger"
 import { jobLogin } from "@ha/ssh-public-keys"
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
@@ -9,28 +10,27 @@ const unhealthyLimitMs = 240_000
 // The node answers every 15 s, after at most 10 s for the guest agent.
 const silentLimitMs = 60_000
 
-// Ends by itself within the time a job may take, so a lost session leaves nothing on the node for long.
-const nodeLoop = `sudo -n timeout 1800 sh -c 'while :; do if qm status ${vmId} | grep -q "status: running" && timeout 10 qm guest cmd ${vmId} ping >/dev/null 2>&1; then echo ok; else echo down; fi; sleep 15; done'`
+// Ends by itself at the time the phone's deploy job may take, so a lost session leaves nothing on the node for good.
+const nodeLoop = `sudo -n timeout 10800 sh -c 'while :; do if qm status ${vmId} | grep -q "status: running" && timeout 10 qm guest cmd ${vmId} ping >/dev/null 2>&1; then echo ok; else echo down; fi; sleep 15; done'`
 
 /** Judges what the node says about the VM. Each call answers why to cancel, or undefined. */
 const createJudge = (startedAt: number) => {
   let heard = startedAt
   let downSince: number | undefined
-  const silent = (at: number): string | undefined =>
-    at - heard >= silentLimitMs ? "the node stopped answering" : undefined
   const check = (at: number): string | undefined => {
     if (downSince !== undefined && at - downSince >= unhealthyLimitMs) {
       return "the VM or its guest agent stayed down for 4 minutes"
     }
-    return silent(at)
+    if (at - heard >= silentLimitMs) return "the node stopped answering"
+    return undefined
   }
   const line = (text: string, at: number): string | undefined => {
+    // Both limits before this answer counts: a late one does not undo a limit that has run out.
+    const expired = check(at)
+    if (expired) return expired
     if (text !== "ok" && text !== "down") {
       return "the node answered neither ok nor down"
     }
-    // Before this line counts, so that one which comes late does not hide the silence.
-    const gap = silent(at)
-    if (gap) return gap
     heard = at
     downSince = text === "ok" ? undefined : (downSince ?? at)
     return check(at)
@@ -92,9 +92,14 @@ const withWatchdog = async <T>(
   })
   const cancel = (reason: string | undefined) => {
     if (!reason || !watching || controller.signal.aborted) return
-    note(`The watchdog cancelled the setup: ${reason}`)
     controller.abort(new Error(`The watchdog cancelled the setup: ${reason}.`))
     answered()
+    // After the abort, so that a note that cannot be written leaves nothing running.
+    try {
+      note(`The watchdog cancelled the setup: ${reason}`)
+    } catch (error) {
+      logger.info(`The watchdog's note was not written: ${error}`)
+    }
   }
   createInterface({ input: session.stdout! }).on("line", (text) => {
     cancel(judge.line(text, performance.now()))

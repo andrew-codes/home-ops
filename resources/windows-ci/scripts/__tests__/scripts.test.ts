@@ -454,6 +454,7 @@ describe("deploy and refresh", () => {
         "reset/hold.yml",
         "start.yml",
         "deploy.yml",
+        "shutdown.yml",
         "snapshot.yml",
         "reset/command.yml resume",
       ])
@@ -509,7 +510,7 @@ describe("deploy and refresh", () => {
   })
 
   // Every step before the snapshot: a failure in any of them saves nothing.
-  it.each(["start.yml", "deploy.yml"])(
+  it.each(["start.yml", "deploy.yml", "shutdown.yml"])(
     "saves no snapshot when %s fails",
     async (failing) => {
       jest
@@ -662,6 +663,12 @@ describe("probe", () => {
       .mock.calls.find(([playbook]) => named(playbook) === "start.yml")
     expect(start?.[2]).toMatchObject({ from_clean: true, wait_for_ssh: false })
     expectLimited("reset/probe.yml")
+    // HOO-795: the list must "include the CI and node targets", at every step that reads it.
+    for (const [, args] of jest.mocked(spawnSync).mock.calls) {
+      expect((args as string[]).join(" ")).toContain(
+        "--require 192.168.50.10:22 --require 192.0.2.12:22",
+      )
+    }
   })
 
   it.each(["control-before", "guest", "control-after", "verify"])(

@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-// One stand-in for pvesh, qm, nft, systemctl, xorriso and apt-get. It keeps the VM's status and
+// One stand-in for pvesh, qm, nft, unshare, systemctl, xorriso and apt-get. It keeps the VM's status and
 // snapshots as Proxmox would, answers each other `pvesh get` from the given answers,
 // fails the commands it is told to and records every command that writes.
 const standIn = `#!/usr/bin/env python3
@@ -46,6 +46,10 @@ elif tool == "qm":
             sys.stderr.write("No QEMU guest agent configured")
             sys.exit(255)
         print(json.dumps({"exitcode": 0, "out-data": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGuest windows-ci\\r\\n"}))
+elif args[:1] == ["show"]:
+    sys.stdout.write(state.get("shown", ""))
+elif tool == "unshare":
+    sys.stdout.write(state.get("definition", state.get("table", "")))
 elif args[:2] == ["list", "table"]:
     sys.stdout.write(state.get("table", ""))
 elif tool == "xorriso":
@@ -66,8 +70,12 @@ type State = {
   snapshotLost?: boolean
   /** When every snapshot was taken, in seconds since 1970. */
   snaptime?: number
+  /** What `systemctl show` prints. */
+  shown?: string
   /** What `nft list table` prints. */
   table?: string
+  /** What the filter's definition prints in its own namespace; `table` unless given. */
+  definition?: string
 }
 
 const directories: string[] = []
@@ -95,6 +103,7 @@ const runOnStandIn = (
     "pvesh",
     "qm",
     "nft",
+    "unshare",
     "systemctl",
     "xorriso",
     "apt-get",

@@ -375,37 +375,45 @@ after it:
    Run it before the first `deploy`: it skips the VM once a clean snapshot exists.
 3. [`save-probe-inventory <targets.json>`](save-probe-inventory) saves the probe's private target list as
    `windows-ci/probe-inventory`. The script reads the list as the probe does first, and saves nothing the
-   probe would refuse. The list is never printed, never an argument and never in the repository. Run it again
+   probe would refuse, a list without the SSH target of `k8s-ci` or of the VM's node included. The list is never printed, never an argument and never in the repository. Run it again
    after a change to the list.
 
 Then the jobs, in this order, each with
 `scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-new-receipt-path>` and:
 
-| Order | Arguments                                                     | Stop when                                                                                                                                       |
-| ----- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| 4     | `--job windows-ci:router-mac --output <path>`                 | it does not print one `ROUTER_MAC=` line                                                                                                        |
-| 5     | `--job windows-ci:deploy`                                     | it does not end `OK` with a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                                               |
-| 6     | `--job windows-ci:deploy-reset --input <MAC>`                 | it does not end `OK`                                                                                                                            |
-| 7     | `--job windows-ci:filter-check --input <MAC> --output <path>` | any check says `FAIL`                                                                                                                           |
-| 8     | `--job windows-ci:probe`                                      | it does not end `OK`, or a note says Windows reached a target. A failed, reached or unproven probe leaves the service held: fix the cause first |
-| 9     | `--job windows-ci:verify --output <path>`                     | any check says `FAIL`                                                                                                                           |
-| 10    | `--job windows-ci:reset-timing --output <path>`               | no timing comes within 25 minutes                                                                                                               |
+| Order | Arguments                                                     | Go on only with `OK` on the receipt, and                                                    |
+| ----- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| 4     | `--job windows-ci:router-mac --output <path>`                 | one `ROUTER_MAC=` line in the output                                                        |
+| 5     | `--job windows-ci:deploy`                                     | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
+| 6     | `--job windows-ci:deploy-reset --input <MAC>`                 | a `NOTE=The reset service is installed` line                                                |
+| 7     | `--job windows-ci:filter-check --input <MAC> --output <path>` | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
+| 8     | `--job windows-ci:probe`                                      | a `NOTE=The probe passed` line                                                              |
+| 9     | `--job windows-ci:verify --output <path>`                     | `PASS` for every check in the output, and no `FAIL`                                         |
+| 10    | `--job windows-ci:reset-timing --output <path>`               | a `total` line in the output                                                                |
 
-Send no job to the runner until `probe` and `verify` pass. After any stop, do not run the job again
-unchanged: report it. That goes for a port 22 block on the VM too.
+The session that runs the jobs reads the address from step 4's output and passes it as `<MAC>`; nobody types it.
+
+Send no job to the runner until `probe` and `verify` pass. Anything short of the row above stops the run, a job
+that ended before it printed a `FAIL` too: do not run the job again, report it. That goes for a port 22 block on
+the VM too. A probe that failed, reached a target or proved nothing leaves the service held: fix the cause first.
+
+A job that changes something and was stopped, cancelled or timed out may have gone further on the node or the
+VM than its receipt says. Read the state back before anything else runs: `filter-check` says whether the service
+is held and the filter loaded, and `qm listsnapshot 30400` on the node, in your own Terminal, which snapshots
+there are.
 
 - `deploy`, `probe` and `verify` hold the node's key and the guest's key, and check both machines' saved
   host keys. The other jobs hold the node's key alone, and `router-mac` holds `k8s-ci`'s.
 - `deploy-reset` alone is given the GitHub App's private key. The launcher refuses any other entry that
   names it.
 - `deploy` runs with a watchdog: a session on the node asks every 15 seconds whether the VM runs and its
-  guest agent answers. It cancels the setup, and saves no snapshot, after 4 minutes of `down`, or when the
-  node is silent for 60 seconds or answers anything else. It does not see a blocked route from firstmate to
+  guest agent answers. It cancels the setup, so that no snapshot is saved, after 4 minutes of `down`, or when
+  the node is silent for 60 seconds or answers anything else. It stops watching before the planned shutdown. It does not see a blocked route from firstmate to
   the VM. The VM is left running.
 - The guest's count of new SSH connections is kept in `~/.local/state/home-ops/windows-ci-connections` on
   firstmate, over all runs, as [the README says](../../resources/windows-ci/README.md#network).
-- A job takes at most 30 minutes, a `deploy` with a long Windows setup included. One that is stopped at its
-  limit saves no snapshot; a stopped `deploy-reset` leaves the service held.
+- `deploy` may take 3 hours and `deploy-reset` 45 minutes; every other job 30 minutes. Neither starts when its
+  limit reaches 11 PM, firstmate's update, so a `deploy` can start until just before 8 PM.
 
 ## Add a job
 
@@ -416,7 +424,7 @@ code, and reviewed like code: what it names is what it can read.
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `changes`          | Required. Whether the job changes anything                                                                                                                                                                     |
 | `firstmate`        | Whether it may run on firstmate. Never for the classes above. Needs a row in `FIRSTMATE_ROUTES`                                                                                                                |
-| `timeoutSeconds`   | Required. At most 1800                                                                                                                                                                                         |
+| `timeoutSeconds`   | Required. At most 1800, apart from the two jobs in the launcher's `LONGER_SECONDS`                                                                                                                             |
 | `target`/`command` | One of them: an Nx target, or a command run from the repository root                                                                                                                                           |
 | `reads`            | `op://` references the job may `op read`                                                                                                                                                                       |
 | `inputReads`       | By `--input` value, more references that only a run with that input reads and needs                                                                                                                            |

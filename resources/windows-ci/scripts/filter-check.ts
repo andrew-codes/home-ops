@@ -9,7 +9,8 @@ import { vmId } from "./vm"
 
 /**
  * Checks on the node that its filter is loaded for the VM and for `--routerMac`, whether or not the
- * reset service is held. Run it before the probe starts Windows. Read-only.
+ * reset service is held. Run it before the probe starts Windows. `--requireHold=true` also fails it
+ * unless the service is held. Read-only.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -22,6 +23,7 @@ const run = async (
     pve_node: nodeName,
     vm_id: vmId,
     router_mac: routerMac,
+    require_hold: String(options?.requireHold) === "true",
   })
 }
 

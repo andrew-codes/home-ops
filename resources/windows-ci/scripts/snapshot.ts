@@ -29,9 +29,10 @@ const guestConnection = {
  *
  *  1. start.yml starts the VM; with `fromClean` it first rolls back to the newest
  *     clean snapshot, and without it refuses when one exists.
- *  2. deploy.yml installs everything, stops unless Windows is activated, and shuts
- *     Windows down, over one shared connection (guest-session.ts). With `watchdog`,
- *     the node cancels it when the VM stays down (watchdog.ts).
+ *  2. deploy.yml installs everything and stops unless Windows is activated, then
+ *     shutdown.yml shuts Windows down, over one shared connection (guest-session.ts).
+ *     With `watchdog`, the node cancels 1 and deploy.yml when the VM stays down
+ *     (watchdog.ts).
  *  3. snapshot.yml snapshots the stopped VM, then removes the older clean ones.
  *
  * The node's reset service, once installed, is held for all of it: it rolls the VM back
@@ -58,18 +59,10 @@ const saveCleanSnapshot = async (
   }
 
   return whileResetIsHeld(nodeHost, async () => {
-    await runPlaybook(path.join(deploymentDir, "start.yml"), [nodeHost], {
-      ...nodeVars,
-      from_clean: fromClean,
-      guest_ip: network.address,
-      // A check of the port is a new connection, and deploy.yml waits by itself.
-      wait_for_ssh: false,
-    })
-    note("The VM is started")
-    const setUp = (signal?: AbortSignal) =>
-      withGuestSession((session) =>
+    await withGuestSession(async (session) => {
+      const guestPlay = (name: string, signal?: AbortSignal) =>
         runPlaybook(
-          path.join(deploymentDir, "deploy.yml"),
+          path.join(deploymentDir, name),
           [network.address],
           {
             ...guestConnection,
@@ -80,9 +73,30 @@ const saveCleanSnapshot = async (
           undefined,
           undefined,
           { signal },
-        ),
-      )
-    await (watchdog ? withWatchdog(nodeHost, setUp) : setUp())
+        )
+      // The start waits for the guest agent, so the watchdog covers it too.
+      const setUp = async (signal?: AbortSignal) => {
+        await runPlaybook(
+          path.join(deploymentDir, "start.yml"),
+          [nodeHost],
+          {
+            ...nodeVars,
+            from_clean: fromClean,
+            guest_ip: network.address,
+            // A check of the port is a new connection, and deploy.yml waits by itself.
+            wait_for_ssh: false,
+          },
+          undefined,
+          undefined,
+          { signal },
+        )
+        note("The VM is started")
+        await guestPlay("deploy.yml", signal)
+      }
+      await (watchdog ? withWatchdog(nodeHost, setUp) : setUp())
+      // Outside the watchdog, which would take a planned shutdown for a VM that stays down.
+      await guestPlay("shutdown.yml")
+    })
     note("Windows is set up and shut down")
     const snapshot = cleanSnapshotName(new Date())
     await runPlaybook(path.join(deploymentDir, "snapshot.yml"), [nodeHost], {

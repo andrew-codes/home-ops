@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 
@@ -22,6 +23,8 @@ HERE = Path(__file__).resolve().parent
 PROBE = HERE.parent.parent / 'infrastructure/base/arc/probe.py'
 ITEM = 'windows-ci'
 FIELD = 'probe-inventory'
+# The CI machine's SSH (resources/k8s-ci/scripts/vm.ts), which the list must hold beside its node's.
+CI_SSH = '192.168.50.10:22'
 
 
 def vault_module():
@@ -49,22 +52,28 @@ def main(arguments):
         print(__doc__, file=sys.stderr)
         return 2
     path = arguments[0]
-    # The probe's own reading of the list, so a list it would refuse is never saved. Its answer holds
-    # the addresses, and is dropped.
-    checked = subprocess.run([sys.executable, '-I', str(PROBE), 'guest-targets', '--inventory', path],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    if checked.returncode:
-        print(checked.stderr.decode(errors='replace').strip() or 'The probe cannot read the list.')
-        print('Nothing was saved.')
-        return 1
-    with open(path) as handle:
-        text = json.dumps(json.load(handle), separators=(',', ':'))
+    # Read once, so that the bytes checked are the bytes saved.
+    content = Path(path).read_bytes()
     for name in [name for name in os.environ if name.startswith(('OP_SERVICE_ACCOUNT', 'OP_CONNECT'))]:
         del os.environ[name]
     module = vault_module()
     try:
-        save(module.Vault(shutil.which('op') or '/opt/homebrew/bin/op'), text)
-    except module.Failed as error:
+        vault = module.Vault(shutil.which('op') or '/opt/homebrew/bin/op')
+        node = vault.get('pve-node-2/host')
+        if not node:
+            raise module.Failed('the vault holds no address for pve-node-2')
+        # The probe's own reading of the list, so a list it would refuse is never saved. Its answer holds
+        # the addresses, and is dropped.
+        checked = subprocess.run(
+            [sys.executable, '-I', str(PROBE), 'guest-targets', '--inventory', '/dev/stdin', '--require', CI_SSH,
+             '--require', '%s:22' % socket.gethostbyname(node)],
+            input=content, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if checked.returncode:
+            print(checked.stderr.decode(errors='replace').strip() or 'The probe cannot read the list.')
+            print('Nothing was saved.')
+            return 1
+        save(vault, json.dumps(json.loads(content), separators=(',', ':')))
+    except (module.Failed, OSError) as error:
         print(f'Nothing was saved: {error}')
         return 1
     print(f'Saved as {ITEM}/{FIELD}. Delete {path} if you do not keep it elsewhere.')

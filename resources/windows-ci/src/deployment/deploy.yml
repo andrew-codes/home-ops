@@ -1,5 +1,5 @@
 ---
-# Sets up the Windows CI VM and leaves it shut down, ready for the clean snapshot.
+# Sets up the Windows CI VM, ready to be shut down (shutdown.yml) for the clean snapshot.
 # Run by scripts/snapshot.ts for both deploy and refresh; refresh also sets
 # update_windows. Any failed task ends the play, so nothing is snapshotted.
 #
@@ -104,8 +104,8 @@
         error_action: stop
       when: firstmate_key_line | default('') | length > 0
 
-    # The last two tasks are the clean snapshot's conditions: an activated Windows with
-    # nothing wrong, then shut down.
+    # The first of the clean snapshot's two conditions: an activated Windows with nothing
+    # wrong. shutdown.yml is the second.
     - name: Require an activated Windows that is fit to run jobs
       ansible.windows.win_powershell:
         script: |
@@ -121,12 +121,4 @@
           Root: "{{ runner_root }}"
           User: "{{ runner_user }}"
           GoMinimum: "{{ go_minimum }}"
-        error_action: stop
-
-    # shutdown.exe /s is a full shut down; the Start menu's is a hibernation of the kernel.
-    - name: Shut Windows down
-      ansible.windows.win_powershell:
-        script: |
-          $null = & shutdown.exe /s /t 15
-          if ($LASTEXITCODE -ne 0) { throw "shutdown.exe failed (exit code $LASTEXITCODE)." }
         error_action: stop

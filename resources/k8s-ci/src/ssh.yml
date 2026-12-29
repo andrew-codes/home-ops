@@ -12,7 +12,8 @@ ansible_ssh_args: -C -o ControlMaster=auto -o ControlPersist=60s -o ServerAliveI
 # fewer secrets reach its disk. Copy and template tasks still write files, and no_log still hides values.
 ansible_pipelining: true
 # A job on the reviewed list (scripts/bin/home-ops-jobs.json) names its own known_hosts and the
-# public key to sign in with: the node's, or the Windows guest's for a PowerShell connection.
+# public key to sign in with: the node's, or the Windows guest's for a PowerShell connection. Its
+# known_hosts is then the only one: ssh would also take a key from the computer's global files.
 job_identity: >-
   {{ lookup('env', 'HOME_OPS_GUEST_IDENTITY' if ansible_shell_type | default('sh') == 'powershell'
      else 'HOME_OPS_IDENTITY') }}
@@ -23,6 +24,7 @@ job_identity: >-
 ansible_ssh_common_args: >-
   -o StrictHostKeyChecking=yes -o {{ ('UserKnownHostsFile="' ~ known_hosts_file ~ '"') | quote }}
   -o HostKeyAlgorithms=ssh-ed25519
+  {{ '-o GlobalKnownHostsFile=/dev/null' if lookup('env', 'HOME_OPS_KNOWN_HOSTS') else '' }}
   {{ ('-o IdentitiesOnly=yes -o ' ~ (('IdentityFile="' ~ job_identity ~ '"') | quote)) if job_identity else '' }}
 # Overridable so the tests can use a file of their own.
 known_hosts_file: "{{ lookup('env', 'HOME_OPS_KNOWN_HOSTS') or '~/.ssh/known_hosts' }}"

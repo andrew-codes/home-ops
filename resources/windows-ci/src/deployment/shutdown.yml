@@ -1,0 +1,17 @@
+---
+# Shuts Windows down after deploy.yml, for the clean snapshot. A play of its own, so that a job's
+# watchdog, which covers the start and deploy.yml, does not watch a planned shutdown.
+- name: Shut the Windows CI VM down
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+
+  tasks:
+    # shutdown.exe /s is a full shut down; the Start menu's is a hibernation of the kernel.
+    - name: Shut Windows down
+      ansible.windows.win_powershell:
+        script: |
+          $null = & shutdown.exe /s /t 15
+          if ($LASTEXITCODE -ne 0) { throw "shutdown.exe failed (exit code $LASTEXITCODE)." }
+        error_action: stop

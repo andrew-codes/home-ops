@@ -3,9 +3,11 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import { spawnSync } from "node:child_process"
+import { lookup } from "node:dns/promises"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { network as ciMachine } from "../../k8s-ci/scripts/vm"
 import { withGuestSession } from "./guest-session"
 import { note } from "./note"
 import { deploymentDir, probeScript, resetDir } from "./paths"
@@ -36,6 +38,10 @@ const run = async (
   )
   const { nodeName, nodeHost } = await loadNode(configurationApi)
   ensureCollection("ansible.windows")
+  // The list is the user's own, so each call holds it to the two paths a job must never have.
+  const required = [ciMachine.address, (await lookup(nodeHost, 4)).address]
+    .map((address) => ["--require", `${address}:22`])
+    .flat()
 
   // Only this run reads it, and it goes when the run ends: the guest's targets are addresses.
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "windows-ci-probe-"))
@@ -43,7 +49,7 @@ const run = async (
   const probe = (mode: string, args: string[], expected = [0]) => {
     const done = spawnSync(
       "python3",
-      [probeScript, mode, "--inventory", inventory, ...args],
+      [probeScript, mode, "--inventory", inventory, ...required, ...args],
       { encoding: "utf8" },
     )
     // `guest-targets` answers with addresses, which stay out of the log.

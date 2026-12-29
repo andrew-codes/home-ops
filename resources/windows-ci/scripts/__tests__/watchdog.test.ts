@@ -9,17 +9,18 @@ jest.mock("@ha/logger", () => ({ logger: { info: jest.fn() } }))
 
 type Sample = { text: "ok" | "down" | "?"; after: number }
 
-// Rule: the watch cancels at the first answer that comes 60 s or more after the one before, that is
-// neither ok nor down, or that says down after down answers without a break for 4 minutes; else never.
+// Rule: the watch cancels at the first answer that comes 60 s or more after the one before, or 4
+// minutes or more after the first of the down answers that no ok has ended, whatever it says, or that
+// is neither ok nor down; else never.
 const expectedStop = (samples: Sample[]): number => {
-  const seen: { text: string; at: number }[] = []
   let at = 0
+  let downSince: number | undefined
   for (const [index, sample] of samples.entries()) {
     at += sample.after
-    if (sample.text === "?" || sample.after >= 60_000) return index
-    seen.push({ text: sample.text, at })
-    const since = seen.map((one) => one.text).lastIndexOf("ok") + 1
-    if (seen.length > since && at - seen[since].at >= 240_000) return index
+    if (sample.after >= 60_000) return index
+    if (downSince !== undefined && at - downSince >= 240_000) return index
+    if (sample.text === "?") return index
+    downSince = sample.text === "ok" ? undefined : (downSince ?? at)
   }
   return -1
 }
@@ -110,6 +111,20 @@ describe("withWatchdog", () => {
       "The watchdog cancelled the setup",
     )
     expect(work).not.toHaveBeenCalled()
+  }, 30_000)
+
+  it("cancels also when the note of it cannot be written", async () => {
+    node("ok\\n", "sleep 1")
+    // A folder where the file for the receipt's notes should be.
+    process.env.HOME_OPS_NOTES = dir
+
+    try {
+      await expect(withWatchdog("192.0.2.42", untilAborted)).rejects.toThrow(
+        "The watchdog cancelled the setup: the session with the node ended.",
+      )
+    } finally {
+      delete process.env.HOME_OPS_NOTES
+    }
   }, 30_000)
 
   it("ends the session once the work is done", async () => {

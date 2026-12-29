@@ -362,6 +362,15 @@ def main() -> int:
             print(f"{bridge}, without [{rule}]: {'; '.join(changed) or 'NOTHING CHANGED'}")
             if not changed:
                 failures.append(f"{bridge}: no probe sees that [{rule}] is gone")
+        # filter-check.yml holds the node's table to what its definition loads in an empty namespace.
+        build(vlan_aware)
+        load(None)
+        listed = [subprocess.run(command, check=True, capture_output=True, text=True).stdout for command in (
+            ["ip", "netns", "exec", "node", "nft", "list", "table", "bridge", "windows_ci"],
+            ["unshare", "--net", "sh", "-c", 'nft -f "$1" && nft list table bridge windows_ci', "sh", "/tmp/filter.conf"],
+        )]
+        if listed[0] != listed[1]:
+            failures.append(f"{bridge}: the definition lists differently in a namespace of its own")
     for failure in failures:
         print(f"FAILED {failure}")
     print(f"{len(probes(True))} probes, {len(RULES) + 1} rules removed one at a time, {sys.argv[1]} bridge: "

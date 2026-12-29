@@ -78,6 +78,7 @@
           "ansible-playbook --syntax-check --inventory localhost, src/provision/cleanup.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/start.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/shutdown.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/snapshot.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify-node.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null",

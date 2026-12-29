@@ -26,11 +26,15 @@ it("times only one whole reset of the running service", () => {
 
   expect({ status: result.status, output: result.stderr }).toEqual({
     status: 0,
-    output: expect.stringMatching(/Ran 2 tests[\s\S]*\nOK\n$/),
+    output: expect.stringMatching(/Ran 3 tests[\s\S]*\nOK\n$/),
   })
 }, 130_000)
 
-const play = (state: Record<string, unknown>, system: State = {}) => {
+const runs = (invocation: string): State => ({
+  shown: `ActiveState=active\nInvocationID=${invocation}\n`,
+})
+
+const play = (state: Record<string, unknown>, system: State) => {
   const dir = temporaryDirectory()
   const stateDir = path.join(dir, "state")
   fs.mkdirSync(stateDir)
@@ -49,8 +53,8 @@ const play = (state: Record<string, unknown>, system: State = {}) => {
 }
 
 const reset = {
-  service_started: 1000,
   last_reset: {
+    invocation: "0f1e",
     started: 1010,
     rolled_back: 1022,
     booted: 1100,
@@ -61,7 +65,7 @@ const reset = {
 
 needsAnsible(describe)("timing.yml", () => {
   it("prints the seconds of each stage", () => {
-    const result = play(reset)
+    const result = play(reset, runs("0f1e"))
 
     expect(result.status).toBe(0)
     for (const line of [
@@ -76,7 +80,7 @@ needsAnsible(describe)("timing.yml", () => {
   }, 60_000)
 
   it("fails when the service has made no whole reset since it started", () => {
-    const result = play({ ...reset, service_started: 2000 })
+    const result = play(reset, runs("9a8b"))
 
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("No whole reset was timed.")

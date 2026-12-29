@@ -1,6 +1,8 @@
 ---
 # PASS or FAIL for the node filter alone, so it also answers while the reset service is held, as it
-# is before the first probe. reset/verify.yml fails on a held service. Changes nothing.
+# is before the first probe. reset/verify.yml fails on a held service. With `require_hold` it also
+# fails unless the service is held, so that no job runs behind a filter the probe has not tried.
+# Changes nothing.
 - name: Check the node filter
   hosts: all
   become: true
@@ -11,6 +13,7 @@
   remote_user: andrew
   vars_files:
     - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
 
   tasks:
     - name: Read whether the units run
@@ -28,14 +31,60 @@
       changed_when: false
       failed_when: false
 
+    - name: Read the installed filter
+      ansible.builtin.stat:
+        path: "{{ config_dir }}/windows-ci.nft"
+        checksum_algorithm: sha1
+      register: installed
+
+    # nft prints a rule in its own words, so the definition is loaded where nothing runs, a network
+    # namespace of its own, and printed there to compare. That also holds each chain's hook and the
+    # order of its rules.
+    - name: Read what the filter's definition loads
+      ansible.builtin.command:
+        argv:
+          - unshare
+          - --net
+          - sh
+          - -c
+          - nft -f "$1" && nft list table bridge windows_ci
+          - sh
+          - "{{ config_dir }}/filter.conf"
+      register: definition
+      changed_when: false
+      failed_when: false
+
+    - name: Look for what holds the service
+      ansible.builtin.stat:
+        path: "{{ state_dir }}/{{ item }}"
+      loop: [released, hold, reached]
+      register: hold_files
+
     - name: Read the VM's configuration
       ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/config --output-format json
       register: config_read
       changed_when: false
 
+    # As reset.py's `held`: not yet released, or held since.
     - name: Name each check
       ansible.builtin.set_fact:
-        checks:
+        held: "{{ holding }}"
+        checks: >-
+          {{ filter_checks + ([{'name': 'the reset service is held', 'ok': holding | bool}]
+             if require_hold | default(false) | bool else []) }}
+      vars:
+        holding: >-
+          {{ not hold_files.results[0].stat.exists or hold_files.results[1].stat.exists
+             or hold_files.results[2].stat.exists }}
+        filter_checks:
+          - name: "the installed filter is the repository's"
+            ok: >-
+              {{ installed.stat.checksum | default('')
+                 == lookup('ansible.builtin.file', 'files/windows-ci.nft', rstrip=False) | hash('sha1') }}
+          - name: "the loaded table is what the filter's definition loads"
+            ok: >-
+              {{ definition.rc == 0 and table_read.rc == 0
+                 and definition.stdout | trim == table | trim }}
           - name: "windows-ci-filter.service is active"
             ok: "{{ units.results[0].rc == 0 }}"
           - name: "the filter covers the VM's port"
@@ -48,7 +97,6 @@
             ok: >-
               {{ ('ether daddr ' ~ router_mac ~ ' ') in table and ('ether saddr != ' ~ router_mac ~ ' drop') in table
                  and 'anything not for the router' in table }}
-      vars:
         port: "tap{{ vm_id }}i0"
         table: "{{ table_read.stdout }}"
         vm_mac: >-
@@ -58,7 +106,8 @@
     - name: Say whether the service gives jobs
       ansible.builtin.debug:
         msg: >-
-          {{ 'The reset service is active.' if units.results[1].rc == 0
+          {{ 'The reset service is held, so it gives no job.' if held | bool
+             else 'The reset service is not held.' if units.results[1].rc == 0
              else 'The reset service is not active, so it gives no job.' }}
 
     - name: Report each check

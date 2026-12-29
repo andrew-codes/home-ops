@@ -241,25 +241,44 @@ class ScopeTest(unittest.TestCase):
         timer = (ROOT / "resources/firstmate-vm/src/deployment/files/infinitary-update.timer").read_text()
         [(hour, zone)] = re.findall(r"^OnCalendar=\*-\*-\* (\d\d):00:00 (\S+)$", timer, re.MULTILINE)
         hour, zone = int(hour), ZoneInfo(zone)
-        shortest, longest = (module.longest_run({"timeoutSeconds": limit}) for limit in (1, module.MAX_SECONDS))
-        self.assertLess(longest, 3600)
+        limits = (1, 60, 300, 600, 900, module.MAX_SECONDS, *module.LONGER_SECONDS.values())
+        lengths = [module.longest_run({"timeoutSeconds": limit}) for limit in limits]
+        self.assertLess(max(lengths), 86400 - 3600)
 
         def wrong(starts, lengths):
             for now in starts:
                 first = datetime.fromtimestamp(now, zone).hour
                 for seconds in lengths:
-                    meets = hour in (first, datetime.fromtimestamp(now + seconds, zone).hour)
+                    last = datetime.fromtimestamp(now + seconds, zone).hour
+                    # A run of under 23 hours that ends at an earlier hour than it began crossed midnight, so it
+                    # met the update's hour on the way.
+                    meets = hour in (first, last) or last < first
                     if module.update_in_the_way(now, seconds) != meets:
                         yield datetime.fromtimestamp(now, zone).isoformat(), seconds, meets
 
         year = int(datetime(2027, 1, 1, tzinfo=zone).timestamp())
         with self.subTest("every minute of 2027"):
-            self.assertEqual(list(itertools.islice(wrong(range(year, year + 365 * 86400, 60), (shortest, longest)), 5)), [])
-        lengths = [module.longest_run({"timeoutSeconds": limit}) for limit in (1, 60, 300, 600, 900, module.MAX_SECONDS)]
+            self.assertEqual(list(itertools.islice(wrong(range(year, year + 365 * 86400, 60), (min(lengths), max(lengths))), 5)), [])
         for day in (datetime(2027, 1, 15), datetime(2027, 3, 14), datetime(2027, 7, 15), datetime(2027, 11, 7)):
             with self.subTest("every second around the update", day=day.date().isoformat()):
-                start = int((day + timedelta(hours=hour - 1)).replace(tzinfo=zone).timestamp())
-                self.assertEqual(list(itertools.islice(wrong(range(start, start + 2 * 3600), lengths), 5)), [])
+                start = int((day + timedelta(hours=hour - 4)).replace(tzinfo=zone).timestamp())
+                self.assertEqual(list(itertools.islice(wrong(range(start, start + 5 * 3600), lengths), 5)), [])
+
+    # HOO-1144, the captain's answer on the review's time budget: "Give deploy three hours and reset setup 45
+    # minutes". Every other name keeps the 30 minutes.
+    def test_requested_only_deploy_and_deploy_reset_may_run_past_30_minutes(self):
+        entry = {"changes": True, "command": ["true"]}
+        longer = {"windows-ci:deploy": 10800, "windows-ci:deploy-reset": 2700}
+        listed = json.loads((ROOT / module.JOB_LIST).read_text())
+        for name in [*module.FIRSTMATE_ROUTES, "no:such-job", None]:
+            limit = longer.get(name, 1800)
+            with self.subTest(name=name):
+                module.check_job(dict(entry, timeoutSeconds=limit), name)
+                with self.assertRaises(ValueError):
+                    module.check_job(dict(entry, timeoutSeconds=limit + 1), name)
+        for name, limit in longer.items():
+            with self.subTest(listed=name):
+                self.assertEqual(listed[name]["timeoutSeconds"], limit)
 
     # HOO-1144: "the App key given only to deploy-reset". Rule: of all entries the list could hold under the names
     # it has, only the one for deploy-reset may name the key, however it names it.

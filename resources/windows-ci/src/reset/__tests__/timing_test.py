@@ -10,10 +10,15 @@ import contextlib
 import importlib.util
 import io
 import itertools
+import json
 import pathlib
 import subprocess
 import tempfile
 import unittest
+
+import leftovers
+
+leftovers.begin()
 
 HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("reset", HERE.parent / "files" / "reset.py")
@@ -34,6 +39,10 @@ class World:
 
     def now(self):
         return self.time
+
+    def wall(self):
+        """The wall clock, which the node's time service sets back and forth mid-reset."""
+        return self.time + (5000 if int(self.time) % 2 else -5000)
 
     def sleep(self, seconds):
         self.time += seconds
@@ -103,15 +112,18 @@ class World:
         return None
 
 
-def active(*_args, **_more):
-    return subprocess.CompletedProcess([], 0)
+def systemd(invocation, state="active"):
+    """`systemctl show` of the unit that runs as `invocation`."""
+    def run(*_args, **_more):
+        return subprocess.CompletedProcess([], 0, f"ActiveState={state}\nInvocationID={invocation}\n")
+    return run
 
 
 class TimingTest(unittest.TestCase):
-    def read(self, state_dir):
+    def read(self, state_dir, run):
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
-            code = reset.timing({"state_dir": state_dir, "limits": reset.DEFAULT_LIMITS}, run=active)
+            code = reset.timing({"state_dir": state_dir, "limits": reset.DEFAULT_LIMITS}, run=run)
         return code, printed.getvalue().split("\n")[:-1]
 
     def test_the_timing_is_of_one_whole_reset_of_the_running_service(self):
@@ -133,16 +145,17 @@ class TimingTest(unittest.TestCase):
                             runs[-1].append(event)
                             if event == "good":
                                 expected = cycle
-                    for outcomes in runs:
+                    for number, outcomes in enumerate(runs):
                         config = {"state_dir": state_dir,
                                   "limits": {**reset.DEFAULT_LIMITS, "online": 30, "poll": 10}}
                         service = reset.Service(config, world, world, clock=world.now, sleep=world.sleep,
-                                                now=world.now)
+                                                now=world.wall)
+                        service.invocation = f"run-{number}"
                         world.outcomes = list(outcomes)
                         with contextlib.redirect_stdout(io.StringIO()):
                             service.run()
                         world.time += 7
-                    code, lines = self.read(state_dir)
+                    code, lines = self.read(state_dir, systemd(service.invocation))
                     if expected is None:
                         self.assertEqual(code, 1, lines)
                         continue
@@ -153,9 +166,19 @@ class TimingTest(unittest.TestCase):
                     self.assertEqual(seconds, {"rollback": base + 1, "boot": base + 2, "handover": base + 3,
                                                "online": base + 4 + 10, "total": 4 * base + 1 + 2 + 3 + 4 + 10})
 
+    def test_a_reset_is_not_read_for_a_unit_that_is_not_running_it(self):
+        with tempfile.TemporaryDirectory() as state_dir:
+            pathlib.Path(state_dir, "released").touch()
+            stages = dict(started=1, rolled_back=2, booted=3, handed=4, online=5, invocation="run-0")
+            pathlib.Path(state_dir, "state.json").write_text(json.dumps({"last_reset": stages}))
+            self.assertEqual(self.read(state_dir, systemd("run-0"))[0], 0)
+            for run in (systemd("run-1"), systemd("run-0", "failed"), systemd("")):
+                code, lines = self.read(state_dir, run)
+                self.assertEqual(code, 1, lines)
+
     def test_a_held_service_has_no_timing(self):
         with tempfile.TemporaryDirectory() as state_dir:
-            self.assertEqual(self.read(state_dir)[0], 3)
+            self.assertEqual(self.read(state_dir, systemd("run-0"))[0], 3)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ deploys it, with a config file, the GitHub App's private key and the node filter
     reset.py resume          let the service run again, unless held for isolation
     reset.py release         record the release and let the service run
     reset.py report <url>    POST the readings to VictoriaMetrics
-    reset.py timing          the stages of the service's last whole reset; 1 while there is none, 3 when held
+    reset.py timing          the stages of the last whole reset of the running service; 1 while there is none, 3 when held
 
 The rule every change here keeps: Windows gets a runner configuration only when
 the last thing done to its disk was the rollback to the clean snapshot. So no
@@ -362,8 +362,11 @@ class Service:
         self.sleep = sleep
         self.now = now
         self.stopping = False
-        # When each stage of this cycle ended, for `reset.py timing`.
+        # When each stage of this cycle ended, for `reset.py timing`: monotonic, so a clock that is set
+        # mid-reset changes no stage.
         self.times: dict[str, float] = {}
+        # systemd's name for this start of the service.
+        self.invocation = os.environ.get("INVOCATION_ID", "")
 
     # --- state kept for the readings, which decides nothing about the VM ---
 
@@ -417,10 +420,10 @@ class Service:
 
     def cycle(self) -> None:
         # Loaded again each time, so the VM never starts beside a flushed ruleset.
-        self.times = {"started": self.now()}
+        self.times = {"started": self.clock()}
         self.node.load_filter()
         self.reset()
-        self.times["rolled_back"] = self.now()
+        self.times["rolled_back"] = self.clock()
         self.node.start()
         process = self.node.process()
         if process is None:
@@ -432,7 +435,7 @@ class Service:
             if self.clock() > deadline:
                 raise StepFailed("agent", "the guest agent did not answer in time")
             self.pause(self.limits["poll"])
-        self.times["booted"] = self.now()
+        self.times["booted"] = self.clock()
         if self.held():
             return
 
@@ -454,7 +457,7 @@ class Service:
         if self.node.process() != process:
             raise StepFailed("start", "something else stopped or started the VM after the rollback")
         self.node.hand_over(configuration)
-        self.times["handed"] = self.now()
+        self.times["handed"] = self.clock()
         log(f"Runner {name} is starting in Windows.")
         self.watch(runner_id, name)
 
@@ -493,7 +496,7 @@ class Service:
                     return
                 if runner["status"] == "online":
                     if not online:
-                        self.write_state(last_reset={**self.times, "online": self.now()})
+                        self.write_state(last_reset={**self.times, "online": self.clock(), "invocation": self.invocation})
                     online, offline_since = True, None
                     self.succeeded()
                 elif offline_since is None:
@@ -520,7 +523,6 @@ class Service:
                     return
 
     def run(self) -> None:
-        self.write_state(service_started=self.now())
         while not self.stopping:
             try:
                 if self.held():
@@ -637,14 +639,18 @@ STAGES = {"rollback": "rolled_back", "boot": "booted", "handover": "handed", "on
 
 
 def timing(config: dict, run=subprocess.run) -> int:
-    """Prints the seconds of each stage of one whole reset, made by the service that runs now."""
+    """Prints the seconds of each stage of one whole reset, made by this start of the service."""
     if held(config["state_dir"]):
         log("The service is held, so it makes no reset.")
         return 3
     state = Service(config, None, None).read_state()
     last = state.get("last_reset")
-    active = run(["systemctl", "is-active", "--quiet", UNIT]).returncode == 0
-    if not active or not last or last["started"] < state.get("service_started", 0):
+    # Asked after the state is read, so a service that restarted in between does not get the old one's reset.
+    shown = run(["systemctl", "show", "--property=ActiveState", "--property=InvocationID", UNIT],
+                capture_output=True, text=True)
+    unit = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
+    running = unit.get("InvocationID") if shown.returncode == 0 and unit.get("ActiveState") == "active" else None
+    if not running or not last or last.get("invocation") != running:
         log("No reset has gone from its start to a runner online since the service started.")
         return 1
     before = last["started"]

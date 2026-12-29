@@ -2,7 +2,7 @@ This project defines the Windows CI VM `windows-ci`. Read [README.md](README.md)
 
 # Building And Running Are Separate Work
 
-To change this project, validate with `lint` and `test`, which reach no host. `provision`, `deploy`, `deploy-reset`, `probe`, `verify` and `refresh` reach live machines: run them only when your work is to bring up or operate this VM, only from the MacBook Pro, and follow the [README run order](README.md#run-order). `destroy` deletes the VM and its clean snapshot, so get the operator's approval first. `pve:deploy` stays with the operator ([apps/pve](../../apps/pve/AGENTS.md)).
+To change this project, validate with `lint` and `test`, which reach no host. `provision`, `deploy`, `deploy-reset`, `probe`, `verify` and `refresh` reach live machines: run them only when your work is to bring up or operate this VM, and follow the [README run order](README.md#run-order). A crew runs them only as [jobs on firstmate](../../scripts/bin/home-ops-jobs.md#windows-ci), never `provision` or `refresh`; the commands in the run order are for the operator's MacBook Pro. `destroy` deletes the VM and its clean snapshot, so get the operator's approval first. `pve:deploy` stays with the operator ([apps/pve](../../apps/pve/AGENTS.md)).
 
 # A Job Runs Here
 
