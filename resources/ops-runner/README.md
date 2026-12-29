@@ -223,4 +223,6 @@ yarn nx run ops-runner:lint
 
 `test` needs `kubeseal` and `openssl` on the PATH. `test/deploy` also needs `ansible-playbook`: without it the target
 fails, or passes without a run if [`HOME_OPS_TESTS_WITHOUT_ANSIBLE=1`](../../README.md#tests-that-need-ansible) is set.
-Neither target reaches 1Password, Proxmox or a cluster.
+Neither target reaches 1Password's service, Proxmox or a cluster. In `test/deploy`, a local container answers for every
+1Password name. The play still downloads the pinned programs, the 1Password CLI among them, from their public download
+servers.

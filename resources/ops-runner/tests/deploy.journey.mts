@@ -4,8 +4,11 @@
 // connect to nothing but 1Password.
 //
 // The journey runs the real play against a disposable systemd container with
-// disposable keys, a disposable certificate and a stand-in `op`. It downloads
-// the pinned programs and needs Docker, Ansible, kubeseal, openssl and ssh.
+// disposable keys, a disposable certificate and a stand-in `op`. Two more
+// containers stand in for 1Password and for the DNS server that answers its
+// name, so nothing here reaches 1Password's service. The play downloads the
+// pinned programs, `op` among them, from their public download servers. The
+// journey needs Docker, Ansible, kubeseal, openssl and ssh.
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { generateKeyPairSync } from "node:crypto"
@@ -35,8 +38,13 @@ import { committedRecipe, SOURCE, TOKEN } from "./harness.mts"
 
 const UBUNTU =
   "ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18"
-const IMAGE = "ops-runner-journey"
+// Images carry the run's own name too, so that runs side by side do not remove
+// each other's.
 const NAME = `ops-runner-journey-${process.pid}`
+const IMAGE = `${NAME}-host`
+const STAND_IN_IMAGE = `${NAME}-stand-in`
+const ONEPASSWORD = `${NAME}-1password`
+const DNS = `${NAME}-dns`
 const REQUESTERS = ["andrew-mbp", "firstmate", "windows-dev", "mac-mini"]
 const playbook = path.join(SOURCE, "..", "deployment", "deploy.yml")
 
@@ -92,14 +100,52 @@ CMD ["/bin/sh", "-c", "mount --make-rshared / && exec /sbin/init"]
     "--cgroupns=private",
     IMAGE,
   ])
-  const inspect = (format: string) =>
-    run("docker", ["inspect", "--format", format, NAME]).trim()
-  const address = inspect(
-    "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-  )
-  const gateway = inspect(
-    "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}",
-  )
+  const network = (container: string, field: "IPAddress" | "Gateway") =>
+    run("docker", [
+      "inspect",
+      "--format",
+      `{{range .NetworkSettings.Networks}}{{.${field}}}{{end}}`,
+      container,
+    ]).trim()
+  const address = network(NAME, "IPAddress")
+  const gateway = network(NAME, "Gateway")
+
+  step("Start the stand-ins for 1Password and for the DNS server")
+  run("docker", ["build", "--quiet", "--tag", STAND_IN_IMAGE, "-"], {
+    input: `FROM ${UBUNTU}
+RUN apt-get update && apt-get install -y dnsmasq openssl
+RUN openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=stand-in -keyout /key.pem -out /cert.pem
+`,
+  })
+  run("docker", [
+    "run",
+    "--detach",
+    "--name",
+    ONEPASSWORD,
+    STAND_IN_IMAGE,
+    ..."openssl s_server -www -accept 443 -key /key.pem -cert /cert.pem".split(
+      " ",
+    ),
+  ])
+  const onepassword = network(ONEPASSWORD, "IPAddress")
+  run("docker", [
+    "run",
+    "--detach",
+    "--name",
+    DNS,
+    STAND_IN_IMAGE,
+    "dnsmasq",
+    "--keep-in-foreground",
+    "--log-facility=-",
+    "--log-queries",
+    `--address=/1password.com/${onepassword}`,
+    // Keeps every question about this domain here, whatever record it asks for.
+    // Other names, such as the package mirrors, are passed on.
+    "--local=/1password.com/",
+  ])
+  // In a container of its own, so that the firewall can refuse the service its
+  // DNS server while it allows 1Password's address.
+  const dns = network(DNS, "IPAddress")
 
   for (const id of ["admin", ...REQUESTERS])
     run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", at(id)])
@@ -178,7 +224,7 @@ printf 'disposable-%s-MARKER' "\${4##*/}"
     ops_runner_enabled: true,
     ops_runner_requesters: REQUESTERS.map((id) => ({ id, key: key(id) })),
     ops_runner_ssh_sources: [`${gateway}/32`],
-    ops_runner_upstream_dns: "1.1.1.1",
+    ops_runner_upstream_dns: dns,
     ops_runner_clock_synced: "/run/ops-runner-clock",
     ops_runner_recipe: at("recipe.json"),
     ops_runner_certificate: at("sealing.pem"),
@@ -402,35 +448,71 @@ printf 'disposable-%s-MARKER' "\${4##*/}"
   console.log(`${replies.length} replies and the journal searched`)
 
   step("The service reaches 1Password and nothing else")
-  const connect = (user: string, url: string) =>
-    attemptInside(
-      "runuser",
-      "-u",
-      user,
-      "--",
-      "curl",
-      "-sS",
-      "--max-time",
-      "8",
-      "-o",
-      "/dev/null",
-      "-w",
-      "%{http_code}",
-      url,
-    )
-  const allowed = connect("opsrunner", "https://my.1password.com/")
+  const as = (user: string, ...args: string[]) =>
+    attemptInside("runuser", "-u", user, "--", ...args)
+  // Looked up and checked before anything connects: a host whose DNS server is
+  // set up wrong would otherwise reach the real 1Password.
+  const lookUp = (user: string, name: string) => {
+    const answer = as(user, "getent", "ahosts", name).stdout
+    const addresses = [...new Set(answer.match(/^\S+/gm))]
+    assert.ok(addresses.length > 0, `${user} found no address for ${name}`)
+    if (name === "my.1password.com")
+      assert.equal(addresses.join(), onepassword, `${name} is ${addresses}`)
+    return addresses[0]
+  }
+  // Docker can put a proxy into a container's environment, and curl would then
+  // test the way to the proxy.
+  const direct = ["--noproxy", "*"]
+  const allowed = as(
+    "opsrunner",
+    "curl",
+    "-sS",
+    ...direct,
+    "--max-time",
+    "8",
+    // The stand-in signs its own certificate.
+    "--insecure",
+    "--connect-to",
+    `::${lookUp("opsrunner", "my.1password.com")}:`,
+    "-o",
+    "/dev/null",
+    "-w",
+    "%{http_code}",
+    "https://my.1password.com/",
+  )
   assert.equal(allowed.status, 0, allowed.stderr)
-  console.log(`service to my.1password.com: HTTP ${allowed.stdout}`)
-  for (const [user, url] of [
-    ["opsrunner", "https://example.com/"],
-    ["opsrunner", "http://my.1password.com/"],
-    ["opsrunner", "https://1.1.1.1/"],
-    ["opsclient", "https://my.1password.com/"],
-    ["admin", "https://example.com/"],
+  assert.equal(allowed.stdout, "200")
+  console.log(`service to my.1password.com at ${onepassword}: HTTP 200`)
+  for (const [user, name, port] of [
+    ["opsrunner", "example.com", "443"],
+    ["opsrunner", "my.1password.com", "80"],
+    ["opsrunner", "1.1.1.1", "443"],
+    ["opsrunner", dns, "443"],
+    ["opsclient", "my.1password.com", "443"],
+    ["admin", "example.com", "443"],
   ]) {
-    const refused = connect(user, url)
-    assert.notEqual(refused.status, 0, `${user} reached ${url}`)
-    console.log(`${user} to ${url}: no connection`)
+    // Only a TCP connection, because curl reports a server that stalls in TLS
+    // just like a packet that the firewall drops.
+    const outcome = as(
+      user,
+      "python3",
+      "-c",
+      `import socket, sys
+try:
+    socket.create_connection(sys.argv[1:], 8)
+    print("connected")
+except OSError as error:
+    print(type(error).__name__)`,
+      lookUp(user, name),
+      port,
+    ).stdout.trim()
+    // The firewall drops without an answer. A closed port refuses at once.
+    assert.equal(
+      outcome,
+      "TimeoutError",
+      `${user} to ${name} port ${port}: ${outcome}`,
+    )
+    console.log(`${user} to ${name} port ${port}: no connection`)
   }
   // A refused datagram fails at sendto; an allowed one needs no answer.
   const datagram = (user: string) =>
@@ -456,10 +538,15 @@ printf 'disposable-%s-MARKER' "\${4##*/}"
     "8080",
   ])
   inside("sleep", "1")
-  inside("curl", "-sS", "-o", "/dev/null", "http://127.0.0.1:8080/")
+  inside("curl", "-sS", ...direct, "-o", "/dev/null", "http://127.0.0.1:8080/")
   assert.notEqual(
-    attempt("curl", ["-sS", "--max-time", "5", `http://${address}:8080/`])
-      .status,
+    attempt("curl", [
+      "-sS",
+      ...direct,
+      "--max-time",
+      "5",
+      `http://${address}:8080/`,
+    ]).status,
     0,
   )
   console.log("inbound port 8080, open on the host itself: no connection")
@@ -486,9 +573,13 @@ printf 'disposable-%s-MARKER' "\${4##*/}"
   const failed = error as { stdout?: string; stderr?: string }
   console.error(failed.stdout?.slice(-6000), failed.stderr?.slice(-3000))
   console.error(attemptInside("journalctl", "-n", "60", "--no-pager").stdout)
+  for (const name of [ONEPASSWORD, DNS]) {
+    const log = attempt("docker", ["logs", "--tail", "40", name])
+    console.error(`${name}:\n${log.stdout}${log.stderr}`)
+  }
   throw error
 } finally {
-  spawnSync("docker", ["rm", "--force", "--volumes", NAME])
-  spawnSync("docker", ["image", "rm", "--force", IMAGE])
+  spawnSync("docker", ["rm", "--force", "--volumes", NAME, ONEPASSWORD, DNS])
+  spawnSync("docker", ["image", "rm", "--force", IMAGE, STAND_IN_IMAGE])
   rmSync(root, { recursive: true, force: true })
 }
