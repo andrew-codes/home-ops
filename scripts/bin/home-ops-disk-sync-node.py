@@ -60,7 +60,8 @@ def write_whole(file, data, offset):
 
 def pace(per_second):
     """Yields each time a write may begin, a full interval after the one before it began. So a slow write leaves out the
-    ones it held up, and no two writes ever come closer together."""
+    ones it held up, and none of them follows in a burst. The interval is by this clock: when the computer starts a
+    write late, the next one is closer to it by that much."""
     while True:
         began = time.perf_counter()
         yield

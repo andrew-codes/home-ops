@@ -171,7 +171,8 @@ The move stops on any of these results. The limits were set before the drive was
 | No complete answer, or one that the job cannot read or keep | Nothing then shows that the drive is fast enough                                          |
 
 A sync counts from the moment it was due, so a stall also counts against the syncs that waited behind it. The load keeps
-to its pace: no two of its writes of 1 MiB start less than 1/64 second apart, so what a slow write holds up is left out.
+to its pace: by the program's clock, each write of 1 MiB comes at least 1/64 second after the one before it. What a slow
+write holds up is left out.
 
 This is a changing job, because it writes on the node. It writes one file of 78 MiB at most, and only when 5 GiB is
 free. The program on the node ends after three minutes at the latest. It ends at once when the job is killed or the

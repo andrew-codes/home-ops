@@ -52,7 +52,7 @@ SHORT = {"SECONDS": 1, "LIMIT": 30, "SLOW": 5000000, "STALLED": 10000000, "LEAST
 # SYNC_US is how long each fdatasync takes, and SLOW="from:to:us" how long those from one count to another take.
 # KILL_AT="function:count" kills the process as soon as that call of the function has been made. The writes are counted
 # by their size: HOLD="size:count" makes one take 512 ms, CUT="size:count" writes only half of one, and WRITES
-# names a file that gets the microsecond at which each write of 1 MiB began.
+# names a file that gets two microseconds for each write of 1 MiB: when its thread last read the clock, and when it began.
 SLOW_DRIVE_SOURCE = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -63,6 +63,7 @@ SLOW_DRIVE_SOURCE = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -75,6 +76,14 @@ static int told(const char *variable, const char *what, int count) {
 
 static void made(const char *function, int count) {
   if (told("KILL_AT", function, count)) raise(SIGKILL);
+}
+
+static __thread long long last_read;
+
+int clock_gettime(clockid_t clock, struct timespec *now) {
+  int failed = syscall(SYS_clock_gettime, clock, now);
+  if (!failed && clock == CLOCK_MONOTONIC) last_read = now->tv_sec * 1000000LL + now->tv_nsec / 1000;
+  return failed;
 }
 
 int fdatasync(int file) {
@@ -95,9 +104,10 @@ ssize_t pwrite64(int file, const void *from, size_t size, off64_t offset) {
   sprintf(what, "%zu", size);
   if (getenv("WRITES") && size == 1 << 20) {
     struct timespec now;
+    long long turn = last_read;
     clock_gettime(CLOCK_MONOTONIC, &now);
     int log = open(getenv("WRITES"), O_WRONLY | O_CREAT | O_APPEND, 0600);
-    dprintf(log, "%lld\n", now.tv_sec * 1000000LL + now.tv_nsec / 1000);
+    dprintf(log, "%lld %lld\n", turn, last_read);
     close(log);
   }
   if (told("HOLD", what, count)) usleep(512000);
@@ -268,11 +278,17 @@ class DiskSync(SentToTheNode):
                 shutil.rmtree(KEPT, ignore_errors=True)
                 writes.unlink(missing_ok=True)
                 status, kept = self.run_job(self.in_counted, {"HOLD": "%d:%d" % (MIB, held), "WRITES": writes}, LEAST_LOAD=90)
-                began = [int(line) for line in writes.read_text().splitlines()]
+                turns, began = zip(*(map(int, line.split()) for line in writes.read_text().splitlines()))
                 self.assertGreater(len(began), 64 + 16)
-                # All of them, so the last of the fill and the first of the load too. An interval is 15625 microseconds,
-                # and half of one leaves room for a write that this computer starts late.
-                self.assertGreater(min(later - earlier for earlier, later in zip(began, began[1:])), 7812)
+                # Between all of them, so between the last of the fill and the first of the load too.
+                by_clock, by_start = ([later - earlier for earlier, later in zip(times, times[1:])] for times in (turns, began))
+                print("%s held up, %d writes. Least time between two: %d us by the program's clock, %d us by their starts. "
+                      "From the fill to the load: %d us and %d us." % (
+                          what, len(began), min(by_clock), min(by_start), by_clock[63], by_start[63]), flush=True)
+                # An interval is 15625 microseconds. The load reads the clock twice before it writes, so a millisecond is
+                # left for a computer that pauses in between. The starts are not judged: a write that the computer
+                # starts late, by any time, comes closer to the next one.
+                self.assertGreater(min(by_clock), 14625)
                 # Half of the second part's load was held up and is not made up for.
                 if held == 74:
                     self.assertEqual(status, 1, kept)
