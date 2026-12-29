@@ -266,15 +266,20 @@ MoonDeck Buddy was installed by this deploy until December 2026.
 of it is on the PC or only a part:
 
 1. It stops the app, and its setup if that still runs.
-2. It runs MoonDeck Buddy's own uninstaller and waits at most two minutes.
-3. It deletes what is left: the program folder, the Start menu folder, the Startup
-   shortcut, the downloaded setup and the Windows uninstall entry.
+2. It deletes what setup puts on the PC: the program folder, the Start menu folder,
+   the Startup shortcut, the downloaded setup and the Windows uninstall entry.
 
-MoonDeck Buddy's settings and pairings are in the program folder, so they go too.
-The step changes nothing when MoonDeck Buddy is already absent. If someone
-installed it by hand in another folder and its uninstaller leaves it there, the
-step fails and names that folder. Delete the folder, then re-run the deploy. The
-removal is tested by `tests/software-moondeck.test.ps1`.
+It does not run MoonDeck Buddy's own uninstaller, and it tries at most five times,
+so it cannot hold the deploy. If something is still there after that, the step
+fails and names it. MoonDeck Buddy's settings and pairings are in the program
+folder, so they go too. The step changes nothing when MoonDeck Buddy is already
+absent.
+
+The deploy never installed MoonDeck Buddy in another folder or for all users. If
+someone did that by hand, the step fails and says where. Uninstall MoonDeck Buddy
+in Windows Settings, under **Apps > Installed apps**, then re-run the deploy. Do
+not delete the whole folder, because it can hold other files. The removal is tested
+by `tests/software-moondeck.test.ps1`.
 
 Five of those rows are not plain winget, and each for its own reason:
 

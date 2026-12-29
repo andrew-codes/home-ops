@@ -416,82 +416,75 @@ function Remove-VSCodeLeftovers {
 # MoonDeck Buddy
 # ---------------------------------------------------------------------------
 
-# Its setup asks for no elevation, so it registers itself in the hive of the
-# user who ran it, also when that user is an administrator.
-$script:MoonDeckBuddyUninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MoonDeckBuddy_is1'
+# Setup registers itself for the user who ran it, also when that user is an
+# administrator. An install for all users is one its setup looks for as well, but
+# this deploy never made one.
+$script:MoonDeckBuddyUserKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MoonDeckBuddy_is1'
+$script:MoonDeckBuddyMachineKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MoonDeckBuddy_is1'
 
 function Remove-MoonDeckBuddy {
     <#
     .SYNOPSIS
         Removes MoonDeck Buddy, whether all of it is on the PC or only a part.
     .DESCRIPTION
-        Its own uninstaller runs first, but its exit code decides nothing. When
-        its data file is missing it removes nothing, and when the program is
-        missing it leaves the Startup shortcut. So everything setup puts on a PC
-        is deleted afterwards if it is still there.
-
-        The wait for the uninstaller has a limit. Start-Process -Wait has none,
-        and it also waits for every program the started one leaves running.
+        Deletes everything its setup puts on a PC and starts no program. Its own
+        uninstaller is not used: the command for it comes from a registry entry
+        that any program of this user can change, it removes nothing when its
+        data file is missing, and a wait for it could hold the deploy.
     .OUTPUTS
         'Removed' if there was anything to stop or delete, otherwise 'Absent'.
+        Throws when some of it is still there.
     #>
-    param([int]$UninstallerSeconds = 120)
-
     $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
-    $leftovers = @(
+    $paths = @(
         (Join-Path $env:LOCALAPPDATA 'Programs\MoonDeckBuddy'),
         (Join-Path $startMenu 'MoonDeckBuddy'),
         (Join-Path $startMenu 'Startup\MoonDeckBuddy.lnk'),
         (Join-Path $env:TEMP 'gaming-pc-software\MoonDeckBuddy-*.exe')
     )
     # Setup is MoonDeckBuddy-<version>-win64 and can outlive a stopped deploy.
-    $processes = 'MoonDeckBuddy*', 'MoonDeckStream*'
+    $programs = 'MoonDeckBuddy*', 'MoonDeckStream*'
+    $findRest = {
+        Get-Process -Name $programs -ErrorAction SilentlyContinue | ForEach-Object { "running $($_.Name)" }
+        $paths | Where-Object { Test-Path -Path $_ }
+    }
 
-    # The registry key is tested on its own: after a path with a wildcard in the
-    # same call, Test-Path throws that the registry does not support filters.
-    $running = @(Get-Process -Name $processes -ErrorAction SilentlyContinue)
-    if ($running.Count -eq 0 -and (Test-Path -Path $leftovers) -notcontains $true -and -not (Test-Path -LiteralPath $script:MoonDeckBuddyUninstallKey)) {
+    $rest = @(& $findRest)
+    if ($rest.Count -eq 0 -and -not (Test-Path -LiteralPath $script:MoonDeckBuddyUserKey) -and -not (Test-Path -LiteralPath $script:MoonDeckBuddyMachineKey)) {
         Write-Log '  MoonDeck Buddy: already absent'
         return 'Absent'
     }
-    $running | Stop-Process -Force
 
-    $entry = Get-ItemProperty -Path $script:MoonDeckBuddyUninstallKey -ErrorAction SilentlyContinue
-    if ($entry.UninstallString) {
-        Write-Log '  MoonDeck Buddy: running its uninstaller...'
+    # A stopped program can hold its files a little longer, so this is retried.
+    # Every pass counts, also one that fails without an error.
+    for ($attempt = 1; $rest.Count -gt 0; $attempt++) {
+        if ($attempt -gt 5) { throw "still there after 5 attempts: $($rest -join ', '). $reason" }
+        if ($attempt -gt 1) { Start-Sleep -Seconds 2 }
+        $reason = ''
         try {
-            $command = ConvertTo-SilentUninstallCommand -Command $entry.UninstallString
-            $process = Start-Process -FilePath $command.File -ArgumentList $command.Arguments -PassThru
-            if (-not $process.WaitForExit($UninstallerSeconds * 1000)) {
-                Write-Log "  MoonDeck Buddy: its uninstaller did not end within $UninstallerSeconds seconds; stopping it"
-                $process.Kill($true)
-            }
+            Get-Process -Name $programs -ErrorAction SilentlyContinue | Stop-Process -Force
+            Get-Item -Path $paths -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
         }
-        catch {
-            Write-Log "  MoonDeck Buddy: its uninstaller failed ($($_.Exception.Message)); deleting what is left"
-        }
+        catch { $reason = $_.Exception.Message }
+        $rest = @(& $findRest)
     }
 
-    # The uninstaller can still be deleting when it returns, and a stopped
-    # program can hold its files a little longer, so a failure is retried.
-    for ($attempt = 1; (Test-Path -Path $leftovers) -contains $true; $attempt++) {
-        try {
-            Get-Process -Name $processes -ErrorAction SilentlyContinue | Stop-Process -Force
-            Get-Item -Path $leftovers -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+    # An install someone made by hand can be in a folder that also holds other
+    # files, so it is reported and not deleted. Its entry stays, so that every
+    # deploy reports it until it is gone.
+    $elsewhere = @()
+    if (Test-Path -LiteralPath $script:MoonDeckBuddyUserKey) {
+        $folder = (Get-ItemProperty -LiteralPath $script:MoonDeckBuddyUserKey).InstallLocation
+        if ($folder -and (Get-ChildItem -LiteralPath "$folder\bin" -Filter 'MoonDeck*.exe' -ErrorAction SilentlyContinue)) {
+            $elsewhere += "in $folder"
         }
-        catch {
-            if ($attempt -ge 5) { throw }
-            Start-Sleep -Seconds 2
+        else {
+            Remove-Item -LiteralPath $script:MoonDeckBuddyUserKey -Recurse -Force
         }
     }
-
-    # Only an install someone made by hand can be in another folder. Its entry
-    # stays until that folder is gone, so that every deploy names it.
-    if ($entry.InstallLocation -and (Test-Path -LiteralPath (Join-Path $entry.InstallLocation 'bin\MoonDeckBuddy.exe'))) {
-        throw "its uninstaller left it in $($entry.InstallLocation); delete that folder and deploy again"
-    }
-    if (Test-Path -LiteralPath $script:MoonDeckBuddyUninstallKey) {
-        Remove-Item -LiteralPath $script:MoonDeckBuddyUninstallKey -Recurse -Force
+    if (Test-Path -LiteralPath $script:MoonDeckBuddyMachineKey) { $elsewhere += 'for all users' }
+    if ($elsewhere) {
+        throw "it is also installed $($elsewhere -join ' and '); uninstall it in Windows Settings, then deploy again"
     }
 
     Write-Log '  MoonDeck Buddy: removed'
