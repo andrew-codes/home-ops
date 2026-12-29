@@ -426,9 +426,11 @@ def rehearse():
     expect('ten SSH keys are saved, none for firstmate and none for a machine that is off',
            sorted(i['title'] for i in keys) == sorted(set(ITEMS.values()) - off | {STORAGE_ITEM}) and len(keys) == 10,
            titles)
-    expect('each key that can be read has its host key',
-           field('proxmox-firstmate-ssh', 'host-key-pve-next') == public_key('pve-next', '/etc/ssh/ssh_host_ed25519_key.pub')
-           and field('proxmox-firstmate-ssh', 'host-key-pve-node-2') == public_key('pve-node-2', '/etc/ssh/ssh_host_ed25519_key.pub')
+    expect("a host key its machine's own item holds is not saved a second time",
+           field('pve-next', 'ssh-host-key') == public_key('pve-next', HOST_KEY)
+           and field('proxmox-firstmate-ssh', 'host-key-pve-next') is None)
+    expect('each other key that can be read has its host key',
+           field('proxmox-firstmate-ssh', 'host-key-pve-node-2') == public_key('pve-node-2', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('windows-dev-firstmate-ssh', 'host-key') == public_key('windows-dev', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('windows-ci-firstmate-ssh', 'host-key') == public_key('windows-ci', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('pbs', 'ssh-host-key') == public_key('pbs', '/etc/ssh/ssh_host_ed25519_key.pub'))
@@ -922,12 +924,12 @@ cd /fixture/repo && git init -q . && git add -A && git -c user.name=test -c user
     # The host key is pinned: a machine that presents another one is not signed in to. After a rebuild the new key is in
     # the machine's own item, and the copy beside firstmate's login key still holds the old one.
     other, own = public_key('pihole2', HOST_KEY), public_key('k8s-main', HOST_KEY)
-    for machine, held, passes, what in (
+    for case, (machine, held, passes, what) in enumerate((
             ('mac-mini', {ITEMS['mac-mini']: ('host-key', other)}, False, 'a machine that presents another host key is refused'),
             ('k8s-main', {'k8s': ('ssh-host-key', own), ITEMS['k8s-main']: ('host-key', other)}, True,
              'the key a rebuild saved is the one a job checks'),
             ('k8s-main', {'k8s': ('ssh-host-key', other), ITEMS['k8s-main']: ('host-key', own)}, False,
-             'the key from before the rebuild is trusted no more')):
+             'the key from before the rebuild is trusted no more'))):
         stored = json.loads(json.dumps(copied))
         for item in stored['home-ops']:
             if item['title'] in held:
@@ -937,7 +939,8 @@ cd /fixture/repo && git init -q . && git add -A && git -c user.name=test -c user
         write('firstmate', '/tmp/vault.json', json.dumps(stored), '600')
         done = sh('firstmate', f'''cd /fixture/repo && env -i HOME=/root PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable \\
   scripts/bin/with-home-ops-secrets --revision "$(git rev-parse HEAD)" --job {machine}:ssh-check \\
-  --receipt /tmp/pinned.receipt --output /tmp/pinned.output; echo "exit $?"; cat /tmp/pinned.output''', check=False)
+  --receipt /tmp/pinned-{case}.receipt --output /tmp/pinned-{case}.output; echo "exit $?"
+cat /tmp/pinned-{case}.output''', check=False)
         expect(what, ('exit 0' in done.stdout) == passes and f"{'PASS' if passes else 'FAIL'}  {machine}" in done.stdout,
                done.stdout + done.stderr)
 
