@@ -69,13 +69,19 @@ with open(os.environ["PBM_CALLS"], "a") as calls:
     calls.write(json.dumps(args) + "\\n")
 config = pathlib.Path(os.environ["PBM_CONFIG"])
 if args[:2] == ["prune-job", "list"]:
-    if "PBM_LIST_ERROR" in os.environ:
-        sys.stderr.write(os.environ["PBM_LIST_ERROR"])
-        sys.exit(255)
-    print(os.environ.get("PBM_LIST", "[]"))
-    if "PBM_CONFIG_DURING_LIST" in os.environ:
-        config.write_text(os.environ["PBM_CONFIG_DURING_LIST"])
+    print(os.environ.get("PBM_LIST") or json.dumps(read_prune_cfg(config.read_text())))
+elif args[:3] == ["prune-job", "update", "!"]:
+    # PBS 4.2.16's answers: it verifies every value first, so no job is looked up and nothing is written.
+    bad_id = "value must be at least 3 characters long"
+    if "PBM_SCHEDULE_ANSWER" in os.environ:
+        sys.exit(os.environ["PBM_SCHEDULE_ANSWER"])
+    if args[3] == "--schedule=SeKr3t nonsense":
+        fault = "unable to parse calendar event at 'SeKr' - Context(\\"weekday\\")"
+        sys.exit(f"Error: parameter verification failed:\\n- 'schedule': {{fault}}\\n- 'id': {{bad_id}}")
+    sys.exit(f"Error: parameter verification failed - 'id': {{bad_id}}")
 elif args[:2] == ["prune-job", "update"]:
+    if "PBM_UPDATE_ERROR" in os.environ:
+        sys.exit(os.environ["PBM_UPDATE_ERROR"])
     if "PBM_CONFIG_BEFORE_UPDATE" in os.environ:
         config.write_text(os.environ["PBM_CONFIG_BEFORE_UPDATE"])
     options = list(zip(args[3::2], args[4::2]))
@@ -111,10 +117,10 @@ class OffsitePruneTests(unittest.TestCase):
         self.config_file = self.root / "prune.cfg"
         self.calls_file = self.root / "calls.jsonl"
 
-    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None, config=None, written=None, verbosity=0, missing=False, list_error=None, changed_during_list=None):
+    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None, config=None, written=None, verbosity=0, missing=False, schedule_answer=None, update_error=None):
         folder = folder or self.root
         config_file, calls_file = folder / "prune.cfg", folder / "calls.jsonl"
-        config_file.write_bytes((prune_cfg(jobs) if config is None else config).encode())
+        config_file.write_bytes((prune_cfg(jobs) if config is None else config).encode(errors="surrogateescape"))
         if missing:
             config_file.unlink()
         calls_file.write_text("")
@@ -122,10 +128,10 @@ class OffsitePruneTests(unittest.TestCase):
         changed = {} if listed is None else {"PBM_LIST": json.dumps(listed)}
         if changed_before_update is not None:
             changed["PBM_CONFIG_BEFORE_UPDATE"] = prune_cfg(changed_before_update)
-        if list_error is not None:
-            changed["PBM_LIST_ERROR"] = list_error
-        if changed_during_list is not None:
-            changed["PBM_CONFIG_DURING_LIST"] = prune_cfg(changed_during_list)
+        if schedule_answer is not None:
+            changed["PBM_SCHEDULE_ANSWER"] = schedule_answer
+        if update_error is not None:
+            changed["PBM_UPDATE_ERROR"] = update_error
         if written is not None:
             changed["PBM_CONFIG_AFTER_UPDATE"] = written
         return subprocess.run(
@@ -141,7 +147,7 @@ class OffsitePruneTests(unittest.TestCase):
 
     def updates(self):
         calls = [json.loads(line) for line in self.calls_file.read_text().splitlines()]
-        return [call for call in calls if call[1] == "update"]
+        return [call for call in calls if call[1] == "update" and call[2] != "!"]
 
     def printed(self, result, task):
         """What a debug task of the run printed."""
@@ -198,6 +204,7 @@ class OffsitePruneTests(unittest.TestCase):
         result = self.run_play([OFFSITE, MAIN], changed_before_update=moved)
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("changed after this command read them", result.stdout)
         self.assertEqual(self.jobs(), moved)
 
     # The same, for an edit that is undone again: for a moment the id of main's job names the offsite
@@ -349,41 +356,71 @@ class OffsitePruneTests(unittest.TestCase):
                 self.assertNotIn(words, result.stdout + result.stderr)
 
     # The captain's answer on the schedule: it is checked against PBS's rules before a preview is shown.
-    # The config and PBS's answer to it were read from PBS 4.2.16.
     def test_a_schedule_pbs_refuses_stops_the_run_naming_its_line(self):
-        config = (
-            "prune: aaa\n\tschedule daily\n\tstore main\n\n"
-            "prune: bbb\n\tkeep-last 1\n\tschedule SeKr3t nonsense\n\tstore backblaze-offsite\n"
-        )
-        answer = (
-            'Error: parsing "/etc/proxmox-backup/prune.cfg" failed: line 7 - property \'schedule\': '
-            'unable to parse calendar event at \'SeKr\' - Context("weekday")\n'
-        )
+        bad = {**OFFSITE, "schedule": "SeKr3t nonsense"}
         for check in (True, False):
             with self.subTest(check=check):
-                result = self.run_play([], check=check, config=config, list_error=answer, verbosity=4)
+                result = self.run_play([MAIN, bad], check=check, verbosity=4)
 
                 self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn('at line 7: \\"\\\\tschedule <hidden> <hidden>', result.stdout)
+                self.assertIn("did not accept these schedules", result.stdout)
+                number = prune_cfg([MAIN, bad]).split("\n").index("\tschedule SeKr3t nonsense") + 1
+                self.assertIn(f'line {number}: \\"\\\\tschedule <hidden> <hidden>', result.stdout)
                 self.assertNotIn("SeKr", result.stdout + result.stderr)
                 self.assertNotIn("would leave", result.stdout)
                 self.assertEqual(self.updates(), [])
 
-    # The same when PBS names no line: the run stops and says where to read why.
-    def test_settings_pbs_does_not_load_for_another_reason_stop_the_run(self):
-        result = self.run_play([OFFSITE, MAIN], list_error="Error: unable to read the settings\n")
+    # The same: PBS is asked about the very schedules read, so an edit made meanwhile cannot change its
+    # verdict.
+    def test_pbs_is_asked_about_each_schedule_that_was_read(self):
+        result = self.run_play([OFFSITE, MAIN], check=True)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = [json.loads(line) for line in self.calls_file.read_text().splitlines()]
+        self.assertEqual(calls, [["prune-job", "update", "!", f"--schedule={job['schedule']}"] for job in (OFFSITE, MAIN)])
+
+    # An answer that is not the one for a good schedule accepts nothing.
+    def test_a_schedule_pbs_could_not_check_stops_the_run(self):
+        result = self.run_play([OFFSITE, MAIN], schedule_answer="Error: unable to check")
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("prune-job list", result.stdout)
+        self.assertIn("did not accept these schedules", result.stdout)
         self.assertEqual(self.updates(), [])
 
-    # PBS's answer counts only for the file the job was read from.
-    def test_settings_that_change_while_pbs_loads_them_stop_the_run(self):
-        result = self.run_play([OFFSITE, MAIN], check=True, changed_during_list=[OFFSITE])
+    # The goal: a line PBS cannot read is named. PBS 4.2.16 reads no file that is not UTF-8.
+    def test_a_byte_that_is_not_utf_8_names_its_line(self):
+        config = prune_cfg([KEPT, {**MAIN, "comment": "x\udcff"}])
+        number = config.split("\n").index("\tcomment x\udcff") + 1
+
+        result = self.run_play([], check=True, config=config)
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("changed while this command checked it", result.stdout)
+        self.assertIn(f"line {number}: ", result.stdout)
         self.assertNotIn("would leave", result.stdout)
+
+    # The captain's choice to hide untrusted text, for PBS's own errors too. PBS 4.2.16 loads the file
+    # before it compares the digest, and this is what it then answered for a schedule it refuses.
+    def test_an_update_pbs_refuses_is_reported_without_its_words(self):
+        answer = (
+            'Error: parsing "/etc/proxmox-backup/prune.cfg" failed: line 7 - property \'schedule\': '
+            'unable to parse calendar event at \'SeKr\' - Context("weekday")'
+        )
+
+        result = self.run_play([OFFSITE, MAIN], update_error=answer, verbosity=4)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PBS refused the change to prune job offsite-prune", result.stdout)
+        self.assertNotIn("SeKr", result.stdout + result.stderr)
+
+    # The same after the write: a job read back that is not the one wanted is not printed.
+    def test_a_job_read_back_that_is_not_the_one_wanted_is_not_printed(self):
+        written = prune_cfg([{**KEPT, "schedule": "SeKr3t nonsense"}, MAIN])
+
+        result = self.run_play([OFFSITE, MAIN], written=written, verbosity=4)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("does not hold the wanted setting", result.stdout)
+        self.assertNotIn("SeKr", result.stdout + result.stderr)
 
     # The same at Ansible's verbose levels, which print task results, for both reads of the file.
     def test_a_verbose_run_prints_nothing_of_the_file(self):
@@ -539,7 +576,8 @@ class OffsitePruneTests(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             for (offsite, config, bad, respelled), (result, after, calls) in zip(cases, pool.map(run_case, range(len(cases)))):
                 with self.subTest(config=config):
-                    self.assertNotIn('"update"', calls)
+                    written = [call for call in map(json.loads, calls.splitlines()) if call[1] == "update" and call[2] != "!"]
+                    self.assertEqual(written, [])
                     self.assertEqual(after, config.encode())
                     if bad is None:
                         self.assertEqual(self.printed(result, "Setting before"), offsite)
