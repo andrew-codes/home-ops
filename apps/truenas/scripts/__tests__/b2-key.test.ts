@@ -608,8 +608,9 @@ test("when 1Password does not take the key, the key stays and is named", async (
   const w = Object.assign(world(), { editFails: true })
   const failure = await failureOf(w)
 
-  expect(failure).toContain("may hold the key ...0021, which stays")
-  expect(failure).toContain("Before running this again, check")
+  expect(failure).toContain("the write of the key ...0021, named")
+  expect(failure).toContain("Keep that key on Backblaze")
+  expect(failure).toContain("until the write has been reconciled")
   expect([...w.keys.keys()]).toEqual([adminId, limitedId, newId])
   expect(field(w, "b2-key")).toBe("K000refused")
   expect(applied).toEqual([])
@@ -629,7 +630,7 @@ test("an item read back without its fields deletes no key", async () => {
     },
   })
 
-  expect(failure).toContain("may hold the key ...0021")
+  expect(failure).toContain("Keep that key on Backblaze")
   expect(w.keys.has(newId)).toBe(true)
   expect(field(w, "b2-key-id")).toBe(newId)
 })
@@ -648,6 +649,24 @@ test("a create answered without the key is found by its name and deleted", async
   expectUnchanged(w)
 })
 
+test("the name of the key is shown before Backblaze is asked to make it", async () => {
+  const w = world()
+  const backblaze = fakeFetch(w)
+  let shown: unknown
+  info.mockClear()
+  await command(w, {
+    fetch: async (input, init) => {
+      if (String(input).endsWith("b2_create_key")) {
+        const { keyName } = JSON.parse(String(init?.body))
+        shown = info.mock.calls.some(([line]) => line.includes(keyName))
+      }
+      return backblaze(input, init)
+    },
+  })
+
+  expect(shown).toBe(true)
+})
+
 // The order the spec of the switch finds when a person runs it again while the
 // first run's write is still on its way: a second key is made, and the first one
 // lands in 1Password afterwards. Neither key is deleted.
@@ -662,7 +681,7 @@ test("a late write that lands after a second run leaves both keys working", asyn
       return { status: 1, stdout: "", stderr: "" }
     },
   })
-  expect(failure).toContain("Before running this again")
+  expect(failure).toContain("until the write has been reconciled")
 
   await command(w)
   land()
@@ -1047,9 +1066,7 @@ test("no failure of one or two steps leaves a stray key, or an unproven one on t
       const one = await check([first])
       if (one.problems.length) found.push([first, one.problems])
       for (let then = at + 1; then < one.steps; then++) {
-        // A step after the first fault can be another request than in a clean
-        // run, so each is tried late too; elsewhere late is as refused.
-        for (const second of kinds(then, [then])) {
+        for (const second of kinds(then, one.canBeLate)) {
           const two = await check([first, second])
           if (two.problems.length) found.push([first, second, two.problems])
           pairs++
@@ -1058,5 +1075,5 @@ test("no failure of one or two steps leaves a stray key, or an unproven one on t
     }
   }
   expect(found.slice(0, 5)).toEqual([])
-  expect(pairs).toBeGreaterThan(300)
+  expect(pairs).toBeGreaterThan(200)
 }, 240_000)

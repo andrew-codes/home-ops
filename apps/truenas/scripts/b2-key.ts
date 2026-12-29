@@ -525,9 +525,16 @@ const fieldValue = (field: any): string =>
  * file. From the edit on, 1Password may hold the key: an edit can be committed
  * after op gave up on it, so neither its failure nor an old value read back shows
  * that it never will be. Only the item read back as written confirms it, and
- * anything else is reported as Kept.
+ * anything else is reported as Kept, to be held until reconciled: a key deleted
+ * on one read could still arrive in 1Password.
  */
-const save = (ports: Ports, vault: string, key: Key): void => {
+const save = (
+  ports: Ports,
+  vault: string,
+  key: Key,
+  // Known for a key this run made, not for one 1Password already held.
+  keyName?: string,
+): void => {
   const read = () =>
     parsed(
       "1Password",
@@ -556,7 +563,7 @@ const save = (ports: Ports, vault: string, key: Key): void => {
 
   const unconfirmed = () =>
     new Kept(
-      `1Password did not confirm the write, so it may hold the key ${ending(key.id)}, which stays on Backblaze. Before running this again, check in the truenas item that truenas/b2-key-id names it; delete it on Backblaze only if the item does not. The item's history has the earlier values.`,
+      `1Password did not confirm the write of the key ${ending(key.id)}, ${keyName ? `named ${keyName}, ` : ""}and may still make it. Keep that key on Backblaze, even while the truenas item does not name it, and do not run this again until the write has been reconciled: report this message. The item's history has the earlier values.`,
     )
   // Its status decides nothing: the read back does.
   ports.run("op", ["item", "edit", "truenas", "--vault", vault], {
@@ -596,9 +603,9 @@ const removeUnanswered = async (
       }
       start = page.nextApplicationKeyId ?? undefined
     } while (start)
-    return `Backblaze lists no key named ${keyName}, but may still make it. Do not run this again until you have looked for that name there and deleted it.`
+    return `Backblaze lists no key named ${keyName}, but may still make it. Do not run this again until the request has been reconciled: report this message, and delete a key of that name if one appears.`
   } catch {
-    return `A key named ${keyName} may exist on Backblaze. Look for it there and delete it before running this again.`
+    return `A key named ${keyName} may exist on Backblaze, or may still be made. Do not run this again until the request has been reconciled: report this message, and delete a key of that name if one appears.`
   }
 }
 
@@ -616,6 +623,9 @@ const createKey = async (
   if (buckets.length !== 1) throw new Error(`No bucket ${bucket}`)
   const keyName = `${keyNamePrefix}-${randomBytes(4).toString("hex")}`
   let key: Key
+  // Before the request: a run interrupted while it is in flight has already said
+  // which name to look for.
+  logger.info(`Creating a key named ${keyName}.`)
   try {
     const made = await call(ports, parent, "b2_create_key", {
       accountId: parent.accountId,
@@ -641,7 +651,7 @@ const createKey = async (
       )
     }
     await trial(ports, key, account, parent)
-    save(ports, vault, key)
+    save(ports, vault, key, keyName)
   } catch (error: any) {
     // A key 1Password may hold stays: a deploy may already apply it.
     if (error instanceof Kept) throw error

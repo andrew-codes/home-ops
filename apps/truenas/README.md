@@ -207,9 +207,11 @@ In order, it:
 5. saves the key to `truenas/b2-key-id` and `truenas/b2-key`, and its ID to `truenas/b2-key-trial-id` as the record that it passed;
 6. applies only the cloud credential ([`src/deploy/b2-credential.yml`](src/deploy/b2-credential.yml)) over the same SSH settings, and checks the NAS holds the new key ID.
 
-When a step before the save fails, the new key is deleted and the NAS is left as it was. An answer can be lost, or the work done after the command gave up, so the command says what it cannot know. A key whose creation got no answer is looked for by its name and deleted; when it is not listed yet, the error says to look again. From the save on, the key is never deleted: unless the truenas item reads back as written, the error names the key for you to check. Whatever the command could not confirm it removed, a key or a trial folder, is named too. **Do what the error says before you run it again**: a second run started while a write is still on its way can leave two keys.
+When a step before the save fails, the new key is deleted and the NAS is left as it was. An answer can be lost, or the work done after the command gave up, so the command says what it cannot know. A key whose creation got no answer is looked for by its name and deleted; when it is not listed yet, the error says to look again. From the save on, the key is never deleted: unless the truenas item reads back as written, the error names the key for you to check. Whatever the command could not confirm it removed, a key or a trial folder, is named too.
 
-Running it again is safe. With a key in 1Password that is limited as above and matches `truenas/b2-key-trial-id`, it needs no admin key and only applies it. With one that has no such record it runs the trial first, which needs the admin key. The command revokes no old key.
+**Hold after an unconfirmed request.** When the error says 1Password did not confirm the write, or that Backblaze may still make a key, or when the run was interrupted after `Creating a key named ...`, do not run the command again. The request can still take effect, and one look at the item or the key list does not show that it never will. Keep the named key, and report the message so the write can be reconciled first.
+
+Running it again after a run that saved the key is safe. With a key in 1Password that is limited as above and matches `truenas/b2-key-trial-id`, it needs no admin key and only applies it. With one that has no such record it runs the trial first, which needs the admin key. The command revokes no old key.
 
 **Revoking the old keys.** Revoke `smith-simms-family-truenas` and `SmithSimmsBucket` only when all of these are true:
 
@@ -217,7 +219,7 @@ Running it again is safe. With a key in 1Password that is limited as above and m
 - each of those tasks has succeeded since the switch: `truenas_task_state{type="cloudsync",state="SUCCESS"}` is present for it and its `truenas_task_last_run_timestamp_seconds` is after the switch. `truenas_task_failed` being 0 is not enough, since it is also 0 for a run that is pending, running or aborted;
 - the old key's ending appears nowhere in the job's output, and nothing the job does not read uses it. It reads the NAS, the backup server and three 1Password fields, not the whole account.
 
-`smith-simms-family-truenas-next`, the key the switch replaces, is revoked only after its own yes from the captain. Leaving it is fine.
+`smith-simms-family-truenas-next`, the key the switch replaces, is revoked only when all of the above is true for it too, and then only after its own yes from the captain. Leaving it is fine.
 
 **Which key each place uses.** The reviewed job `truenas:b2-key-ids` ([`home-ops-b2-key-ids.py`](../../scripts/bin/home-ops-b2-key-ids.py)) prints the last four characters of the key ID of every B2 credential on the NAS, of the backup server's S3 endpoints and of `truenas/b2-key-id`, `velero/key-id` and `terraform-state/key-id`, and which credential each NAS task uses. Anything in those places that is not a key ID is shown as `not a Backblaze key ID`, and no key leaves the NAS or the backup server.
 
