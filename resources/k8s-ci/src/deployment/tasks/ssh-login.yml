@@ -1,0 +1,39 @@
+---
+# Waits for the machine to come back, and ends at once when it presents another host key than the
+# trusted one: no wait makes that key right.
+- name: Wait for the machine to answer over SSH
+  vars:
+    host_key_refused: Host key verification failed
+  block:
+    - name: Note when the wait ends
+      ansible.builtin.set_fact:
+        connection_deadline: "{{ now().timestamp() + connection_wait_seconds | int }}"
+
+    # One attempt and its pause for each try. Tries closer together can make the network of this
+    # machine drop every new connection for minutes.
+    - name: Wait for an SSH login
+      ansible.builtin.wait_for_connection:
+        timeout: 1
+        sleep: 5
+      register: ssh_login
+      until: >-
+        ssh_login is succeeded or host_key_refused in ssh_login.msg
+        or now().timestamp() > connection_deadline | float
+      retries: "{{ connection_wait_seconds }}"
+      delay: 0
+  rescue:
+    - name: Stop when the host key is not the trusted one
+      ansible.builtin.fail:
+        msg: >-
+          ssh refused the CI machine's host key
+          {{ ssh_login.msg | regex_search('SHA256:[A-Za-z0-9+/]+') | default('', true) }}:
+          {{ known_hosts_file }} trusts another one, or none, for {{ inventory_hostname }}.
+          Nothing was sent to it. If the machine was rebuilt, `yarn nx run resource-k8s-ci:provision`
+          records its new key. Otherwise another machine may be answering at that address.
+      when: host_key_refused in ssh_login.msg
+
+    - name: Stop when the machine does not answer in time
+      ansible.builtin.fail:
+        msg: >-
+          The CI machine did not answer over SSH within {{ connection_wait_seconds }} seconds.
+          Nothing was changed. Run the deploy again when it answers.

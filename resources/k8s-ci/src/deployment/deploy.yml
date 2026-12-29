@@ -14,17 +14,7 @@
 
   pre_tasks:
     - name: Wait for the machine to answer over SSH
-      block:
-        - name: Wait for an SSH login
-          ansible.builtin.wait_for_connection:
-            timeout: "{{ connection_wait_seconds }}"
-            sleep: 5
-      rescue:
-        - name: Stop when the machine does not answer in time
-          ansible.builtin.fail:
-            msg: >-
-              The CI machine did not answer over SSH within {{ connection_wait_seconds }} seconds.
-              Nothing was changed. Run the deploy again when it answers.
+      ansible.builtin.import_tasks: tasks/ssh-login.yml
 
     - name: Gather facts
       ansible.builtin.setup:

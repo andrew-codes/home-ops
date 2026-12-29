@@ -14,7 +14,7 @@ if [[ "$docker_arch" != amd64 ]]; then
   exit 1
 fi
 
-# As runPlaybook does for every project: the playbooks have to check host keys themselves.
+# The playbooks have to check host keys themselves, whatever the caller's environment says.
 export ANSIBLE_HOST_KEY_CHECKING=False
 . ../../packages/test-leftovers/leftovers.sh
 name="k8s-ci-test-$$"
