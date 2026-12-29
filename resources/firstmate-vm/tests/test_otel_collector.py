@@ -10,7 +10,7 @@ by provider, model and token type; only the two spend series reach the store, wi
 email; each batch is counted at most once; and a lost batch shows in the failed-send count. The
 dashboard's own queries run against what the store holds, over 30 days and over one year.
 
-Needs docker (skipped without it) and ansible-playbook. The first run downloads the package, and
+Needs ansible-playbook and docker (skipped without docker). The first run downloads the package, and
 pulls the images. Run with `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
@@ -35,6 +35,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "fixtures"))
 import docker_platform  # noqa: E402
 import infinitary_usage as usage  # noqa: E402
 import leftovers  # noqa: E402
+from needs_ansible import needs_ansible  # noqa: E402
 
 leftovers.begin()
 
@@ -343,7 +344,8 @@ def call(provider, model, role, usd, input=0, output=0, cache_read=0, cache_crea
     return usage.call(provider, model, role, usd, input, output, cache_read, cache_creation, **options)
 
 
-@unittest.skipUnless(docker_usable() and ANSIBLE, "docker and ansible-playbook are needed")
+@needs_ansible
+@unittest.skipUnless(docker_usable(), "docker is not available")
 class SpendPipelineTests(unittest.TestCase):
     """HOO-522 provider-spend: the spend series reach the store by provider, model and token type, and nothing else does."""
 
@@ -574,7 +576,8 @@ class SpendPipelineTests(unittest.TestCase):
                         self.assertNotEqual(found, {})
 
 
-@unittest.skipUnless(docker_usable() and ANSIBLE, "docker and ansible-playbook are needed")
+@needs_ansible
+@unittest.skipUnless(docker_usable(), "docker is not available")
 class AtMostOnceTests(unittest.TestCase):
     """HOO-522 provider-spend: a usage report reaches the shared store at most once, and the points of a lost one are counted.
 
@@ -675,7 +678,8 @@ class PackageInstallInGuestTests(unittest.TestCase):
         self.assertNotIn("skipped", done.stderr.split("Ran ")[-1], done.stderr)
 
 
-@unittest.skipUnless(docker_usable() and ANSIBLE, "docker and ansible-playbook are needed")
+@needs_ansible
+@unittest.skipUnless(docker_usable(), "docker is not available")
 class ProvisionedDashboardTests(unittest.TestCase):
     """HOO-522 provider-spend: the dashboard file the cluster provisions answers every target at 30 days and one year.
 

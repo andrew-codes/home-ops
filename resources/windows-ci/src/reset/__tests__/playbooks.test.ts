@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -81,7 +82,7 @@ const node = () => {
 
 const mode = (file: string) => (fs.statSync(file).mode & 0o777).toString(8)
 
-describe("deploy.yml", () => {
+needsAnsible(describe)("deploy.yml", () => {
   const on = node()
   let result: ReturnType<typeof on.deploy>
   beforeAll(() => {
@@ -212,7 +213,7 @@ describe("deploy.yml", () => {
   }, 120_000)
 })
 
-describe("a node that is not ready", () => {
+needsAnsible(describe)("a node that is not ready", () => {
   it.each([
     ["has no clean snapshot", { snapshots: ["by-hand"] }, {}],
     [

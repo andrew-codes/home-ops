@@ -15,6 +15,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 from test_deploy import ANSIBLE, plays_of
 
 leftovers.begin()
@@ -170,7 +171,7 @@ $script:calls -join ','
         self.assertEqual(out.strip(), "enable,start")
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class TaskTests(unittest.TestCase):
     STEPS = [
         "Wait for the guest to answer over SSH",

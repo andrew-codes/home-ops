@@ -524,7 +524,15 @@ try {
     Write-Host '== scripts/tasks/nut-client.yml'
 
     $ansible = Get-Command ansible-playbook -ErrorAction SilentlyContinue
-    if (-not $ansible) { throw 'ansible-playbook is not installed; these tests need it.' }
+    if (-not $ansible) {
+        # The same switch as packages/ansible/testing.
+        if ($env:HOME_OPS_TESTS_WITHOUT_ANSIBLE -ne '1') {
+            throw 'ansible-playbook is not on PATH, and these tests need it. Install Ansible, or set HOME_OPS_TESTS_WITHOUT_ANSIBLE=1 to skip them on a computer where Ansible is not expected.'
+        }
+        Write-Host 'skip ansible-playbook is not installed, and HOME_OPS_TESTS_WITHOUT_ANSIBLE=1 allows that'
+        if ($script:Failures -gt 0) { Write-Host "$script:Failures failed"; exit 1 }
+        exit 0
+    }
 
     # Stands in for ansible.windows.win_shell: runs the task's command here and
     # returns what win_shell returns. The task names a Windows path; this

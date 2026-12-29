@@ -4,7 +4,7 @@
 GPU is a fake sysfs tree. The playbook runs on localhost, so the tests check which
 commands it issues, that a second run changes nothing, that nothing it must not do
 happens (no change to an existing mapping, no reboot) and that the Windows password
-never reaches the output. Needs `ansible-playbook` (skipped without it). Run with
+never reaches the output. Needs `ansible-playbook`. Run with
 `python3 -m unittest discover -s tests` from resources/windows-dev.
 """
 
@@ -22,6 +22,7 @@ from xml.etree import ElementTree
 
 from fake_sysfs import FakeSysfs
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -56,7 +57,7 @@ VIRTIO_ISO = "nas-iso:iso/virtio-win-0.1.266.iso"
 OTHER_ISO = "nas-iso:iso/ubuntu-24.04.iso"
 
 
-@unittest.skipUnless(ANSIBLE and os.name != "nt", "ansible-playbook needs a POSIX control machine")
+@needs_ansible
 class PvePrepareTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -62,7 +63,8 @@ const keyUrl = "https://pkgs.k8s.io/core:/stable:/v1.32/deb/Release.key"
 const repoLine =
   "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.32/deb/ /"
 
-describe.each(["prepare.yml", "upgrade-k8s.yml"])("%s", (playbook) => {
+const suite = needsAnsible(describe)
+suite.each(["prepare.yml", "upgrade-k8s.yml"])("%s", (playbook) => {
   it("fetches the signing key from the v-prefixed repository path", () => {
     expect(render(task(playbook, "Add k8s GPG key").url)).toBe(keyUrl)
   })

@@ -18,6 +18,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -76,7 +77,7 @@ def final_check_stand_ins(smi, cards=("OK",), wsl_exit=0):
     )
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class DevtoolsTasksTests(unittest.TestCase):
     def names(self):
         out = subprocess.run(

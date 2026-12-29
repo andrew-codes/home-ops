@@ -1,4 +1,5 @@
 import { runPlaybook } from "@ha/ansible"
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
@@ -64,13 +65,12 @@ const plannedVms = (): Map<boolean, Vm> => {
   ])
 }
 
-let planned: ReturnType<typeof plannedVms>
-beforeAll(() => {
-  planned = plannedVms()
-}, 120_000)
+// Made by the first test that runs: a beforeAll would also plan where Ansible is missing.
+let plans: ReturnType<typeof plannedVms> | undefined
 afterAll(cleanUp)
 
 const setup = () => {
+  const planned = (plans ??= plannedVms())
   const dir = temporaryDirectory()
   const storage = path.join(dir, "custom-local-storage")
   const staging = path.join(dir, "staging")
@@ -200,47 +200,55 @@ const setup = () => {
 }
 
 // The reported first create reused the check from before Terraform created the VM.
-test("first create removes both credential artifacts and a completed retry does not reattach media", async () => {
-  const { run, vm, credentialFiles, applies } = setup()
+needsAnsible(test)(
+  "first create removes both credential artifacts and a completed retry does not reattach media",
+  async () => {
+    const { run, vm, credentialFiles, applies } = setup()
 
-  await run()
-  expect(vm()).toMatchObject({
-    vmid: 30400,
-    name: "windows-ci",
-    boot: "order=scsi0",
-  })
-  expect(credentialFiles()).toEqual([])
+    await run()
+    expect(vm()).toMatchObject({
+      vmid: 30400,
+      name: "windows-ci",
+      boot: "order=scsi0",
+    })
+    expect(credentialFiles()).toEqual([])
 
-  await run()
-  expect(applies).toEqual(["create", "update", "no-op"])
-}, 120_000)
+    await run()
+    expect(applies).toEqual(["create", "update", "no-op"])
+  },
+  240_000,
+)
 
 // The reported interrupted install already detached its media. It left credentials on the node.
-test("retry cleans both artifacts from the same detached VM without recreating or restaging", async () => {
-  const {
-    run,
-    vm,
-    credentialFiles,
-    iso,
-    staging,
-    applies,
-    writes,
-    setCleanupFailure,
-  } = setup()
-  setCleanupFailure(true)
+needsAnsible(test)(
+  "retry cleans both artifacts from the same detached VM without recreating or restaging",
+  async () => {
+    const {
+      run,
+      vm,
+      credentialFiles,
+      iso,
+      staging,
+      applies,
+      writes,
+      setCleanupFailure,
+    } = setup()
+    setCleanupFailure(true)
 
-  await expect(run()).rejects.toThrow(
-    /Mandatory variable 'path' not defined[\s\S]*local:iso\/windows-ci-autounattend\.iso[\s\S]*\/var\/lib\/windows-ci-unattend/,
-  )
-  const original = vm()
-  expect(original).toMatchObject({ vmid: 30400, boot: "order=scsi0" })
-  expect(credentialFiles()).toEqual([iso, staging])
-  writes.length = 0
+    await expect(run()).rejects.toThrow(
+      /Mandatory variable 'path' not defined[\s\S]*local:iso\/windows-ci-autounattend\.iso[\s\S]*\/var\/lib\/windows-ci-unattend/,
+    )
+    const original = vm()
+    expect(original).toMatchObject({ vmid: 30400, boot: "order=scsi0" })
+    expect(credentialFiles()).toEqual([iso, staging])
+    writes.length = 0
 
-  setCleanupFailure(false)
-  await run()
-  expect(vm()).toBe(original)
-  expect(writes).toEqual([])
-  expect(applies).toEqual(["create", "update", "no-op"])
-  expect(credentialFiles()).toEqual([])
-}, 120_000)
+    setCleanupFailure(false)
+    await run()
+    expect(vm()).toBe(original)
+    expect(writes).toEqual([])
+    expect(applies).toEqual(["create", "update", "no-op"])
+    expect(credentialFiles()).toEqual([])
+  },
+  240_000,
+)

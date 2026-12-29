@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import {
   cpSync,
@@ -17,8 +18,6 @@ import path from "node:path"
 // or its SSH settings. The tasks run against paths under a temporary folder; expected values are typed here.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "legacy-names-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 const paths = {
   legacy_sudoers_file: "etc/sudoers.d/90-mac-runner-admin",
@@ -91,7 +90,7 @@ const migrate = (
 }
 
 jest.setTimeout(120_000)
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 suite("tasks/legacy-names.yml", () => {
   it("moves the stamp, removes the old folder, and removes the old files once the new ones exist", () => {
     migrate(

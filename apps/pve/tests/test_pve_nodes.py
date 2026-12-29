@@ -9,7 +9,7 @@ skipping the GPU steps.
 
 The task lists in fixtures/pve-next-task-lists.json were listed from the playbooks before the
 node profiles existed, so they are the expected value, not something this change computes.
-Needs `ansible-playbook` (skipped without it).
+Needs `ansible-playbook`.
 """
 
 import json
@@ -24,6 +24,7 @@ import unittest
 
 from fake_sysfs import FakeSysfs
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -119,7 +120,7 @@ def load(path):
     return _LOADED[path]
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class PveNextKeepsItsSettingsTests(unittest.TestCase):
     def resolved_vars(self, playbook, profile=None):
         """The values of every variable file the play loads, in the order it loads them."""
@@ -179,7 +180,7 @@ class PveNextKeepsItsSettingsTests(unittest.TestCase):
             self.assertEqual(listed, tasks, playbook)
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class MemberNodeSkipsWhatOnlyPveNextHasTests(unittest.TestCase):
     """Runs index.yml's own imports of the pve-next-only task files, one at a time, on a host
     with no NVIDIA card and stand-in Proxmox commands that record every call."""
@@ -271,7 +272,7 @@ class MemberNodeSkipsWhatOnlyPveNextHasTests(unittest.TestCase):
             self.assertEqual(self.import_of(task_file)["when"], f"{switch} | bool")
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class SelectedNodeIsTheMachineReachedTests(unittest.TestCase):
     """Intent (review of HOO-529 part multi-node-deploy): a play aimed at the node of a 1Password
     item changes nothing on a machine with another host name, so a stale or mistyped address

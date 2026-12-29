@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -19,7 +20,8 @@ ANSIBLE = shutil.which("ansible-playbook")
 DPKG = shutil.which("dpkg")
 
 
-@unittest.skipUnless(ANSIBLE and DPKG, "ansible-playbook and dpkg are required")
+@needs_ansible
+@unittest.skipUnless(DPKG, "dpkg is not installed")
 class UpdateVersionTests(unittest.TestCase):
     def test_only_a_newer_stable_version_invokes_the_package_update(self):
         # These stable releases were reported by the approved inventory.

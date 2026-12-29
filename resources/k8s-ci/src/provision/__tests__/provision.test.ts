@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import net from "node:net"
@@ -11,19 +12,7 @@ const tmpDirs: string[] = []
 let ssh: net.Server
 let sshPort: number
 
-beforeAll(async () => {
-  ssh = net.createServer((socket) => {
-    // Ansible's wait_for hangs up without reading the banner. On macOS that can
-    // reset the connection, and a socket error nobody handles fails the test.
-    socket.on("error", () => socket.destroy())
-    socket.end("SSH-2.0-stand-in\r\n")
-  })
-  await new Promise<void>((resolve) => ssh.listen(0, "127.0.0.1", resolve))
-  sshPort = (ssh.address() as net.AddressInfo).port
-})
-
 afterAll(() => {
-  ssh.close()
   tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
 })
 
@@ -98,7 +87,22 @@ const trusted = (dir: string) =>
     .stdout.split("\n")
     .filter((line) => line && !line.startsWith("#"))
 
-describe("provision.yml", () => {
+needsAnsible(describe)("provision.yml", () => {
+  beforeAll(async () => {
+    ssh = net.createServer((socket) => {
+      // Ansible's wait_for hangs up without reading the banner. On macOS that can
+      // reset the connection, and a socket error nobody handles fails the test.
+      socket.on("error", () => socket.destroy())
+      socket.end("SSH-2.0-stand-in\r\n")
+    })
+    await new Promise<void>((resolve) => ssh.listen(0, "127.0.0.1", resolve))
+    sshPort = (ssh.address() as net.AddressInfo).port
+  })
+
+  afterAll(() => {
+    ssh.close()
+  })
+
   it("trusts the key the guest agent reports, and the new one after a rebuild", async () => {
     const dir = tmpDir()
 

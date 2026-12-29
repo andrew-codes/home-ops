@@ -3,7 +3,7 @@
 `--list-tasks` reads the playbook without running anything, so these check the order the
 tasks depend on and that the admin password never reaches a task that could print it.
 The consistency tests keep vm.ts, the playbooks' defaults and the Terraform file from
-drifting apart. Skipped without `ansible-playbook`. Run with
+drifting apart. Needs `ansible-playbook`. Run with
 `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
@@ -24,6 +24,7 @@ import unittest
 import zipfile
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -39,7 +40,6 @@ def vm_constant(name):
     return match.group(1).strip().strip('"')
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
 class DeployTaskTests(unittest.TestCase):
     def names(self):
         out = subprocess.run(
@@ -49,6 +49,7 @@ class DeployTaskTests(unittest.TestCase):
             text=True, stdin=subprocess.DEVNULL).stdout
         return [line.split("TAGS:")[0].strip() for line in out.splitlines() if "TAGS:" in line]
 
+    @needs_ansible
     def test_tasks_run_in_dependency_order(self):
         names = self.names()
         wanted = [
@@ -95,6 +96,7 @@ class DeployTaskTests(unittest.TestCase):
         positions = [names.index(next(n for n in names if n.endswith(w))) for w in wanted]
         self.assertEqual(positions, sorted(positions))
 
+    @needs_ansible
     def test_cli_only_deploy_checks_its_archive_and_changes_nothing_on_rerun(self):
         # The CLI install request requires a checked download and a no-op second deploy.
         with tempfile.TemporaryDirectory() as tmp:
@@ -174,6 +176,7 @@ class DeployTaskTests(unittest.TestCase):
         self.assertNotIn("echo", text)
         self.assertIn("-stdin", text)
 
+    @needs_ansible
     def test_every_operator_key_is_authorised_once_and_other_keys_stay(self):
         # Intent: HOO-3. Runs the real lineinfile task of admin-user.yml on a temp file.
         import json, sys, tempfile
@@ -204,6 +207,7 @@ class DeployTaskTests(unittest.TestCase):
             lines = (home / ".ssh" / "authorized_keys").read_text().splitlines()
             self.assertEqual(lines, ["ssh-ed25519 AAAAexisting old", *keys])
 
+    @needs_ansible
     def test_tailscale_installs_from_the_pinned_official_repository(self):
         out = subprocess.run(
             [ANSIBLE.replace("ansible-playbook", "ansible"), "localhost", "--connection", "local",
@@ -225,6 +229,7 @@ class DeployTaskTests(unittest.TestCase):
         self.assertNotIn("passwd:", code.replace("lock_passwd:", ""))
         self.assertIn("lock_passwd: true", code)
 
+    @needs_ansible
     def test_devtools_is_on_by_default(self):
         out = subprocess.run(
             [ANSIBLE.replace("ansible-playbook", "ansible"), "localhost", "--connection", "local",
@@ -318,7 +323,7 @@ class TaskFileTests(unittest.TestCase):
         return self.log.read_text().splitlines()
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class AutologinBootTaskTests(TaskFileTests):
     """HOO-6 autologin-boot: the drop-in, linger and `infinitary start-at-boot`, against stand-ins."""
 
@@ -434,7 +439,7 @@ esac
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class InfinitaryPathTaskTests(TaskFileTests):
     """HOO-1168: crew shells find the Nix profile, and so ansible-playbook, after every start of Infinitary."""
 
@@ -524,7 +529,7 @@ esac
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class InfinitaryUpdateTaskTests(TaskFileTests):
     """HOO-97, the nightly Infinitary update: deploying it must not update or restart the running app."""
 
@@ -558,7 +563,7 @@ class InfinitaryUpdateTaskTests(TaskFileTests):
         self.assertRegex(self.output, r"changed=0\b")
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class InfinitaryComputersTaskTests(TaskFileTests):
     """HOO-1002: deploying the computers dashboard's sender turns its timer on and leaves Infinitary alone."""
 
@@ -600,7 +605,7 @@ echo "dpkg-query $*" >> "$STUB_LOG"
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class OtelCollectorTaskTests(TaskFileTests):
     """HOO-522 provider-spend: the pinned Collector runs as a service with the repository's config, and a bad config stops the deploy."""
 
@@ -697,7 +702,8 @@ class OtelCollectorTaskTests(TaskFileTests):
 IN_GUEST = os.environ.get("FIRSTMATE_TEST_GUEST") == "1"
 
 
-@unittest.skipUnless(ANSIBLE and IN_GUEST, "runs inside the disposable Ubuntu guest that tests/test_otel_collector.py starts")
+@needs_ansible
+@unittest.skipUnless(IN_GUEST, "runs inside the disposable Ubuntu guest that tests/test_otel_collector.py starts")
 class OtelCollectorPackageGuestTests(TaskFileTests):
     """HOO-522 provider-spend: the real pinned package installs over the repository's config, and a package whose binary rejects it never installs.
 
@@ -816,7 +822,7 @@ class OtelCollectorPackageGuestTests(TaskFileTests):
         self.assertEqual(self.staging_left(), [])
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class DevtoolsTaskTests(TaskFileTests):
     """The user's intent: a deploy that leaves a devtools checkout with local changes unpulled says so
     plainly, with the commit it built and how far behind main it is. Real git repositories, and a
@@ -907,7 +913,7 @@ esac
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class YarnTaskTests(TaskFileTests):
     """After a deploy plain `yarn` has to start on the VM, where Volta sets no default by itself."""
 
@@ -924,7 +930,7 @@ class YarnTaskTests(TaskFileTests):
         self.assertRegex(self.output, r"changed=0\b")
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class PowerShellRepositoryTaskTests(TaskFileTests):
     """Where PowerShell comes from. The install is in a file of its own, powershell.yml, so
     that no failure here can reach the apt of the machine running the tests."""

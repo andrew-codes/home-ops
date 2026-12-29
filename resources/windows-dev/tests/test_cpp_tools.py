@@ -7,8 +7,8 @@ leaves the guest as the test says.
 
 The user's ask these hold: the deployment installs Visual Studio 2022 Build Tools 17.14 with MSVC
 14.44.35211 or later, the Windows 11 SDK 10.0.26100 and the .NET Framework 4.8 SDK, a second
-deployment changes nothing, and a failed or restart-pending install is said plainly. Skipped
-without `ansible-playbook` and `pwsh`.
+deployment changes nothing, and a failed or restart-pending install is said plainly. Needs
+`ansible-playbook` and `pwsh` (skipped without `pwsh`).
 """
 
 import itertools
@@ -22,6 +22,7 @@ import textwrap
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 from test_deploy import ANSIBLE, PLAYBOOK, PWSH, plays_of
 from test_tailscale import MODULE
 
@@ -163,7 +164,8 @@ def run_pwsh(root, env, script):
         capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=280, env=env)
 
 
-@unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook and pwsh are not installed")
+@needs_ansible
+@unittest.skipUnless(PWSH, "pwsh is not installed")
 class CppToolsStepTests(unittest.TestCase):
     def setUp(self):
         self.root, env = stub_root(self)

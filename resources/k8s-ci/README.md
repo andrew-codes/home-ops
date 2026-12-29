@@ -136,9 +136,11 @@ seal every sealed secret of this cluster again.
 | -------------- | ------------------------------------------------------------------------------------------------- |
 | `lint`         | Ansible syntax checks, Terraform format, validation, a mocked plan and the certificate refusal    |
 | `test`         | The scripts, the two node plays against stand-in Proxmox commands, and the two gates case by case |
-| `test/cluster` | `deploy` and `verify` over SSH against k3s in a privileged container.                              |
+| `test/cluster` | `deploy` and `verify` over SSH against k3s in a privileged container.                             |
 
 Run `test/cluster` on an amd64 Linux Docker host. Ansible connects directly to the container's IP over SSH.
 The test stops before it builds the guest if the Docker server reports arm64, as Docker Desktop does on Apple Silicon.
+It needs `ansible-playbook`: without it the target fails, or passes without a run if
+[`HOME_OPS_TESTS_WITHOUT_ANSIBLE=1`](../../README.md#tests-that-need-ansible) is set.
 
 No test reaches a Proxmox node.

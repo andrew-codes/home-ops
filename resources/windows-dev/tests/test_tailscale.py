@@ -9,7 +9,7 @@ a stand-in tailscale.exe that answers `status --json` from a list and records ev
 The captain's ask these hold: windows-dev's deploy connects it to the tailnet as windows-dev,
 unattended, a rerun on a joined guest is safe, and the auth key is never on a command line or in
 the output. Nothing cleans up after a killed deploy, so no file on the computer that runs it may
-hold the key at any moment either. Skipped without `ansible-playbook` and `pwsh`.
+hold the key at any moment either. Needs `ansible-playbook` and `pwsh` (skipped without `pwsh`).
 """
 
 import json
@@ -23,6 +23,7 @@ import textwrap
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 from test_background_steps import sent_manifest
 from test_deploy import ANSIBLE, PWSH
 from test_infinitary import plays_of
@@ -162,8 +163,8 @@ def node(state, name="windows-dev", expiry=None, has_key=False, node_id="node-id
     return {"BackendState": state, "HaveNodeKey": has_key, "Self": self_node}
 
 
-@unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook and pwsh are not installed")
-class TailscaleStepTests(unittest.TestCase):
+@unittest.skipUnless(PWSH, "pwsh is not installed")
+class TailscaleStep(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -230,6 +231,30 @@ class TailscaleStepTests(unittest.TestCase):
     def assert_passed(self, result):
         self.assertEqual(result.returncode, 0, result.output)
 
+
+@unittest.skipIf(os.name == "nt", "Windows cannot start the stand-in tailscale.exe, a script with a #! line")
+class TailscaleStatusTests(TailscaleStep):
+    def test_a_failing_status_says_what_tailscale_said(self):
+        self.install()
+        # Without ansible, so that the minute the step gives the daemon to settle can be cut.
+        harness = self.root / "status.ps1"
+        harness.write_text(textwrap.dedent(f"""\
+            $ErrorActionPreference = 'Stop'
+            . $env:STAND_INS
+            . '{DEPLOYMENT / "files" / "tailscale.ps1"}'
+            $TailscaleSettleSeconds = 0
+            try {{ Get-TailscaleStatus }} catch {{ $_.Exception.Message }}
+            """))
+        done = subprocess.run(
+            [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
+            env=dict(self.env, STUB_STATUS_ERROR="the Tailscale service is not running"))
+        self.assertEqual(
+            done.stdout.strip(), "tailscale status failed (exit code 1): the Tailscale service is not running", done.stderr)
+
+
+@needs_ansible
+class TailscaleStepTests(TailscaleStep):
     def test_a_fresh_guest_installs_the_signed_msi_and_joins_unattended_as_windows_dev(self):
         result = self.run_play([node("NeedsLogin"), node("Running")])
         self.assert_passed(result)
@@ -343,24 +368,6 @@ class TailscaleStepTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("waits for your approval", result.output)
         self.assertNotIn(SECRET, result.output)
-
-    def test_a_failing_status_says_what_tailscale_said(self):
-        self.install()
-        # Without ansible, so that the minute the step gives the daemon to settle can be cut.
-        harness = self.root / "status.ps1"
-        harness.write_text(textwrap.dedent(f"""\
-            $ErrorActionPreference = 'Stop'
-            . $env:STAND_INS
-            . '{DEPLOYMENT / "files" / "tailscale.ps1"}'
-            $TailscaleSettleSeconds = 0
-            try {{ Get-TailscaleStatus }} catch {{ $_.Exception.Message }}
-            """))
-        done = subprocess.run(
-            [PWSH, "-NoProfile", "-NonInteractive", "-File", str(harness)],
-            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
-            env=dict(self.env, STUB_STATUS_ERROR="the Tailscale service is not running"))
-        self.assertEqual(
-            done.stdout.strip(), "tailscale status failed (exit code 1): the Tailscale service is not running", done.stderr)
 
     def test_a_guest_off_the_tailnet_without_a_usable_key_stops_naming_the_field(self):
         self.install()
@@ -488,7 +495,7 @@ class TailscaleRuleTests(unittest.TestCase):
                 self.assertFalse(result["left"])
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class TailscalePlaybookTests(unittest.TestCase):
     def test_every_task_that_handles_the_auth_key_hides_its_log(self):
         holders = [t for t in plays_of(DEPLOYMENT / "tasks" / "tailscale.yml") if "TAILSCALE_AUTH_KEY" in json.dumps(t)]

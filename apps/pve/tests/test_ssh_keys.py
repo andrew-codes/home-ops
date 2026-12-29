@@ -6,7 +6,7 @@ reports the key-only settings. Everything else is the real task text: the key ch
 the per-key authorization loop, and the read-back that stops the play before password
 logins go off. Intent: HOO-3, several operator keys in proxmox-ssh-key/public, one per
 line, each authorized for admin and root, and no password hardening without all of them.
-Needs `ansible-playbook` (skipped without it).
+Needs `ansible-playbook`.
 """
 
 import getpass
@@ -22,6 +22,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -49,7 +50,7 @@ SSHD_T = "\n".join(
 )
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class SshKeyTaskTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

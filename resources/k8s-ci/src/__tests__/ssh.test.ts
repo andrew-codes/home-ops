@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
 import net from "node:net"
@@ -11,8 +12,7 @@ import path from "node:path"
 const SSHD = "/usr/sbin/sshd"
 const available =
   spawnSync(SSHD, ["-V"]).error === undefined &&
-  spawnSync("ssh-keygen", ["-?"]).error === undefined &&
-  spawnSync("ansible-playbook", ["--version"]).error === undefined
+  spawnSync("ssh-keygen", ["-?"]).error === undefined
 
 const freePort = (): Promise<number> =>
   new Promise((resolve) => {
@@ -30,7 +30,7 @@ const answers = (port: number): Promise<boolean> =>
     probe.on("error", () => resolve(false))
   })
 
-;(available ? describe : describe.skip)("ssh.yml", () => {
+;(available ? needsAnsible(describe) : describe.skip)("ssh.yml", () => {
   let dir: string
   let port: number
   let sshd: ChildProcess

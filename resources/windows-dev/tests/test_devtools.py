@@ -17,6 +17,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 # The module, because importing its test classes by name would run them here again.
 import test_deploy
 from test_deploy import ANSIBLE, PLAYBOOK, PWSH, plays_of
@@ -28,7 +29,8 @@ FIRST_TASK = "Clone or update the devtools repo"
 LAST_TASK = "Set up Infinitary"
 
 
-@unittest.skipUnless(ANSIBLE and PWSH, "ansible-playbook and pwsh are not installed")
+@needs_ansible
+@unittest.skipUnless(PWSH, "pwsh is not installed")
 class DevtoolsCheckoutTests(unittest.TestCase):
     """The setup task looks at its job every 30 seconds, so the three guests share one play."""
 

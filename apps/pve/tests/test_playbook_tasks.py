@@ -4,7 +4,7 @@
 print the answer a test gave them, so the real task files run on localhost with no
 Proxmox host. The tests check which commands the tasks issue, that a second run on
 an already configured host changes nothing, and that no secret reaches the output.
-Needs `ansible-playbook` (skipped without it). Run with `python3 -m unittest
+Needs `ansible-playbook`. Run with `python3 -m unittest
 discover -s tests` from apps/pve.
 
 The GPU passthrough pre-check and verification run on a fake sysfs tree and stand-in
@@ -34,6 +34,7 @@ import unittest
 from fake_storage_sysfs import FakeHost, guard_module
 from fake_sysfs import FakeSysfs
 import leftovers
+from needs_ansible import needs_ansible
 from test_pve_storage_nic import ADDRESSES, ROUTE, FakeNet
 
 leftovers.begin()
@@ -81,7 +82,7 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class PlaybookTaskTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -1367,7 +1368,7 @@ PASSWORD_TASKS_PLAYBOOK = """
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class PlaybookModelTests(unittest.TestCase):
     def test_every_task_that_uses_a_password_has_no_log_true(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
@@ -89,23 +90,26 @@ describe("withSshSession", () => {
     expect(fs.existsSync(seen)).toBe(false)
   })
 
-  test("ssh reads the run's options with the host key check and known_hosts file unchanged", async () => {
-    await withSshSession(async (ssh) => {
-      const options = expandedSshOptions(ssh.ssh_control_path)
-      const printed = execFileSync("ssh", ["-G", ...options, "ci-control"], {
-        encoding: "utf8",
-      })
+  needsAnsible(test, "ansible")(
+    "ssh reads the run's options with the host key check and known_hosts file unchanged",
+    async () => {
+      await withSshSession(async (ssh) => {
+        const options = expandedSshOptions(ssh.ssh_control_path)
+        const printed = execFileSync("ssh", ["-G", ...options, "ci-control"], {
+          encoding: "utf8",
+        })
 
-      expect(printed).toMatch(/^stricthostkeychecking true$/m)
-      expect(printed).toMatch(
-        /^userknownhostsfile \/home\/tester\/\.ssh\/known_hosts$/m,
-      )
-      expect(printed).toMatch(/^hostkeyalgorithms ssh-ed25519$/m)
-      expect(printed).toMatch(/^controlmaster auto$/m)
-      expect(printed).toMatch(/^controlpersist 60$/m)
-      expect(printed).toContain(
-        `controlpath ${path.dirname(ssh.ssh_control_path)}/`,
-      )
-    })
-  })
+        expect(printed).toMatch(/^stricthostkeychecking true$/m)
+        expect(printed).toMatch(
+          /^userknownhostsfile \/home\/tester\/\.ssh\/known_hosts$/m,
+        )
+        expect(printed).toMatch(/^hostkeyalgorithms ssh-ed25519$/m)
+        expect(printed).toMatch(/^controlmaster auto$/m)
+        expect(printed).toMatch(/^controlpersist 60$/m)
+        expect(printed).toContain(
+          `controlpath ${path.dirname(ssh.ssh_control_path)}/`,
+        )
+      })
+    },
+  )
 })

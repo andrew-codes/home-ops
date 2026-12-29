@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -79,7 +80,7 @@ esac
 const updates = (calls: string[]): string[] =>
   calls.filter((call) => call.startsWith("pool.update"))
 
-describe("autotrim tasks", () => {
+needsAnsible(describe)("autotrim tasks", () => {
   it("enables autotrim on the SSD mirror and leaves the HDD pool alone", () => {
     const result = runPlay("pools_off")
 

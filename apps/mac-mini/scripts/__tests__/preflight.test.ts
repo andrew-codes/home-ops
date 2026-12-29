@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -13,8 +14,6 @@ import path from "node:path"
 // anything, when a step is not yet proven on the Mac (HOO-981). The check reads sysadminctl's help: a
 // build without -autologin stops the deploy, and one with it passes. The expected outcome is typed here.
 const play = path.join(__dirname, "fixtures", "preflight-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 const run = (help: string) => {
   const root = mkdtempSync(path.join(tmpdir(), "preflight-test-"))
@@ -47,7 +46,7 @@ const run = (help: string) => {
 }
 
 jest.setTimeout(120_000)
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 suite("preflight checks", () => {
   it("stops when sysadminctl offers no automatic login option", () => {
     const result = run("echo 'usage: sysadminctl -addUser'")

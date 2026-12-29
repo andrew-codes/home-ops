@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { existsSync, writeFileSync } from "node:fs"
@@ -13,10 +14,7 @@ const root = path.resolve(__dirname, "..", "..", "..", "..")
 const entry = path.join(root, "apps", "mac-mini", "scripts", "deploy.sh")
 
 // The stand-in Mac is this computer, and the deploy asks it for Homebrew's Tailscale before the play.
-const available =
-  process.platform === "darwin" &&
-  sshdAvailable &&
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
+const available = process.platform === "darwin" && sshdAvailable
 
 /**
  * The Mac's sudo, as a disposable target. It answers Ansible as `sudo -S -p` does, with the
@@ -49,7 +47,7 @@ jest.setTimeout(180_000)
 // disposable sudo target (no live change)": a canary deploy, a fake password started the way the
 // app's Secrets starts the real one, hands it to the Mac's sudo as its password and to no
 // program's arguments, environment or output on the way, and stops before it changes anything.
-;(available ? test : test.skip)(
+;(available ? needsAnsible(test) : test.skip)(
   "the canary deploy hands the password to the Mac's sudo alone, and stops there",
   () =>
     withSshLab(

@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import {
   cpSync,
@@ -16,8 +17,6 @@ import path from "node:path"
 // stand-in brew that enforces that refusal; only Homebrew itself is a stand-in.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "brew-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 const brewStandIn = (state: string) => `#!/bin/bash
 S=${JSON.stringify(state)}
@@ -110,7 +109,7 @@ const withBrew = (
 }
 
 jest.setTimeout(120_000)
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 suite("Homebrew tools", () => {
   it("trusts the Packer formula before the bundle installs, and a second run changes nothing", () => {
     withBrew((run) => {

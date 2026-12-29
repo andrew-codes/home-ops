@@ -4,6 +4,9 @@
 # public Flux artifact, so it needs the internet and Docker. No Proxmox node is reached.
 set -euo pipefail
 
+cd "$(dirname "$0")/.."
+. ../../packages/ansible/testing/needs-ansible.sh
+
 # The deploy playbook requires x86_64, and Docker builds the guest for the server by default.
 docker_arch="$(docker version --format '{{.Server.Arch}}')"
 if [[ "$docker_arch" != amd64 ]]; then
@@ -11,7 +14,6 @@ if [[ "$docker_arch" != amd64 ]]; then
   exit 1
 fi
 
-cd "$(dirname "$0")/.."
 # As runPlaybook does for every project: the playbooks have to check host keys themselves.
 export ANSIBLE_HOST_KEY_CHECKING=False
 . ../../packages/test-leftovers/leftovers.sh

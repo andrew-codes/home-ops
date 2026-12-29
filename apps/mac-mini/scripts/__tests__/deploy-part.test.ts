@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import {
   mkdtempSync,
@@ -10,9 +11,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 
 const ansible = (file: string, args: string[] = [], extra = {}) =>
   spawnSync(

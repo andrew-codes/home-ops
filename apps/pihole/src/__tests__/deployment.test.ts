@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { type ChildProcess, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -183,7 +184,7 @@ let webPorts: number[]
 let listener: ChildProcess
 const mostHosts = 2 ** ownedKeys.length
 
-beforeAll(async () => {
+const startListener = async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pihole-deploy-"))
   tmpDirs.push(dir)
   listenerDir = dir
@@ -290,11 +291,17 @@ print(json.dumps([server.server_port for server in servers]), flush=True)
       reject(new Error(`the listener stopped at its start, exit code ${code}`)),
     )
   })
-})
+}
 
-afterAll(() => {
-  listener.kill()
-})
+/** A block of tests that run plays, with the listener for their hosts. */
+const describePlays = (name: string, tests: () => void) =>
+  needsAnsible(describe)(name, () => {
+    beforeAll(startListener)
+    afterAll(() => {
+      listener.kill()
+    })
+    tests()
+  })
 
 const readIfThere = (file: string) =>
   fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined
@@ -806,7 +813,7 @@ const installerRead = (result: Result) =>
 const stopsFtl = (calls: string[]) =>
   calls.filter((c) => /^systemctl .*\b(stop|disable|restart)\b/.test(c))
 
-describe("a host that already has a working Pi-hole", () => {
+describePlays("a host that already has a working Pi-hole", () => {
   it("never runs the installer or writes setupVars.conf", () => {
     const result = runPlay({ host: "installed" })
 
@@ -1076,7 +1083,7 @@ describe("a host that already has a working Pi-hole", () => {
 // with every setting it owns and the web password at the repository's value, and
 // it writes only the wrong ones. A custom dnsmasq line stays. A leftover
 // setupVars.conf, which would reset it again, is gone.
-describe("a Pi-hole that lost any of its settings", () => {
+describePlays("a Pi-hole that lost any of its settings", () => {
   // Every combination of settings that are right or reset. The rest takes turns:
   // the web password is right, gone or another one, half of the hosts have the
   // leftover file, every fifth one has custom lines, and on every fourth one the
@@ -1430,7 +1437,7 @@ describe("a Pi-hole that lost any of its settings", () => {
 
 // The answer to the review's question about both Pi-holes changing at once:
 // deploy one at a time, and check DNS between them.
-describe("two Pi-holes", () => {
+describePlays("two Pi-holes", () => {
   const deployInTurn = (each: Partial<Options>[], args: string[] = []) => {
     const hosts = each.map((options, n) =>
       makeHost({ host: "installed", ...options }, n),
@@ -1512,7 +1519,7 @@ describe("two Pi-holes", () => {
   })
 })
 
-describe("a fresh host", () => {
+describePlays("a fresh host", () => {
   it("installs Pi-hole, writing setupVars.conf first", () => {
     const result = runPlay({ host: "fresh" })
 
@@ -1598,7 +1605,7 @@ describe("a fresh host", () => {
   })
 })
 
-describe("a half installed host", () => {
+describePlays("a half installed host", () => {
   it("stops and changes nothing", () => {
     const result = runPlay({ host: "half-installed" })
 
@@ -1613,7 +1620,7 @@ describe("a half installed host", () => {
 
 // The ask: the update play adds the block lists the deploy adds. Its own two
 // HaGeZi addresses answered 404.
-describe("the update play", () => {
+describePlays("the update play", () => {
   const addedLists = ({ calls }: { calls: string[] }) =>
     calls.flatMap((c) => /INTO adlist .* VALUES \('(.*?)'/.exec(c)?.[1] ?? [])
 
@@ -1645,7 +1652,7 @@ describe("the update play", () => {
 // The rule, from the ask: the DNS records play ends well only when the running
 // Pi-hole has exactly the requested records, whatever it and its settings file had
 // before. It writes nothing else, and names the reason when it fails.
-describe("the DNS records play", () => {
+describePlays("the DNS records play", () => {
   const records = printedList(homeNames)
   const old = "[ 100.64.0.9 ha.smith-simms.family, 10.0.0.9 printer.lan ]"
   const inFile = [

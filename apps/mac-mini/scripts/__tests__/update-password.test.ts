@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import {
   ChildProcess,
   execFileSync,
@@ -23,8 +24,6 @@ import path from "node:path"
 
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "update-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 // A canary stands for the admin password: it is as long and as odd as one, and nothing else ever contains it.
 const canary = "Kc9!canary-4f1d/7Qz+only-for-the-test"
@@ -589,9 +588,44 @@ const updateOnce = (
 
 jest.setTimeout(120_000)
 
+// These tests need no Ansible. Their block has the name of the marked one below, so that a run of one test by its
+// name still finds it.
+describe("the macOS update task and the admin password", () => {
+  // Intent: two runs of this suite on one computer both pass: an installer belongs to the test whose folder its
+  // command line names.
+  it("finds its own installer alone while a test run beside it has one too", () => {
+    withOtherInstaller((directory, installer) =>
+      withOtherInstaller(() => {
+        const { status, stdout } = lookForInstallers(directory)
+        expect({ status, stdout }).toEqual({
+          status: 0,
+          stdout: `${installer}\n`,
+        })
+      }),
+    )
+  })
+
+  // Intent: the review finding that a look that failed read as "none runs", which would let a test
+  // pass while its own installer runs. macOS's ps can also fail with status 0 and no rows.
+  it.each([1, 0])(
+    "reports a failure, not an absence, when ps lists nothing and exits %i",
+    (exit) => {
+      withOtherInstaller((directory) => {
+        const failing = path.join(directory, "failing")
+        mkdirSync(failing)
+        writeFileSync(path.join(failing, "ps"), `#!/bin/sh\nexit ${exit}\n`, {
+          mode: 0o755,
+        })
+        const { status, stdout } = lookForInstallers(directory, `${failing}:`)
+        expect({ status, stdout }).toEqual({ status: 3, stdout: "" })
+      })
+    },
+  )
+})
+
 // Intent: the captain's "I never see the password": it is a secret held by the app and reaches the
-// installer only as its input. The suite is skipped on a computer without ansible-playbook.
-const suite = hasAnsible ? describe : describe.skip
+// installer only as its input.
+const suite = needsAnsible(describe)
 suite("the macOS update task and the admin password", () => {
   it("installs a pending update, waits for the new boot, and leaves the password only in the installer's input", () => {
     const result = updateOnce("installs")
@@ -749,36 +783,6 @@ suite("the macOS update task and the admin password", () => {
       })
     })
   })
-
-  // Intent: the same: an installer belongs to the test whose folder its command line names.
-  it("finds its own installer alone while a test run beside it has one too", () => {
-    withOtherInstaller((directory, installer) =>
-      withOtherInstaller(() => {
-        const { status, stdout } = lookForInstallers(directory)
-        expect({ status, stdout }).toEqual({
-          status: 0,
-          stdout: `${installer}\n`,
-        })
-      }),
-    )
-  })
-
-  // Intent: the review finding that a look that failed read as "none runs", which would let a test
-  // pass while its own installer runs. macOS's ps can also fail with status 0 and no rows.
-  it.each([1, 0])(
-    "reports a failure, not an absence, when ps lists nothing and exits %i",
-    (exit) => {
-      withOtherInstaller((directory) => {
-        const failing = path.join(directory, "failing")
-        mkdirSync(failing)
-        writeFileSync(path.join(failing, "ps"), `#!/bin/sh\nexit ${exit}\n`, {
-          mode: 0o755,
-        })
-        const { status, stdout } = lookForInstallers(directory, `${failing}:`)
-        expect({ status, stdout }).toEqual({ status: 3, stdout: "" })
-      })
-    },
-  )
 
   // Intent: the deploy never restarts the Mac under a softwareupdate it did not start; the state keeps
   // the restart for the next deploy.
@@ -1184,7 +1188,7 @@ const holdingTheInstaller = async () => {
   }
 }
 
-;(hasAnsible && hasSshd ? it : it.skip)(
+;(hasSshd ? needsAnsible(it) : it.skip)(
   "keeps the password out of every process, argument and temporary file while the installer runs over ssh",
   async () => {
     const seen = await holdingTheInstaller()

@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -52,7 +53,7 @@ echo '${version}'
   return { status: result.status, output: `${result.stdout}${result.stderr}` }
 }
 
-describe("version task", () => {
+needsAnsible(describe)("version task", () => {
   it.each([
     "TrueNAS-27.0.0",
     "TrueNAS-27.0.1",

@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { ChildProcess, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -150,22 +151,25 @@ describe("iscsi-initiator.yml", () => {
       : []
   }
 
-  it("writes the name and restarts iscsid once, then changes nothing", () => {
-    const dir = scratch()
-    const nameFile = path.join(dir, "initiatorname.iscsi")
-    fs.writeFileSync(
-      nameFile,
-      "## stock\nInitiatorName=iqn.1993-08.org.debian:01:random\n",
-    )
+  needsAnsible(it)(
+    "writes the name and restarts iscsid once, then changes nothing",
+    () => {
+      const dir = scratch()
+      const nameFile = path.join(dir, "initiatorname.iscsi")
+      fs.writeFileSync(
+        nameFile,
+        "## stock\nInitiatorName=iqn.1993-08.org.debian:01:random\n",
+      )
 
-    expect(apply(dir)).toEqual(["systemctl restart iscsid"])
-    expect(fs.readFileSync(nameFile, "utf8")).toBe(`InitiatorName=${iqn}\n`)
+      expect(apply(dir)).toEqual(["systemctl restart iscsid"])
+      expect(fs.readFileSync(nameFile, "utf8")).toBe(`InitiatorName=${iqn}\n`)
 
-    // A second run finds the name in place: no write, no restart.
-    fs.rmSync(path.join(dir, "calls.log"))
-    expect(apply(dir)).toEqual([])
-    expect(fs.readFileSync(nameFile, "utf8")).toBe(`InitiatorName=${iqn}\n`)
-  })
+      // A second run finds the name in place: no write, no restart.
+      fs.rmSync(path.join(dir, "calls.log"))
+      expect(apply(dir)).toEqual([])
+      expect(fs.readFileSync(nameFile, "utf8")).toBe(`InitiatorName=${iqn}\n`)
+    },
+  )
 
   it("loads iscsi_tcp at boot from /etc/modules-load.d", () => {
     const task = find(
@@ -234,24 +238,27 @@ describe("iscsi-initiator.yml", () => {
       expect(timeout).toBeGreaterThan(120)
     })
 
-    it("replaces the stock line once and leaves the rest of the file", () => {
-      const dir = scratch()
-      const conf = path.join(dir, "iscsid.conf")
-      fs.writeFileSync(
-        conf,
-        `startup = automatic\n# ${timeoutKey} = 120\nnode.session.timeo.noop_out_interval = 5\n`,
-      )
-      expect(applyTimeout(dir).status).toBe(0)
-      const after = fs.readFileSync(conf, "utf8")
-      expect(after).toBe(
-        `startup = automatic\n${timeoutKey} = ${timeout}\nnode.session.timeo.noop_out_interval = 5\n`,
-      )
-      // A second run changes nothing.
-      expect(applyTimeout(dir).status).toBe(0)
-      expect(fs.readFileSync(conf, "utf8")).toBe(after)
-    })
+    needsAnsible(it)(
+      "replaces the stock line once and leaves the rest of the file",
+      () => {
+        const dir = scratch()
+        const conf = path.join(dir, "iscsid.conf")
+        fs.writeFileSync(
+          conf,
+          `startup = automatic\n# ${timeoutKey} = 120\nnode.session.timeo.noop_out_interval = 5\n`,
+        )
+        expect(applyTimeout(dir).status).toBe(0)
+        const after = fs.readFileSync(conf, "utf8")
+        expect(after).toBe(
+          `startup = automatic\n${timeoutKey} = ${timeout}\nnode.session.timeo.noop_out_interval = 5\n`,
+        )
+        // A second run changes nothing.
+        expect(applyTimeout(dir).status).toBe(0)
+        expect(fs.readFileSync(conf, "utf8")).toBe(after)
+      },
+    )
 
-    it("replaces an active line that holds another value", () => {
+    needsAnsible(it)("replaces an active line that holds another value", () => {
       const dir = scratch()
       const conf = path.join(dir, "iscsid.conf")
       fs.writeFileSync(conf, `${timeoutKey} = 120\n`)
@@ -259,7 +266,7 @@ describe("iscsi-initiator.yml", () => {
       expect(fs.readFileSync(conf, "utf8")).toBe(`${timeoutKey} = ${timeout}\n`)
     })
 
-    it("updates the node records and the live sessions", () => {
+    needsAnsible(it)("updates the node records and the live sessions", () => {
       const dir = scratch()
       fs.writeFileSync(path.join(dir, "iscsid.conf"), "")
       for (const n of ["session1", "session2"]) {
@@ -278,14 +285,17 @@ describe("iscsi-initiator.yml", () => {
       }
     })
 
-    it("does nothing more when no node record or session exists", () => {
-      const dir = scratch()
-      // iscsiadm exits 21 when it finds no records.
-      fs.writeFileSync(path.join(dir, "iscsid.conf"), "")
-      expect(applyTimeout(dir, 21).status).toBe(0)
-    })
+    needsAnsible(it)(
+      "does nothing more when no node record or session exists",
+      () => {
+        const dir = scratch()
+        // iscsiadm exits 21 when it finds no records.
+        fs.writeFileSync(path.join(dir, "iscsid.conf"), "")
+        expect(applyTimeout(dir, 21).status).toBe(0)
+      },
+    )
 
-    it("fails on any other iscsiadm error", () => {
+    needsAnsible(it)("fails on any other iscsiadm error", () => {
       const dir = scratch()
       fs.writeFileSync(path.join(dir, "iscsid.conf"), "")
       expect(applyTimeout(dir, 1).status).not.toBe(0)
@@ -358,26 +368,29 @@ describe("iscsi-initiator.yml", () => {
       expect(6 * commandTimeout).toBeGreaterThanOrEqual(timeout + 60)
     })
 
-    it("sets every attached disk and reloads udev only when the rule changed", () => {
-      const dir = scratch()
-      const disks = [1, 2].map((n) =>
-        writeDisk(path.join(dir, "sysfs"), n, "30"),
-      )
-      expect(applyCommandTimeout(dir)).toEqual({
-        status: 0,
-        calls: ["udevadm control --reload"],
-      })
-      for (const disk of disks) {
-        expect(fs.readFileSync(disk, "utf8")).toBe(`${commandTimeout}\n`)
-      }
-      // The same one call after a second run: no reload without a change.
-      expect(applyCommandTimeout(dir)).toEqual({
-        status: 0,
-        calls: ["udevadm control --reload"],
-      })
-    })
+    needsAnsible(it)(
+      "sets every attached disk and reloads udev only when the rule changed",
+      () => {
+        const dir = scratch()
+        const disks = [1, 2].map((n) =>
+          writeDisk(path.join(dir, "sysfs"), n, "30"),
+        )
+        expect(applyCommandTimeout(dir)).toEqual({
+          status: 0,
+          calls: ["udevadm control --reload"],
+        })
+        for (const disk of disks) {
+          expect(fs.readFileSync(disk, "utf8")).toBe(`${commandTimeout}\n`)
+        }
+        // The same one call after a second run: no reload without a change.
+        expect(applyCommandTimeout(dir)).toEqual({
+          status: 0,
+          calls: ["udevadm control --reload"],
+        })
+      },
+    )
 
-    it("does nothing more when no disk is attached", () => {
+    needsAnsible(it)("does nothing more when no disk is attached", () => {
       expect(applyCommandTimeout(scratch()).status).toBe(0)
     })
   })
@@ -393,7 +406,7 @@ describe("iscsi-initiator.yml", () => {
   })
 })
 
-describe("verify-iscsi.yml", () => {
+needsAnsible(describe)("verify-iscsi.yml", () => {
   let server: ChildProcess
   let port: number
   let closedPort = 0

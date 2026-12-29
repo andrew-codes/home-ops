@@ -5,8 +5,8 @@ it reads from where --auth-key points, and every file that holds the key while i
 rule these tests hold, from the goal of the change that made them: the auth key reaches
 Tailscale without being on a command line, in the output or in a file. Nothing cleans up after
 an interrupted play, so no file may hold the key while `up` runs either. The install tasks
-before the status check need root and apt, so the play starts at the status check. Skipped
-without `ansible-playbook`. Run with `python3 -m unittest discover -s tests` from
+before the status check need root and apt, so the play starts at the status check. Needs
+`ansible-playbook`. Run with `python3 -m unittest discover -s tests` from
 resources/firstmate-vm.
 """
 
@@ -20,6 +20,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -62,7 +63,7 @@ ENDINGS = {
 }
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class TailscaleJoinTests(unittest.TestCase):
     def run_play(self, key=KEY, state="NeedsLogin", exit_code=0, says="", have_node_key=False):
         """Returns ansible's exit code, all it printed at -vvv, what each `tailscale up`

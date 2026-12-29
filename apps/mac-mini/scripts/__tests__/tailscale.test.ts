@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -20,8 +21,6 @@ import path from "node:path"
 // in a temporary folder; the expected values are typed here.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "tailscale-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 const KEY = "tskey-auth-TEST-0123456789abcdef"
 
@@ -111,7 +110,7 @@ const withTailscale = (
 }
 
 jest.setTimeout(180_000)
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 suite("joining the Mac to the tailnet", () => {
   it("installs the formula and the root daemon, joins with the key on standard input, and joins nothing twice", () => {
     withTailscale({ tailscale_auth_key: KEY }, false, (run, state) => {

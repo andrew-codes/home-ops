@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
@@ -23,7 +24,7 @@ const sha256 = (text: string) =>
 // HOO-1197: "give the secret handoff an equally private way on Linux": before ansible-playbook
 // starts, a program that was not handed the descriptor reads whatever its arguments name, and the
 // descriptor by its name, and gets no secret.
-;(ansible ? test : test.skip)(
+needsAnsible(test)(
   "the play receives the secrets whole, and no process it runs holds the password",
   async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "mac-mini-playbook-"))

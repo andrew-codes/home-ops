@@ -5,6 +5,7 @@
 // run the scripts' plays with the real ssh client against an sshd on this computer, whose
 // log counts the connections that arrive.
 import { runPlaybook } from "@ha/ansible"
+import { isInstalled, needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
@@ -333,7 +334,8 @@ const stop = async (server: ChildProcess) => {
   await closed
 }
 
-;(available ? describe : describe.skip)("the deploy's SSH connections", () => {
+const suite = available ? needsAnsible(describe) : describe.skip
+suite("the deploy's SSH connections", () => {
   let server: Awaited<ReturnType<typeof lab>>
   beforeEach(async () => {
     server = await lab()
@@ -500,8 +502,10 @@ const stop = async (server: ChildProcess) => {
     expect(counted()[2]).toBeGreaterThan(seeded + 90)
   }, 300_000)
 
-  // Without the real collection there is no real reboot to run.
-  ;(windowsCollection ? test : test.skip)(
+  // Without the real collection there is no real reboot to run. Where ansible-playbook is
+  // missing too, this stays a test, so that it fails with the rest of the block.
+  const onlyCollectionMissing = !windowsCollection && isInstalled()
+  ;(onlyCollectionMissing ? test.skip : test)(
     "refresh waits out a full limit at startup and at Windows Update's reboot",
     async () => {
       // Two of the three are taken until ninety seconds from now, past the second try.

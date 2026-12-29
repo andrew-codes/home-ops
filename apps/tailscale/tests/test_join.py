@@ -5,7 +5,7 @@ The stand-in records its arguments, the key it reads from where --auth-key point
 file that holds the key while it runs. The rule these tests hold, from the goal of the change:
 the auth key reaches Tailscale without ever being on a command line, in the output or in a
 file, however the join ends. The tasks before the join need root and apt, so the play starts
-at the key check. Skipped without `ansible-playbook`.
+at the key check. Needs `ansible-playbook`.
 """
 
 import itertools
@@ -19,6 +19,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -48,7 +49,7 @@ ENDINGS = {
 }
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class JoinTests(unittest.TestCase):
     def join(self, key, exit_code=0, says=""):
         """Returns ansible's exit code, all it printed at -vvv, what each tailscale call

@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -145,7 +146,7 @@ const calledWith = (calls: string[], method: string): Record<string, any>[] =>
     .filter((call) => call.startsWith(`${method} `))
     .map((call) => JSON.parse(call.slice(call.indexOf("{"))))
 
-describe("replication tasks", () => {
+needsAnsible(describe)("replication tasks", () => {
   it("creates both recursive replications on a host that has none", () => {
     const result = runPlay([])
 
@@ -310,7 +311,7 @@ describe("replication tasks", () => {
   })
 })
 
-describe("snapshot tasks of the replication sources", () => {
+needsAnsible(describe)("snapshot tasks of the replication sources", () => {
   it("creates a non-recursive task that allows empty snapshots for each source", () => {
     const result = runPlay(
       [

@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -75,7 +76,7 @@ if name == "pvesh":
 """
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class PressBootKeyPlaybookTests(unittest.TestCase):
     def test_sends_the_key_to_the_vm_while_it_boots(self):
         with tempfile.TemporaryDirectory() as directory:

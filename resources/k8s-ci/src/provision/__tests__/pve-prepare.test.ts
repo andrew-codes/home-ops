@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
@@ -153,7 +154,7 @@ const run = ({ status = joined, guests = [], vars = {} }: Setup = {}) => {
   }
 }
 
-describe("pve-prepare.yml", () => {
+needsAnsible(describe)("pve-prepare.yml", () => {
   // Proxmox cannot join a node that already holds a guest, a template included.
   it.each([
     ["a standalone node", [node("node-b", 1)]],

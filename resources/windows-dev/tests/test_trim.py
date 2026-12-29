@@ -20,6 +20,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 from test_deploy import ANSIBLE, PLAYBOOK, PWSH, plays_of, with_files
 
 leftovers.begin()
@@ -75,7 +76,8 @@ def script_of(task_file, name):
     return with_files(task["ansible.windows.win_powershell"]["script"])
 
 
-@unittest.skipUnless(ANSIBLE and PWSH, "Ansible and PowerShell are required")
+@needs_ansible
+@unittest.skipUnless(PWSH, "pwsh is not installed")
 class TrimTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

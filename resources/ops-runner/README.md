@@ -221,5 +221,6 @@ yarn nx run ops-runner:test/deploy   # the play against a disposable container (
 yarn nx run ops-runner:lint
 ```
 
-`test` needs `kubeseal` and `openssl` on the PATH. Neither target reaches 1Password, Proxmox or a
-cluster.
+`test` needs `kubeseal` and `openssl` on the PATH. `test/deploy` also needs `ansible-playbook`: without it the target
+fails, or passes without a run if [`HOME_OPS_TESTS_WITHOUT_ANSIBLE=1`](../../README.md#tests-that-need-ansible) is set.
+Neither target reaches 1Password, Proxmox or a cluster.

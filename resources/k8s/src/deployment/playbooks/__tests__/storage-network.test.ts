@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { ChildProcess, spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -108,35 +109,38 @@ describe("tasks/storage-network.yml", () => {
     }
   }
 
-  it("writes the address with no gateway, checks it, and reloads only networkd", () => {
-    const dir = scratch()
+  needsAnsible(it)(
+    "writes the address with no gateway, checks it, and reloads only networkd",
+    () => {
+      const dir = scratch()
 
-    const run = apply(dir)
+      const run = apply(dir)
 
-    expect(run.status).toBe(0)
-    expect(run.calls).toEqual(["netplan generate", "networkctl reload"])
-    const written = parse(fs.readFileSync(run.file, "utf8")) as {
-      network: { ethernets: Record<string, Record<string, unknown>> }
-    }
-    expect(written.network.ethernets.storage0).toEqual({
-      match: { macaddress: vars.storage_nic_mac },
-      dhcp4: false,
-      dhcp6: false,
-      "accept-ra": false,
-      "link-local": [],
-      optional: true,
-      addresses: [`${vars.storage_node_address}/${vars.storage_prefix}`],
-    })
-    const settings = fs
-      .readFileSync(run.file, "utf8")
-      .split("\n")
-      .filter((line) => !line.startsWith("#"))
-      .join("\n")
-    expect(settings).not.toMatch(/gateway|routes|nameservers/)
-    expect(fs.statSync(run.file).mode & 0o777).toBe(0o600)
-  })
+      expect(run.status).toBe(0)
+      expect(run.calls).toEqual(["netplan generate", "networkctl reload"])
+      const written = parse(fs.readFileSync(run.file, "utf8")) as {
+        network: { ethernets: Record<string, Record<string, unknown>> }
+      }
+      expect(written.network.ethernets.storage0).toEqual({
+        match: { macaddress: vars.storage_nic_mac },
+        dhcp4: false,
+        dhcp6: false,
+        "accept-ra": false,
+        "link-local": [],
+        optional: true,
+        addresses: [`${vars.storage_node_address}/${vars.storage_prefix}`],
+      })
+      const settings = fs
+        .readFileSync(run.file, "utf8")
+        .split("\n")
+        .filter((line) => !line.startsWith("#"))
+        .join("\n")
+      expect(settings).not.toMatch(/gateway|routes|nameservers/)
+      expect(fs.statSync(run.file).mode & 0o777).toBe(0o600)
+    },
+  )
 
-  it("changes nothing on a second run", () => {
+  needsAnsible(it)("changes nothing on a second run", () => {
     const dir = scratch()
     apply(dir)
     fs.rmSync(path.join(dir, "calls.log"))
@@ -147,28 +151,34 @@ describe("tasks/storage-network.yml", () => {
     expect(run.calls).toEqual([])
   })
 
-  it("puts the previous file back when netplan rejects the new one", () => {
-    const dir = scratch()
-    const file = path.join(dir, "60-storage.yaml")
-    fs.writeFileSync(file, "# the previous file\n", { mode: 0o600 })
+  needsAnsible(it)(
+    "puts the previous file back when netplan rejects the new one",
+    () => {
+      const dir = scratch()
+      const file = path.join(dir, "60-storage.yaml")
+      fs.writeFileSync(file, "# the previous file\n", { mode: 0o600 })
 
-    const run = apply(dir, 1)
+      const run = apply(dir, 1)
 
-    expect(run.status).not.toBe(0)
-    expect(run.output).toContain("rejected")
-    expect(fs.readFileSync(file, "utf8")).toBe("# the previous file\n")
-    expect(run.calls).toEqual(["netplan generate"])
-  })
+      expect(run.status).not.toBe(0)
+      expect(run.output).toContain("rejected")
+      expect(fs.readFileSync(file, "utf8")).toBe("# the previous file\n")
+      expect(run.calls).toEqual(["netplan generate"])
+    },
+  )
 
-  it("removes the new file when there was none before and netplan rejects it", () => {
-    const dir = scratch()
+  needsAnsible(it)(
+    "removes the new file when there was none before and netplan rejects it",
+    () => {
+      const dir = scratch()
 
-    const run = apply(dir, 1)
+      const run = apply(dir, 1)
 
-    expect(run.status).not.toBe(0)
-    expect(fs.existsSync(run.file)).toBe(false)
-    expect(run.calls).toEqual(["netplan generate"])
-  })
+      expect(run.status).not.toBe(0)
+      expect(fs.existsSync(run.file)).toBe(false)
+      expect(run.calls).toEqual(["netplan generate"])
+    },
+  )
 
   it.each(["storage-network.yml", "prepare.yml"])(
     "is imported by %s",
@@ -184,7 +194,7 @@ describe("tasks/storage-network.yml", () => {
   )
 })
 
-describe("verify-storage-network.yml", () => {
+needsAnsible(describe)("verify-storage-network.yml", () => {
   let server: ChildProcess
   let port = 0
 

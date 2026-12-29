@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -17,8 +18,6 @@ import path from "node:path"
 // The real task runs against stand-ins for sysadminctl and sudo that keep the setting in a file.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "screen-lock-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 const password = "pw-typed-in-test"
 
 // The lock is "off" in the file when the deploy has turned it off; otherwise macOS reports the lock as immediate.
@@ -109,7 +108,7 @@ exec "$@"
 }
 
 jest.setTimeout(120_000)
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 suite("andrew's screen lock", () => {
   it("turns the lock off with the password on standard input, and changes nothing on a second deploy", () => {
     withLock({ admin_password: password }, undefined, (run, state) => {

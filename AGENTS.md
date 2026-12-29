@@ -30,6 +30,11 @@ The header of [packages/test-leftovers/leftovers.py](packages/test-leftovers/lef
 
 On a shared computer, stop or remove only the processes, containers, networks and folders your own run started, by the id it recorded. Never match command text, image or name (`pkill -f`, removing containers by image), and never quit or restart Docker Desktop while others may use it.
 
+# Tests that need Ansible
+
+Mark a test that runs `ansible-playbook` with `needs_ansible` (Python) or `needsAnsible` (Jest) from [packages/ansible/testing](packages/ansible/testing), and source `needs-ansible.sh` from there first in a shell test. Never skip it by hand: where the program is missing, the test must fail and name it. Leave a test that does not need Ansible unmarked.
+`HOME_OPS_TESTS_WITHOUT_ANSIBLE=1` skips these tests instead. Set it only on native Windows, where Ansible cannot run, or when the user asks. Anywhere else, report that `ansible-playbook` is missing: a run with the switch does not pass a gate.
+
 # Troubleshooting with gcx
 
 `gcx` (Grafana CLI) is installed and already logged in to the production Grafana with a read-only token.

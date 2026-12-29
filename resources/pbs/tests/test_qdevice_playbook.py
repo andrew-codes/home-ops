@@ -2,7 +2,7 @@
 
 The key line is built from the settings the cluster join of apps/pve writes it with, so a marker
 that changes on one side only fails here. The tasks before it (package, firewall, service) need a
-real Debian system. Needs `ansible-playbook` (skipped without it).
+real Debian system. Needs `ansible-playbook`.
 Run with `python3 -m unittest discover -s tests` from resources/pbs.
 """
 
@@ -17,6 +17,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import leftovers  # noqa: E402
+from needs_ansible import needs_ansible  # noqa: E402
 from test_deploy_playbook import ANSIBLE, ANSIBLE_PLAYBOOK, ROOT, plays_of  # noqa: E402
 
 leftovers.begin()
@@ -25,7 +26,8 @@ JOIN_SETTINGS = ROOT.parent.parent / "apps" / "pve" / "src" / "deploy" / "vars" 
 OWN_KEY = "ssh-ed25519 AAAAown admin@laptop"
 
 
-@unittest.skipUnless(ANSIBLE and ANSIBLE_PLAYBOOK, "ansible-playbook is not installed")
+@needs_ansible
+@unittest.skipIf(ANSIBLE_PLAYBOOK and not ANSIBLE, "ansible is not installed")
 class LeftoverSetupKeyTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

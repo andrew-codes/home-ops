@@ -18,6 +18,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -50,10 +51,9 @@ def add_host_task():
     return next(task for task in plays[0]["tasks"] if task.get("name") == "Give each node its own ssh connection")
 
 
-@unittest.skipUnless(
-    os.path.exists(SSHD) and ANSIBLE and ANSIBLE_PLAYBOOK and KEYGEN,
-    "needs sshd, ssh-keygen and ansible-playbook",
-)
+@needs_ansible
+@unittest.skipIf(ANSIBLE_PLAYBOOK and not ANSIBLE, "ansible is not installed")
+@unittest.skipUnless(os.path.exists(SSHD) and KEYGEN, "needs sshd and ssh-keygen")
 class ClusterSshTests(unittest.TestCase):
     def setUp(self):
         self.root = pathlib.Path(tempfile.mkdtemp(prefix="cs-"))

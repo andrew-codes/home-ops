@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import {
   chmodSync,
@@ -22,8 +23,6 @@ import path from "node:path"
 // its arguments and environment before it runs the real encoder.
 const deployment = path.join(__dirname, "..", "..", "src", "deployment")
 const play = path.join(__dirname, "fixtures", "autologin-play.yml")
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 const PASSWORD = "pw-typed-in-test"
 
@@ -148,7 +147,7 @@ const callsOf = (state: string) =>
     : ""
 
 jest.setTimeout(120_000)
-const suite = hasAnsible ? describe : describe.skip
+const suite = needsAnsible(describe)
 suite("automatic login for andrew", () => {
   it("writes the sign-in file for andrew with the encoded password, mode 600, and a second deploy changes nothing", () => {
     withLogin(

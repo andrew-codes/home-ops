@@ -1,3 +1,4 @@
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { execFileSync, spawnSync } from "node:child_process"
 import {
   existsSync,
@@ -34,8 +35,6 @@ const crewToolsStandIn = path.join(
   "fixtures",
   "crew-tools-stand-in.sh",
 )
-const hasAnsible =
-  spawnSync("ansible-playbook", ["--version"], { stdio: "ignore" }).status === 0
 
 // The play reads the Mac through shell commands. Here each command prints a recorded reading
 // instead, so the play's own PASS and FAIL logic runs on realistic output without a Mac.
@@ -190,9 +189,8 @@ const expectedItems = [
   "Docker Desktop's engine answers",
 ]
 
-// Intent: the captain's "Done when verify prints PASS for every item". The ansible suite is
-// skipped on a computer without ansible-playbook, which the project's CI image may be.
-const suite = hasAnsible ? describe : describe.skip
+// Intent: the captain's "Done when verify prints PASS for every item".
+const suite = needsAnsible(describe)
 suite("verify.yml", () => {
   it("prints PASS for every item on a healthy Mac and exits 0", () => {
     const { status, lines, output } = verify(readings, undefined, {

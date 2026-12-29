@@ -2,7 +2,7 @@
 
 The intent is HOO-188's and the brief's: deploy installs unlock-keyring and authorizes the
 phone's key "as restrict,command=..., so that key can do nothing else"; an empty field
-removes it. Needs `ansible-playbook` (skipped without it). Run with
+removes it. Needs `ansible-playbook`. Run with
 `python3 -m unittest discover -s tests` from resources/firstmate-vm.
 """
 
@@ -19,6 +19,7 @@ import tempfile
 import unittest
 
 import leftovers
+from needs_ansible import needs_ansible
 
 leftovers.begin()
 
@@ -30,7 +31,7 @@ PHONE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEr5Ql1m6S0D0n4c0mYc2Ck1l3Yk6hXo0m3
 NEW_PHONE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPr0yS3k1Vh2tqUu8fGQbX9lNwA7mJcE4dRzO5hKaTs"
 
 
-@unittest.skipUnless(ANSIBLE, "ansible-playbook is not installed")
+@needs_ansible
 class KeyringUnlockTaskTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()

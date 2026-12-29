@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -82,7 +83,8 @@ if grep -qvE '^(free|offline)$' disks/*; then echo "logged out in use" >> calls;
 rm -rf sysfs/session*
 `
 
-describe("the deploy of a node with iSCSI volumes attached", () => {
+const suite = needsAnsible(describe)
+suite("the deploy of a node with iSCSI volumes attached", () => {
   let dir: string
   const result = new Map<Case, { calls: string[]; sessions: number }>()
   let output = ""

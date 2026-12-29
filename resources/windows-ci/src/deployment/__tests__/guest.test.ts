@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import path from "node:path"
 import fs from "node:fs"
 import { cleanUp } from "../../test-support/proxmox"
@@ -14,11 +15,12 @@ afterAll(cleanUp)
 
 // The guest steps run in PowerShell 7 here; a computer without it skips them.
 const describeWithPwsh = hasPwsh ? describe : describe.skip
+const describePlay = hasPwsh ? needsAnsible(describe) : describe.skip
 
 const shutdowns = (calls: string[]) =>
   calls.filter((call) => call.startsWith("shutdown "))
 
-describeWithPwsh("deploy.yml", () => {
+describePlay("deploy.yml", () => {
   test("sets up a limited user and the runner, turns updates off and shuts down", () => {
     const guest = windowsGuest({
       groups: { Users: [], Administrators: ["ciadmin", "c4-runner"] },
@@ -76,7 +78,7 @@ describeWithPwsh("deploy.yml", () => {
 })
 
 // Intent: refresh updates Windows, Git, Go and the runner, and a failed update saves nothing.
-describeWithPwsh("deploy.yml for a refresh", () => {
+describePlay("deploy.yml for a refresh", () => {
   const refresh = (guest: ReturnType<typeof windowsGuest>) =>
     runOnWindows(deploy, guest, { update_windows: true })
 

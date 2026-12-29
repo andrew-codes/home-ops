@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -137,7 +138,7 @@ esac
 const writes = (calls: string[]): string[] =>
   calls.filter((call) => !/^(ups\.config|service\.query)/.test(call))
 
-describe("ups tasks", () => {
+needsAnsible(describe)("ups tasks", () => {
   it("does nothing, and says so, while no driver is set", () => {
     const result = runPlay({ config: {}, enable: false, state: "STOPPED" }, "")
 

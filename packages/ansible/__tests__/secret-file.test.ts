@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "@jest/globals"
+import { describe, expect, test } from "@jest/globals"
 import { spawnSync } from "node:child_process"
 import {
   existsSync,
@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import sh from "shelljs"
+import { needsAnsible } from "../testing/needs-ansible"
 
 const library = join(__dirname, "..", "library")
 const connectionPlugins = join(__dirname, "..", "testing", "connection_plugins")
@@ -21,18 +22,6 @@ const secret = `S3cretStandIn p'a"s$(id){{ 7*7 }}{% raw %}\\ ü`
 let directory: string
 let staged: string
 let out: string
-
-beforeEach(() => {
-  directory = mkdtempSync(join(tmpdir(), "secret-file-"))
-  staged = join(directory, "staged")
-  out = join(directory, "out")
-  mkdirSync(staged)
-  mkdirSync(out)
-})
-
-afterEach(() => {
-  rmSync(directory, { recursive: true, force: true })
-})
 
 /**
  * Runs the tasks with ansible-playbook on this computer through the staging connection,
@@ -130,7 +119,25 @@ const stagedWithSecret = () =>
 const leftovers = () =>
   readdirSync(out).filter((name) => name.startsWith(".secret_file-"))
 
-describe("secret_file", () => {
+// The hooks are Jest's global ones, which needsAnsible keeps from running where Ansible is missing.
+const suite = (name: string, tests: () => void) =>
+  needsAnsible(describe)(name, () => {
+    beforeEach(() => {
+      directory = mkdtempSync(join(tmpdir(), "secret-file-"))
+      staged = join(directory, "staged")
+      out = join(directory, "out")
+      mkdirSync(staged)
+      mkdirSync(out)
+    })
+
+    afterEach(() => {
+      rmSync(directory, { recursive: true, force: true })
+    })
+
+    tests()
+  })
+
+suite("secret_file", () => {
   test("writes the content exactly, with its mode and group, and changes nothing the second time", () => {
     const dest = join(out, "credentials")
     const args = {
@@ -216,7 +223,7 @@ describe("secret_file", () => {
 
 // A run killed while Ansible stages a file leaves it on the computer that ran it. The
 // first three rows show that the staging connection sees each way a secret can be staged.
-describe("what Ansible stages on the computer that runs it", () => {
+suite("what Ansible stages on the computer that runs it", () => {
   const dest = "{{ out }}/credentials"
   test.each([
     [

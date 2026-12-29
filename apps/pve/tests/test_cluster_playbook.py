@@ -6,7 +6,7 @@ are a later stage.
 
 Both nodes are local directories with their own stand-in pvecm, pvesh, qm, pct and the rest, chosen by
 each host's `cluster_environment`; the API of pve-next is a local HTTPS server. Needs
-`ansible-playbook` and `openssl` (skipped without them).
+`ansible-playbook` and `openssl` (skipped without `openssl`).
 """
 
 import concurrent.futures
@@ -22,12 +22,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from fake_proxmox import ANSIBLE, DEPLOY, FIRST, KEYS, NEW, OPENSSL, World, locked_state, Machine  # noqa: E402
 import leftovers  # noqa: E402
+from needs_ansible import needs_ansible  # noqa: E402
 from reach_order_spec import order_violations  # noqa: E402
 
 leftovers.begin()
 
 
-@unittest.skipUnless(ANSIBLE and OPENSSL, "ansible-playbook and openssl are required")
+@needs_ansible
+@unittest.skipUnless(OPENSSL, "openssl is not installed")
 class ClusterPlaybookTests(unittest.TestCase):
     def setUp(self):
         self.world = World()

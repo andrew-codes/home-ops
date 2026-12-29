@@ -1,3 +1,4 @@
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -157,7 +158,7 @@ const writes = (calls: string[]): string[] =>
 const payload = (call: string): Record<string, unknown> =>
   JSON.parse(call.slice(call.indexOf("{")))
 
-describe("dataset tasks", () => {
+needsAnsible(describe)("dataset tasks", () => {
   it("creates only the datasets that are missing", () => {
     const result = runPlay({ tasks: "datasets", datasets: "datasets_some" })
 
@@ -192,7 +193,7 @@ describe("dataset tasks", () => {
   })
 })
 
-describe("cloud sync convergence", () => {
+needsAnsible(describe)("cloud sync convergence", () => {
   it("is a no-op on a host that already matches the definitions", () => {
     const result = runPlay({ tasks: "cloudsync" })
 
@@ -475,7 +476,7 @@ describe("cloud sync convergence", () => {
   })
 })
 
-describe("cloud sync duplicate guards", () => {
+needsAnsible(describe)("cloud sync duplicate guards", () => {
   it("fails when two live tasks share a description", () => {
     const live = converged()
     live.push({ ...live[0], id: 9 })
@@ -532,7 +533,7 @@ describe("cloud sync duplicate guards", () => {
   })
 })
 
-describe("cloud credential from 1Password", () => {
+needsAnsible(describe)("cloud credential from 1Password", () => {
   const b2 = {
     TRUENAS_B2_KEY_ID: "fake-key-id-0001",
     TRUENAS_B2_KEY: "fake-app-key-0001-do-not-print",
