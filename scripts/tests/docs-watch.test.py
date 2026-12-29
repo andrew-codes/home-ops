@@ -9,6 +9,7 @@ outside readers from a failing page, and never repeat a found value.
 import base64
 import contextlib
 import copy
+import datetime
 import hashlib
 import http.server
 import io
@@ -37,6 +38,10 @@ ME, OWNER, FRIEND, GROUP = "job-account", "owner-account", "friend-account", "re
 ADDRESS = "10.44.7.9"
 WORD = "Quillfeather"
 SECRETS = (ADDRESS, WORD, TOKEN)
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def paragraph(*texts):
@@ -75,10 +80,13 @@ class Site:
 
     def add(self, content_id, document, title="Running the backups", kind="page", settings=None):
         self.pages[content_id] = {"kind": kind, "versions": [(title, document)], "comments": [], "files": [],
-                                  "state": "OPEN", "grants": [], **copy.deepcopy(settings or {})}
+                                  "published": {1: now()}, "state": "OPEN", "grants": [],
+                                  **copy.deepcopy(settings or {})}
 
     def edit(self, content_id, document, title="Running the backups"):
-        self.pages[content_id]["versions"].append((title, document))
+        page = self.pages[content_id]
+        page["versions"].append((title, document))
+        page["published"][len(page["versions"])] = now()
 
     def add_other(self, content_id, kind, title="Network", settings=None):
         self.others[content_id] = {"kind": kind, "title": title, "version": 1, "modified": "2026-12-29T10:00:00Z",
@@ -136,14 +144,13 @@ class Site:
         if path == "/wiki/rest/api/search":
             results = [{"content": {"id": i, "type": o["kind"], "title": o["title"],
                                     "version": {"number": o["version"]}}, "lastModified": o["modified"]}
-                       for i, o in self.others.items() if i not in self.unlisted and self.sees(i)
-                       and (not query["cql"].startswith("id=") or query["cql"] == f"id={i}")]
+                       for i, o in self.others.items() if i not in self.unlisted and self.sees(i)]
             return 200, {"results": results, "_links": {}}
         parts = path.split("/")
         if path.startswith("/wiki/api/v2/spaces/100/"):
             kind = {"pages": "page", "blogposts": "blogpost"}[parts[-1]]
             ids = [i for i, p in self.pages.items()
-                   if p["kind"] == kind and i not in self.unlisted and self.sees(i)]
+                   if p["kind"] == kind and i not in self.unlisted and self.sees(i) and p.get("space", "100") == "100"]
             # One a page, so that following the next link is part of every run.
             start = int(query.get("cursor", 0))
             following = {"next": f"{path}?cursor={start + 1}"} if start + 1 < len(ids) else {}
@@ -190,7 +197,9 @@ class Site:
             return 200, self.page_data(content_id, number)
         if rest == "versions":
             numbers = range(len(item["versions"]), 0, -1)
-            return 200, {"results": [{"number": n} for n in numbers if (content_id, n) not in self.deleted_versions],
+            dated = item.get("published", {})
+            return 200, {"results": [{"number": n, **({"createdAt": dated[n]} if n in dated else {})}
+                                     for n in numbers if (content_id, n) not in self.deleted_versions],
                          "_links": {}}
         if rest in ("footer-comments", "inline-comments"):
             found = [c for c in item["comments"] if c["surface"] == rest and c["parent"] is None]
@@ -478,9 +487,14 @@ class Watching(Case):
 
         self.site.accepted = [first]
         self.run_job()
+        self.assertFalse(self.site.can_view("5", FRIEND), "the job cannot tell it is still what was reviewed")
+        self.assertIn("WAITING whiteboard 5", self.output)
+        self.assertEqual(self.site.failing(), [])
+        board.update(state=earlier["state"], grants=earlier["grants"])
+        self.run_job()
         self.run_job()
         self.assertEqual(self.site.settings("5"), before)
-        self.assertEqual(self.site.failing(), [])
+        self.assertNotIn("5", json.loads(self.state.read_text())["hidden"])
 
         board.update(version=2, modified="2026-12-29T11:00:00Z")
         self.run_job()
@@ -578,29 +592,51 @@ class Watching(Case):
         self.assertFalse(self.site.can_view("1", FRIEND))
 
     def test_a_restore_cut_short_is_hidden_again_before_anything_is_read(self):
-        self.site.add("1", doc(paragraph(ADDRESS)))
-        self.run_job()
-        self.site.edit("1", doc(paragraph("Backups.")))
-
-        def stop():
-            raise Stopped()
-
-        real = docs_watch.Watch.set_grants
-
-        def set_grants(watch, *args, **kwargs):
-            real(watch, *args, **kwargs)
-            if kwargs.get("lock_out"):
-                stop()
-
-        with mock.patch.object(docs_watch.Watch, "set_grants", set_grants), self.assertRaises(Stopped):
-            with contextlib.redirect_stdout(io.StringIO()):
-                docs_watch.main(self.environment())
-        self.assertTrue(self.site.can_view("1", FRIEND))
+        self.cut_short()
         self.site.edit("1", doc(paragraph(ADDRESS)))
-        # Neither the word list nor the page can be read, and it is closed all the same.
-        self.site.words, self.site.unreadable = [], {"1"}
+        # The word list cannot be read, and the page is closed all the same.
+        self.site.words = []
         self.run_job(status=1)
         self.assertFalse(self.site.can_view("1", FRIEND))
+
+    def test_a_restore_cut_short_is_not_written_to_outside_the_watched_space(self):
+        for where in ({"space": "300"}, {"unreadable": True}):
+            with self.subTest(where):
+                self.setUp()
+                self.cut_short()
+                if "space" in where:
+                    self.site.pages["1"]["space"] = where["space"]
+                else:
+                    self.site.unreadable = {"1"}
+                writes = [r for r in self.site.requests if r[0] in ("PUT", "DELETE")]
+                self.run_job(status=1)
+                self.assertEqual([r for r in self.site.requests if r[0] in ("PUT", "DELETE")], writes)
+                self.assertIn("its saved settings are kept", self.output)
+                self.assertIn("1", json.loads(self.state.read_text())["hidden"])
+            self.doCleanups()
+
+    def test_an_old_removal_confirmation_does_not_drop_a_page_that_came_back(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        self.site.pages["1"]["space"] = "300"
+        self.site.accepted = ["gone@1"]
+        self.run_job()
+        self.assertEqual(json.loads(self.state.read_text())["hidden"], {})
+
+        # It moves back, is hidden afresh, and later cannot be seen.
+        self.site.pages["1"].update(space="100", state="OPEN", grants=[])
+        self.run_job()
+        # A person takes the job off the restriction, so Confluence shows it the page no more.
+        self.site.pages["1"]["grants"] = [g for g in self.site.pages["1"]["grants"] if g["id"] != ME]
+        self.run_job(status=1)
+        self.assertIn("1", json.loads(self.state.read_text())["hidden"])
+
+    def test_a_call_that_fails_for_a_moment_is_not_a_removal(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        self.site.unlisted, self.site.broken, self.site.accepted = {"1"}, {"1"}, ["gone@1"]
+        self.run_job(status=1)
+        self.assertIn("1", json.loads(self.state.read_text())["hidden"])
 
     def test_a_page_that_always_outlasts_the_run_does_not_keep_the_later_ones_from_being_read(self):
         self.site.add("1", doc(paragraph("Backups.")))
@@ -619,6 +655,7 @@ class Watching(Case):
                     docs_watch.main(self.environment())
 
         killed()
+        late = key("1", 1, "not read before a run's deadline")
         for page in ("2", "3"):
             self.site.edit(page, doc(paragraph(ADDRESS)))
             killed()
@@ -628,15 +665,103 @@ class Watching(Case):
         self.site.edit("4", doc(paragraph("Backups.")))
         killed()
         self.assertIn(key("4", 1, "internal address in body"), self.site.failing())
+        self.assertIn(late, self.site.failing())
+        self.run_job()
+        self.assertNotIn(late, self.site.failing())
 
-    def test_a_whiteboard_changed_without_a_rename_or_a_new_number_as_it_is_shown_is_hidden_again(self):
-        board = self.site.add_other("3", "whiteboard")
+    def killed_at(self, ending):
+        """One run, killed at the first call whose path and query end so. Gives the downloads and versions it read."""
+        real, read = docs_watch.Confluence.call, []
+
+        def call(api, what, method, path, body=None, raw=False):
+            if path.endswith(ending):
+                raise Stopped()
+            read.append(path)
+            return real(api, what, method, path, body, raw)
+
+        with mock.patch.object(docs_watch.Confluence, "call", call), self.assertRaises(Stopped):
+            with contextlib.redirect_stdout(io.StringIO()):
+                docs_watch.main(self.environment())
+        return read
+
+    def downloads(self):
+        return [path.split("/")[-2] for _, path, role, _ in self.site.requests
+                if role == "api" and path.endswith("/download")]
+
+    def test_a_page_with_more_files_than_one_run_reads_gets_further_each_run(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.pages["1"]["files"] = [{"id": i, "title": "notes.txt", "fileId": i, "version": {"number": 1},
+                                          "content": b"ok"} for i in ("att5", "att6")]
+        self.killed_at("/att6/download?version=1")
         self.run_job()
-        self.site.accepted = [self.review_key("3")]
-        self.site.once_after("/wiki/api/v2/whiteboards/3/permissions",
-                             lambda: board.update(modified="2026-12-29T11:00:00Z"), "DELETE")
+        self.assertEqual(self.downloads(), ["att5", "att6"])
+
+    def test_history_cut_short_goes_on_where_it_stopped(self):
+        self.site.add("1", doc(paragraph("Backups.")))
         self.run_job()
-        self.assertFalse(self.site.can_view("3", FRIEND))
+        for text in ("Draft.", ADDRESS, "Backups."):
+            self.site.edit("1", doc(paragraph(text)))
+        self.killed_at("version=3&body-format=atlas_doc_format")
+        read = []
+        real = docs_watch.Confluence.call
+
+        def call(api, what, method, path, body=None, raw=False):
+            read.append(what)
+            return real(api, what, method, path, body, raw)
+
+        with mock.patch.object(docs_watch.Confluence, "call", call):
+            self.run_job()
+        self.assertNotIn("1 version 2", read)
+        self.assertEqual(self.site.failing(), [key("1", 3, "internal address in body")])
+
+    def test_history_delays_neither_a_current_edit_nor_a_restore(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.add("2", doc(paragraph(ADDRESS)))
+        self.run_job()
+        for text in ("Draft.", "Backups."):
+            self.site.edit("1", doc(paragraph(text)))
+        self.site.edit("2", doc(paragraph("Backups.")))
+        self.killed_at("version=2&body-format=atlas_doc_format")
+        self.assertTrue(self.site.can_view("2", FRIEND))
+
+    def test_an_edit_replaced_after_a_first_scan_was_cut_short_is_reported_and_older_history_is_not(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.add("2", doc(paragraph(ADDRESS)))
+        self.site.edit("2", doc(paragraph("Backups.")))
+        self.killed_at("/wiki/api/v2/pages/1?body-format=atlas_doc_format")
+        for text in (f"Ask {WORD}.", "Backups."):
+            self.site.edit("1", doc(paragraph(text)))
+        self.run_job()
+        self.assertEqual(self.site.failing(), [key("1", 2, "private word in body")])
+
+    def test_the_job_never_reopens_a_reviewed_whiteboard_or_database_on_what_the_search_says(self):
+        for content_id, kind in (("3", "whiteboard"), ("4", "database")):
+            self.site.add_other(content_id, kind)
+        self.run_job()
+        self.site.accepted = [self.review_key("3"), self.review_key("4")]
+        # The owner edits both, and neither the search, the number nor the title shows it yet.
+        writes = [r for r in self.site.requests if r[0] in ("PUT", "DELETE")]
+        self.run_job()
+        self.assertEqual([r for r in self.site.requests if r[0] in ("PUT", "DELETE")], writes)
+        for content_id in ("3", "4"):
+            self.assertFalse(self.site.can_view(content_id, FRIEND))
+
+    def cut_short(self):
+        """A fixed page whose restore was killed once viewing was wide."""
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        self.site.edit("1", doc(paragraph("Backups.")))
+        real = docs_watch.Watch.set_grants
+
+        def set_grants(watch, *args, **kwargs):
+            real(watch, *args, **kwargs)
+            if kwargs.get("lock_out"):
+                raise Stopped()
+
+        with mock.patch.object(docs_watch.Watch, "set_grants", set_grants), self.assertRaises(Stopped):
+            with contextlib.redirect_stdout(io.StringIO()):
+                docs_watch.main(self.environment())
+        self.assertTrue(self.site.can_view("1", FRIEND))
 
     def test_an_edit_that_lands_while_viewing_is_widened_hides_the_page_again(self):
         for method, path in (("PUT", "restriction-state"), ("DELETE", "permissions")):
@@ -651,14 +776,6 @@ class Watching(Case):
                 self.site.edit("1", doc(paragraph("Backups.")))
                 self.run_job()
                 self.assertEqual(self.site.settings("1"), ("OPEN", []))
-
-    def test_a_whiteboard_edited_as_it_is_shown_is_hidden_again(self):
-        board = self.site.add_other("3", "whiteboard")
-        self.run_job()
-        self.site.accepted = [self.review_key("3")]
-        self.site.once_after("/wiki/api/v2/whiteboards/3/permissions", lambda: board.update(version=2), "DELETE")
-        self.run_job()
-        self.assertFalse(self.site.can_view("3", FRIEND))
 
     def test_a_large_file_is_still_checked_by_its_description_once_accepted(self):
         self.site.add("1", doc(paragraph("Backups.")))
@@ -867,7 +984,7 @@ class NoFoundValue(Case):
             with self.subTest(seed=self.SEED, case=number, place=place):
                 self.setUp()
                 if place == "replaced version":
-                    self.state.write_text(json.dumps({"preexisting": []}))
+                    self.state.write_text(json.dumps({"since": 0}))
                 self.put(place, value)
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):

@@ -21,7 +21,7 @@ spec:
             severity: warning
           annotations:
             summary: "Home Ops docs content {{ $labels.page }}: {{ $labels.item }} version {{ $labels.version }} failed the docs check"
-            description: "Content {{ $labels.page }}, {{ $labels.item }} version {{ $labels.version }}: {{ $labels.kind }}. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+            description: "Content {{ $labels.page }}, {{ $labels.item }} version {{ $labels.version }}: {{ $labels.kind }}. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files, then gives it back its viewing settings by hand. An embed cannot be hidden, and neither is a version not read before a run's deadline. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
         # Any failed run of the last hour, so one that the next run makes up for
         # still alerts. A stuck run fails at its deadline.
         - alert: DocsWatchRunFailed

@@ -26,7 +26,7 @@ tests:
               }
             exp_annotations:
               summary: "Home Ops docs content 123456: page version 7 failed the docs check"
-              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files, then gives it back its viewing settings by hand. An embed cannot be hidden, and neither is a version not read before a run's deadline. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
       - eval_time: 29m
         alertname: DocsPageFailing
         exp_alerts:
@@ -40,7 +40,7 @@ tests:
               }
             exp_annotations:
               summary: "Home Ops docs content 123456: page version 7 failed the docs check"
-              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files, then gives it back its viewing settings by hand. An embed cannot be hidden, and neither is a version not read before a run's deadline. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
       - { eval_time: 31m, alertname: DocsPageFailing, exp_alerts: [] }
 
   - name: a page stays alerted across runs that do not finish
@@ -62,7 +62,7 @@ tests:
               }
             exp_annotations:
               summary: "Home Ops docs content 123456: page version 7 failed the docs check"
-              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files, then gives it back its viewing settings by hand. An embed cannot be hidden, and neither is a version not read before a run's deadline. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
 
   - name: runs that succeed fire nothing
     interval: 1m
