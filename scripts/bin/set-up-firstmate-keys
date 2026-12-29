@@ -209,7 +209,7 @@ class Ssh:
         return name if port == '22' else f'[{name}]:{port}'
 
     def known_host_keys(self, address, login):
-        """The ed25519 keys this computer has already accepted for signing in to an address as login."""
+        """The ed25519 keys accepted here for signing in to an address as login, and those revoked."""
         home = Path.home()
         # The Mac mini deploy's own store, which records under the address whatever the configuration says.
         deploy = home / f'.ssh/mac-mini-{address}.known_hosts'
@@ -232,7 +232,7 @@ class Ssh:
                         revoked.add(key_data(line))
                     elif looked_up == record and len(words) >= 3 and words[1] == 'ssh-ed25519':
                         keys.add(key_data(line))
-        return keys - revoked
+        return keys - revoked, revoked
 
     def readable(self, line):
         """Whether OpenSSH reads the line as a public key."""
@@ -279,9 +279,10 @@ class Ssh:
         names = ('hostname', 'port', 'user', 'hostkeyalias', 'userknownhostsfile', 'globalknownhostsfile')
         lines = [f'Host {address}'] + [f'    {name} {value}' for name in names for value in config.get(name, [])]
         jumps = jumps or (config.get('proxyjump') or [''])[0]
-        if jumps:
+        # Apple's ssh reports a jump the configuration turns off as "none".
+        if jumps and jumps.lower() != 'none':
             lines.append(f'    ProxyCommand {self.hop(jumps)}')
-        elif any(value != 'none' for value in config.get('proxycommand', [])):
+        elif any(value.lower() != 'none' for value in config.get('proxycommand', [])):
             # Whatever it names may run an ssh of its own, which signs before any signing request.
             raise Failed(f'the ssh configuration reaches {address} through a ProxyCommand, which this command does '
                          'not run, since it could ask 1Password before a signing request; name a jump host with '
@@ -605,7 +606,7 @@ class Setup:
         return self.only_known_key(address, 'root', 'unix')
 
     def only_known_key(self, address, login, system):
-        keys = self.ssh.known_host_keys(address, login)
+        keys, revoked = self.ssh.known_host_keys(address, login)
         if len(keys) != 1:
             # A sign-in to record the key could ask 1Password unannounced, so the key is read at the machine.
             read = (r'type %ProgramData%\ssh\ssh_host_ed25519_key.pub' if system == 'windows'
@@ -613,10 +614,19 @@ class Setup:
             name = self.ssh.record_name(self.ssh.config(f'{login}@{address}'))
             # The Mac mini deploy's own store counts too.
             deploy = Path.home() / f'.ssh/mac-mini-{address}.known_hosts'
-            also = f' (and remove {deploy} if it holds another)' if deploy.is_file() else ''
-            raise Skip(f'this computer knows {"no" if not keys else "more than one"} host key for {address}; '
-                       f'run "{read}" at its console, make "{name}" followed by that line the only entry for '
-                       f'it in ~/.ssh/known_hosts here{also}, then run this again')
+            where = f'~/.ssh/known_hosts{f" and {deploy}" if deploy.is_file() else ""} here'
+            record = f'run "{read}" at its console and add "{name}" followed by that line to ~/.ssh/known_hosts here'
+            if keys:
+                problem = (f'this computer knows more than one host key for {address}; run "{read}" at its console '
+                           f'and remove the records of any other key from {where}, keeping every @revoked line')
+            elif revoked:
+                # Recording the same key again would mean removing its revocation.
+                problem = (f'the host key saved for {address} is revoked here, so it is not trusted; keep the '
+                           f'@revoked line, give the machine a new host key if it still presents that one, then '
+                           f'{record}')
+            else:
+                problem = f'this computer knows no host key for {address}; {record}'
+            raise Skip(f'{problem}, then run this again')
         return keys.pop()
 
     # Vault writes.

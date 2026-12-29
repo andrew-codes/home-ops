@@ -252,9 +252,18 @@ grep -qx "prompt $key" /tmp/approvals 2>/dev/null || { echo "prompt $key" >> /tm
     sh('mac', f'''mkdir -p /stand-ins/bin
 cp {STAND_INS}/op.py /stand-ins/bin/op; cp {STAND_INS}/yarn.py /stand-ins/bin/yarn
 mkdir -p /stand-ins/op; cp {STAND_INS}/op.py /stand-ins/op/op; chmod +x /stand-ins/op/op
-for tool in ssh ssh-keygen; do
-  printf '#!/bin/sh\\necho "%s $*" >> /tmp/tools.log\\nexec /usr/bin/%s "$@"\\n' $tool $tool > /stand-ins/bin/$tool
-done
+# Apple's ssh reports a jump that the configuration turns off, which Debian's leaves out of what -G prints.
+cat > /stand-ins/bin/ssh <<'WRAPPER'
+#!/bin/sh
+echo "ssh $*" >> /tmp/tools.log
+if [ "$1" = -G ]; then
+  /usr/bin/ssh "$@" || exit
+  eval "target=\\${{$#}}"
+  ! grep -qxF "${{target#*@}}" /tmp/direct 2>/dev/null || echo "proxyjump none"
+  exit 0
+fi
+exec /usr/bin/ssh "$@"
+WRAPPER
 # Each signing request the command itself makes, by key: a second one for a key shows here.
 cat > /stand-ins/bin/ssh-keygen <<'WRAPPER'
 #!/bin/sh
@@ -491,6 +500,12 @@ def proxy_command():
     expect('a ProxyCommand is refused by name, and never run',
            code == 1 and 'through a ProxyCommand, which this command does not run' in output and 'NOT DONE' in output
            and read('mac', '/tmp/proxied') == '', output)
+    write('mac', '/root/.ssh/config', f"Host {address['pihole2']}\n    ProxyJump none\n" + config)
+    write('mac', '/tmp/direct', address['pihole2'])
+    code, output = set_up()
+    expect('a jump turned off for a machine is a direct route',
+           code == 0 and 'Pi-hole 2: key installed for root' in output, output)
+    sh('mac', 'rm /tmp/direct')
     write('mac', '/root/.ssh/config', config)
 
 
@@ -511,8 +526,9 @@ def revoked_under_the_other_name():
     code, output = set_up()
     expect('a revoked key is not taken from the other store, and no key is written',
            code == 0 and not_installed('mac-mini') and field(ITEMS['mac-mini'], 'host-key') is None, output)
-    expect('the way to record a key signs in to nothing',
-           f'"[{address["mac-mini"]}]:2222" followed by that line' in output and 'run "ssh ' not in output, output)
+    expect('the refusal keeps the revocation and signs in to nothing',
+           'is revoked here' in output and 'keep the @revoked line' in output
+           and f'"[{address["mac-mini"]}]:2222" followed by that line' in output and 'run "ssh ' not in output, output)
     write('mac', '/tmp/vault.json', stored)
     write('mac', '/root/.ssh/known_hosts', known)
     write('mac-mini', path, held)
