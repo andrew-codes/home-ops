@@ -44,10 +44,13 @@ describe("a port that a test holds", () => {
 
     for (const start of ["first", "second"]) {
       const server = net.createServer()
-      await once(server.listen(port, "127.0.0.1"), "listening")
-      expect([start, await dial()]).toEqual([start, "answered"])
-      server.close()
-      await once(server, "close")
+      try {
+        await once(server.listen(port, "127.0.0.1"), "listening")
+        expect([start, await dial()]).toEqual([start, "answered"])
+      } finally {
+        server.close()
+        await once(server, "close")
+      }
       expect([start, await dial()]).toEqual([start, "ECONNREFUSED"])
     }
   })
