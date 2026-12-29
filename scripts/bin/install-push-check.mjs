@@ -60,7 +60,7 @@ function install() {
     throw new Error(
       "another pre-push hook is installed, so the push check is not. Join the two by hand.",
     )
-  // Without the check on origin/main the hook could only refuse every push.
+  // Without the check on origin/main the hook could only refuse every push. Failing says the clone is not protected.
   if (
     !succeeds(
       "cat-file",
@@ -68,7 +68,10 @@ function install() {
       "refs/remotes/origin/main:scripts/bin/push-check.py",
     )
   )
-    return
+    throw new Error(
+      "origin/main has no push check, so none is installed. Run `git fetch origin main`, then " +
+        "`node scripts/bin/install-push-check.mjs`.",
+    )
   mkdirSync(dirname(hook), { recursive: true })
   writeFileSync(hook, HOOK)
   chmodSync(hook, 0o755)

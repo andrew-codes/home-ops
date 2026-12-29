@@ -8,20 +8,19 @@
     push-check.py --pre-push REMOTE URL
                                        git's pre-push hook, installed by install-push-check.mjs
 
-Read: new lines, each also with its neighbours, names of new files, commit and tag messages, branch and tag names,
-and, on a push to GitHub, the title and body of the branch's open pull request. The content of binary files is not
+Read: new lines, together with the lines around each change, names of new files, commit and tag messages, branch and tag
+names, and, on a push to GitHub, the title and body of the branch's open pull request. The content of binary files is not
 read, apart from UTF-16 and UTF-32 text. A commit counts as new unless it is older than this check or the
 destination says it has it.
 Exit status: 0 nothing found, 1 something found, 2 not checked.
 
 The private words are those of the Home Ops docs check, read from the same private page, so twg must be signed in.
-A listed name or domain that the repository's files already held when this check was written may stay; a listed
-email or number never does, and neither does anything only a pattern finds. A finding names the file and line, never
-what matched, and no error carries another program's output.
+A listed domain or path, the family's name as those domains write it, and a machine's name may stay where the
+repository's files already held them when this check was written. No other listed word may, and neither may anything
+only a pattern finds. A finding names the file and line, never what matched, and no error carries another program's output.
 """
 
 import argparse
-import collections
 import importlib.util
 import ipaddress
 import json
@@ -45,9 +44,14 @@ BASELINE = "692ed1a3335dc41e014e0e7c584f232e928b7a6c"
 NO_COMMIT = re.compile("0+")
 
 _IPV4 = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w]|\.\d)")
-# The numbers set aside for examples, 555-0100 to 555-0199.
-_EXAMPLE_PHONE = re.compile(r"555[ .-]?01\d\d$")
+# The North American numbers set aside for examples, 555-0100 to 555-0199.
+_EXAMPLE_PHONE = re.compile(r"(?:\+?1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?555[ .-]?01\d\d")
+# A listed domain: no address and no path, and an ending of letters.
+_DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}", re.I)
+# Lines read on each side of a change, for a phrase that runs across lines.
+AROUND = 5
 # Only global unicast can be the home's address from outside. Followed by /3 it names that whole allocation.
+_HUNK = re.compile(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 _IPV6 = re.compile(r"(?<![\w:.])[23][0-9a-f]{3}(?::[0-9a-f]{0,4}){2,7}(?![\w:]|/3(?!\d))", re.I)
 
 
@@ -106,10 +110,16 @@ class Words:
         except Unchecked:
             raise Unchecked("this clone lacks the baseline commit, so fetch the whole history of main") from None
         names = git("ls-tree", "-r", "--name-only", "--full-tree", baseline).splitlines()
+        # A machine's name is the name of its folder, and the family's name is in the family's domains.
+        machines = docs.normalize(" ".join({parts[1] for name in names
+                                            if len(parts := name.split("/")) > 2 and parts[0] in ("apps", "resources")}))
+        labels = [re.split(r"[.-]", term.lower())[:-1] for term in rules.listed if _DOMAIN.fullmatch(term)]
+        family = {word for domain in labels for word in [*domain, "".join(domain)]}
         self.words = []
         for term, pattern in zip(rules.listed, rules.words):
-            # An email or a number is never let stand, only a name or a domain.
-            if "@" not in term and re.search(r"[^\d\s()+.-]", term):
+            # Only these may stay, and a path, which is none of the things this check protects. Any other word that
+            # today's files hold is still refused: public history is not consent to publish it again.
+            if (_DOMAIN.fullmatch(term) or "/" in term or term.lower() in family or pattern.search(machines)):
                 fragment = max(re.split(r"[\s_-]+", term), key=len) or term
                 # On stdin, so that the word is not on a command line.
                 held = git("grep", "-I", "-h", "-i", "-F", "-f", "-", baseline, "--", ":(top)",
@@ -118,24 +128,31 @@ class Words:
                     continue
             self.words.append(pattern)
 
-    def kinds(self, text):
+    def matches(self, text):
+        """Each finding in `text`: its kind, and the first and last line it is on, counted from 0."""
         text = docs.normalize(text)
-        if "%" in text:
-            text = text + "\n" + urllib.parse.unquote(text)
-        for allowed in self.allowed:
-            text = allowed.sub(" ", text)
-        found = []
-        if any(word.search(text) for word in self.words):
-            found.append("private word")
-        if any(True for _ in self._public_addresses(text)):
-            found.append("internet address")
-        if any(not _EXAMPLE_PHONE.search(match.group(0)) for match in re.finditer(docs.PHONE, text)):
-            found.append("phone number")
-        if any(re.search(street, text) for street in docs.STREETS):
-            found.append("street address")
-        if any("noreply" not in email.lower() for email in docs.personal_emails(text)):
-            found.append("email")
-        return found
+        found = set()
+        for version in {text, urllib.parse.unquote(text) if "%" in text else text}:
+            for allowed in self.allowed:
+                version = allowed.sub(" ", version)
+            found.update((kind, version.count("\n", 0, start), version.count("\n", 0, end))
+                         for kind, start, end in self._spans(version))
+        return sorted(found, key=lambda match: (match[1], match[0]))
+
+    def _spans(self, text):
+        for word in self.words:
+            yield from (("private word", *match.span()) for match in word.finditer(text))
+        yield from (("internet address", *match.span()) for match in self._public_addresses(text))
+        yield from (("phone number", *match.span()) for match in re.finditer(docs.PHONE, text)
+                    if not _EXAMPLE_PHONE.fullmatch(match.group(0)))
+        for street in docs.STREETS:
+            yield from (("street address", *match.span()) for match in re.finditer(street, text))
+        for email in docs.personal_emails(text):
+            if "noreply" not in email.lower():
+                yield from (("email", *match.span()) for match in re.finditer(re.escape(email), text))
+
+    def kinds(self, text):
+        return list(dict.fromkeys(kind for kind, _, _ in self.matches(text)))
 
     @staticmethod
     def _public_addresses(text):
@@ -145,7 +162,7 @@ class Words:
             except ValueError:
                 continue
             if address.is_global and not address.is_multicast and match.group(0) not in docs._PUBLIC:
-                yield match.group(0)
+                yield match
 
 
 class Check:
@@ -153,12 +170,8 @@ class Check:
         self.words, self.findings = words, []
 
     def text(self, place, text):
-        """Checks each line of `text`, then all of it, which finds a word broken over two lines."""
-        by_line = [(kind, f"{place}, line {number}")
-                   for number, line in enumerate(text.splitlines(), 1) for kind in self.words.kinds(line)]
-        self.findings.extend(by_line)
-        self.findings.extend((kind, place) for kind in self.words.kinds(text)
-                             if kind not in {found for found, _ in by_line})
+        self.findings.extend((kind, f"{place}, line {first + 1}" if first == last else place)
+                             for kind, first, last in self.words.matches(text))
 
     def commit(self, sha):
         short = sha[:9]
@@ -167,58 +180,67 @@ class Check:
         # A file of a merge is new only where it differs from every parent, so what either side brought is not.
         changes = [self.changes(parent, sha) for parent in parents.split()] or [self.changes(None, sha)]
         paths = set(changes[0]).intersection(*changes[1:])
-        ids = sorted({i for c in changes for p in paths for i in c[p][:2] if i})
-        content = blobs(ids)
+        content = blobs(sorted({changes[0][path][0] for path in paths if changes[0][path][0]}))
         for path in sorted(paths):
             kinds = self.words.kinds(path)
             # A name that holds a finding is not repeated, and neither is one in a place further down.
             shown = f"a file whose name is withheld (commit {short})" if kinds else path
-            if any(c[path][2] for c in changes):
+            if any(change[path][1] for change in changes):
                 self.findings.extend((kind, f"name of {shown}") for kind in kinds)
-            old = collections.Counter()
-            for change in changes:
-                before = change[path][0]
-                old |= collections.Counter(lines_of(content[before]) if before else [])
-            new = change[path][1]
-            if new:
-                self.added(shown, f"(commit {short})", lines_of(content[new]), old)
+            blob = changes[0][path][0]
+            if blob:
+                new = set.intersection(*[change[path][2] for change in changes])
+                joined = set.intersection(*[change[path][3] for change in changes])
+                self.added(shown, f"(commit {short})", lines_of(content[blob]), new, joined)
 
     @staticmethod
     def changes(parent, sha):
-        """Each path that differs from `parent`: its old and new blob, and whether the name is new."""
-        fields = git("diff-tree", "-r", "-z", "-M", "--no-commit-id", "--root",
-                     *([parent] if parent else []), sha).split("\0")
-        found, at = {}, 0
-        while at < len(fields) - 1:
-            old_mode, new_mode, old, new, status = fields[at].lstrip(":").split()
+        """Each path that differs from `parent`: its blob, whether the name is new, the numbers of its new lines,
+        and of the lines after which others were removed."""
+        # --text, so that git also numbers the changed lines of a UTF-16 file.
+        output = git("diff-tree", "-r", "-M", "--root", "--no-commit-id", "--raw", "-z", "-p", "-U0", "--full-index",
+                     "--text", "--no-ext-diff", "--no-textconv", "--no-color", *([parent] if parent else []), sha)
+        # The raw entries come first and end in an empty field, then the patch.
+        entries, _, patch = output.partition("\0\0")
+        lines, blob = {}, None
+        for line in patch.split("\n"):
+            if line.startswith("index "):
+                blob = line.split()[1].split("..")[1]
+            elif line.startswith("diff --git "):
+                blob = None
+            elif blob and (hunk := _HUNK.match(line)):
+                start, count = int(hunk[1]), int(hunk[2] or 1)
+                new, joined = lines.setdefault(blob, (set(), set()))
+                new.update(range(start - 1, start - 1 + count))
+                if not count:
+                    joined.add(start - 1)
+        fields, found, at = entries.split("\0"), {}, 0
+        while at < len(fields) - 1 or at < len(fields) and fields[at]:
+            _, mode, _, new, status = fields[at].lstrip(":").split()
             renamed = status[0] in "RC"
             path = fields[at + (2 if renamed else 1)]
             at += 3 if renamed else 2
-            # A submodule is a commit of another repository, not a file.
-            found[path] = (old if old_mode.startswith("10") else None, new if new_mode.startswith("10") else None,
-                           status[0] in "ARC")
+            # A file or a symbolic link; a submodule is a commit of another repository.
+            blob = new if mode.startswith(("10", "12")) else None
+            found[path] = (blob, status[0] in "ARC", *lines.get(blob, (set(), set())))
         return found
 
-    def added(self, path, where, lines, old):
-        """Checks each line that `old` does not have, alone and joined to the line on either side."""
-        left, new = collections.Counter(old), []
-        for line in lines:
-            new.append(not left[line])
-            left[line] -= 1 if left[line] else 0
-        alone = {}
-
-        def kinds(number):
-            if number not in alone:
-                alone[number] = set(self.words.kinds(lines[number]))
-            return alone[number]
-
-        for number in (n for n, is_new in enumerate(new) if is_new):
-            found = set(kinds(number))
-            for first, second in ((number - 1, number), (number, number + 1)):
-                if 0 <= first and second < len(lines):
-                    joined = self.words.kinds(lines[first].rstrip("\r") + "\n" + lines[second])
-                    found |= set(joined) - kinds(first) - kinds(second)
-            self.findings.extend((kind, f"{path}:{number + 1} {where}") for kind in sorted(found))
+    def added(self, path, where, lines, new, joined):
+        """Checks what touches a new line, or runs across a place where lines were removed."""
+        windows = []
+        for number in sorted(new | joined):
+            start, end = max(0, number - AROUND), number + AROUND + 1
+            if windows and start <= windows[-1][1]:
+                windows[-1][1] = end
+            else:
+                windows.append([start, end])
+        for start, end in windows:
+            for kind, first, last in self.words.matches("\n".join(line.rstrip("\r") for line in lines[start:end])):
+                first, last = first + start, last + start
+                changed = [number for number in range(first, last + 1) if number in new]
+                if changed or any(first <= number < last for number in joined):
+                    number = changed[0] if changed else first
+                    self.findings.append((kind, f"{path}:{number + 1} {where}"))
 
     def ref(self, local, name, excluded):
         """Checks what pushing `local` to the ref `name` would publish."""
@@ -287,9 +309,13 @@ def run(arguments):
     if not shutil.which("twg"):
         # A program that pushes may not have the shell's search path, and twg installs itself here.
         os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", ""), str(pathlib.Path.home() / ".local/bin")])
+    updates = sys.stdin.read().splitlines() if arguments.pre_push else []
+    # Deleting a branch or a tag publishes nothing.
+    if arguments.pre_push and all(NO_COMMIT.fullmatch(line.split()[1]) for line in updates):
+        return 0
     check = Check(Words(docs.load_rules(docs.PRIVATE_SPACE), BASELINE))
     if arguments.pre_push:
-        pre_push(check, arguments.pre_push[1], sys.stdin.read().splitlines())
+        pre_push(check, arguments.pre_push[1], updates)
     elif arguments.pr_title is not None or arguments.pr_body_file:
         try:
             bodies = [path.read_text(encoding="utf-8") for path in arguments.pr_body_file or [None] if path]

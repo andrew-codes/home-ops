@@ -25,9 +25,11 @@ docs_test = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(docs_test)
 
 SCRIPTS = ("push-check.py", "docs-check.py", "install-push-check.mjs")
-# The listed words: a family name today's files hold, a street and a place they do not, and a phone number.
-KEPT, STREET, AREA = "Quillfeather", "Thimbleberry", "Marigold Hollow"
-WORDS = [KEPT, STREET, AREA, "+1 (202) 555-0142", "pat@quillfeather.example"]
+# The listed words: a family name, its domain and a machine today's files hold, a street and a place they do not, and
+# a phone number and an email.
+KEPT, MACHINE, STREET, AREA = "Quillfeather", "Gizmoforge", "Thimbleberry", "Marigold Hollow"
+DOMAIN = "quillfeather.example"
+WORDS = [KEPT, DOMAIN, MACHINE, STREET, AREA, "+1 (202) 555-0142", "pat@quillfeather.example"]
 # Built from parts, so that this file passes the check it tests.
 PUBLIC_ADDRESS, BASELINE_ADDRESS = ".".join(["93", "184", "216", "34"]), ".".join(["93", "184", "216", "99"])
 LISTED_EMAIL = "pat@quillfeather.example"
@@ -69,6 +71,7 @@ class Repository(unittest.TestCase):
         self.git("init", "-q", "--bare", str(self.remote), cwd=self.folder)
         self.git("init", "-q", "-b", "main", str(self.clone), cwd=self.folder)
         self.write("family.md", f"The {KEPT} house, {LISTED_EMAIL}, {BASELINE_ADDRESS}.\n")
+        self.write("apps/gizmoforge/README.md", f"{MACHINE}\n")
         self.commit("start")
         self.baseline = self.git("rev-parse", "HEAD")
         self.publish_check(self.baseline)
@@ -136,7 +139,7 @@ class Repository(unittest.TestCase):
 class Pushes(Repository):
     def test_a_clean_push_passes_with_the_names_today_s_files_already_hold(self):
         self.branch()
-        self.write("notes.md", f"{KEPT} at 10.1.2.3, documented at 203.0.113.7, all of 2000::/3, call (202) 555-0199.\n"
+        self.write("notes.md", f"{KEPT} on {MACHINE} at 10.1.2.3, documented at 203.0.113.7, all of 2000::/3, call (202) 555-0199.\n"
                                "Co-Authored-By: a <noreply" + "@" + "anthropic.com>\nthimbleberry-jam\n")
         self.commit(f"docs: note about {KEPT}")
         self.assert_passes()
@@ -174,12 +177,17 @@ class Pushes(Repository):
         self.assert_refused("private word", r"side\.md:1 ", STREET)
 
     def test_each_private_value_the_ask_names_is_refused(self):
-        values = {"phone number": "(202) 555" + "-4199", "street address": "742 Evergreen" + " Terrace",
-                  "email": "sam.rivers" + "@" + "mailbox.org", "internet address": PUBLIC_ADDRESS}
-        # Today's files holding these two lets neither stand.
-        values |= {"private word": LISTED_EMAIL}
-        values["internet address"] = BASELINE_ADDRESS
-        for kind, value in values.items():
+        cases = (
+            ("phone number", "(202) 555" + "-4199"),
+            ("phone number", "+44 " + "20 555 0199"),
+            ("street address", "742 Evergreen" + " Terrace"),
+            ("email", "sam.rivers" + "@" + "mailbox.org"),
+            ("internet address", PUBLIC_ADDRESS),
+            # Today's files holding these two lets neither stand.
+            ("internet address", BASELINE_ADDRESS),
+            ("private word", LISTED_EMAIL),
+        )
+        for kind, value in cases:
             with self.subTest(kind):
                 self.branch()
                 self.write("notes.md", f"value {value}\n")
@@ -196,6 +204,51 @@ class Pushes(Repository):
         self.write("family.md", f"The {KEPT} house, {LISTED_EMAIL}, {BASELINE_ADDRESS}.\nnear Marigold\nHollow\n")
         self.commit("docs: add a place")
         self.assert_refused("private word", r"family\.md:[23] ", AREA)
+
+    def test_lines_brought_together_are_read(self):
+        for name, before, after in (
+            ("reordered", "Hollow\none\nMarigold\n", "Marigold\nHollow\none\n"),
+            ("a line between removed", "Marigold\nand\nHollow\n", "Marigold\nHollow\n"),
+            ("over three lines", "one\n", "one\nMarigold\n\nHollow\n"),
+        ):
+            with self.subTest(name):
+                self.git("checkout", "-q", "main")
+                self.branch()
+                self.git("checkout", "-q", "-B", "start")
+                self.write("places.md", before)
+                self.commit("docs: places")
+                # The starting text is taken as published, so only the change to it is new.
+                self.git("push", "-q", "--no-verify", "-f", "origin", "start")
+                self.git("checkout", "-q", "-B", "topic")
+                self.write("places.md", after)
+                self.commit("docs: change the places")
+                self.assert_refused("private word", r"places\.md:\d ", AREA)
+
+    def test_a_symbolic_link_s_target_is_read(self):
+        self.branch()
+        (self.clone / "link").symlink_to(f"notes/{STREET}")
+        self.commit("docs: add a link")
+        self.assert_refused("private word", r"link:1 ", STREET)
+
+    def test_a_street_today_s_files_hold_is_still_refused(self):
+        self.git("checkout", "-q", "main")
+        self.write("old.md", f"{STREET}\n")
+        self.commit("docs: an old mention")
+        self.publish_check(self.git("rev-parse", "HEAD"))
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        self.branch()
+        self.write("notes.md", f"at {STREET}\n")
+        self.commit("docs: add notes")
+        self.assert_refused("private word", r"notes\.md:1 ", STREET)
+
+    def test_deleting_a_branch_needs_no_word_list(self):
+        self.branch()
+        self.commit("docs: nothing")
+        self.assert_passes()
+        self.site["pages"] = {}
+        self.save()
+        self.git("push", "-q", "origin", ":topic")
+        self.assertFalse(self.on_remote("topic"))
 
     def test_utf_16_text_is_read(self):
         for mark, encoding in (("with a mark", "utf-16"), ("without one", "utf-16-le")):
@@ -282,6 +335,20 @@ class Installing(Repository):
         done = self.install()
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual(hook.read_text(), "#!/bin/sh\nexit 0\n")
+
+    def test_a_clone_without_the_check_on_origin_main_is_told_it_is_not_protected(self):
+        hook = self.clone / ".git/hooks/pre-push"
+        hook.unlink()
+        published = self.git("rev-parse", "refs/remotes/origin/main")
+        self.git("update-ref", "refs/remotes/origin/main", self.baseline)
+        done = self.install()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("git fetch origin main", done.stderr)
+        self.assertFalse(hook.exists())
+        self.git("update-ref", "refs/remotes/origin/main", published)
+        self.git("fetch", "-q", "origin", "main")
+        self.assertEqual(self.install().returncode, 0)
+        self.assertTrue(hook.exists())
 
     def test_a_ci_job_gets_no_hook(self):
         hook = self.clone / ".git/hooks/pre-push"
