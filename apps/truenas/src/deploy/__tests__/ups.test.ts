@@ -4,6 +4,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { takeCall } from "../../../testing/take-call"
+
 const deploy = path.join(__dirname, "..")
 const repository = path.join(deploy, "..", "..", "..", "..")
 
@@ -17,6 +19,8 @@ type Result = {
   status: number | null
   output: string
   calls: string[]
+  // the arguments of every midclt the play started
+  commandLines: string
   // contents of every file Ansible copied to the host, when run with staged
   staged: string[]
 }
@@ -57,6 +61,7 @@ const runPlay = (host: Host, driver: string, options: Options = {}): Result => {
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin)
   const log = path.join(dir, "calls.log")
+  const commandLines = path.join(dir, "command-lines.log")
   fs.writeFileSync(
     path.join(bin, "midclt"),
     `#!/bin/sh
@@ -64,7 +69,7 @@ const runPlay = (host: Host, driver: string, options: Options = {}): Result => {
 shift
 [ "$1" = -j ] && { job=1; shift; }
 case "$1" in -*) echo "midclt: unrecognized flag $1" >&2; exit 2 ;; esac
-echo "$*" >> '${log}'
+${takeCall(log, commandLines)}
 case "$1" in
   ups.config) echo '${JSON.stringify(host.config)}' ;;
   service.query) echo '[{"service": "ups", "enable": ${host.enable}, "state": "${host.state}"}]' ;;
@@ -129,6 +134,9 @@ esac
     status: result.status,
     output: `${result.stdout}${result.stderr}`,
     calls,
+    commandLines: fs.existsSync(commandLines)
+      ? fs.readFileSync(commandLines, "utf8")
+      : "",
     staged: fs
       .readdirSync(staged)
       .map((name) => fs.readFileSync(path.join(staged, name), "utf8")),
@@ -170,8 +178,10 @@ needsAnsible(describe)("ups tasks", () => {
       'service.update ups {"enable": true}',
       "service.control START ups {}",
     ])
-    // The password never reaches the output.
+    // The password never reaches the output or the process list of the NAS.
     expect(result.output).not.toContain(wanted.monpwd)
+    expect(result.commandLines).toContain("ups.update")
+    expect(result.commandLines).not.toContain(wanted.monpwd)
     expect(result.output).toContain(
       "ups: changed driver, monitor password, rmonitor, enabled at boot, started",
     )

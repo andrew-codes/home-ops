@@ -6,6 +6,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
+import { takeCall } from "../../testing/take-call"
+
 const warn = jest.fn()
 jest.mock("@ha/logger", () => ({ logger: { info: jest.fn(), warn } }))
 
@@ -37,8 +39,11 @@ const backblaze =
     }
     return new Response(
       JSON.stringify({
+        accountId: "89ce10183189",
+        authorizationToken: "4_do-not-print",
         apiInfo: {
           storageApi: {
+            apiUrl: "https://api004.backblazeb2.com",
             allowed: {
               buckets: [{ id: "98599c3ea130c1c8a3110819", name: bucket }],
               capabilities: [
@@ -95,7 +100,7 @@ exec sh -c "$last"
     program(
       "midclt",
       `shift
-echo "$*" >> '${dir}/calls.log'
+${takeCall(`${dir}/calls.log`, `${dir}/command-lines.log`)}
 case "$1" in
   system.version) echo TrueNAS-27.0.0 ;;
   pool.dataset.query) cat '${fixtures}/datasets_all.json' ;;
@@ -138,7 +143,9 @@ esac
         .readFileSync(path.join(dir, "calls.log"), "utf8")
         .split("\n")
         .filter((call) => /^\S+\.(create|update) /.test(call)),
-      ssh: fs.readFileSync(path.join(dir, "ssh.log"), "utf8"),
+      commandLines: ["ssh.log", "command-lines.log"]
+        .map((log) => fs.readFileSync(path.join(dir, log), "utf8"))
+        .join(""),
       warnings: warn.mock.calls
         .map(([text]) => String(text))
         .filter((text) => text.includes("Backblaze key")),
@@ -177,7 +184,7 @@ esac
   )
 
   it("applies a key that Backblaze accepts for a sync, on no command line", async () => {
-    const { writes, ssh, warnings } = await deploy(
+    const { writes, commandLines, warnings } = await deploy(
       backblaze(stored["truenas/b2-key"], syncBucket),
     )
 
@@ -196,6 +203,7 @@ esac
     ])
     expect(writes.slice(1)).toEqual(['cloudsync.update 1 {"enabled": true}'])
     expect(warnings).toEqual([])
-    expect(ssh).not.toContain(stored["truenas/b2-key"])
+    expect(commandLines).toContain("cloudsync.credentials.update 3 -")
+    expect(commandLines).not.toContain(stored["truenas/b2-key"])
   }, 60_000)
 })

@@ -3,6 +3,10 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { parse } from "yaml"
+
+import { syncBuckets } from "../../../scripts/b2-sync-key"
+import { takeCall } from "../../../testing/take-call"
 
 const deploy = path.join(__dirname, "..")
 const repository = path.join(deploy, "..", "..", "..", "..")
@@ -21,6 +25,8 @@ type Result = {
   output: string
   // every `midclt call` the play made, one line per call
   calls: string[]
+  // the arguments of every midclt the play started
+  commandLines: string
   // files left in the TMPDIR the play ran with
   leftovers: string[]
   // contents of every file Ansible copied to the host, when run with staged
@@ -65,6 +71,7 @@ const runPlay = (options: Options): Result => {
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin)
   const log = path.join(dir, "calls.log")
+  const commandLines = path.join(dir, "command-lines.log")
   const live = path.join(dir, "cloudsync.json")
   fs.writeFileSync(live, JSON.stringify(options.live ?? converged()))
   const shares = path.join(dir, "shares.json")
@@ -85,7 +92,7 @@ const runPlay = (options: Options): Result => {
     `#!/bin/sh
 [ "$1" = call ] || exit 2
 shift
-echo "$*" >> '${log}'
+${takeCall(log, commandLines)}
 case "$1" in
   cloudsync.query) cat '${live}' ;;
   cloudsync.credentials.query) cat '${fixture(options.credentials ?? "cloudsync_credentials")}' ;;
@@ -98,7 +105,7 @@ case "$1" in
   system.version) echo TrueNAS-27.0.0 ;;
   service.query) echo '[{"service":"nfs","enable":true,"state":"RUNNING"}]' ;;
   cloudsync.credentials.create|cloudsync.credentials.update)
-    ${options.failWrites ? `echo "failed: $*" >&2; exit 1` : "echo '{}'"} ;;
+    ${options.failWrites ? `echo "failed: $call" >&2; exit 1` : "echo '{}'"} ;;
   *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
 esac
 `,
@@ -166,6 +173,9 @@ esac
     status: result.status,
     output: `${result.stdout}${result.stderr}`,
     calls,
+    commandLines: fs.existsSync(commandLines)
+      ? fs.readFileSync(commandLines, "utf8")
+      : "",
     leftovers: fs.readdirSync(tmpdir),
     staged: fs
       .readdirSync(staged)
@@ -603,6 +613,49 @@ needsAnsible(describe)("cloud sync duplicate guards", () => {
   })
 })
 
+// Source: a deploy applies a Backblaze key only when it reaches every bucket the
+// play uploads to, so the check and the play have to pick the same buckets.
+needsAnsible(describe)("the buckets the key check covers", () => {
+  const { truenas_cloudsync_defaults: defaults } = parse(
+    fs.readFileSync(path.join(deploy, "vars", "cloudsync.yml"), "utf8"),
+  )
+  const task = (name: string) => ({
+    description: name,
+    path: `/mnt/tank/${name}`,
+    folder: name,
+    schedule: { minute: "0", hour: "1" },
+  })
+
+  it.each([
+    ["one that all tasks share", { bucket: "shared-bucket" }, "shared-bucket"],
+    ["truenas/b2-bucket", {}, "bucket-from-1password"],
+  ])(
+    "are the play's, with a task's own bucket and %s",
+    (_name, shared, bucket) => {
+      const vars = {
+        truenas_cloudsync_bucket: "bucket-from-1password",
+        truenas_cloudsync_defaults: { ...defaults, ...shared },
+        truenas_cloudsync_tasks: [
+          task("one"),
+          { ...task("two"), bucket: "own-bucket" },
+        ],
+      }
+      const result = runPlay({ tasks: "cloudsync", live: [], vars })
+
+      const uploaded = writes(result.calls).map(
+        (call) => (payload(call).attributes as { bucket: string }).bucket,
+      )
+      expect(uploaded).toEqual([bucket, "own-bucket"])
+      expect(
+        syncBuckets(
+          { ...vars, truenas_cloudsync_bucket: "bucket-in-the-vars" },
+          "bucket-from-1password",
+        ),
+      ).toEqual(uploaded)
+    },
+  )
+})
+
 needsAnsible(describe)("cloud credential from 1Password", () => {
   const b2 = {
     TRUENAS_B2_KEY_ID: "fake-key-id-0001",
@@ -614,8 +667,14 @@ needsAnsible(describe)("cloud credential from 1Password", () => {
     "fake-key-id-0002",
     "fake-app-key-0002-do-not-print",
   ]
-  const expectNoSecrets = (result: Result) =>
-    secrets.forEach((secret) => expect(result.output).not.toContain(secret))
+  // Neither in the output nor in the process list of the NAS.
+  const expectNoSecrets = (result: Result) => {
+    expect(result.commandLines).toContain("cloudsync.credentials.")
+    secrets.forEach((secret) => {
+      expect(result.output).not.toContain(secret)
+      expect(result.commandLines).not.toContain(secret)
+    })
+  }
 
   it("creates the credential when it does not exist", () => {
     const result = runPlay({

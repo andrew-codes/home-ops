@@ -5,20 +5,17 @@ import { whySyncCannotUse } from "../b2-sync-key"
 
 const key = { id: "00089ce101831890000000021", key: "K000do-not-print-0021" }
 const token = "4_do-not-print"
+const accountId = "89ce10183189"
 const syncRights = ["listBuckets", "listFiles", "readFiles", "writeFiles"]
 const ours = "smith-simms-family-truenas"
 const second = "another-bucket"
-
-type Allowed = {
-  capabilities?: unknown
-  buckets?: unknown
-  namePrefix?: string | null
-}
+const authorizeUrl = "https://api.backblazeb2.com/b2api/v4/b2_authorize_account"
+const listUrl = "https://api004.backblazeb2.com/b2api/v4/b2_list_buckets"
 
 // The parts of the answer that Backblaze's v4 reference documents and a key's
 // limits are in.
-const answer = (allowed: Allowed) => ({
-  accountId: "89ce10183189",
+const answer = (allowed: Record<string, unknown>) => ({
+  accountId,
   applicationKeyExpirationTimestamp: null,
   authorizationToken: token,
   apiInfo: {
@@ -33,9 +30,10 @@ const limited = (names: (string | null)[]) =>
   names.map((name, index) => ({ id: `98599c3ea130c1c8a311081${index}`, name }))
 const narrow = {
   capabilities: syncRights,
-  buckets: limited([ours]),
-  namePrefix: null,
+  buckets: limited([ours]) as unknown,
+  namePrefix: null as string | null,
 }
+const accountWide = { ...narrow, buckets: null }
 
 const subsets = <T>(items: T[]): T[][] =>
   items.reduce<T[][]>(
@@ -53,15 +51,42 @@ describe("whySyncCannotUse", () => {
   afterAll(() => {
     global.fetch = realFetch
   })
-  const answers = (body: string | null, status = 200) =>
-    backblaze.mockImplementation(async () => new Response(body, { status }))
+  // An account with these buckets. As documented, asking for one by its name gives
+  // a list with that bucket, or an empty one.
+  const account = (allowed: Record<string, unknown>, names: string[]) =>
+    backblaze.mockImplementation(async (url, init) => {
+      if (url === authorizeUrl) {
+        return new Response(JSON.stringify(answer(allowed)))
+      }
+      const { bucketName } = JSON.parse(String(init!.body))
+      return new Response(
+        JSON.stringify({
+          buckets: names
+            .filter((name) => name === bucketName)
+            .map((name) => ({ accountId, bucketName: name })),
+        }),
+      )
+    })
 
   // Rule: a key passes only when Backblaze accepts it, it has all four rights a sync
   // uses, and it reaches every bucket the syncs upload to with no name prefix.
   // Bounded: every subset of the four rights, alone, with deleteFiles or with other
-  // rights; every subset of four buckets, one of them deleted, or no bucket limit;
-  // three prefixes; one bucket or two to reach.
+  // rights; a limit to every subset of four buckets, one of them deleted; no limit,
+  // in an account with every subset of three buckets; three prefixes; one bucket or
+  // two to reach.
   it("passes a key exactly when a sync can use it", async () => {
+    const scopes = [
+      ...subsets([ours, second, "home-ops-velero", null]).map((names) => ({
+        buckets: limited(names),
+        inAccount: [ours, second, "home-ops-velero"],
+        reached: names,
+      })),
+      ...subsets([ours, second, "home-ops-velero"]).map((names) => ({
+        buckets: null,
+        inAccount: names,
+        reached: names as (string | null)[],
+      })),
+    ]
     let cases = 0
     for (const rights of subsets(syncRights)) {
       for (const others of [
@@ -69,29 +94,25 @@ describe("whySyncCannotUse", () => {
         ["deleteFiles"],
         ["shareFiles", "writeBuckets", "writeKeys"],
       ]) {
-        for (const names of [
-          undefined,
-          null,
-          ...subsets([ours, second, "home-ops-velero", null]),
-        ]) {
+        for (const { buckets, inAccount, reached } of scopes) {
           for (const namePrefix of [null, "", "tm-"]) {
             for (const needed of [[ours], [second, ours]]) {
               const allowed = {
                 capabilities: [...others, ...rights],
-                buckets: names && limited(names),
+                buckets,
                 namePrefix,
               }
-              answers(JSON.stringify(answer(allowed)))
+              account(allowed, inAccount)
 
               const why = await whySyncCannotUse(key, needed)
 
               const usable =
                 rights.length === 4 &&
-                (!names || needed.every((bucket) => names.includes(bucket))) &&
+                needed.every((bucket) => reached.includes(bucket)) &&
                 namePrefix !== "tm-"
               if ((why === undefined) !== usable) {
                 throw new Error(
-                  `${why}: ${JSON.stringify({ allowed, needed })}`,
+                  `${why}: ${JSON.stringify({ allowed, inAccount, needed })}`,
                 )
               }
               cases += 1
@@ -100,13 +121,14 @@ describe("whySyncCannotUse", () => {
         }
       }
     }
-    expect(cases).toBe(16 * 3 * 18 * 3 * 2)
+    expect(cases).toBe(16 * 3 * (16 + 8) * 3 * 2)
   })
 
   it("passes no key on any other status, whatever the answer holds", async () => {
     for (let status = 201; status <= 599; status += 1) {
       const empty = [204, 205, 304].includes(status)
-      answers(empty ? null : JSON.stringify(answer(narrow)), status)
+      const body = empty ? null : JSON.stringify(answer(narrow))
+      backblaze.mockImplementation(async () => new Response(body, { status }))
 
       expect([status, await whySyncCannotUse(key, [ours])]).toEqual([
         status,
@@ -118,38 +140,84 @@ describe("whySyncCannotUse", () => {
   })
 
   it("names everything a key lacks", async () => {
-    answers(
-      JSON.stringify(
-        answer({
-          capabilities: ["listBuckets", "readFiles"],
-          buckets: limited(["home-ops-velero"]),
-          namePrefix: "tm-",
-        }),
-      ),
+    account(
+      {
+        capabilities: ["listBuckets", "readFiles"],
+        buckets: limited(["home-ops-velero"]),
+        namePrefix: "tm-",
+      },
+      [],
     )
 
-    expect(await whySyncCannotUse(key, [second, ours])).toBe(
+    expect(await whySyncCannotUse(key, [second, ours, ours])).toBe(
       "it does not have listFiles, writeFiles, and it does not reach the bucket another-bucket, smith-simms-family-truenas, and it only reaches files that start with a name prefix",
     )
   })
 
+  it("does not pass a key without a bucket limit that is of another account", async () => {
+    account(accountWide, ["a-bucket-of-another-account"])
+
+    expect(await whySyncCannotUse(key, [ours])).toBe(
+      "it does not reach the bucket smith-simms-family-truenas",
+    )
+  })
+
+  const without = (field: string) =>
+    JSON.stringify(answer(narrow), (name, value) =>
+      name === field ? undefined : value,
+    )
   it.each([
-    ["a page that is not JSON", `<html>${token}</html>`, "SyntaxError"],
-    [
-      "no rights",
-      JSON.stringify(answer({ buckets: null })),
-      "its answer does not say what the key may do",
-    ],
+    ...[
+      "accountId",
+      "authorizationToken",
+      "apiUrl",
+      "allowed",
+      "capabilities",
+      "buckets",
+      "namePrefix",
+    ].map((field) => [
+      `an answer without ${field}`,
+      without(field),
+      "its answer is not complete",
+    ]),
     [
       "buckets in another form",
       JSON.stringify(answer({ ...narrow, buckets: ours })),
-      "its answer does not say what the key may do",
+      "its answer is not complete",
     ],
-    ["null", "null", "its answer does not say what the key may do"],
+    ["null", "null", "its answer is not complete"],
+    ["a page that is not JSON", `<html>${token}</html>`, "SyntaxError"],
   ])(
     "does not pass a key on %s, and quotes none of it",
     async (_, body, why) => {
-      answers(body)
+      // The list has the bucket, so only the sign-in's answer can hold the key back.
+      backblaze.mockImplementation(
+        async (url) =>
+          new Response(
+            url === authorizeUrl
+              ? body
+              : JSON.stringify({ buckets: [{ bucketName: ours }] }),
+          ),
+      )
+
+      expect(await whySyncCannotUse(key, [ours])).toBe(
+        `the check with Backblaze could not be completed (${why})`,
+      )
+    },
+  )
+
+  it.each([
+    ["an error", "{}", 503, "it answered HTTP 503"],
+    ["a refusal", "{}", 401, "it answered HTTP 401"],
+    ["an answer without buckets", "{}", 200, "its answer is not complete"],
+  ])(
+    "does not pass a key when the list of buckets is %s",
+    async (_, body, status, why) => {
+      backblaze.mockImplementation(async (url) =>
+        url === authorizeUrl
+          ? new Response(JSON.stringify(answer(accountWide)))
+          : new Response(body, { status }),
+      )
 
       expect(await whySyncCannotUse(key, [ours])).toBe(
         `the check with Backblaze could not be completed (${why})`,
@@ -169,34 +237,45 @@ describe("whySyncCannotUse", () => {
     )
   })
 
-  it("does not wait forever for an answer", async () => {
-    const timeout = AbortSignal.timeout.bind(AbortSignal)
-    jest.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(1))
-    backblaze.mockImplementation(
-      (_, init) =>
-        new Promise((_resolve, reject) => {
-          const signal = init!.signal!
-          signal.addEventListener("abort", () => reject(signal.reason))
-        }),
-    )
+  it.each([authorizeUrl, listUrl])(
+    "does not wait forever for %s",
+    async (silent) => {
+      const soon = AbortSignal.timeout(50)
+      const limit = jest.spyOn(AbortSignal, "timeout").mockReturnValue(soon)
+      backblaze.mockImplementation((url, init) =>
+        url === silent
+          ? new Promise((_resolve, reject) => {
+              const signal = init!.signal!
+              signal.addEventListener("abort", () => reject(signal.reason))
+            })
+          : Promise.resolve(new Response(JSON.stringify(answer(accountWide)))),
+      )
 
-    expect(await whySyncCannotUse(key, [ours])).toBe(
-      "the check with Backblaze could not be completed (TimeoutError)",
-    )
-  })
+      expect(await whySyncCannotUse(key, [ours])).toBe(
+        "the check with Backblaze could not be completed (TimeoutError)",
+      )
+      limit.mockRestore()
+    },
+  )
 
-  it("asks Backblaze's v4 sign-in with the key in a header, not in the address", async () => {
-    answers(JSON.stringify(answer(narrow)))
+  it("asks Backblaze's v4 calls with the key and the token in a header, not in the address", async () => {
+    account(accountWide, [ours])
 
     await whySyncCannotUse(key, [ours])
 
-    const [url, init] = backblaze.mock.calls[0]
-    expect(url).toBe(
-      "https://api.backblazeb2.com/b2api/v4/b2_authorize_account",
-    )
-    const { Authorization } = init!.headers as Record<string, string>
+    const [[signInUrl, signIn], [bucketsUrl, buckets]] = backblaze.mock.calls
+    expect([signInUrl, bucketsUrl]).toEqual([authorizeUrl, listUrl])
+    const { Authorization } = signIn!.headers as Record<string, string>
     expect(Buffer.from(Authorization.slice(6), "base64").toString()).toBe(
       `${key.id}:${key.key}`,
     )
+    expect(buckets).toMatchObject({
+      method: "POST",
+      headers: { Authorization: token },
+    })
+    expect(JSON.parse(String(buckets!.body))).toEqual({
+      accountId,
+      bucketName: ours,
+    })
   })
 })

@@ -6,7 +6,7 @@ import { readFileSync } from "fs"
 import path from "path"
 import { parse } from "yaml"
 
-import { whySyncCannotUse } from "./b2-sync-key"
+import { syncBuckets, whySyncCannotUse } from "./b2-sync-key"
 import { storageVars } from "./storage-vars"
 
 const deployDir = path.join(__dirname, "..", "src", "deploy")
@@ -25,21 +25,6 @@ const readOptional = async (
   } catch {
     return undefined
   }
-}
-
-/**
- * Every bucket the cloud sync tasks upload to, picked as tasks/cloudsync.yml picks
- * it: a task's own bucket, else truenas/b2-bucket, else the default in the vars.
- */
-const syncBuckets = (b2Bucket: string | undefined): string[] => {
-  const vars = parse(
-    readFileSync(path.join(deployDir, "vars", "cloudsync.yml"), "utf8"),
-  )
-  const buckets = vars.truenas_cloudsync_tasks.map(
-    (task: { bucket?: string }) =>
-      task.bucket ?? b2Bucket ?? vars.truenas_cloudsync_bucket,
-  )
-  return [...new Set<string>(buckets)]
 }
 
 /**
@@ -102,7 +87,15 @@ const run = async (
     b2KeyId && b2Key
       ? await whySyncCannotUse(
           { id: b2KeyId, key: b2Key },
-          syncBuckets(b2Bucket),
+          syncBuckets(
+            parse(
+              readFileSync(
+                path.join(deployDir, "vars", "cloudsync.yml"),
+                "utf8",
+              ),
+            ),
+            b2Bucket,
+          ),
         )
       : undefined
   const b2Warning =

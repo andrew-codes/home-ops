@@ -1,7 +1,7 @@
 /**
  * Asks Backblaze what an application key may do and says why TrueNAS's cloud
  * syncs cannot use it. What it says holds no key, no token and nothing from
- * Backblaze's answer.
+ * Backblaze's answers.
  */
 
 // v4, because the earlier versions refuse a key that is limited to several buckets.
@@ -15,54 +15,120 @@ const syncCapabilities = ["listBuckets", "listFiles", "readFiles", "writeFiles"]
 
 type Key = { id: string; key: string }
 
-const notChecked = (why: string): string =>
-  `the check with Backblaze could not be completed (${why})`
+type SyncVars = {
+  truenas_cloudsync_bucket: string
+  truenas_cloudsync_defaults: { bucket?: string }
+  truenas_cloudsync_tasks: ReadonlyArray<{ path: string; bucket?: string }>
+}
+
+/**
+ * Every bucket the cloud sync tasks upload to, picked as tasks/cloudsync.yml picks
+ * it: the task's own, else the one all tasks share, else truenas/b2-bucket, else
+ * the one in vars/cloudsync.yml.
+ */
+const syncBuckets = (vars: SyncVars, b2Bucket: string | undefined): string[] =>
+  vars.truenas_cloudsync_tasks.map(
+    (task) =>
+      ({
+        bucket: b2Bucket || vars.truenas_cloudsync_bucket,
+        ...vars.truenas_cloudsync_defaults,
+        ...task,
+      }).bucket,
+  )
+
+const incomplete = "its answer is not complete"
+
+/** Its message is safe to show. */
+class NotChecked extends Error {}
+
+const answerOf = async (response: Response): Promise<any> => {
+  if (response.status !== 200) {
+    throw new NotChecked(`it answered HTTP ${response.status}`)
+  }
+  return response.json()
+}
+
+const isText = (value: unknown): value is string =>
+  typeof value === "string" && value !== ""
+
+// Backblaze sends null, and never leaves the field out, for a key with no bucket
+// limit or no name prefix.
+const isComplete = (answer: any): boolean => {
+  const storage = answer?.apiInfo?.storageApi
+  const allowed = storage?.allowed
+  return (
+    [answer?.accountId, answer?.authorizationToken, storage?.apiUrl].every(
+      isText,
+    ) &&
+    Array.isArray(allowed?.capabilities) &&
+    (allowed.buckets === null || Array.isArray(allowed.buckets)) &&
+    (allowed.namePrefix === null || typeof allowed.namePrefix === "string")
+  )
+}
 
 /** Undefined when a sync to every one of these buckets can use the key. */
 const whySyncCannotUse = async (
   key: Key,
   buckets: ReadonlyArray<string>,
 ): Promise<string | undefined> => {
-  let answer: any
+  const wanted = [...new Set(buckets)]
+  const signal = AbortSignal.timeout(30_000)
   try {
-    const response = await fetch(authorizeUrl, {
+    const signIn = await fetch(authorizeUrl, {
       headers: {
         Authorization: `Basic ${Buffer.from(`${key.id}:${key.key}`).toString("base64")}`,
       },
-      signal: AbortSignal.timeout(30_000),
+      signal,
     })
-    if (response.status === 401) return "Backblaze refuses it"
-    if (response.status !== 200) {
-      return notChecked(`it answered HTTP ${response.status}`)
+    if (signIn.status === 401) return "Backblaze refuses it"
+    const answer = await answerOf(signIn)
+    if (!isComplete(answer)) throw new NotChecked(incomplete)
+    const { accountId, authorizationToken, apiInfo } = answer
+    const { apiUrl, allowed } = apiInfo.storageApi
+
+    const missing = syncCapabilities.filter(
+      (capability) => !allowed.capabilities.includes(capability),
+    )
+
+    // A key with no bucket limit reaches its own account's buckets only, and that
+    // can be another account than the one the syncs upload to.
+    const isInAccount = async (bucketName: string): Promise<boolean> => {
+      const list = await answerOf(
+        await fetch(`${apiUrl}/b2api/v4/b2_list_buckets`, {
+          method: "POST",
+          headers: { Authorization: authorizationToken },
+          body: JSON.stringify({ accountId, bucketName }),
+          signal,
+        }),
+      )
+      if (!Array.isArray(list?.buckets)) throw new NotChecked(incomplete)
+      return list.buckets.some((one: any) => one?.bucketName === bucketName)
     }
-    answer = await response.json()
+    const outside: string[] = []
+    for (const bucket of wanted) {
+      const reached = allowed.buckets
+        ? allowed.buckets.some((one: any) => one?.name === bucket)
+        : missing.includes("listBuckets") || (await isInAccount(bucket))
+      if (!reached) outside.push(bucket)
+    }
+
+    const problems = [
+      missing.length > 0 && `it does not have ${missing.join(", ")}`,
+      outside.length > 0 &&
+        `it does not reach the bucket ${outside.join(", ")}`,
+      allowed.namePrefix &&
+        "it only reaches files that start with a name prefix",
+    ].filter(Boolean)
+    return problems.length > 0 ? problems.join(", and ") : undefined
   } catch (error: any) {
-    // Never the message: a parse error quotes the answer, which holds a token.
-    return notChecked(error?.cause?.code ?? error?.name)
+    // Never another error's message: a parse error quotes the answer, which holds
+    // a token.
+    const why =
+      error instanceof NotChecked
+        ? error.message
+        : (error?.cause?.code ?? error?.name)
+    return `the check with Backblaze could not be completed (${why})`
   }
-
-  const allowed = answer?.apiInfo?.storageApi?.allowed
-  // Backblaze leaves the buckets out, or null, for a key that reaches them all.
-  const reached = allowed?.buckets ?? undefined
-  if (
-    !Array.isArray(allowed?.capabilities) ||
-    !(reached === undefined || Array.isArray(reached))
-  ) {
-    return notChecked("its answer does not say what the key may do")
-  }
-
-  const missing = syncCapabilities.filter(
-    (capability) => !allowed.capabilities.includes(capability),
-  )
-  const outside = buckets.filter(
-    (bucket) => reached?.every((one: any) => one?.name !== bucket) ?? false,
-  )
-  const problems = [
-    missing.length > 0 && `it does not have ${missing.join(", ")}`,
-    outside.length > 0 && `it does not reach the bucket ${outside.join(", ")}`,
-    allowed.namePrefix && "it only reaches files that start with a name prefix",
-  ].filter(Boolean)
-  return problems.length > 0 ? problems.join(", and ") : undefined
 }
 
-export { whySyncCannotUse }
+export { syncBuckets, whySyncCannotUse }
