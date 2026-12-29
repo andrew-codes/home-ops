@@ -1,0 +1,442 @@
+"""scripts/bin/docs-check.py, run as a crew runs it, over a stand-in `twg` that answers in the shapes the real one
+does. Every value here is made up.
+
+The intent is the owner's ask: no sensitive information is ever added to the Home Ops docs.
+"""
+
+import base64
+import copy
+import io
+import json
+import os
+import pathlib
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.parse
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "packages/test-leftovers"))
+import leftovers
+
+leftovers.begin()
+SCRIPT = ROOT / "scripts/bin/docs-check.py"
+
+# Answers one call from the site file, and logs it. A call listed under `fail` misbehaves instead.
+TWG = r'''#!/usr/bin/env python3
+import base64, json, os, pathlib, re, sys
+
+site = json.loads(pathlib.Path(os.environ["SITE"]).read_text())
+args = sys.argv[1:]
+log = pathlib.Path(os.environ["SITE"] + ".calls")
+number = len(log.read_text().splitlines()) if log.exists() else 0
+with log.open("a") as f:
+    f.write(json.dumps(args) + "\n")
+
+def option(name):
+    return args[args.index(name) + 1] if name in args else None
+
+code = 0
+
+def answer(data):
+    print(json.dumps({"apiVersion": "v2", "data": data}))
+    sys.exit(code)
+
+fail = site.get("fail")
+if fail and fail[0] == number:
+    # "status" is a call that prints a whole answer and still reports failure.
+    if fail[1] == "status":
+        print("Error: " + site.get("leak", ""), file=sys.stderr)
+        code = 1
+    if fail[1] == "garbage":
+        print("<html>" + site.get("leak", ""))
+        sys.exit(0)
+    if fail[1] == "refused":
+        answer({"ok": False, "error": site.get("leak", "")})
+    if fail[1] == "shape":
+        answer({"_links": {}})
+
+pages = site["pages"]
+if args[1:3] == ["content", "list"]:
+    start = int(option("--cursor") or 0)
+    found = [{"id": i, "title": p["title"], "type": "page"} for i, p in pages.items() if p["space"] == option("--space")]
+    answer({"type": "page", "results": found[start:start + 1], "total": len(found),
+            "nextCursor": str(start + 1) if start + 1 < len(found) else None})
+if args[1:3] == ["content", "get"]:
+    page = pages.get(args[3])
+    if page is None:
+        print("Error: Content not found", file=sys.stderr)
+        sys.exit(1)
+    kind = page.get("type", "page")
+    if "--detail" not in args and "--format" not in args:
+        answer({"id": args[3], "type": kind, "title": page["title"], "status": "current"})
+    draft = "--draft" in args
+    answer({"id": args[3], "type": kind, "title": page.get("draftTitle", page["title"]) if draft else page["title"],
+            "status": "draft" if draft else "current", "snapshotToken": "v1",
+            "body": {"format": option("--format"), "value": page.get("draft", page["body"]) if draft else page["body"]}})
+if args[1:4] == ["content", "comments", "list"]:
+    comments = [c for c in pages[option("--id")].get("comments", []) if c["commentType"] == option("--comment-type")]
+    start = int(option("--cursor") or 0)
+    data = {"ok": True, "comments": comments[start:start + 1]}
+    if start + 1 < len(comments):
+        data["nextCursor"] = str(start + 1)
+    answer(data)
+if args[1:4] == ["content", "attachments", "list"]:
+    start = int(option("--cursor") or 0)
+    files = pages[option("--id")].get("attachments", [])
+    data = {"_links": {}, "results": [{k: v for k, v in f.items() if k != "content"} for f in files[start:start + 1]]}
+    if start + 1 < len(files):
+        data["nextCursor"] = str(start + 1)
+    answer(data)
+if args[1:4] == ["content", "attachments", "download"]:
+    for page in pages.values():
+        for f in page.get("attachments", []):
+            if f["id"] == option("--attachment-id"):
+                pathlib.Path(option("--out")).write_bytes(base64.b64decode(f["content"]))
+                answer({"ok": True})
+if args[1:3] == ["content", "update"]:
+    assert "-y" in args and option("--snapshot-token") == "v1"
+    pages[args[3]]["body"] = pathlib.Path(option("--body-file")).read_text()
+    pathlib.Path(os.environ["SITE"]).write_text(json.dumps(site))
+    answer({"ok": True})
+sys.exit(2)
+'''
+
+WORDS = ["example-family.net", "Quillfeather", "Marigold Hollow", "+1 (202) 555-0142", "pat@quillfeather.example"]
+
+
+def code(lines):
+    return f'<pre data-local-id="a1"><code>{chr(10).join(lines)}</code></pre>'
+
+
+def paragraph(text):
+    return f'<p data-local-id="43e6078b-52ba-376a-af08-02ec1425d917">{text}</p>'
+
+
+def comment(text, surface="footer", replies=(), **extra):
+    replies = [{"id": f"33875567{n}", "commentType": surface, "body": {"format": "html", "value": paragraph(r)}}
+               for n, r in enumerate(replies)]
+    return {"id": "339247161", "commentType": surface, "status": "current", "replyCount": len(replies),
+            "repliesIncluded": True, "body": {"format": "html", "value": paragraph(text)}, "replies": replies, **extra}
+
+
+def attachment(name, content, number=1):
+    return {"id": f"att{number}", "fileId": f"file-{number}", "title": name, "status": "current",
+            "content": base64.b64encode(content).decode()}
+
+
+def docx(text):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        # A word processor splits a value across runs.
+        runs = "".join(f"<w:r><w:t>{part}</w:t></w:r>" for part in (text[:3], text[3:]))
+        archive.writestr("word/document.xml", f"<w:document><w:p>{runs}</w:p></w:document>")
+    return buffer.getvalue()
+
+
+CLEAN = "".join([
+    '<h2 data-local-id="3587d22f-6e6c-303a-8ab3-d38b5c60a59a">Running it</h2>',
+    paragraph("Run <code>yarn nx deploy firstmate-vm</code> on windows-dev. The token is in the 1Password item "
+              "<code>home-gateway</code>, field <code>ip</code>: <code>op://home-ops/home-gateway/ip</code>."),
+    code(["password: op://home-ops/pbs/password", "secretName: grafana-admin-credentials", "token=$GITHUB_TOKEN",
+          "uses: actions/checkout@v4.2.2", "git clone git@github.com:someone/thing.git",
+          "image: ghcr.io/someone/app:1.2.3@sha256:" + "0123456789abcdef" * 4,
+          "yarn nx g @ha/secrets:seal production --secret=control4-licenses", "guest CT 10023, ID 10042",
+          "echo '-----BEGIN PRIVATE KEY-----'", "ProArt-X870E-CREATOR-WIFI-ASUS-1804.ZIP",
+          "renew its token: PlayStation", "smb://&lt;NAS_USERNAME&gt;@&lt;NAS_HOST&gt;/&lt;NAS_SHARE&gt;", "nameserver 1.1.1.1", "listen 127.0.0.1:8080 and 0.0.0.0", "source ~/.env.local"]),
+    paragraph('See <a href="https://github.com/fluxcd/flux2/releases/tag/v2.4.0">the release</a> of 2026-12-29, '
+              "commit 2b177fdcf, build 1.29.3.4051, port 8123 on firstmate."),
+])
+
+# One made-up value of each kind the ask names, and the kind the check reports for it.
+SENSITIVE = [
+    ("internal address", "10.20.30.40"),
+    ("internal address", "192.168.7.0/24"),
+    ("internal address", "3c:22:fb:9a:01:7e"),
+    ("internal domain", "printer.example-net.local"),
+    ("internal domain", "firstmate.tail0000.ts.net"),
+    ("storage path", "/mnt/tank/media"),
+    ("storage path", "/volume1/backups"),
+    ("storage path", r"\\attic\photos"),
+    ("storage path", "smb://attic/photos"),
+    ("key", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAMadeUp"),
+    ("key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMadeUpMadeUpMadeUp"),
+    ("token", "ghp_" + "Ab3" * 12),
+    ("token", "password: Tr0ub4dor&3"),
+    ("token", "Xk29LmQp84ZtRv61NsBy37HdWc50FgJa"),
+    ("link with a password", "https://admin:hunter2hunter@cam.example.org/live"),
+    ("link with a password", "https://files.example.org/s?token=9f8e7d6c5b4a"),
+    ("sign-in code", "recovery code: 4F7K-9QXM-22LP"),
+    ("sign-in code", "the alarm code is 4417"),
+    ("email", "sam.rivers@mailbox.org"),
+    ("phone number", "(202) 555-0199"),
+    ("phone number", "+44 20 7946 0958"),
+    ("street address", "742 Evergreen Terrace"),
+    ("street address", "Springfield, OR 97477"),
+]
+
+
+class Site(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        twg = self.folder / "twg"
+        twg.write_text(TWG)
+        twg.chmod(0o755)
+        self.site = {"pages": {
+            "1": {"space": "HOPRIVATE", "title": "Home Ops Private Home", "body": paragraph("Private.")},
+            "2": {"space": "HOPRIVATE", "title": "Docs check word list",
+                  "body": paragraph("One per line.") + code(["# Own", *WORDS, "allow: quillfeather-codes"])},
+            "3": {"space": "HOPRIVATE", "title": "Docs check accepted files", "body": code(["# none yet"])},
+            "100": {"space": "HA", "title": "Backups", "body": CLEAN},
+        }}
+
+    @property
+    def page(self):
+        return self.site["pages"]["100"]
+
+    def run_check(self, *args, keep_calls=False):
+        path = self.folder / "site.json"
+        path.write_text(json.dumps(self.site))
+        calls = pathlib.Path(f"{path}.calls")
+        calls.unlink(missing_ok=True)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), *args], capture_output=True, text=True, timeout=60,
+            env={**os.environ, "PATH": f"{self.folder}{os.pathsep}{os.environ['PATH']}", "SITE": str(path)})
+        self.site = json.loads(path.read_text())
+        self.calls = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+        return result.returncode, result.stdout + result.stderr
+
+    def assert_finds(self, kind, place, hidden, args=("100",)):
+        status, output = self.run_check(*args)
+        self.assertEqual(status, 1, output)
+        self.assertRegex(output, rf"(?m)^  {re.escape(kind)}[^:]*: {re.escape(place)}")
+        self.assertNotIn(hidden, output)
+
+
+class Finds(Site):
+    def test_a_clean_page_passes(self):
+        status, output = self.run_check("100")
+        self.assertEqual(status, 0, output)
+        self.assertEqual(output, "PASS page 100 (Backups): nothing found in title, body, 0 comments and 0 attachments\n")
+
+    def test_each_kind_of_value_fails_without_being_printed(self):
+        for kind, value in SENSITIVE:
+            with self.subTest(kind=kind, value=value):
+                self.page["body"] = CLEAN + paragraph(f"Note {value.replace('&', '&amp;')} here.")
+                self.assert_finds(kind, "body, section 1", value)
+
+    def test_the_title_and_its_value_are_withheld(self):
+        self.page["title"] = "Quillfeather laptop"
+        self.assert_finds("private word", "title", "Quillfeather")
+
+    def test_an_unpublished_draft_is_read(self):
+        self.page["draft"] = CLEAN + paragraph("10.20.30.40")
+        self.assert_finds("internal address", "draft", "10.20.30.40")
+
+    def test_comments_replies_later_pages_of_comments_and_selected_text_are_read(self):
+        for comments in ([comment("10.20.30.40")], [comment("ok", replies=["fine", "10.20.30.40"])],
+                         [comment("ok"), comment("10.20.30.40")], [comment("10.20.30.40", "inline")],
+                         [comment("ok", "inline", inlineOriginalSelection="was 10.20.30.40")]):
+            with self.subTest(comments=comments):
+                self.page["comments"] = comments
+                self.assert_finds("internal address", "comment", "10.20.30.40")
+
+    def test_a_reply_that_was_not_returned_stops_the_check(self):
+        self.page["comments"] = [{**comment("ok"), "replyCount": 3}]
+        status, output = self.run_check("100")
+        self.assertEqual(status, 2, output)
+
+    def test_attachment_names_and_the_text_inside_files_are_read(self):
+        for files, place in (([attachment("Quillfeather.pdf", b"%PDF\0")], "attachment att1, name"),
+                             ([attachment("a.txt", b"host 10.20.30.40")], "attachment att1, content"),
+                             ([attachment("a.png", b"\0"), attachment("b.docx", docx("10.20.30.40"), 2)],
+                              "attachment att2, content")):
+            with self.subTest(place=place):
+                self.page["attachments"] = files
+                status, output = self.run_check("100")
+                self.assertEqual(status, 1, output)
+                self.assertIn(place, output)
+
+    def test_a_table_label_and_its_value_are_one_statement(self):
+        self.page["body"] = "<table><tr><td>Password</td><td>Tr0ub4dor3</td></tr></table>"
+        self.assert_finds("token", "body", "Tr0ub4dor3")
+
+    def test_allowed_strings_pass_and_the_word_alone_does_not(self):
+        self.page["body"] = paragraph('<a href="https://github.com/quillfeather-codes/home-ops">code</a>')
+        self.assertEqual(self.run_check("100")[0], 0)
+        self.page["body"] = paragraph("Quillfeather's laptop")
+        self.assert_finds("private word", "body", "Quillfeather")
+
+    def test_a_whiteboard_is_read(self):
+        self.page.update(type="whiteboard", body='<svg><text>nas 10.20.30.40</text></svg>')
+        self.assert_finds("internal address", "whiteboard", "10.20.30.40")
+
+
+class BeforePublishing(Site):
+    def test_new_text_is_read_before_it_is_saved(self):
+        draft = self.folder / "new.html"
+        draft.write_text(CLEAN)
+        self.assertEqual(self.run_check("--title", "Backups", "--body-file", str(draft))[0], 0)
+        draft.write_text(CLEAN + paragraph("10.20.30.40"))
+        self.assert_finds("internal address", "new text", "10.20.30.40", ("--body-file", str(draft)))
+        self.assert_finds("private word", "new title", "Quillfeather", ("100", "--title", "Quillfeather's"))
+
+    def test_a_comment_in_plain_text_keeps_what_looks_like_markup(self):
+        note = self.folder / "comment.md"
+        note.write_text("see <http://10.20.30.40/>\n")
+        self.assert_finds("internal address", "new text, line 1", "10.20.30.40", ("--body-file", str(note)))
+
+    def test_a_new_picture_in_new_text_fails(self):
+        draft = self.folder / "new.html"
+        draft.write_text('<div data-type="media" data-media-type="file" data-id="file-9"></div>')
+        self.assertEqual(self.run_check("--body-file", str(draft))[0], 1)
+
+
+class FilesAndPictures(Site):
+    def key(self, output):
+        return re.search(r"not accepted \(key (\S+)\)", output).group(1)
+
+    def test_a_new_file_fails_until_accepted_and_again_when_replaced(self):
+        self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0one")]
+        self.page["body"] = '<div data-type="media" data-media-type="file" data-id="file-1"></div>'
+        saved = self.folder / "saved"
+        status, output = self.run_check("100", "--save-files", str(saved))
+        self.assertEqual(status, 1, output)
+        self.assertEqual((saved / "att1.png").read_bytes(), b"\x89PNG\0one")
+        self.assertEqual(self.run_check("--accept", self.key(output))[0], 0)
+        status, output = self.run_check("100")
+        self.assertEqual(status, 0, output)
+        self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0two")]
+        self.assertEqual(self.run_check("100")[0], 1)
+
+    def test_a_picture_from_elsewhere_fails_until_accepted(self):
+        self.page["body"] = '<figure><img src="https://example.com/cat.png" alt="cat"></figure>'
+        status, output = self.run_check("100")
+        self.assertEqual(status, 1, output)
+        self.assertEqual(self.run_check("--accept", self.key(output))[0], 0)
+        self.assertEqual(self.run_check("100")[0], 0)
+
+    def test_a_file_shown_from_another_page_fails(self):
+        self.page["body"] = '<span data-type="media-inline" data-media-id="file-of-another-page"></span>'
+        status, output = self.run_check("100")
+        self.assertEqual(status, 1, output)
+
+
+class WordList(Site):
+    def test_without_the_word_list_nothing_passes(self):
+        cases = {
+            "no page": lambda: self.site["pages"].pop("2"),
+            "no words": lambda: self.site["pages"]["2"].update(body=code(["# only a comment", "allow: x"])),
+            "no code block": lambda: self.site["pages"]["2"].update(body=paragraph("Quillfeather")),
+        }
+        whole = copy.deepcopy(self.site)
+        for name, breaking in cases.items():
+            with self.subTest(name):
+                self.site = copy.deepcopy(whole)
+                breaking()
+                status, output = self.run_check("100")
+                self.assertEqual(status, 2, output)
+                self.assertNotIn("PASS", output)
+
+
+class EveryReadMustSucceed(Site):
+    """Bounded check: each call of a run that reads a page with comments and a file, failing in each way."""
+
+    def test_no_failed_read_passes_or_leaks(self):
+        self.page["comments"] = [comment("fine"), comment("fine")]
+        self.page["attachments"] = [attachment("a.txt", b"fine")]
+        accepted = self.run_check("100")[1]
+        self.site["pages"]["3"]["body"] = code([re.search(r"key (\S+)\)", accepted).group(1)])
+        self.assertEqual(self.run_check("100")[0], 0)
+        whole, total = copy.deepcopy(self.site), len(self.calls)
+        self.assertGreaterEqual(total, 14)
+        for number in range(total):
+            for way in ("status", "garbage", "refused", "shape"):
+                with self.subTest(call=number, way=way):
+                    self.site = {**copy.deepcopy(whole), "fail": [number, way], "leak": "10.20.30.40"}
+                    status, output = self.run_check("100")
+                    # A successful download answer has no shape to get wrong: its file is what is read.
+                    if way == "shape" and self.calls[number][1:4] == ["content", "attachments", "download"]:
+                        continue
+                    self.assertEqual(status, 2, f"{self.calls[number]}\n{output}")
+                    self.assertNotIn("PASS", output)
+                    self.assertNotIn("10.20.30.40", output)
+
+
+class AnyPlaceAnyValue(Site):
+    """Property test: a private word or a sensitive value, written and placed at random, fails the page and is
+    never printed. The seed is fixed, so every run tries the same cases."""
+
+    SEED, CASES = 20261229, 120
+
+    def test_it_fails_and_is_not_printed(self):
+        rng = random.Random(self.SEED)
+        whole = copy.deepcopy(self.site)
+        # An allowed string holds a word on purpose; a phone number and an email have their own forms.
+        words = ["".join(rng.choices("bcdfgklmnprstvz", k=2)) + rng.choice(["ora", "ilun", "eth", "ymar"])
+                 for _ in range(20)]
+        whole["pages"]["2"]["body"] = code(WORDS + words)
+        for case in range(self.CASES):
+            self.site = copy.deepcopy(whole)
+            kind, value = rng.choice([("private word", w) for w in words + WORDS] + SENSITIVE)
+            written = value
+            if kind == "private word":
+                written = rng.choice([str.lower, str.upper, str.title, str])(value)
+                if value.startswith("+"):
+                    written = rng.choice(["202-555-0142", "202.555.0142", "+12025550142", "(202) 555 0142"])
+            markup = written.replace("&", "&amp;").replace("\\", "&#92;")
+            form = rng.choice(["plain", "formatted", "invisible", "entity"])
+            cut = rng.randrange(1, len(written))
+            if form == "formatted":
+                markup = f"{html_text(written[:cut])}<strong>{html_text(written[cut:])}</strong>"
+            elif form == "invisible":
+                markup = html_text(written[:cut]) + "\u200b" + html_text(written[cut:])
+            elif form == "entity":
+                markup = "".join(f"&#{ord(c)};" for c in written)
+            sentence = f"was {markup} then"
+            place = rng.choice(["paragraph", "cell", "code", "attribute", "href", "title", "comment", "reply",
+                                "file", "macro", "html comment"])
+            page = self.site["pages"]["100"]
+            if place == "paragraph":
+                page["body"] = CLEAN + paragraph(sentence)
+            elif place == "cell":
+                page["body"] = f"<table><tr><td>{sentence}</td></tr></table>" + CLEAN
+            elif place == "code":
+                page["body"] = CLEAN + code([f"# was {html_text(written)} then"])
+            elif place == "attribute":
+                page["body"] = paragraph(f'<a title="was {html_text(written)} then">link</a>')
+            elif place == "href":
+                page["body"] = paragraph(f'<a href="x/{urllib.parse.quote(written, safe="")}">link</a>')
+            elif place == "title":
+                page["title"] = f"was {written} then"
+            elif place == "comment":
+                page["comments"] = [comment(sentence, rng.choice(["footer", "inline"]))]
+            elif place == "reply":
+                page["comments"] = [comment("fine", replies=["fine", sentence])]
+            elif place == "file":
+                page["attachments"] = [attachment("notes.md", f"was {written} then".encode())]
+            elif place == "macro":
+                macro = html_text(json.dumps({"note": written}, ensure_ascii=False).replace("\\\\", "\\"))
+                page["body"] = f'<div data-type="extension" data-parameters="{macro}"></div>'
+            else:
+                page["body"] = CLEAN + f"<!-- was {written} then -->"
+            status, output = self.run_check("100")
+            where = f"seed {self.SEED}, case {case}: {kind} {value!r} as {form} in {place}\n{output}"
+            self.assertEqual(status, 1, where)
+            self.assertIn(f"  {kind}: ", output, where)
+            for shown in (value, written):
+                self.assertNotIn(shown.lower(), output.lower(), where)
+
+
+def html_text(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+if __name__ == "__main__":
+    unittest.main()

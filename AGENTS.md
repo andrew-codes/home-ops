@@ -2,9 +2,19 @@ Cloud ID: cca19622-1a7b-4310-bcfb-3f1d51db0dfd
 
 # Documentation
 
-Documentation lives in the Confluence space `HA` ("Home Ops"), published at
-https://smithsimms.atlassian.net/wiki/spaces/HA/overview
-(canonical: https://smithsimms.atlassian.net/wiki/spaces/HA).
+Documentation lives in the Confluence space `HA` ("Home Ops") at
+https://smithsimms.atlassian.net/wiki/spaces/HA/overview. It is not public: readers are invited one at a
+time, and some are outside the family.
+
+Write every page, comment, attachment and title as if it were public. Never put in a password, token, key,
+sign-in code, internal address, domain, NAS path, home address, private detail of a person, or a protection
+that is off and how to get past one. Say where it is kept instead. A bare machine name may stay. A private
+detail that is still needed goes in the private space, never in `HA`.
+
+Run the docs check on the whole text before every publish; when it fails, do not publish:
+[`scripts/bin/docs-check.py`](scripts/bin/docs-check.py) `--help` says how to check a page, a draft or new
+text, and how to accept an attachment or picture after you have opened it. An older version keeps what a
+later edit removes, so report a mistake, do not only edit it.
 
 - Search that space for relevant documentation before starting work.
 - When you add, change, or remove a feature, service, or operational procedure, update the

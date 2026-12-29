@@ -152,6 +152,10 @@ in the Home Ops space to reflect those changes. This includes:
 - Changes to prerequisites or how the deploy is run
 - Any new tasks or removed tasks
 
+That space is read by people outside the family. Follow the rule under "Documentation" in the
+[root AGENTS.md](../../AGENTS.md#documentation), and run `scripts/bin/docs-check.py` on the whole text before
+you publish; when it fails, do not publish.
+
 # Maintaining this file
 
 Keep this file for knowledge useful to almost every future agent session in this project.
