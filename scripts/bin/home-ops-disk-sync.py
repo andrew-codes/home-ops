@@ -1,0 +1,157 @@
+#!/usr/bin/python3 -I
+"""The job pve-node-2:disk-sync (home-ops-jobs.md): whether the drive under pve-node-2's VM disks completes small
+synced writes fast enough for etcd, before k8s-main moves there.
+
+It signs in to pve-node-2 alone. It sends the reads of home-ops-pve-read.py that tell which drive holds the VM disks,
+then home-ops-disk-sync-node.py, which writes one nameless file on that drive. The figures and the verdict stay on this
+computer, since a job that changes something returns only its receipt. The job succeeds only on a pass."""
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+import math
+import os
+from pathlib import Path
+import pwd
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+BIN = Path(__file__).resolve().parent
+PROGRAM = BIN / 'home-ops-disk-sync-node.py'
+
+
+def load(path):
+    """The module in a file whose name Python cannot import."""
+    spec = spec_from_file_location(path.stem.replace('-', '_'), path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+READ, ON_NODE = load(BIN / 'home-ops-pve-read.py'), load(PROGRAM)
+
+NODE = 'pve-node-2'
+# Proxmox's own storage for files. The VM disks are volumes of an LVM pool, which holds no files.
+FILE_STORAGE = 'local'
+# The account's home as the system records it: the job's HOME goes with the run.
+STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/disk-sync'
+# Of each of the two parts, and of the whole test on the node. The rest is for the first fill of the load's area and the
+# last writes of a slow drive.
+SECONDS, LIMIT = 60, 180
+# Near the most any guest of the node wrote over five minutes in the week before this was set, 61 MB/s.
+LOAD_MIB_PER_SECOND = 64
+
+# What stops the move, set before the drive was ever measured. In microseconds.
+# etcd's guidance: 99 of 100 syncs of its log should take less than 10 ms (https://etcd.io/docs/v3.6/faq/, on
+# etcd_disk_wal_fsync_duration_seconds).
+SLOW = 10000
+# The EtcdSlowFsync warning's threshold (deployments/base/alerting/vmrules.yaml), which only a stalled drive reaches.
+# The warning looks at 99 of 100 syncs, which SLOW already holds far lower, so here no sync at all may take that long.
+STALLED = 500000
+
+
+class Unproven(Exception):
+    """The test has no result, so nothing shows that the drive is fast enough."""
+
+
+def folder_on_the_vm_drive():
+    """The folder of the file storage, once it is certain that the one drive under it is the one under the VM disks."""
+    vm_storage = READ.play_setting(READ.MOVE_PLAY, 'disk_storage')
+    _, _, storages, used = READ.storage_map(NODE)
+    drives = used.get(vm_storage) or {None}
+    if None in drives or len(drives) != 1 or used.get(FILE_STORAGE) != drives or storages[FILE_STORAGE]['type'] != 'dir':
+        raise Unproven(f'{FILE_STORAGE} and {vm_storage} are not on one and the same drive of {NODE}')
+    return storages[FILE_STORAGE]['path']
+
+
+def run_test(folder):
+    """What the program on the node answered: its exit status and what it printed."""
+    words = ['/usr/bin/python3', '-I', '-c', PROGRAM.read_text(), folder,
+             *map(str, (SECONDS, LOAD_MIB_PER_SECOND, LIMIT))]
+    # The program ends when its stdin closes. This process alone holds the writing end, so that happens when the job
+    # ends in any way, also when it is killed and ssh is not.
+    stdin, held = os.pipe()
+    try:
+        done = subprocess.run([*READ.sign_in(NODE), ' '.join(shlex.quote(word) for word in words)], stdin=stdin,
+                              capture_output=True, timeout=LIMIT + 15)
+    except subprocess.TimeoutExpired:
+        raise Unproven('the test did not end in time') from None
+    finally:
+        os.close(stdin)
+        os.close(held)
+    return done.returncode, done.stdout
+
+
+def read_answer(status, printed):
+    """The two lists of times and the bytes of load, when the answer holds exactly those."""
+    try:
+        answer = json.loads(printed)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        raise Unproven('the test gave no readable answer')
+    # Only a few plain words of the node's are repeated.
+    if re.fullmatch(r'[A-Za-z0-9 ]{1,40}', str(answer.get('stopped', ''))):
+        raise Unproven('the test stopped on the node: %s' % answer['stopped'])
+    due = SECONDS * ON_NODE.SYNCS_PER_SECOND
+    if (status != 0 or set(answer) != {'alone', 'loaded', 'load_bytes'} or type(answer['load_bytes']) is not int
+            or not all(isinstance(times, list) and len(times) <= due and all(type(one) is int and one > 0 for one in times)
+                       for times in (answer['alone'], answer['loaded']))):
+        raise Unproven('the test gave no readable answer')
+    return answer
+
+
+def shown(microseconds):
+    return 'never' if microseconds == math.inf else '%.2f ms' % (microseconds / 1000)
+
+
+def judge(answer):
+    """The figures of the answer, and each reason it gives not to move etcd there."""
+    due = SECONDS * ON_NODE.SYNCS_PER_SECOND
+    figures, stops = [], []
+    for name, times in (('alone', answer['alone']), ('beside the load', answer['loaded'])):
+        # A sync that was due and not made counts as one that never ended.
+        ordered = sorted(times) + [math.inf] * (due - len(times))
+        half, most, longest = ordered[(due + 1) // 2 - 1], ordered[(99 * due + 99) // 100 - 1], max(times, default=math.inf)
+        figures.append(f'{name}: {len(times)} of {due} syncs made, half within {shown(half)}, '
+                       f'99 of 100 within {shown(most)}, the longest {shown(longest)}')
+        if most >= SLOW:
+            stops.append(f'{name}, 99 of 100 syncs must end in under {shown(SLOW)}, etcd\'s own guidance')
+        if longest >= STALLED:
+            stops.append(f'{name}, a sync took {shown(longest)}, and EtcdSlowFsync warns at {shown(STALLED)}')
+    written, wanted = answer['load_bytes'], SECONDS * LOAD_MIB_PER_SECOND * ON_NODE.MIB
+    figures.append('load: %.1f of %d MiB a second' % (written / SECONDS / ON_NODE.MIB, LOAD_MIB_PER_SECOND))
+    if written * 10 < wanted * 9:
+        stops.append('the drive did not take nine tenths of the load')
+    return figures, stops
+
+
+def test():
+    """The lines to keep, and whether the drive passed."""
+    try:
+        figures, stops = judge(read_answer(*run_test(folder_on_the_vm_drive())))
+    except (KeyError, ValueError, OSError, Unproven, READ.Refused, READ.Unread, subprocess.TimeoutExpired) as error:
+        # The other types' text can carry what a node or a tool said.
+        why = str(error) if isinstance(error, (Unproven, READ.Refused, READ.Unread)) else type(error).__name__
+        return [f'FAIL  do not move k8s-main: nothing shows that etcd can run on {NODE}. {why}'], False
+    if stops:
+        return figures + [f'FAIL  do not move k8s-main: {stop}' for stop in stops], False
+    return figures + [f'PASS  the drive under the VM disks of {NODE} was fast enough for etcd in these '
+                      f'{2 * SECONDS} seconds'], True
+
+
+def main():
+    os.umask(0o077)
+    STATE.mkdir(parents=True, exist_ok=True)
+    # Made before the test, so that a result which cannot be kept stops the job before it writes on the node.
+    kept, _ = tempfile.mkstemp(prefix=time.strftime('%Y%m%dT%H%M%SZ-', time.gmtime()), suffix='.txt', dir=STATE)
+    with open(kept, 'w') as result:
+        lines, passed = test()
+        result.write('\n'.join(lines) + '\n')
+    return 0 if passed else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

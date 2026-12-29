@@ -200,9 +200,10 @@ def setUpModule():
     for name in ("cat", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh", "pvesm", "pvs", "qm", "sha256sum", "smartctl"):
         (node_bin / name).write_text(NODE_COMMAND)
         (node_bin / name).chmod(0o755)
-    # Every command a node is asked to run, as its sshd got it, then run as asked.
+    # Every command a node is asked to run, as its sshd got it, then run as asked. `node-environment` is a test's own.
     logged = FIXTURE / "logged"
-    logged.write_text('#!/bin/sh\nprintf "%s\\n" "$SSH_ORIGINAL_COMMAND" >> /fixture/sshd-commands.log\n'
+    logged.write_text('#!/bin/sh\nprintf "%s %s\\0" "$STAND_IN_NODE" "$SSH_ORIGINAL_COMMAND" >> /fixture/sshd-commands.log\n'
+                      '[ ! -e /fixture/node-environment ] || . /fixture/node-environment\n'
                       'exec sh -c "$SSH_ORIGINAL_COMMAND"\n')
     logged.chmod(0o755)
     for key in ("job", "host"):
@@ -217,7 +218,9 @@ def setUpModule():
                         "SetEnv=STAND_IN_NODE=%s PATH=%s:/usr/bin:/bin" % (node, node_bin)], check=True)
 
 
-class ReadJobs(unittest.TestCase):
+class OnNodes(unittest.TestCase):
+    """A job's sign-in to the stand-in nodes, and what they were asked."""
+
     def setUp(self):
         for log in ("calls.log", "sshd-commands.log", "effects.log"):
             (FIXTURE / log).write_text("")
@@ -242,6 +245,15 @@ class ReadJobs(unittest.TestCase):
             self.env[prefix + "_HOST"] = address
             self.env[prefix + "_KNOWN_HOSTS"] = str(known)
 
+    def sent(self):
+        """Each command a node was sent, with the node."""
+        return [tuple(entry.split(" ", 1)) for entry in (FIXTURE / "sshd-commands.log").read_text().split("\0")[:-1]]
+
+    def assertNodesUntouched(self):
+        self.assertEqual((FIXTURE / "effects.log").read_text(), "")
+
+
+class ReadJobs(OnNodes):
     def job(self, what, change=None):
         state = healthy()
         if change:
@@ -254,14 +266,10 @@ class ReadJobs(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in (FIXTURE / "calls.log").read_text().splitlines()]
 
-    def assertNodesUntouched(self):
-        self.assertEqual((FIXTURE / "effects.log").read_text(), "")
-
     def assertSentOnlyListedReads(self):
         # What the sshds were asked to run, so a module Ansible sent or a command around run_on would show.
-        sent = (FIXTURE / "sshd-commands.log").read_text().splitlines()
-        self.assertTrue(sent, "no command reached a node")
-        for line in sent:
+        self.assertTrue(self.sent(), "no command reached a node")
+        for _, line in self.sent():
             self.assertEqual(READS.read_command(shlex.split(line)), line)
         self.assertNodesUntouched()
 

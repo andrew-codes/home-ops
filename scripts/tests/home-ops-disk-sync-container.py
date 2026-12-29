@@ -1,0 +1,352 @@
+"""Runs inside home-ops-disk-sync.test.sh's container.
+
+HOO-1163's goal: a job that "measures how fast pve-node-2's drive completes small synced writes", so that "the result
+that stops the move" is fixed in code, "an unreadable or missing result fails", and its one temporary file goes "on
+every exit". The nodes are the stand-ins of home-ops-pve-read-container.py. The program on the node is the real one,
+on real files; a preloaded library stands for a slow drive and kills the program at a chosen step."""
+from importlib.machinery import SourceFileLoader
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import time
+import unittest
+
+nodes = SourceFileLoader("nodes", str(Path(__file__).with_name("home-ops-pve-read-container.py"))).load_module()
+SCRIPT = "/source/scripts/bin/home-ops-disk-sync.py"
+JOB = SourceFileLoader("disk_sync", SCRIPT).load_module()
+ENVIRONMENT = nodes.FIXTURE / "node-environment"
+SLOW_DRIVE = nodes.FIXTURE / "slow-drive.so"
+KEPT = Path("/root/.local/state/home-ops/disk-sync")
+MIB = 1024 ** 2
+# In a file system of its own, so that its used space is this job's alone.
+COUNTED, SMALL = "/var/lib/counted", "/var/lib/small"
+
+# Starts the job with some of its settings changed: short parts, and limits a busy computer cannot reach by itself.
+START = """
+import json, sys
+from importlib.machinery import SourceFileLoader
+job = SourceFileLoader("job", sys.argv[1]).load_module()
+for name, value in json.loads(sys.argv[2]).items():
+    setattr(job, name, value)
+sys.exit(job.main())
+"""
+SHORT = {"SECONDS": 1, "LIMIT": 30, "LOAD_MIB_PER_SECOND": 4, "SLOW": 5000000, "STALLED": 10000000}
+
+# SYNC_US is how long each fdatasync takes, and SLOW="from:to:us" how long those from one count to another take.
+# KILL_AT="function:count" kills the process as soon as that call of the function has been made.
+SLOW_DRIVE_SOURCE = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+static void made(const char *function, int count) {
+  const char *at = getenv("KILL_AT");
+  size_t length = strlen(function);
+  if (at && !strncmp(at, function, length) && at[length] == ':' && atoi(at + length + 1) == count) raise(SIGKILL);
+}
+
+int fdatasync(int file) {
+  static atomic_int calls;
+  int count = ++calls, from, to, slow;
+  long us = getenv("SYNC_US") ? atol(getenv("SYNC_US")) : 1000;
+  if (getenv("SLOW") && sscanf(getenv("SLOW"), "%d:%d:%d", &from, &to, &slow) == 3 && count >= from && count <= to) us = slow;
+  usleep(us);
+  made("fdatasync", count);
+  return 0;
+}
+
+ssize_t pwrite64(int file, const void *from, size_t size, off64_t offset) {
+  static atomic_int calls;
+  ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+  ssize_t written = real(file, from, size, offset);
+  made("pwrite", ++calls);
+  return written;
+}
+
+int posix_fallocate64(int file, off64_t offset, off64_t size) {
+  int (*real)(int, off64_t, off64_t) = dlsym(RTLD_NEXT, "posix_fallocate64");
+  int failed = real(file, offset, size);
+  made("fallocate", 1);
+  return failed;
+}
+
+int open64(const char *path, int flags, ...) {
+  va_list rest;
+  va_start(rest, flags);
+  int (*real)(const char *, int, ...) = dlsym(RTLD_NEXT, "open64");
+  int file = real(path, flags, va_arg(rest, int));
+  va_end(rest);
+  if ((flags & O_TMPFILE) == O_TMPFILE) made("open", 1);
+  return file;
+}
+"""
+
+
+def setUpModule():
+    nodes.setUpModule()
+    source = SLOW_DRIVE.with_suffix(".c")
+    source.write_text(SLOW_DRIVE_SOURCE)
+    subprocess.run(["gcc", "-shared", "-fPIC", "-o", str(SLOW_DRIVE), str(source), "-ldl"], check=True)
+
+
+def used(folder):
+    space = os.statvfs(folder)
+    return (space.f_blocks - space.f_bfree) * space.f_frsize
+
+
+def holders(folder):
+    """The processes that have a file of the folder open, also one without a name."""
+    found = set()
+    for link in Path("/proc").glob("[0-9]*/fd/*"):
+        try:
+            if os.readlink(link).startswith(folder + "/"):
+                found.add(int(link.parts[2]))
+        except OSError:
+            pass
+    return found
+
+
+def wait_for(what, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if what():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class DiskSync(nodes.OnNodes):
+    def setUp(self):
+        super().setUp()
+        shutil.rmtree(KEPT, ignore_errors=True)
+        ENVIRONMENT.unlink(missing_ok=True)
+
+    def start(self, change=None, drive=None, **settings):
+        """The job on its way. `drive` is what the slow-drive library is told, and without it the drive is real."""
+        state = nodes.healthy()
+        if change:
+            change(state)
+        (nodes.FIXTURE / "state.json").write_text(json.dumps(state))
+        if drive is not None:
+            ENVIRONMENT.write_text("".join("export %s=%s\n" % (name, shlex.quote(str(value)))
+                                           for name, value in {"LD_PRELOAD": SLOW_DRIVE, **drive}.items()))
+        job = subprocess.Popen(["/usr/bin/python3", "-I", "-B", "-c", START, SCRIPT, json.dumps({**SHORT, **settings})],
+                               env=self.env)
+        self.addCleanup(job.wait)
+        self.addCleanup(job.kill)
+        return job
+
+    def run_job(self, change=None, drive=None, **settings):
+        """The exit status of a whole run, and the result it kept."""
+        status = self.start(change, drive, **settings).wait(timeout=120)
+        [kept] = KEPT.iterdir()
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+        return status, kept.read_text()
+
+    def in_counted(self, state):
+        state["storages"][0]["path"] = COUNTED
+
+    def assertNothingLeft(self, folder, before):
+        # A process that was just killed gives its file back a moment after it is gone.
+        wait_for(lambda: not holders(folder) and used(folder) == before)
+        self.assertEqual((os.listdir(folder), holders(folder), used(folder)), ([], set(), before))
+
+    def test_a_fast_drive_passes_and_the_node_gets_only_reads_and_the_one_program(self):
+        status, kept = self.run_job()
+        self.assertEqual(status, 0, kept)
+        self.assertRegex(kept, r"(?m)^alone: 50 of 50 syncs made, half within [0-9.]+ ms, 99 of 100 within [0-9.]+ ms, "
+                               r"the longest [0-9.]+ ms$")
+        self.assertRegex(kept, r"(?m)^beside the load: 50 of 50 syncs made,")
+        self.assertRegex(kept, r"(?m)^load: 4\.0 of 4 MiB a second$")
+        self.assertRegex(kept, r"\nPASS  the drive under the VM disks of pve-node-2 [^\n]*\n\Z")
+        self.assertEqual({node for node, _ in self.sent()}, {"pve-node-2"})
+        *reads, (_, program) = self.sent()
+        for _, line in reads:
+            self.assertEqual(nodes.READS.read_command(shlex.split(line)), line)
+        self.assertEqual(shlex.split(program), ["/usr/bin/python3", "-I", "-c", JOB.PROGRAM.read_text(), "/var/lib/vz",
+                                                "1", "4", "30"])
+        self.assertNodesUntouched()
+
+    def test_a_slow_drive_stops_the_move(self):
+        cases = {
+            "always over etcd's limit": (
+                {"SYNC_US": 15000}, {"SLOW": JOB.SLOW}, {"alone, 99 of 100", "beside the load, 99 of 100"}),
+            # The 50 syncs alone and the one after the load's area was filled come first.
+            "only beside the load": ({"SLOW": "52:101:1000000"}, {"SLOW": 700000}, {"beside the load, 99 of 100"}),
+            "one sync over the warning's threshold": ({"SLOW": "10:10:600000"}, {"STALLED": JOB.STALLED}, {"alone, a sync took"}),
+            # One sync of 100 is slow, and the 49 that were due meanwhile waited too.
+            "a stall between two samples": (
+                {"SLOW": "10:10:1000000"}, {"SLOW": 500000, "SECONDS": 2}, {"alone, 99 of 100"}),
+        }
+        for what, (drive, limits, stops) in cases.items():
+            with self.subTest(what):
+                shutil.rmtree(KEPT, ignore_errors=True)
+                status, kept = self.run_job(drive=drive, **limits)
+                self.assertEqual(status, 1, kept)
+                said = re.findall(r"(?m)^FAIL  do not move k8s-main: ((?:alone|beside the load), (?:99 of 100|a sync took))", kept)
+                self.assertEqual((set(said), kept.count("FAIL")), (stops, len(stops)), kept)
+                self.assertNotIn("PASS", kept)
+
+    # A short hiccup when a part ends is within the limits, so the syncs behind it are late and not missing.
+    def test_a_hiccup_as_a_part_ends_drops_no_sync(self):
+        status, kept = self.run_job(drive={"SLOW": "48:48:400000"})
+        self.assertRegex(kept, r"(?m)^alone: 50 of 50 syncs made, .*, the longest [4-9]\d\d\.\d\d ms$")
+        self.assertEqual(status, 0, kept)
+
+    def test_a_run_leaves_no_file_and_never_shows_one(self):
+        before, seen, most = used(COUNTED), set(), 0
+        job = self.start(self.in_counted, {})
+        while job.poll() is None:
+            seen.update(os.listdir(COUNTED))
+            most = max(most, used(COUNTED) - before)
+        self.assertEqual((job.returncode, seen), (0, set()))
+        # It did write its file: the load's 64 MiB and two parts of 50 syncs.
+        self.assertTrue(64 * MIB < most < 65 * MIB, most)
+        self.assertNothingLeft(COUNTED, before)
+
+    def test_a_program_killed_at_any_step_leaves_no_file_and_the_job_fails(self):
+        before = used(COUNTED)
+        for step in ("open:1", "fallocate:1", "pwrite:1", "fdatasync:25", "pwrite:80", "fdatasync:51", "fdatasync:75"):
+            with self.subTest(step):
+                shutil.rmtree(KEPT, ignore_errors=True)
+                status, kept = self.run_job(self.in_counted, {"KILL_AT": step})
+                self.assertEqual(status, 1, kept)
+                self.assertIn("nothing shows that etcd can run on pve-node-2. the test gave no readable answer", kept)
+                self.assertNothingLeft(COUNTED, before)
+
+    def test_a_killed_job_or_a_cut_connection_ends_the_program_and_leaves_no_file(self):
+        before = used(COUNTED)
+        for what in ("python3", "ssh"):
+            with self.subTest(what):
+                job = self.start(self.in_counted, {}, SECONDS=20, LIMIT=60)
+                self.assertTrue(wait_for(lambda: used(COUNTED) - before > 64 * MIB), "the test did not start")
+                ended = time.monotonic()
+                if what == "python3":
+                    job.kill()
+                else:
+                    subprocess.run(["pkill", "-KILL", "-P", str(job.pid), "-x", "ssh"], check=True)
+                self.assertNotEqual(job.wait(timeout=20), 0)
+                self.assertNothingLeft(COUNTED, before)
+                # Well before the parts are over.
+                self.assertLess(time.monotonic() - ended, 10)
+
+    def test_a_drive_that_never_answers_ends_the_test_at_its_limit(self):
+        before, started = used(COUNTED), time.monotonic()
+        status, kept = self.run_job(self.in_counted, {"SLOW": "5:5:900000000"}, LIMIT=3)
+        self.assertEqual(status, 1, kept)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertNothingLeft(COUNTED, before)
+
+    def test_too_little_free_space_or_another_drive_stops_the_job_before_it_writes(self):
+        def on_sda(state):
+            state["blockdevices"][0]["children"] = [{"path": "/dev/sda1", "type": "part"}]
+            state["findmnt"] = "/dev/sda1"
+
+        def over_two_drives(state):
+            state["pvs"].append({"pv_name": "/dev/sda", "vg_name": "pve"})
+
+        another = "local and local-lvm are not on one and the same drive of pve-node-2"
+        cases = {
+            "the files are on another drive": (on_sda, another),
+            "the VM disks are over two drives": (over_two_drives, another),
+            "the VM storage is off": (lambda s: s["storages"][1].update(disable=1), another),
+            "the VM storage is gone": (lambda s: s["storages"].pop(1), another),
+            "the file storage is gone": (lambda s: s["storages"].pop(0), another),
+            "too little space": (lambda s: s["storages"][0].update(path=SMALL),
+                                 "the test stopped on the node: under 5 GiB is free"),
+        }
+        for what, (change, said) in cases.items():
+            with self.subTest(what):
+                shutil.rmtree(KEPT, ignore_errors=True)
+                (nodes.FIXTURE / "sshd-commands.log").write_text("")
+                before = used(SMALL)
+                # Any file the program opened would be this process's last act.
+                status, kept = self.run_job(change, {"KILL_AT": "open:1"})
+                self.assertEqual(status, 1, kept)
+                self.assertIn(said, kept)
+                self.assertEqual(used(SMALL), before)
+                self.assertEqual(any("python3" in line for _, line in self.sent()), what == "too little space")
+
+    def test_a_result_that_cannot_be_kept_stops_the_job_before_it_reaches_the_node(self):
+        KEPT.parent.mkdir(parents=True, exist_ok=True)
+        KEPT.write_text("")
+        self.addCleanup(KEPT.unlink)
+        self.assertNotEqual(self.start().wait(timeout=60), 0)
+        self.assertEqual(self.sent(), [])
+
+
+class Verdict(unittest.TestCase):
+    """Rule: the job passes only when the node's whole answer was read, and in both parts at least 99 of every 100 due
+    syncs were made and ended in under 10 ms, none took 500 ms, and nine tenths of the load was written."""
+
+    DUE = 100
+
+    def setUp(self):
+        seconds = JOB.SECONDS
+        self.addCleanup(setattr, JOB, "SECONDS", seconds)
+        JOB.SECONDS = self.DUE // JOB.ON_NODE.SYNCS_PER_SECOND
+        self.load = JOB.SECONDS * JOB.LOAD_MIB_PER_SECOND * MIB
+        self.fast = [9999] * self.DUE
+
+    def answer(self, **parts):
+        return {"alone": self.fast, "loaded": self.fast, "load_bytes": self.load, **parts}
+
+    def test_every_split_of_a_parts_syncs_is_judged_by_both_limits(self):
+        for slow in range(self.DUE + 1):
+            for stalled in range(self.DUE + 1 - slow):
+                for missing in range(self.DUE + 1 - slow - stalled):
+                    fast = self.DUE - slow - stalled - missing
+                    # At each limit and just below it: 10 ms is slow and 500 ms a stall.
+                    times = [500000] * stalled + [10000, 499999][:slow] + [10000] * (slow - 2) + [9999] * fast
+                    passes = slow + stalled + missing <= 1 and stalled == 0
+                    for part in ("alone", "loaded"):
+                        _, stops = JOB.judge(self.answer(**{part: times}))
+                        if (not stops) != passes:
+                            self.fail("%s with %d slow, %d stalled, %d missing: %s" % (part, slow, stalled, missing, stops))
+
+    def test_the_load_has_to_be_written(self):
+        for written, passes in ((self.load, True), (self.load * 9 // 10 + 1, True), (self.load * 9 // 10 - 1, False), (0, False)):
+            with self.subTest(written=written):
+                self.assertEqual(not JOB.judge(self.answer(load_bytes=written))[1], passes)
+
+    def test_an_answer_that_is_not_whole_is_never_judged(self):
+        whole = json.dumps(self.answer())
+        self.assertEqual(JOB.read_answer(0, whole.encode() + b"\n"), self.answer())
+        without = lambda name: {key: value for key, value in self.answer().items() if key != name}
+        changed = [without("alone"), without("loaded"), without("load_bytes"), self.answer(more=1), [], None, 1, "PASS",
+                   *(self.answer(alone=bad) for bad in (None, {}, "", 9999, self.fast + [9999], [None], [True], ["9999"],
+                                                        [99.5], [0], [-1], [[9999]], [float("nan")])),
+                   *(self.answer(load_bytes=bad) for bad in (None, True, "1", 1.5, [self.load]))]
+        cases = [(0, json.dumps(value).encode()) for value in changed]
+        cases += [(0, whole[:end].encode()) for end in range(len(whole))]
+        cases += [(0, whole.encode() * 2), (0, b"\xff" + whole.encode()), (1, whole.encode()), (255, whole.encode()), (-9, b"")]
+        for status, printed in cases:
+            with self.assertRaises(JOB.Unproven, msg=(status, printed[:80])):
+                JOB.read_answer(status, printed)
+
+    # "judged against etcd's own guidance and the EtcdSlowFsync warning's 500 ms threshold"
+    def test_a_stall_is_what_the_warning_says_it_is(self):
+        rules = Path("/source/deployments/base/alerting/vmrules.yaml").read_text()
+        [threshold] = re.findall(r"- alert: EtcdSlowFsync\n(?:(?!- alert:).)*?\) > ([0-9.]+)\n", rules, re.DOTALL)
+        self.assertEqual(JOB.STALLED, float(threshold) * 1000000)
+
+    # The launcher ends a job at its entry's limit, so a shorter one there would cut every slow drive's result.
+    def test_the_entrys_limit_leaves_the_test_its_time(self):
+        entry = json.loads(Path("/source/scripts/bin/home-ops-jobs.json").read_text())["pve-node-2:disk-sync"]
+        self.assertGreater(entry["timeoutSeconds"], JOB.LIMIT + 60)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,8 +1,8 @@
 #!/usr/bin/python3 -I
 """The read jobs of the k8s-main move on the two Proxmox nodes (home-ops-jobs.md).
 
-Every command that reaches a node goes through `run_on`, which sends only the reads of READS. So a job cannot change a
-node, whatever a play it runs asks for. `move-plan` and `memory-guard` run the project's own plays on this computer,
+Every command these jobs send a node goes through `run_on`, which sends only the reads of READS. So a job cannot change
+a node, whatever a play it runs asks for. `move-plan` and `memory-guard` run the project's own plays on this computer,
 with the node's commands answered that way, because Ansible itself writes temporary files on a host it works on."""
 import ipaddress
 import json
@@ -77,21 +77,24 @@ def named_node(words):
     return next((match[1] for match in found if match), None)
 
 
-def run_on(node, words):
-    """Runs one read on a node, with the key and the host key the job was handed."""
-    command = read_command(words)
-    if named_node(words) not in (None, node):
-        raise Refused('%s asks another node than %s' % (' '.join(words), node))
+def sign_in(node):
+    """The ssh command that runs the word after it on a node, with the key and the host key the job was handed."""
     prefix = 'HOME_OPS_' + NODES[node]
     host = str(ipaddress.ip_address(os.environ[prefix + '_HOST']))
     identity, known_hosts, agent = (os.environ[name] for name in
                                     ('HOME_OPS_IDENTITY', prefix + '_KNOWN_HOSTS', 'SSH_AUTH_SOCK'))
-    return subprocess.run(
-        ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
-         '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-o', 'GlobalKnownHostsFile=/dev/null',
-         '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'ConnectTimeout=20', '-o', f'IdentityAgent="{agent}"',
-         '-l', 'root', host, command],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    return ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
+            '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-o', 'GlobalKnownHostsFile=/dev/null',
+            '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'ConnectTimeout=20', '-o', f'IdentityAgent="{agent}"',
+            '-l', 'root', host]
+
+
+def run_on(node, words):
+    """Runs one read on a node."""
+    command = read_command(words)
+    if named_node(words) not in (None, node):
+        raise Refused('%s asks another node than %s' % (' '.join(words), node))
+    return subprocess.run([*sign_in(node), command], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
 
 
 def forward(node, words):
@@ -261,9 +264,8 @@ def storage_drives(node, storage, drive_of, volume_groups):
     return set() if kind in ('nfs', 'cifs', 'pbs', 'cephfs', 'rbd', 'iscsi', 'glusterfs') else {None}
 
 
-def drive():
-    """pve-node-2's drives, and which guests keep a disk on each."""
-    node = 'pve-node-2'
+def storage_map(node):
+    """The node's drives, the drive under each of its block devices, its storages, and the drives under each storage."""
     tree = json.loads(answer(node, ['lsblk', '-J', '--tree', '-o', 'PATH,TYPE']))['blockdevices']
     drive_of = dict(walk(tree))
     disks = [device['path'] for device in tree
@@ -275,7 +277,13 @@ def drive():
                 if not one.get('nodes') or node in one['nodes'].split(',')}
     used = {name: storage_drives(node, one, drive_of, volume_groups) for name, one in storages.items()
             if not one.get('disable')}
+    return disks, drive_of, storages, used
 
+
+def drive():
+    """pve-node-2's drives, and which guests keep a disk on each."""
+    node = 'pve-node-2'
+    disks, drive_of, _, used = storage_map(node)
     problems = [] if disks else ['no drive was found']
     users = {}
     for guest in sorted(api(node, '/cluster/resources'), key=lambda item: item.get('vmid', 0)):

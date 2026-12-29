@@ -271,7 +271,8 @@ OBSERVE = r'''op() {
 '''
 
 
-# In place of home-ops-pve-read.py, which home-ops-pve-read.test.sh runs for real: records what the job hands it.
+# In place of home-ops-pve-read.py and home-ops-disk-sync.py, which home-ops-pve-read.test.sh and
+# home-ops-disk-sync.test.sh run for real: records what the job hands it.
 PVE_READ = r'''
 import os
 exec(open("/fixture/bin/record.py").read())
@@ -355,7 +356,8 @@ class Harness(unittest.TestCase):
                      "with-stream-token.sh", "home-ops-ansible.cfg", "home-ops-machine-check.py"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
         (REPO / "scripts/bin/home-ops-b2-read.py").write_text(B2_READ)
-        (REPO / "scripts/bin/home-ops-pve-read.py").write_text(PVE_READ)
+        for name in ("home-ops-pve-read.py", "home-ops-disk-sync.py"):
+            (REPO / "scripts/bin" / name).write_text(PVE_READ)
         unused = "#!/bin/sh\nexit 1\n"
         for path, text in ((STORE / "op", OP), (Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused), (STORE / "go", unused),
