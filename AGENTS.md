@@ -6,6 +6,19 @@ Documentation lives in the Confluence space `HA` ("Home Ops"), published at
 https://smithsimms.atlassian.net/wiki/spaces/HA/overview
 (canonical: https://smithsimms.atlassian.net/wiki/spaces/HA).
 
+The space is not public: readers are invited one at a time, and some are outside the family.
+
+Write every page, comment, attachment and title as if it were public. Never put in a password, token, key,
+sign-in code, internal address, domain, NAS path, home address, private detail of a person, or a protection
+that is off and how to get past one. Say where it is kept instead. A bare machine name may stay. A private
+detail that is still needed goes in the private space, never in `HA`.
+
+Run the docs check on the whole text before every publish; when it fails, do not publish:
+[`scripts/bin/docs-check.py`](scripts/bin/docs-check.py) `--help` says how to check a page, new text or a file
+you are about to attach, and how to accept a file after you have opened it. A picture from outside Confluence
+never passes: attach a copy. An older version keeps what a later edit removes, so report a mistake, do not only
+edit it.
+
 - Search that space for relevant documentation before starting work.
 - When you add, change, or remove a feature, service, or operational procedure, update the
   affected pages in space `HA` in the same unit of work. Documentation is not optional follow-up.
