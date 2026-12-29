@@ -362,6 +362,8 @@ test("offers SSH no identity that a configuration names", async () => {
   ])
   expect(effective).toContain("identitiesonly yes")
   expect(effective).toContain("stricthostkeychecking true")
+  // Nor does a login change what is trusted.
+  expect(effective).toContain("updatehostkeys false")
 })
 
 test.each<[string, Partial<World>]>([

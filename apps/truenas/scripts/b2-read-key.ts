@@ -133,6 +133,8 @@ const approvedSsh = async (
         "-o",
         "StrictHostKeyChecking=yes",
         "-o",
+        "UpdateHostKeys=no",
+        "-o",
         "IdentityAgent=SSH_AUTH_SOCK",
         "-o",
         "IdentitiesOnly=yes",
