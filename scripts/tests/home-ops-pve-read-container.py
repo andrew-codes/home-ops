@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import shlex
 import shutil
 import subprocess
@@ -31,6 +32,28 @@ state = json.load(open("/fixture/state.json"))
 with open("/fixture/calls.log", "a") as log:
     log.write(json.dumps([node, name] + args) + "\n")
 
+# What the real command does beyond answering, recorded whether or not the job meant to send it. From Proxmox's
+# sources: `pvesh` runs itself on another node over ssh for that node's API (PVE/CLI/pvesh.pm), and a storage's
+# status or content activates storages first (PVE/Storage.pm, storage_info and activate_storage), which mounts
+# shares and activates volumes. A Proxmox Backup Server storage only asks its server.
+def effect(what):
+    with open("/fixture/effects.log", "a") as log:
+        log.write("%s: %s\n" % (node, what))
+
+noproxy = name == "pvesh" and args[:1] == ["--noproxy"]
+if noproxy:
+    args = args[1:]
+if name == "pvesh":
+    other = args[1].split("/")[2] if args[1].startswith("/nodes/") else node
+    if other != node and not noproxy:
+        effect("ssh to " + other)
+    if "/storage/" in args[1] and args[1].startswith("/nodes/"):
+        effect("activates storages")
+if name == "pvesm" and args[1] != "pbs-nas":
+    effect("activates " + args[1])
+if (name in ("qm", "pct") and args[0] != "config") or (name == "pvesh" and args[0] != "get"):
+    effect("changes: %s %s" % (name, args[0]))
+
 def out(value):
     print(value if isinstance(value, str) else json.dumps(value))
     sys.exit(0)
@@ -44,7 +67,13 @@ if name == "sha256sum":
         sys.exit(1)
     out("%s  %s" % (found, args[0]))
 if name in ("qm", "pct") and args[0] == "config":
-    out("\n".join(state["configs"][args[1]]))
+    # Without --current, a change that waits for a restart shows as if the guest ran with it.
+    lines = state["configs"][args[1]]
+    if "--current" not in args:
+        waiting = state["pending"].get(args[1], [])
+        keys = {line.split(":")[0] for line in waiting}
+        lines = [line for line in lines if line.split(":")[0] not in keys] + waiting
+    out("\n".join(lines))
 if name == "pvesh" and args[0] == "get":
     path = args[1]
     parts = path.split("/")
@@ -57,22 +86,30 @@ if name == "pvesh" and args[0] == "get":
         out([{"iface": b, "type": "bridge", "bridge_ports": p} for b, p in state["bridges"].items()])
     if path == "/storage":
         out(state["storages"])
-    if path == "/storage/local":
-        out({"storage": "local", "type": "dir", "path": "/var/lib/vz"})
+    if path.startswith("/storage/"):
+        out([one for one in state["storages"] if one["storage"] == parts[2]][0])
     if path == "/nodes/pve-node-2/storage/local-lvm/status":
         out({"avail": state["pool_avail"]})
 if name == "pvesm" and args[0] == "list":
-    if args[1] == "local-lvm":
-        out([{"volid": "local-lvm:" + volume} for volume in state["pool_volumes"]])
     out([])
 if name == "lvs":
+    if "lv_name" in args:
+        out("".join("  %s\n" % volume for volume in ["data", "vm-30100-disk-0"] + state["pool_volumes"]))
+    if args[-1] == "pve/data":
+        size = 4000 * 1024 ** 3
+        out("  %d %.2f" % (size, 100 * (1 - state["pool_avail"] / size)))
     out("%d 10.00" % (320 * 1024 ** 3))
 if name == "pvs":
     out({"report": [{"pv": state["pvs"]}]})
 if name == "findmnt":
     out(state["findmnt"])
 if name == "lsblk":
-    out({"blockdevices": state["blockdevices"]})
+    # As util-linux prints `-o PATH,TYPE`: children only with --tree, else one flat list.
+    def flat(devices):
+        for device in devices:
+            yield {"path": device["path"], "type": device["type"]}
+            yield from flat(device.get("children", []))
+    out({"blockdevices": state["blockdevices"] if "--tree" in args else list(flat(state["blockdevices"]))})
 if name == "smartctl":
     print(json.dumps(state["smart"][args[-1]]))
     sys.exit(state["smart_status"])
@@ -102,13 +139,15 @@ def healthy():
                        "ide2: local-lvm:vm-120144-cloudinit,media=cdrom"],
             "90001": ["name: k8s-template", "scsi0: local-lvm:base-90001-disk-0,size=32G", "ide2: none,media=cdrom"],
         },
+        # Changes that wait for a guest's next restart.
+        "pending": {},
         # The port is the container's own loopback, the one interface with a carrier to read.
         "bridges": {"vmbr0": "lo", "vmbr1": "lo"},
         "pool_volumes": ["vm-120144-disk-0", "vm-120144-cloudinit"],
         "pool_avail": 900 * GIB,
         "snippet": {"pve-next": SNIPPET, "pve-node-2": SNIPPET},
         "storages": [{"storage": "local", "type": "dir", "path": "/var/lib/vz"},
-                     {"storage": "local-lvm", "type": "lvmthin", "vgname": "pve"},
+                     {"storage": "local-lvm", "type": "lvmthin", "vgname": "pve", "thinpool": "data"},
                      {"storage": "pbs-nas", "type": "pbs"}],
         "pvs": [{"pv_name": "/dev/nvme0n1p3", "vg_name": "pve"}],
         "findmnt": "/dev/mapper/pve-root",
@@ -160,7 +199,7 @@ def setUpModule():
 
 class ReadJobs(unittest.TestCase):
     def setUp(self):
-        for log in ("calls.log", "sshd-commands.log"):
+        for log in ("calls.log", "sshd-commands.log", "effects.log"):
             (FIXTURE / log).write_text("")
         agent = str(FIXTURE / "agent.sock")
         Path(agent).unlink(missing_ok=True)
@@ -195,12 +234,16 @@ class ReadJobs(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in (FIXTURE / "calls.log").read_text().splitlines()]
 
-    def assertOnlyReads(self):
+    def assertNodesUntouched(self):
+        self.assertEqual((FIXTURE / "effects.log").read_text(), "")
+
+    def assertSentOnlyListedReads(self):
         # What the sshds were asked to run, so a module Ansible sent or a command around run_on would show.
         sent = (FIXTURE / "sshd-commands.log").read_text().splitlines()
         self.assertTrue(sent, "no command reached a node")
         for line in sent:
             self.assertEqual(READS.read_command(shlex.split(line)), line)
+        self.assertNodesUntouched()
 
     def after_move(self, state):
         state["guests"][0]["node"] = "pve-node-2"
@@ -208,12 +251,26 @@ class ReadJobs(unittest.TestCase):
     def test_move_plan_passes_on_a_cluster_ready_to_move(self):
         status, output = self.job("move-plan")
         self.assertEqual(status, 0, output)
-        self.assertIn("PASS  the move can run", output)
+        self.assertIn("PASS  the rehearsal's checks pass", output)
         self.assertIn("Route: online, the VM keeps running", output)
-        self.assertOnlyReads()
-        # The hop to pve-node-2 is the job's own sign-in, not a command pve-next runs.
+        self.assertSentOnlyListedReads()
+        # What the play asks about pve-node-2 the job asks that node, with its own sign-in.
+        self.assertIn(["pve-node-2", "pvesh", "--noproxy", "get", "/nodes/pve-node-2/network", "--output-format",
+                       "json"], self.calls())
         self.assertIn(["pve-node-2", "sha256sum", "/var/lib/vz/snippets/k8s-main-user.yaml"], self.calls())
         self.assertNotIn("ssh", [words[1] for words in self.calls()])
+
+    # The approved order rehearses first: the restart and the protected backup come after.
+    def test_move_plan_passes_before_the_restart_and_says_it_is_still_to_come(self):
+        host_cpu = lambda s: s["configs"]["120144"].remove("cpu: x86-64-v3")
+        waiting = lambda s: (host_cpu(s), s["pending"].update({"120144": ["cpu: x86-64-v3"]}))
+        for what, change in (("not set", host_cpu), ("set, waiting for the restart", waiting)):
+            with self.subTest(what):
+                status, output = self.job("move-plan", change)
+                self.assertEqual(status, 0, output)
+                self.assertIn("Route: not yet", output)
+                self.assertIn("the move needs a backup under two hours old", output)
+        self.assertSentOnlyListedReads()
 
     def test_move_plan_fails_where_the_move_would_refuse(self):
         cases = {
@@ -222,6 +279,8 @@ class ReadJobs(unittest.TestCase):
             "is missing on pve-next": lambda s: s["snippet"].update({"pve-next": None}),
             "has no link on pve-node-2": lambda s: s.update(bridges={"vmbr0": "lo", "vmbr1": "enp9s0"}),
             "and no other disk there": lambda s: s.update(pool_volumes=["vm-120144-disk-0", "vm-120144-disk-1"]),
+            # The disk holds 32 GiB and 50 GiB stay free beside it.
+            "has 81 GiB free": lambda s: s.update(pool_avail=81 * GIB),
         }
         for said, change in cases.items():
             with self.subTest(said):
@@ -229,7 +288,7 @@ class ReadJobs(unittest.TestCase):
                 self.assertEqual(status, 1, output)
                 self.assertIn(said, output)
                 self.assertIn("FAIL  the move cannot run", output)
-        self.assertOnlyReads()
+        self.assertSentOnlyListedReads()
 
     def test_a_node_with_another_host_key_runs_nothing(self):
         other = " ".join((FIXTURE / "job.pub").read_text().split()[:2])
@@ -241,7 +300,7 @@ class ReadJobs(unittest.TestCase):
         status, output = self.job("moved", self.after_move)
         self.assertEqual(status, 0, output)
         self.assertNotIn("FAIL", output)
-        self.assertOnlyReads()
+        self.assertSentOnlyListedReads()
         self.assertEqual({node for node, *_ in self.calls()}, {"pve-node-2"})
         cases = {
             "still on pve-next": lambda s: None,
@@ -249,6 +308,9 @@ class ReadJobs(unittest.TestCase):
             "the host CPU type": lambda s: (self.after_move(s), s["configs"]["120144"].remove("cpu: x86-64-v3")),
             "a port with no link": lambda s: (self.after_move(s), s.update(bridges={"vmbr0": "enp9s0"})),
             "a bridge of two ports": lambda s: (self.after_move(s), s.update(bridges={"vmbr0": "lo enp9s0"})),
+            "the CPU type set but waiting for a restart": lambda s: (
+                self.after_move(s), s["configs"]["120144"].remove("cpu: x86-64-v3"),
+                s["pending"].update({"120144": ["cpu: x86-64-v3"]})),
         }
         for what, change in cases.items():
             with self.subTest(what):
@@ -270,7 +332,7 @@ class ReadJobs(unittest.TestCase):
         # Only disk lines of a guest's configuration reach the output.
         for kept in ("sshkeys", "secretish", "not for output", "net0"):
             self.assertNotIn(kept, output)
-        self.assertOnlyReads()
+        self.assertSentOnlyListedReads()
 
     def test_drive_fails_when_a_fact_or_a_guest_disk_cannot_be_read(self):
         cases = {
@@ -285,14 +347,24 @@ class ReadJobs(unittest.TestCase):
                 self.assertIn(said, output)
 
     def test_memory_guard_stops_as_provision_does_at_the_limit(self):
-        # Running beside firstmate: k8s-main 24576 and windows-dev 32768 MiB. With firstmate's 49152 MiB and the
-        # 8192 MiB kept for the host that is 114688 MiB.
-        for total, status in ((114688, 0), (114687, 1)):
+        # What provision hands pve-prepare.yml, from the constants it hands them from.
+        vm = Path("/source/resources/firstmate-vm/scripts/vm.ts").read_text()
+        memory, reserve = (int(re.search(r"const %s = ([0-9]+)" % name, vm)[1])
+                           for name in ("memoryMiB", "hostReserveMiB"))
+        # Running beside firstmate on pve-next: k8s-main 24576 and windows-dev 32768 MiB. A guest running on the
+        # other node uses that node's memory.
+        needed = 24576 + 32768 + memory + reserve
+
+        def on_the_other_node(total):
+            return lambda s: (s.update(memory_total=total * MIB),
+                              s["guests"].append(qemu(90002, "elsewhere", "pve-node-2", mib=65536)))
+
+        for total, status in ((needed, 0), (needed - 1, 1)):
             with self.subTest(total=total):
-                code, output = self.job("memory-guard", lambda s: s.update(memory_total=total * MIB))
+                code, output = self.job("memory-guard", on_the_other_node(total))
                 self.assertEqual(code, status, output)
-                self.assertIn("Total 114688 MiB", output)
-        self.assertOnlyReads()
+                self.assertIn("Total %d MiB" % needed, output)
+        self.assertSentOnlyListedReads()
 
     def test_a_play_that_asks_for_a_change_reaches_no_node(self):
         (FIXTURE / "state.json").write_text(json.dumps(healthy()))
@@ -300,7 +372,10 @@ class ReadJobs(unittest.TestCase):
                       ["as", "pve-next", "vzdump", "120144"],
                       ["as-ssh", "-o", "BatchMode=yes", "root@pve-node-2", "rm", "-rf", "/var/lib/vz"],
                       # A read, so only the check of the hop itself refuses it.
-                      ["as-ssh", "-o", "BatchMode=yes", "root@pve-next", "date", "+%s"]):
+                      ["as-ssh", "-o", "BatchMode=yes", "root@pve-next", "date", "+%s"],
+                      ["as", "pve-next", "pvesm", "list", "local-lvm", "--vmid", "120144", "--output-format", "json"],
+                      ["as", "pve-next", "pvesh", "get", "/nodes/pve-next/storage/local-lvm/status",
+                       "--output-format", "json"]):
             with self.subTest(words=words):
                 done = subprocess.run(["/usr/bin/python3", "-I", SCRIPT, *words], env=self.env, capture_output=True,
                                       text=True, timeout=60)
@@ -326,14 +401,18 @@ class OnlyReads(unittest.TestCase):
         arguments = ["get", "config", "list", "status", "/nodes/pve-next", "/cluster/resources", "120144", "+%s",
                      "--output-format", "json", "--vmid", "local-lvm", "--type", "vm", "-j", "-i", "-H", "-A",
                      "-t", "-s", "-S", "long", "off", "/dev/nvme0n1", "-J", "-o", "PATH,TYPE", "--noheadings",
-                     "--set", "--delete", "/sys/class/net/eno1/carrier", "/etc/passwd", "/var/lib/vz/snippets/a.yaml",
+                     "--set", "--delete", "--noproxy", "--current", "1", "pbs-nas", "/storage",
+                     "/nodes/pve-node-2/storage/local-lvm/status", "/nodes/pve-next/network", "--tree", "lv_name",
+                     "/sys/class/net/eno1/carrier", "/etc/passwd", "/var/lib/vz/snippets/a.yaml",
                      ";", "&&", "|", ">", "$(reboot)", "`reboot`", "a b", "\n", "rm", "-rf", "/",
                      *sorted(set().union(*self.CHANGING.values()))]
         return [random_.choice(programs)] + [random_.choice(arguments) for _ in range(random_.randint(0, 7))]
 
     def test_no_words_that_change_a_node_or_reach_its_shell_are_sent(self):
         random_ = random.Random(self.SEED)
-        real = [["qm", "config", "120144"], ["pvesh", "get", "/storage", "--output-format", "json"],
+        real = [["qm", "config", "120144", "--current", "1"], ["pvesh", "get", "/storage", "--output-format", "json"],
+                ["pvesm", "list", "pbs-nas", "--vmid", "120144", "--output-format", "json"],
+                ["pvesh", "get", "/nodes/pve-node-2/network", "--output-format", "json"],
                 ["smartctl", "-j", "-i", "-H", "-A", "/dev/nvme0n1"], ["date", "+%s"], ["pvecm", "status"]]
         sent = 0
         for case in range(self.CASES):
@@ -354,6 +433,14 @@ class OnlyReads(unittest.TestCase):
                 program, arguments = words[0], words[1:]
                 self.assertIn(program, ("cat", "date", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh", "pvesm",
                                         "pvs", "qm", "sha256sum", "smartctl"))
+                if program == "pvesh":
+                    # Without it pvesh reaches another node over the cluster's ssh.
+                    self.assertEqual(shlex.split(line)[1], "--noproxy")
+                    arguments = [word for word in arguments if word != "--noproxy"]
+                    # A node's storage status or content activates storages.
+                    self.assertFalse(re.match(r"/nodes/[^/]+/storage", arguments[1]), arguments)
+                if program == "pvesm":
+                    self.assertEqual(arguments[:2], ["list", "pbs-nas"])
                 if program in self.CHANGING:
                     self.assertNotIn(arguments[0], self.CHANGING[program])
                 if program == "smartctl":

@@ -97,8 +97,8 @@ if name == "pvesh":
         out(json.dumps(items))
     if verb == "get" and path == "/storage/local":
         out(json.dumps({"storage": "local", "type": "dir", "path": os.environ["STANDIN_STORAGE"], "content": "iso,vztmpl,backup,snippets"}))
-    if verb == "get" and path == "/nodes/pve-node-2/storage/local-lvm/status":
-        out(json.dumps({"avail": state["target_pool_avail"]}))
+    if verb == "get" and path == "/storage/local-lvm":
+        out(json.dumps({"storage": "local-lvm", "type": "lvmthin", "vgname": "pve", "thinpool": "data"}))
     if verb == "get" and path == "/nodes/pve-node-2/network":
         out(json.dumps([{"iface": bridge, "type": "bridge", "bridge_ports": state["target_bridge_ports"]} for bridge in state["target_bridges"]]))
     if verb == "get" and path == "/nodes/pve-node-2/qemu/120144/status/current":
@@ -111,8 +111,6 @@ if name == "pvesh":
         sys.exit(0)
 
 if name == "pvesm":
-    if args[0] == "list" and args[1] == "local-lvm":
-        out(json.dumps([{"volid": "local-lvm:" + volume, "vmid": 120144} for volume in state["pool_volumes"]]))
     if args[0] == "list" and args[1] == "pbs-nas":
         out(json.dumps(state["backups"]))
     if args[0] == "extractconfig":
@@ -123,12 +121,20 @@ if name == "pvesm":
     fail("unknown pvesm")
 
 if name == "lvs":
+    # The source's volumes, among them other guests' and a snapshot of this VM's disk.
+    if "lv_name" in args:
+        out("".join("  %s\\n" % volume for volume in
+                    ["data", "vm-30000-disk-0", "snap_vm-120144-disk-0_before", *state["pool_volumes"]]))
     out("%d %s\\n" % (state["disk_virtual_bytes"], state["disk_data_percent"]))
 
 if name == "ssh":
     # ssh -o BatchMode=yes root@pve-node-2 mkdir -p <folder>
     if "mkdir" in args:
         sys.exit(0)
+    # ssh -o BatchMode=yes root@pve-node-2 lvs --noheadings ... pve/data, a 4000 GiB pool
+    if "lvs" in args and args[-1] == "pve/data":
+        size = 4000 * 1024 ** 3
+        out("  %d %.2f\\n" % (size, 100 * (1 - state["target_pool_avail"] / size)))
     # ssh -o BatchMode=yes root@pve-node-2 cat /sys/class/net/<port>/carrier
     if args[-2] == "cat" and args[-1].endswith("/carrier"):
         if state["target_carrier"] is None:

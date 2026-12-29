@@ -103,7 +103,7 @@ the move stay with Andrew.
 | `k8s-main:moved`            | Whether the VM runs on `pve-node-2` with the CPU type `x86-64-v3` and a link on each bridge it uses  |
 | `k8s-main:node-ready`       | Whether Kubernetes has the node `k8s-main` as Ready                                                  |
 | `k8s-main:iscsi-throughput` | `iscsi/throughput` on the node                                                                       |
-| `k8s-main:iscsi-verify`     | `iscsi/verify` on the node, over the storage path                                                    |
+| `k8s-main:iscsi-verify`     | `iscsi/verify` on the node, over the storage path, with `--input confirmed`                          |
 | `pve-node-2:drive`          | Each drive of `pve-node-2`: model, serial, hours, health and wear, and the guests with a disk on it  |
 | `firstmate:memory-guard`    | Whether firstmate still fits in `pve-next`'s memory, by the check `firstmate-vm:provision` makes     |
 
@@ -118,6 +118,9 @@ What these jobs leave on a machine is the record of the sign-in. The `iscsi` che
 keeps temporary files there while a task runs. `vm-no-change` reads the Terraform state and the Proxmox API, and takes
 no state lock, because the backend configures none. It signs in to the API with the Proxmox password, and accepts the
 API's certificate unchecked, as `vm-plan` does anywhere.
+
+`k8s-main:iscsi-verify` needs the storage cables. Pass `--input confirmed` only after Andrew has said the cables are in;
+it sets `STORAGE_LINKS_CABLED` for that run, and the job refuses without it.
 
 None of them checks how fast a drive is, or that `etcd` will keep up on it.
 
@@ -171,6 +174,7 @@ as the system records it, not `HOME`.
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
 | `<machine>:ssh-check`                        | no               | yes          |                                                                                       | yes        |
+| `k8s-main:iscsi-verify`                      | no               | yes          | `confirmed`, the cables are in (required)                                             | yes        |
 | The k8s-main move's reads (above)            | no               | yes          |                                                                                       | yes        |
 | `pbs:deploy`                                 | yes              | no           | `PBS_ENABLE_NUT`, `0` or `1` (required)                                               | no         |
 

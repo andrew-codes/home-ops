@@ -1,0 +1,275 @@
+{
+  "unchanged": {
+    "applyable": false,
+    "resource_changes": [
+      {
+        "address": "proxmox_vm_qemu.k8s-main-node",
+        "change": {
+          "actions": ["no-op"],
+          "before": {
+            "id": "6ba6683f-8401-20ef-fd5f-701d7975838c",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          },
+          "after": {
+            "id": "6ba6683f-8401-20ef-fd5f-701d7975838c",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          }
+        }
+      }
+    ],
+    "output_changes": {
+      "id": {
+        "actions": ["no-op"]
+      }
+    }
+  },
+  "updated": {
+    "applyable": true,
+    "resource_changes": [
+      {
+        "address": "proxmox_vm_qemu.k8s-main-node",
+        "change": {
+          "actions": ["update"],
+          "before": {
+            "id": "fa68c405-d309-f05d-55df-659644c61185",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          },
+          "after": {
+            "id": "fa68c405-d309-f05d-55df-659644c61185",
+            "input": "32768",
+            "triggers_replace": null
+          }
+        }
+      }
+    ],
+    "output_changes": {
+      "id": {
+        "actions": ["no-op"]
+      }
+    }
+  },
+  "replaced": {
+    "applyable": true,
+    "resource_changes": [
+      {
+        "address": "proxmox_vm_qemu.k8s-main-node",
+        "change": {
+          "actions": ["delete", "create"],
+          "before": {
+            "id": "66d173dd-4b34-8ebd-9964-f4bec277e5ad",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          },
+          "after": {
+            "input": "24576",
+            "triggers_replace": "x"
+          }
+        }
+      }
+    ],
+    "output_changes": {
+      "id": {
+        "actions": ["no-op"]
+      }
+    }
+  },
+  "deleted": {
+    "applyable": true,
+    "resource_changes": [
+      {
+        "address": "proxmox_vm_qemu.k8s-main-node",
+        "change": {
+          "actions": ["delete"],
+          "before": {
+            "id": "a2269332-75ab-f789-e114-4e7f574e1c6d",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          },
+          "after": null
+        }
+      }
+    ],
+    "output_changes": {
+      "id": {
+        "actions": ["no-op"]
+      }
+    }
+  },
+  "created": {
+    "applyable": true,
+    "resource_changes": [
+      {
+        "address": "terraform_data.more",
+        "change": {
+          "actions": ["create"],
+          "before": null,
+          "after": {
+            "input": null,
+            "output": null,
+            "triggers_replace": null
+          }
+        }
+      },
+      {
+        "address": "proxmox_vm_qemu.k8s-main-node",
+        "change": {
+          "actions": ["no-op"],
+          "before": {
+            "id": "b5be4a28-5ac9-7ce6-4417-7e1a40be7685",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          },
+          "after": {
+            "id": "b5be4a28-5ac9-7ce6-4417-7e1a40be7685",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          }
+        }
+      }
+    ],
+    "output_changes": {
+      "id": {
+        "actions": ["no-op"]
+      }
+    }
+  },
+  "forgotten": {
+    "applyable": true,
+    "resource_changes": [
+      {
+        "address": "proxmox_vm_qemu.k8s-main-node",
+        "change": {
+          "actions": ["forget"],
+          "before": {
+            "id": "c15f3bc7-c9c9-d4a0-dc0b-618a886e4990",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          },
+          "after": null
+        }
+      }
+    ],
+    "output_changes": {
+      "id": {
+        "actions": ["no-op"]
+      }
+    }
+  },
+  "moved": {
+    "applyable": true,
+    "resource_changes": [
+      {
+        "address": "proxmox_vm_qemu.k8s-main-node",
+        "previous_address": "proxmox_vm_qemu.k8s-main",
+        "change": {
+          "actions": ["no-op"],
+          "before": {
+            "id": "b82ca05c-e814-ee84-f3e5-9ef9a216f679",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          },
+          "after": {
+            "id": "b82ca05c-e814-ee84-f3e5-9ef9a216f679",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          }
+        }
+      }
+    ],
+    "output_changes": {
+      "id": {
+        "actions": ["no-op"]
+      }
+    }
+  },
+  "imported": {
+    "applyable": true,
+    "resource_changes": [
+      {
+        "address": "terraform_data.more",
+        "change": {
+          "actions": ["no-op"],
+          "before": {
+            "id": "8a3f4c1e-0000-4000-8000-000000000001",
+            "input": null,
+            "output": null,
+            "triggers_replace": null
+          },
+          "after": {
+            "id": "8a3f4c1e-0000-4000-8000-000000000001",
+            "input": null,
+            "output": null,
+            "triggers_replace": null
+          },
+          "importing": {
+            "id": "8a3f4c1e-0000-4000-8000-000000000001"
+          }
+        }
+      },
+      {
+        "address": "proxmox_vm_qemu.k8s-main-node",
+        "change": {
+          "actions": ["no-op"],
+          "before": {
+            "id": "c6d555b1-108e-8a9a-b87c-43f9e6b60cb4",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          },
+          "after": {
+            "id": "c6d555b1-108e-8a9a-b87c-43f9e6b60cb4",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          }
+        }
+      }
+    ],
+    "output_changes": {
+      "id": {
+        "actions": ["no-op"]
+      }
+    }
+  },
+  "output-only": {
+    "applyable": true,
+    "resource_changes": [
+      {
+        "address": "proxmox_vm_qemu.k8s-main-node",
+        "change": {
+          "actions": ["no-op"],
+          "before": {
+            "id": "120ad34c-0813-c65f-66a9-a1b852ca7caa",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          },
+          "after": {
+            "id": "120ad34c-0813-c65f-66a9-a1b852ca7caa",
+            "input": "24576",
+            "output": "24576",
+            "triggers_replace": null
+          }
+        }
+      }
+    ],
+    "output_changes": {
+      "id": {
+        "actions": ["update"]
+      }
+    }
+  }
+}

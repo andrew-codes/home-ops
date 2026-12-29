@@ -433,7 +433,8 @@ class Harness(unittest.TestCase):
         extra = []
         wanted = self.jobs[job].get("input")
         if wanted:
-            extra += ["--input", {"pbs:deploy": "1", "truenas:b2-read": "rule"}.get(job, "192.0.2.10,192.0.2.11")]
+            extra += ["--input", {"pbs:deploy": "1", "truenas:b2-read": "rule",
+                                  "k8s-main:iscsi-verify": "confirmed"}.get(job, "192.0.2.10,192.0.2.11")]
         if self.jobs[job].get("output"):
             extra += ["--output", str(FIXTURE / "out/output")]
         for name, spec in self.jobs[job].get("files", {}).items():
@@ -858,6 +859,9 @@ class Jobs(Harness):
             ("pbs:deploy", ["--input", "1\nSTAGE=OK"], None, "INPUT"),
             ("unifi:ci-plan", ["--input", "192.0.2.10; reboot"], None, "INPUT"),
             ("unifi:probe", ["--input", "1"], None, "INPUT"),
+            # HOO-1145: only Andrew's word that the storage cables are in starts the check that needs them.
+            ("k8s-main:iscsi-verify", [], None, "INPUT"),
+            ("k8s-main:iscsi-verify", ["--input", "yes"], None, "INPUT"),
             ("pbs:deploy", ["--input", "0", "--output", output], None, "INPUT"),
             ("pbs:deploy", ["--input", "0"], duplicate, "ITEM_LOOKUP"),
             ("pbs:deploy", ["--input", "0"], without("andrew-mbp"), "ITEM_LOOKUP"),

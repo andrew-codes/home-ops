@@ -611,7 +611,6 @@
     "reads": ["op://home-ops/k8s/ip", "op://home-ops/truenas/ip"],
     "env": {
       "TRUENAS_ISCSI_PATH": "storage",
-      "STORAGE_LINKS_CABLED": "confirmed",
       "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
       "HOME_OPS_IDENTITY": "{file:identity}"
     },
@@ -626,7 +625,11 @@
     },
     "sshKeys": [
       "op://home-ops/k8s-main-firstmate-ssh/private key?ssh-format=openssh"
-    ]
+    ],
+    "input": {
+      "pattern": "confirmed",
+      "env": "STORAGE_LINKS_CABLED"
+    }
   },
   "k8s-main:iscsi-throughput": {
     "changes": false,
@@ -664,8 +667,6 @@
       "op://home-ops/k8s/ip",
       "op://home-ops/unifi/ip",
       "op://home-ops/proxmox-host/pve",
-      "op://home-ops/pve-next/host",
-      "op://home-ops/pve-node-2/host",
       "op://home-ops/proxmox/username",
       "op://home-ops/proxmox/password",
       "op://home-ops/proxmox-ssh-key/public",

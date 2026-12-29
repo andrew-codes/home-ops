@@ -147,23 +147,42 @@ const checkPlan = (plan: TerraformPlan): Verdict => {
 }
 
 /**
- * What a plan would change, empty only when it changes nothing: every resource of it is left or
- * only read, and the VM is among them. A plan without the VM says nothing about it.
+ * What a plan would change, by name alone, empty only when it changes nothing. Terraform's own
+ * verdict (`applyable`) decides: a move, an import or an output changes something without a
+ * resource action. A plan without the VM says nothing about it.
  */
 const plannedChanges = (plan: TerraformPlan): string[] => {
   const changes = plan.resource_changes ?? []
-  const planned = changes
-    .filter(({ change }) => {
-      const actions = change.actions.join("+")
-      return actions !== "no-op" && actions !== "read"
-    })
-    .map(({ address, change }) => {
-      const { before, after } = change
-      const keys = Object.keys({ ...before, ...after }).filter(
-        (key) => !same(before?.[key], after?.[key]),
-      )
-      return `${address}: ${change.actions.join("+")} (${keys.join(", ")})`
-    })
+  const acts = (actions: string[]) => actions.join("+") !== "no-op"
+  const planned =
+    plan.applyable === false
+      ? []
+      : [
+          ...changes
+            .filter(
+              ({ change, previous_address }) =>
+                acts(change.actions) || previous_address || change.importing,
+            )
+            .map(({ address, change, previous_address }) => {
+              const { before, after } = change
+              const keys = Object.keys({ ...before, ...after }).filter(
+                (key) => !same(before?.[key], after?.[key]),
+              )
+              const moved = previous_address
+                ? `, moved from ${previous_address}`
+                : ""
+              const imported = change.importing ? ", imported" : ""
+              return `${address}: ${change.actions.join("+")}${moved}${imported} (${keys.join(", ")})`
+            }),
+          ...Object.entries(plan.output_changes ?? {})
+            .filter(([, { actions }]) => acts(actions))
+            .map(
+              ([name, { actions }]) => `output ${name}: ${actions.join("+")}`,
+            ),
+        ]
+  if (plan.applyable !== false && planned.length === 0) {
+    planned.push("Terraform does not say the plan changes nothing.")
+  }
   if (!changes.some(({ address }) => address === VM_ADDRESS)) {
     planned.push(`${VM_ADDRESS} is not in the plan.`)
   }

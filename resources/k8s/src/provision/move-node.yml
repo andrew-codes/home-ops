@@ -145,8 +145,9 @@
         fail_msg: The VM is already on {{ to_node }}. Nothing was changed.
         quiet: true
 
+    # --current, here and below: what the VM runs with, not a change that waits for its next restart.
     - name: Read the VM's configuration on the source node
-      ansible.builtin.command: qm config {{ vm_id }}
+      ansible.builtin.command: qm config {{ vm_id }} --current 1
       register: vm_config
       changed_when: false
 
@@ -165,7 +166,7 @@
         msg: "{{ vm_config.stdout_lines | select('match', '^cpu:') | list | first | default('cpu: (default)') }}"
 
     - name: Read the bridges the VM's network cards use
-      ansible.builtin.shell: qm config {{ vm_id }} | grep -o 'bridge=[^,]*' | cut -d= -f2 | sort -u
+      ansible.builtin.shell: qm config {{ vm_id }} --current 1 | grep -o 'bridge=[^,]*' | cut -d= -f2 | sort -u
       args:
         executable: /bin/sh
       register: vm_bridges
@@ -218,17 +219,22 @@
         quiet: true
       when: move_mode in ['plan', 'move', 'offline']
 
-    - name: Read the disk of the VM on the source node
-      ansible.builtin.command: pvesm list {{ disk_storage }} --vmid {{ vm_id }} --output-format json
-      register: disks
+    # lvs, not `pvesm list` of the pool: Proxmox activates a storage to list it, and the plan mode changes nothing.
+    - name: Read the volumes of the source node
+      ansible.builtin.command: lvs --noheadings -o lv_name {{ vg_name }}
+      register: volumes
       changed_when: false
+
+    - name: Work out the VM's volumes
+      ansible.builtin.set_fact:
+        vm_volumes: "{{ volumes.stdout_lines | map('trim') | select('match', '(vm|base)-' ~ vm_id ~ '-') | list }}"
 
     # The cloud-init drive (ide2) is on the same pool and moves with the disk; any other volume stops the move.
     - name: Require the VM's disk on the thin pool, and nothing else but its cloud-init drive
       ansible.builtin.assert:
         that:
-          - (disks.stdout | from_json) | map(attribute='volid') | select('equalto', disk_storage ~ ':' ~ disk_volume) | list | length == 1
-          - (disks.stdout | from_json) | map(attribute='volid') | reject('equalto', disk_storage ~ ':' ~ disk_volume) | reject('equalto', disk_storage ~ ':vm-' ~ vm_id ~ '-cloudinit') | list | length == 0
+          - vm_volumes | select('equalto', disk_volume) | list | length == 1
+          - vm_volumes | reject('equalto', disk_volume) | reject('equalto', 'vm-' ~ vm_id ~ '-cloudinit') | list | length == 0
         fail_msg: The VM must have its disk {{ disk_storage }}:{{ disk_volume }} on {{ disk_storage }}, and no other disk there but its cloud-init drive. Nothing was changed.
         quiet: true
 
@@ -242,17 +248,29 @@
         disk_virtual_bytes: "{{ (lv.stdout.split()[0] | float) | int }}"
         disk_used_bytes: "{{ ((lv.stdout.split()[0] | float) * (lv.stdout.split()[1] | float) / 100) | int }}"
 
-    - name: Read the free space of the thin pool on the target node
-      ansible.builtin.command: pvesh get /nodes/{{ to_node }}/storage/{{ disk_storage }}/status --output-format json
+    - name: Read where the disk storage keeps its thin pool
+      ansible.builtin.command: pvesh get /storage/{{ disk_storage }} --output-format json
+      register: disk_storage_config
+      changed_when: false
+
+    # lvs, not the storage's status: to answer that, Proxmox activates every enabled storage, which mounts shares.
+    - name: Read the thin pool on the target node
+      ansible.builtin.command: >-
+        ssh -o BatchMode=yes root@{{ to_node }} lvs --noheadings --units b --nosuffix -o lv_size,data_percent
+        {{ (disk_storage_config.stdout | from_json).vgname }}/{{ (disk_storage_config.stdout | from_json).thinpool }}
       register: target_pool
       changed_when: false
+
+    - name: Work out the free space of the thin pool on the target node
+      ansible.builtin.set_fact:
+        target_free_bytes: "{{ ((target_pool.stdout.split()[0] | float) * (100 - (target_pool.stdout.split()[1] | float)) / 100) | int }}"
 
     - name: Require room on the target pool for the used disk and the reserve
       ansible.builtin.assert:
         that:
-          - (target_pool.stdout | from_json).avail >= (disk_used_bytes | int) + (target_reserve_gib | int) * 1073741824
+          - target_free_bytes | int >= (disk_used_bytes | int) + (target_reserve_gib | int) * 1073741824
         fail_msg: >-
-          {{ to_node }}'s {{ disk_storage }} has {{ ((target_pool.stdout | from_json).avail / 1073741824) | int }} GiB free.
+          {{ to_node }}'s {{ disk_storage }} has {{ (target_free_bytes | int) // 1073741824 }} GiB free.
           The copy needs {{ (disk_used_bytes | int) // 1073741824 }} GiB and the reserve is {{ target_reserve_gib }} GiB.
           Nothing was changed.
         quiet: true
@@ -409,7 +427,7 @@
       when: move_mode == 'restart'
 
     - name: Require the shared CPU type after the restart (restart mode)
-      ansible.builtin.command: qm config {{ vm_id }}
+      ansible.builtin.command: qm config {{ vm_id }} --current 1
       register: vm_config_after
       changed_when: false
       failed_when: vm_config_after.stdout is not search('(?m)^cpu:[ ]x86-64-v3$')

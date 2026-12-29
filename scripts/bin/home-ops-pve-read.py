@@ -27,14 +27,19 @@ READS = {
     'cat': r'/sys/class/net/[A-Za-z0-9_.-]+/carrier',
     'date': r'\+%s',
     'findmnt': r'-n -o SOURCE --target /[A-Za-z0-9/_.-]+',
-    'lsblk': r'-J -o PATH,TYPE',
-    'lvs': r'--noheadings --units b --nosuffix -o lv_size,data_percent [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',
-    'pct': r'config [0-9]+',
+    # Without --tree, lsblk lists a partition beside its drive rather than under it.
+    'lsblk': r'-J --tree -o PATH,TYPE',
+    'lvs': r'--noheadings (--units b --nosuffix -o lv_size,data_percent [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+           r'|-o lv_name [A-Za-z0-9_.-]+)',
+    'pct': r'config [0-9]+ --current 1',
     'pvecm': r'status',
-    'pvesh': r'get /[A-Za-z0-9/_.-]+( --type vm)? --output-format json',
-    'pvesm': r'list [A-Za-z0-9_-]+ --vmid [0-9]+ --output-format json',
+    # Not a storage's status or content: Proxmox activates storages to answer those.
+    'pvesh': r'(--noproxy )?get /(cluster/resources( --type vm)?|storage(/[A-Za-z0-9_-]+)?'
+             r'|nodes/[a-z0-9-]+/(status|network)) --output-format json',
+    # Listing activates the storage, which for a Proxmox Backup Server only asks the server for its datastores.
+    'pvesm': r'list pbs-nas --vmid [0-9]+ --output-format json',
     'pvs': r'--reportformat json -o pv_name,vg_name',
-    'qm': r'config [0-9]+',
+    'qm': r'config [0-9]+ --current 1',
     'sha256sum': r'/[A-Za-z0-9/_.-]+/snippets/[A-Za-z0-9_.-]+',
     'smartctl': r'-j -i -H -A /dev/[a-z0-9]+',
 }
@@ -58,12 +63,23 @@ def read_command(words):
     if (pattern is None or not all(ARGUMENT.fullmatch(word) for word in arguments)
             or not re.fullmatch(pattern, ' '.join(arguments))):
         raise Refused('%s is not a read a job may run on a node' % ' '.join(words))
+    # Asked for another node's path, pvesh runs itself there over the cluster's root ssh, a login the job was not given.
+    if name == 'pvesh' and arguments[0] != '--noproxy':
+        words = [name, '--noproxy', *arguments]
     return ' '.join(shlex.quote(word) for word in words)
+
+
+def named_node(words):
+    """The node whose own API a pvesh read asks, if it asks one's."""
+    found = [re.match(r'/nodes/([^/]+)', word) for word in words] if words[:1] == ['pvesh'] else []
+    return next((match[1] for match in found if match), None)
 
 
 def run_on(node, words):
     """Runs one read on a node, with the key and the host key the job was handed."""
     command = read_command(words)
+    if named_node(words) not in (None, node):
+        raise Refused('%s asks another node than %s' % (' '.join(words), node))
     prefix = 'HOME_OPS_' + NODES[node]
     host = str(ipaddress.ip_address(os.environ[prefix + '_HOST']))
     identity, known_hosts, agent = (os.environ[name] for name in
@@ -78,6 +94,9 @@ def run_on(node, words):
 
 def forward(node, words):
     """Stands in for a command of a play: the node's answer, its errors and its status."""
+    # A play on pve-next asks pve-node-2's API too: the job asks that node itself.
+    if named_node(words) in NODES:
+        node = named_node(words)
     try:
         done = run_on(node, words)
     except Refused as refused:
@@ -127,7 +146,9 @@ def move_plan():
     """move-node.yml in its plan mode, with pve-next's commands run there and its hop to pve-node-2 made directly."""
     status = run_play('pve-next', ['date', 'lvs', 'pvecm', 'pvesh', 'pvesm', 'qm', 'sha256sum'], MOVE_PLAY,
                       {'move_mode': 'plan'})
-    print('PASS  the move can run' if status == 0 else 'FAIL  the move cannot run: see the task that failed')
+    print("PASS  the rehearsal's checks pass. Before the move: the Route line above says whether the restart is still "
+          'to come, and the move needs a backup under two hours old, which this job does not make or check'
+          if status == 0 else 'FAIL  the move cannot run: see the task that failed')
     return 1 if status else 0
 
 
@@ -154,7 +175,7 @@ def api(node, path, *options):
 
 def guest_config(node, guest):
     command = 'qm' if guest['type'] == 'qemu' else 'pct'
-    return answer(node, [command, 'config', str(guest['vmid'])]).splitlines()
+    return answer(node, [command, 'config', str(guest['vmid']), '--current', '1']).splitlines()
 
 
 def moved():
@@ -162,7 +183,7 @@ def moved():
     of each bridge it uses."""
     node, vm_id, vm_name = (play_setting(MOVE_PLAY, name) for name in ('to_node', 'vm_id', 'vm_name'))
     guests = [item for item in api(node, '/cluster/resources') if item.get('vmid') == int(vm_id)]
-    config = answer(node, ['qm', 'config', vm_id]).splitlines() if [g.get('node') for g in guests] == [node] else []
+    config = answer(node, ['qm', 'config', vm_id, '--current', '1']).splitlines() if [g.get('node') for g in guests] == [node] else []
     bridges = sorted({found for line in config for found in re.findall(r'bridge=([^,]+)', line)})
     ports = {one['iface']: one.get('bridge_ports', '').split()
              for one in api(node, f'/nodes/{node}/network') if one.get('type') == 'bridge'}
@@ -233,7 +254,7 @@ def storage_drives(node, storage, drive_of, volume_groups):
 def drive():
     """pve-node-2's drives, and which guests keep a disk on each."""
     node = 'pve-node-2'
-    tree = json.loads(answer(node, ['lsblk', '-J', '-o', 'PATH,TYPE']))['blockdevices']
+    tree = json.loads(answer(node, ['lsblk', '-J', '--tree', '-o', 'PATH,TYPE']))['blockdevices']
     drive_of = dict(walk(tree))
     disks = [device['path'] for device in tree
              if device['type'] == 'disk' and not re.match(r'/dev/(zd|rbd|nbd|zram)', device['path'])]

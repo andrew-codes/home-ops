@@ -48,13 +48,13 @@ This is how the running VM was created. The VM (guest ID `120144`) was created o
 
 ## Moving the VM to pve-node-2
 
-The move has one planned restart, then a live move. The restart gives the VM a CPU type both nodes have (`x86-64-v3`), because a live move needs the same CPU type on both sides. The live move keeps the VM running while its disk copies. Run each step from Andrew's MacBook Pro, in this order. The play is `src/provision/move-node.yml`, and each mode is an nx target:
+The move has one planned restart, then a live move. The restart gives the VM a CPU type both nodes have (`x86-64-v3`), because a live move needs the same CPU type on both sides. The live move keeps the VM running while its disk copies. The steps run in this order. The play is `src/provision/move-node.yml`, and each mode is an nx target:
 
-One sitting should need one 1Password approval: run all of a sitting's steps from one terminal session, after one signing request first, so its vault reads share that approval. This is not proven yet; the first run settles it.
+A crew runs the checks, as read jobs on firstmate approved from a phone ([the move's reads](../../scripts/bin/home-ops-jobs.md#the-k8s-main-moves-reads)): `unifi:storage-verify` for step 0, `k8s-main:move-plan` for step 1, `k8s-main:moved` and `k8s-main:node-ready` after step 4, and `k8s-main:iscsi-throughput` and `k8s-main:iscsi-verify` for step 6. Steps 2 to 5 change the VM: only Andrew runs them, from Andrew's MacBook Pro, with the commands below. The commands of the checks are for a session Andrew runs there too.
+
+In a sitting at the MacBook Pro, one 1Password approval should be enough: run all of a sitting's steps from one terminal session, after one signing request first, so its vault reads share that approval. This is not proven yet; the first run settles it.
 
 0. Storage link check, the first live step, before any change: `OP_VAULT=home-ops yarn nx run unifi:storage-verify`. It reads the link state and the speed of the three storage ports and writes nothing, and it changes no switch port: switch port 16 stays on `Storage access`. Stop the whole move when a port is down or under 1000 Mbit/s, because the storage path then cannot carry the iSCSI volumes at the speed the plan assumes. The copy during the move uses the management path, so this check does not measure it; the copy time is the 900 Mbit/s figure below.
-
-The checks around these steps also run from a phone, as read jobs on firstmate ([the move's reads](../../scripts/bin/home-ops-jobs.md#the-k8s-main-moves-reads)): `k8s-main:move-plan` for step 1, `k8s-main:moved` and `k8s-main:node-ready` after step 4, and `k8s-main:iscsi-throughput` and `k8s-main:iscsi-verify` for step 6. Steps 2 to 5 change the VM, and only Andrew runs them.
 
 1. `OP_VAULT=home-ops yarn nx run resource-k8s:move-node/plan`: changes nothing. It checks the cluster quorum, both nodes, that both nodes run the CPU type x86-64-v3, the VM's name and disk, that the VM's bridges (`vmbr0`, `vmbr1`) exist on `pve-node-2` with one port each and that each port has link, that the thin pool has room for the used disk plus 50 GiB, that the cloud-init snippet on `pve-node-2` is the same as on `pve-next`, and that the newest backup is recent. It prints the used size, the route (online once the CPU type is shared, otherwise after the restart), and the copy time of the offline route at 107 MiB/s.
 2. `... resource-k8s:move-node/backup`: takes a protected backup to `pbs-nas` and reads its settings back. The move refuses without one under two hours old.

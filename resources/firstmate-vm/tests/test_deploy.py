@@ -971,6 +971,9 @@ class ConsistencyTests(unittest.TestCase):
         self.assertIn(f"memory_mib: {memory}", prepare)
         self.assertIn(f"balloon_mib: {balloon}", prepare)
         self.assertIn(f"disk_gib: {disk}", prepare)
+        # HOO-1145: the firstmate:memory-guard job reads these from the playbook, provision from vm.ts.
+        self.assertIn(f"host_reserve_mib: {vm_constant('hostReserveMiB')}", prepare)
+        self.assertIn(f"pve_node: {vm_constant('nodeName')}", prepare)
         self.assertEqual((memory, balloon), ("49152", "24576"))
 
     def test_verify_expects_the_size_terraform_creates(self):

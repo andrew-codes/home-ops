@@ -8,24 +8,21 @@ import { nodeHostname, vmIdFromIp, vmNode, vmTemplateId } from "./node"
 const provisionDir = path.join(__dirname, "..", "src", "provision")
 
 /**
- * Everything Terraform and the provision playbooks need to describe the k8s-main VM,
- * read from configuration. Shared by `provision`, `vm-plan` and `vm-apply`, so the three
- * describe the same VM.
+ * Everything Terraform needs to describe the k8s-main VM, read from configuration. Shared by
+ * `provision`, `vm-plan`, `vm-apply` and `vm-plan/no-change`, so they describe the same VM.
  *
  * The key lists are validated only where they can be installed (`installKeys`, the
  * default). `vm-plan` and `vm-apply` change the NIC alone and Terraform ignores
  * `sshkeys` on the existing VM, so a malformed key must not stop them before their
  * guard runs; they get the fields as written.
  */
-const vmSettings = async (
+const terraformSettings = async (
   configurationApi: ConfigurationApi<Configuration>,
   { installKeys = true }: { installKeys?: boolean } = {},
 ) => {
   const ip = await requireConfig(configurationApi, "k8s/ip")
   const gateway = await requireConfig(configurationApi, "unifi/ip")
   const pveHost = await requireConfig(configurationApi, "proxmox/host/pve")
-  const pveNextHost = await requireConfig(configurationApi, "pve-next/host")
-  const vmNodeHost = await requireConfig(configurationApi, `${vmNode}/host`)
   const pmUsername = await requireConfig(configurationApi, "proxmox/username")
   const pmPassword = await requireConfig(configurationApi, "proxmox/password")
   const proxmoxSshKey = await requireConfig(
@@ -46,9 +43,6 @@ const vmSettings = async (
   const nameserver = await requireConfig(configurationApi, "proxmox/nameserver")
   return {
     ip,
-    pveNextHost,
-    vmNode,
-    vmNodeHost,
     sshPublicKeys,
     sourceTemplateId: vmTemplateId,
     terraformVars: {
@@ -67,6 +61,17 @@ const vmSettings = async (
   }
 }
 
+/** The Terraform settings, and where the provision playbooks sign in. */
+const vmSettings = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  options: { installKeys?: boolean } = {},
+) => {
+  const settings = await terraformSettings(configurationApi, options)
+  const pveNextHost = await requireConfig(configurationApi, "pve-next/host")
+  const vmNodeHost = await requireConfig(configurationApi, `${vmNode}/host`)
+  return { ...settings, pveNextHost, vmNode, vmNodeHost }
+}
+
 /** The ID Terraform's state holds for the VM. */
 const vmGuestId = ({
   targetNode,
@@ -76,4 +81,4 @@ const vmGuestId = ({
   vmId: string
 }): string => `${targetNode}/qemu/${vmId}`
 
-export { provisionDir, vmGuestId, vmSettings }
+export { provisionDir, terraformSettings, vmGuestId, vmSettings }

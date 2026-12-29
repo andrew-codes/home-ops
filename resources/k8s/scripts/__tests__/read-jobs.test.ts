@@ -1,7 +1,7 @@
 import { runPlaybook } from "@ha/ansible"
 import * as terraform from "@ha/terraform"
 import type { TerraformPlan } from "@ha/terraform"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import iscsiThroughput from "../iscsi-throughput"
@@ -33,15 +33,12 @@ const values: Record<string, string> = {
 const configurationApi = { get: async (name: string) => values[name] } as any
 
 const VM = "proxmox_vm_qemu.k8s-main-node"
-type Change = NonNullable<TerraformPlan["resource_changes"]>[number]
-const change = (
-  actions: string[],
-  address = VM,
-  after: Record<string, unknown> = { memory: 24576 },
-): Change => ({
-  address,
-  change: { actions, before: { memory: 24576 }, after },
-})
+// What `terraform show -json` of Terraform 1.15.3 printed for one plan of each kind of change,
+// made with its built-in terraform_data resource and given the VM's address. Only the fields the
+// check reads are kept.
+const plans: Record<string, TerraformPlan> = JSON.parse(
+  readFileSync(path.join(__dirname, "fixtures/terraform-plans.json"), "utf8"),
+)
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -63,63 +60,57 @@ beforeEach(() => {
 // Intent: HOO-1145, "vm-plan's job must fail unless the plan shows no change; a PASS line is not
 // enough."
 describe("plannedChanges", () => {
-  // Rule: it is empty exactly when the plan holds the VM and every resource is left or only read.
-  it("is empty only for a plan that changes nothing, whatever else the plan holds", () => {
-    // Park and Miller's generator, so every run tries the same plans.
-    let seed = 1145
-    const next = (count: number) => (seed = (seed * 48271) % 2147483647) % count
-    const pick = <T>(from: T[]): T => from[next(from.length)]
-    // Every action list `terraform show -json` documents, the no-change ones weighted up.
-    const actions = [
-      ["no-op"],
-      ["no-op"],
-      ["no-op"],
-      ["read"],
-      ["update"],
-      ["create"],
-      ["delete"],
-      ["delete", "create"],
-      ["create", "delete"],
-      ["forget"],
-    ]
-    let empty = 0
-    for (let tried = 0; tried < 3000; tried++) {
-      const changes = Array.from({ length: next(4) }, () =>
-        change(
-          pick(actions),
-          pick([VM, VM, "data.proxmox_virtual_environment.x"]),
-          pick<Record<string, unknown>>([
-            { memory: 24576 },
-            { memory: 32768 },
-            // The one difference `vm-plan` lets pass.
-            { memory: 24576, automatic_reboot: false },
-          ]),
+  // Rule: it is empty only when Terraform says the plan changes nothing and the VM is in it.
+  // Every case: each kind of plan, with and without the VM, with and without the verdict.
+  const kinds = [
+    "unchanged",
+    "updated",
+    "replaced",
+    "deleted",
+    "created",
+    "forgotten",
+    "moved",
+    "imported",
+    "output-only",
+  ]
+  const cases = kinds.flatMap((kind) =>
+    [true, false].flatMap((hasVm) =>
+      [true, false].map((hasVerdict) => ({ kind, hasVm, hasVerdict })),
+    ),
+  )
+
+  it.each(cases)(
+    "judges a plan: $kind, VM in it $hasVm, verdict in it $hasVerdict",
+    ({ kind, hasVm, hasVerdict }) => {
+      const { applyable, resource_changes = [], ...rest } = plans[kind]
+      const planned = plannedChanges({
+        ...rest,
+        ...(hasVerdict && { applyable }),
+        resource_changes: resource_changes.map((one) =>
+          hasVm || one.address !== VM
+            ? one
+            : { ...one, address: "proxmox_vm_qemu.other" },
         ),
-      )
-      const changesNothing =
-        changes.some(({ address }) => address === VM) &&
-        changes.every(
-          ({
-            change: {
-              actions: [first, ...rest],
-            },
-          }) =>
-            Boolean(
-              rest.length === 0 && (first === "no-op" || first === "read"),
-            ),
-        )
-      const planned = plannedChanges({ resource_changes: changes })
-      expect({ changes, empty: planned.length === 0 }).toEqual({
-        changes,
-        empty: changesNothing,
       })
-      if (changesNothing) empty++
-    }
-    expect(empty).toBeGreaterThan(300)
+      expect(planned.length === 0).toBe(
+        kind === "unchanged" && hasVm && hasVerdict,
+      )
+    },
+  )
+
+  it.each([
+    ["moved", `${VM}: no-op, moved from proxmox_vm_qemu.k8s-main ()`],
+    ["imported", "terraform_data.more: no-op, imported ()"],
+    ["output-only", "output id: update"],
+    ["updated", `${VM}: update (input, output)`],
+  ])("names what a %s plan changes, and no value", (kind, line) => {
+    expect(plannedChanges(plans[kind])).toEqual([line])
   })
 
   it("is not empty for a plan with no resources at all", () => {
-    expect(plannedChanges({})).toEqual([`${VM} is not in the plan.`])
+    expect(plannedChanges({ applyable: false })).toEqual([
+      `${VM} is not in the plan.`,
+    ])
   })
 })
 
@@ -130,23 +121,32 @@ describe("vm-plan/no-change", () => {
     let savedIn: string | undefined
     ;(terraform.plan as jest.Mock).mockImplementation(async () => {
       savedIn = process.env.TMPDIR
-      return { resource_changes: [change(["no-op"])] }
+      return plans.unchanged
     })
     await vmPlanNoChange(configurationApi)
     process.env.TMPDIR = before
     expect(savedIn).toBe(path.resolve(__dirname, "../../.terraform"))
   })
 
-  it("passes on a plan that changes nothing", async () => {
-    ;(terraform.plan as jest.Mock).mockResolvedValue({
-      resource_changes: [change(["no-op"])],
-    })
-    await expect(vmPlanNoChange(configurationApi)).resolves.toBeUndefined()
+  it("passes on a plan that changes nothing, reading no SSH host", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValue(plans.unchanged)
+    const read: string[] = []
+    await expect(
+      vmPlanNoChange({
+        get: async (name: string) => {
+          read.push(name)
+          return values[name]
+        },
+      } as any),
+    ).resolves.toBeUndefined()
+    expect(read).not.toContain("pve-next/host")
+    expect(read).not.toContain("pve-node-2/host")
   })
 
   // `vm-plan` itself passes this plan.
   it("fails on the plan that only adds the storage NIC", async () => {
     ;(terraform.plan as jest.Mock).mockResolvedValue({
+      applyable: true,
       resource_changes: [
         {
           address: VM,
@@ -163,6 +163,13 @@ describe("vm-plan/no-change", () => {
         },
       ],
     })
+    await expect(vmPlanNoChange(configurationApi)).rejects.toThrow(
+      "The plan is not empty. Nothing was changed.",
+    )
+  })
+
+  it("fails on a plan that only moves a resource", async () => {
+    ;(terraform.plan as jest.Mock).mockResolvedValue(plans.moved)
     await expect(vmPlanNoChange(configurationApi)).rejects.toThrow(
       "The plan is not empty. Nothing was changed.",
     )
