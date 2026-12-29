@@ -181,7 +181,7 @@ def _sign_in_code(text):
             or bool(re.search(r"(?<![\w-])\d{3}-\d{2}-\d{3}(?![\w-])|otpauth://|otpauth-migration://", text, re.I)))
 
 
-def _emails(text):
+def personal_emails(text):
     for match in re.finditer(r"[\w.+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![\w-])", text):
         domain = match.group(1).lower()
         if re.search(r"(?:^|\.)(?:example\.(?:com|org|net)|example|test|invalid)$", domain):
@@ -189,13 +189,30 @@ def _emails(text):
         # An SSH remote, not somebody's mailbox.
         if match.group(0).lower().startswith("git@"):
             continue
-        return True
-    return False
+        yield match.group(0)
+
+
+def _emails(text):
+    return next(personal_emails(text), None) is not None
 
 
 def _pattern(expression, flags=0):
     compiled = re.compile(expression, flags)
     return lambda text: bool(compiled.search(text))
+
+
+PHONE = (
+    r"(?<![\w./-])(?:\+?1[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}(?![\w-]|\.\d)"
+    r"|(?<![\w.-])\+[2-9]\d{0,2}(?:[ .-]?\d{2,5}){2,4}(?![\w-]|\.\d)|(?<![\w.+-])\+1\d{10}(?!\d)")
+STREETS = (
+    (
+    r"(?<![\w.-])\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?(?:(?!Google\b|Hard\b|Flash\b)[A-Z][A-Za-z'.-]+[ \t]+){1,3}"
+    r"(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Lane|Ln|Court|Ct|Boulevard|Blvd|Place|Pl|Circle|Cir|Terrace|Trail"
+    r"|Parkway|Pkwy|Way|Highway|Hwy)\b"),
+    (
+    r"\b[A-Z][a-z]+,\s*(?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT"
+    r"|V[AT]|W[AIVY])\s+\d{5}(?:-\d{4})?\b|\b[Pp]\.?\s?[Oo]\.?\s+Box\s+\d+"),
+)
 
 
 DETECTORS = [
@@ -224,16 +241,8 @@ DETECTORS = [
     ("link with a password", _pattern(r"hooks\.slack\.com/services/\w|discord(?:app)?\.com/api/webhooks/\d|\bWIFI:[TSPH]:", re.I)),
     ("sign-in code", _sign_in_code),
     ("email", _emails),
-    ("phone number", _pattern(
-        r"(?<![\w./-])(?:\+?1[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}(?![\w-]|\.\d)"
-        r"|(?<![\w.-])\+[2-9]\d{0,2}(?:[ .-]?\d{2,5}){2,4}(?![\w-]|\.\d)|(?<![\w.+-])\+1\d{10}(?!\d)")),
-    ("street address", _pattern(
-        r"(?<![\w.-])\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?(?:(?!Google\b|Hard\b|Flash\b)[A-Z][A-Za-z'.-]+[ \t]+){1,3}"
-        r"(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Lane|Ln|Court|Ct|Boulevard|Blvd|Place|Pl|Circle|Cir|Terrace|Trail"
-        r"|Parkway|Pkwy|Way|Highway|Hwy)\b")),
-    ("street address", _pattern(
-        r"\b[A-Z][a-z]+,\s*(?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT"
-        r"|V[AT]|W[AIVY])\s+\d{5}(?:-\d{4})?\b|\b[Pp]\.?\s?[Oo]\.?\s+Box\s+\d+")),
+    ("phone number", _pattern(PHONE)),
+    *[("street address", _pattern(street)) for street in STREETS],
 ]
 
 
@@ -257,6 +266,7 @@ class Rules:
         if not words:
             raise Unchecked("the private word list holds no word")
         self.allowed = [re.compile(re.escape(a), re.I) for a in sorted(allowed, key=len, reverse=True) if a]
+        self.listed = words
         self.words = [self._word(w) for w in words]
 
     @staticmethod

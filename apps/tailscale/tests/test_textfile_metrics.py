@@ -116,7 +116,7 @@ class JournalMetrics(unittest.TestCase):
                 "peerapi: handleDNS fwd error: waiting for response or error from [10.2.0.130:53]: context canceled",
                 "peerapi: handleDNS fwd error: waiting for response or error from [10.2.0.130:53]: context canceled",
                 "magicsock: derp-16 does not know about peer [SphnB], removing route",
-                "magicsock: disco: node [SphnB] now using 69.109.99.203:4531",
+                "magicsock: disco: node [SphnB] now using 203.0.113.203:4531",
                 "dns: resolver: forward: forwarder.send(\"10.2.0.130:53\"): successfully retried via TCP",
             ]
         )
