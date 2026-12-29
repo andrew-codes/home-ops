@@ -1,0 +1,201 @@
+# Nightly export of the license service's Cloudflare D1 database to its own NFS
+# share, which a TrueNAS Backblaze cloud sync task uploads. See README.md.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: license-db-backup
+  namespace: default
+spec:
+  # UTC, the controller manager's time zone: 3 AM or 4 AM at home. An export
+  # blocks other requests to the database while it runs, and the cloud sync of
+  # the share starts at 06:00 at home.
+  schedule: "0 8 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # No retry, so a failing export never blocks the database over and over.
+      # The stale alert reports the missed night.
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app: license-db-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: d1-export
+              # node:sqlite restores the export, so the job needs no packages.
+              image: node:26.15.1-alpine
+              command: ["node", "/scripts/backup.mjs"]
+              env:
+                # The same database as control4-drivers' wrangler config.
+                - name: CLOUDFLARE_ACCOUNT_ID
+                  value: df26713ab4b3b3517a9b13f01440bc68
+                - name: D1_DATABASE_ID
+                  value: 073429a7-b041-4368-b8a6-3d205c13e454
+                # D1 Edit only, which Cloudflare requires for an export.
+                - name: CLOUDFLARE_API_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: license-db-backup
+                      key: api-token
+                - name: BACKUP_DIR
+                  value: /backups
+                # Only the public half. The private key stays in 1Password.
+                - name: PUBLIC_KEY_FILE
+                  value: /scripts/public.pem
+                - name: RETENTION_COUNT
+                  value: "30"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: backups
+                  mountPath: /backups
+                # Where the export waits until it has been checked, off the share.
+                - name: staging
+                  mountPath: /tmp
+          volumes:
+            - name: scripts
+              configMap:
+                name: license-db-backup
+            # In memory, so the export never lands unencrypted on the node's disk.
+            - name: staging
+              emptyDir:
+                medium: Memory
+                sizeLimit: 128Mi
+            - name: backups
+              nfs:
+                server: 10.5.90.74
+                path: /mnt/tank/backups/license-db
+---
+# Reads the newest copy on the share and fails unless it is there, taken by the
+# last nightly run and matches its checksums, so a copy removed or damaged after
+# its run is noticed.
+# It holds no token and no key, and mounts the share read-only.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: license-db-backup-check
+  namespace: default
+spec:
+  schedule: "30 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app: license-db-backup-check
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: check-copy
+              image: node:26.15.1-alpine
+              command: ["node", "/scripts/backup.mjs", "check"]
+              env:
+                - name: BACKUP_DIR
+                  value: /backups
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: backups
+                  mountPath: /backups
+                  readOnly: true
+          volumes:
+            - name: scripts
+              configMap:
+                name: license-db-backup
+            - name: backups
+              nfs:
+                server: 10.5.90.74
+                path: /mnt/tank/backups/license-db
+                readOnly: true
+---
+# Lists the copies in Backblaze and fails unless the last nightly one is there,
+# which neither the share nor the cloud sync's own status shows. Its key can
+# only read, in the copies' folder of the bucket. It mounts no share.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: license-db-backup-offsite-check
+  namespace: default
+spec:
+  schedule: "45 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app: license-db-backup-offsite-check
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: check-offsite-copy
+              image: node:26.15.1-alpine
+              command: ["node", "/scripts/backup.mjs", "offsite"]
+              env:
+                - name: B2_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: license-db-backup-offsite
+                      key: key-id
+                - name: B2_APPLICATION_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: license-db-backup-offsite
+                      key: application-key
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 64Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+          volumes:
+            - name: scripts
+              configMap:
+                name: license-db-backup
