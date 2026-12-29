@@ -1,4 +1,5 @@
-"""The rehearsal of scripts/bin/set-up-firstmate-keys: what it is meant to do, run against stand-ins.
+"""The rehearsals of scripts/bin/set-up-firstmate-keys and scripts/bin/save-host-key: what each is meant to do, run
+against stand-ins.
 
 One container per machine, on a network with no route off it. `mac` is Andrew's computer; `firstmate`
 holds the one address the installed keys may be used from.
@@ -956,10 +957,99 @@ def options():
            ran.returncode == 0 and ran.stdout.count('SUCCESS') == 3, ran.stdout + ran.stderr)
 
 
+def new_host_key(host):
+    """What a rebuild leaves: another host key. Returns it."""
+    sh(host, "kill \"$(cat /run/sshd.pid)\"; rm /etc/ssh/ssh_host_ed25519_key*; "
+             "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key; "
+             "[ ! -d /programdata/ssh ] || cp /etc/ssh/ssh_host_ed25519_key.pub /programdata/ssh/; "
+             'sleep 1; /usr/sbin/sshd')
+    return public_key(host, HOST_KEY)
+
+
+SAVE = ['docker', 'exec', '-i', '-e', 'HOME=/root', '-e', 'OP_SERVICE_ACCOUNT_TOKEN=a-job-token',
+        '-e', 'PATH=/stand-ins/bin:/usr/local/bin:/usr/bin:/bin']
+
+
+def save(*words, typed=''):
+    done = subprocess.run([*SAVE, name('mac'), '/repo/scripts/bin/save-host-key', *words], input=typed,
+                          capture_output=True, text=True)
+    output = done.stdout + done.stderr
+    print(output)
+    return done.returncode, output
+
+
+def rehearse_saving():
+    guests = prepare()
+    place_guests(guests)
+    old = {host: public_key(host, HOST_KEY) for host in ('k8s-main', 'gaming-pc')}
+    stored = json.loads(read('mac', '/tmp/vault.json'))
+    stored['home-ops'].append({'id': 'seedkey', 'title': 'k8s-main-firstmate-ssh', 'category': 'SSH_KEY', 'fields': [
+        {'id': 'host-key', 'label': 'host-key', 'type': 'STRING', 'value': old['k8s-main']}]})
+    write('mac', '/tmp/vault.json', json.dumps(stored))
+
+    print('\n=== a guest was rebuilt ===')
+    before = vault()
+    code, output = save('k8s-main')
+    expect('a guest that was not rebuilt changes nothing', code == 0 and 'already holds' in output and vault() == before, output)
+    new = new_host_key('k8s-main')
+    code, output = save('k8s-main')
+    expect("a rebuilt guest's key is read through its node and saved without a question",
+           code == 0 and new != old['k8s-main'] and field('k8s', 'ssh-host-key') == new and 'Type yes' not in output, output)
+    expect('the copy beside the SSH key is left as it was, and named as old',
+           field('k8s-main-firstmate-ssh', 'host-key') == old['k8s-main'] and 'still holds the old key' in output, output)
+
+    print('\n=== a guest still starts ===')
+    guests['pve-next']['30000']['status'] = 'stopped'
+    place_guests(guests)
+    waiting = subprocess.Popen([*SAVE, name('mac'), '/repo/scripts/bin/save-host-key', 'windows-dev', '--wait', '120'],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    said = waiting.stdout.readline()
+    guests['pve-next']['30000']['status'] = 'running'
+    place_guests(guests)
+    said += waiting.communicate(timeout=120)[0]
+    print(said)
+    expect('the command waits for it', waiting.returncode == 0 and 'Waiting up to 120 seconds' in said
+           and field('windows-dev', 'ssh-host-key') == public_key('windows-dev', HOST_KEY), said)
+
+    print('\n=== Pi-hole 2 was rebuilt ===')
+    new, before = rebuild_pihole(), vault()
+    code, output = save('pihole2')
+    expect("a key the container's own files do not hold is not saved", code == 1 and 'NOT SAVED' in output and vault() == before, output)
+    container_holds(new)
+    code, output = save('pihole2')
+    expect("the container's own key is saved", code == 0 and field('pihole2', 'ssh-host-key') == new, output)
+
+    print('\n=== a machine nothing else vouches for ===')
+    new, before = new_host_key('gaming-pc'), vault()
+    sh('mac', 'rm /tmp/tools.log')
+    prints = [read_command('mac', f"echo '{key}' | /usr/bin/ssh-keygen -lf -").split()[1] for key in (new,)]
+    for typed, what in (('no\n', 'a no'), ('', 'no terminal to answer at'), ('\n', 'an empty answer')):
+        code, output = save('gaming-pc', typed=typed)
+        expect(f'its key is shown, and {what} saves nothing',
+               code == 1 and prints[0] in output and 'ssh-keygen -lf %ProgramData%' in output and vault() == before, output)
+    asked = [line for line in read('mac', '/tmp/tools.log').splitlines()
+             if line.startswith('ssh ') and ' -G ' not in f'{line} ' and f" {address['gaming-pc']} exit" in line]
+    expect('nothing is offered to it', len(asked) == 3 and all('PubkeyAuthentication=no' in line for line in asked), asked)
+    code, output = save('gaming-pc', typed='yes\n')
+    expect('a yes saves it', code == 0 and field('gaming-pc', 'ssh-host-key') == new, output)
+
+    print('\n=== a Proxmox node was rebuilt ===')
+    new, before = new_host_key('pve-next'), vault()
+    code, output = save('k8s-main')
+    expect('a node with another key than its saved one is not asked for the key of its guest',
+           code == 1 and 'did not present the host key saved for it' in output and vault() == before, output)
+    code, output = save('pve-next', typed='yes\n')
+    expect("the node's key is saved once it was compared", code == 0 and field('pve-next', 'ssh-host-key') == new, output)
+    code, output = save('k8s-main')
+    expect('its guests can be read again', code == 0 and 'already holds' in output, output)
+    expect('1Password is asked without the job token', '"token": true' not in read('mac', '/tmp/op.log'))
+
+
 started = time.monotonic()
-rehearse()
+WHAT = sys.argv[3]
+{'set-up-firstmate-keys': rehearse, 'save-host-key': rehearse_saving}[WHAT]()
 print(f'\nrehearsal took {(time.monotonic() - started) / 60:.1f} minutes')
 if failures:
     print('failed: ' + '; '.join(failures))
     sys.exit(1)
-print('set-up-firstmate-keys: all checks passed')
+print(f'{WHAT}: all checks passed')

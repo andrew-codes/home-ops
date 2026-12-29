@@ -32,6 +32,8 @@ import time
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parent.parent
 VAULT = 'home-ops'
+# Where every deploy reads the host key of each machine.
+PLACES = json.loads((REPOSITORY / 'packages/ssh-public-keys/machines.json').read_text())
 MARKER = 'home-ops-firstmate:'
 # The one command the Windows CI probe's key runs on k8s-main, and where its file goes.
 STORAGE_AGENT = '/usr/local/lib/storage-check/agent.py'
@@ -680,7 +682,7 @@ class Setup:
         return self.ssh.connect('root', address, self.host_key_of(node, address))
 
     def host_key_of(self, node, address):
-        saved = key_data(self.vault.get(f'{node}/ssh-host-key'))
+        saved = self.deployed_host_key(node)
         if saved:
             return saved
         return self.only_known_key(address, 'root', 'unix')
@@ -720,7 +722,7 @@ class Setup:
             self.say('OK', 'firstmate-vm/ssh-host-key', 'already saved')
         else:
             raise Failed('firstmate-vm/ssh-host-key holds another key than firstmate has now, so nothing was changed; '
-                         'if firstmate was rebuilt, delete that field and run again')
+                         'if firstmate was rebuilt, run scripts/bin/save-host-key firstmate-vm')
 
     def read_container_key(self, name):
         """The host key in a TrueNAS container's own files, over the sign-in to TrueNAS and its own saved key."""
@@ -728,7 +730,8 @@ class Setup:
         if not login or not address:
             raise Failed('the vault has no truenas/username or truenas/ip')
         address = str(ipaddress.ip_address(address))
-        saved = key_data((self.vault.fields('truenas-firstmate-ssh') or {}).get('host-key'))
+        saved = self.deployed_host_key('truenas') or key_data(
+            (self.vault.fields('truenas-firstmate-ssh') or {}).get('host-key'))
         try:
             route = self.ssh.connect(login, address, saved or self.only_known_key(address, login, 'unix'))
         except Skip as error:
@@ -756,6 +759,10 @@ class Setup:
                          'was changed') from None
         return own
 
+    def deployed_host_key(self, name):
+        """The host key in the ordinary item, which scripts/bin/save-host-key replaces after a rebuild, or None."""
+        return key_data(self.vault.get(PLACES[name]['hostKey'])) if name in PLACES else None
+
     def saved_host_key(self, machine, field):
         """The host key the vault holds for a machine, or None.
 
@@ -763,7 +770,7 @@ class Setup:
         machine's ordinary item and not beside its key.
         """
         if 'container' in machine.entry:
-            return key_data(self.vault.get(f'{machine.name}/ssh-host-key'))
+            return self.deployed_host_key(machine.name)
         return key_data((self.vault.fields(machine.item) or {}).get(field))
 
     # Vault writes.
@@ -786,7 +793,9 @@ class Setup:
                 elif machine.route != 'ssh':
                     found = machine.read_host_key()
                 else:
-                    found = saved or self.only_known_key(target['address'], machine.login, machine.system)
+                    # The one deploys use may be newer: the copy beside the key is then named below as old.
+                    found = (self.deployed_host_key(machine.name) or saved
+                             or self.only_known_key(target['address'], machine.login, machine.system))
             except (Skip, Failed) as error:
                 if contained:
                     self.distrusted[machine.name] = (str(error) if isinstance(error, Skip)
@@ -1201,16 +1210,24 @@ def remove_crew_key(setup):
     setup.say('OK', 'crew signing key', 'removed from this computer; your own commit signing is untouched')
 
 
+def use_own_session():
+    """Use Andrew's own 1Password session, never the service token of a job."""
+    for name in [name for name in os.environ if name.startswith(('OP_SERVICE_ACCOUNT', 'OP_CONNECT'))]:
+        del os.environ[name]
+
+
+def programs(*names):
+    """The 1Password program, with those of it and the names that this computer lacks."""
+    program = shutil.which('op') or '/opt/homebrew/bin/op'
+    missing = [name for name in names if not shutil.which(name)]
+    return program, missing + ([] if os.access(program, os.X_OK) else ['op'])
+
+
 def main():
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     started = time.monotonic()
-    # Andrew's own session is used, never the service token of a job.
-    for name in [name for name in os.environ if name.startswith(('OP_SERVICE_ACCOUNT', 'OP_CONNECT'))]:
-        del os.environ[name]
-    program = shutil.which('op') or '/opt/homebrew/bin/op'
-    missing = [name for name in ('ssh', 'ssh-keygen', 'ssh-add', 'node', 'yarn') if not shutil.which(name)]
-    if not os.access(program, os.X_OK):
-        missing.append('op')
+    use_own_session()
+    program, missing = programs('ssh', 'ssh-keygen', 'ssh-add', 'node', 'yarn')
     if missing:
         print(f'This computer lacks {", ".join(missing)}. Nothing was changed.')
         return 1

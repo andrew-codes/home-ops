@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""scripts/bin/save-host-key against its own code, over every machine and every state of the vault.
+
+It may save a key only when the host that holds the machine vouched for it, or a person said the machine's own
+screen shows it. The rehearsal beside this file runs the same command against real sshd servers.
+"""
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import itertools
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader('save_host_key', str(ROOT / 'scripts/bin/save-host-key'))
+command = importlib.util.module_from_spec(importlib.util.spec_from_loader('save_host_key', loader))
+loader.exec_module(command)
+set_up = command.set_up
+
+PLACES = json.loads((ROOT / 'packages/ssh-public-keys/machines.json').read_text())
+OLD, NEW = (f'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{word:A<43}' for word in ('Old', 'New'))
+VALUES = {'pihole/ip': '10.0.0.11', 'pihole2/ip': '10.0.0.12', 'k8s/ip': '10.0.0.13', 'tailscale/ip': '10.0.0.14',
+          'windows-dev/ip': '10.0.0.15', 'windows-dev/username': 'dev', 'firstmate-vm/ip': '10.0.0.16',
+          'truenas/username': 'admin', 'gaming-pc/username': 'gamer', 'gaming-pc/user': 'Gamer', 'pbs/username': 'root'}
+GUESTS = {'pihole', 'pihole2', 'k8s-main', 'tailscale', 'windows-dev', 'firstmate-vm'}
+
+
+def split(name):
+    title, _, field = name.rpartition('/')
+    return title, field
+
+
+def vault_with(values):
+    """The command's own Vault over these values. The program is stood in for: it edits no SSH Key item, as the real
+    one does not."""
+    items, writes = {}, []
+    for name, value in values.items():
+        title, field = split(name)
+        items.setdefault(title, {})[field] = value
+
+    def op(*words, data=None):
+        if words[1] == 'list':
+            return json.dumps([{'id': title, 'title': title} for title in items]).encode()
+        if words[1] == 'get':
+            return json.dumps({'fields': [{'label': name, 'value': value} for name, value in items[words[2]].items()]}
+                              ).encode()
+        if words[1] == 'create':
+            note = json.loads(data)
+            written = {field['label']: field['value'] for field in note['fields']}
+            title = note['title']
+            assert title not in items, f'a second item titled {title}'
+        else:
+            title = words[2]
+            if title.endswith('-ssh'):
+                raise set_up.Failed('SSH Key item editing in the CLI is not yet supported.')
+            written = {name: value for name, _, value in (word.partition('[text]=') for word in words) if _}
+        items.setdefault(title, {}).update(written)
+        writes.extend((f'{title}/{name}', value) for name, value in written.items())
+        return b'{}'
+
+    vault = set_up.Vault('op')
+    vault.op = op
+    return vault, writes
+
+
+class Saving(unittest.TestCase):
+    def run_command(self, name, own, copy, answers=NEW, typed=None):
+        """One run as (writes, output, whether it ended well). `answers` is the key read, or None for no answer."""
+        place = PLACES[name]
+        values = {**VALUES, **{split_place['address']: VALUES.get(split_place['address'], '10.0.0.9')
+                               for split_place in PLACES.values()}}
+        values.update({place['hostKey']: own} if own else {})
+        values.update({place['jobHostKey']: copy} if copy else {})
+        vault, writes = vault_with(values)
+
+        def read(*_):
+            if answers is None:
+                raise set_up.Skip('it is off')
+            return answers
+
+        asked = []
+
+        def type_in(prompt):
+            asked.append(prompt)
+            if typed is None:
+                raise EOFError
+            return typed
+
+        output = io.StringIO()
+        with mock.patch.multiple(set_up.Setup, node_route=lambda *_: ([], None), container_host_key=read), \
+                mock.patch.object(set_up.Machine, 'read_host_key', read), \
+                mock.patch.object(command, 'presented', read), mock.patch('builtins.input', type_in), \
+                contextlib.redirect_stdout(output):
+            try:
+                command.update(set_up.Setup(vault, None), name, 0)
+                ended = True
+            except (set_up.Failed, set_up.Skip):
+                ended = False
+        return writes, output.getvalue(), ended, bool(asked)
+
+    # HOO-1363: "The rebuild saves it, and the next deploy goes on" for a machine another host vouches for, and the
+    # other machines' keys compared on their own screens. Bounded over every machine, no, an old and the new key in
+    # each of its two places, a key read or no answer, and every answer of the person.
+    def test_every_machine_and_every_state_of_the_vault(self):
+        self.assertEqual({name for name in PLACES if command.vouched_for(name)}, GUESTS)
+        for name, own, copy, answers, typed in itertools.product(
+                PLACES, (None, OLD, NEW), (None, OLD, NEW), (None, NEW), (None, 'yes', 'no', '')):
+            place = PLACES[name]
+            if copy and 'jobHostKey' not in place:
+                continue
+            with self.subTest(name=name, own=own, copy=copy, answers=answers, typed=typed):
+                writes, output, ended, asked = self.run_command(name, own, copy, answers, typed)
+                saved = (own or copy) == NEW
+                trusted = answers and (name in GUESTS or typed == 'yes')
+                self.assertEqual(writes, [(place['hostKey'], NEW)] if trusted and not saved else [])
+                self.assertEqual(ended, bool(answers and (saved or trusted)))
+                self.assertEqual(asked, bool(answers and not saved and name not in GUESTS))
+                # The reviewed jobs read the copy, which nothing here can change.
+                self.assertEqual('still holds the old key' in output, ended and copy == OLD)
+
+    def test_a_vault_that_does_not_give_the_key_back_is_a_failure(self):
+        vault, _ = vault_with({'k8s/ip': '10.0.0.13'})
+        vault.set_text = lambda *_: None
+        with self.assertRaisesRegex(set_up.Failed, 'does not give it back'):
+            command.save(vault, 'k8s/ssh-host-key', NEW)
+
+
+class WaitingForAGuest(unittest.TestCase):
+    def wait_for(self, name, answers, wait, nodes=lambda *_: ([], None)):
+        """Reads with one answer after the other, on a clock that only the pauses move."""
+        now, left = [0], list(answers)
+
+        def read(*_):
+            answer = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        vault, _ = vault_with(VALUES)
+        with mock.patch.multiple(set_up.Setup, node_route=nodes, container_host_key=read), \
+                mock.patch.object(set_up.Machine, 'read_host_key', read), \
+                mock.patch.object(command.time, 'monotonic', lambda: now[0]), \
+                mock.patch.object(command.time, 'sleep', lambda seconds: now.__setitem__(0, now[0] + seconds)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                return command.read_from_holder(set_up.Setup(vault, None), name, wait)[0], now[0]
+            except set_up.Failed as error:
+                return str(error), now[0]
+
+    def test_a_guest_that_still_starts_is_waited_for_and_no_longer(self):
+        off, no_agent = set_up.Skip('it is off'), set_up.Failed('its guest agent does not answer')
+        for name in sorted(GUESTS):
+            with self.subTest(name=name):
+                self.assertEqual(self.wait_for(name, [off, no_agent, NEW], 300), (NEW, 20))
+                self.assertEqual(self.wait_for(name, [off], 25), ('it is off', 25))
+                self.assertEqual(self.wait_for(name, [no_agent], 0), ('its guest agent does not answer', 0))
+
+    def test_nodes_that_refuse_this_computer_are_not_waited_for(self):
+        def refuse(_, node):
+            raise set_up.Failed('did not present the host key saved for it')
+
+        said, waited = self.wait_for('k8s-main', [NEW], 300, refuse)
+        self.assertEqual(waited, 0)
+        self.assertIn('pve-next: did not present the host key saved for it', said)
+
+
+if __name__ == '__main__':
+    unittest.main()
