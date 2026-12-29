@@ -1,4 +1,4 @@
-import { describe, expect, test } from "@jest/globals"
+import { describe, expect, jest, test } from "@jest/globals"
 import { withSshServers } from "@ha/ssh-public-keys/test-support/ssh-servers"
 import type { MachineHost } from "@ha/ssh-public-keys"
 import { execFileSync } from "node:child_process"
@@ -10,7 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
+import os from "node:os"
 import { join } from "node:path"
 import { runPlaybook } from "../src/index"
 import { needsAnsible } from "../testing/needs-ansible"
@@ -99,11 +99,15 @@ const withPlayground = (
   withSshServers(async (servers) => {
     const saved = { ...process.env }
     const play = playground(servers)
-    process.env.TMPDIR = join(servers.dir, "t")
-    mkdirSync(process.env.TMPDIR)
+    const ownTemp = join(servers.dir, "t")
+    mkdirSync(ownTemp)
+    // Jest gives a test a copy of process.env, so a TMPDIR set here would not move os.tmpdir(), and
+    // the folders of runs in the test files beside this one would show up in leftovers().
+    const temp = jest.spyOn(os, "tmpdir").mockReturnValue(ownTemp)
     try {
       await body(servers, play)
     } finally {
+      temp.mockRestore()
       play.closeConnections()
       process.env = saved
     }
@@ -114,7 +118,7 @@ const withPlayground = (
  * is longer than a socket allows, as on macOS, the runner uses /tmp and nothing shows here.
  */
 const leftovers = () =>
-  readdirSync(tmpdir()).filter((name) => name.startsWith("ssh-pin-"))
+  readdirSync(os.tmpdir()).filter((name) => name.startsWith("ssh-pin-"))
 
 needsAnsible(describe)("a playbook run against SSH servers", () => {
   test(
@@ -361,7 +365,7 @@ describe("the machines runPlaybook is given", () => {
 
   // A stand-in for both programs, so that a run that starts either one is seen.
   const started = async (hosts: Parameters<typeof runPlaybook>[1]) => {
-    const folder = join(tmpdir(), `machines-${process.hrtime.bigint()}`)
+    const folder = join(os.tmpdir(), `machines-${process.hrtime.bigint()}`)
     mkdirSync(folder)
     for (const program of ["ssh", "ansible-playbook"]) {
       writeFileSync(
