@@ -429,16 +429,18 @@ try {
     # however each of them ends, so this runs both. PowerShell ends with 64 when there is no such script.
     $updated = 'run.ps1 of the latest-release runs'
     $nights = @(
-        @{ Name = 'goes on to its end'; Says = $updated; Expected = 'exit 0 True, there: False, next: 64 False' }
-        @{ Name = 'cannot read Task Scheduler'; Options = @('-Also', '"tasks unreadable"'); Says = 'Task Scheduler does not answer.'; Expected = 'exit 1 True, there: False, next: 64 False' }
-        @{ Name = 'is killed while it waits for the lock'; KillAt = 'Waiting up to 720 minutes'; Says = 'Waiting up to 720 minutes'; Expected = 'killed True, there: False, next: 64 False' }
+        @{ Name = 'goes on to its end'; Says = $updated; Expected = 'exit 0 True, gone, next: 64 False' }
+        @{ Name = 'cannot read Task Scheduler'; Options = @('-Also', '"tasks unreadable"'); Says = 'Task Scheduler does not answer.'; Expected = 'exit 1 True, gone, next: 64 False' }
+        @{ Name = 'is killed while it waits for the lock'; KillAt = 'Waiting up to 720 minutes'; Says = 'Waiting up to 720 minutes'; Expected = 'killed True, gone, next: 64 False' }
         # The control: this task needs its script, so the updater does run.
-        @{ Name = 'is started by hand while the task runs only the old updater'; ByHand = $true; Says = $updated; Expected = 'exit 0 True, there: True, next: 0 True' }
+        @{ Name = 'is started by hand while the task runs only the old updater'; ByHand = $true; Says = $updated; Expected = 'exit 0 True, as it was, next: 0 True' }
     )
     foreach ($night in $nights) {
         $pc = Copy-Pc $stopped "both-$($nights.IndexOf($night))"
         $tools = Join-Path $pc 'tools'
-        Copy-Item -LiteralPath (Join-Path $before 'update-self.ps1') -Destination $tools
+        $harmless = Join-Path $before 'update-self.ps1'
+        $updater = Join-Path $tools 'update-self.ps1'
+        Copy-Item -LiteralPath $harmless -Destination $updater
         $job = @(Get-Job $pc 'Update-Gaming-PC') + @($night.Options | Where-Object { $_ })
         $file = Join-Path $pc 'tasks.json'
         $own = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
@@ -459,12 +461,17 @@ try {
             }
             # A run that ended by itself just before it was killed has one of its own exit codes.
             if (-not $ends -or $run.ExitCode -in 0, 1) { $ends = "exit $($run.ExitCode)" }
-            $there = Test-Path -LiteralPath (Join-Path $tools 'update-self.ps1')
-            $next = & $pwsh -NoProfile -ExecutionPolicy Bypass -File (Get-TaskScript @{ Actions = @((Get-Task $pc).'Update-Gaming-PC'.Actions[-1]) }) 2>&1 | Out-String
-            $next = "$LASTEXITCODE $($next.Contains('update-self.ps1 of the latest-release runs'))"
+            $left = if (-not (Test-Path -LiteralPath $updater)) { 'gone' } elseif ((Get-FileHash -LiteralPath $updater).Hash -eq (Get-FileHash -LiteralPath $harmless).Hash) { 'as it was' } else { 'changed' }
+            # This runs without the stand-ins, so on Windows anything but that one line could update the PC that tests.
+            $action = (Get-Task $pc).'Update-Gaming-PC'.Actions[-1]
+            $next = 'not run, because it is another action or script'
+            if ("$($action.Execute) $($action.Arguments)" -eq "$($old.Execute) $($old.Arguments)" -and $left -ne 'changed') {
+                $said = & $pwsh -NoProfile -ExecutionPolicy Bypass -File $updater 2>&1 | Out-String
+                $next = "$LASTEXITCODE $($said.Contains('update-self.ps1 of the latest-release runs'))"
+            }
         }
         finally { if ($lock) { $lock.Dispose() } }
-        Assert-Equal $night.Expected "$ends $((Get-Content -LiteralPath $output -Raw).Contains($night.Says)), there: $there, next: $next" "when the night $($night.Name), the task's old updater after it $(if ($night.ByHand) { 'runs' } else { 'finds no script' })"
+        Assert-Equal $night.Expected "$ends $((Get-Content -LiteralPath $output -Raw).Contains($night.Says)), $left, next: $next" "when the night $($night.Name), the task's old updater after it $(if ($night.ByHand) { 'runs' } else { 'finds no script' })"
     }
 
     # The next deploy has replaced its own copy of src/ by then. The night installs a release from before the lock.
