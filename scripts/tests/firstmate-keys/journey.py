@@ -88,7 +88,9 @@ def start_network():
     docker('volume', 'create', f'{RUN}-cluster')
     for host in HOSTS:
         cluster = ['-v', f'{RUN}-cluster:/etc/pve/priv'] if host.startswith('pve-') else []
-        docker('run', '-d', '--init', '--name', name(host), '--network', RUN, '--hostname', host,
+        # The Mac stand-in takes its direct route to the Mac mini away.
+        routes = ['--cap-add', 'NET_ADMIN'] if host == 'mac' else []
+        docker('run', '-d', '--init', '--name', name(host), '--network', RUN, '--hostname', host, *routes,
                '-v', f'{REPOSITORY}:/repo:ro', *cluster, IMAGE, 'sleep', '3600')
     for host in HOSTS:
         address[host] = docker('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}',
@@ -113,6 +115,8 @@ def start_sshd(host):
     if host in GUESTS:
         files += ' /etc/agent-channel.pub'
     config = f'HostKey /etc/ssh/ssh_host_ed25519_key\nStrictModes no\nUsePAM no\nLogLevel VERBOSE\nSubsystem sftp internal-sftp\nAuthorizedKeysFile {files}\n'
+    if host == 'mac-mini':
+        config += 'Port 22\nPort 2222\n'
     config += f"PasswordAuthentication {'yes' if host == 'pbs' else 'no'}\nKbdInteractiveAuthentication no\n"
     if host in WINDOWS:
         config += 'SetEnv ProgramData=/programdata PUBLIC=/users/Public\n'
@@ -135,9 +139,10 @@ def prepare():
     start_network()
     sh('mac', "ssh-keygen -q -t ed25519 -N '' -C andrew-agent -f /root/agent_key; mkdir -p /root/.ssh; "
               "ssh-keygen -q -t ed25519 -N '' -C andrew-file -f /root/.ssh/id_ed25519; "
-              "for name in second unused; do ssh-keygen -q -t ed25519 -N '' -C $name -f /root/${name}_key; done")
+              "for name in second unused jump; do ssh-keygen -q -t ed25519 -N '' -C $name -f /root/${name}_key; done")
     agent = read('mac', '/root/agent_key.pub').strip()
     second = read('mac', '/root/second_key.pub').strip()
+    jump = read('mac', '/root/jump_key.pub').strip()
     filekey = read('mac', '/root/.ssh/id_ed25519.pub').strip()
     # The private halves live only in the agent, which asks before a key signs, as 1Password does. The stand-in
     # approves, and records each key it was first asked about: 1Password then holds that key approved.
@@ -146,19 +151,21 @@ key=$(printf '%s' "$1" | grep -o 'SHA256:[A-Za-z0-9+/]*')
 echo "request $key" >> /tmp/requests
 grep -qx "prompt $key" /tmp/approvals 2>/dev/null || { echo "prompt $key" >> /tmp/approvals; echo "prompt $key" >> /tmp/tools.log; }''', '755')
     sh('mac', 'SSH_ASKPASS=/stand-ins/askpass SSH_ASKPASS_REQUIRE=force DISPLAY=:0 ssh-agent -a /tmp/agent.sock >/dev/null; '
-              'for name in unused second agent; do SSH_AUTH_SOCK=/tmp/agent.sock ssh-add -q -c /root/${name}_key; '
+              'for name in unused second agent jump; do SSH_AUTH_SOCK=/tmp/agent.sock ssh-add -q -c /root/${name}_key; '
               'rm /root/${name}_key; done')
-    # The Mac mini is reached through a jump host, which needs the User this file gives it. Every host is also
-    # offered a key the configuration names, which only the gaming PC takes.
+    # The Mac mini answers on another port, and only through a jump host, which needs the User this file gives it
+    # and a key in the agent that nothing has signed with yet. Every host is also offered a key the configuration
+    # names, which only the gaming PC takes.
     write('mac', '/root/.ssh/config',
           f"Host {address['truenas']}\n    User admin\n"
-          f"Host {address['mac-mini']}\n    ProxyJump {address['truenas']}\n"
+          f"Host {address['mac-mini']}\n    ProxyJump {address['truenas']}\n    Port 2222\n"
           'Host *\n    IdentityAgent /tmp/agent.sock\n'
           '    IdentityFile /root/.ssh/id_ed25519\n    IdentityFile /root/second_key.pub')
 
     for host in [*LINUX, *WINDOWS]:
         start_sshd(host)
-    trusted = {'truenas': filekey, 'pbs': None, 'gaming-pc': second}
+    sh('mac', f"ip route add unreachable {address['mac-mini']}")
+    trusted = {'truenas': jump, 'pihole2': filekey, 'pbs': None, 'gaming-pc': second}
     for host, accounts in ACCOUNTS.items():
         operator = trusted.get(host, agent)
         for account, path in accounts:
@@ -196,7 +203,8 @@ grep -qx "prompt $key" /tmp/approvals 2>/dev/null || { echo "prompt $key" >> /tm
 
     known = []
     for host in ('pve-node-2', 'mac-mini', 'truenas', 'pihole2', 'gaming-pc', 'pbs'):
-        known.append(f"{address[host]} {public_key(host, '/etc/ssh/ssh_host_ed25519_key.pub')}")
+        name_known = f'[{address[host]}]:2222' if host == 'mac-mini' else address[host]
+        known.append(f"{name_known} {public_key(host, '/etc/ssh/ssh_host_ed25519_key.pub')}")
     write('mac', '/root/.ssh/known_hosts', '\n'.join(known))
 
     def item(title, **fields):
@@ -376,7 +384,7 @@ def rehearse():
     asked = [key for kind, key in logged if kind == 'prompt']
     explicit = [key for kind, key in logged if kind == 'explicit']
     used = [read_command('mac', f"echo '{agent_key(name)}' | ssh-keygen -lf -").split()[1]
-            for name in ('andrew-agent', 'second')]
+            for name in ('andrew-agent', 'second', 'jump')]
     requests = len(read('mac', '/tmp/requests').splitlines())
     print(f'     {len(asked)} approvals held, {len(explicit)} signing requests made, '
           f'{requests} signatures by the stand-in agent')
@@ -433,6 +441,7 @@ def rehearse():
     code, output = set_up()
     expect("the running guest's key is not taken for the snapshot's",
            code == 0 and installed('windows-ci') and 'which was not read' in output
+           and 'which running this again does not do' in output and 'Left for a later run' not in output
            and 'resource-windows-ci:refresh' in output and 'ciadmin already has the key' not in output, output)
     del guests['pve-node-2']['30400']['snapshots']
     place_guests(guests)
@@ -447,6 +456,8 @@ def rehearse():
     wrong_router_address()
     no_crew_key()
     node_off()
+    # The checks of what the installed keys allow connect from here to every machine directly.
+    sh('mac', f"ip route del unreachable {address['mac-mini']}")
     options()
     pbs_deploy()
     job_checks()

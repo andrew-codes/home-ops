@@ -33,6 +33,10 @@ REPOSITORY = HERE.parent.parent
 VAULT = 'home-ops'
 MARKER = 'home-ops-firstmate:'
 SIGNING_ITEM = 'mac-mini-crew-signing'
+PINNED = 'firstmate-pin'
+# No shared connection and no forwarding, and no long wait on a host that does not answer.
+ALONE = ('-o', 'UpdateHostKeys=no', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ForwardAgent=no',
+         '-o', 'ConnectTimeout=10')
 SIGNING_SCOPE = 'Infinitary Mac mini crew signing v1'
 CREW_KEY = '.ssh/infinitary_crew_signing_ed25519'
 CREW_BEGIN = '# home-ops begin: Infinitary crew commit signing'
@@ -73,6 +77,10 @@ MACHINES = (
 
 class Skip(Exception):
     """Nothing is wrong: the machine is off, or waits for something a later run will find."""
+
+
+class Deferred(Skip):
+    """The machine gets its key from its own deploy, which running this command again does not do."""
 
 
 class Refused(Exception):
@@ -184,9 +192,10 @@ class Ssh:
         self.signed = []
         self.count = 0
 
-    def config(self, target):
+    def config(self, target, port=None):
         words = {}
-        for line in checked(['ssh', '-G', target], what='ssh -G').decode().splitlines():
+        command = ['ssh', '-G', *(['-p', port] if port else []), target]
+        for line in checked(command, what='ssh -G').decode().splitlines():
             name, _, value = line.partition(' ')
             words.setdefault(name, []).append(value)
         return words
@@ -195,13 +204,19 @@ class Ssh:
         """The ed25519 keys this computer has already accepted for an address."""
         home = Path.home()
         files = [home / '.ssh/known_hosts', home / f'.ssh/mac-mini-{address}.known_hosts']
-        for value in self.config(address).get('userknownhostsfile', []):
+        config = self.config(address)
+        # The name ssh looks a host key up by, which is not the address where the configuration renames it.
+        name = (config.get('hostkeyalias') or [''])[0]
+        if not name:
+            name, port = config['hostname'][0], config['port'][0]
+            name = name if port == '22' else f'[{name}]:{port}'
+        for value in config.get('userknownhostsfile', []):
             files += [Path(os.path.expanduser(part)) for part in value.split()]
         keys, revoked = set(), set()
         for path in dict.fromkeys(files):
             if not path.is_file():
                 continue
-            done = run(['ssh-keygen', '-F', address, '-f', str(path)])
+            done = run(['ssh-keygen', '-F', name, '-f', str(path)])
             for line in done.stdout.decode(errors='replace').splitlines():
                 words = line.split()
                 if len(words) >= 4 and words[0] == '@revoked':
@@ -245,72 +260,104 @@ class Ssh:
         seen = set()
         return [one for one in found if one[0] and not (one[0] in seen or seen.add(one[0]))]
 
-    def routed(self, target):
-        """A configuration that reaches target as Andrew's does and offers none of the keys his names for it."""
-        address = target.partition('@')[2]
-        config = self.config(target)
-        lines = [f'Host {address}'] + [f'    {name} {value}'
-                                       for name in ('hostname', 'port', 'proxyjump', 'proxycommand')
-                                       for value in config.get(name, [])]
-        # A jump host is reached with this file too, so every other host gets the whole of his configuration.
-        lines += [f'Host * !{address}', '    Include ~/.ssh/config', '    Include /etc/ssh/ssh_config']
+    def routed(self, target, port=None, jumps=None):
+        """A configuration that reaches target as Andrew's does and offers none of the keys his names for it.
+
+        Each jump host is signed in to on the way here, signing first, so that none asks 1Password unannounced.
+        """
+        address = target.rpartition('@')[2]
+        config = self.config(target, port)
+        names = ('hostname', 'port', 'user', 'hostkeyalias', 'userknownhostsfile', 'globalknownhostsfile')
+        lines = [f'Host {address}'] + [f'    {name} {value}' for name in names for value in config.get(name, [])]
+        jumps = jumps or (config.get('proxyjump') or [''])[0]
+        if jumps:
+            lines.append(f'    ProxyCommand {self.hop(jumps)}')
+        else:
+            lines += [f'    ProxyCommand {value}' for value in config.get('proxycommand', [])]
         return str(self.temporary('\n'.join(lines) + '\n'))
+
+    def hop(self, jumps):
+        """A ProxyCommand through the last of these jump hosts, which is reached through the ones before it."""
+        before, _, last = jumps.rpartition(',')
+        found = re.fullmatch(r'(?:ssh://)?(?:([^@]+)@)?\[?([^\[\]]+?)\]?(?::(\d+))?/?', last)
+        if not found:
+            raise Failed(f'the jump host {last} in the ssh configuration could not be read')
+        user, host, port = found.groups()
+        target = f'{user}@{host}' if user else host
+        if target not in self.routes:
+            options = ['ssh', '-F', self.routed(target, port, before), '-o', 'StrictHostKeyChecking=yes', *ALONE,
+                       *(['-p', port] if port else [])]
+            self.reach(target, options, f'its jump host {target}')
+            route = self.key_route(target, options)
+            if not route:
+                raise Failed(f'no SSH key of this computer signs in to the jump host {target}')
+            self.routes[target] = route
+        # ssh expands % in a ProxyCommand, so those of the sign-in itself are doubled.
+        command = shlex.join(self.routes[target][0][:-1]).replace('%', '%%')
+        return f'{command} -W [%h]:%p {shlex.quote(target)}'
 
     def base(self, pin):
         return ['ssh', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
                 # ssh reads an -o value as a config line, which splits at spaces unless quoted.
                 '-o', f'UserKnownHostsFile="{pin}"', '-o', 'HostKeyAlgorithms=ssh-ed25519',
+                # The pin is looked up by this name, whatever host name and port the route ends at.
+                '-o', f'HostKeyAlias={PINNED}',
                 # Either of these would trust a host key beside the pinned one.
-                '-o', 'KnownHostsCommand=none', '-o', 'VerifyHostKeyDNS=no', '-o', 'UpdateHostKeys=no', '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
-                '-o', 'ForwardAgent=no', '-o', 'ConnectTimeout=10']
+                '-o', 'KnownHostsCommand=none', '-o', 'VerifyHostKeyDNS=no', *ALONE]
+
+    def reach(self, target, options, what):
+        """Ask the host for its key over the route, offering it none, so that nothing is signed."""
+        done = run(options + ['-o', 'BatchMode=yes', '-o', 'PubkeyAuthentication=no',
+                              '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no',
+                              target, 'exit'])
+        if b'Host key verification failed' in done.stderr:
+            raise Failed(f'{target} did not present the host key saved for it')
+        if done.returncode and b'Permission denied (' not in done.stderr:
+            raise Skip(f'{what} is off or unreachable')
+
+    def key_route(self, target, options):
+        """A way in with one of this computer's keys, as (argv ending in target, environment), or None."""
+        # An -i adds to the keys a configuration names, and the server's answer to the probe could be about one
+        # of those. The routed configuration names none, so what is signed for is what signs in.
+        for public, private, agent in self.identities(target):
+            public_file = private or str(self.temporary(public + '\n'))
+            only = options + ['-o', 'IdentitiesOnly=yes', '-i', public_file, '-o', 'BatchMode=yes']
+            if private:
+                route = only + ['-o', 'IdentityAgent=none', target]
+                if run(route + ['exit']).returncode:
+                    continue
+                return route, None
+            # Offering a public key without its private half asks the server whether it takes it, and signs
+            # nothing, so 1Password prompts only for a key that will be used.
+            probe = run(only + ['-v', '-o', 'IdentityAgent=none', target, 'exit'])
+            if b'Server accepts key' not in probe.stderr:
+                continue
+            environment = {**os.environ, 'SSH_AUTH_SOCK': agent}
+            if public not in self.signed:
+                # 1Password shows its prompt at once for a signing request.
+                checked(['ssh-keygen', '-Y', 'sign', '-f', public_file, '-n', 'home-ops'],
+                        b'home-ops firstmate keys\n', environment, 300, 'the 1Password signing request')
+                self.signed.append(public)
+            route = only + ['-o', f'IdentityAgent="{agent}"', target]
+            checked(route + ['exit'], env=environment, what=f'ssh {target}')
+            return route, environment
+        return None
 
     def connect(self, login, address, host_key, password=None):
         """A way in as login, as (argv, environment). Raises Skip when the machine does not answer."""
         target = f'{login}@{address}'
-        if (target, host_key) in self.routes:
-            return self.routes[(target, host_key)]
-        try:
-            socket.create_connection((address, 22), timeout=8).close()
-        except OSError:
-            raise Skip('it is off or unreachable') from None
-        pin = self.temporary(f'{address} {host_key}\n')
-        # An -i adds to the keys the configuration names, and the server's answer to the probe could be about
-        # one of those. With only the candidate offered, what is signed for is what signs in.
-        routed = self.routed(target)
-        for public, private, agent in self.identities(target):
-            public_file = private or str(self.temporary(public + '\n'))
-            only = self.base(pin) + ['-F', routed, '-o', 'IdentitiesOnly=yes', '-i', public_file]
-            batch = ['-o', 'BatchMode=yes']
-            if private:
-                done = run(only + batch + ['-o', 'IdentityAgent=none', target, 'exit'])
-                if done.returncode:
-                    continue
-                route = (only + batch + ['-o', 'IdentityAgent=none', target], None)
-            else:
-                # Offering a public key without its private half asks the server whether it takes it, and
-                # signs nothing, so 1Password prompts only for a key that will be used.
-                probe = run(only + batch + ['-v', '-o', 'IdentityAgent=none', target, 'exit'])
-                if b'Server accepts key' not in probe.stderr:
-                    if b'Host key verification failed' in probe.stderr:
-                        raise Failed(f'{address} did not present the host key saved for it')
-                    continue
-                environment = {**os.environ, 'SSH_AUTH_SOCK': agent}
-                if public not in self.signed:
-                    # 1Password shows its prompt at once for a signing request.
-                    checked(['ssh-keygen', '-Y', 'sign', '-f', public_file, '-n', 'home-ops'],
-                            b'home-ops firstmate keys\n', environment, 300, 'the 1Password signing request')
-                    self.signed.append(public)
-                route = (only + batch + ['-o', f'IdentityAgent="{agent}"', target], environment)
-                checked(route[0] + ['exit'], env=environment, what=f'ssh {target}')
+        if (target, host_key) not in self.routes:
+            options = self.base(self.temporary(f'{PINNED} {host_key}\n')) + ['-F', self.routed(target)]
+            self.reach(target, options, 'it')
+            route = self.key_route(target, options)
+            if not route and password:
+                route = self.by_password(target, options, password)
+            if not route:
+                raise Failed(f'no SSH key of this computer signs in to {target}')
             self.routes[(target, host_key)] = route
-            return route
-        if password:
-            route = self.by_password(target, pin, password)
-            self.routes[(target, host_key)] = route
-            return route
-        raise Failed(f'no SSH key of this computer signs in to {target}')
+        return self.routes[(target, host_key)]
 
-    def by_password(self, target, pin, name):
+    def by_password(self, target, options, name):
         # ssh asks this program, which asks 1Password: the password passes through no file or argument here.
         parts = name.split('/')
         reference = f'op://{VAULT}/{"-".join(parts[:-1])}/{parts[-1]}'
@@ -318,7 +365,7 @@ class Ssh:
         askpass.chmod(0o700)
         environment = {**os.environ, 'SSH_ASKPASS': str(askpass), 'SSH_ASKPASS_REQUIRE': 'force',
                        'DISPLAY': os.environ.get('DISPLAY', ':0')}
-        route = (self.base(pin) + ['-o', 'PreferredAuthentications=password,keyboard-interactive',
+        route = (options + ['-o', 'PreferredAuthentications=password,keyboard-interactive',
                                    '-o', 'PubkeyAuthentication=no', '-o', 'NumberOfPasswordPrompts=1', target],
                  environment)
         checked(route[0] + ['exit'], env=environment, what=f'the password sign-in to {target}')
@@ -497,6 +544,7 @@ class Setup:
         self.ssh = ssh
         self.done = []
         self.left = []
+        self.deferred = []
         self.failed = []
         # Machines whose host key could not be trusted while saving: nothing is installed on them.
         self.distrusted = set()
@@ -511,6 +559,9 @@ class Setup:
     def step(self, label, action):
         try:
             action()
+        except Deferred as error:
+            print(f'SKIP  {label}: {error}', flush=True)
+            self.deferred.append(f'{label}: {error}')
         except Skip as error:
             self.say('SKIP', label, str(error))
         except Refused as error:
@@ -702,7 +753,7 @@ class Setup:
         snapshot = machine.snapshot()
         if snapshot:
             # A rollback drops anything written now, and what the snapshot holds cannot be read without one.
-            raise Skip(f'it rolls back to its snapshot {snapshot}, which was not read, so whether it has the key is '
+            raise Deferred(f'it rolls back to its snapshot {snapshot}, which was not read, so whether it has the key is '
                        'not confirmed; yarn nx run resource-windows-ci:refresh puts it in the next one')
         own = None
         extra = machine.entry.get('also')
@@ -976,6 +1027,9 @@ def main():
     if setup.left:
         print('\nLeft for a later run of the same command:')
         print(''.join(f'  {line}\n' for line in setup.left), end='')
+    if setup.deferred:
+        print('\nLeft for the machine\'s own deploy, which running this again does not do:')
+        print(''.join(f'  {line}\n' for line in setup.deferred), end='')
     if setup.failed:
         print('\nNOT DONE. Fix the failures and run the same command again.')
         return 1

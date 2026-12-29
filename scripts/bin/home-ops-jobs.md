@@ -80,7 +80,7 @@ and the snapshot cannot be read without rolling back. Run `yarn nx run resource-
 the key into the next snapshot.
 
 The Mac mini deploy and the Windows CI `deploy` and `refresh` keep their machine's line. A machine that is
-rebuilt gets it back from a rerun of the command. To replace a key, delete its item and rerun. To take one
+rebuilt gets it back from a rerun of the command, except Windows CI while it has a clean snapshot, as above. To replace a key, delete its item and rerun. To take one
 machine away, remove the line ending in `home-ops-firstmate:<machine>` there and delete the item.
 
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host
