@@ -18,23 +18,44 @@
     # PBS keeps what any one keep rule selects, so every other rule has to go for the count to hold.
     pbs_other_keep_rules:
       [keep-hourly, keep-daily, keep-weekly, keep-monthly, keep-yearly]
-    # The jobs in the bytes pbs_prune_file holds: a "prune: <id>" line, then "<tab><key> <value>"
-    # lines. `prune-job list` is a second read, which can see an edit that is gone again by the time of
-    # the write, so the digest PBS checks would not cover the job picked from it.
+    # The jobs come from the bytes pbs_prune_file holds. `prune-job list` is a second read, which can
+    # see an edit that is gone again by the time of the write, so the digest PBS checks would not cover
+    # the job picked from it.
     pbs_prune_text: "{{ pbs_prune_file.content | b64decode }}"
-    # Blank lines, and jobs made of exactly those two kinds of line. PBS may read more spellings, and a
-    # line the parse below passed over could be a namespace limit or a keep rule, so anything else stops
-    # the run.
-    pbs_prune_text_understood: >-
-      {{ pbs_prune_text is regex('\A(?:\n|prune: \S+\n(?:\t[a-z-]+ \S(?:.*\S)?\n)*)*\Z') }}
-    pbs_prune_jobs: >-
-      {%- set found = namespace(jobs=[]) -%}
-      {%- for id, settings in pbs_prune_text |
-      regex_findall('^prune: (\S+)\n((?:\t.*\n)*)', multiline=True) -%}
-      {%- set found.jobs = found.jobs + [dict([['id', id]] +
-      (settings | regex_findall('^\t(\S+) (.*)$', multiline=True)))] -%}
+    pbs_prune_keys:
+      [comment, disable, keep-last, keep-hourly, keep-daily, keep-weekly, keep-monthly, keep-yearly,
+       max-depth, ns, schedule, store]
+    # The spellings PBS reads as false. It leaves such a "disable" out when it writes the file, so here
+    # it is absent too, or the job read after an update would differ from the one wanted.
+    pbs_false_spellings: ["0", "off", "no", "false"]
+    # Reads the lines as PBS does (proxmox-section-config): a job line, then indented "key value" lines
+    # with white space around each part dropped, and a blank line ends the job. Any other line is
+    # refused, since it could be a namespace limit or a keep rule. So is a job id used twice, which
+    # would let an update by id reach the other job. The added blank line ends the last job.
+    pbs_prune_read: >-
+      {%- set f = namespace(jobs=[], job={}, open=false, refused=[], n=0) -%}
+      {%- for line in pbs_prune_text.split('\n') + [''] -%}
+      {%- set f.n = f.n + 1 -%}
+      {%- set head = line | regex_findall('^prune\s*:\s*(\S+)\s*$') -%}
+      {%- set setting = line | regex_findall('^\s+([a-z-]+)\s(.*)$') -%}
+      {%- if not line.strip() -%}
+      {%- if f.open -%}
+      {%- set enabled = f.job.disable is defined and f.job.disable | lower in pbs_false_spellings -%}
+      {%- set f.jobs = f.jobs + [f.job | dict2items |
+      rejectattr('key', 'in', ['disable'] if enabled else []) | items2dict] -%}
+      {%- endif -%}
+      {%- set f.open = false -%}
+      {%- elif head and not f.open and head[0] not in f.jobs | map(attribute='id') -%}
+      {%- set f.job = {'id': head[0]} -%}{%- set f.open = true -%}
+      {%- elif setting and f.open and setting[0][0] in pbs_prune_keys and setting[0][0] not in f.job -%}
+      {%- set f.job = f.job | combine({setting[0][0]: setting[0][1].strip()}) -%}
+      {%- else -%}
+      {%- set f.refused = f.refused + ['line ' ~ f.n ~ ': ' ~ (line | to_json)] -%}
+      {%- endif -%}
       {%- endfor -%}
-      {{ found.jobs }}
+      {{ {'jobs': f.jobs, 'refused': f.refused} }}
+    pbs_prune_text_understood: "{{ pbs_prune_read.refused | length == 0 }}"
+    pbs_prune_jobs: "{{ pbs_prune_read.jobs }}"
 
   tasks:
     # One read gives the job and the digest. PBS takes the update only while its file still has that
@@ -49,9 +70,8 @@
         that: pbs_prune_text_understood
         quiet: yes
         fail_msg: >-
-          Nothing was changed. {{ pbs_prune_config }} has a line this command does not understand, so it
-          cannot tell which jobs and rules the file holds. Save the job again in the web UI, or compare
-          the file with what PBS lists.
+          Nothing was changed. {{ pbs_prune_config }} holds lines this command does not understand, so it
+          cannot tell which jobs and rules the file holds: {{ pbs_prune_read.refused | join('; ') }}
 
     - name: Find the prune job of the offsite datastore
       ansible.builtin.set_fact:

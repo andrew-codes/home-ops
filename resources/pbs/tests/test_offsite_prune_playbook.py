@@ -3,7 +3,7 @@
 The prune jobs it starts from are held as a real Proxmox Backup Server 4 writes its
 /etc/proxmox-backup/prune.cfg, and the stand-in applies `prune-job update` to that file. Like that
 server, it refuses an update whose `--digest` is not the SHA-256 of the file. Needs
-`ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests` from
+`ansible-playbook`. Run with `python3 -m unittest discover -s tests` from
 resources/pbs.
 """
 
@@ -13,6 +13,7 @@ import itertools
 import json
 import os
 import pathlib
+import random
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import leftovers  # noqa: E402
+from needs_ansible import needs_ansible  # noqa: E402
 from test_deploy_playbook import ANSIBLE_PLAYBOOK, ROOT  # noqa: E402
 
 leftovers.begin()
@@ -30,6 +32,16 @@ PLAYBOOK = ROOT / "scripts" / "offsite-prune.yml"
 OFFSITE = {"id": "offsite-prune", "keep-daily": "7", "keep-monthly": "3", "keep-weekly": "4", "schedule": "sun 05:00", "store": "backblaze-offsite"}
 MAIN = {"id": "prune-main", "keep-daily": "7", "keep-monthly": "3", "keep-weekly": "4", "schedule": "daily", "store": "main"}
 KEPT = {"id": "offsite-prune", "keep-last": "4", "schedule": "sun 05:00", "store": "backblaze-offsite"}
+
+# The prune.cfg a Proxmox Backup Server 4.2.16 held after two jobs were made with its web UI's Add
+# dialog and the namespace left at Root, which writes "ns " with nothing after the space.
+WEB_UI_CFG = (
+    "prune: s-4c297d88-2213\n\tkeep-daily 7\n\tns \n\tschedule hourly\n\tstore main\n"
+    "\n"
+    "prune: offsite-prune\n\tkeep-weekly 4\n\tns \n\tschedule hourly\n\tstore backblaze-offsite\n"
+)
+WEB_UI_OFFSITE = {"id": "offsite-prune", "keep-weekly": "4", "ns": "", "schedule": "hourly", "store": "backblaze-offsite"}
+WEB_UI_MAIN = {"id": "s-4c297d88-2213", "keep-daily": "7", "ns": "", "schedule": "hourly", "store": "main"}
 
 
 def prune_cfg(jobs):
@@ -71,13 +83,17 @@ elif args[:2] == ["prune-job", "update"]:
             del job[value]
         elif flag != "--digest":
             job[flag[2:]] = value
+    for written in jobs:
+        # PBS leaves a false "disable" out of what it writes.
+        if written.get("disable") in ("0", "off", "no", "false"):
+            del written["disable"]
     config.write_text(prune_cfg(jobs))
 else:
     sys.exit(2)
 """
 
 
-@unittest.skipUnless(ANSIBLE_PLAYBOOK, "ansible-playbook is not installed")
+@needs_ansible
 class OffsitePruneTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -93,7 +109,7 @@ class OffsitePruneTests(unittest.TestCase):
     def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None, config=None):
         folder = folder or self.root
         config_file, calls_file = folder / "prune.cfg", folder / "calls.jsonl"
-        config_file.write_text(prune_cfg(jobs) if config is None else config)
+        config_file.write_bytes((prune_cfg(jobs) if config is None else config).encode())
         calls_file.write_text("")
         variables = {"ansible_connection": "local", "ansible_become": False, "ansible_python_interpreter": sys.executable, "pbs_offsite_prune_check": check, "pbs_prune_config": str(config_file)}
         changed = {} if listed is None else {"PBM_LIST": json.dumps(listed)}
@@ -205,26 +221,109 @@ class OffsitePruneTests(unittest.TestCase):
                 self.assertIn("Nothing was changed", result.stdout)
                 self.assertEqual(self.updates(), [])
 
-    # The goal: the offsite job only, unambiguously. A line the parse does not understand may limit the
-    # job or keep more, so it stops the run.
-    def test_a_line_the_parse_does_not_understand_stops_the_run_unchanged(self):
+    # The bug: the command refused the file the web UI writes, so keep-last 4 could not be set.
+    def test_jobs_made_in_the_web_ui_are_read_and_only_the_offsite_job_changes(self):
+        result = self.run_play([], config=WEB_UI_CFG)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.jobs(), [WEB_UI_MAIN, {"id": "offsite-prune", "keep-last": "4", "ns": "", "schedule": "hourly", "store": "backblaze-offsite"}])
+        self.assertEqual(self.printed(result, "Setting before"), WEB_UI_OFFSITE)
+
+    # The goal: the job is changed when it prunes every machine. A false "disable" leaves it enabled.
+    def test_a_job_saved_as_not_disabled_is_changed(self):
+        result = self.run_play([{**OFFSITE, "disable": "no"}, MAIN])
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.jobs(), [KEPT, MAIN])
+
+    # The goal: the offsite job only, unambiguously, with a refused line named. A line PBS does not
+    # read may limit the job or keep more, and an id used twice could send the write to main's job.
+    def test_a_line_that_cannot_be_read_without_doubt_is_named_and_stops_the_run_unchanged(self):
         offsite, main = prune_cfg([OFFSITE]), prune_cfg([MAIN])
+        # The line number is that of the first line to refuse, after the offsite job's six lines.
         cases = {
-            "a namespace limit indented with spaces": offsite + "    ns lab\n\n" + main,
-            "a keep rule indented with spaces": offsite + "  keep-yearly 1\n\n" + main,
-            "a setting with no value": offsite + "\tns\n\n" + main,
-            "a section of another type": offsite + "\nsync: copy\n\tstore main\n\n" + main,
-            "windows line ends": offsite.replace("\n", "\r\n") + "\n" + main,
-            "a setting after the blank line": offsite + "\n\tns lab\n\n" + main,
+            "a key with no space after it": (offsite + "\tns\n\n" + main, 7, '"\\tns"'),
+            "a section of another type": (offsite + "\nsync: copy\n\tstore main\n\n" + main, 8, '"sync: copy"'),
+            "a setting after the blank line": (offsite + "\n\tns lab\n\n" + main, 8, '"\\tns lab"'),
+            "a comment line": (offsite + "# note\n\n" + main, 7, '"# note"'),
+            "a key PBS does not have": (offsite + "\tkeep-foo 1\n\n" + main, 7, '"\\tkeep-foo 1"'),
+            "a key set twice": (offsite + "\tkeep-daily 1\n\n" + main, 7, '"\\tkeep-daily 1"'),
+            "a job id used twice": (offsite + "\n" + main.replace("prune-main", "offsite-prune"), 8, '"prune: offsite-prune"'),
         }
-        for name, config in cases.items():
+        for name, (config, number, line) in cases.items():
             with self.subTest(name):
                 result = self.run_play([], config=config)
 
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("Nothing was changed", result.stdout)
+                named = json.dumps(f"line {number}: {line}")[1:-1]
+                self.assertIn(named, result.stdout)
                 self.assertEqual(self.updates(), [])
                 self.assertEqual(self.config_file.read_bytes(), config.encode())
+
+    # The goal: read the real server's file, and nothing written unless it is read without doubt.
+    # For jobs in any spelling PBS accepts, the command reads the jobs they hold; with one line PBS
+    # would not read added anywhere, it names that line and writes nothing.
+    def test_any_spelling_pbs_accepts_is_read_and_any_added_bad_line_is_named(self):
+        rng = random.Random(1360)
+
+        def spelled(job):
+            indent = lambda: rng.choice(["\t", "\t\t", "  ", "    "])
+            gap = lambda: rng.choice([" ", "   ", "\t"])
+            end = lambda: rng.choice(["", " ", "\t"])
+            lines = [f"prune{rng.choice(['', ' '])}:{rng.choice(['', ' ', '  '])}{job['id']}{end()}"]
+            settings = [(key, value) for key, value in job.items() if key != "id"]
+            rng.shuffle(settings)
+            # An empty value keeps the one white space character that ends its key.
+            lines += [f"{indent()}{key}{gap() + value + end() if value else ' '}" for key, value in settings]
+            return lines
+
+        def case():
+            offsite = {"id": rng.choice(["offsite-prune", "s-af3aa1f5-bc98"]), "schedule": rng.choice(["daily", "sun 05:00"]), "store": "backblaze-offsite"}
+            main = {"id": "prune-main", "schedule": "hourly", "store": "main"}
+            for job in (offsite, main):
+                for key in rng.sample(["keep-hourly", "keep-daily", "keep-weekly", "keep-monthly", "keep-yearly", "keep-last"], rng.randint(0, 3)):
+                    job[key] = str(rng.randint(1, 30))
+                if rng.random() < 0.5:
+                    job["ns"] = ""
+                if rng.random() < 0.3:
+                    job["comment"] = rng.choice(["", "made by hand", "a  b: c # d", "G\u00fcnther"])
+            lines = []
+            for job in rng.sample([offsite, main], 2):
+                lines += spelled(job) + [rng.choice(["", " ", "\t"])] * rng.randint(1, 2)
+            bad = None
+            if rng.random() < 0.5:
+                text = rng.choice(["# note", "keep-daily 1", "\tns", "\tkeep-foo 1", "\tKeep-Daily 1", "sync: copy"])
+                at = rng.randint(0, len(lines))
+                lines.insert(at, text)
+                bad = (at + 1, text)
+            newline = rng.choice(["\n", "\r\n"])
+            last = rng.choice(["", newline])
+            # A CRLF file leaves "\r" on every line but a last one with no line end.
+            bad = bad and (bad[0], bad[1] + (newline[:-1] if bad[0] < len(lines) or last else ""))
+            return offsite, newline.join(lines) + last, bad
+
+        cases = [case() for _ in range(80)]
+        self.assertTrue({bad is None for _, _, bad in cases} == {True, False})
+
+        def run_case(number):
+            folder = self.root / str(number)
+            folder.mkdir()
+            result = self.run_play([], check=True, folder=folder, config=cases[number][1])
+            return result, (folder / "prune.cfg").read_bytes(), (folder / "calls.jsonl").read_text()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            for (offsite, config, bad), (result, after, calls) in zip(cases, pool.map(run_case, range(len(cases)))):
+                with self.subTest(config=config):
+                    self.assertEqual(calls, "")
+                    self.assertEqual(after, config.encode())
+                    if bad is None:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertEqual(self.printed(result, "Setting before"), offsite)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        named = f"line {bad[0]}: {json.dumps(bad[1])}"
+                        self.assertIn(json.dumps(named)[1:-1], result.stdout)
 
 
 if __name__ == "__main__":
