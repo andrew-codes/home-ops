@@ -100,6 +100,9 @@ spec:
   failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
+      # The history limit alone keeps the last failed Job and its pod until the
+      # next failure. The alerts read the CronJob's status, which outlives them.
+      ttlSecondsAfterFinished: 86400
       backoffLimit: 0
       activeDeadlineSeconds: 300
       template:
@@ -158,6 +161,9 @@ spec:
   failedJobsHistoryLimit: 1
   jobTemplate:
     spec:
+      # The history limit alone keeps the last failed Job and its pod until the
+      # next failure. The alerts read the CronJob's status, which outlives them.
+      ttlSecondsAfterFinished: 86400
       backoffLimit: 0
       activeDeadlineSeconds: 300
       template:
