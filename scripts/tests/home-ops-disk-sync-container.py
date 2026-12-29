@@ -451,6 +451,8 @@ class Verdict(unittest.TestCase):
     # The runbook tells a drive that is too slow from a test that is not complete by these lines.
     def test_only_a_measured_time_is_called_too_slow(self):
         for change, stops in ({"alone": self.fast[:50]}, ["alone, not every sync was made: 50 of 100"]), (
+                {"alone": []}, ["alone, not every sync was made: 0 of 100"]), (
+                {"loaded": []}, ["beside the load, not every sync was made: 0 of 100"]), (
                 {"load_bytes": 0}, ["the drive took less than 90 percent of the load"]), (
                 {"alone": [10000] * 99}, ["alone, not every sync was made: 99 of 100",
                                           "alone, 99 of 100 syncs must end in under 10.00 ms, etcd's own guidance"]):

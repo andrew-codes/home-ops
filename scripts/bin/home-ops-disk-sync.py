@@ -133,10 +133,10 @@ def judge(answer):
                        f'99 of 100 within {shown(most)}, the longest {shown(longest)}')
         if len(times) < due:
             stops.append(f'{name}, not every sync was made: {len(times)} of {due}')
-        # When too many syncs are missing to tell, only the line above says so: this one is always a measured time.
+        # When too many syncs are missing to tell, only the line above says so: these two are always measured times.
         if SLOW <= most < math.inf:
             stops.append(f'{name}, 99 of 100 syncs must end in under {shown(SLOW)}, etcd\'s own guidance')
-        if longest >= STALLED:
+        if STALLED <= longest < math.inf:
             stops.append(f'{name}, a sync took {shown(longest)}, and EtcdSlowFsync warns at {shown(STALLED)}')
     written, wanted = answer['load_bytes'], SECONDS * LOAD_MIB_PER_SECOND * ON_NODE.MIB
     figures.append('load: %.1f of %d MiB a second' % (written / SECONDS / ON_NODE.MIB, LOAD_MIB_PER_SECOND))
