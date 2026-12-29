@@ -63,6 +63,9 @@
     snippet_name: "{{ vm_name }}-user.yaml"
     backup_storage: pbs-nas
     backup_max_age_seconds: 7200
+    # False only leaves the backups out of the plan mode, for the move-plan read job: listing a storage activates
+    # it. Every other mode reads them whatever this says.
+    read_backups: true
     # For every LVM report: without them lvs writes its hint file and lock files on the node it reads.
     lvm_read_only: --nolocking --config devices/hints=none --devicesfile=
     # The measured management-path speed, 900 Mbit/s, for the printed estimate. The storage path is not measured.
@@ -328,6 +331,7 @@
       ansible.builtin.command: pvesm list {{ backup_storage }} --vmid {{ vm_id }} --output-format json
       register: backups
       changed_when: false
+      when: move_mode != 'plan' or read_backups | bool
 
     - name: Read the clock on the source node
       ansible.builtin.command: date +%s
@@ -338,6 +342,7 @@
       ansible.builtin.set_fact:
         backup_list: "{{ backups.stdout | from_json | sort(attribute='ctime') }}"
         now_epoch: "{{ clock.stdout | int }}"
+      when: move_mode != 'plan' or read_backups | bool
 
     - name: Work out the route of the move
       ansible.builtin.set_fact:
@@ -397,7 +402,7 @@
           Move is the route built here; the restore route is the last resort.
           Cloud-init snippet: {{ 'the same on both nodes' if snippet_matches | bool else 'missing or different on ' ~ to_node ~ ' (plan, move and offline refuse)' }}.
           Route: {{ 'online, the VM keeps running' if use_online else 'not yet: the VM does not run with the shared CPU type x86-64-v3, so run restart first' }}. The offline copy runs only as its own mode, offline.
-          Newest backup {{ (backup_list | last).volid | default('none') }}.
+          {{ 'Newest backup ' ~ (backup_list | last).volid | default('none') if move_mode != 'plan' or read_backups | bool else 'Backups were not read' }}.
       when: move_mode != 'backup'
 
     - name: Require the shared CPU type and a running VM before an online move (move mode)

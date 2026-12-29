@@ -95,17 +95,17 @@ These jobs check the [move of k8s-main to pve-node-2](../../resources/k8s/README
 before and after it. None restarts, moves or backs up the VM, and none changes the network or a disk. Those steps of
 the move stay with Andrew.
 
-| Job                         | What it answers                                                                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `unifi:storage-verify`      | Whether the storage network's switch ports are as declared                                                                      |
-| `k8s-main:move-plan`        | The rehearsal: `move-node.yml`'s plan mode, with its checks, outage estimate and route. The move itself checks the backup's age |
-| `k8s-main:vm-no-change`     | Whether `vm-plan` changes nothing. It fails on any change at all, also the NIC that `vm-plan` passes                            |
-| `k8s-main:moved`            | Whether the VM runs on `pve-node-2` with the CPU type `x86-64-v3` and a link on each bridge it uses                             |
-| `k8s-main:node-ready`       | Whether Kubernetes has the node `k8s-main` as Ready                                                                             |
-| `k8s-main:iscsi-throughput` | `iscsi/throughput` on the node                                                                                                  |
-| `k8s-main:iscsi-verify`     | `iscsi/verify` on the node, over the storage path, with `--input confirmed`                                                     |
-| `pve-node-2:drive`          | Each drive of `pve-node-2`: model, serial, hours, health and wear, and the guests with a disk on it                             |
-| `firstmate:memory-guard`    | Whether firstmate still fits in `pve-next`'s memory, by the check `firstmate-vm:provision` makes                                |
+| Job                         | What it answers                                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `unifi:storage-verify`      | Whether the storage network's switch ports are as declared                                                                |
+| `k8s-main:move-plan`        | The rehearsal: `move-node.yml`'s plan mode, with its checks, outage estimate and route. It reads no backup; the move does |
+| `k8s-main:vm-no-change`     | Whether `vm-plan` changes nothing. It fails on any change at all, also the NIC that `vm-plan` passes                      |
+| `k8s-main:moved`            | Whether the VM runs on `pve-node-2` with the CPU type `x86-64-v3` and a link on each bridge it uses                       |
+| `k8s-main:node-ready`       | Whether Kubernetes has the node `k8s-main` as Ready                                                                       |
+| `k8s-main:iscsi-throughput` | `iscsi/throughput` on the node                                                                                            |
+| `k8s-main:iscsi-verify`     | `iscsi/verify` on the node, over the storage path, with `--input confirmed`                                               |
+| `pve-node-2:drive`          | Each drive of `pve-node-2`: model, serial, hours, health and wear, and the guests with a disk on it                       |
+| `firstmate:memory-guard`    | Whether firstmate still fits in `pve-next`'s memory, by the check `firstmate-vm:provision` makes                          |
 
 The jobs on the Proxmox nodes run [`home-ops-pve-read.py`](home-ops-pve-read.py). It signs in as `root` on each node
 with firstmate's key, only to the saved host key, and sends only the commands on its list of reads. `move-plan` and

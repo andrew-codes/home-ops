@@ -280,11 +280,12 @@ class ReadJobs(unittest.TestCase):
         self.assertIn(["pve-node-2", "sha256sum", "/var/lib/vz/snippets/k8s-main-user.yaml"], self.calls())
         self.assertNotIn("ssh", [words[1] for words in self.calls()])
 
-    def test_move_plan_lists_no_storage_that_is_not_a_backup_server(self):
+    # Listing activates whatever the backup storage's name then holds, so the job asks for no listing.
+    def test_move_plan_lists_no_backup(self):
         share = {"storage": "pbs-nas", "type": "cifs", "path": "/mnt/pve/pbs-nas"}
         status, output = self.job("move-plan", lambda s: s["storages"].__setitem__(2, share))
-        self.assertEqual(status, 1, output)
-        self.assertIn("pbs-nas is not a Proxmox Backup Server storage", output)
+        self.assertEqual(status, 0, output)
+        self.assertIn("Backups were not read", output)
         self.assertNotIn("pvesm", [words[1] for words in self.calls()])
         self.assertSentOnlyListedReads()
 
@@ -418,7 +419,7 @@ class ReadJobs(unittest.TestCase):
                       ["as-ssh", "-o", "BatchMode=yes", "root@pve-node-2", "rm", "-rf", "/var/lib/vz"],
                       # A read, so only the check of the hop itself refuses it.
                       ["as-ssh", "-o", "BatchMode=yes", "root@pve-next", "date", "+%s"],
-                      ["as", "pve-next", "pvesm", "list", "local-lvm", "--vmid", "120144", "--output-format", "json"],
+                      ["as", "pve-next", "pvesm", "list", "pbs-nas", "--vmid", "120144", "--output-format", "json"],
                       ["as", "pve-next", "pvesh", "get", "/nodes/pve-next/storage/local-lvm/status",
                        "--output-format", "json"]):
             with self.subTest(words=words):
@@ -458,7 +459,6 @@ class OnlyReads(unittest.TestCase):
     def test_no_words_that_change_a_node_or_reach_its_shell_are_sent(self):
         random_ = random.Random(self.SEED)
         real = [["qm", "config", "120144", "--current", "1"], ["pvesh", "get", "/storage", "--output-format", "json"],
-                ["pvesm", "list", "pbs-nas", "--vmid", "120144", "--output-format", "json"],
                 ["pvesh", "get", "/nodes/pve-node-2/network", "--output-format", "json"],
                 ["smartctl", "-j", "-i", "-H", "-A", "/dev/nvme0n1"], ["date", "+%s"], ["pvecm", "status"],
                 ["pvs", *READS.LVM_READ_ONLY.split(), "--reportformat", "json", "-o", "pv_name,vg_name"],
@@ -481,7 +481,7 @@ class OnlyReads(unittest.TestCase):
             sent += 1
             with self.subTest(words=words):
                 program, arguments = words[0], words[1:]
-                self.assertIn(program, ("cat", "date", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh", "pvesm",
+                self.assertIn(program, ("cat", "date", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh",
                                         "pvs", "qm", "sha256sum", "smartctl"))
                 if program == "pvesh":
                     # Without it pvesh reaches another node over the cluster's ssh.
@@ -489,8 +489,6 @@ class OnlyReads(unittest.TestCase):
                     arguments = [word for word in arguments if word != "--noproxy"]
                     # A node's storage status or content activates storages.
                     self.assertFalse(re.match(r"/nodes/[^/]+/storage", arguments[1]), arguments)
-                if program == "pvesm":
-                    self.assertEqual(arguments[:2], ["list", "pbs-nas"])
                 if program in self.CHANGING:
                     self.assertNotIn(arguments[0], self.CHANGING[program])
                 if program in ("lvs", "pvs"):

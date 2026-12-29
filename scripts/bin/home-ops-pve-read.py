@@ -40,8 +40,6 @@ READS = {
     # Not a storage's status or content: Proxmox activates storages to answer those.
     'pvesh': r'(--noproxy )?get /(cluster/resources( --type vm)?|storage(/[A-Za-z0-9_-]+)?'
              r'|nodes/[a-z0-9-]+/(status|network)) --output-format json',
-    # Listing activates the storage, which for a Proxmox Backup Server only asks the server. run_on checks the type.
-    'pvesm': r'list pbs-nas --vmid [0-9]+ --output-format json',
     'pvs': LVM_READ_ONLY + r' --reportformat json -o pv_name,vg_name',
     'qm': r'config [0-9]+ --current 1',
     'sha256sum': r'/[A-Za-z0-9/_.-]+/snippets/[A-Za-z0-9_.-]+',
@@ -84,9 +82,6 @@ def run_on(node, words):
     command = read_command(words)
     if named_node(words) not in (None, node):
         raise Refused('%s asks another node than %s' % (' '.join(words), node))
-    # Proxmox activates whatever type the storage is configured as, and another type's activation can mount a share.
-    if words[0] == 'pvesm' and api(node, f'/storage/{words[2]}').get('type') != 'pbs':
-        raise Refused('%s: %s is not a Proxmox Backup Server storage' % (' '.join(words), words[2]))
     prefix = 'HOME_OPS_' + NODES[node]
     host = str(ipaddress.ip_address(os.environ[prefix + '_HOST']))
     identity, known_hosts, agent = (os.environ[name] for name in
@@ -151,10 +146,12 @@ def run_play(node, commands, play, variables):
 
 def move_plan():
     """move-node.yml in its plan mode, with pve-next's commands run there and its hop to pve-node-2 made directly."""
-    status = run_play('pve-next', ['date', 'lvs', 'pvecm', 'pvesh', 'pvesm', 'qm', 'sha256sum'], MOVE_PLAY,
-                      {'move_mode': 'plan'})
+    # No backup is read: `pvesm list` activates whatever storage the name then holds, which can mount a share, and
+    # no read of the node's configuration before it holds for the listing's own.
+    status = run_play('pve-next', ['date', 'lvs', 'pvecm', 'pvesh', 'qm', 'sha256sum'], MOVE_PLAY,
+                      {'move_mode': 'plan', 'read_backups': False})
     print("PASS  the rehearsal's checks pass. Before the move: the Route line above says whether the restart is still "
-          'to come, and the move needs a backup under two hours old, which this job does not make or check'
+          'to come, and the move needs a backup under two hours old, which this job does not list, make or check'
           if status == 0 else 'FAIL  the move cannot run: see the task that failed')
     return 1 if status else 0
 

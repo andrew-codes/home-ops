@@ -250,6 +250,7 @@ type Run = {
 const run = (
   mode: "plan" | "backup" | "restart" | "move" | "offline",
   change: (state: Cluster) => void = () => undefined,
+  variables: Record<string, unknown> = {},
 ): Run => {
   const now = Math.floor(Date.now() / 1000)
   const state = healthy(now)
@@ -300,6 +301,7 @@ const run = (
         ansible_become: false,
         start_delay_seconds: 0,
         start_retries: 1,
+        ...variables,
       }),
     ],
     {
@@ -417,6 +419,21 @@ needsAnsible(describe)("move-node plan", () => {
       expect(changed(result.calls)).toEqual([])
     },
   )
+
+  // Intent: the user's answer to the review of HOO-1145, "Skip the backup list and keep the
+  // other checks": the move's own backup checks stay.
+  it("reads the backups in a move even when told to leave them out", () => {
+    const result = run(
+      "move",
+      (state) => {
+        state.backups = []
+      },
+      { read_backups: false },
+    )
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("No recent backup")
+    expect(changed(result.calls)).toEqual([])
+  })
 
   it("refuses when the VM has a disk on the pool besides its own and its cloud-init drive", () => {
     const result = run("plan", (state) => {
