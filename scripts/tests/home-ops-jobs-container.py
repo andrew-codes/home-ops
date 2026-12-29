@@ -300,9 +300,9 @@ OBSERVE = r'''op() {
 '''
 
 
-# In place of home-ops-pve-read.py and home-ops-disk-sync.py, which home-ops-pve-read.test.sh and
-# home-ops-disk-sync.test.sh run for real: records what the job hands it.
-PVE_READ = r'''
+# In place of home-ops-pve-read.py, home-ops-disk-sync.py and home-ops-b2-key-ids.py, which home-ops-pve-read.test.sh,
+# home-ops-disk-sync.test.sh and auto-b2-key-ids.test.py run for real: records what the job hands them.
+RECORD_READ = r'''
 import os
 exec(open("/fixture/bin/record.py").read())
 record(files={name: open(value).read() for name, value in os.environ.items()
@@ -394,8 +394,8 @@ class Harness(unittest.TestCase):
                      "home-ops-router-mac.py"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
         (REPO / "scripts/bin/home-ops-b2-read.py").write_text(B2_READ)
-        for name in ("home-ops-pve-read.py", "home-ops-disk-sync.py"):
-            (REPO / "scripts/bin" / name).write_text(PVE_READ)
+        for name in ("home-ops-pve-read.py", "home-ops-disk-sync.py", "home-ops-b2-key-ids.py"):
+            (REPO / "scripts/bin" / name).write_text(RECORD_READ)
         unused = "#!/bin/sh\nexit 1\n"
         for path, text in ((STORE / "op", OP), (Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused), (STORE / "go", unused),
