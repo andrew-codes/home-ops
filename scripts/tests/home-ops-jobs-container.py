@@ -109,8 +109,9 @@ def items():
         found[machine + "-firstmate-ssh"] = {"public key": machine_public, "private key": machine_private,
                                              "host-key": machine_public}
     del found["proxmox-firstmate-ssh"]["host-key"]
+    # Each node has a host key of its own, so a job that pins one node's for the other shows.
     found["proxmox-firstmate-ssh"].update({"host-key-pve-next": machine_public,
-                                           "host-key-pve-node-2": machine_public})
+                                           "host-key-pve-node-2": key_pair("node-two")[1]})
     found["k8s-ci-firstmate-ssh"]["address"] = "192.0.2.66"
     found["windows-ci-firstmate-ssh"]["address"] = "192.0.2.67"
     return vaults

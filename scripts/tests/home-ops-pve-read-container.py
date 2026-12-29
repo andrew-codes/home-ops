@@ -299,7 +299,8 @@ class ReadJobs(unittest.TestCase):
         for words in (["as", "pve-next", "qm", "shutdown", "120144"],
                       ["as", "pve-next", "vzdump", "120144"],
                       ["as-ssh", "-o", "BatchMode=yes", "root@pve-node-2", "rm", "-rf", "/var/lib/vz"],
-                      ["as-ssh", "root@pve-next", "date", "+%s"]):
+                      # A read, so only the check of the hop itself refuses it.
+                      ["as-ssh", "-o", "BatchMode=yes", "root@pve-next", "date", "+%s"]):
             with self.subTest(words=words):
                 done = subprocess.run(["/usr/bin/python3", "-I", SCRIPT, *words], env=self.env, capture_output=True,
                                       text=True, timeout=60)
