@@ -114,7 +114,8 @@
       {%- set f.refused = f.refused + [f.shown] -%}
       {%- endif -%}
       {%- endfor -%}
-      {{ {'jobs': f.jobs, 'refused': f.refused, 'blocks': f.blocks, 'shown': f.seen} }}
+      {{ {'jobs': f.jobs, 'refused': f.refused, 'blocks': f.blocks, 'shown': f.seen,
+      'length': parts | length - (parts[-1] == '') | int} }}
     pbs_prune_text_understood: "{{ pbs_prune_read.refused | length == 0 }}"
     pbs_prune_jobs: "{{ pbs_prune_read.jobs }}"
     # The line, and the property if it names one, of PBS's refusal to load prune.cfg. PBS loads user.cfg
@@ -184,7 +185,7 @@
         fail_msg: >-
           Nothing was changed. {{ 'PBS does not load ' ~ pbs_prune_config ~ ', at ' ~
           pbs_prune_read.shown[pbs_prune_refused_line | int - 1]
-          if pbs_prune_refused_line | int in range(1, pbs_prune_read.shown | length + 1) else
+          if pbs_prune_refused_line | int in range(1, pbs_prune_read.length + 1) else
           'PBS could not check ' ~ pbs_prune_config ~ ': the check ended with status ' ~
           pbs_prune_loaded.rc ~ ' and named no line of it' }}
       vars:

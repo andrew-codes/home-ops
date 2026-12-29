@@ -453,8 +453,6 @@ class OffsitePruneTests(unittest.TestCase):
         )
         cases = {
             "the check": ({"check_error": answer}, "named no line of it"),
-            # PBS can be about a prune.cfg saved over the text read, so its line can lie past that text.
-            "the check, a late line": ({"check_error": answer.replace("user.cfg", "prune.cfg").replace("line 1 ", "line 900 ")}, "named no line of it"),
             "the update": ({"update_error": answer}, "PBS refused the change to prune job offsite-prune, ending with status 1."),
         }
         for name, (given, words) in cases.items():
@@ -464,6 +462,22 @@ class OffsitePruneTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(words, result.stdout)
                 self.assertEqual(self.jobs(), [OFFSITE, MAIN])
+
+    # PBS can be about a prune.cfg saved over the text read, so its line can lie past that text. The
+    # reader's own blank line, which ends the last job, is not a line of the file.
+    def test_a_line_past_the_end_of_the_text_read_is_not_named(self):
+        for ending in ("", "\n"):
+            config = prune_cfg([OFFSITE, MAIN]).rstrip("\n") + ending
+            past = len(config.splitlines()) + 1
+            answer = (
+                f'Error: parsing "/etc/proxmox-backup/prune.cfg" failed: line {past} - syntax error in section identifier: '
+                "value does not match the regex pattern"
+            )
+            with self.subTest(ending=ending):
+                result = self.run_play([], config=config, check_error=answer)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("named no line of it", result.stdout)
 
     # PBS quotes the file in its errors, so only the digest error itself says the settings changed.
     def test_quoted_text_is_not_taken_for_a_change_of_the_settings(self):
