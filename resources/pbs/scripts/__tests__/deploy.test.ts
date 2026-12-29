@@ -6,7 +6,11 @@ import {
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { withSshPublicKeyIdentities } from "@ha/ssh-public-keys"
-import { execFileSync } from "child_process"
+import childProcess, {
+  execFileSync,
+  spawnSync,
+  type ChildProcess,
+} from "child_process"
 import fs from "fs"
 import os from "os"
 import path from "path"
@@ -216,6 +220,52 @@ describe("deploy", () => {
       expect(signIn).not.toHaveBeenCalled()
       expect(runPlaybook).not.toHaveBeenCalled()
     })
+  })
+
+  // Intent: a refused request is reported in the deploy's own words even when ssh-keygen exits before it reads
+  // its input, and no other error is hidden ("write EPIPE" in CI run 52561420696, where the exit came first by
+  // chance).
+  const untilExited = ({ pid }: ChildProcess) => {
+    // An exited child stays a zombie until this process, which waits here, returns to its event loop. So only
+    // that state proves the exit, and a ps that finds no such process failed.
+    const wait = `while state=$(ps -o stat= -p ${pid}); do case $state in Z*) exit 0 ;; esac; done; exit 1`
+    if (spawnSync("sh", ["-c", wait], { timeout: 3_000 }).status !== 0) {
+      throw new Error("ssh-keygen was not seen to exit")
+    }
+  }
+  const failTheWrite = ({ stdin }: ChildProcess) =>
+    stdin!.destroy(Object.assign(new Error("write EIO"), { code: "EIO" }))
+  it.each([
+    [
+      "the refusal when ssh-keygen exits before it reads its input",
+      untilExited,
+      "signing request was not approved",
+    ],
+    ["any other error of writing that input", failTheWrite, "write EIO"],
+  ])("reports %s", async (_case, beforeTheWrite, why) => {
+    const { execFile } = childProcess
+    let signer: ChildProcess | undefined
+    const started = jest.spyOn(childProcess, "execFile").mockImplementation(((
+      ...args: Parameters<typeof execFile>
+    ) => {
+      const child = execFile(...args)
+      if (args[0] === "ssh-keygen") {
+        signer = child
+        beforeTheWrite(child)
+      }
+      return child
+    }) as typeof execFile)
+    try {
+      await withSigningAgent(1, async (key) => {
+        await expect(
+          deploy(withField("andrew-mbp/public-key", key)),
+        ).rejects.toThrow(why)
+      })
+    } finally {
+      // One that is still running would keep Jest from ending.
+      signer?.kill("SIGKILL")
+      started.mockRestore()
+    }
   })
 
   it("stops before the play when no key is accepted", async () => {
