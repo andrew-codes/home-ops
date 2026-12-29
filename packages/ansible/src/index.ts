@@ -247,8 +247,9 @@ type PlaybookOptions = {
 /**
  * Runs a playbook against machines whose SSH host key is known. Every machine is asked for its key
  * first, over a connection that offers no credential, and when one presents another key than the
- * saved one, nothing is started and nothing is sent to any of them (HostKeyRefused). A machine that
- * gives no answer is left to Ansible, whose own connections carry the same check.
+ * saved one, nothing is started and nothing is sent to any of them (HostKeyRefused). The same goes
+ * for a run on several machines when one of them still gives no answer after a minute. The only
+ * machine of a run is left to Ansible then, whose own connections carry the same check.
  *
  * `secretVars` (passwords, keys) never appear on the command
  * line, so `ps` and the shell history do not show them, and runPlaybook writes

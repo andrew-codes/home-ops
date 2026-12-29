@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as pause } from "node:timers/promises"
 import machines from "../machines.json"
 
 /**
@@ -231,7 +232,8 @@ type HostKeyAnswer =
   | { result: "right" }
   /** `presented` is the fingerprint of the key it showed, when it got that far. */
   | { result: "refused"; presented?: string }
-  | { result: "none" }
+  /** `said` is ssh's own last line, when it gave one. */
+  | { result: "none"; said?: string }
 
 /**
  * Asks the host for its key over one connection that offers no credential, and says whether ssh
@@ -279,9 +281,14 @@ const askHostKey = async (
     ].at(-1)?.[1]
     return { result: "refused", ...(presented && { presented }) }
   }
-  return /is known and matches the .* host key/.test(stderr)
-    ? { result: "right" }
-    : { result: "none" }
+  if (/is known and matches the .* host key/.test(stderr)) {
+    return { result: "right" }
+  }
+  const said = stderr
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== "" && !/^(debug\d|OpenSSH_)/.test(line))
+    .at(-1)
+  return { result: "none", ...(said && { said }) }
 }
 
 /** A machine did not present the host key saved for it. */
@@ -297,14 +304,8 @@ const refusedLine = ({
   address,
   hostKey,
   presented = "a key of another type",
-}: MachineHost & { presented?: string }): string => {
-  const saved = fingerprintOfHostKey(hostKey)
-  return `  ${machine} (${address}): saved ${saved}, presented ${presented}${
-    presented === saved
-      ? ". That is the saved key, but the SSH settings of this computer give the address another name, so ssh did not find it"
-      : ""
-  }`
-}
+}: MachineHost & { presented?: string }): string =>
+  `  ${machine} (${address}): saved ${fingerprintOfHostKey(hostKey)}, presented ${presented}`
 
 const refusal = (
   refused: ReadonlyArray<MachineHost & { presented?: string }>,
@@ -319,59 +320,109 @@ const refusal = (
     ].join("\n"),
   )
 
+/** How long a machine that has to answer is waited for: a guest or a container restarts in less. */
+const answerWaitSeconds = 60
+
+const unanswered = (
+  silent: ReadonlyArray<MachineHost & { said?: string }>,
+): Error =>
+  new Error(
+    [
+      `ssh got no answer within ${answerWaitSeconds} seconds from a machine this step needs, so it signed in to no machine and sent nothing.`,
+      ...silent.map(
+        ({ machine, address, said = "no answer" }) =>
+          `  ${machine} (${address}): ${said}`,
+      ),
+      "Run this again when it answers.",
+    ].join("\n"),
+  )
+
 /**
- * Throws HostKeyRefused when one of the hosts presents another key than its saved one. A host that
- * gives no answer passes: whoever signs in to it next has to carry the same options in `trust`.
+ * Throws HostKeyRefused when one of the hosts presents another key than its saved one.
+ *
+ * With `everyAnswer`, all of them have to show it, or something would be changed before the key of a
+ * silent one is seen. Those that are silent are asked again for a while, and then this throws. It
+ * says nothing about a host that goes away later: what was done by then stays done.
+ *
+ * Without it, a host that gives no answer passes: a play may be waiting for it to restart. Whoever
+ * signs in to it next has to carry the same options in `trust`.
  */
 const refuseWrongKeys = async (
   hosts: ReadonlyArray<MachineHost>,
   user: string,
   trust: ReadonlyArray<string>,
-  route?: SshRoute,
-  signal?: AbortSignal,
+  {
+    route,
+    signal,
+    everyAnswer = false,
+  }: Pick<HostKeyCheck, "route" | "signal" | "everyAnswer"> = {},
 ): Promise<void> => {
-  const answers = await Promise.all(
-    hosts.map(async (host) => ({
-      ...host,
-      ...(await askHostKey(`${user}@${host.address}`, trust, route, signal)),
-    })),
-  )
-  signal?.throwIfAborted()
-  const refused = answers.filter(({ result }) => result === "refused")
-  if (refused.length > 0) throw refusal(refused)
+  const deadline = Date.now() + answerWaitSeconds * 1000
+  let asked = hosts
+  for (;;) {
+    const answers = await Promise.all(
+      asked.map(async (host) => ({
+        ...host,
+        ...(await askHostKey(`${user}@${host.address}`, trust, route, signal)),
+      })),
+    )
+    signal?.throwIfAborted()
+    const refused = answers.filter(({ result }) => result === "refused")
+    if (refused.length > 0) throw refusal(refused)
+    const silent = answers.filter(({ result }) => result === "none")
+    if (!everyAnswer || silent.length === 0) return
+    if (Date.now() >= deadline) throw unanswered(silent)
+    if (asked === hosts) {
+      process.stderr.write(
+        `Waiting up to ${answerWaitSeconds} seconds for ${silent.map(({ machine }) => machine).join(" and ")} to answer ssh\n`,
+      )
+    }
+    asked = silent
+    // The signal's own reason is thrown, not the AbortError of the pause.
+    await pause(2_000, undefined, { signal }).catch(() =>
+      signal?.throwIfAborted(),
+    )
+  }
 }
 
-/** The known_hosts lines of these machines. It throws unless each has one address and one key. */
-const knownHostsOf = (hosts: ReadonlyArray<MachineHost>): string => {
-  const keys = new Map<string, MachineHost>()
-  return hosts
-    .map((host) => {
-      // A pattern would trust the key for other machines too, and a leading dash is an ssh option.
-      if (!/^[A-Za-z0-9][A-Za-z0-9.:-]*$/.test(host.address ?? "")) {
-        throw new Error(
-          `The address of ${host.machine} is not one address or host name. Nothing was sent.`,
-        )
-      }
-      let key: string
-      try {
-        key = parseHostKey(host.hostKey ?? "")
-      } catch {
-        throw new Error(
-          `The host key given for ${host.machine} is empty or not one public key line. Nothing was sent.`,
-        )
-      }
-      const name = host.address.toLowerCase()
-      const other = keys.get(name)
-      if (other && parseHostKey(other.hostKey) !== key) {
-        throw new Error(
-          `${other.machine} and ${host.machine} have the same address and different host keys. Nothing was sent.`,
-        )
-      }
-      keys.set(name, host)
-      // The second name is how ssh looks a host up whose configured port is not 22.
-      return `${name},[${name}]:* ${key}\n`
-    })
-    .join("")
+/** The known_hosts line that trusts this machine's key. It throws unless the machine has one address and one key. */
+const knownHostsLine = ({ machine, address, hostKey }: MachineHost): string => {
+  // The address is a file name and an argument of ssh, where a leading dash is an option.
+  if (!/^[A-Za-z0-9][A-Za-z0-9.:-]*$/.test(address ?? "")) {
+    throw new Error(
+      `The address of ${machine} is not one address or host name. Nothing was sent.`,
+    )
+  }
+  try {
+    // Under every name, because the file is read for this machine alone: ssh looks a key up by the
+    // host name, alias or port that the account's settings give the address.
+    return `* ${parseHostKey(hostKey ?? "")}\n`
+  } catch {
+    throw new Error(
+      `The host key given for ${machine} is empty or not one public key line. Nothing was sent.`,
+    )
+  }
+}
+
+/** The line of each machine by its address, which no two machines with different keys may share. */
+const knownHostsLines = (
+  hosts: ReadonlyArray<MachineHost>,
+): Map<string, string> => {
+  const lines = new Map<string, string>()
+  // By a name in small letters: host names and the file names of macOS do not tell the two apart.
+  const seen = new Map<string, { machine: string; line: string }>()
+  for (const { machine, address, hostKey } of hosts) {
+    const line = knownHostsLine({ machine, address, hostKey })
+    const other = seen.get(address.toLowerCase())
+    if (other && other.line !== line) {
+      throw new Error(
+        `${other.machine} and ${machine} have the same address and different host keys. Nothing was sent.`,
+      )
+    }
+    seen.set(address.toLowerCase(), { machine, line })
+    lines.set(address, line)
+  }
+  return lines
 }
 
 type HostKeyPin = {
@@ -395,13 +446,15 @@ type HostKeyCheck = {
   signal?: AbortSignal
   /** Leaves the question out, for a `use` that has to start at once. Its own sign-in is still pinned. */
   skip?: boolean
+  /** Stops for a host that stays silent even when it is the only one. */
+  everyAnswer?: boolean
 }
 
 /**
  * Checks that each host presents its saved key, and only then runs `use`. The check offers no
- * credential, so when one host is refused, none has been sent anything. A host that gives no answer
- * is left to `use`, whose own sign-in carries the same options and is refused if the wrong key
- * answers later: a play may be waiting for that host to restart.
+ * credential, so when one host is refused, or one of several stays silent, none has been sent
+ * anything. A single host that gives no answer is left to `use`, whose own sign-in carries the same
+ * options and is refused if the wrong key answers later.
  *
  * Connections left in the control folder are closed and the folder goes when `use` ends. It holds
  * public keys and sockets only.
@@ -409,18 +462,35 @@ type HostKeyCheck = {
 const withHostKeyPin = async <T>(
   hosts: ReadonlyArray<MachineHost>,
   use: (pin: HostKeyPin) => Promise<T>,
-  { user = "root", route, signal, skip = false }: HostKeyCheck = {},
+  {
+    user = "root",
+    route,
+    signal,
+    skip = false,
+    everyAnswer = new Set(hosts.map(({ address }) => address)).size > 1,
+  }: HostKeyCheck = {},
 ): Promise<T> => {
   signal?.throwIfAborted()
-  const knownHosts = knownHostsOf(hosts)
+  const lines = knownHostsLines(hosts)
   // macOS allows a socket path 104 characters. This folder and the name Ansible gives a socket in it
   // take 26, and the suffix ssh adds while it opens one takes 17.
   const folder = await optionFolder("ssh-pin-", 60)
   try {
-    const file = join(folder, "known_hosts")
-    await writeFile(file, knownHosts, { mode: 0o600 })
-    const sshArgs = hostKeyPin(file)
-    if (!skip) await refuseWrongKeys(hosts, user, sshArgs, route, signal)
+    const pins = join(folder, "known_hosts")
+    await mkdir(pins, { mode: 0o700 })
+    for (const [address, line] of lines) {
+      await writeFile(join(pins, address), line, { mode: 0o600 })
+    }
+    // %n is the address ssh was given, so settings that lead it to another machine of the run do
+    // not make it take that machine's key.
+    const sshArgs = hostKeyPin(join(pins, "%n"))
+    if (!skip) {
+      await refuseWrongKeys(hosts, user, sshArgs, {
+        route,
+        signal,
+        everyAnswer,
+      })
+    }
     return await use({
       sshArgs,
       ownConnectionArgs: [...sshArgs, ...ownConnection],
@@ -443,11 +513,11 @@ const withHostKeyPin = async <T>(
 }
 
 /**
- * The check alone, for a script that runs several plays or commands on different machines: without
- * it the first machine would be changed before the wrong key of a later one is seen.
+ * The check alone, for a script that changes something before it signs in to all of these machines:
+ * another machine, or what an API holds. Each one has to show its saved key, or this throws.
  */
 const checkHostKeys = (hosts: ReadonlyArray<MachineHost>): Promise<void> =>
-  withHostKeyPin(hosts, async () => {})
+  withHostKeyPin(hosts, async () => {}, { everyAnswer: true })
 
 export type {
   HostKeyAnswer,
@@ -463,7 +533,7 @@ export {
   fingerprintOf,
   hostKeyPin,
   HostKeyRefused,
-  knownHostsOf,
+  knownHostsLine,
   machines,
   optionFolder,
   ownConnection,

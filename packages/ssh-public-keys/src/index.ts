@@ -9,7 +9,7 @@ import { join } from "node:path"
 import {
   fingerprintOf,
   hostKeyPin,
-  knownHostsOf,
+  knownHostsLine,
   optionFolder,
   refuseWrongKeys,
   run,
@@ -839,7 +839,7 @@ const withSshPublicKeyIdentities = async <T>(
     let pinArgs: string[] = [...(hostKeyArgs ?? [])]
     if (host !== undefined) {
       const knownHosts = join(directory, "known_hosts")
-      await writeFile(knownHosts, knownHostsOf([host]), { mode: 0o600 })
+      await writeFile(knownHosts, knownHostsLine(host), { mode: 0o600 })
       pinArgs = hostKeyPin(knownHosts)
       // Without a proxy, the account's configuration must not give the address another host either.
       if (direct) pinArgs.push("-o", `HostName=${host.address}`)
@@ -860,7 +860,7 @@ const withSshPublicKeyIdentities = async <T>(
         [host],
         destination.slice(0, destination.lastIndexOf("@")),
         pinArgs,
-        { sshCommand },
+        { route: { sshCommand } },
       )
     }
     const pinned = pinArgs.join(" ")

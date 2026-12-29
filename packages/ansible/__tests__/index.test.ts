@@ -296,7 +296,10 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
         // A run that is killed cannot remove the folder of its host key check, which holds public keys.
         const left = readdirSync(temp, { recursive: true, encoding: "utf8" })
         expect(
-          left.filter((name) => !/^ssh-pin-\w+(\/known_hosts)?$/.test(name)),
+          left.filter(
+            (name) =>
+              !/^ssh-pin-\w+(\/known_hosts(\/192\.0\.2\.1)?)?$/.test(name),
+          ),
         ).toEqual([])
         if (signal === null) expect(left).toEqual([])
         expect(readdirSync(home)).toEqual([])

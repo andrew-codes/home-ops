@@ -179,6 +179,14 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
     }
   }
 
+  /** Has the account's settings take `address` to another server, and look its host key up under that one's name. */
+  const leadTo = (address: string, other: string) => {
+    const [, ...settings] = blocks.slice(blocks.indexOf(`Host ${other}`))
+    // At the front, since ssh keeps the first value it reads.
+    blocks.unshift(`Host ${address}`, ...settings.slice(0, 3))
+    writeConfig()
+  }
+
   /**
    * Leaves a connection to `address` open that took whatever key answered, and has every later ssh
    * of the account use it, as a computer whose settings share connections does.
@@ -232,6 +240,7 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
     config,
     accountKnownHosts,
     serve,
+    leadTo,
     leaveConnectionOpen,
     closeConnections,
     silentAtTheCheck,

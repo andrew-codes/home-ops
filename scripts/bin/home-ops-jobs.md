@@ -142,7 +142,14 @@ because another node can hold another guest under the same number. Without it th
 The key is saved in the machine's own item, such as `pbs/ssh-host-key`. Some machines also have an older copy in
 the SSH Key item of firstmate's login key, such as `pbs-firstmate-ssh/host-key`, which 1Password's CLI cannot
 edit. Deploys and jobs read that copy only while the machine's own field is missing or empty, so it can stay as it
-is, and a rebuild never asks for a new login key.
+is, and a rebuild never asks for a new login key. A field that holds something other than one whole host key is
+refused, never passed over for the older copy, and `save-host-key` writes the machine's key over it.
+
+A deploy that works on several machines at once waits up to 60 seconds for each of them to show its key, and changes
+none of them until all have. A command that changes something before it signs in, such as `provision` of a guest
+through its Proxmox host, waits for that host the same way. A deploy of one machine that gives no answer goes on,
+because its own play may wait for a restart; ssh still accepts only the saved key there. What a deploy cannot do is
+take back work it finished before a machine lost its connection halfway.
 
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host
 key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`,

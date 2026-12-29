@@ -1,4 +1,4 @@
-import { describe, expect, jest, test } from "@jest/globals"
+import { afterEach, describe, expect, jest, test } from "@jest/globals"
 import { withSshServers } from "@ha/ssh-public-keys/test-support/ssh-servers"
 import type { MachineHost } from "@ha/ssh-public-keys"
 import { execFileSync } from "node:child_process"
@@ -113,6 +113,17 @@ const withPlayground = (
     }
   })
 
+/** Runs the clock of the wait for a silent machine 60 times as fast. */
+const hurryTheWait = () => {
+  const now = Date.now
+  const start = now()
+  jest.spyOn(Date, "now").mockImplementation(() => start + (now() - start) * 60)
+}
+
+afterEach(() => {
+  jest.restoreAllMocks()
+})
+
 /**
  * The folders a run left in the temporary folder withPlayground sets for one test. Where that path
  * is longer than a socket allows, as on macOS, the runner uses /tmp and nothing shows here.
@@ -158,7 +169,7 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
 
   /**
    * The rule: no sign-in and no value reaches a machine that did not present the saved key, and one
-   * refused or missing key keeps the value from every machine of the run.
+   * that did not keeps both from every machine of the run.
    *
    * It runs every case of one to three machines, each of which either holds the saved key, holds
    * another, is off, has no saved key, or is off at the check and answers with another key by the
@@ -215,44 +226,120 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
           }
           const before = [...right, ...untrusted].map((one) => one.signIns())
 
+          const goesOn = (combination: State[]) =>
+            combination.every((state) => state === "right")
           const run = async (combination: State[]) => {
             const { reached, failure } = await deploy(
               combination.map((state, place) => hostOf[state](place)),
             )
-            const stopped =
-              combination.includes("wrong") || combination.includes("unsaved")
             expect({ combination, reached }).toEqual({
               combination,
-              reached: stopped
-                ? []
-                : combination.flatMap((state, place) =>
-                    state === "right" ? [right[place]!.address] : [],
-                  ),
+              reached: goesOn(combination)
+                ? combination.map((_, place) => right[place]!.address)
+                : [],
             })
-            expect(failure === undefined).toBe(
-              combination.every((state) => state === "right"),
-            )
+            expect(failure === undefined).toBe(goesOn(combination))
           }
-          const stops = (combination: State[]) =>
-            combination.includes("wrong") || combination.includes("unsaved")
           const inTurns = async (combinations: State[][]) => {
             for (let next = 0; next < combinations.length; next += 4) {
               await Promise.all(combinations.slice(next, next + 4).map(run))
             }
           }
-          await inTurns(cases.filter(stops))
-          // Before any run that may sign in: the refused ones signed in nowhere, right machines included.
+          hurryTheWait()
+          await inTurns(cases.filter((combination) => !goesOn(combination)))
+          // Before any run that signs in: these signed in nowhere, right machines included.
           expect([...right, ...untrusted].map((one) => one.signIns())).toEqual(
             before,
           )
-          await inTurns(cases.filter((combination) => !stops(combination)))
-          expect(untrusted.map((one) => one.signIns())).toEqual(
-            before.slice(right.length),
-          )
+          await inTurns(cases.filter(goesOn))
           closeConnections()
         },
       ),
     300_000,
+  )
+
+  test.each([
+    ["its saved key lets the whole run go on", false],
+    ["another key stops the whole run", true],
+  ])(
+    "a machine of several that comes back while it is waited for: %s",
+    (_what, rebuilt) =>
+      withPlayground(async (servers, { deploy }) => {
+        const first = await servers.serve("pihole", "192.0.2.1")
+        const second = await servers.serve("pihole2", "192.0.2.2")
+        const saved = [first.host, second.host]
+        await second.stop()
+        const said = jest.spyOn(process.stderr, "write").mockReturnValue(true)
+
+        const running = deploy(saved)
+        while (said.mock.calls.length === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+        expect(said.mock.calls[0]![0]).toBe(
+          "Waiting up to 60 seconds for pihole2 to answer ssh\n",
+        )
+        expect(first.signIns()).toBe(0)
+        await (rebuilt ? second.rebuild() : second.start())
+        const { reached, failure } = await running
+
+        expect(failure?.name).toBe(rebuilt ? "HostKeyRefused" : undefined)
+        expect(reached).toEqual(rebuilt ? [] : ["192.0.2.1", "192.0.2.2"])
+        expect(first.signIns() > 0).toBe(!rebuilt)
+        expect(second.signIns() > 0).toBe(!rebuilt)
+      }),
+    60_000,
+  )
+
+  test.each([
+    ["before the run", false],
+    ["when Ansible signs in, with no check before it", true],
+  ])(
+    "the saved key of another machine of the run is not taken %s",
+    (_when, uninterruptible) =>
+      withPlayground(async (servers) => {
+        const first = await servers.serve("pihole", "192.0.2.1")
+        const second = await servers.serve("pihole2", "192.0.2.2")
+        servers.leadTo(first.address, second.address)
+        const reached = join(servers.dir, "reached")
+        mkdirSync(reached)
+
+        await expect(
+          runPlaybook(
+            join(servers.dir, "play.yml"),
+            [first.host, second.host],
+            { folder: reached, secret: "" },
+            undefined,
+            undefined,
+            { uninterruptible },
+          ),
+        ).rejects.toThrow(
+          uninterruptible ? "ansible-playbook ended" : "pihole (192.0.2.1)",
+        )
+
+        // Only the machine that answered at its own address.
+        expect(readdirSync(reached)).toEqual(
+          uninterruptible ? ["192.0.2.2"] : [],
+        )
+        expect(first.signIns()).toBe(0)
+        expect(second.signIns()).toBe(uninterruptible ? 1 : 0)
+      }),
+    60_000,
+  )
+
+  test(
+    "a machine is known by its key whatever name the account's settings give it",
+    () =>
+      withPlayground(async (servers, { deploy }) => {
+        const old = await servers.serve("pihole", "192.0.2.1")
+        const renamed = { ...old.host, address: "pihole.example" }
+        servers.leadTo(renamed.address, old.address)
+
+        expect(await deploy([renamed])).toEqual({
+          reached: ["pihole.example"],
+          failure: undefined,
+        })
+      }),
+    60_000,
   )
 
   test(
