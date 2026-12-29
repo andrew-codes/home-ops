@@ -17,9 +17,10 @@ import { backblazeAddress, syncBuckets, syncCapabilities } from "./b2-sync-key"
  * versions. It creates the key when 1Password does not hold one yet, proves with
  * rclone that it can sync and cannot delete, saves it to truenas/b2-key-id and
  * truenas/b2-key and applies it to the NAS. truenas/b2-key-trial-id names the
- * key that passed the trial. A new key that 1Password does not come to hold is
- * deleted again, or named in the error when that cannot be confirmed. No key is
- * printed or put on a command line.
+ * key that passed the trial. A new key is deleted again when a step before the
+ * save fails. Once 1Password may hold it, or a request about it got no answer,
+ * the error names it instead. No key is printed or put on a command line, and
+ * nothing the NAS or Backblaze answered is printed unless it is a key ID ending.
  */
 
 // Each attempt adds its own ending, so that a key whose creation got no answer
@@ -47,9 +48,11 @@ const nasStateCommand = `python3 -c 'import json, subprocess
 def call(method):
     return json.loads(subprocess.check_output(["midclt", "call", method]))
 credential = next(c for c in call("cloudsync.credentials.query") if c["name"] == "${credentialName}")
-tasks = [[t["description"], t["credentials"]["name"], t["attributes"].get("bucket")]
-         for method in ("cloudsync.query", "cloud_backup.query") for t in call(method)]
-print(json.dumps({"keyId": credential["provider"]["account"], "tasks": tasks}))'`
+def tasks(method):
+    return [[t["description"], t["path"], t["credentials"]["id"], t["attributes"].get("bucket")]
+            for t in call(method)]
+print(json.dumps({"keyId": credential["provider"]["account"], "credential": credential["id"],
+                  "syncs": tasks("cloudsync.query"), "backups": tasks("cloud_backup.query")}))'`
 // For reading and writing alike: the signed-for login alone, no configuration
 // that could add another, and only a host that known_hosts already names.
 // runPlaybook turns host key checking off, which the play's variables undo.
@@ -104,8 +107,16 @@ const realPorts: Ports = {
   playbook: runPlaybook,
 }
 
-/** A key id is not a secret, but its ending is enough to tell keys apart. */
-const ending = (id: string): string => `...${id.slice(-4)}`
+// An account ID, which the master key goes by, or an application key's ID.
+const isKeyId = (value: unknown): value is string =>
+  typeof value === "string" && /^([0-9a-f]{12}|[0-9a-f]{25})$/.test(value)
+
+/**
+ * A key id is not a secret, but its ending is enough to tell keys apart. A field
+ * that holds anything else could hold a key, so none of it is shown.
+ */
+const ending = (id: unknown): string =>
+  isKeyId(id) ? `...${id.slice(-4)}` : "(not a key ID)"
 
 // What a failing command says can quote a key, so it is not repeated.
 const must = (
@@ -220,14 +231,6 @@ const isNarrow = (account: Account, bucket: string): boolean =>
   account.buckets?.length === 1 &&
   account.buckets[0].name === bucket
 
-const describe = (account: Account | undefined): string => {
-  if (!account) return "refused by Backblaze"
-  const where = account.buckets
-    ? account.buckets.map((b) => b.name ?? b.id).join(", ")
-    : "every bucket"
-  return `${where}; ${[...account.capabilities].sort().join(", ")}`
-}
-
 const readOptional = async (
   configurationApi: ConfigurationApi<Configuration>,
   name:
@@ -243,9 +246,18 @@ const readOptional = async (
   }
 }
 
+type NasTask = [
+  description: string,
+  path: string,
+  credential: number,
+  bucket: string | null,
+]
+
 type NasState = {
   keyId: string
-  tasks: [description: string, credential: string, bucket: string | null][]
+  credential: number
+  syncs: NasTask[]
+  backups: NasTask[]
 }
 
 /**
@@ -434,7 +446,9 @@ const trial = async (
     const listed = parsed("rclone", rclone(["lsjson", remote]))
     const names = listed.map((f: any) => f.Path).sort()
     if (names.join() !== "changed,touched") {
-      throw new Error(`After the sync the folder holds: ${names.join(", ")}`)
+      throw new Error(
+        "After the sync the folder does not hold the changed and the touched file alone",
+      )
     }
     const touched = listed.find((f: any) => f.Path === "touched")
     if (!(Math.abs(Date.parse(touched.ModTime) - later.getTime()) < 1000)) {
@@ -508,8 +522,10 @@ const fieldValue = (field: any): string =>
 /**
  * Writes a key that passed the trial into the truenas item. The item goes to
  * `op` and back on standard input and output, so no value is in an argument or a
- * file. An edit can be committed and its answer lost, so the item as read back
- * decides, and a key that 1Password may hold is reported as Kept.
+ * file. From the edit on, 1Password may hold the key: an edit can be committed
+ * after op gave up on it, so neither its failure nor an old value read back shows
+ * that it never will be. Only the item read back as written confirms it, and
+ * anything else is reported as Kept.
  */
 const save = (ports: Ports, vault: string, key: Key): void => {
   const read = () =>
@@ -538,35 +554,22 @@ const save = (ports: Ports, vault: string, key: Key): void => {
   set("b2-key", key.key, "CONCEALED")
   set("b2-key-trial-id", key.id, "STRING")
 
-  let editFailure: unknown
-  try {
-    must(
-      ports.run,
-      "Saving the key to the truenas item",
-      "op",
-      ["item", "edit", "truenas", "--vault", vault],
-      { input: JSON.stringify(item) },
+  const unconfirmed = () =>
+    new Kept(
+      `1Password did not confirm the write, so it may hold the key ${ending(key.id)}, which stays on Backblaze. Before running this again, check in the truenas item that truenas/b2-key-id names it; delete it on Backblaze only if the item does not. The item's history has the earlier values.`,
     )
-  } catch (error) {
-    editFailure = error
-  }
-  let fields: any[]
+  // Its status decides nothing: the read back does.
+  ports.run("op", ["item", "edit", "truenas", "--vault", vault], {
+    input: JSON.stringify(item),
+  })
+  let saved: Set<string>
   try {
-    fields = read().fields
+    saved = new Set(read().fields.map(fieldValue))
   } catch {
-    throw new Kept(
-      `The truenas item could not be read back, so 1Password may hold the key ${ending(key.id)}, which therefore stays on Backblaze. Run this again.`,
-    )
+    throw unconfirmed()
   }
-  const holdsIt = fields.some((f) => f.value === key.id || f.value === key.key)
-  if (editFailure && !holdsIt) throw editFailure
-
-  const saved = new Set(fields.map(fieldValue))
-  const lost = item.fields.filter((f: any) => !saved.has(fieldValue(f)))
-  if (lost.length > 0) {
-    throw new Kept(
-      `1Password does not hold these fields as written: ${lost.map((f: any) => f.label).join(", ")}. The key ${ending(key.id)} stays on Backblaze. The item's history in 1Password has the earlier values.`,
-    )
+  if (item.fields.some((f: any) => !saved.has(fieldValue(f)))) {
+    throw unconfirmed()
   }
 }
 
@@ -593,9 +596,9 @@ const removeUnanswered = async (
       }
       start = page.nextApplicationKeyId ?? undefined
     } while (start)
-    return `Backblaze lists no key named ${keyName}.`
+    return `Backblaze lists no key named ${keyName}, but may still make it. Do not run this again until you have looked for that name there and deleted it.`
   } catch {
-    return `A key named ${keyName} may exist on Backblaze; delete it there.`
+    return `A key named ${keyName} may exist on Backblaze. Look for it there and delete it before running this again.`
   }
 }
 
@@ -612,26 +615,29 @@ const createKey = async (
   })
   if (buckets.length !== 1) throw new Error(`No bucket ${bucket}`)
   const keyName = `${keyNamePrefix}-${randomBytes(4).toString("hex")}`
-  let made: any
+  let key: Key
   try {
-    made = await call(ports, parent, "b2_create_key", {
+    const made = await call(ports, parent, "b2_create_key", {
       accountId: parent.accountId,
       keyName,
       capabilities: syncCapabilities,
       bucketIds: [buckets[0].bucketId],
     })
+    if (!isKeyId(made.applicationKeyId) || !made.applicationKey) {
+      throw new Error("Backblaze's answer to b2_create_key is not complete.")
+    }
+    key = { id: made.applicationKeyId, key: made.applicationKey }
   } catch (error: any) {
     throw new Error(
       `${error.message} ${await removeUnanswered(ports, parent, keyName)}`,
     )
   }
-  const key = { id: made.applicationKeyId, key: made.applicationKey }
   logger.info(`Created the key ${ending(key.id)}, named ${keyName}.`)
   try {
     const account = await authorize(ports, key)
     if (!account || !isNarrow(account, bucket)) {
       throw new Error(
-        `The key ${ending(key.id)} is not limited as expected: ${describe(account)}`,
+        `The key ${ending(key.id)} is ${account ? "not limited as expected" : "refused by Backblaze"}.`,
       )
     }
     await trial(ports, key, account, parent)
@@ -678,7 +684,7 @@ const run = async (
   ).filter((other) => other !== bucket)
   if (elsewhere.length > 0) {
     throw new Error(
-      `Nothing changed: a deploy would upload to ${[...new Set(elsewhere)].join(", ")}, and the new key reaches ${bucket} only. Check truenas/b2-bucket and vars/cloudsync.yml.`,
+      `Nothing changed: truenas/b2-bucket or a task in vars/cloudsync.yml names another bucket than ${bucket}, the only one the new key reaches.`,
     )
   }
   const id = await readOptional(configurationApi, "truenas/b2-key-id")
@@ -691,18 +697,30 @@ const run = async (
   logger.info(
     `The NAS credential "${credentialName}" uses the key ${ending(before.keyId)}.`,
   )
-  const using = before.tasks.filter(([, used]) => used === credentialName)
-  const wrong = [
-    ...using
-      .filter(([, , to]) => to !== bucket)
-      .map(([task, , to]) => `"${task}" uploads to ${to}`),
-    ...vars.truenas_cloudsync_tasks
-      .filter((task: any) => using.every(([name]) => name !== task.description))
-      .map(
-        (task: any) =>
-          `"${task.description}" does not use "${credentialName}" there`,
-      ),
-  ]
+  const used = ([, , credential]: NasTask) => credential === before.credential
+  const wrong: string[] = vars.truenas_cloudsync_tasks
+    .filter(
+      (task: any) =>
+        before.syncs.filter(
+          (sync) =>
+            used(sync) &&
+            sync[0] === task.description &&
+            sync[1] === task.path &&
+            sync[3] === bucket,
+        ).length !== 1,
+    )
+    .map(
+      (task: any) =>
+        `"${task.description}" is not one cloud sync task there with that path, "${credentialName}" and the bucket`,
+    )
+  // Whatever else uses the credential has to stay within the key's bucket.
+  if (
+    [...before.syncs, ...before.backups].some(
+      (task) => used(task) && task[3] !== bucket,
+    )
+  ) {
+    wrong.push(`a task uses "${credentialName}" for another bucket`)
+  }
   if (wrong.length > 0) {
     throw new Error(
       `Nothing changed: the NAS's tasks are not as the new key needs them: ${wrong.join("; ")}.`,

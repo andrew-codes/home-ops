@@ -25,6 +25,8 @@ const { truenas_cloudsync_bucket: bucketName, truenas_cloudsync_tasks: tasks } =
       "utf8",
     ),
   )
+// The NAS's id of the credential "Backblaze B2".
+const credentialId = 3
 const narrowCapabilities = [
   "listBuckets",
   "listFiles",
@@ -88,7 +90,12 @@ type Version = {
   content: string
   modified: number
 }
-type Task = [description: string, credential: string, bucket: string]
+type Task = [
+  description: string,
+  path: string,
+  credential: number,
+  bucket: string,
+]
 type Command = {
   line: string
   input?: string
@@ -127,11 +134,15 @@ const world = () => ({
     ],
   },
   commands: [] as Command[],
-  tasks: (tasks as { description: string }[]).map(({ description }): Task => [
-    description,
-    "Backblaze B2",
-    bucketName,
-  ]),
+  tasks: (tasks as { description: string; path: string }[]).map(
+    ({ description, path }): Task => [
+      description,
+      path,
+      credentialId,
+      bucketName,
+    ],
+  ),
+  backups: [] as Task[],
   b2Bucket: undefined as string | undefined,
   apiUrl: "https://api004.backblazeb2.com",
   created: [] as string[],
@@ -272,7 +283,10 @@ const sync = (w: World, folder: string, prefix: string) => {
     const content = fs.readFileSync(path.join(folder, name), "utf8")
     const modified = Math.floor(fs.statSync(path.join(folder, name)).mtimeMs)
     const old = newestOf(w, prefix).get(`${prefix}/${name}`)
-    if (old && w.keepsOldContent) continue
+    if (old && w.keepsOldContent && old.content !== content) {
+      add(`${prefix}/${name}`, "upload", old.content, modified)
+      continue
+    }
     if (
       old?.content !== content ||
       (old.modified !== modified && !w.keepsOldTimes)
@@ -290,31 +304,42 @@ const sync = (w: World, folder: string, prefix: string) => {
   }
 }
 
-const state = (w: World) =>
-  JSON.stringify({ keyId: w.nas.account, tasks: w.tasks })
-
 // What `midclt call` answers with on TrueNAS 27, as far as the command reads it.
-const midclt = (w: World) => {
+const midcltAnswers = (w: World) => {
   const query = (of: Task[]) =>
-    of.map(([description, name, bucket]) => ({
+    of.map(([description, path, id, bucket]) => ({
       description,
-      credentials: { name, provider: w.nas },
+      path,
+      credentials: { id, provider: w.nas },
       attributes: { bucket },
     }))
-  const answers = {
+  return {
     "cloudsync.credentials.query": [
-      { name: "Backblaze B2", provider: { type: "B2", ...w.nas } },
+      {
+        id: credentialId,
+        name: "Backblaze B2",
+        provider: { type: "B2", ...w.nas },
+      },
     ],
     "cloudsync.query": query(w.tasks),
-    "cloud_backup.query": [],
+    "cloud_backup.query": query(w.backups),
   }
-  return `#!/bin/sh\ncase "$2" in\n${Object.entries(answers)
+}
+const midclt = (w: World) =>
+  `#!/bin/sh\ncase "$2" in\n${Object.entries(midcltAnswers(w))
     .map(
       ([method, answer]) =>
         `${method}) cat <<'END'\n${JSON.stringify(answer)}\nEND\n;;`,
     )
     .join("\n")}\nesac\n`
-}
+// The same answer for the bounded runs, which start no shell.
+const state = (w: World) =>
+  JSON.stringify({
+    keyId: w.nas.account,
+    credential: credentialId,
+    syncs: w.tasks,
+    backups: w.backups,
+  })
 
 const fakeRun =
   (w: World, shell = true): Ports["run"] =>
@@ -568,12 +593,7 @@ test.each([
   [
     "a sync leaves the old content",
     { keepsOldContent: true },
-    "The sync did not store the new modification time",
-  ],
-  [
-    "1Password does not take the key",
-    { editFails: true },
-    "Saving the key to the truenas item failed: op exited 1.",
+    "The folder does not hold what the files hold",
   ],
 ])("when %s, the new key is deleted again", async (_, fault, message) => {
   const w = Object.assign(world(), fault)
@@ -582,6 +602,86 @@ test.each([
   expect(failure).toBe(message)
   expectUnchanged(w)
   expectNoSecretShown(w, failure)
+})
+
+test("when 1Password does not take the key, the key stays and is named", async () => {
+  const w = Object.assign(world(), { editFails: true })
+  const failure = await failureOf(w)
+
+  expect(failure).toContain("may hold the key ...0021, which stays")
+  expect(failure).toContain("Before running this again, check")
+  expect([...w.keys.keys()]).toEqual([adminId, limitedId, newId])
+  expect(field(w, "b2-key")).toBe("K000refused")
+  expect(applied).toEqual([])
+  expectNoSecretShown(w, failure)
+})
+
+test("an item read back without its fields deletes no key", async () => {
+  const w = world()
+  const commands = fakeRun(w)
+  let edited = false
+  const failure = await failureOf(w, {
+    run: (name, args, options) => {
+      const result = commands(name, args, options)
+      if (args[1] === "edit") edited = true
+      else if (name === "op" && edited) return { ...result, stdout: "{}" }
+      return result
+    },
+  })
+
+  expect(failure).toContain("may hold the key ...0021")
+  expect(w.keys.has(newId)).toBe(true)
+  expect(field(w, "b2-key-id")).toBe(newId)
+})
+
+test("a create answered without the key is found by its name and deleted", async () => {
+  const w = world()
+  const backblaze = fakeFetch(w)
+  const failure = await failureOf(w, {
+    fetch: async (input, init) => {
+      const response = await backblaze(input, init)
+      return String(input).endsWith("b2_create_key") ? json(200, {}) : response
+    },
+  })
+
+  expect(failure).toContain("...0021 was made all the same and is deleted")
+  expectUnchanged(w)
+})
+
+// The order the spec of the switch finds when a person runs it again while the
+// first run's write is still on its way: a second key is made, and the first one
+// lands in 1Password afterwards. Neither key is deleted.
+test("a late write that lands after a second run leaves both keys working", async () => {
+  const w = world()
+  const commands = fakeRun(w)
+  let land: () => unknown = () => {}
+  const failure = await failureOf(w, {
+    run: (name, args, options) => {
+      if (args[1] !== "edit") return commands(name, args, options)
+      land = () => commands(name, args, options)
+      return { status: 1, stdout: "", stderr: "" }
+    },
+  })
+  expect(failure).toContain("Before running this again")
+
+  await command(w)
+  land()
+
+  expect(field(w, "b2-key-id")).toBe(newId)
+  expect(w.nas.account).toBe(madeId(1))
+  for (const id of [newId, madeId(1)]) {
+    expect(w.keys.has(id)).toBe(true)
+    expect(w.proven.has(id)).toBe(true)
+  }
+})
+
+test("a NAS field that holds something other than a key ID is not printed", async () => {
+  const w = world()
+  w.nas.account = secrets[adminId]
+  await command(w)
+
+  expect(info.mock.calls.flat().join()).toContain("uses the key (not a key ID)")
+  expectNoSecretShown(w)
 })
 
 test("without a key that may create keys nothing changes, and it says how to name one", async () => {
@@ -646,17 +746,22 @@ test.each([
   [
     "truenas/b2-bucket names another bucket",
     (w: World) => (w.b2Bucket = "another-bucket"),
-    "a deploy would upload to another-bucket",
+    "names another bucket than",
   ],
   [
     "a task on the NAS uploads to another bucket",
-    (w: World) => (w.tasks[0][2] = "another-bucket"),
-    "uploads to another-bucket",
+    (w: World) => (w.tasks[0][3] = "another-bucket"),
+    "for another bucket",
   ],
   [
     "the license database's task is not on the credential",
-    (w: World) => (w.tasks[w.tasks.length - 1][1] = "Another credential"),
-    '"Backblaze B2 - /mnt/tank/backups/license-db" does not use',
+    (w: World) => (w.tasks[w.tasks.length - 1][2] = 4),
+    '"Backblaze B2 - /mnt/tank/backups/license-db" is not one cloud sync task',
+  ],
+  [
+    "only a cloud backup of the same name uses the credential",
+    (w: World) => w.backups.push(w.tasks.pop()!),
+    '"Backblaze B2 - /mnt/tank/backups/license-db" is not one cloud sync task',
   ],
 ])("when %s, nothing changes", async (_, arrange, message) => {
   const w = world()
@@ -821,26 +926,31 @@ test("a stored key is applied as it is exactly when it is narrow", async () => {
   expect(cases).toBe(16 * (1 + others.length) * 5 * 2)
 })
 
-// Rule: whatever one or two steps fail, refused outright or carried out with the
-// answer lost, the NAS only gets a key that 1Password holds and that passed the
-// trial; a key 1Password holds is never deleted; every other key the run made is
-// gone or named in the error, as is every trial folder left behind; and a run
-// after that one finishes, creating no key where 1Password holds a proven one.
-// Bounded: each command, request and playbook run of a whole switch, alone and
-// in pairs, both ways.
-type Fault = { at: number; lost: boolean }
+// Rule, from the spec of the switch (refused, reply lost and late requests, up to
+// three runs): the NAS only gets a key that passed the trial; a key 1Password
+// holds is never deleted; every other key made and every trial folder left is
+// named in an error; and a run that starts once late requests have landed
+// finishes, making no key where 1Password holds a proven one. Bounded here: each
+// command, request and playbook run of a whole switch, alone and in pairs,
+// refused or with the reply lost, and creating the key and saving it also done
+// only after the run ended.
+type Kind = "refused" | "lost" | "late"
+type Fault = { at: number; kind: Kind }
 
 const attempt = async (w: World, faults: Fault[]) => {
   let step = 0
   const next = () => {
     const at = step++
-    return faults.find((f) => f.at === at)
+    return faults.find((f) => f.at === at)?.kind
   }
+  // Only these two writes can make 1Password or Backblaze hold something new.
+  const canBeLate: number[] = []
+  const late: (() => unknown)[] = []
   const backblaze = fakeFetch(w)
   const commands = fakeRun(w, false)
-  const playbook = async (_: string, __: string[], ___: unknown) => {
+  const playbook = async () => {
     const fault = next()
-    if (!fault || fault.lost) {
+    if (!fault || fault === "lost") {
       w.nas = {
         account: process.env.TRUENAS_B2_KEY_ID!,
         key: process.env.TRUENAS_B2_KEY!,
@@ -850,22 +960,32 @@ const attempt = async (w: World, faults: Fault[]) => {
   }
   const failure = await failureOf(w, {
     fetch: async (input, init) => {
+      if (String(input).endsWith("b2_create_key")) canBeLate.push(step)
       const fault = next()
-      if (fault && !fault.lost) return json(500, { code: "internal_error" })
-      const response = await backblaze(input, init)
-      if (fault) throw new TypeError("fetch failed")
-      return response
+      if (fault === "refused") return json(500, { code: "internal_error" })
+      if (fault === "late") late.push(() => backblaze(input, init))
+      else {
+        const response = await backblaze(input, init)
+        if (!fault) return response
+      }
+      throw new TypeError("fetch failed")
     },
     run: (name, args, options) => {
+      if (args[1] === "edit") canBeLate.push(step)
       const fault = next()
       const failed = { status: 1, stdout: "", stderr: "" }
-      if (fault && !fault.lost) return failed
+      if (fault === "refused") return failed
+      if (fault === "late") {
+        late.push(() => commands(name, args, options))
+        return failed
+      }
       const result = commands(name, args, options)
       return fault ? failed : result
     },
     playbook: playbook as never,
   })
-  return { failure, steps: step }
+  for (const land of late) await land()
+  return { failure, steps: step, canBeLate }
 }
 
 const broken = (w: World, failure: string): string[] => {
@@ -909,27 +1029,29 @@ test("no failure of one or two steps leaves a stray key, or an unproven one on t
     if (!w.proven.has(w.nas.account)) after.push("switched to an unproven key")
     if (proven && w.created.length !== created) after.push("created again")
     if (w.versions.length !== stray) after.push("the next run left files")
-    return { steps: first.steps, problems: after }
+    return { ...first, problems: after }
   }
 
   const clean = await check([])
   expect(clean.problems).toEqual([])
   expect(clean.steps).toBeGreaterThan(20)
+  expect(clean.canBeLate).toHaveLength(2)
+  const kinds = (at: number, canBeLate: number[]): Fault[] =>
+    (["refused", "lost", "late"] as const)
+      .filter((kind) => kind !== "late" || canBeLate.includes(at))
+      .map((kind) => ({ at, kind }))
   const found: unknown[] = []
   let pairs = 0
   for (let at = 0; at < clean.steps; at++) {
-    for (const lost of [false, true]) {
-      const one = await check([{ at, lost }])
-      if (one.problems.length) found.push([at, lost, one.problems])
+    for (const first of kinds(at, clean.canBeLate)) {
+      const one = await check([first])
+      if (one.problems.length) found.push([first, one.problems])
       for (let then = at + 1; then < one.steps; then++) {
-        for (const thenLost of [false, true]) {
-          const two = await check([
-            { at, lost },
-            { at: then, lost: thenLost },
-          ])
-          if (two.problems.length) {
-            found.push([at, lost, then, thenLost, two.problems])
-          }
+        // A step after the first fault can be another request than in a clean
+        // run, so each is tried late too; elsewhere late is as refused.
+        for (const second of kinds(then, [then])) {
+          const two = await check([first, second])
+          if (two.problems.length) found.push([first, second, two.problems])
           pairs++
         }
       }

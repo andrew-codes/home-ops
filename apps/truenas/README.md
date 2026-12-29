@@ -207,14 +207,14 @@ In order, it:
 5. saves the key to `truenas/b2-key-id` and `truenas/b2-key`, and its ID to `truenas/b2-key-trial-id` as the record that it passed;
 6. applies only the cloud credential ([`src/deploy/b2-credential.yml`](src/deploy/b2-credential.yml)) over the same SSH settings, and checks the NAS holds the new key ID.
 
-When a step before the save fails, the new key is deleted and the NAS is left as it was. An answer can be lost after Backblaze or 1Password has done the work, so the command looks: a key whose creation got no answer is found by its name and deleted, and the truenas item is read back after a save. A key that 1Password holds, or may hold, is never deleted. Whatever the command could not confirm it removed, a key or a trial folder, is named in the error for you to remove on Backblaze.
+When a step before the save fails, the new key is deleted and the NAS is left as it was. An answer can be lost, or the work done after the command gave up, so the command says what it cannot know. A key whose creation got no answer is looked for by its name and deleted; when it is not listed yet, the error says to look again. From the save on, the key is never deleted: unless the truenas item reads back as written, the error names the key for you to check. Whatever the command could not confirm it removed, a key or a trial folder, is named too. **Do what the error says before you run it again**: a second run started while a write is still on its way can leave two keys.
 
 Running it again is safe. With a key in 1Password that is limited as above and matches `truenas/b2-key-trial-id`, it needs no admin key and only applies it. With one that has no such record it runs the trial first, which needs the admin key. The command revokes no old key.
 
 **Revoking the old keys.** Revoke `smith-simms-family-truenas` and `SmithSimmsBucket` only when all of these are true:
 
 - the job below shows the new key's ending on the NAS's `Backblaze B2` credential, and every cloud sync task, the license database's included, using that credential;
-- each of those tasks has run and succeeded since the switch (`truenas_task_last_run_timestamp_seconds` is after it, and `truenas_task_failed` is 0);
+- each of those tasks has succeeded since the switch: `truenas_task_state{type="cloudsync",state="SUCCESS"}` is present for it and its `truenas_task_last_run_timestamp_seconds` is after the switch. `truenas_task_failed` being 0 is not enough, since it is also 0 for a run that is pending, running or aborted;
 - the old key's ending appears nowhere in the job's output, and nothing the job does not read uses it. It reads the NAS, the backup server and three 1Password fields, not the whole account.
 
 `smith-simms-family-truenas-next`, the key the switch replaces, is revoked only after its own yes from the captain. Leaving it is fine.
