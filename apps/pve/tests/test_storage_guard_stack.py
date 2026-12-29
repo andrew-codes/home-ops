@@ -15,7 +15,6 @@ import contextlib
 import io
 import json
 import pathlib
-import socket
 import subprocess
 import tempfile
 import time
@@ -25,6 +24,7 @@ import uuid
 from unittest import mock
 
 from fake_storage_sysfs import FakeHost, guard_module
+from hold_port import hold_port
 import leftovers
 
 leftovers.begin()
@@ -38,12 +38,6 @@ YQ_IMAGE = "mikefarah/yq:4.54.3"
 ALERTMANAGER_IMAGE = "prom/alertmanager:v0.34.1"
 RECEIVER_IMAGE = "python:3.13-alpine"
 ALERTMANAGER = ROOT.parent.parent / "deployments" / "base" / "alerting" / "vmalertmanager.yaml"
-
-
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def docker_works():
@@ -96,9 +90,10 @@ class StorageGuardStackTest(unittest.TestCase):
         (work / "alertmanager.yaml").write_text(rendered)
         cls.start("am", ALERTMANAGER_IMAGE, ["--config.file=/work/alertmanager.yaml", "--storage.path=/tmp/am"],
                   mounts=["%s:/work:ro" % cls.work.name])
-        cls.vm_port = free_port()
-        cls.start("vm", VM_IMAGE, ["-storageDataPath=/data", "-retentionPeriod=1d", "-search.latencyOffset=0s"],
-                  publish="127.0.0.1:%d:8428" % cls.vm_port)
+        vm = cls.start("vm", VM_IMAGE, ["-storageDataPath=/data", "-retentionPeriod=1d", "-search.latencyOffset=0s"],
+                       publish="127.0.0.1::8428")
+        published = subprocess.run(["docker", "port", vm, "8428/tcp"], capture_output=True, text=True, check=True).stdout
+        cls.vm_port = int(published.rsplit(":", 1)[1])
         cls.wait_for(lambda: cls.up(cls.vm_port, "/health"), "VictoriaMetrics")
 
     @classmethod
@@ -155,7 +150,7 @@ class StorageGuardStackTest(unittest.TestCase):
             host.clock = int(time.time()) - 1500  # repairs 700 s apart, both inside the 30 minute event window
             host.log("kernel noise")
             state_dir = str(root / "state")
-            dead = "http://127.0.0.1:%d/api/v1/import/prometheus" % free_port()
+            dead = "http://127.0.0.1:%d/api/v1/import/prometheus" % hold_port(self.addCleanup)
             live = "http://127.0.0.1:%d/api/v1/import/prometheus" % self.vm_port
             with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(guard_module, "Host", lambda r: host):
                 guard_module.main(["--nic", "nic1", "--bridge", "vmbr1", "--state-dir", state_dir,

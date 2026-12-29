@@ -19,6 +19,7 @@ import tempfile
 import time
 import unittest
 
+from hold_port import hold_port
 import leftovers
 
 leftovers.begin()
@@ -145,10 +146,7 @@ class VoteHelperTests(HelperTests):
         for name in [*self.MACHINES, "other", "login"]:
             subprocess.run([KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(self.root / name)], check=True)
         self.keys = {name: " ".join((self.root / (name + ".pub")).read_text().split()[:2]) for name in [*self.MACHINES, "other"]}
-        probes = [socket.create_server(("127.0.0.1", 0)) for _ in self.MACHINES]
-        self.ports = {name: probe.getsockname()[1] for name, probe in zip(self.MACHINES, probes)}
-        for probe in probes:
-            probe.close()
+        self.ports = {name: hold_port(self.addCleanup) for name in self.MACHINES}
         for name, port in self.ports.items():
             (self.root / (name + ".conf")).write_text(
                 "Port %d\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s\nPasswordAuthentication no\nUsePAM no\nStrictModes no\nPidFile none\n"

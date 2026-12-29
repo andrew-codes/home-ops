@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 
+from hold_port import hold_port
 import leftovers
 from needs_ansible import needs_ansible
 
@@ -31,12 +32,6 @@ ANSIBLE_PLAYBOOK = shutil.which("ansible-playbook")
 KEYGEN = shutil.which("ssh-keygen")
 
 
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 @needs_ansible
 @unittest.skipUnless(os.path.exists(SSHD) and KEYGEN, "needs sshd and ssh-keygen")
 class PbsHandshakeTests(unittest.TestCase):
@@ -47,7 +42,7 @@ class PbsHandshakeTests(unittest.TestCase):
         for name in ("pbs", "other"):
             subprocess.run([KEYGEN, "-q", "-t", "ed25519", "-N", "", "-f", str(self.root / name)], check=True)
             self.keys[name] = " ".join((self.root / f"{name}.pub").read_text().split()[:2])
-        self.port = free_port()
+        self.port = hold_port(self.addCleanup)
         (self.root / "sshd").write_text(
             f"Port {self.port}\nListenAddress 127.0.0.1\nHostKey {self.root / 'pbs'}\n"
             f"PasswordAuthentication no\nUsePAM no\nStrictModes no\nPidFile {self.root / 'pid'}\n"
@@ -120,7 +115,7 @@ class PbsHandshakeTests(unittest.TestCase):
         self.assertTrue(all("Host key verification failed" in text for text in result["stderr"]), result)
 
     def test_a_port_that_refuses_the_connection_is_not_a_verified_endpoint(self):
-        result = self.run_step(self.keys["pbs"], port=free_port())
+        result = self.run_step(self.keys["pbs"], port=hold_port(self.addCleanup))
         self.assertFalse(result["agree"])
         self.assertTrue(all("Connection refused" in text for text in result["stderr"]), result)
 

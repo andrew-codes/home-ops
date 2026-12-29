@@ -1,4 +1,5 @@
 import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
+import { holdPort } from "@ha/configure-jest/src/hold-port"
 import {
   ChildProcess,
   execFileSync,
@@ -1082,15 +1083,6 @@ const hasSshd =
   spawnSync(sshd, ["-V"]).error === undefined &&
   spawnSync("ssh-keygen", ["-?"]).error === undefined
 
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = net.createServer()
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as net.AddressInfo
-      server.close(() => resolve(port))
-    })
-  })
-
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const holdingTheInstaller = async () => {
@@ -1103,7 +1095,7 @@ const holdingTheInstaller = async () => {
     writeFileSync(path.join(directory, "auth"), readFileSync(`${key}.pub`))
     const hostKey = path.join(directory, "host")
     execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", hostKey])
-    const port = await freePort()
+    const port = await holdPort()
     const config = path.join(directory, "sshd_config")
     writeFileSync(
       config,

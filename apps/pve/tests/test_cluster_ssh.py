@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import unittest
 
+from hold_port import hold_port
 import leftovers
 from needs_ansible import needs_ansible
 
@@ -28,12 +29,6 @@ SSHD = "/usr/sbin/sshd"
 ANSIBLE = shutil.which("ansible")
 ANSIBLE_PLAYBOOK = shutil.which("ansible-playbook")
 KEYGEN = shutil.which("ssh-keygen")
-
-
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def add_host_task():
@@ -71,7 +66,7 @@ class ClusterSshTests(unittest.TestCase):
         host_key = directory / "host"
         subprocess.run([KEYGEN, "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)], check=True)
         (directory / "auth").write_text((self.client_key.with_suffix(".pub")).read_text())
-        port = free_port()
+        port = hold_port(self.addCleanup)
         config = directory / "sshd"
         config.write_text(
             f"Port {port}\nListenAddress 127.0.0.1\nHostKey \"{host_key}\"\nAuthorizedKeysFile \"{directory / 'auth'}\"\n"

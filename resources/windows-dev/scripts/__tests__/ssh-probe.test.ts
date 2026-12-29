@@ -1,3 +1,4 @@
+import { holdPort } from "@ha/configure-jest/src/hold-port"
 import { execFile } from "node:child_process"
 import fs from "node:fs"
 import net from "node:net"
@@ -38,11 +39,8 @@ describe("waitForPort", () => {
   })
 
   it("throws the given message once the time is up", async () => {
-    const server = await listen()
-    const { port } = server.address() as net.AddressInfo
-    await new Promise((resolve) => server.close(resolve))
     await expect(
-      waitForPort("127.0.0.1", port, 300, "no ssh in time", 100),
+      waitForPort("127.0.0.1", await holdPort(), 300, "no ssh in time", 100),
     ).rejects.toThrow("no ssh in time")
   })
 })
