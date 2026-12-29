@@ -7,6 +7,7 @@ server, it refuses an update whose `--digest` is not the SHA-256 of the file. Ne
 resources/pbs.
 """
 
+import base64
 import concurrent.futures
 import hashlib
 import itertools
@@ -68,7 +69,12 @@ with open(os.environ["PBM_CALLS"], "a") as calls:
     calls.write(json.dumps(args) + "\\n")
 config = pathlib.Path(os.environ["PBM_CONFIG"])
 if args[:2] == ["prune-job", "list"]:
-    print(os.environ.get("PBM_LIST") or json.dumps(read_prune_cfg(config.read_text())))
+    if "PBM_LIST_ERROR" in os.environ:
+        sys.stderr.write(os.environ["PBM_LIST_ERROR"])
+        sys.exit(255)
+    print(os.environ.get("PBM_LIST", "[]"))
+    if "PBM_CONFIG_DURING_LIST" in os.environ:
+        config.write_text(os.environ["PBM_CONFIG_DURING_LIST"])
 elif args[:2] == ["prune-job", "update"]:
     if "PBM_CONFIG_BEFORE_UPDATE" in os.environ:
         config.write_text(os.environ["PBM_CONFIG_BEFORE_UPDATE"])
@@ -105,20 +111,26 @@ class OffsitePruneTests(unittest.TestCase):
         self.config_file = self.root / "prune.cfg"
         self.calls_file = self.root / "calls.jsonl"
 
-    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None, config=None, written=None):
+    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None, config=None, written=None, verbosity=0, missing=False, list_error=None, changed_during_list=None):
         folder = folder or self.root
         config_file, calls_file = folder / "prune.cfg", folder / "calls.jsonl"
         config_file.write_bytes((prune_cfg(jobs) if config is None else config).encode())
+        if missing:
+            config_file.unlink()
         calls_file.write_text("")
         variables = {"ansible_connection": "local", "ansible_become": False, "ansible_python_interpreter": sys.executable, "pbs_offsite_prune_check": check, "pbs_prune_config": str(config_file)}
         changed = {} if listed is None else {"PBM_LIST": json.dumps(listed)}
         if changed_before_update is not None:
             changed["PBM_CONFIG_BEFORE_UPDATE"] = prune_cfg(changed_before_update)
+        if list_error is not None:
+            changed["PBM_LIST_ERROR"] = list_error
+        if changed_during_list is not None:
+            changed["PBM_CONFIG_DURING_LIST"] = prune_cfg(changed_during_list)
         if written is not None:
             changed["PBM_CONFIG_AFTER_UPDATE"] = written
         return subprocess.run(
             [ANSIBLE_PLAYBOOK, "--inventory", "localhost,", "--extra-vars", json.dumps(variables), str(PLAYBOOK)],
-            env={**os.environ, **changed, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "PBM_CALLS": str(calls_file), "PBM_CONFIG": str(config_file), "ANSIBLE_HOME": str(folder / "home"), "ANSIBLE_LOCAL_TEMP": str(folder / "tmp"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "False"},
+            env={**os.environ, **changed, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "PBM_CALLS": str(calls_file), "PBM_CONFIG": str(config_file), "ANSIBLE_HOME": str(folder / "home"), "ANSIBLE_LOCAL_TEMP": str(folder / "tmp"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_VERBOSITY": str(verbosity), "ANSIBLE_LOCALHOST_WARNING": "False"},
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -261,6 +273,7 @@ class OffsitePruneTests(unittest.TestCase):
             "a keep value past PBS's largest": (offsite.replace("keep-daily 7", "keep-daily 9223372036854775808") + "\n" + main, 2, '"\\tkeep-daily <hidden>"'),
             "a comment past 128 characters": (offsite + "\tcomment " + "a" * 129 + "\n\n" + main, 7, '"\\tcomment <hidden>"'),
             "a comment with a control character": (offsite + "\tcomment a\tb\n\n" + main, 7, '"\\tcomment <hidden>\\t<hidden>"'),
+            "a count of more digits than PBS holds": (offsite.replace("keep-daily 7", "keep-daily " + "9" * 5000) + "\n" + main, 2, '"\\tkeep-daily <hidden>"'),
             "a namespace past 255 characters": (offsite + "\tns " + "a" * 256 + "\n\n" + main, 7, '"\\tns <hidden>"'),
             "a boolean in letters PBS does not fold": (offsite + "\tdisable ye\u017f\n\n" + main, 7, '"\\tdisable <hidden>"'),
             "a namespace PBS cannot have": (offsite + "\tns a//b\n\n" + main, 7, '"\\tns <hidden>"'),
@@ -301,6 +314,18 @@ class OffsitePruneTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(json.dumps(said)[1:-1], result.stdout)
 
+    # The goal: every spelling PBS accepts is read. PBS counts a namespace's "/"s to 256 characters,
+    # and drops any number of leading zeros.
+    def test_values_at_pbs_bounds_are_read_exactly(self):
+        most = str(2**63 - 1)
+        offsite = {**OFFSITE, "ns": "a" * 127 + "/" + "b" * 128, "keep-daily": most}
+        config = prune_cfg([{**offsite, "keep-daily": "0" * 5000 + most}, MAIN])
+
+        result = self.run_play([], check=True, config=config)
+
+        self.assertIn("is disabled, or limited to a namespace", result.stdout)
+        self.assertEqual(self.printed(result, "Setting before"), offsite)
+
     # The goal: the output of a refused run holds no text a line may carry, such as a pasted password.
     def test_the_text_of_a_refused_line_is_not_printed(self):
         secret = "hunter2-Sesame"
@@ -322,6 +347,66 @@ class OffsitePruneTests(unittest.TestCase):
                 self.assertIn("<hidden>", result.stdout)
                 self.assertNotIn(secret, result.stdout + result.stderr)
                 self.assertNotIn(words, result.stdout + result.stderr)
+
+    # The captain's answer on the schedule: it is checked against PBS's rules before a preview is shown.
+    # The config and PBS's answer to it were read from PBS 4.2.16.
+    def test_a_schedule_pbs_refuses_stops_the_run_naming_its_line(self):
+        config = (
+            "prune: aaa\n\tschedule daily\n\tstore main\n\n"
+            "prune: bbb\n\tkeep-last 1\n\tschedule SeKr3t nonsense\n\tstore backblaze-offsite\n"
+        )
+        answer = (
+            'Error: parsing "/etc/proxmox-backup/prune.cfg" failed: line 7 - property \'schedule\': '
+            'unable to parse calendar event at \'SeKr\' - Context("weekday")\n'
+        )
+        for check in (True, False):
+            with self.subTest(check=check):
+                result = self.run_play([], check=check, config=config, list_error=answer, verbosity=4)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('at line 7: \\"\\\\tschedule <hidden> <hidden>', result.stdout)
+                self.assertNotIn("SeKr", result.stdout + result.stderr)
+                self.assertNotIn("would leave", result.stdout)
+                self.assertEqual(self.updates(), [])
+
+    # The same when PBS names no line: the run stops and says where to read why.
+    def test_settings_pbs_does_not_load_for_another_reason_stop_the_run(self):
+        result = self.run_play([OFFSITE, MAIN], list_error="Error: unable to read the settings\n")
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("prune-job list", result.stdout)
+        self.assertEqual(self.updates(), [])
+
+    # PBS's answer counts only for the file the job was read from.
+    def test_settings_that_change_while_pbs_loads_them_stop_the_run(self):
+        result = self.run_play([OFFSITE, MAIN], check=True, changed_during_list=[OFFSITE])
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("changed while this command checked it", result.stdout)
+        self.assertNotIn("would leave", result.stdout)
+
+    # The same at Ansible's verbose levels, which print task results, for both reads of the file.
+    def test_a_verbose_run_prints_nothing_of_the_file(self):
+        secret = "hunter2-Sesame"
+        refused = prune_cfg([KEPT, MAIN]) + f"{secret}\n"
+        cases = {"the first read": {"config": refused}, "the read after the change": {"written": refused}}
+        for name, given in cases.items():
+            with self.subTest(name):
+                result = self.run_play([OFFSITE, MAIN], verbosity=4, **given)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("<hidden>", result.stdout)
+                output = result.stdout + result.stderr
+                self.assertNotIn(secret, output)
+                self.assertNotIn(base64.b64encode(refused.encode()).decode(), output)
+
+    # The goal: a failed read says why, and changes nothing.
+    def test_settings_that_cannot_be_read_stop_the_run_saying_why(self):
+        result = self.run_play([], missing=True)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Nothing was changed. Could not read", result.stdout)
+        self.assertEqual(self.updates(), [])
 
     # The user's choice: PBS writes the whole file again, so stop if that would change another job's lines.
     def test_a_change_that_would_rewrite_another_job_stops_the_run_unchanged(self):
@@ -454,7 +539,7 @@ class OffsitePruneTests(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             for (offsite, config, bad, respelled), (result, after, calls) in zip(cases, pool.map(run_case, range(len(cases)))):
                 with self.subTest(config=config):
-                    self.assertEqual(calls, "")
+                    self.assertNotIn('"update"', calls)
                     self.assertEqual(after, config.encode())
                     if bad is None:
                         self.assertEqual(self.printed(result, "Setting before"), offsite)

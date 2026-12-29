@@ -28,16 +28,17 @@
     pbs_safe_id: "[A-Za-z0-9_][A-Za-z0-9._-]*"
     pbs_prune_values:
       comment: '[^\x00-\x1f\x7f]{0,128}'
-      disable: '0|1|[Oo](?:[Nn]|[Ff][Ff])|[Nn][Oo]|[Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]'
-      keep-last: '\+?0*[1-9][0-9]*'
-      keep-hourly: '\+?0*[1-9][0-9]*'
-      keep-daily: '\+?0*[1-9][0-9]*'
-      keep-weekly: '\+?0*[1-9][0-9]*'
-      keep-monthly: '\+?0*[1-9][0-9]*'
-      keep-yearly: '\+?0*[1-9][0-9]*'
+      disable: "0|1|[Oo](?:[Nn]|[Ff][Ff])|[Nn][Oo]|[Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]"
+      keep-last: '\+?0*[1-9][0-9]{0,18}'
+      keep-hourly: '\+?0*[1-9][0-9]{0,18}'
+      keep-daily: '\+?0*[1-9][0-9]{0,18}'
+      keep-weekly: '\+?0*[1-9][0-9]{0,18}'
+      keep-monthly: '\+?0*[1-9][0-9]{0,18}'
+      keep-yearly: '\+?0*[1-9][0-9]{0,18}'
       max-depth: '\+?0*[0-7]'
-      ns: "(?=.{0,255}\\Z)({{ pbs_safe_id }}(/{{ pbs_safe_id }}){0,6})?"
-      schedule: '.+'
+      # PBS allows 256 characters with the "/"s, and 255 for one component.
+      ns: "(?=.{0,256}\\Z)(?![^/]{256})({{ pbs_safe_id }}(/{{ pbs_safe_id }}){0,6})?"
+      schedule: ".+"
       store: "(?=.{3,32}\\Z){{ pbs_safe_id }}"
     # PBS holds a keep count as a signed 64-bit number.
     pbs_keep_maximum: 9223372036854775807
@@ -64,7 +65,7 @@
     # otherwise that job would differ from the one wanted.
     pbs_prune_read: >-
       {%- set f = namespace(jobs=[], job={}, open=false, header='', refused=[], blocks=[], lines=[],
-      shown='', n=0) -%}
+      shown='', seen=[], n=0) -%}
       {%- set parts = pbs_prune_text.split('\n') -%}
       {%- for raw in parts + [''] -%}
       {%- set f.n = f.n + 1 -%}
@@ -72,6 +73,7 @@
       {%- set part = line | regex_findall(pbs_prune_syntax) | first -%}
       {%- set f.shown = 'line ' ~ f.n ~ ': ' ~
       ((part[0] ~ part[1] | regex_replace('[^\\s\\x00-\\x1f\\x7f]+', '<hidden>')) | to_json) -%}
+      {%- set f.seen = f.seen + [f.shown] -%}
       {%- set head = line | regex_findall('\Aprune' ~ pbs_space ~ '*:' ~ pbs_space ~ '*(' ~ pbs_safe_id ~
       ')' ~ pbs_space ~ '*\Z') -%}
       {%- set setting = line | regex_findall('\A' ~ pbs_space ~ '+([a-z-]+)' ~ pbs_space ~ '(.*)\Z') -%}
@@ -98,28 +100,39 @@
       {%- set f.header = f.shown -%}
       {%- elif f.open and key in pbs_prune_values and key not in f.job
       and value is regex('\A(?:' ~ pbs_prune_values[key] ~ ')\Z')
-      and (not key.startswith('keep-') or value | int <= pbs_keep_maximum) -%}
+      and (not key.startswith('keep-') or value | regex_replace('\A\+?0*', '') | int <= pbs_keep_maximum) -%}
       {%- if key == 'disable' -%}
       {%- set value = 'false' if value | lower in ['0', 'off', 'no', 'false'] else 'true' -%}
       {%- elif key.startswith('keep-') or key == 'max-depth' -%}
-      {%- set value = value | int | string -%}
+      {#- As text: "int" rounds, or gives 0, past Python's digit limit. -#}
+      {%- set value = value | regex_replace('\A\+?0*(?=[0-9])', '') -%}
       {%- endif -%}
       {%- set f.job = f.job | combine({key: value}) -%}{%- set f.lines = f.lines + [raw] -%}
       {%- else -%}
       {%- set f.refused = f.refused + [f.shown] -%}
       {%- endif -%}
       {%- endfor -%}
-      {{ {'jobs': f.jobs, 'refused': f.refused, 'blocks': f.blocks} }}
+      {{ {'jobs': f.jobs, 'refused': f.refused, 'blocks': f.blocks, 'shown': f.seen} }}
     pbs_prune_text_understood: "{{ pbs_prune_read.refused | length == 0 }}"
     pbs_prune_jobs: "{{ pbs_prune_read.jobs }}"
 
   tasks:
     # One read gives the job and the digest. PBS takes the update only while its file still has that
     # digest, so the id written names the job picked here.
+    # The file can hold anything, and Base64 is no cover: the result stays out of the log at every
+    # verbosity, and a failed read is reported by the next task.
     - name: Read the prune job settings
       ansible.builtin.slurp:
         src: "{{ pbs_prune_config }}"
       register: pbs_prune_file
+      no_log: true
+      failed_when: false
+
+    - name: Stop unless the settings could be read
+      ansible.builtin.assert:
+        that: pbs_prune_file.content is defined
+        quiet: yes
+        fail_msg: "Nothing was changed. Could not read {{ pbs_prune_config }}: {{ pbs_prune_file.msg | default('') }}"
 
     - name: Stop unless every line of the settings is understood
       ansible.builtin.assert:
@@ -128,6 +141,41 @@
         fail_msg: >-
           Nothing was changed. {{ pbs_prune_config }} holds lines this command does not understand, so it
           cannot tell which jobs and rules the file holds: {{ pbs_prune_read.refused | join('; ') }}
+
+    # PBS's loader holds the rules the reader above does not copy, the calendar syntax of a schedule among
+    # them, and names the line it refuses. It opens the file itself, so the file is read once more: its
+    # answer counts only for the bytes read above. Its output quotes the file, so it stays out of the log.
+    - name: Ask PBS to load the settings
+      ansible.builtin.command:
+        argv: [proxmox-backup-manager, prune-job, list, --output-format, json]
+      register: pbs_prune_loaded
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Read the prune job settings PBS was asked about
+      ansible.builtin.slurp:
+        src: "{{ pbs_prune_config }}"
+      register: pbs_prune_file_loaded
+      no_log: true
+      failed_when: false
+
+    - name: Stop if the settings changed while PBS loaded them
+      ansible.builtin.assert:
+        that: pbs_prune_file_loaded.content | default('') == pbs_prune_file.content
+        quiet: yes
+        fail_msg: "Nothing was changed. {{ pbs_prune_config }} changed while this command checked it. Run it again."
+
+    - name: Stop unless PBS loads the settings
+      ansible.builtin.assert:
+        that: pbs_prune_loaded.rc == 0
+        quiet: yes
+        fail_msg: >-
+          Nothing was changed. PBS does not load {{ pbs_prune_config }}{{ ', at ' ~
+          pbs_prune_read.shown[pbs_prune_refused_at[0] | int - 1] if pbs_prune_refused_at else
+          '. Run "proxmox-backup-manager prune-job list" on the server to see why' }}
+      vars:
+        pbs_prune_refused_at: "{{ pbs_prune_loaded.stderr | default('') | regex_findall(' failed: line ([0-9]+) - ') }}"
 
     - name: Find the prune job of the offsite datastore
       ansible.builtin.set_fact:
@@ -215,6 +263,17 @@
       ansible.builtin.slurp:
         src: "{{ pbs_prune_config }}"
       register: pbs_prune_file
+      no_log: true
+      failed_when: false
+      when: not (pbs_offsite_prune_check | bool)
+
+    - name: Stop unless the settings could be read again
+      ansible.builtin.assert:
+        that: pbs_prune_file.content is defined
+        quiet: yes
+        fail_msg: >-
+          Could not read {{ pbs_prune_config }} again after the change: {{ pbs_prune_file.msg | default('') }}.
+          Read the offsite prune job in the web UI.
       when: not (pbs_offsite_prune_check | bool)
 
     - name: Stop unless every line of the settings read again is understood
