@@ -120,6 +120,14 @@ def start_sshd(host):
     config += f"PasswordAuthentication {'yes' if host == 'pbs' else 'no'}\nKbdInteractiveAuthentication no\n"
     if host in WINDOWS:
         config += 'SetEnv ProgramData=/programdata PUBLIC=/users/Public\n'
+    if host == 'truenas':
+        # The account the Mac signs in to as a jump host only forwards, and to one destination on each port.
+        config += ''.join(f'Match User relay LocalPort {port}\n    MaxSessions 0\n    PermitOpen {destination}\n'
+                          for port, destination in ((22, f"{address['gaming-pc']}:22"),
+                                                    (2200, f"{address['mac-mini']}:2222")))
+        config = config.replace('Subsystem', 'Port 22\nPort 2200\nSubsystem')
+        sh(host, "useradd -m -s /bin/sh relay; usermod -p '*' relay; mkdir -p /home/relay/.ssh")
+        config = config.replace('AuthorizedKeysFile .ssh/authorized_keys', 'AuthorizedKeysFile .ssh/authorized_keys /etc/relay-%u')
     sh(host, "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key")
     write(host, '/etc/ssh/sshd_config', config)
     if host in WINDOWS:
@@ -154,16 +162,21 @@ grep -qx "prompt $key" /tmp/approvals 2>/dev/null || { echo "prompt $key" >> /tm
               'for name in unused second agent jump; do SSH_AUTH_SOCK=/tmp/agent.sock ssh-add -q -c /root/${name}_key; '
               'rm /root/${name}_key; done')
     # The Mac mini answers on another port, and only through a jump host, which needs the User this file gives it
-    # and a key in the agent that nothing has signed with yet. Every host is also offered a key the configuration
+    # and a key in the agent that nothing has signed with yet. The gaming PC goes through the same login on
+    # another port, where the jump host forwards to the gaming PC alone. Every host is also offered a key the configuration
     # names, which only the gaming PC takes.
     write('mac', '/root/.ssh/config',
-          f"Host {address['truenas']}\n    User admin\n"
-          f"Host {address['mac-mini']}\n    ProxyJump {address['truenas']}\n    Port 2222\n"
+          f"Host {address['truenas']}\n    User relay\n"
+          f"Host {address['gaming-pc']}\n    ProxyJump {address['truenas']}\n"
+          f"Host {address['mac-mini']}\n    ProxyJump {address['truenas']}:2200\n    Port 2222\n"
+          # The gamer's sign-in to the gaming PC is recorded under another name.
+          f"Match host {address['gaming-pc']} user gamer\n    HostKeyAlias gaming-gamer\n"
           'Host *\n    IdentityAgent /tmp/agent.sock\n'
           '    IdentityFile /root/.ssh/id_ed25519\n    IdentityFile /root/second_key.pub')
 
     for host in [*LINUX, *WINDOWS]:
         start_sshd(host)
+    write('truenas', '/etc/relay-relay', jump)
     sh('mac', f"ip route add unreachable {address['mac-mini']}")
     trusted = {'truenas': jump, 'pihole2': filekey, 'pbs': None, 'gaming-pc': second}
     for host, accounts in ACCOUNTS.items():
@@ -202,9 +215,11 @@ grep -qx "prompt $key" /tmp/approvals 2>/dev/null || { echo "prompt $key" >> /tm
                    'chown andrew: /home/andrew/.ssh/infinitary_crew_signing_ed25519*')
 
     known = []
-    for host in ('pve-node-2', 'mac-mini', 'truenas', 'pihole2', 'gaming-pc', 'pbs'):
-        name_known = f'[{address[host]}]:2222' if host == 'mac-mini' else address[host]
-        known.append(f"{name_known} {public_key(host, '/etc/ssh/ssh_host_ed25519_key.pub')}")
+    for host in ('pve-node-2', 'truenas', 'pihole2', 'gaming-pc', 'pbs'):
+        known_as = 'gaming-gamer' if host == 'gaming-pc' else address[host]
+        known.append(f"{known_as} {public_key(host, '/etc/ssh/ssh_host_ed25519_key.pub')}")
+    write('mac', f"/root/.ssh/mac-mini-{address['mac-mini']}.known_hosts",
+          f"{address['mac-mini']} {public_key('mac-mini', '/etc/ssh/ssh_host_ed25519_key.pub')}")
     write('mac', '/root/.ssh/known_hosts', '\n'.join(known))
 
     def item(title, **fields):
@@ -453,6 +468,7 @@ def rehearse():
     expect('fourth run changes nothing', code == 0 and output.rstrip().endswith('DONE') and read('mac', '/tmp/vault.json') == stored
            and key_files() == files and 'ci-apply' not in read('mac', '/tmp/yarn.log'), output)
 
+    proxy_command()
     wrong_router_address()
     no_crew_key()
     node_off()
@@ -461,6 +477,18 @@ def rehearse():
     options()
     pbs_deploy()
     job_checks()
+
+
+def proxy_command():
+    print('\n=== a ProxyCommand that runs ssh ===')
+    config = read('mac', '/root/.ssh/config')
+    write('mac', '/root/.ssh/config', f"Host {address['pihole2']}\n    ProxyCommand sh -c 'echo ran >> /tmp/proxied; "
+          f"exec ssh -W %h:%p relay@{address['truenas']}'\n" + config)
+    code, output = set_up()
+    expect('it is refused by name, and never run',
+           code == 1 and 'through a ProxyCommand that runs ssh' in output and 'NOT DONE' in output
+           and read('mac', '/tmp/proxied') == '', output)
+    write('mac', '/root/.ssh/config', config)
 
 
 def wrong_router_address():

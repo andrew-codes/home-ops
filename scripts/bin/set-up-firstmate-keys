@@ -200,11 +200,13 @@ class Ssh:
             words.setdefault(name, []).append(value)
         return words
 
-    def known_host_keys(self, address):
-        """The ed25519 keys this computer has already accepted for an address."""
+    def known_host_keys(self, address, login):
+        """The ed25519 keys this computer has already accepted for signing in to an address as login."""
         home = Path.home()
-        files = [home / '.ssh/known_hosts', home / f'.ssh/mac-mini-{address}.known_hosts']
-        config = self.config(address)
+        # The Mac mini deploy's own store, which records under the address whatever the configuration says.
+        deploy = home / f'.ssh/mac-mini-{address}.known_hosts'
+        files = [home / '.ssh/known_hosts', deploy]
+        config = self.config(f'{login}@{address}')
         # The name ssh looks a host key up by, which is not the address where the configuration renames it.
         name = (config.get('hostkeyalias') or [''])[0]
         if not name:
@@ -216,13 +218,16 @@ class Ssh:
         for path in dict.fromkeys(files):
             if not path.is_file():
                 continue
-            done = run(['ssh-keygen', '-F', name, '-f', str(path)])
-            for line in done.stdout.decode(errors='replace').splitlines():
-                words = line.split()
-                if len(words) >= 4 and words[0] == '@revoked':
-                    revoked.add(key_data(line))
-                elif len(words) >= 3 and words[1] == 'ssh-ed25519':
-                    keys.add(key_data(line))
+            record = address if path == deploy else name
+            # A revocation under either name counts, and a key is trusted only under the store's own.
+            for looked_up in dict.fromkeys((name, address)):
+                done = run(['ssh-keygen', '-F', looked_up, '-f', str(path)])
+                for line in done.stdout.decode(errors='replace').splitlines():
+                    words = line.split()
+                    if len(words) >= 4 and words[0] == '@revoked':
+                        revoked.add(key_data(line))
+                    elif looked_up == record and len(words) >= 3 and words[1] == 'ssh-ed25519':
+                        keys.add(key_data(line))
         return keys - revoked
 
     def readable(self, line):
@@ -273,7 +278,13 @@ class Ssh:
         if jumps:
             lines.append(f'    ProxyCommand {self.hop(jumps)}')
         else:
-            lines += [f'    ProxyCommand {value}' for value in config.get('proxycommand', [])]
+            for value in config.get('proxycommand', []):
+                # An ssh started there signs with whatever the configuration gives it, before any signing request.
+                if re.search(r'(?<![\w.-])ssh(?![\w.-])', value):
+                    raise Failed(f'the ssh configuration reaches {address} through a ProxyCommand that runs ssh, '
+                                 'which could ask 1Password before a signing request; name that jump host with '
+                                 'ProxyJump instead, then run this again')
+                lines.append(f'    ProxyCommand {value}')
         return str(self.temporary('\n'.join(lines) + '\n'))
 
     def hop(self, jumps):
@@ -284,16 +295,18 @@ class Ssh:
             raise Failed(f'the jump host {last} in the ssh configuration could not be read')
         user, host, port = found.groups()
         target = f'{user}@{host}' if user else host
-        if target not in self.routes:
+        # One login is reached by more than one way where the port or the hosts before it differ.
+        hop = (target, port, before)
+        if hop not in self.routes:
             options = ['ssh', '-F', self.routed(target, port, before), '-o', 'StrictHostKeyChecking=yes', *ALONE,
                        *(['-p', port] if port else [])]
             self.reach(target, options, f'its jump host {target}')
-            route = self.key_route(target, options)
+            route = self.key_route(target, options, session=False)
             if not route:
                 raise Failed(f'no SSH key of this computer signs in to the jump host {target}')
-            self.routes[target] = route
+            self.routes[hop] = route
         # ssh expands % in a ProxyCommand, so those of the sign-in itself are doubled.
-        command = shlex.join(self.routes[target][0][:-1]).replace('%', '%%')
+        command = shlex.join(self.routes[hop][0][:-1]).replace('%', '%%')
         return f'{command} -W [%h]:%p {shlex.quote(target)}'
 
     def base(self, pin):
@@ -315,7 +328,16 @@ class Ssh:
         if done.returncode and b'Permission denied (' not in done.stderr:
             raise Skip(f'{what} is off or unreachable')
 
-    def key_route(self, target, options):
+    def signs_in(self, route, environment, session):
+        """Run the sign-in of a route, as (whether it got in, the finished command)."""
+        if session:
+            done = run(route + ['exit'], env=environment, timeout=300)
+            return done.returncode == 0, done
+        # A jump host only forwards and may refuse every session, so what counts is that the key was taken.
+        done = run(route[:-1] + ['-v', route[-1], 'exit'], env=environment, timeout=300)
+        return b'Authenticated to ' in done.stderr, done
+
+    def key_route(self, target, options, session=True):
         """A way in with one of this computer's keys, as (argv ending in target, environment), or None."""
         # An -i adds to the keys a configuration names, and the server's answer to the probe could be about one
         # of those. The routed configuration names none, so what is signed for is what signs in.
@@ -324,7 +346,7 @@ class Ssh:
             only = options + ['-o', 'IdentitiesOnly=yes', '-i', public_file, '-o', 'BatchMode=yes']
             if private:
                 route = only + ['-o', 'IdentityAgent=none', target]
-                if run(route + ['exit']).returncode:
+                if not self.signs_in(route, None, session)[0]:
                     continue
                 return route, None
             # Offering a public key without its private half asks the server whether it takes it, and signs
@@ -339,7 +361,9 @@ class Ssh:
                         b'home-ops firstmate keys\n', environment, 300, 'the 1Password signing request')
                 self.signed.append(public)
             route = only + ['-o', f'IdentityAgent="{agent}"', target]
-            checked(route + ['exit'], env=environment, what=f'ssh {target}')
+            got_in, done = self.signs_in(route, environment, session)
+            if not got_in:
+                raise Failed(f'ssh {target} failed: {last_words(done.stderr)}')
             return route, environment
         return None
 
@@ -580,7 +604,7 @@ class Setup:
         return self.only_known_key(address, 'root')
 
     def only_known_key(self, address, login):
-        keys = self.ssh.known_host_keys(address)
+        keys = self.ssh.known_host_keys(address, login)
         if len(keys) != 1:
             raise Skip(f'this computer knows {"no" if not keys else "more than one"} host key for {address}; '
                        f'run "ssh {login}@{address}" once, check the fingerprint, then run this again')
