@@ -1121,6 +1121,8 @@ const holdingTheInstaller = async () => {
       if (open) break
       await wait(50)
     }
+    // Without ControlPath=none, Ansible keeps its connection for 60 seconds under a name without the
+    // port, so the next run of this test would log in through this run's sshd instead of its own.
     const ansible = spawn(
       "ansible-playbook",
       [
@@ -1133,7 +1135,7 @@ const holdingTheInstaller = async () => {
         "--private-key",
         key,
         "--ssh-common-args",
-        `-o Port=${port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes`,
+        `-o Port=${port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o ControlPath=none`,
         "--extra-vars",
         `@${vars}`,
         path.join(copy, "play.yml"),
