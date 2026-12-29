@@ -41,6 +41,11 @@ A run that is killed while it writes to the share can leave a hidden `.<UTC time
 encrypted files of a copy that had passed its check, but not necessarily both, so never restore from it. The sync task
 excludes these folders, and the next run removes them.
 
+A finished Job of either check becomes due for removal, with its pod, a day after it finishes; its log stays in
+VictoriaLogs. It can go sooner, because each check keeps only its newest successful and newest failed Job. A Job
+created before its CronJob had this limit does not get it. The alerts read each CronJob's last successful time, which
+stays.
+
 `LicenseDatabaseBackupStale` and `LicenseDatabaseBackupMissing` judge the export, `LicenseDatabaseCopyUnverified`
 and `LicenseDatabaseCopyCheckMissing` the copy on the share, and `LicenseDatabaseOffsiteUnverified` and
 `LicenseDatabaseOffsiteCheckMissing` the copy in Backblaze, see
