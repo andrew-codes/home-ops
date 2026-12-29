@@ -126,7 +126,7 @@ class Words:
         """Each finding in `text`: its kind, and the first and last line it is on, counted from 0."""
         text = docs.normalize(text)
         # Decoded line by line, with any line break it spells turned to a space, so that line numbers hold.
-        decoded = "\n".join(urllib.parse.unquote(line).replace("\n", " ") for line in text.split("\n"))
+        decoded = "\n".join(urllib.parse.unquote(line) for line in text.split("\n"))
         found = set()
         for version in {text, decoded}:
             for allowed in self.allowed:
