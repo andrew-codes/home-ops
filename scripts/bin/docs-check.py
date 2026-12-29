@@ -288,7 +288,7 @@ BLOCKS = {"address", "article", "aside", "blockquote", "br", "caption", "details
           "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "section",
           "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul", "svg", "text", "foreignobject"}
 # The Confluence macros that show only what is in their own body or on their own page. Any other macro, app or synced
-# block without a body shows text this check has not read.
+# block without a body shows text this check has not read. `children` is the other exception, as `lists_its_own` says.
 CORE_MACRO = "com.atlassian.confluence.macro.core"
 OWN_CONTENT = {"anchor", "code", "details", "excerpt", "expand", "info", "noformat", "note", "panel", "status", "tip",
                "toc", "toc-zone", "warning"}
@@ -298,6 +298,15 @@ TECHNICAL = {"class", "colspan", "data-access-level", "data-annotation-id", "dat
              "data-layout", "data-local-id", "data-media-collection", "data-media-id", "data-media-type",
              "data-status-style", "data-type", "data-user-id", "data-user-type", "data-width", "data-width-type",
              "datetime", "height", "id", "rowspan", "start", "style", "type", "width"}
+
+
+def lists_its_own(parameters):
+    """Whether a `children` macro lists the pages under its own page, which are checked when they are published. A
+    `page` parameter points it anywhere, another space included."""
+    try:
+        return "page" not in json.loads(parameters or "{}").get("macroParams", {})
+    except (ValueError, AttributeError, TypeError):
+        return False
 
 
 class Page(HTMLParser):
@@ -354,7 +363,8 @@ class Page(HTMLParser):
         if source:
             self.outside.append(self._place())
         key = attributes.get("data-extension-key")
-        own = attributes.get("data-extension-type") == CORE_MACRO and key in OWN_CONTENT
+        own = attributes.get("data-extension-type") == CORE_MACRO and (
+            key in OWN_CONTENT or key == "children" and lists_its_own(attributes.get("data-parameters")))
         if attributes.get("data-type") == "sync-block" or key and not own:
             self.embeds.append(self._place())
 

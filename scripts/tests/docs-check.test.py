@@ -364,12 +364,16 @@ class Finds(Site):
         for body in ('<div data-type="sync-block" data-resource-id="r1"></div>',
                      f'<div data-type="extension" data-extension-key="include" {core}></div>',
                      f'<div data-type="extension" data-extension-key="excerpt-include" {core}></div>',
-                     f'<div data-type="extension" data-extension-key="children" {core}></div>',
+                     f'<div data-type="extension" data-extension-key="children" {core} data-parameters="'
+                     f'{html_text(json.dumps({"macroParams": {"page": {"value": "OTHER:Notes"}}}))}"></div>',
                      '<div data-type="extension" data-extension-key="toc" data-extension-type="com.example.app"></div>'):
             with self.subTest(body=body):
                 self.page["body"] = body
                 self.assert_finds("embedded content is not read", "body", "excerpt-include:")
+        # An index page as the editor writes it. The live check blocked such pages, so it must pass.
+        own = html_text(json.dumps({"macroParams": {"all": {"value": "true"}, "depth": {"value": "0"}}}))
         self.page["body"] = (f'<div data-type="extension" data-extension-key="toc" {core}></div>'
+                             f'<div data-type="extension" data-extension-key="children" {core} data-parameters="{own}"></div>'
                              '<div data-type="bodied-sync-block" data-resource-id="r2"><p>kept here</p></div>')
         status, output = self.run_check("100")
         self.assertEqual(status, 0, output)
