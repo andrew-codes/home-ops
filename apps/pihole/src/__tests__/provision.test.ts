@@ -1,12 +1,15 @@
 const runPlaybook = jest.fn()
-const terraformApply = jest.fn()
+const terraformPlan = jest.fn()
+const terraformApplyPlan = jest.fn()
 const deploy = jest.fn()
 
 jest.mock("@ha/ansible", () => ({
+  ...jest.requireActual("@ha/ansible"),
   runPlaybook: (...a: unknown[]) => runPlaybook(...a),
 }))
 jest.mock("@ha/terraform", () => ({
-  apply: (...a: unknown[]) => terraformApply(...a),
+  plan: (...a: unknown[]) => terraformPlan(...a),
+  applyPlan: (...a: unknown[]) => terraformApplyPlan(...a),
 }))
 jest.mock("../../scripts/deploy", () => ({
   __esModule: true,
@@ -57,6 +60,12 @@ const makeApi = (overrides: Record<string, string> = {}, only?: string[]) => {
   return { get, api: { get } as any }
 }
 
+// What `terraform show -json` gives for this project's one resource.
+const planned = (...actions: string[]) => ({
+  file: "/tmp/plan",
+  resource_changes: [{ address: "proxmox_lxc.pihole1", change: { actions } }],
+})
+
 beforeEach(() => jest.clearAllMocks())
 
 describe("pihole:provision-pihole2", () => {
@@ -75,7 +84,7 @@ describe("pihole:provision-pihole2", () => {
 
     await provisionPihole2(api)
 
-    expect(terraformApply).not.toHaveBeenCalled()
+    expect(terraformPlan).not.toHaveBeenCalled()
     expect(runPlaybook).toHaveBeenCalledTimes(1)
     const [playbook, hosts, vars, , secretVars] = runPlaybook.mock.calls[0]
     expect(playbook).toMatch(/apps\/truenas\/src\/containers\/index\.yml$/)
@@ -110,11 +119,13 @@ describe("pihole:provision-pihole2", () => {
 describe("pihole:provision", () => {
   test("Asked for Pi-hole 1, it signs in to pve-next and starts the container there, then does Pi-hole 2.", async () => {
     const { get, api } = makeApi()
+    terraformPlan.mockResolvedValue(planned("create"))
 
     await provision(api, undefined, { createPihole1: true })
 
-    expect(terraformApply).toHaveBeenCalledTimes(1)
-    expect(terraformApply.mock.calls[0][0]).toMatchObject({
+    expect(terraformApplyPlan).toHaveBeenCalledTimes(1)
+    expect(terraformApplyPlan.mock.calls[0][0]).toEqual(planned("create"))
+    expect(terraformPlan.mock.calls[0][0]).toMatchObject({
       pmApiUrl: "https://pve-next.local:8006/api2/json",
       pmUsername: "root@pam",
       pmPassword: "root-api-password",
@@ -123,6 +134,11 @@ describe("pihole:provision", () => {
     })
     expect(runPlaybook).toHaveBeenCalledTimes(2)
     expect(runPlaybook.mock.calls[0][1]).toEqual(["pve-next.local"])
+    // The root login there checks the host key (README.md, "Pi-hole 1 Terraform").
+    expect(runPlaybook.mock.calls[0][2]).toMatchObject({
+      ansible_host_key_checking: true,
+      ansible_ssh_common_args: "-o StrictHostKeyChecking=yes",
+    })
     expect(get.mock.calls.map(([key]) => key)).not.toContain("proxmox/password")
     expect(deploy).toHaveBeenCalledWith(api)
   })
@@ -135,8 +151,28 @@ describe("pihole:provision", () => {
     )
 
     expect(get).not.toHaveBeenCalled()
-    expect(terraformApply).not.toHaveBeenCalled()
+    expect(terraformPlan).not.toHaveBeenCalled()
     expect(runPlaybook).not.toHaveBeenCalled()
     expect(deploy).not.toHaveBeenCalled()
   })
+
+  // Once a recovery has put Pi-hole 1 in the state, a run would change the running container.
+  test.each([
+    ["change in place", ["update"]],
+    ["replacement", ["delete", "create"]],
+    ["plan with no change", ["no-op"]],
+  ])(
+    "Asked for Pi-hole 1, it refuses a %s and applies nothing.",
+    async (_, actions) => {
+      terraformPlan.mockResolvedValue(planned(...actions))
+
+      await expect(
+        provision(makeApi().api, undefined, { createPihole1: true }),
+      ).rejects.toThrow(/only creates a lost Pi-hole 1.*nothing was changed/)
+
+      expect(terraformApplyPlan).not.toHaveBeenCalled()
+      expect(runPlaybook).not.toHaveBeenCalled()
+      expect(deploy).not.toHaveBeenCalled()
+    },
+  )
 })

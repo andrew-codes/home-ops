@@ -4,9 +4,9 @@ Provisions `pve-next`, the physical Proxmox VE 9.3 hypervisor that replaces the 
 `pve` host and, once the guests are restored onto it, underpins the whole home lab.
 It also sets up any other Proxmox VE 9.x node the operator installs: see
 [Adding another node](#adding-another-node). Without `PVE_NODE` every target configures
-`pve-next`, as it always did. The old host's 1Password entries (`proxmox/*`,
-`proxmox2/ip`, `pve-nas-iso/*`) are still read by other apps, and are not changed here -
-see [Secrets](#secrets).
+`pve-next`, as it always did. Nothing signs in with the old host's 1Password entries, but other
+apps still read `proxmox/ssh-key/public`, `proxmox/nameserver` and `proxmox/vm-template-id` for
+the guests they make. Nothing here changes any of them - see [Secrets](#secrets).
 
 **Most of this automation has run on the real host, but no run of the full current `deploy`
 is recorded.** Dec 7 is the only recorded `deploy`, and it predates the cgroup cleanup and
@@ -1217,10 +1217,6 @@ These need a human at the machine (or its console), not this playbook:
   the GPU changes, so a stacked failure doesn't leave two things to debug at the console.
 - **Confirming the BMC's remote console works** (pve-next has an ASUS IPMI Expansion Card),
   or that someone is at the physical console, before a restart, a network change or a BIOS update.
-- **Pointing the `provision` targets at pve-next's API** once the guests are on it. The
-  Terraform files and `resources/k8s/scripts/provision.ts` already name the node
-  `pve-next`, but the `proxmox/*` 1Password entries they read still hold the old host:
-  update them as listed in [Secrets](#secrets) before running any `provision` target.
 
 ## Updating the BIOS
 

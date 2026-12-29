@@ -4,6 +4,7 @@ const runPlaybook = jest.fn()
 const terraformApply = jest.fn()
 
 jest.mock("@ha/ansible", () => ({
+  ...jest.requireActual("@ha/ansible"),
   runPlaybook: (...a: unknown[]) => runPlaybook(...a),
 }))
 jest.mock("@ha/terraform", () => ({
@@ -42,4 +43,9 @@ test("signs in to pve-next as root@pam and changes the container there", async (
     pmPassword: "root-api-password",
   })
   expect(runPlaybook.mock.calls[0][1]).toEqual(["pve-next.local"])
+  // The root login there checks the host key (apps/tailscale/README.md).
+  expect(runPlaybook.mock.calls[0][2]).toMatchObject({
+    ansible_host_key_checking: true,
+    ansible_ssh_common_args: "-o StrictHostKeyChecking=yes",
+  })
 })

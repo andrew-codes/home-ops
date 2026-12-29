@@ -600,6 +600,11 @@ setting turns that off. **On the MacBook Pro**, trust the cluster's CA for pve-n
 [The Proxmox certificate](../k8s/README.md#the-proxmox-certificate) says. The
 CI cluster uses the same trust, so a computer that already has it needs no new step.
 
+`provision` prepares the host before Terraform logs in. When it stops at the certificate, the PCI mappings and the
+autounattend ISO, which holds the Windows password, stay on `pve-next` (root-only). Trust the CA and run `provision`
+again. If you will not, remove the ISO and its files as root on `pve-next`:
+`pvesm free local:iso/windows-dev-autounattend.iso` and `rm -r /var/lib/windows-dev-unattend`.
+
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault,
 run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 

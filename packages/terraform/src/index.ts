@@ -96,7 +96,7 @@ const environment = (
 const unverifiedProxmox =
   /\/api2\/json\/[^"]*": tls: failed to verify certificate/
 const certificateNote =
-  'Nothing was sent to the Proxmox API: this computer could not verify its certificate. See "The Proxmox certificate" in resources/k8s/README.md for how to trust it and which address it must list.'
+  'The request above did not reach the Proxmox API: this computer could not verify its certificate. What earlier requests and steps of this run did is still there. See "The Proxmox certificate" in resources/k8s/README.md for how to trust it and which address it must list.'
 
 const run = async (
   command: string,

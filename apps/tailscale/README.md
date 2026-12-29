@@ -14,7 +14,8 @@ for it already has them:
 - It trusts the cluster's CA for pve-next, because Terraform checks the API's certificate before it sends the password
   ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)).
 - It knows the SSH host key of pve-next and holds a key that logs in as root there
-  ([Trust the machines](../../resources/k8s-ci/README.md#trust-the-machines)). Ansible sets up the new container over that login.
+  ([Trust the machines](../../resources/k8s-ci/README.md#trust-the-machines)). Ansible sets up the new container over that login, and stops at a host key that `~/.ssh/known_hosts` does
+  not hold.
 
 Terraform signs in with `pve-next/host` and `pve-next/password` as `root@pam`.
 

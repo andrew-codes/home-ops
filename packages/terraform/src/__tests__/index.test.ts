@@ -382,7 +382,7 @@ describe("a certificate the computer cannot verify", () => {
 
       await expect(load().plan(undefined, "/w", "/d")).rejects.toThrow(
         new RegExp(
-          `x509: ${reason.replace(/\./g, "\\.")}\n\nNothing was sent to the Proxmox API.*resources/k8s/README\\.md`,
+          `x509: ${reason.replace(/\./g, "\\.")}\n\nThe request above did not reach the Proxmox API.*resources/k8s/README\\.md`,
         ),
       )
     },

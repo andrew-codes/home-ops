@@ -1,4 +1,4 @@
-import { runPlaybook } from "@ha/ansible"
+import { checkedHostKeyVars, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
@@ -51,16 +51,26 @@ const run = async (
     vmId,
   }
 
-  await terraform.apply(
-    vars,
-    path.join(__dirname, "..", "src", "provision"),
-    path.join(__dirname, "..", ".terraform"),
-  )
+  const provisionDir = path.join(__dirname, "..", "src", "provision")
+  const dataDir = path.join(__dirname, "..", ".terraform")
+  const plan = await terraform.plan(vars, provisionDir, dataDir)
+  // The option is for a lost Pi-hole 1. Once the state holds it again, any plan would change the
+  // running one.
+  const changes = (plan.resource_changes ?? [])
+    .map(({ address, change }) => `${address} ${change.actions.join("+")}`)
+    .filter((line) => !line.endsWith(" no-op"))
+  if (changes.join() !== "proxmox_lxc.pihole1 create") {
+    throw new Error(
+      `pihole:provision only creates a lost Pi-hole 1, and the Terraform plan does not (${changes.join(", ") || "no changes"}), so nothing was changed. If an earlier run made the container and then stopped, run \`pct start ${vmId}\` on pve-next, then \`yarn nx run pihole:provision-pihole2\`.`,
+    )
+  }
+  await terraform.applyPlan(plan, vars, provisionDir, dataDir)
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "provision", "startContainer.yml"),
     [pveHost],
     {
+      ...checkedHostKeyVars,
       vmId,
     },
   )

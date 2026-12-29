@@ -1,4 +1,4 @@
-import { runPlaybook } from "@ha/ansible"
+import { checkedHostKeyVars, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
@@ -65,6 +65,7 @@ const run = async (
     path.join(__dirname, "..", "src", "provision", "provision.yml"),
     [pveHost],
     {
+      ...checkedHostKeyVars,
       vmId,
     },
   )

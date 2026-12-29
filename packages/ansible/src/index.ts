@@ -15,6 +15,18 @@ const defaultVars: Record<string, any> = {
 }
 
 /**
+ * Playbook variables that make every login check the host against ~/.ssh/known_hosts,
+ * whatever runPlaybook's environment says. No connection is shared, since one that an
+ * unchecked run left open would be reused without the check.
+ */
+const checkedHostKeyVars = {
+  ansible_host_key_checking: true,
+  // Without "yes" a terminal asks, and a typed yes records a key nobody compared.
+  ansible_ssh_common_args: "-o StrictHostKeyChecking=yes",
+  ansible_ssh_args: "-C -o ControlPath=none",
+}
+
+/**
  * The environment variable that hands the secret variables, as JSON, to
  * ansible-playbook. Only ansible-playbook and the programs it starts hold it, and
  * only while they run, so runPlaybook writes no file with the values, and a run
@@ -280,4 +292,9 @@ const ensureCollection = (name: string): string => {
 }
 
 export type { PlaybookOptions }
-export { buildPlaybookCommand, ensureCollection, runPlaybook }
+export {
+  buildPlaybookCommand,
+  checkedHostKeyVars,
+  ensureCollection,
+  runPlaybook,
+}

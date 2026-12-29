@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-certificate.sh <project folder>
+# test-certificate.sh <project folder> [file under src that its provision.tf reads]...
 #
 # Every run that plans or applies a guest logs in to the Proxmox API with the administrator
 # password, so each project's src/provision/provision.tf has the provider check the certificate
@@ -10,6 +10,7 @@
 # three the provider logs in with and its address. No shared backend and no Proxmox.
 set -euo pipefail
 resource="$(cd "$1" && pwd)"
+shift
 . "$(dirname "${BASH_SOURCE[0]}")/../test-leftovers/leftovers.sh"
 work="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 servers=()
@@ -76,10 +77,17 @@ server.serve_forever()
   done
 done
 
-# The real configuration, with a local state in place of the shared bucket. All of src, since a
-# configuration may read the files beside it.
-cp -R "$resource/src" "$work/src"
-rm -rf "$work/src/provision/.terraform" "$work/src/provision/terraform.tfstate"*
+# The real configuration, with a local state in place of the shared bucket. Only the files named:
+# a clone's own src also holds what Terraform loads by itself (tfvars, override files), which would
+# outrank the stand-ins.
+for file in provision/provision.tf "$@"; do
+  mkdir -p "$work/src/$(dirname "$file")"
+  cp "$resource/src/$file" "$work/src/$file"
+done
+# Nor may the caller's shell add arguments, pick a workspace or swap the provider.
+unset TF_WORKSPACE "${!TF_CLI_ARGS@}"
+export TF_CLI_CONFIG_FILE="$work/terraformrc"
+: >"$TF_CLI_CONFIG_FILE"
 printf 'terraform {\n  backend "local" {}\n}\n' >"$work/src/provision/backend_override.tf"
 export TF_DATA_DIR="$work/data"
 export TF_VAR_pmUsername=root@pam TF_VAR_pmPassword=not-a-real-password
