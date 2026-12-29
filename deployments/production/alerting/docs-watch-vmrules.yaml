@@ -1,8 +1,9 @@
 ---
 # The docs-watch CronJob (deployments/production/docs-watch) runs the docs check on
 # every edit published to the Home Ops Confluence space, every 2 minutes. It
-# pushes one docs_check_failing series for each failing page version: 1 while it
-# fails, then one 0. The window of 1h keeps a finding up across missed runs.
+# pushes one docs_check_failing series for each failing version: 1 while it
+# fails, then one 0. Its page label is the content's ID, and item says whose
+# version it is: the content's own, a comment's or an attachment's. The window of 1h keeps a finding up across missed runs.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -19,8 +20,8 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: "Home Ops docs page {{ $labels.page }} version {{ $labels.version }} failed the docs check"
-            description: "Page {{ $labels.page }}, version {{ $labels.version }}: {{ $labels.kind }}. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+            summary: "Home Ops docs content {{ $labels.page }}: {{ $labels.item }} version {{ $labels.version }} failed the docs check"
+            description: "Content {{ $labels.page }}, {{ $labels.item }} version {{ $labels.version }}: {{ $labels.kind }}. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
         # Any failed run of the last hour, so one that the next run makes up for
         # still alerts. A stuck run fails at its deadline.
         - alert: DocsWatchRunFailed

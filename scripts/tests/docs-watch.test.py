@@ -66,6 +66,10 @@ class Site:
         self.accepted = []
         self.unlisted, self.deleted_versions, self.after = set(), set(), {}
         self.ignores_writes = False
+        # Content whose own reads fail while writes to it still work.
+        self.unreadable = set()
+        # Whether Confluence also refuses a write to content the caller cannot see.
+        self.refuses_unseen_writes = False
         # The groups the job's account is in, which decide what it can see besides what names it.
         self.job_groups = (GROUP,)
 
@@ -132,7 +136,8 @@ class Site:
         if path == "/wiki/rest/api/search":
             results = [{"content": {"id": i, "type": o["kind"], "title": o["title"],
                                     "version": {"number": o["version"]}}, "lastModified": o["modified"]}
-                       for i, o in self.others.items() if i not in self.unlisted and self.sees(i)]
+                       for i, o in self.others.items() if i not in self.unlisted and self.sees(i)
+                       and (not query["cql"].startswith("id=") or query["cql"] == f"id={i}")]
             return 200, {"results": results, "_links": {}}
         parts = path.split("/")
         if path.startswith("/wiki/api/v2/spaces/100/"):
@@ -153,7 +158,7 @@ class Site:
             old = found["history"][int(query["version"])]
             return 200, {"id": parts[5], "title": old.get("title", found["title"]), "comment": old.get("comment", "")}
         collection, content_id, rest = parts[4], parts[5], "/".join(parts[6:])
-        if content_id in self.broken:
+        if content_id in self.broken or method == "GET" and not rest and content_id in self.unreadable:
             return 500, {"message": self.error}
         if collection in ("footer-comments", "inline-comments"):
             comments = [c for p in self.pages.values() for c in p["comments"]]
@@ -163,8 +168,12 @@ class Site:
             if rest == "versions":
                 return 200, self.numbers(found)
             return 200, self.comment({**found, "document": found["history"][int(query["version"])]})
-        item = self.pages.get(content_id) or self.others[content_id]
+        item = self.pages.get(content_id) or self.others.get(content_id)
+        if item is None:
+            return 404, {}
         if method == "GET" and not self.sees(content_id) and item.get("status", "current") == "current":
+            return 404, {}
+        if method != "GET" and self.refuses_unseen_writes and not self.sees(content_id):
             return 404, {}
         if collection == "embeds" and rest:
             return 404, {}
@@ -322,8 +331,8 @@ class Case(unittest.TestCase):
             self.assertNotIn(value, written)
 
 
-def key(content_id, version, kinds):
-    return f'docs_check_failing{{page="{content_id}",version="{version}",kind="{kinds}"}}'
+def key(content_id, version, kinds, item="page"):
+    return f'docs_check_failing{{page="{content_id}",item="{item}",version="{version}",kind="{kinds}"}}'
 
 
 class Watching(Case):
@@ -519,7 +528,8 @@ class Watching(Case):
         self.run_job()
         self.assertEqual(self.site.settings("1"), before)
 
-    def test_a_restore_that_locks_the_job_out_keeps_the_saved_copy(self):
+    def lock_out_at_restore(self):
+        """A fixed page whose earlier settings leave out the job, which could see it only through a group it has left."""
         self.site.add("1", doc(paragraph(ADDRESS)), settings={
             "state": "VIEW_RESTRICTED", "grants": [{"operation": "read", "type": "group", "id": GROUP},
                                                    {"operation": "update", "type": "user", "id": OWNER}]})
@@ -527,16 +537,106 @@ class Watching(Case):
         self.run_job()
         self.site.job_groups = ()
         self.site.edit("1", doc(paragraph("Backups.")))
-        self.run_job(status=1)
+        return before
+
+    def test_a_restore_that_cannot_be_read_back_is_hidden_again_until_it_can(self):
+        before = self.lock_out_at_restore()
+        for _ in range(2):
+            self.run_job(status=1)
+            self.assertFalse(self.site.can_view("1", FRIEND))
+        self.site.job_groups = (GROUP,)
+        self.run_job()
         self.assertEqual(self.site.settings("1"), before)
+
+    def test_a_person_cannot_drop_the_saved_copy_of_content_that_is_still_there(self):
+        before = self.lock_out_at_restore()
+        self.site.refuses_unseen_writes = True
         self.run_job(status=1)
+        self.run_job(status=1)
+        self.assertIn("could not be hidden again", self.output)
         self.assertIn("could not be confirmed", self.output)
-        self.assertEqual(self.site.failing(), [])
+        self.assertEqual(self.site.settings("1"), before)
         self.assertIn("1", json.loads(self.state.read_text())["hidden"])
 
+        # Seen again but left out of the listing, so Confluence itself says it is there.
+        self.site.job_groups, self.site.unlisted = (GROUP,), {"1"}
         self.site.accepted = ["gone@1"]
+        self.run_job(status=1)
+        self.assertIn("1", json.loads(self.state.read_text())["hidden"])
+
+    def test_an_edit_made_while_a_page_is_widened_is_closed_though_the_page_cannot_be_read_back(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
         self.run_job()
-        self.assertEqual(json.loads(self.state.read_text())["hidden"], {})
+        self.site.edit("1", doc(paragraph("Backups.")))
+
+        def change():
+            self.site.edit("1", doc(paragraph(ADDRESS)))
+            self.site.unreadable = {"1"}
+
+        self.site.once_after("/wiki/api/v2/pages/1/permissions", change, "DELETE")
+        self.run_job(status=1)
+        self.assertFalse(self.site.can_view("1", FRIEND))
+
+    def test_a_restore_cut_short_is_hidden_again_before_anything_is_read(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        self.site.edit("1", doc(paragraph("Backups.")))
+
+        def stop():
+            raise Stopped()
+
+        real = docs_watch.Watch.set_grants
+
+        def set_grants(watch, *args, **kwargs):
+            real(watch, *args, **kwargs)
+            if kwargs.get("lock_out"):
+                stop()
+
+        with mock.patch.object(docs_watch.Watch, "set_grants", set_grants), self.assertRaises(Stopped):
+            with contextlib.redirect_stdout(io.StringIO()):
+                docs_watch.main(self.environment())
+        self.assertTrue(self.site.can_view("1", FRIEND))
+        self.site.edit("1", doc(paragraph(ADDRESS)))
+        # Neither the word list nor the page can be read, and it is closed all the same.
+        self.site.words, self.site.unreadable = [], {"1"}
+        self.run_job(status=1)
+        self.assertFalse(self.site.can_view("1", FRIEND))
+
+    def test_a_page_that_always_outlasts_the_run_does_not_keep_the_later_ones_from_being_read(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.add("2", doc(paragraph("Backups.")))
+        self.site.add("3", doc(paragraph("Backups.")))
+        real = docs_watch.Confluence.call
+
+        def call(api, what, method, path, body=None, raw=False):
+            if path.startswith("/wiki/api/v2/pages/1"):
+                raise Stopped()
+            return real(api, what, method, path, body, raw)
+
+        def killed():
+            with mock.patch.object(docs_watch.Confluence, "call", call), self.assertRaises(Stopped):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    docs_watch.main(self.environment())
+
+        killed()
+        for page in ("2", "3"):
+            self.site.edit(page, doc(paragraph(ADDRESS)))
+            killed()
+            self.assertFalse(self.site.can_view(page, FRIEND))
+        # A page made since the first run has its history read, though no run has yet got through.
+        self.site.add("4", doc(paragraph(ADDRESS)))
+        self.site.edit("4", doc(paragraph("Backups.")))
+        killed()
+        self.assertIn(key("4", 1, "internal address in body"), self.site.failing())
+
+    def test_a_whiteboard_changed_without_a_rename_or_a_new_number_as_it_is_shown_is_hidden_again(self):
+        board = self.site.add_other("3", "whiteboard")
+        self.run_job()
+        self.site.accepted = [self.review_key("3")]
+        self.site.once_after("/wiki/api/v2/whiteboards/3/permissions",
+                             lambda: board.update(modified="2026-12-29T11:00:00Z"), "DELETE")
+        self.run_job()
+        self.assertFalse(self.site.can_view("3", FRIEND))
 
     def test_an_edit_that_lands_while_viewing_is_widened_hides_the_page_again(self):
         for method, path in (("PUT", "restriction-state"), ("DELETE", "permissions")):
@@ -588,8 +688,8 @@ class Watching(Case):
         self.assertTrue(self.site.can_view("1", FRIEND))
         found = self.site.failing()
         self.assertEqual(len(found), 2, found)
-        self.assertIn(key("1", 2, "private word in comment 7"), found)
-        self.assertIn('version="1",kind="', "".join(one for one in found if "att5" in one))
+        self.assertIn(key("1", 2, "private word in comment 7", "comment 7"), found)
+        self.assertEqual(len([one for one in found if 'item="attachment att5",version="1"' in one]), 1, found)
 
     def test_a_page_that_leaves_the_jobs_sight_fails_the_run_until_it_is_accounted_for(self):
         self.site.add("1", doc(paragraph("Backups.")))
@@ -767,7 +867,7 @@ class NoFoundValue(Case):
             with self.subTest(seed=self.SEED, case=number, place=place):
                 self.setUp()
                 if place == "replaced version":
-                    self.state.write_text(json.dumps({"started": True}))
+                    self.state.write_text(json.dumps({"preexisting": []}))
                 self.put(place, value)
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
@@ -830,7 +930,7 @@ class ViewingSettings(Case):
 
     def assert_rules(self, fails, earlier):
         # A version replaced before a run saw it may alert too, which is not this rule: only the current one counts.
-        current = f'page="1",version="{len(self.site.pages["1"]["versions"])}",'
+        current = f'page="1",item="page",version="{len(self.site.pages["1"]["versions"])}",'
         reported = [series for series in self.site.failing() if current in series]
         if fails:
             for user in (FRIEND, "anyone-else"):

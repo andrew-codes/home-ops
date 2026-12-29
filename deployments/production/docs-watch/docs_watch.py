@@ -163,7 +163,7 @@ class Watch:
     # --- state --------------------------------------------------------------------------------------------------
 
     def _load(self):
-        state = {"items": {}, "hidden": {}, "reported": [], "replaced": {}, "started": False}
+        state = {"items": {}, "hidden": {}, "reported": [], "replaced": {}, "preexisting": None, "unfinished": {}}
         try:
             state.update(json.loads(self.state_file.read_text()))
         except FileNotFoundError:
@@ -218,12 +218,15 @@ class Watch:
             for item in self.api.paged(f"the {collection}", f"/wiki/api/v2/spaces/{self.space}/{collection}", limit=250):
                 items.append((kind, item))
         query = f'space="{self.space_key}" and type in (whiteboard,database,folder,embed)'
+        items.extend((content.get("type"), content) for content in self.search(query))
+        return items
+
+    def search(self, query):
         for result in self.api.paged("the other content", "/wiki/rest/api/search", cql=query, limit=100,
                                      expand="content.version"):
             content = dict(result.get("content") or {})
             content["modified"] = result.get("lastModified")
-            items.append((content.get("type"), content))
-        return items
+            yield content
 
     def comments(self, collection, content_id):
         for surface in ("footer-comments", "inline-comments"):
@@ -275,13 +278,18 @@ class Watch:
             # Kept before anything changes, so that a run stopped half way cannot lose what to give back.
             record = self.state["hidden"][content_id] = {"type": kind, **self.settings(collection, content_id)}
         record.update(version=version, kinds=kinds)
-        record.pop("opened", None)
         self._save()
         # The job keeps access too, or it could never read the content again. Grants go first: the moment the state
         # says restricted, nobody else is among them.
         users = sorted({self.owner, self.me})
         self.set_grants(collection, content_id, [{"operation": "update", "type": "user", "id": u} for u in users])
         self.set_state(collection, content_id, "VIEW_RESTRICTED")
+        record.pop("opened", None)
+        self._save()
+
+    def hide_again(self, content_id):
+        record = self.state["hidden"][content_id]
+        self.hide(record["type"], content_id, record["version"], record["kinds"])
 
     def restore(self, content_id, current):
         """Gives back the earlier viewing settings, and says whether it did. `current` says whether what passed is still
@@ -295,28 +303,45 @@ class Watch:
             return False
         record["opened"] = True
         self._save()
-        # The earlier settings may leave the job's account out, which Confluence refuses unless told that it may.
-        self.set_state(collection, content_id, earlier["state"], lock_out=True)
-        self.set_grants(collection, content_id, earlier["grants"], lock_out=True)
-        # Both read back, as the saved copy is dropped next. Either fails when the earlier settings leave the job unable
-        # to see the content, and then the copy stays until someone has looked.
-        if self.settings(collection, content_id) != earlier:
-            raise Unchecked(f"the earlier viewing settings of {content_id} did not come back")
-        if not current():
-            self.hide(kind, content_id, record["version"], record["kinds"])
+        try:
+            # The earlier settings may leave the job's account out, which Confluence refuses unless told that it may.
+            self.set_state(collection, content_id, earlier["state"], lock_out=True)
+            self.set_grants(collection, content_id, earlier["grants"], lock_out=True)
+            # Both read back, as the saved copy is dropped next. Either fails when the earlier settings leave the job
+            # unable to see the content.
+            if self.settings(collection, content_id) != earlier:
+                raise Unchecked(f"the earlier viewing settings of {content_id} did not come back")
+            unchanged = current()
+        except Exception:
+            # Whatever could not be confirmed is closed again, as far as Confluence still takes a write.
+            self.hide_again(content_id)
+            raise
+        if not unchanged:
+            self.hide_again(content_id)
             return False
         del self.state["hidden"][content_id]
         self._save()
         print(f"RESTORED {kind} {content_id}", flush=True)
         return True
 
+    def recover(self):
+        """Hides what a restore left unconfirmed, as when its run was killed, before anything else is read."""
+        for content_id, record in list(self.state["hidden"].items()):
+            if record.get("opened"):
+                try:
+                    self.hide_again(content_id)
+                except (Unchecked, KeyError, TypeError, ValueError) as error:
+                    reason = error if isinstance(error, Unchecked) else type(error).__name__
+                    self.error(f"{record['type']} {content_id} could not be hidden again after a restore that was not "
+                               f"confirmed: {reason}")
+
     # --- one item -------------------------------------------------------------------------------------------------
 
-    def judge(self, content_id, version, kinds):
+    def judge(self, kind, content_id, version, kinds):
         """Alerts at once, so a long run does not hold a finding back. It is reported whether or not hiding works."""
         print(f"FAIL {content_id} version {version}: {kinds}", flush=True)
-        self.failing[content_id] = (version, kinds)
-        self.alert((content_id, str(version), kinds))
+        self.failing[content_id] = (kind, version, kinds)
+        self.alert((content_id, kind, str(version), kinds))
 
     def alert(self, series):
         if self.send([(series, 1)]):
@@ -357,11 +382,11 @@ class Watch:
         except Unchecked as error:
             unread = error
         if check.findings:
-            self.judge(content_id, version, check.kinds())
+            self.judge(kind, content_id, version, check.kinds())
             self.hide(kind, content_id, version, check.kinds())
         if unread:
             raise unread
-        parts = self.replaced_versions(collection, content_id, version, comments, files, known)
+        parts = self.replaced_versions(kind, content_id, version, comments, files, known)
         if not check.findings and content_id in self.state["hidden"]:
             def current():
                 now = self.api.get(content_id, f"/wiki/api/v2/{collection}/{content_id}")
@@ -416,10 +441,12 @@ class Watch:
         listed = self.api.paged(f"the versions of {what}", path + "/versions", limit=50)
         return sorted(n for n in (int(one["number"]) for one in listed) if seen < n < current)
 
-    def replaced_versions(self, collection, content_id, version, comments, files, known):
+    def replaced_versions(self, kind, content_id, version, comments, files, known):
         """Checks what was published and replaced between two runs, which readers can still open in the history. Gives
         the number each comment and attachment is at now."""
-        unread = 0 if self.state["started"] else None  # History from before the first run is not this job's.
+        # History from before the first run is not this job's.
+        unread = None if content_id in self.state["preexisting"] else 0
+        collection = kind + "s"
         path = f"/wiki/api/v2/{collection}/{content_id}"
         for number in self.superseded(content_id, path, known["version"] if known else unread, version):
             old = self.api.get(f"{content_id} version {number}", path, version=number,
@@ -427,7 +454,7 @@ class Watch:
             check = Check(self.rules, self.accepted)
             check.text("title", str(old.get("title") or ""))
             check.document(adf(f"{content_id} version {number}", old), "body")
-            self.replaced(content_id, number, "", check)
+            self.replaced(content_id, kind, number, check)
         parts = {}
         for comment in comments:
             part = digits(comment["id"])
@@ -439,7 +466,7 @@ class Watch:
                                    **{"body-format": "atlas_doc_format"})
                 check = Check(self.rules, self.accepted)
                 check.document(adf(label, old), label)
-                self.replaced(content_id, number, part, check)
+                self.replaced(content_id, label, number, check)
         for item in files:
             part = attachment_id(content_id, item)
             parts[part] = int(item["version"]["number"])
@@ -449,40 +476,48 @@ class Watch:
                 check = Check(self.rules, self.accepted)
                 old = self.api.get(f"{label} version {number}", path, version=number)
                 self.attachment(check, content_id, part, number, old)
-                self.replaced(content_id, number, part, check)
+                self.replaced(content_id, label, number, check)
         return parts
 
-    def replaced(self, content_id, number, part, check):
+    def replaced(self, content_id, item, number, check):
         if not check.findings:
             return
         kinds = check.kinds()
-        print(f"FAIL {content_id} replaced version {number}: {kinds}", flush=True)
-        self.state["replaced"][f"{content_id} {number} {part}"] = [kinds, time.time()]
-        self.alert((content_id, str(number), kinds))
+        print(f"FAIL {content_id} replaced {item} version {number}: {kinds}", flush=True)
+        self.state["replaced"][f"{content_id} {number} {item}"] = [kinds, time.time()]
+        self.alert((content_id, item, str(number), kinds))
+
+    def revision(self, content_id, item):
+        """What tells one edit of a folder, whiteboard, database or embed from another. The last change is part of it, as
+        an edit need not move the version number."""
+        number = int((item.get("version") or {}).get("number") or 1)
+        return [content_id, number, item.get("modified"), str(item.get("title") or "")]
 
     def other(self, kind, item):
         """A folder is only its title. A whiteboard, database or embed also holds text the API does not give."""
         content_id = digits(item["id"])
-        version = int((item.get("version") or {}).get("number") or 1)
-        title = str(item.get("title") or "")
+        seen = self.revision(content_id, item)
+        _, version, _, title = seen
         check = Check(self.rules, self.accepted)
         check.text("title", title)
         if kind in UNREADABLE:
             # One key for each version, so a review covers only what was read. A hash, as the title may be private.
-            seen = json.dumps([content_id, version, item.get("modified"), title])
-            key = "review@" + hashlib.sha256(seen.encode()).hexdigest()[:16]
+            key = "review@" + hashlib.sha256(json.dumps(seen).encode()).hexdigest()[:16]
             if key not in self.accepted:
                 check.findings.append((f"content the check cannot read (key {key})", kind))
         if check.findings and kind in UNHIDEABLE:
             check.findings.append(("cannot be hidden, so it is still visible", kind))
-            self.judge(content_id, version, check.kinds())
+            self.judge(kind, content_id, version, check.kinds())
         elif check.findings:
-            self.judge(content_id, version, check.kinds())
+            self.judge(kind, content_id, version, check.kinds())
             self.hide(kind, content_id, version, check.kinds())
         elif content_id in self.state["hidden"]:
             def current():
+                # The search gives the last change and may lag, the content's own answer is current and does not.
+                found = [self.revision(content_id, one) for one in self.search(f"id={content_id}")]
                 now = self.api.get(content_id, f"/wiki/api/v2/{kind}s/{content_id}")
-                return int(now["version"]["number"]) == version and str(now.get("title") or "") == title
+                return (found == [seen] and int(now["version"]["number"]) == version
+                        and str(now.get("title") or "") == title)
 
             self.restore(content_id, current)
         if check.findings:
@@ -494,11 +529,21 @@ class Watch:
 
     def run(self, metrics_url):
         self.failing, self.metrics_url = {}, metrics_url
-        self.load_rules()
         self.me = self.api.get("the token's account", "/wiki/rest/api/user/current")["accountId"]
+        self.recover()
+        self.load_rules()
         items = self.listing()
+        if self.state["preexisting"] is None:
+            self.state["preexisting"] = sorted(str(item.get("id")) for _, item in items)
         read_all = True
-        for kind, item in items:
+        # What a killed run was reading goes last, the more often it was the later, so that it cannot keep the others
+        # from being read.
+        unfinished = self.state["unfinished"]
+        for kind, item in sorted(items, key=lambda one: unfinished.get(str(one[1].get("id")), 0)):
+            content_id = str(item.get("id"))
+            unfinished[content_id] = unfinished.get(content_id, 0) + 1
+            # Also keeps what the items before added, so a run stopped at its deadline gets further next time.
+            self._save()
             try:
                 if kind in READABLE:
                     self.page(kind, item)
@@ -511,11 +556,8 @@ class Watch:
                 # Only Unchecked carries text written here.
                 reason = error if isinstance(error, Unchecked) else type(error).__name__
                 self.error(f"{kind} {item.get('id') if str(item.get('id')).isdigit() else ''}: {reason}")
-            # A run stopped at its deadline keeps what it read, so the next one gets further.
-            self._save()
+            del unfinished[content_id]
         self.unlisted({str(item.get("id")) for _, item in items})
-        if read_all:
-            self.state["started"] = True
         self._save()
         self.report(read_all)
         return 1 if self.failed else 0
@@ -525,10 +567,12 @@ class Watch:
         while readers still have it, so the job forgets it only once Confluence or a person says it left the space."""
         for content_id in sorted((set(self.state["items"]) | set(self.state["hidden"])) - listed):
             record = self.state["hidden"].get(content_id)
-            if f"gone@{content_id}" not in self.accepted:
+            removed = self.removed((record or self.state["items"][content_id])["type"], content_id)
+            # A person's word counts where Confluence cannot say, never against content it shows as still there.
+            if f"gone@{content_id}" not in self.accepted or removed is False:
                 if record is None:
                     kind = self.state["items"][content_id]["type"]
-                    if not self.removed(kind, content_id):
+                    if not removed:
                         self.error(f"{kind} {content_id} was read before and is no longer listed")
                         continue
                 elif record.get("opened"):
@@ -536,25 +580,26 @@ class Watch:
                                "confirmed; its saved copy is kept")
                     continue
                 else:
-                    self.failing[content_id] = (record["version"], record["kinds"])
+                    self.failing[content_id] = (record["type"], record["version"], record["kinds"])
                     self.error(f"{record['type']} {content_id} is hidden but no longer listed; its earlier settings "
                                "are kept")
                     continue
             self.state["items"].pop(content_id, None)
             self.state["hidden"].pop(content_id, None)
+        self.state["unfinished"] = {one: times for one, times in self.state["unfinished"].items() if one in listed}
 
     def removed(self, kind, content_id):
-        """Whether Confluence says it was deleted or moved to another space."""
+        """Whether Confluence says it was deleted or moved to another space, or None when it does not say."""
         try:
             now = self.api.get(content_id, f"/wiki/api/v2/{kind}s/{content_id}")
         except Unchecked:
-            return False
+            return None
         return now.get("status") in ("trashed", "deleted") or str(now.get("spaceId", self.space)) != self.space
 
     def send(self, series):
-        """Pushes (page, version, kinds) series with their values, and says whether that worked."""
-        lines = [f'{METRIC}{{page="{page}",version="{version}",kind="{escape(kinds)}"}} {value}'
-                 for (page, version, kinds), value in series]
+        """Pushes (page, item, version, kinds) series with their values, and says whether that worked."""
+        lines = [f'{METRIC}{{page="{page}",item="{item}",version="{version}",kind="{escape(kinds)}"}} {value}'
+                 for (page, item, version, kinds), value in series]
         request = urllib.request.Request(self.metrics_url.rstrip("/") + "/api/v1/import/prometheus",
                                          data=("\n".join(lines) + "\n").encode(), method="POST")
         try:
@@ -567,10 +612,12 @@ class Watch:
     def report(self, read_all):
         """One series for each failing version: 1 while it fails, then one 0 so its alert resolves at once."""
         now = time.time()
-        active = {(content_id, str(version), kinds) for content_id, (version, kinds) in self.failing.items()}
+        active = {(content_id, item, str(version), kinds)
+                  for content_id, (item, version, kinds) in self.failing.items()}
         for key, (kinds, since) in list(self.state["replaced"].items()):
             if now - since < REPLACED_ALERT_SECONDS:
-                active.add((*key.split(" ")[:2], kinds))
+                content_id, number, item = key.split(" ", 2)
+                active.add((content_id, item, number, kinds))
             else:
                 del self.state["replaced"][key]
         before = {tuple(one) for one in self.state["reported"]}

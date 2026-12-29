@@ -10,7 +10,7 @@ tests:
   - name: a failing page alerts until the job reports it passes
     interval: 15m
     input_series:
-      - series: 'docs_check_failing{page="123456",version="7",kind="internal address in body"}'
+      - series: 'docs_check_failing{page="123456",item="page",version="7",kind="internal address in body"}'
         values: "1 1 0 _ _ _ _ _"
     alert_rule_test:
       - eval_time: 1m
@@ -20,12 +20,13 @@ tests:
               {
                 severity: warning,
                 page: "123456",
+                item: "page",
                 version: "7",
                 kind: "internal address in body",
               }
             exp_annotations:
-              summary: "Home Ops docs page 123456 version 7 failed the docs check"
-              description: "Page 123456, version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+              summary: "Home Ops docs content 123456: page version 7 failed the docs check"
+              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
       - eval_time: 29m
         alertname: DocsPageFailing
         exp_alerts:
@@ -33,18 +34,19 @@ tests:
               {
                 severity: warning,
                 page: "123456",
+                item: "page",
                 version: "7",
                 kind: "internal address in body",
               }
             exp_annotations:
-              summary: "Home Ops docs page 123456 version 7 failed the docs check"
-              description: "Page 123456, version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+              summary: "Home Ops docs content 123456: page version 7 failed the docs check"
+              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
       - { eval_time: 31m, alertname: DocsPageFailing, exp_alerts: [] }
 
   - name: a page stays alerted across runs that do not finish
     interval: 15m
     input_series:
-      - series: 'docs_check_failing{page="123456",version="7",kind="internal address in body"}'
+      - series: 'docs_check_failing{page="123456",item="page",version="7",kind="internal address in body"}'
         values: "1 _ _ _ _ _"
     alert_rule_test:
       - eval_time: 59m
@@ -54,12 +56,13 @@ tests:
               {
                 severity: warning,
                 page: "123456",
+                item: "page",
                 version: "7",
                 kind: "internal address in body",
               }
             exp_annotations:
-              summary: "Home Ops docs page 123456 version 7 failed the docs check"
-              description: "Page 123456, version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+              summary: "Home Ops docs content 123456: page version 7 failed the docs check"
+              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
 
   - name: runs that succeed fire nothing
     interval: 1m

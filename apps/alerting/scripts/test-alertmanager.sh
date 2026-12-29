@@ -139,6 +139,11 @@ docs_route="$(yq -o=json '.route.routes[] | select(.matchers[]? == "alertname = 
 [[ "$(yq -r '.group_wait' <<<"$docs_route")" == "0s" ]] || fail "DocsPageFailing route has no group_wait of 0s: $docs_route"
 [[ "$(yq -r '.group_by[0]' <<<"$docs_route")" == "..." ]] || fail "DocsPageFailing route is not its own group: $docs_route"
 [[ "$(yq -r '.receiver' <<<"$docs_route")" == "home-assistant" ]] || fail "DocsPageFailing route does not push: $docs_route"
+matched="$(amtool config routes test --tree --config.file=/work/alertmanager.yml severity=warning alertname=DocsPageFailing)"
+grep -qF '{alertname="DocsPageFailing"}  receiver: home-assistant' <<<"$matched" || fail "DocsPageFailing does not reach its own route:
+$matched"
+[[ "$(grep -c 'receiver: home-assistant' <<<"$matched")" == 1 ]] || fail "DocsPageFailing also reaches the shared push route:
+$matched"
 echo "docs page push is its own prompt group"
 
 # Render the Jira receiver's templates against a sample alert.
