@@ -83,6 +83,8 @@ type World = {
   commands: string[]
   refuseStore?: boolean
   signed: { publicKey: string; socket: string }[]
+  refuseSigning?: boolean
+  unsavedPublicKey?: boolean
   sshFails?: string
 }
 
@@ -179,10 +181,16 @@ const fakeRun =
         publicKey: fs.readFileSync(args.at(-1)!, "utf8"),
         socket: options!.env!.SSH_AUTH_SOCK,
       })
-      return { status: 0, stdout: "", stderr: "" }
+      return { status: w.refuseSigning ? 255 : 0, stdout: "", stderr: "" }
     }
     const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" })
     if (command === "ssh") {
+      // The login offers the key that was asked for, and no other.
+      expect(args).toContain("IdentitiesOnly=yes")
+      expect(fs.readFileSync(args[args.indexOf("-i") + 1], "utf8")).toBe(
+        w.signed.at(-1)!.publicKey,
+      )
+      expect(options!.env!.SSH_AUTH_SOCK).toBe(w.signed.at(-1)!.socket)
       // What ssh or midclt says on failing can quote the credential.
       if (w.sshFails) return { status: 1, stdout: "", stderr: w.sshFails }
       return ok(
@@ -220,6 +228,9 @@ const config = (w: World) =>
         "truenas/b2-key-id": w.stored.id,
         "truenas/b2-key": w.stored.key,
         "andrew-mbp/public-key": publicKey,
+      }
+      if (name === "andrew-mbp/public-key" && w.unsavedPublicKey) {
+        throw new Error("not saved")
       }
       return values[name]
     },
@@ -318,6 +329,17 @@ test.each<[string, Partial<Held>]>([
   await command(w)
 
   expect(w.item.fields.map((f) => f.value)).toEqual([newId, secrets[2]])
+})
+
+test.each<[string, Partial<World>]>([
+  ["is refused", { refuseSigning: true }],
+  ["has no public key to name", { unsavedPublicKey: true }],
+])("starts no SSH when the signing request %s", async (_case, failure) => {
+  const w = Object.assign(world(otherId, wideId), failure)
+
+  await expect(command(w)).rejects.toThrow("Nothing changed")
+  expect(w.commands.filter((c) => c.startsWith("ssh "))).toEqual([])
+  expect(w.keys.size).toBe(2)
 })
 
 test("repeats nothing an SSH failure says", async () => {

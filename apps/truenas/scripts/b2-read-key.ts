@@ -71,9 +71,9 @@ const must = (
   what: string,
   command: string,
   args: string[],
-  input?: string,
+  options?: Parameters<Run>[2],
 ): string => {
-  const result = run(command, args, { input })
+  const result = run(command, args, options)
   if (result.status !== 0) {
     throw new Error(`${what} failed: ${command} exited ${result.status}.`)
   }
@@ -92,30 +92,51 @@ const mayCreate = (account: Account | undefined): account is Account =>
   parentNeeds.every((c) => account?.capabilities.includes(c))
 
 /**
- * Makes 1Password show its approval prompt before ssh waits on it. The login
- * decides whether a key works, so a request that is not signed ends nothing.
+ * Logs in over SSH with Andrew's key alone, after a signing request made
+ * 1Password show its approval prompt. Without a signed request ssh never starts.
  */
-const requestApproval = async (
+const approvedSsh = async (
   ports: Ports,
   configurationApi: ConfigurationApi<Configuration>,
-): Promise<void> => {
+  destination: string,
+  command: string,
+): Promise<string> => {
   let publicKey: string
   try {
     publicKey = await configurationApi.get("andrew-mbp/public-key")
   } catch {
-    logger.info(
-      "No andrew-mbp/public-key to sign with; 1Password asks when ssh needs the key.",
+    throw new Error(
+      "Nothing changed: save the public key that logs in to the NAS as andrew-mbp/public-key.",
     )
-    return
   }
+  const env = { SSH_AUTH_SOCK: join(homedir(), agentSocket) }
   const directory = mkdtempSync(join(tmpdir(), "b2-read-key-"))
   try {
     const file = join(directory, "login.pub")
     writeFileSync(file, `${publicKey.trim()}\n`)
-    ports.run("ssh-keygen", ["-Y", "sign", "-n", "home-ops", "-f", file], {
-      input: "truenas:b2-read-key: log in to the NAS\n",
-      env: { SSH_AUTH_SOCK: join(homedir(), agentSocket) },
-    })
+    must(
+      ports.run,
+      "Nothing changed: the signing request with andrew-mbp/public-key",
+      "ssh-keygen",
+      ["-Y", "sign", "-n", "home-ops", "-f", file],
+      { input: "truenas:b2-read-key: log in to the NAS\n", env },
+    )
+    return must(
+      ports.run,
+      "Reading the NAS's credential",
+      "ssh",
+      [
+        "-o",
+        "IdentityAgent=SSH_AUTH_SOCK",
+        "-o",
+        "IdentitiesOnly=yes",
+        "-i",
+        file,
+        destination,
+        command,
+      ],
+      { env },
+    )
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -145,14 +166,15 @@ const parentKey = async (
 
   const ip = await configurationApi.get("truenas/ip")
   const username = await configurationApi.get("truenas/username")
-  await requestApproval(ports, configurationApi)
   // The NAS answers with the key itself, so it is asked for that credential alone.
   const credentials = parsed(
     "The NAS",
-    must(ports.run, "Reading the NAS's credential", "ssh", [
+    await approvedSsh(
+      ports,
+      configurationApi,
       `${username}@${ip}`,
       `midclt call cloudsync.credentials.query '${JSON.stringify([["name", "=", credentialName]])}' '{"select": ["provider"]}'`,
-    ]),
+    ),
   ) as any[]
   const nas = credentials[0]?.provider
   if (nas) {
@@ -179,7 +201,7 @@ const run = async (
   const vault = process.env.OP_VAULT
   if (!vault) throw new Error("Set OP_VAULT to the vault of the truenas item.")
   const op = (what: string, args: string[], input?: string) =>
-    must(ports.run, what, "op", ["item", ...args, "--vault", vault], input)
+    must(ports.run, what, "op", ["item", ...args, "--vault", vault], { input })
   const getItem = () =>
     parsed(
       "1Password",

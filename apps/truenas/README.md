@@ -167,7 +167,7 @@ The captain runs the whole play with `OP_VAULT=<vault-name> yarn nx run truenas:
 
 The NAS's key stays with the NAS. To read the bucket, a second key holds `listBuckets`, `listFiles` and `readFiles`, only on `smith-simms-family-truenas`. `listBuckets` also returns the lifecycle rules. It can neither write nor delete, and Backblaze ends it 14 days after it is made. It is in the 1Password item `truenas-b2-verify` (fields `key-id` and `application-key`).
 
-`OP_VAULT=home-ops NX_DAEMON=false yarn nx run truenas:b2-read-key` makes it, run by hand by someone signed in to 1Password. It keeps a stored key that has these rights and ends within 14 days. Otherwise it creates one with the `truenas` item's key, or with the NAS's key read over SSH when that one may not create keys, and deletes the new key again if 1Password does not take it. Before SSH it sends 1Password a signing request with `andrew-mbp/public-key`, so the approval prompt appears at once. It prints no key.
+`OP_VAULT=home-ops NX_DAEMON=false yarn nx run truenas:b2-read-key` makes it, run by hand by someone signed in to 1Password. It keeps a stored key that has these rights and ends within 14 days. Otherwise it creates one with the `truenas` item's key, or with the NAS's key read over SSH when that one may not create keys, and deletes the new key again if 1Password does not take it. Before SSH it sends 1Password a signing request with `andrew-mbp/public-key`, so the approval prompt appears at once, and logs in with that key alone. When the field is not saved or the request is not signed, it stops without starting SSH. It prints no key.
 
 The reviewed job `truenas:b2-read` ([`home-ops-b2-read.py`](../../scripts/bin/home-ops-b2-read.py)) reads the bucket with it ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)). It refuses a key whose rights are not exactly these. `--input` is one of:
 
@@ -178,7 +178,7 @@ The reviewed job `truenas:b2-read` ([`home-ops-b2-read.py`](../../scripts/bin/ho
 | `list:<folder>:<cursor>` | The next part of that list. A long folder is split, and each part's `more:` line gives this input              |
 | `download:<file id>`     | That version downloaded and thrown away, its SHA-1 compared with the listed one and with the current version's |
 
-The folders are `backup-home-assistant`, `gaming-pc`, `tank-replicas`, `tm-mba-13` and `tm-mbp-14`. `sed -n 's/^gz://p' <output> | base64 -d | gunzip` turns a part back into tab-separated lines. A name's versions come newest first, so its first line says whether it is current (`upload`) or hidden (`hide`). A download is at most 500 MB.
+The folders are `backup-home-assistant`, `gaming-pc`, `tank-replicas`, `tm-mba-13` and `tm-mbp-14`. `sed -n 's/^gz://p' <output> | base64 -d | gunzip` turns a part back into tab-separated lines. A name's versions come newest first. An unfinished upload (`start`) is not a version of the file; the first line of another kind says whether the file is current (`upload`) or hidden (`hide`). A download is at most 500 MB.
 
 Before changing how long old versions are kept, take from the job: `rule`; `list:<folder>` for all five folders, following each `more:` line to `complete: the last part`; a `download:` of one current file in each folder; and a `download:` of one older version. Keep the receipts, and see `match: yes` on every download.
 

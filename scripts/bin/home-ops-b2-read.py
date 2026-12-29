@@ -132,8 +132,8 @@ def start_of(cursor):
 
 
 def print_list(bucket, folder, cursor):
-    """The versions of one folder, as gzipped tab-separated lines in base64. A name's versions come newest first, so
-    its first line says whether it is current (upload) or hidden (hide)."""
+    """The versions of one folder, as gzipped tab-separated lines in base64. A name's versions come newest first; its
+    first line that is not an unfinished upload (start) says whether it is current (upload) or hidden (hide)."""
     start = start_of(cursor) if cursor else {}
     packed, count, size, more = b'', 0, PAGE, None
     while True:
@@ -174,10 +174,10 @@ def print_download(bucket, file_id):
         raise Refused('This version is no file with a listed SHA-1')
     if version['contentLength'] > DOWNLOAD_LIMIT:
         raise Refused('This version is over %d bytes; choose a smaller one' % DOWNLOAD_LIMIT)
-    # The newest version of a name comes first; other names can start with it.
-    files = bucket.call('b2_list_file_versions', bucketId=bucket.id, prefix=name, startFileName=name,
-                        maxFileCount=1000)['files']
-    newest = next((v for v in files if v['fileName'] == name), None)
+    # Lists only what is visible: no hidden file and no unfinished upload. Other names can start with this one.
+    files = bucket.call('b2_list_file_names', bucketId=bucket.id, prefix=name, startFileName=name,
+                        maxFileCount=1)['files']
+    current = files[0] if files and files[0]['fileName'] == name else None
 
     digest = hashlib.sha1()
     with bucket.download(file_id) as response:
@@ -190,12 +190,12 @@ def print_download(bucket, file_id):
     print('listed SHA-1:     %s' % listed)
     print('downloaded SHA-1: %s' % downloaded)
     print('match: %s' % ('yes' if downloaded == listed else 'NO'))
-    if newest and newest['fileId'] == file_id:
+    if current and current['fileId'] == file_id:
         print('this version is the current one')
-    elif newest and newest['action'] == 'upload':
-        current = listed_sha1(newest)
+    elif current:
+        sha1 = listed_sha1(current)
         print('older version; current SHA-1: %s (%s)'
-              % (current or 'not listed', 'same content' if current == downloaded else 'differs'))
+              % (sha1 or 'not listed', 'same content' if sha1 == downloaded else 'differs'))
     else:
         print('older version; the file is now hidden, so none is current')
     if downloaded != listed:

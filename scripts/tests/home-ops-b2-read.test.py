@@ -57,6 +57,8 @@ CURRENT = version('tm-mba-13/mba-13.sparsebundle/bands/1a2', 'new', NIGHT)
 OLDER = version('tm-mba-13/mba-13.sparsebundle/bands/1a2', 'old', NIGHT - DAY)
 HIDDEN = version('gaming-pc/Documents/notes.txt', '', NIGHT, 'hide')
 REMOVED = version('gaming-pc/Documents/notes.txt', 'notes', NIGHT - DAY)
+# A large upload of the same name that never finished.
+UNFINISHED = version('tm-mba-13/mba-13.sparsebundle/bands/1a2', '', NIGHT + DAY, 'start')
 LICENSE = version('license-db/dump.sql', 'rows', NIGHT)
 
 
@@ -99,6 +101,14 @@ class World:
             return {'buckets': [{'bucketId': BUCKET_ID, 'bucketName': BUCKET, 'lifecycleRules': RULES}]}
         if name == 'b2_get_file_info':
             return {k: v for k, v in self.by_id[body['fileId']].items() if k != 'content'}
+        if name == 'b2_list_file_names':
+            newest = {}
+            for one in self.versions:
+                if one['action'] != 'start' and one['fileName'].startswith(body['prefix']):
+                    newest.setdefault(one['fileName'], one)
+            visible = [{k: v for k, v in one.items() if k != 'content'} for one in newest.values()
+                       if one['action'] == 'upload' and one['fileName'] >= body['startFileName']]
+            return {'files': visible[:body['maxFileCount']]}
         if name == 'b2_list_file_versions':
             matching = [v for v in self.versions if v['fileName'].startswith(body['prefix'])]
             first = 0
@@ -181,6 +191,17 @@ class ReadTest(unittest.TestCase):
         output, _ = self.run_job(World([CURRENT, OLDER]), 'download:' + OLDER['fileId'])
         self.assertIn('downloaded SHA-1: %s\nmatch: yes\n' % sha1('old'), output)
         self.assertIn('current SHA-1: %s (differs)' % sha1('new'), output)
+
+    def test_calls_the_visible_version_current_past_an_unfinished_upload(self):
+        world = World([UNFINISHED, CURRENT, OLDER])
+        output, _ = self.run_job(world, 'download:' + CURRENT['fileId'])
+        self.assertIn('this version is the current one', output)
+        output, _ = self.run_job(world, 'download:' + OLDER['fileId'])
+        self.assertIn('current SHA-1: %s (differs)' % sha1('new'), output)
+
+    def test_calls_no_version_current_once_the_file_is_hidden(self):
+        output, _ = self.run_job(World([HIDDEN, REMOVED]), 'download:' + REMOVED['fileId'])
+        self.assertIn('the file is now hidden, so none is current', output)
 
     def test_fails_when_the_downloaded_bytes_are_not_the_listed_ones(self):
         world = World([CURRENT])
