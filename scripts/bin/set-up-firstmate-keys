@@ -47,6 +47,9 @@ CREW_END = '# home-ops end: Infinitary crew commit signing'
 AGENT_TRIES = 5
 AGENT_WAIT = 3
 LOST_ANSWER = re.compile(r"qga command '[\w-]+' failed - got timeout")
+# Never the way to mend an item's other fields: its private key is what firstmate signs in with today.
+REPLACING = ('replacing its key on purpose is "To replace a key" in scripts/bin/home-ops-jobs.md, and firstmate '
+             'cannot sign in there until a later run installs the new one')
 # Git signs with the crew key in repositories under these folders, so a crew works from one of them.
 SIGNING_ROOTS = ('Library/Application Support/infinitary', '.config/infinitary')
 
@@ -761,8 +764,8 @@ class Setup:
                 continue
             if saved and saved != found and not contained:
                 self.distrusted[machine.name] = 'its host key check failed above'
-                raise Failed(f'{machine.item} holds another host key than {target["address"]} has now; '
-                             'if the machine was rebuilt, delete that item and run again')
+                raise Failed(f'{machine.item} field {target["field"]} holds another host key than {target["address"]} '
+                             f'has now, and the item was left as it is; {REPLACING}')
             if saved != found and not contained:
                 texts[target['field']] = found
         # A guest's address is in no other vault item, and a check of the machine needs it.
@@ -775,8 +778,8 @@ class Setup:
             self.vault.create_key(machine.item, texts)
             self.say('OK', machine.label, f'saved a new key as {machine.item}')
         elif texts:
-            raise Failed(f'{machine.item} lacks {", ".join(texts)} and 1Password\'s CLI cannot edit an SSH Key item; '
-                         'delete the item and run again')
+            raise Failed(f'{machine.item} lacks {", ".join(texts)} and 1Password\'s CLI cannot edit an SSH Key item, '
+                         f'so it was left as it is; {REPLACING}')
         else:
             self.say('OK', machine.label, f'{machine.item} is already saved')
         if contained:
@@ -868,9 +871,12 @@ class Setup:
         if unconfirmed or machine.name in self.distrusted:
             reason = self.distrusted.get(machine.name, 'its host key check did not finish')
             raise Skip(f'{reason}, so no key was installed')
-        fields = self.vault.fields(machine.item)
-        # The vault is read again after a write, and can answer with another pin or no item by then.
         compared = self.confirmed.get(machine.name, {})
+        if compared:
+            # Read earlier in the run, and either can have changed or gone since.
+            self.vault.changed(machine.item)
+            self.vault.changed(machine.name)
+        fields = self.vault.fields(machine.item)
         if (compared and fields is None) or any(self.saved_host_key(machine, field) != pin
                                                 for field, pin in compared.items()):
             raise Failed(f'the vault no longer holds {machine.item} or the host key compared in this run, so no key '
@@ -885,7 +891,8 @@ class Setup:
         places = []
         for target in machine.targets:
             label = target.get('node', machine.label)
-            host_key = self.saved_host_key(machine, target['field'])
+            # A compared key is the one signed in with, whatever the vault answers from here on.
+            host_key = compared.get(target['field']) or self.saved_host_key(machine, target['field'])
             if not host_key:
                 self.say('SKIP', label, 'no host key is saved for it, so no key was installed')
                 continue

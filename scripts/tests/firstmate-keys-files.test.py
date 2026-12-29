@@ -449,13 +449,33 @@ class LostGuestAnswers(unittest.TestCase):
         self.assertIn('check the keys of root on CI cluster', ' '.join(setup.failed))
 
 
-def refusing_set_text(items, categories):
-    """set_text as 1Password answers it: its CLI edits no SSH Key item."""
-    def set_text(title, name, value):
-        if categories.get(title) == 'SSH_KEY':
-            raise set_up.Failed('1Password (item edit) failed: SSH Key item editing in the CLI is not yet supported.')
-        items[title][name] = value
-    return set_text
+def vault_over(items, writes, fault=lambda *_: None):
+    """The command's own Vault, cache and all, over items held here. Only the 1Password program is stood in for: it
+    edits no SSH Key item, as the real CLI does not, and fault raises for the calls it chooses."""
+    def op(*words, data=None):
+        verb = words[1]
+        fault(verb)
+        if verb == 'list':
+            return json.dumps([{'id': title, 'title': title} for title in items]).encode()
+        if verb == 'get':
+            return json.dumps({'fields': [{'label': name, 'value': value}
+                                          for name, value in items[words[2]].items()]}).encode()
+        assigned = {name: value for name, _, value in (word.partition('[text]=') for word in words) if _}
+        if verb == 'create':
+            title = words[words.index('--title') + 1]
+            items[title] = {'public key': f'{KEY}Machine', **assigned}
+            writes.append((title, assigned))
+        else:
+            title = words[2]
+            if title.endswith('-firstmate-ssh'):
+                raise set_up.Failed('1Password (item edit) failed: SSH Key item editing in the CLI is not yet supported.')
+            items[title].update(assigned)
+            writes.extend((title, name, value) for name, value in assigned.items())
+        return b'{}'
+
+    vault = set_up.Vault('op')
+    vault.op = op
+    return vault
 
 
 class TrustingTheContainersKey(unittest.TestCase):
@@ -465,7 +485,7 @@ class TrustingTheContainersKey(unittest.TestCase):
 
     # Intent: "Never trust Pi-hole 2's new host key only because its address presents it: compare it with the key read
     # from the container's own files over the TrueNAS sign-in, and change nothing when they differ."
-    # HOO-1430: one more run saves the current host key and installs the key, on a 1Password that edits no SSH Key item.
+    # HOO-1426: one more run saves the current host key and installs the key, on a 1Password that edits no SSH Key item.
     def test_every_saved_presented_readable_and_vault_state(self):
         for saved, presented, nas, revoked, vault, key_item in itertools.product(
                 (None, self.STALE, self.OWN, self.OTHER), (None, self.OWN, self.STALE, self.OTHER),
@@ -494,39 +514,22 @@ class TrustingTheContainersKey(unittest.TestCase):
     def save_and_install(self, saved, presented, nas, revoked, vault_state, key_item):
         """Pi-hole 2 saved and installed in one run: the vault writes, the pins signed in with, and the setup."""
         items = {'truenas-firstmate-ssh': {'host-key': f'{KEY}TheNas'},
+                 'truenas': {'ip': '10.0.0.2', 'username': 'admin'},
                  'pihole2': {'ip': '10.0.0.3', **({'ssh-host-key': saved} if saved else {})}}
-        categories = {'pihole2-firstmate-ssh': 'SSH_KEY'}
         if key_item:
             # An earlier run left the key from before the rebuild beside the key, where nothing reads it now.
             items['pihole2-firstmate-ssh'] = {'public key': f'{KEY}Machine', 'host-key': self.STALE}
         writes, pinned, lookups = [], [], []
-        edit = refusing_set_text(items, categories)
 
-        def fields(title):
-            if title == 'pihole2-firstmate-ssh':
-                lookups.append(title)
-                if vault_state == 'lookup fails once' and len(lookups) == 1:
-                    raise set_up.Failed('1Password (item list) failed')
-            return dict(items[title]) if title in items else None
+        def fault(verb):
+            lookups.extend([verb] if verb == 'list' else [])
+            if vault_state == 'lookup fails once' and lookups == ['list']:
+                lookups.append('failed')
+                raise set_up.Failed('1Password (item list) failed')
+            if vault_state == 'write fails' and verb in ('create', 'edit'):
+                raise set_up.Failed(f'1Password (item {verb}) failed')
 
-        def get(name):
-            title, field = name.split('/')
-            return (fields(title) or {}).get(field)
-
-        def set_text(title, name, value):
-            if vault_state == 'write fails':
-                raise set_up.Failed('1Password (item edit) failed')
-            edit(title, name, value)
-            writes.append((title, name, value))
-
-        def create_key(title, texts):
-            if vault_state == 'write fails':
-                raise set_up.Failed('1Password (item create) failed')
-            writes.append((title, texts))
-            items[title] = {'public key': f'{KEY}Machine', **texts}
-
-        items['truenas'] = {'ip': '10.0.0.2', 'username': 'admin'}
-        vault = SimpleNamespace(fields=fields, get=get, set_text=set_text, create_key=create_key)
+        vault = vault_over(items, writes, fault)
 
         def connect(login, address, host_key, **_):
             if address == '10.0.0.3':
@@ -576,33 +579,28 @@ class KeepingAnSshKeyItemWhole(unittest.TestCase):
 
     def run_twice(self, names, first_reads, second_reads):
         """Two saves of one machine, whose targets' host keys can be read or not on each."""
-        items, categories, reads = {}, {}, []
-
-        def create_key(title, texts):
-            self.assertNotIn(title, items)
-            items[title], categories[title] = {'public key': f'{KEY}Machine', **texts}, 'SSH_KEY'
-
-        vault = SimpleNamespace(fields=lambda title: dict(items[title]) if title in items else None,
-                                get=lambda _: None, create_key=create_key,
-                                set_text=refusing_set_text(items, categories))
+        items, reads = {}, []
         targets = [{'field': f'host-key-{name}', 'address': name} for name in names]
         machine = SimpleNamespace(name='proxmox', label='Proxmox nodes', item='proxmox-firstmate-ssh', route='ssh',
                                   system='unix', login='root', entry={}, targets=targets)
-        setup = set_up.Setup(vault, None)
 
         def only_known_key(address, *_):
             if address not in reads:
                 raise set_up.Skip(f'this computer knows no host key for {address}')
             return self.HOST
 
-        setup.only_known_key = only_known_key
+        said = []
         with mock.patch('builtins.print'):
             for readable in (first_reads, second_reads):
                 reads[:] = readable
+                # Each run of the command starts with nothing read.
+                setup = set_up.Setup(vault_over(items, []), None)
+                setup.only_known_key = only_known_key
                 setup.step(machine.label, lambda: setup.save_keys(machine))
-        return items.get('proxmox-firstmate-ssh'), setup
+                said += setup.failed
+        return items.get('proxmox-firstmate-ssh'), said
 
-    # HOO-1430: the CLI's refusal to edit an SSH Key item. Bounded over one and two targets and every host key
+    # HOO-1426: the CLI's refusal to edit an SSH Key item. Bounded over one and two targets and every host key
     # readable or not on each of two runs.
     def test_every_way_a_host_key_is_unread_and_read_later(self):
         for count in (1, 2):
@@ -610,26 +608,32 @@ class KeepingAnSshKeyItemWhole(unittest.TestCase):
             subsets = [chosen for size in range(count + 1) for chosen in itertools.combinations(names, size)]
             for first, second in itertools.product(subsets, subsets):
                 with self.subTest(names=names, first=first, second=second):
-                    item, setup = self.run_twice(names, first, second)
-                    self.assertEqual(setup.failed, [])
+                    item, failed = self.run_twice(names, first, second)
+                    self.assertEqual(failed, [])
                     if set(names) in (set(first), set(second)):
                         self.assertEqual({field: value for field, value in item.items() if field != 'public key'},
                                          {f'host-key-{name}': self.HOST for name in names})
                     else:
                         self.assertIsNone(item)
 
-    # HOO-1430: an item already short of a field can only be made again, and the run says so.
-    def test_an_item_short_of_its_host_key_is_named_and_not_edited(self):
-        items = {'k8s-main-firstmate-ssh': {'public key': f'{KEY}Machine', 'address': '10.0.0.9'}}
-        vault = SimpleNamespace(fields=lambda title: dict(items[title]), get=lambda _: None,
-                                set_text=lambda *_: self.fail('an SSH Key item was edited'))
-        machine = SimpleNamespace(name='k8s-main', label='k8s-main', item='k8s-main-firstmate-ssh', route='qm',
-                                  entry={}, targets=[{'field': 'host-key', 'address': '10.0.0.9'}],
-                                  read_host_key=lambda: self.HOST)
-        setup = set_up.Setup(vault, None)
-        with mock.patch('builtins.print'):
-            setup.step(machine.label, lambda: setup.save_keys(machine))
-        self.assertIn('delete the item and run again', ' '.join(setup.failed))
+    # HOO-1426: "Delete no vault item without the captain's yes". An item short of a field or holding another host
+    # key holds the key firstmate signs in with, so the run names the field and leaves it.
+    def test_an_item_that_needs_an_edit_is_named_by_field_and_left(self):
+        for held in ({'address': '10.0.0.9'}, {'address': '10.0.0.9', 'host-key': f'{KEY}BeforeTheRebuild'}):
+            with self.subTest(held=sorted(held)):
+                items = {'k8s-main-firstmate-ssh': {'public key': f'{KEY}Machine', **held}}
+                writes = []
+                machine = SimpleNamespace(name='k8s-main', label='k8s-main', item='k8s-main-firstmate-ssh', route='qm',
+                                          entry={}, targets=[{'field': 'host-key', 'address': '10.0.0.9'}],
+                                          read_host_key=lambda: self.HOST)
+                setup = set_up.Setup(vault_over(items, writes), None)
+                with mock.patch('builtins.print'):
+                    setup.step(machine.label, lambda: setup.save_keys(machine))
+                [said] = setup.failed
+                self.assertIn('host-key', said)
+                self.assertIn('left as it', said)
+                self.assertNotIn('delete', said)
+                self.assertEqual(writes, [])
 
 
 class RemovingTheCrewKey(unittest.TestCase):

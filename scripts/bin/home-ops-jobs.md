@@ -62,9 +62,10 @@ so that Infinitary can be quit before the long part. In order, it:
    mini already has), `pbs/ssh-host-key`, `andrew-mbp/public-key` and `firstmate-vm/ssh-host-key`, firstmate's
    own host key. It reads a Proxmox guest's host key through the guest agent or the node, not from the
    guest's address. 1Password's CLI cannot edit an SSH Key item, so an item is saved only once the machine's
-   host key can be read, and a run that finds another key than the saved one says to delete that item and run
-   again. Pi-hole 2's host key is the exception: it is in `pihole2/ssh-host-key`. It never replaces a saved
-   `firstmate-vm/ssh-host-key`: after a rebuild of firstmate, delete that field and run the command again;
+   host key can be read. A run that finds a field missing from an item, or another host key than the saved one,
+   names the field and leaves the item as it is. Pi-hole 2's host key is the exception: it is in
+   `pihole2/ssh-host-key`. The command never replaces a saved `firstmate-vm/ssh-host-key`: after a rebuild of
+   firstmate, delete that field and run the command again;
 2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
    terminal and no forwarding. It reaches the Proxmox guests through their node. Old logins stay. A
    machine that refuses the line is left without a key, with what it had. The two Proxmox nodes share root's
@@ -101,8 +102,11 @@ and the snapshot cannot be read without rolling back. Run `yarn nx run resource-
 the key into the next snapshot.
 
 The Mac mini deploy and the Windows CI `deploy` and `refresh` keep their machine's line. A machine that is
-rebuilt gets it back from a rerun of the command, except Windows CI while it has a clean snapshot, as above. To replace a key, delete its item and rerun. To take one
-machine away, remove the line ending in `home-ops-firstmate:<machine>` there and delete the item.
+rebuilt gets it back from a rerun of the command, except Windows CI while it has a clean snapshot, as above.
+To replace a key on purpose, delete its item and rerun: this gives firstmate a new login key there, and it
+cannot sign in to that machine until a run has installed the new one, so do it only when the rerun can reach
+the machine. To take one machine away, remove the line ending in `home-ops-firstmate:<machine>` there and
+delete the item.
 
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host
 key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`,

@@ -401,7 +401,7 @@ def rehearse():
            read('mac', '/root/.ssh/infinitary_crew_signing_ed25519') != '' and 'a crew task still works' in output, output)
     titles = [i['title'] for i in vault()]
     keys = [i for i in vault() if i['category'] == 'SSH_KEY']
-    # HOO-1430: 1Password's CLI edits no SSH Key item, so none is made for a machine that is off and whose host key a
+    # HOO-1426: 1Password's CLI edits no SSH Key item, so none is made for a machine that is off and whose host key a
     # later run would have to add.
     off = {ITEMS['pihole2'], ITEMS['k8s-ci']}
     expect('nine SSH keys are saved, none for firstmate and none for a machine that is off',
