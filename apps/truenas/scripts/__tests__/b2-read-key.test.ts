@@ -1,7 +1,9 @@
 // Source: the ask for a temporary key that only reads the TrueNAS bucket, with no
 // write or delete right, that ends by itself after 14 days, is kept in 1Password
 // where a reviewed job reads it, and is never shown.
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 
 const info = jest.fn()
@@ -86,6 +88,7 @@ type World = {
   refuseSigning?: boolean
   unsavedPublicKey?: boolean
   sshFails?: string
+  ssh?: { signed: string; effective: string[] }
 }
 
 const world = (stored = wideId, nas = wideId): World => {
@@ -172,6 +175,20 @@ const fakeFetch =
     return unauthorized()
   }
 
+// What these arguments come to under a configuration that names a second key,
+// as a person's own may. ssh -G prints it and connects to nothing; it has to run
+// while the signed key's file still exists.
+const effectiveSsh = (args: string[]): string[] => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "b2-ssh-"))
+  const config = path.join(directory, "config")
+  fs.writeFileSync(config, "Host *\n  IdentityFile /another/key\n")
+  const printed = execFileSync("ssh", ["-G", "-F", config, ...args], {
+    encoding: "utf8",
+  })
+  fs.rmSync(directory, { recursive: true })
+  return printed.split("\n")
+}
+
 const fakeRun =
   (w: World): Ports["run"] =>
   (command, args, options) => {
@@ -185,6 +202,10 @@ const fakeRun =
     }
     const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" })
     if (command === "ssh") {
+      w.ssh = {
+        signed: args[args.indexOf("-i") + 1],
+        effective: effectiveSsh(args),
+      }
       // The login offers the key that was asked for, and no other.
       expect(args).toContain("IdentitiesOnly=yes")
       expect(fs.readFileSync(args[args.indexOf("-i") + 1], "utf8")).toBe(
@@ -329,6 +350,18 @@ test.each<[string, Partial<Held>]>([
   await command(w)
 
   expect(w.item.fields.map((f) => f.value)).toEqual([newId, secrets[2]])
+})
+
+test("offers SSH no identity that a configuration names", async () => {
+  const w = world(otherId, wideId)
+  await command(w)
+
+  const { signed, effective } = w.ssh!
+  expect(effective.filter((l) => l.startsWith("identityfile "))).toEqual([
+    `identityfile ${signed}`,
+  ])
+  expect(effective).toContain("identitiesonly yes")
+  expect(effective).toContain("stricthostkeychecking true")
 })
 
 test.each<[string, Partial<World>]>([

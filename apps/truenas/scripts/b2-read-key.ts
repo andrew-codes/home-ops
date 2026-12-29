@@ -121,11 +121,17 @@ const approvedSsh = async (
       ["-Y", "sign", "-n", "home-ops", "-f", file],
       { input: "truenas:b2-read-key: log in to the NAS\n", env },
     )
+    // IdentitiesOnly still offers every IdentityFile a configuration names, so
+    // none is read. Without one, host keys are checked against known_hosts.
     return must(
       ports.run,
       "Reading the NAS's credential",
       "ssh",
       [
+        "-F",
+        "none",
+        "-o",
+        "StrictHostKeyChecking=yes",
         "-o",
         "IdentityAgent=SSH_AUTH_SOCK",
         "-o",
