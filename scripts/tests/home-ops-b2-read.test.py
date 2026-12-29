@@ -101,9 +101,10 @@ class World:
             return {k: v for k, v in self.by_id[body['fileId']].items() if k != 'content'}
         if name == 'b2_list_file_versions':
             matching = [v for v in self.versions if v['fileName'].startswith(body['prefix'])]
-            first, start = 0, body.get('startFileId')
-            if start and start.startswith('cursor_'):
-                first = int(start.removeprefix('cursor_'))
+            first = 0
+            # The names it hands out as cursors end in a space, which no stored name here does.
+            if body.get('startFileName', '').endswith(' '):
+                first = int(body['startFileId'].removeprefix('cursor_'))
                 assert body['startFileName'] == matching[first - 1]['fileName'] + ' '
             to = first + body['maxFileCount']
             after = to < len(matching)
@@ -147,8 +148,8 @@ class ReadTest(unittest.TestCase):
 
     def test_loses_no_row_to_long_names_that_do_not_compress(self):
         # Names near Backblaze's 1024 bytes: one full page of them is over a part's room on its own.
-        long = sorted((version('tm-mbp-14/' + ''.join(sha1('%d %d' % (i, n)) for n in range(25)), 'x', NIGHT)
-                       for i in range(9_000)), key=lambda v: v['fileName'])
+        long = sorted((version('tm-mbp-14/' + base64.urlsafe_b64encode(hashlib.shake_256(b'%d' % i).digest(750)).decode(),
+                               'x', NIGHT) for i in range(9_000)), key=lambda v: v['fileName'])
         self.list_in_parts(long)
 
     def list_in_parts(self, bands):
