@@ -453,8 +453,8 @@ class OffsitePruneTests(unittest.TestCase):
         )
         cases = {
             "the check": ({"check_error": answer}, "named no line of it"),
-            # The same error for a line past the end of prune.cfg.
-            "the check, a late line": ({"check_error": answer.replace("line 1 ", "line 900 ")}, "named no line of it"),
+            # PBS can be about a prune.cfg saved over the text read, so its line can lie past that text.
+            "the check, a late line": ({"check_error": answer.replace("user.cfg", "prune.cfg").replace("line 1 ", "line 900 ")}, "named no line of it"),
             "the update": ({"update_error": answer}, "PBS refused the change to prune job offsite-prune, ending with status 1."),
         }
         for name, (given, words) in cases.items():
