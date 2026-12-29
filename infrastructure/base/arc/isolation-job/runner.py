@@ -53,7 +53,7 @@ def run(kubectl, config, root, agent, inventory, probe, evidence):
     evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
     handle = evidence / 'pod-cleanup.json'
     with handle.open('x') as file:
-        json.dump({'name': podname, 'namespace': 'arc-runners', 'kubeconfig': config}, file)
+        json.dump({'name': podname, 'namespace': 'arc-runners'}, file)
     made = False
     confirmed = False
     failure = None

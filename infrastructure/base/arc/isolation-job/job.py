@@ -49,12 +49,15 @@ def invoke(args, data=None, timeout=20):
         raise Stop('A result exceeded its limit')
     return result.stdout
 
-def config():
-    raw = sys.stdin.buffer.readline(1024 * 1024 + 1)
-    if not raw or len(raw) > 1024 * 1024:
-        raise Stop('Job input is missing or too large')
+def config(value=None):
+    """The six fields, from `value` or from a line on stdin."""
+    if value is None:
+        raw = sys.stdin.buffer.readline(1024 * 1024 + 1)
+        if not raw or len(raw) > 1024 * 1024:
+            raise Stop('Job input is missing or too large')
     try:
-        value = json.loads(raw)
+        if value is None:
+            value = json.loads(raw)
         fields = {'host', 'username', 'password', 'k8s', 'nodeHost', 'nodeName'}
         if not isinstance(value, dict) or set(value) != fields or any((not isinstance(v, str) or not v.strip() for v in value.values())):
             raise ValueError()
@@ -177,7 +180,7 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
             (directory / ('isolation-' + name + '.json')).write_bytes(data)
     print('TCP isolation checks passed; results saved privately.', flush=True)
 
-def main():
+def main(argv=None, fields=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--pin-file', required=True)
     parser.add_argument('--evidence-dir', required=True)
@@ -186,7 +189,7 @@ def main():
     parser.add_argument('--control-known-hosts', required=True)
     parser.add_argument('--host-identity', required=True)
     parser.add_argument('--host-known-hosts', required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     os.umask(63)
     os.chdir(ROOT)
 
@@ -195,7 +198,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
     try:
-        run(config(), args.pin_file, args.evidence_dir, args.agent_socket, args.control_identity, args.control_known_hosts, args.host_identity, args.host_known_hosts)
+        run(config(fields), args.pin_file, args.evidence_dir, args.agent_socket, args.control_identity, args.control_known_hosts, args.host_identity, args.host_known_hosts)
         return 0
     except runner.Unproven as error:
         if str(error) == 'Runner pod cleanup is unconfirmed':

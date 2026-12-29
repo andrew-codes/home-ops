@@ -29,15 +29,30 @@ def unconfirmed(state):
 
 
 def kubeconfig(address, agentsock, identity, known_hosts):
-    """The CI cluster's kubeconfig, read from its own machine into the run's private copy, as the deploy writes it."""
+    """A kubeconfig for the pinned address that holds only the certificate authority and client pair the CI machine's
+    own file embeds. That file is the remote machine's: used as it is, it could name a program for kubectl to run
+    here, files for it to read or another server."""
     read = job.ssh_command(address, 'cat /etc/rancher/k3s/k3s.yaml', agentsock, identity, known_hosts)
-    local = b'https://127.0.0.1:6443'
     content = job.invoke(read, timeout=30)
-    if content.count(local) != 1:
-        raise job.Stop('The CI kubeconfig is unreadable')
-    job.CI_CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open(os.open(job.CI_CONFIG, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as file:
-        file.write(content.replace(local, b'https://%s:6443' % address.encode()))
+    shown = job.invoke([job.KUBECTL, 'config', 'view', '--raw', '-o', 'json', '--kubeconfig', '/dev/stdin'], content)
+    try:
+        value = json.loads(shown)
+        [cluster], [user] = value['clusters'], value['users']
+        if cluster['cluster']['server'] != 'https://127.0.0.1:6443':
+            raise ValueError()
+        trusted = {'server': 'https://%s:6443' % address,
+                   'certificate-authority-data': cluster['cluster']['certificate-authority-data']}
+        client = {key: user['user'][key] for key in ('client-certificate-data', 'client-key-data')}
+    except (ValueError, KeyError, TypeError):
+        raise job.Stop('The CI kubeconfig is unreadable') from None
+    built = {'apiVersion': 'v1', 'kind': 'Config', 'current-context': 'ci',
+             'clusters': [{'name': 'ci', 'cluster': trusted}], 'users': [{'name': 'ci', 'user': client}],
+             'contexts': [{'name': 'ci', 'context': {'cluster': 'ci', 'user': 'ci'}}]}
+    # A file in memory with no name: it goes with this process, also when the launcher that would delete the run's
+    # folder is killed. kubectl opens it through this process's descriptor.
+    held = os.memfd_create('ci-kubeconfig')
+    os.write(held, json.dumps(built).encode())
+    job.CI_CONFIG = Path('/proc/%d/fd/%d' % (os.getpid(), held))
 
 
 def main():
@@ -62,18 +77,11 @@ def main():
     except (job.Stop, OSError, ValueError):
         print('Isolation is unproven; a required step failed.', file=sys.stderr)
         return 1
-    # job.py takes the fields on stdin. They are far smaller than a pipe holds, so the write cannot block.
-    read, write = os.pipe()
-    os.write(write, json.dumps(fields).encode() + b'\n')
-    os.close(write)
-    os.dup2(read, 0)
-    # In this process, so that the launcher's signals reach the job that has a pod to remove.
-    os.execv(sys.executable, [
-        sys.executable, '-B', str(job.HERE / 'job.py'), '--pin-file', os.environ['HOME_OPS_CI_PIN_FILE'],
-        '--evidence-dir', str(evidence), '--agent-socket', agentsock,
+    return job.main([
+        '--pin-file', os.environ['HOME_OPS_CI_PIN_FILE'], '--evidence-dir', str(evidence), '--agent-socket', agentsock,
         '--control-identity', os.environ['HOME_OPS_CONTROL_IDENTITY'],
         '--control-known-hosts', os.environ['HOME_OPS_CONTROL_KNOWN_HOSTS'],
-        '--host-identity', host[0], '--host-known-hosts', host[1]])
+        '--host-identity', host[0], '--host-known-hosts', host[1]], fields)
 
 
 if __name__ == '__main__':

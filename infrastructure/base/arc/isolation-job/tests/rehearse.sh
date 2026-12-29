@@ -21,6 +21,10 @@ cp "$root/infrastructure/base/arc/isolation-job/tests/"{sitecustomize.py,phone_j
 const manifest = require("fs").readFileSync(process.argv[1], "utf8")
 console.log(JSON.stringify(parse(manifest).spec.values.template.spec))' \
   "$root/infrastructure/base/arc/helm-release-runner-set.yaml") > "$work/lab/template.json"
+image=home-ops-ci-isolation-rehearsal-test:alpine
+printf '%s\n' 'FROM python:3.13-alpine' \
+  'COPY --from=registry.k8s.io/kubectl:v1.36.3 /bin/kubectl /usr/local/bin/kubectl-real' |
+  docker build --quiet --label home-ops.test-run=kept --tag "$image" - >/dev/null
 docker run --rm --network none \
   -v "$work/work:/work:ro" -v "$work/lab:/lab:ro" \
-  python:3.13-alpine python3 /lab/phone_job_lab.py
+  "$image" python3 /lab/phone_job_lab.py

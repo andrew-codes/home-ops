@@ -1,4 +1,4 @@
-import base64, importlib.util, io, itertools, json, os, pathlib, pwd, shutil, socket, struct, subprocess, sys, tempfile, threading, unittest
+import base64, importlib.util, io, itertools, json, os, pathlib, shutil, socket, struct, subprocess, sys, tempfile, threading, unittest
 from unittest.mock import patch
 LAB = pathlib.Path('/lab')
 ROOT = pathlib.Path('/work')
@@ -165,8 +165,10 @@ class Checks(unittest.TestCase):
     # HOO-1198: "private evidence kept when pod cleanup is uncertain", and the runbook's rule that no other attempt
     # starts until that pod is checked. Every mix of up to three earlier runs, each with or without its handle.
     def test_no_run_starts_while_an_earlier_cleanup_is_unconfirmed(self):
-        state = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/ci-isolation'
-        self.addCleanup(shutil.rmtree, state, True)
+        # A state folder of this test's own: the account's holds real cleanup handles.
+        state = self.path / 'state'
+        phone = 'import pathlib, sys; sys.path.insert(0, sys.argv[1]); import phone; ' \
+                'phone.STATE = pathlib.Path(sys.argv[2]); sys.exit(phone.main())'
         cases = [case for size in range(4) for case in itertools.product((False, True), repeat=size)]
         self.assertEqual(len(cases), 15)
         for case in cases:
@@ -178,7 +180,7 @@ class Checks(unittest.TestCase):
                     if held:
                         (evidence / 'pod-cleanup.json').write_text('{}')
                 # With no op on PATH, a run that starts stops at its first field.
-                p = subprocess.run([sys.executable, '-B', str(ROOT / 'infrastructure/base/arc/isolation-job/phone.py')], env=dict(self.env, PATH='/nowhere', HOME_OPS_HOST_IDENTITY='x', HOME_OPS_HOST_KNOWN_HOSTS='x'), capture_output=True, timeout=20)
+                p = subprocess.run([sys.executable, '-B', '-c', phone, str(ROOT / 'infrastructure/base/arc/isolation-job'), str(state)], env=dict(self.env, PATH='/nowhere', HOME_OPS_HOST_IDENTITY='x', HOME_OPS_HOST_KNOWN_HOSTS='x'), capture_output=True, timeout=20)
                 self.assertEqual(p.returncode, 1)
                 self.assertEqual(len(list(state.iterdir())) if state.exists() else 0, len(case) + (not any(case)))
                 self.assertEqual(sum((state / str(number) / 'evidence/pod-cleanup.json').exists() for number in range(len(case))), sum(case))

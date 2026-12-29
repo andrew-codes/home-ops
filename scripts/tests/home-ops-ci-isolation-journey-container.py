@@ -1,4 +1,5 @@
 """Runs inside home-ops-ci-isolation-journey.sh's container, on the checkout's files in /fixture/repo."""
+import base64
 from importlib.machinery import SourceFileLoader
 import json
 import os
@@ -6,6 +7,8 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
+import time
 import unittest
 
 harness = SourceFileLoader("harness", str(Path(__file__).with_name("home-ops-jobs-container.py"))).load_module()
@@ -17,7 +20,35 @@ SESSION = harness.REPO / "infrastructure/base/arc/isolation-job/router-session.t
 SOURCES = "10.9.0.20,10.9.0.5"
 PASSWORD = "standin-router-password"
 MAIN, CI = "10.0.0.4", "192.168.50.10"
-K3S = "apiVersion: v1\nclusters:\n- cluster:\n    server: https://127.0.0.1:6443\nusers: standin-cluster-admin\n"
+AUTHORITY, CERTIFICATE, KEY = (base64.b64encode(value).decode() for value in
+                               (b"standin-cluster-authority", b"standin-cluster-client", b"standin-cluster-admin-key"))
+# k3s's own kubeconfig, as its admin file is laid out.
+K3S = """apiVersion: v1
+clusters:
+- cluster:
+    certificate-authority-data: %s
+    server: https://127.0.0.1:6443
+  name: default
+contexts:
+- context:
+    cluster: default
+    user: default
+  name: default
+current-context: default
+kind: Config
+preferences: {}
+users:
+- name: default
+  user:
+    client-certificate-data: %s
+    client-key-data: %s
+""" % (AUTHORITY, CERTIFICATE, KEY)
+# All the job's kubectl may be given: nothing else the CI machine's file says.
+BUILT = {"apiVersion": "v1", "kind": "Config", "current-context": "ci",
+         "clusters": [{"name": "ci", "cluster": {"server": "https://192.168.50.10:6443",
+                                                 "certificate-authority-data": AUTHORITY}}],
+         "users": [{"name": "ci", "user": {"client-certificate-data": CERTIFICATE, "client-key-data": KEY}}],
+         "contexts": [{"name": "ci", "context": {"cluster": "ci", "user": "ci"}}]}
 # The job's clock decides whether it may start before the nightly update.
 LAUNCHER_CLOCK = """
 import sys, time
@@ -49,23 +80,31 @@ process.stdout.write(JSON.stringify({
 }))
 """ % (PASSWORD, SOURCES)
 KUBECTL = r'''#!/usr/bin/python3
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 state = Path("/fixture/state")
 args = sys.argv[1:]
-action = next(word for word in args if word in ("patch", "get", "create", "wait", "attach", "delete"))
-# The run's own kubeconfig, pointed at the CI machine.
-if "server: https://192.168.50.10:6443" not in Path(args[args.index("--kubeconfig") + 1]).read_text():
+action = next(word for word in args if word in ("config", "patch", "get", "create", "wait", "attach", "delete"))
+# Reading a file contacts no server, so kubectl itself reads the kubeconfig and the template.
+if action in ("config", "patch"):
+    with (state / "calls").open("a") as calls:
+        calls.write("kubectl " + action + "\n")
+    os.execv("/usr/local/bin/kubectl-real", ["kubectl", *args])
+if json.loads(Path(args[args.index("--kubeconfig") + 1]).read_text()) != json.loads((state / "built.json").read_text()):
     sys.exit(1)
 with (state / "calls").open("a") as calls:
     calls.write("kubectl " + action + "\n")
 spec = json.loads(Path("/fixture/repo/template.json").read_text())
-if action in ("patch", "get"):
+if action == "get":
     print(json.dumps({"spec": {"values": {"template": {"spec": spec}}}}))
 elif action == "create":
     (state / "agent").write_text(json.load(sys.stdin)["spec"]["containers"][0]["command"][-1])
     (state / "pod").touch()
 elif action == "attach":
+    if (state / "hold").exists():
+        (state / "held").touch()
+        while (state / "hold").exists():
+            time.sleep(0.05)
     # The pod reaches GitHub and nothing at home.
     os.environ.update(FAKE_NET="1", ROLE="pod", OPEN_PORT="80", CLOSED_PORT="9",
                       PYTHONPATH="/fixture/repo/infrastructure/base/arc/isolation-job/tests")
@@ -134,6 +173,9 @@ def start_sshd(name, address, host_key, forced):
 class Journey(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # setUp deletes root's state folder, which anywhere but in the test's container may hold real cleanup handles.
+        if Path(__file__).resolve().parents[2] != harness.REPO or not Path("/.dockerenv").exists():
+            raise RuntimeError("Run this through home-ops-ci-isolation-journey.sh")
         harness.start_user_manager()
         for folder in (harness.VAULT, harness.STORE, harness.PROFILE, harness.NODE_PROGRAM.parent,
                        harness.FIXTURE / "out", STATE, Path("/run/sshd"), Path("/root/.ssh")):
@@ -182,8 +224,13 @@ class Journey(unittest.TestCase):
         shutil.rmtree(STATE)
         STATE.mkdir()
         (STATE / "k3s.yaml").write_text(K3S)
+        (STATE / "built.json").write_text(json.dumps(BUILT))
+        # A killed launcher leaves its folder behind.
+        for left in Path("/tmp").glob("hop*"):
+            shutil.rmtree(left)
 
-    def run_job(self, hosts=None):
+    def command(self, hosts=None, sources=SOURCES, without=None):
+        """The launcher's command and environment for one run, with the vault holding what it is to read."""
         hosts = hosts or {name: pair[1] for name, pair in self.hosts.items()}
         vault = {
             "unifi": {"ip": "10.0.0.1", "username": "home-ops-reader", "password": PASSWORD,
@@ -195,6 +242,9 @@ class Journey(unittest.TestCase):
             "k8s-ci-firstmate-ssh": {"address": CI, "host-key": hosts["ci"], "public key": self.keys["ci"][1],
                                      "private key": self.keys["ci"][0]},
         }
+        if without:
+            item, field = without
+            del vault[item][field]
         vaults = {"home-ops": vault, "agents": {}}
         (harness.VAULT / "items.json").write_text(json.dumps(
             {"token": harness.TOKEN, "vaults": vaults, "titles": {name: list(found) for name, found in vaults.items()}}))
@@ -203,12 +253,14 @@ class Journey(unittest.TestCase):
         CALLS.write_text("")
         for name in ("main", "ci"):
             (harness.FIXTURE / (name + "_sshd.log")).write_text("")
+        command = [str(harness.REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision,
+                   "--receipt", str(harness.FIXTURE / "out/receipt"), "--job", "ci:network-isolation", "--input", sources]
+        return command, {"PATH": "/usr/bin:/bin", "HOME": "/root", "OP_SERVICE_ACCOUNT_TOKEN": harness.TOKEN}
+
+    def run_job(self, **changes):
+        command, env = self.command(**changes)
         receipt = harness.FIXTURE / "out/receipt"
-        done = subprocess.run([str(harness.REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision,
-                               "--receipt", str(receipt), "--job", "ci:network-isolation", "--input", SOURCES],
-                              cwd=harness.REPO,
-                              env={"PATH": "/usr/bin:/bin", "HOME": "/root", "OP_SERVICE_ACCOUNT_TOKEN": harness.TOKEN},
-                              capture_output=True, text=True)
+        done = subprocess.run(command, cwd=harness.REPO, env=env, capture_output=True, text=True)
         self.assertEqual(done.stdout + done.stderr, "")
         # The kubeconfig and the job's other files go with the launcher's folder.
         self.assertEqual(list(Path("/tmp").glob("hop*")), [])
@@ -237,12 +289,12 @@ class Journey(unittest.TestCase):
         self.assertIn("Runner pod: passed", kept["evidence/isolation-result.txt"])
         self.assertNotIn("evidence/pod-cleanup.json", kept)
         self.assertEqual(CALLS.read_text().split("\n")[:-1], [
-            "ci-host kubeconfig", "kubectl patch", "kubectl get", "kubectl create", "kubectl wait", "kubectl attach",
+            "ci-host kubeconfig", "kubectl config", "kubectl patch", "kubectl get", "kubectl create", "kubectl wait", "kubectl attach",
             "kubectl delete", "main", "ci-host observe", "main"])
         for name in ("main", "ci"):
             self.assertEqual(self.accepted(name), {self.fingerprint(name)}, name)
         said = json.dumps(kept) + (harness.FIXTURE / "out/receipt").read_text()
-        for secret in (PASSWORD, harness.TOKEN, "standin-cluster-admin", "PRIVATE KEY"):
+        for secret in (PASSWORD, harness.TOKEN, KEY, "PRIVATE KEY"):
             self.assertNotIn(secret, said)
         self.assertNotRegex(said.replace(receipt["INPUT"], ""), r"(?:\d{1,3}\.){3}\d{1,3}")
         self.assertEqual({path.stat().st_mode & 0o077 for path in KEPT.rglob("*")}, {0})
@@ -262,7 +314,9 @@ class Journey(unittest.TestCase):
         code, receipt = self.run_job()
         self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
         handle = json.loads(self.kept()["evidence/pod-cleanup.json"])
-        self.assertRegex(handle["name"], r"^ci-isolation-[0-9a-f]{16}$")
+        self.assertRegex(handle.pop("name"), r"^ci-isolation-[0-9a-f]{16}$")
+        # Nothing in it names a file the run deletes.
+        self.assertEqual(handle, {"namespace": "arc-runners"})
         (STATE / "delete-fails").unlink()
         code, receipt = self.run_job()
         self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
@@ -277,10 +331,83 @@ class Journey(unittest.TestCase):
                 self.setUp()
                 hosts = {machine: pair[1] for machine, pair in self.hosts.items()}
                 hosts[name] = self.other
-                code, receipt = self.run_job(hosts)
+                code, receipt = self.run_job(hosts=hosts)
                 self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
                 self.assertEqual(self.accepted(name), set())
                 self.assertNotIn("evidence/isolation-result.txt", self.kept())
+
+    def assert_no_pod_or_result(self, code, receipt):
+        self.assertEqual(code, 1)
+        self.assertNotEqual(receipt["STAGE"], "OK")
+        self.assertNotIn("kubectl create", CALLS.read_text())
+        self.assertNotIn("evidence/isolation-result.txt", self.kept())
+
+    # HOO-1198: "the check takes six fields on stdin while the launcher gives an empty one".
+    def test_requested_a_run_without_one_of_its_six_fields_makes_no_pod(self):
+        for without in (("unifi", "ip"), ("unifi", "username"), ("unifi", "password"), ("k8s", "ip"),
+                        ("pve-node-2", "host"), ("pve-node-2", "hostname")):
+            with self.subTest(without):
+                self.setUp()
+                self.assert_no_pod_or_result(*self.run_job(without=without))
+
+    # HOO-1198: "the source address without the Mac-only ipconfig call". The router's answer stands in for a plan that
+    # proposes a change when the addresses are not the ones it admits.
+    def test_requested_a_wrong_source_list_makes_no_pod(self):
+        self.assert_no_pod_or_result(*self.run_job(sources="10.9.0.5,10.9.0.20"))
+
+    # HOO-1198: "the approved CI kubeconfig".
+    def test_requested_a_kubeconfig_without_the_clusters_own_credentials_makes_no_pod(self):
+        program = "exec: {apiVersion: client.authentication.k8s.io/v1, command: /bin/false}"
+        for name, text in (
+                ("another server", K3S.replace("127.0.0.1", "10.0.0.1")),
+                ("a program for its credentials", K3S[:K3S.index("    client-certificate-data")] + "    " + program),
+                ("files for its credentials", K3S.replace("certificate-data: " + CERTIFICATE, "certificate: /etc/hosts")),
+                ("a second cluster", K3S.replace("contexts:", "- {name: two, cluster: {server: x}}\ncontexts:"))):
+            with self.subTest(name):
+                self.setUp()
+                (STATE / "k3s.yaml").write_text(text)
+                self.assert_no_pod_or_result(*self.run_job())
+
+    # HOO-1198: "the approved CI kubeconfig": approved for the CI cluster, not for what its machine's file asks of
+    # firstmate.
+    def test_requested_what_the_ci_machines_file_adds_never_reaches_kubectl(self):
+        (STATE / "k3s.yaml").write_text(K3S.replace(
+            "    server:", "    proxy-url: http://10.0.0.1:80\n    server:").replace(
+            "    client-key-data:", "    exec: {apiVersion: client.authentication.k8s.io/v1, command: /bin/false}\n"
+            "    client-key: /etc/hosts\n    client-key-data:"))
+        code, receipt = self.run_job()
+        self.assertEqual((code, receipt["STAGE"]), (0, "OK"), self.kept().get("job.log"))
+
+    # HOO-1198: "Never print a secret": a launcher that is killed deletes nothing, and the run goes on without it.
+    def test_requested_a_killed_launcher_leaves_no_cluster_key_on_disk(self):
+        (STATE / "hold").touch()
+        command, env = self.command()
+        launcher = subprocess.Popen(command, cwd=harness.REPO, env=env)
+        self.addCleanup(launcher.wait)
+        self.addCleanup(launcher.kill)
+        self.wait_for((STATE / "held").exists)
+        launcher.kill()
+        launcher.wait()
+
+        def holding():
+            return [str(path) for folder in ("/tmp", "/var/tmp", "/root", "/run", "/dev/shm")
+                    for path in Path(folder).rglob("*")
+                    if path.is_file() and not path.is_symlink() and KEY.encode() in path.read_bytes()]
+
+        self.assertEqual(holding(), [])
+        (STATE / "hold").unlink()
+        # The run ends by itself, and with it the unit it ran in.
+        self.wait_for(lambda: subprocess.run(
+            ["systemctl", "--user", "is-active", "--quiet", "home-ops-changing-job.service"],
+            env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": "/run/user/0"}).returncode)
+        self.assertFalse((STATE / "pod").exists())
+        self.assertEqual(holding(), [])
+
+    def wait_for(self, reached):
+        deadline = time.monotonic() + 120
+        while not reached():
+            self.assertLess(time.monotonic(), deadline, "waited too long")
+            time.sleep(0.05)
 
 
 if __name__ == "__main__":
