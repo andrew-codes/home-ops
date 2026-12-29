@@ -185,7 +185,8 @@ ${tests}
           }),
           ...args,
         ],
-        { cwd: folder, encoding: "utf8" },
+        // Jest 30 looks for Yarn's .pnp.cjs from the current folder up, and `folder` is outside the repository.
+        { cwd: __dirname, encoding: "utf8" },
       )
       if (done.error || done.stderr.includes("failed to run"))
         throw done.error ?? new Error(done.stderr)
