@@ -252,8 +252,9 @@ function Start-FakeTask([string]$Name) {
     $script, $folder = [regex]::Match("$($global:FakeTasks[$Name].Actions.Arguments)", '-File "([^"]+)"(?: -Tools "([^"]+)")?$').Groups[1, 2].Value
     Write-Host "$name runs $((Get-FileHash -LiteralPath $script).Hash)"
     $output = "$($global:FakeTasksFile).start-$($global:FakeStarts.Count)"
-    $arguments = '-NoProfile', '-File', $PSCommandPath, '-Script', $script, '-Releases', $Releases, '-Tasks', $global:FakeTasksFile
-    if ($folder) { $arguments += '-Tools', $folder }
+    # Start-Process joins these with spaces and quotes none of them.
+    $arguments = '-NoProfile', '-File', "`"$PSCommandPath`"", '-Script', "`"$script`"", '-Releases', "`"$Releases`"", '-Tasks', "`"$global:FakeTasksFile`""
+    if ($folder) { $arguments += '-Tools', "`"$folder`"" }
     $process = Microsoft.PowerShell.Management\Start-Process ([System.Environment]::ProcessPath) -PassThru -RedirectStandardOutput $output -ArgumentList $arguments
     $global:FakeStarts += [pscustomobject]@{ Name = $name; Process = $process; Output = $output }
     while (-not (Select-String -LiteralPath $output -SimpleMatch 'Waiting up to' -Quiet)) {

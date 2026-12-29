@@ -257,6 +257,8 @@ try {
         Assert-Equal "9 $($end[2])" "$($night.ExitCode) $damaged" "$($end[0]) at `"$($end[1])`": every script in use is whole"
         $night = Invoke-Job $pc 'Update-Gaming-PC'
         Assert-Equal '0 True retired.ps1, start-dxl.ps1.retired, update-self.ps1.retired' "$($night.ExitCode) $($night.Output.Contains('run.ps1 of the next-release runs')) $((Get-ChangedFile $nextRelease $tools '*.ps1*') -join ', ')" 'and the next night installs every script of the release and runs it'
+        $exe = Join-Path $tools 'dxl' 'DXL.exe'
+        Assert-Equal "stops $exe; Start-DXL runs $((Get-FileHash (Join-Path $nextRelease 'launch-dxl.ps1')).Hash); starts $exe DXL 1.2" (Get-DxlEvent $night.Output) 'and starts DXL with the task that runs the release''s script, not with the deploy''s'
     }
     foreach ($what in 'Copy-Item logging.ps1', 'Move logging.ps1') {
         $pc = Copy-Pc $deployed $what
@@ -489,12 +491,13 @@ try {
     $deploy = Invoke-Job $waiting 'deploy' -Also 'DXL start is held back'
     Assert-Equal "0 stops $(Join-Path $waiting 'tools' 'dxl' 'DXL.exe')" "$($deploy.ExitCode) $(Get-DxlEvent $deploy.Output)" 'the deploy that asked for it has ended without it'
     $releases = $laterDxl
-    foreach ($job in 'deploy', 'Update-Gaming-PC') {
+    # The same checkout asks for the task whose earlier start still waits, and Windows drops such a start by default.
+    foreach ($job in 'deploy', 'deploy of another checkout', 'Update-Gaming-PC') {
         $pc = Copy-Pc $waiting "later-$job"
-        $other = Join-Path $pc 'deploy-copy' 'launch-dxl.ps1'
-        Add-Content -LiteralPath $other -Value '# of another checkout'
-        $asked = if ($job -eq 'deploy') { "Start-DXL-After-Deploy runs $((Get-FileHash $other).Hash)" } else { "stops D:\Trial\DXL\DXL.exe; Start-DXL runs $launcher" }
-        $later = Invoke-Job $pc $job
+        $own = Join-Path $pc 'deploy-copy' 'launch-dxl.ps1'
+        if ($job -eq 'deploy of another checkout') { Add-Content -LiteralPath $own -Value '# of another checkout' }
+        $asked = if ($job -eq 'Update-Gaming-PC') { "stops D:\Trial\DXL\DXL.exe; Start-DXL runs $launcher" } else { "Start-DXL-After-Deploy runs $((Get-FileHash $own).Hash)" }
+        $later = Invoke-Job $pc ($job -replace ' of .*')
         Assert-Equal "0 Start-DXL-After-Deploy runs $launcher; $asked; starts $(Join-Path $pc 'tools' 'dxl' 'DXL.exe') DXL 1.2 " "$($later.ExitCode) $(Get-DxlEvent $later.Output) $(Get-Unlocked $later.Output)" "${job}: it runs the script of its own checkout and waits, as the start that this update asks for does, and one of the two starts the new DXL"
     }
     $releases = "$release-zip"
