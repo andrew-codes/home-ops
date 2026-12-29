@@ -2,9 +2,14 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { readFileSync } from "fs"
 import path from "path"
+import { parse } from "yaml"
 
+import { whySyncCannotUse } from "./b2-sync-key"
 import { storageVars } from "./storage-vars"
+
+const deployDir = path.join(__dirname, "..", "src", "deploy")
 
 const readOptional = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -23,6 +28,21 @@ const readOptional = async (
 }
 
 /**
+ * Every bucket the cloud sync tasks upload to, picked as tasks/cloudsync.yml picks
+ * it: a task's own bucket, else truenas/b2-bucket, else the default in the vars.
+ */
+const syncBuckets = (b2Bucket: string | undefined): string[] => {
+  const vars = parse(
+    readFileSync(path.join(deployDir, "vars", "cloudsync.yml"), "utf8"),
+  )
+  const buckets = vars.truenas_cloudsync_tasks.map(
+    (task: { bucket?: string }) =>
+      task.bucket ?? b2Bucket ?? vars.truenas_cloudsync_bucket,
+  )
+  return [...new Set<string>(buckets)]
+}
+
+/**
  * Sends TrueNAS metrics (Graphite exporter) and logs (remote syslog) to the
  * cluster. The TrueNAS address and SSH user are optional: when either is not
  * in 1Password yet, this logs a warning and does nothing. truenas/health-dir
@@ -31,7 +51,9 @@ const readOptional = async (
  * 1Password also owns the Backblaze B2 cloud credential: truenas/b2-key-id and
  * truenas/b2-key (and optionally truenas/b2-bucket) are applied by the
  * playbook. They are optional; without the key the play uses the credential
- * that already exists on the NAS by name.
+ * that already exists on the NAS by name. A key that Backblaze refuses, that a
+ * cloud sync cannot use or that could not be checked never reaches the playbook,
+ * so it cannot replace the key the NAS syncs with.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -76,7 +98,17 @@ const run = async (
       "firstmate-vm/truenas-username is not set in 1Password; only the SSH user is given access to the Home Assistant config dataset.",
     )
   }
-  if (b2KeyId && b2Key) {
+  const b2Problem =
+    b2KeyId && b2Key
+      ? await whySyncCannotUse(
+          { id: b2KeyId, key: b2Key },
+          syncBuckets(b2Bucket),
+        )
+      : undefined
+  const b2Warning =
+    b2Problem &&
+    `The Backblaze key in 1Password (truenas/b2-key-id and truenas/b2-key) is not applied to the NAS: ${b2Problem}. A cloud credential the NAS already has stays as it is.`
+  if (b2KeyId && b2Key && !b2Warning) {
     // Environment variables, not extra vars: the playbook command line is
     // visible in the process list and in logs. The playbook reads them with
     // lookup('env', ...) and never prints them.
@@ -84,7 +116,8 @@ const run = async (
     process.env.TRUENAS_B2_KEY = b2Key
   } else {
     logger.warn(
-      "truenas/b2-key-id or truenas/b2-key is not set in 1Password; skipping the cloud credential. The cloud sync tasks use the existing credential by name.",
+      b2Warning ??
+        "truenas/b2-key-id or truenas/b2-key is not set in 1Password; skipping the cloud credential. The cloud sync tasks use the existing credential by name.",
     )
     delete process.env.TRUENAS_B2_KEY_ID
     delete process.env.TRUENAS_B2_KEY
@@ -111,7 +144,7 @@ const run = async (
     delete process.env.TRUENAS_NUT_PASSWORD
   }
 
-  const playbook = path.join(__dirname, "..", "src", "deploy", "index.yml")
+  const playbook = path.join(deployDir, "index.yml")
   await runPlaybook(playbook, [truenasIp], {
     ansible_user: truenasUsername,
     observability_host: observabilityHost,
@@ -128,6 +161,9 @@ const run = async (
     // paths that use that address wait for STORAGE_LINKS_CABLED=confirmed.
     ...storageVars(process.env),
     ...extraVars,
+  }).finally(() => {
+    // Again at the end, because the play's output pushes the first one out of sight.
+    if (b2Warning) logger.warn(b2Warning)
   })
 }
 

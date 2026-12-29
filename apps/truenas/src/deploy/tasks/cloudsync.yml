@@ -59,7 +59,8 @@
     that: truenas_cloudsync_credential_id != ''
     fail_msg: >-
       No cloud credential named "{{ truenas_cloudsync_credential_name }}" exists.
-      Add truenas/b2-key-id and truenas/b2-key to 1Password so the play creates it,
+      Put a Backblaze key that a cloud sync can use in truenas/b2-key-id and
+      truenas/b2-key in 1Password so the deploy creates it,
       or create it in the UI, or set truenas_cloudsync_credential_name in vars/cloudsync.yml.
 
 - name: Decide what each cloud sync task needs
