@@ -1,5 +1,6 @@
 # What the Update-Gaming-PC scheduled task runs: it installs the latest release over the scripts beside it, then runs
-# that release's run.ps1, which updates the NVIDIA driver and DXL. It holds the update lock from start to end.
+# that release's run.ps1, which updates the NVIDIA driver and DXL. It holds the update lock from before the first of these
+# changes to its end.
 #
 # The lock and the way a release is installed are here and in update-lock.ps1, because the latest release can be older
 # than these two files. That release then replaces every script it has and leaves these two in place, and launch-dxl.ps1,

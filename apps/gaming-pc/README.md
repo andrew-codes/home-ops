@@ -1336,9 +1336,9 @@ you run the deploy, which registers the task again.
 
 Windows runs the actions of a task one after another, however each of them ends. So if someone
 added `update-self.ps1` to `Update-Gaming-PC` again, after the nightly run, that run deletes the
-script before it does anything else, and the added action ends without doing anything. If
-something keeps the file open, the nightly run cannot delete it, and that action still updates
-without the lock.
+script before it does anything else, even before it takes the lock. The added action then ends
+without doing anything. If something keeps the file open, the nightly run cannot delete it, and
+that action still updates without the lock.
 
 A release from before the lock still has the two scripts. The nightly run installs them as
 `update-self.ps1.retired` and `start-dxl.ps1.retired`, so an earlier start never finds them
