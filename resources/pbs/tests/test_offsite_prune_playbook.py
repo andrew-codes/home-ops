@@ -1,8 +1,8 @@
 """Runs scripts/offsite-prune.yml on this computer against a stand-in proxmox-backup-manager.
 
-The prune jobs it starts from are what `prune-job list --output-format json` printed on a real
-Proxmox Backup Server 4, and the stand-in applies `prune-job update` to them. Like that server, it
-refuses an update whose `--digest` is not the SHA-256 of the file that holds the jobs. Needs
+The prune jobs it starts from are held as a real Proxmox Backup Server 4 writes its
+/etc/proxmox-backup/prune.cfg, and the stand-in applies `prune-job update` to that file. Like that
+server, it refuses an update whose `--digest` is not the SHA-256 of the file. Needs
 `ansible-playbook` (skipped without it). Run with `python3 -m unittest discover -s tests` from
 resources/pbs.
 """
@@ -27,41 +27,51 @@ leftovers.begin()
 
 PLAYBOOK = ROOT / "scripts" / "offsite-prune.yml"
 
-OFFSITE = {"id": "offsite-prune", "keep-daily": 7, "keep-monthly": 3, "keep-weekly": 4, "schedule": "sun 05:00", "store": "backblaze-offsite"}
-MAIN = {"id": "prune-main", "keep-daily": 7, "keep-monthly": 3, "keep-weekly": 4, "schedule": "daily", "store": "main"}
-KEPT = {"id": "offsite-prune", "keep-last": 4, "schedule": "sun 05:00", "store": "backblaze-offsite"}
+OFFSITE = {"id": "offsite-prune", "keep-daily": "7", "keep-monthly": "3", "keep-weekly": "4", "schedule": "sun 05:00", "store": "backblaze-offsite"}
+MAIN = {"id": "prune-main", "keep-daily": "7", "keep-monthly": "3", "keep-weekly": "4", "schedule": "daily", "store": "main"}
+KEPT = {"id": "offsite-prune", "keep-last": "4", "schedule": "sun 05:00", "store": "backblaze-offsite"}
+
+
+def prune_cfg(jobs):
+    return "\n".join(f"prune: {job['id']}\n" + "".join(f"\t{key} {value}\n" for key, value in job.items() if key != "id") for job in jobs)
+
+
+def read_prune_cfg(text):
+    jobs = []
+    for line in text.splitlines():
+        if line.startswith("prune: "):
+            jobs.append({"id": line.removeprefix("prune: ")})
+        elif line:
+            key, value = line.removeprefix("\t").split(" ", 1)
+            jobs[-1][key] = value
+    return jobs
+
 
 STAND_IN_PBM = f"""#!{sys.executable}
-import hashlib, json, os, sys
+import hashlib, json, os, pathlib, sys
+sys.path.insert(0, {str(pathlib.Path(__file__).resolve().parent)!r})
+from test_offsite_prune_playbook import prune_cfg, read_prune_cfg
 args = sys.argv[1:]
 with open(os.environ["PBM_CALLS"], "a") as calls:
     calls.write(json.dumps(args) + "\\n")
-with open(os.environ["PBM_JOBS"]) as f:
-    jobs = json.load(f)
+config = pathlib.Path(os.environ["PBM_CONFIG"])
 if args[:2] == ["prune-job", "list"]:
-    print(json.dumps(jobs))
-    if "PBM_JOBS_AFTER_LIST" in os.environ:
-        with open(os.environ["PBM_JOBS"], "w") as f:
-            f.write(os.environ["PBM_JOBS_AFTER_LIST"])
-    sys.exit()
-(job,) = [job for job in jobs if job["id"] == args[2]]
-if args[:2] == ["prune-job", "show"]:
-    print(json.dumps(job))
+    print(os.environ.get("PBM_LIST") or json.dumps(read_prune_cfg(config.read_text())))
 elif args[:2] == ["prune-job", "update"]:
+    if "PBM_CONFIG_BEFORE_UPDATE" in os.environ:
+        config.write_text(os.environ["PBM_CONFIG_BEFORE_UPDATE"])
     options = list(zip(args[3::2], args[4::2]))
-    with open(os.environ["PBM_JOBS"], "rb") as f:
-        current = hashlib.sha256(f.read()).hexdigest()
-        if dict(options).get("--digest", current) != current:
-            sys.exit("Error: detected modified configuration - file changed by other user? Try again.")
+    current = hashlib.sha256(config.read_bytes()).hexdigest()
+    if dict(options).get("--digest", current) != current:
+        sys.exit("Error: detected modified configuration - file changed by other user? Try again.")
+    jobs = read_prune_cfg(config.read_text())
+    (job,) = [job for job in jobs if job["id"] == args[2]]
     for flag, value in options:
-        if flag == "--digest":
-            continue
         if flag == "--delete":
             del job[value]
-        else:
-            job[flag[2:]] = int(value)
-    with open(os.environ["PBM_JOBS"], "w") as f:
-        json.dump(jobs, f)
+        elif flag != "--digest":
+            job[flag[2:]] = value
+    config.write_text(prune_cfg(jobs))
 else:
     sys.exit(2)
 """
@@ -77,26 +87,28 @@ class OffsitePruneTests(unittest.TestCase):
         pbm = self.root / "bin" / "proxmox-backup-manager"
         pbm.write_text(STAND_IN_PBM)
         pbm.chmod(0o755)
-        self.jobs_file = self.root / "jobs.json"
+        self.config_file = self.root / "prune.cfg"
         self.calls_file = self.root / "calls.jsonl"
 
-    def run_play(self, jobs, check=False, folder=None, changed_after_list=None):
+    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None):
         folder = folder or self.root
-        jobs_file, calls_file = folder / "jobs.json", folder / "calls.jsonl"
-        jobs_file.write_text(json.dumps(jobs))
+        config_file, calls_file = folder / "prune.cfg", folder / "calls.jsonl"
+        config_file.write_text(prune_cfg(jobs))
         calls_file.write_text("")
-        variables = {"ansible_connection": "local", "ansible_become": False, "ansible_python_interpreter": sys.executable, "pbs_offsite_prune_check": check, "pbs_prune_config": str(jobs_file)}
-        changed = {} if changed_after_list is None else {"PBM_JOBS_AFTER_LIST": json.dumps(changed_after_list)}
+        variables = {"ansible_connection": "local", "ansible_become": False, "ansible_python_interpreter": sys.executable, "pbs_offsite_prune_check": check, "pbs_prune_config": str(config_file)}
+        changed = {} if listed is None else {"PBM_LIST": json.dumps(listed)}
+        if changed_before_update is not None:
+            changed["PBM_CONFIG_BEFORE_UPDATE"] = prune_cfg(changed_before_update)
         return subprocess.run(
             [ANSIBLE_PLAYBOOK, "--inventory", "localhost,", "--extra-vars", json.dumps(variables), str(PLAYBOOK)],
-            env={**os.environ, **changed, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "PBM_CALLS": str(calls_file), "PBM_JOBS": str(jobs_file), "ANSIBLE_HOME": str(folder / "home"), "ANSIBLE_LOCAL_TEMP": str(folder / "tmp"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "False"},
+            env={**os.environ, **changed, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "PBM_CALLS": str(calls_file), "PBM_CONFIG": str(config_file), "ANSIBLE_HOME": str(folder / "home"), "ANSIBLE_LOCAL_TEMP": str(folder / "tmp"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "False"},
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
         )
 
     def jobs(self):
-        return json.loads(self.jobs_file.read_text())
+        return read_prune_cfg(self.config_file.read_text())
 
     def updates(self):
         calls = [json.loads(line) for line in self.calls_file.read_text().splitlines()]
@@ -121,25 +133,25 @@ class OffsitePruneTests(unittest.TestCase):
     # as its only keep rule, and every other field and job stays. Every case: each of the five other rules
     # there or not, with keep-last absent, already 4, or larger.
     def test_every_mix_of_keep_rules_ends_as_keep_last_4_only(self):
-        others = {"keep-hourly": 24, "keep-daily": 7, "keep-weekly": 4, "keep-monthly": 3, "keep-yearly": 1}
+        others = {"keep-hourly": "24", "keep-daily": "7", "keep-weekly": "4", "keep-monthly": "3", "keep-yearly": "1"}
         rest = {"id": "offsite-prune", "schedule": "sun 05:00", "store": "backblaze-offsite", "comment": "made by hand"}
         cases = [
             {**rest, **{rule: others[rule] for rule, there in zip(others, mix) if there}, **({} if last is None else {"keep-last": last})}
             for mix in itertools.product([False, True], repeat=len(others))
-            for last in (None, 4, 30)
+            for last in (None, "4", "30")
         ]
 
         def run_case(number):
             folder = self.root / str(number)
             folder.mkdir()
             result = self.run_play([cases[number], MAIN], folder=folder)
-            return result, json.loads((folder / "jobs.json").read_text())
+            return result, read_prune_cfg((folder / "prune.cfg").read_text())
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             for job, (result, jobs) in zip(cases, pool.map(run_case, range(len(cases)))):
                 with self.subTest(job=job):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertEqual(jobs, [{**rest, "keep-last": 4}, MAIN])
+                    self.assertEqual(jobs, [{**rest, "keep-last": "4"}, MAIN])
 
     # The goal: a check mode that prints the setting before and after.
     def test_check_mode_prints_both_settings_and_changes_nothing(self):
@@ -150,14 +162,24 @@ class OffsitePruneTests(unittest.TestCase):
         self.assertEqual(self.printed(result, "Setting before"), OFFSITE)
         self.assertEqual(self.printed(result, "Setting a run without PBS_CHECK would leave (nothing was changed)"), KEPT)
 
-    # The goal: datastore main is never touched, also when the job changes while the command runs.
+    # The goal: datastore main is never touched, also when the settings change while the command runs.
     def test_an_id_that_names_a_job_of_main_by_the_time_of_the_write_is_not_written(self):
         moved = [{**MAIN, "id": "offsite-prune"}]
 
-        result = self.run_play([OFFSITE, MAIN], changed_after_list=moved)
+        result = self.run_play([OFFSITE, MAIN], changed_before_update=moved)
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.jobs(), moved)
+
+    # The same, for an edit that is undone again: for a moment the id of main's job names the offsite
+    # job, which is what `prune-job list` answers, and the file is back as it was before the write.
+    def test_an_edit_undone_before_the_write_does_not_move_the_write_to_main(self):
+        during_the_edit = [{**OFFSITE, "id": "prune-main"}]
+
+        result = self.run_play([OFFSITE, MAIN], listed=during_the_edit)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.jobs(), [KEPT, MAIN])
 
     def test_a_job_that_already_keeps_the_last_4_is_not_written(self):
         result = self.run_play([KEPT, MAIN])
@@ -171,9 +193,9 @@ class OffsitePruneTests(unittest.TestCase):
         cases = {
             "no offsite job": [MAIN],
             "two offsite jobs": [OFFSITE, {**OFFSITE, "id": "offsite-2"}, MAIN],
-            "a disabled job": [{**OFFSITE, "disable": True}, MAIN],
+            "a disabled job": [{**OFFSITE, "disable": "true"}, MAIN],
             "a job of one namespace": [{**OFFSITE, "ns": "lab"}, MAIN],
-            "a job of one depth": [{**OFFSITE, "max-depth": 0}, MAIN],
+            "a job of one depth": [{**OFFSITE, "max-depth": "0"}, MAIN],
         }
         for name, jobs in cases.items():
             with self.subTest(name):
