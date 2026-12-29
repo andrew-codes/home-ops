@@ -60,7 +60,7 @@ def read_prune_cfg(text):
     return jobs
 
 
-# The host's mount of the text read over prune.cfg is not run here: this takes that text on stdin, as
+# The private mount that holds the text read is not run here: this takes that text on stdin, as
 # the real command does, and answers as PBS 4.2.16 did to the same files.
 STAND_IN_UNSHARE = f"""#!{sys.executable}
 import json, os, pathlib, sys
@@ -444,27 +444,21 @@ class OffsitePruneTests(unittest.TestCase):
         self.assertIn("as it is now, at its schedule.", result.stdout)
         self.assertNotIn("SeKr", result.stdout + result.stderr)
 
-    # A refusal names a line only for the file it is about. PBS 4.2.16 loads user.cfg first, and this is
-    # what it answered for one it does not load.
+    # A refusal names a line only for the file it is about. The update loads user.cfg first, and this is
+    # what PBS 4.2.16 answered for one it does not load.
     def test_an_error_about_another_file_names_no_prune_line(self):
         answer = (
             'Error: parsing "/etc/proxmox-backup/user.cfg" failed: line 1 - syntax error in section identifier: '
             "value does not match the regex pattern"
         )
-        cases = {
-            "the check": ({"check_error": answer}, "named no line of it"),
-            "the update": ({"update_error": answer}, "PBS refused the change to prune job offsite-prune, ending with status 1."),
-        }
-        for name, (given, words) in cases.items():
-            with self.subTest(name):
-                result = self.run_play([OFFSITE, MAIN], **given)
+        result = self.run_play([OFFSITE, MAIN], update_error=answer)
 
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn(words, result.stdout)
-                self.assertEqual(self.jobs(), [OFFSITE, MAIN])
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PBS refused the change to prune job offsite-prune, ending with status 1.", result.stdout)
+        self.assertEqual(self.jobs(), [OFFSITE, MAIN])
 
-    # PBS can be about a prune.cfg saved over the text read, so its line can lie past that text. The
-    # reader's own blank line, which ends the last job, is not a line of the file.
+    # A line past the text read has nothing to show. The reader's own blank line, which ends the last
+    # job, is not a line of the file.
     def test_a_line_past_the_end_of_the_text_read_is_not_named(self):
         for ending in ("", "\n"):
             config = prune_cfg([OFFSITE, MAIN]).rstrip("\n") + ending

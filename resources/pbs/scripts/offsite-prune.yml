@@ -151,22 +151,25 @@
           cannot tell which jobs and rules the file holds: {{ pbs_prune_read.refused | join('; ') }}
 
     # PBS's loader has the rules the reader above does not copy, the calendar syntax of a schedule among
-    # them. It only reads its own path, so in a mount namespace of its own, gone with the process, a copy
-    # of the text read above covers that path: the answer is about the bytes the preview and the write
-    # use, and the real file is not touched. The text goes on stdin, since other users of the host can
-    # see a command line.
+    # them. It only reads its own path, so a private tmpfs covers the whole config directory, in a mount
+    # namespace of its own that goes with the process, and holds just a copy of the text read above: the
+    # answer is about the bytes the preview and the write use, and the real files are not touched. The
+    # mount is on the directory, not on the file, since PBS saves by renaming over the file, which takes
+    # a mount on the file away and lets PBS read the saved one. The text goes on stdin, since other users
+    # of the host can see a command line.
     - name: Ask PBS to load the settings that were read
       ansible.builtin.command:
         argv:
           - unshare
           - --mount
+          - --propagation
+          - private
           - sh
           - -c
           - |
             set -e
-            mount -t tmpfs -o mode=0700 tmpfs /mnt
-            cat > /mnt/prune.cfg
-            mount --bind /mnt/prune.cfg "$1"
+            mount -t tmpfs -o mode=0700 tmpfs "${1%/*}"
+            cat > "$1"
             exec proxmox-backup-manager prune-job list --output-format json
           - sh
           - "{{ pbs_prune_config }}"
