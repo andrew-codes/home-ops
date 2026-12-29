@@ -117,7 +117,7 @@ _STATES = set("above below changed correct different empty encrypted expired fal
 # `--secret=` names a sealed Secret to a generator, so it assigns none.
 _ASSIGNED = re.compile(
     r"(?P<key>password|passwd|passphrase|pwd|(?<!--)secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|psk)"
-    r"[\"'`]?(?P<how>\s*(?:={1,3}|:=|=>|:)\s*|\s+is\s+)(?P<quote>\\?[\"'`]?)(?P<value>\S+)(?=(?P<rest>[^\n]*))", re.I)
+    r"(?:\\?[\"'`])?(?P<how>\s*(?:={1,3}|:=|=>|:)\s*|\s+is\s+)(?P<quote>\\?[\"'`]?)(?P<value>\S+)(?=(?P<rest>[^\n]*))", re.I)
 
 
 def _assigns_a_secret(match):
@@ -127,8 +127,8 @@ def _assigns_a_secret(match):
     if quote in ('"', "'"):
         # What is typed between quotes is the value itself, however short, unless it only says where one is.
         # Where the opening quote is escaped, only an escaped quote closes it.
-        literal = (rf"(.*?)(?<!\\\\)\\\\{quote}" if match["quote"].startswith("\\")
-                   else rf"((?:\\\\.|[^{quote}\\\\])*){quote}")
+        literal = (rf"(.*?)(?<!\\)\\{quote}" if match["quote"].startswith("\\")
+                   else rf"((?:\\.|[^{quote}\\])*){quote}")
         closed = re.match(literal, raw)
         return not closed or bool(closed[1]) and not _QUOTED_REFERENCE.fullmatch(closed[1])
     literal = "=" in match["how"]

@@ -339,7 +339,8 @@ class Finds(Site):
                      "password=$PASS-swordfish", 'if password == "swordfish"', 'password: "<x>\\"swordfish"',
                      'password: "$(echo swordfish)"', "password: \"{{ 'swordfish' }}\"", "password=correct.swordfish",
                      "password=SWORD_FISH", "password=/swordfish", "password: (swordfish)",
-                     'password: "' + "*" * 80 + 'swordfish"'):
+                     'password: "' + "*" * 80 + 'swordfish"',
+                     r'password: \"swordfish\"', r'{\"password\": \"swordfish\"}'):
             with self.subTest(line=line):
                 self.page["body"] = code([html_text(line)])
                 self.assert_finds("token", "body", "swordfish")
@@ -352,7 +353,8 @@ class Finds(Site):
                  "password: ***", 'token: "..."', "password: !secret wifi", 'password: ""',
                  "password: (kept in 1Password)", "password: [see the vault]", 'password = os.environ["HA_PASSWORD"]',
                  "token=get_token()", "password: config.password", "password=HA_DB_PASSWORD",
-                 "password=/run/secrets/database", 'password="$(cat /run/secrets/database)"']
+                 "password=/run/secrets/database", 'password="$(cat /run/secrets/database)"',
+                 r'password: \"op://home-ops/item/password\"', r'{\"password\": \"${PASS}\"}', r'password: \"\"']
         self.page["body"] = code([html_text(line) for line in lines])
         status, output = self.run_check("100")
         self.assertEqual(status, 0, output)
