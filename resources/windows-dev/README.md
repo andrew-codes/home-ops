@@ -601,13 +601,24 @@ setting turns that off. **On the MacBook Pro**, trust the cluster's CA for pve-n
 CI cluster uses the same trust, so a computer that already has it needs no new step.
 
 `provision` prepares the host before Terraform logs in. One that stops at the certificate can leave the PCI mappings and
-the autounattend ISO, which holds the Windows password, on `pve-next` (root-only). First see whether the VM has that ISO
-attached: as root on `pve-next`, run `qm config 30000 | grep autounattend`.
+the autounattend ISO, which holds the Windows password, on `pve-next` (root-only). Before you remove anything, see whether
+the VM uses that ISO, with its pending changes and as it is running now. As root on `pve-next`:
 
-- It prints a line: an earlier run got as far as attaching the ISO. Do not delete it. Trust the CA and run
-  [`finish-install`](#using-it), which detaches the ISO before it deletes it.
-- It prints nothing: trust the CA and run `provision` again. If you will not, remove the ISO and its files as root on
-  `pve-next`: `pvesm free local:iso/windows-dev-autounattend.iso` and `rm -r /var/lib/windows-dev-unattend`.
+```bash
+qm config 30000
+qm config 30000 --current
+```
+
+- A command fails because the configuration file does not exist: there is no VM. Trust the CA and run `provision` again,
+  or remove the ISO.
+- A command fails any other way: you do not know yet. Delete nothing, fix what it reports and run both again.
+- Either one names `windows-dev-autounattend.iso`: the VM still uses it, so keep it. If Windows is still installing, wait until
+  step 4 under [Using it](#using-it) is done. Then trust the CA, run `finish-install`, which detaches the ISO before it
+  deletes it, and press **Reboot** (steps 5 and 6).
+- Both work and neither names it: nothing uses the ISO. Trust the CA and run `finish-install`, or remove it.
+
+To remove the ISO and its files, as root on `pve-next`: `pvesm free local:iso/windows-dev-autounattend.iso` and
+`rm -r /var/lib/windows-dev-unattend`.
 
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault,
 run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
