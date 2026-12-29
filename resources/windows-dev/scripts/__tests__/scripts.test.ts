@@ -874,9 +874,7 @@ describe("deploy", () => {
           expect(args).toContain("-o StrictHostKeyChecking=yes")
           expect(args).toContain("-o GlobalKnownHostsFile=/dev/null")
         }
-        expect(new Set(trusted)).toEqual(
-          new Set([`${GUEST.address},[${GUEST.address}]:* ${jobKey}\n`]),
-        )
+        expect(new Set(trusted)).toEqual(new Set([`* ${jobKey}\n`]))
         expect(new Set(offered)).toEqual(new Set([`${SECOND_KEY}\n`]))
       },
     )

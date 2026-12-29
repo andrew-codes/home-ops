@@ -104,9 +104,7 @@ describe("the login to the Proxmox host", () => {
       await run(configurationApi())
 
       expect(pins.length).toBeGreaterThan(0)
-      expect(new Set(pins)).toEqual(
-        new Set([`pve-host.invalid,[pve-host.invalid]:* ${HOST_KEY}\n`]),
-      )
+      expect(new Set(pins)).toEqual(new Set([`* ${HOST_KEY}\n`]))
     },
   )
 
