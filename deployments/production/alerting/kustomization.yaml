@@ -19,3 +19,4 @@ resources:
   - etcd-backup-vmrules.yaml
   - nightly-backup-vmrules.yaml
   - ps5-vmrules.yaml
+  - docs-watch-vmrules.yaml

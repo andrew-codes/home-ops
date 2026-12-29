@@ -18,6 +18,7 @@
         "{workspaceRoot}/.github/actions/test-node-setup/action.yml",
         "{workspaceRoot}/.github/workflows/*.yml",
         "{workspaceRoot}/.github/workflows/*.yaml",
+        "{workspaceRoot}/deployments/production/docs-watch/**/*",
         "{workspaceRoot}/deployments/production/remodel/**/*",
         "{workspaceRoot}/deployments/production/remodel-gallery/**/*",
         "{workspaceRoot}/deployments/base/alerting/vmrules.yaml",

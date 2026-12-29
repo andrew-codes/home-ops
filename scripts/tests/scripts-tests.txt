@@ -15,6 +15,7 @@
 python3 -m unittest discover -s tests -p test_ci_test_parts.py
 python3 tests/docs-check.test.py
 python3 tests/push-check.test.py
+python3 tests/docs-watch.test.py
 python3 tests/home-ops-scope.test.py
 python3 tests/home-ops-b2-read.test.py
 python3 tests/save-probe-inventory.test.py

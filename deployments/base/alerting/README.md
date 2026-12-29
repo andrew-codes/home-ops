@@ -395,6 +395,21 @@ The three nightly offsite backups each have a `Stale` and a `Missing` rule, and 
 - **Limits.** A Velero backup that Velero calls `Completed` counts as a success, even when it moved no volume data (see the Velero README's troubleshooting). The upload of the dumps and exports to Backblaze is the TrueNAS cloud sync task, which `TrueNASTaskFailed` and `TrueNASTaskOverdue` cover.
 - **Unit tests.** `apps/alerting/tests/nightly-backup-rules.test.yaml` (`yarn nx test alerting`, needs Docker): a success every night stays quiet, a failed night fires once the 26 hours and the 15 minute wait have passed, a Velero that stops reporting and a deleted CronJob still fire on time and then hand over to `Missing`, a Velero that comes back with an old success after 3 days resolves `Missing` before `Stale` fires, a Velero restart gives one alert, and a schedule or CronJob that never succeeded fires `Missing`. `scripts/test-alertmanager.sh` checks, with each rule's labels from the rule file, that the ten alerts are warnings and reach the push only.
 
+## Home Ops docs check
+
+The `docs-watch` VMRule (`deployments/production/alerting/docs-watch-vmrules.yaml`) watches the CronJob that runs the docs check on every edit of the Home Ops Confluence space, described in [`docs-watch`](../../production/docs-watch/README.md). All four are warnings.
+
+| Alert                | Fires when                                                                        |
+| -------------------- | --------------------------------------------------------------------------------- |
+| `DocsPageFailing`    | the job reported a page version that fails the check, in the last hour            |
+| `DocsWatchRunFailed` | the last scheduled run has not succeeded 11 minutes after it was scheduled        |
+| `DocsWatchStale`     | the last successful run finished over an hour ago                                 |
+| `DocsWatchMissing`   | no successful run has been reported for an hour, so it never ran or it is deleted |
+
+- **The finding.** The job pushes `docs_check_failing` with the labels `page`, `version` and `kind`: 1 while the version fails, then one 0, which resolves the alert. No label or annotation holds page text.
+- **Incidents.** `DocsPageFailing` carries `incident: "true"`, so it also opens a Jira work item (see [Incidents in Jira](#incidents-in-jira)). The work item stays after the page is fixed, because the failed version is still in the page's history.
+- **Unit tests.** `apps/alerting/tests/docs-watch-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
+
 ## PS5 bridge PlayStation sign-in
 
 The `PlayStationSignInLost` and `PlayStationSignInFailing` rules (both warnings) are the `ps5` VMRule in `deployments/production/alerting/ps5-vmrules.yaml`. They read the log of the PS5 bridge (`ps5-mqtt`, [`deployments/base/ps5`](../ps5)) in VictoriaLogs, so the logs vmalert evaluates them. A warning pushes to everyone and opens no Jira work item. Both say to renew the NPSSO token and link to the [token renewal page](https://smithsimms.atlassian.net/wiki/spaces/HA/pages/333971458) (`runbook_url`). Their `dashboard_url` is the Logs dashboard on the bridge's container.

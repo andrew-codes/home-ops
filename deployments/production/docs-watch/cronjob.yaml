@@ -1,0 +1,87 @@
+# Runs the docs check on what was published to the Home Ops Confluence space since
+# its last run, and hides what fails. See README.md.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: docs-watch
+  namespace: default
+spec:
+  schedule: "*/15 * * * *"
+  # Two runs would share the state file and undo each other's viewing settings.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # The next run is the retry, and the alerts report the failed one.
+      backoffLimit: 0
+      # Under the schedule, so that a stuck run does not stop the next one.
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            app: docs-watch
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: docs-watch
+              # Standard library only, so the job installs nothing.
+              image: python:3.13.18-alpine
+              command: ["python3", "/scripts/docs_watch.py"]
+              envFrom:
+                - configMapRef:
+                    name: docs-watch-config
+              env:
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                - name: ATLASSIAN_EMAIL
+                  valueFrom:
+                    secretKeyRef:
+                      name: docs-watch
+                      key: email
+                - name: ATLASSIAN_API_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: docs-watch
+                      key: api-token
+                - name: OWNER_ACCOUNT_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: docs-watch
+                      key: owner-account-id
+                - name: STATE_FILE
+                  value: /state/state.json
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 96Mi
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: state
+                  mountPath: /state
+          volumes:
+            - name: scripts
+              configMap:
+                name: docs-watch
+            - name: state
+              persistentVolumeClaim:
+                claimName: docs-watch-state

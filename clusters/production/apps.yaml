@@ -430,3 +430,22 @@ spec:
 #   wait: true
 #   timeout: 5m0s
 ---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: docs-watch
+  namespace: default
+spec:
+  dependsOn:
+    - name: truenas-csi
+    - name: sealed-secrets
+    - name: secrets
+    - name: metrics
+  interval: 10m0s
+  sourceRef:
+    kind: OCIRepository
+    name: default-oci
+  path: ./deployments/production/docs-watch
+  prune: true
+  wait: true
+  timeout: 5m0s

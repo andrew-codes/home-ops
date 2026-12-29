@@ -1,0 +1,53 @@
+---
+# The docs-watch CronJob (deployments/production/docs-watch) runs the docs check on
+# every edit published to the Home Ops Confluence space, every 15 minutes. It
+# pushes one docs_check_failing series for each failing page version: 1 while it
+# fails, then one 0. The window of 1h keeps a finding up across missed runs.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: docs-watch
+spec:
+  groups:
+    - name: docs-watch
+      rules:
+        # incident="true" opens a Jira work item, which stays after the page is
+        # fixed and so keeps the question of deleting the failed version open.
+        - alert: DocsPageFailing
+          expr: >-
+            last_over_time(docs_check_failing[1h]) > 0
+          labels:
+            severity: warning
+            incident: "true"
+          annotations:
+            summary: "Home Ops docs page {{ $labels.page }} version {{ $labels.version }} failed the docs check"
+            description: "Page {{ $labels.page }}, version {{ $labels.version }}: {{ $labels.kind }}. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and gives its viewing settings back. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+        # The latest scheduled run has not succeeded. A run is stopped after 10
+        # minutes, so 11 is past every run that will succeed.
+        - alert: DocsWatchRunFailed
+          expr: >-
+            max by (namespace, cronjob) (kube_cronjob_status_last_schedule_time{namespace="default",cronjob="docs-watch"})
+              > max by (namespace, cronjob) (kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"})
+          for: 11m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The Home Ops docs check run failed"
+            description: "The last scheduled run of the CronJob docs-watch did not succeed: it failed, could not read the space or the private word list, could not change a page's viewing settings, or is stuck. Read its log (`kubectl logs -n default -l app=docs-watch`); an expired token shows as status 401."
+        - alert: DocsWatchStale
+          expr: >-
+            time() - max by (namespace, cronjob) (max_over_time(kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"}[2d])) > 3600
+          labels:
+            severity: warning
+          annotations:
+            summary: "No successful Home Ops docs check in an hour"
+            description: "The last successful run of the CronJob docs-watch finished {{ $value | humanizeDuration }} ago, so edits since then are unchecked. Check that it is not suspended (`kubectl get cronjob docs-watch -n default`) and read the logs of its Jobs' pods."
+        - alert: DocsWatchMissing
+          expr: >-
+            absent(kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"})
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The Home Ops docs check has never succeeded, or its CronJob is gone"
+            description: "For an hour kube-state-metrics has reported no successful run of the CronJob docs-watch. Check that the Flux Kustomization docs-watch is ready and read the logs of its Jobs' pods."

@@ -59,6 +59,12 @@ export const ENVIRONMENT_SECRETS: Record<string, string> = {
   "license-db-backup-offsite/key-id": "LICENSE_BACKUP_B2_KEY_ID",
   "license-db-backup-offsite/application-key":
     "LICENSE_BACKUP_B2_APPLICATION_KEY",
+  // The Atlassian API token of the Home Ops docs watch job
+  // (deployments/production/docs-watch), the email it signs in with, and the
+  // account a failing page is limited to.
+  "docs-watch/email": "DOCS_WATCH_ATLASSIAN_EMAIL",
+  "docs-watch/api-token": "DOCS_WATCH_ATLASSIAN_TOKEN",
+  "docs-watch/owner-account-id": "DOCS_WATCH_OWNER_ACCOUNT_ID",
 }
 
 // Thrown when a 1Password value cannot be sealed. The message names the field
