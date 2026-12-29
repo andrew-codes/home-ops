@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,14 +27,14 @@ KEY_ID = 'HOME_OPS_KEPT_B2_KEY_ID'
 KEY = 'HOME_OPS_KEPT_B2_KEY'
 # The folders of the five cloud sync tasks.
 FOLDERS = ('backup-home-assistant', 'gaming-pc', 'tank-replicas', 'tm-mba-13', 'tm-mbp-14')
-# The rights the modes need. A key made on Backblaze's website as Read Only may hold further ones that read;
-# shareFiles only makes download links. A key with a right of another kind is not used.
+# The rights the modes need, and the further ones Backblaze's website gives a Read Only key on one bucket. A key with
+# any other right is not used: listAllBucketNames and listKeys reach past the bucket even on such a key.
 NEEDED = {'listBuckets', 'listFiles', 'readFiles'}
-
-
-def only_reads(capability):
-    return capability.startswith(('list', 'read')) or capability == 'shareFiles'
-
+ALLOWED = NEEDED | {'readBuckets', 'readBucketEncryption', 'readBucketLifecycleRules', 'readBucketLogging',
+                    'readBucketNotifications', 'readBucketReplications', 'shareFiles'}
+# The key is temporary: Backblaze ends it at most this long after it is made. The slack is for this computer's clock.
+LIFETIME = 14 * 24 * 60 * 60
+CLOCK_SLACK = 5 * 60
 AUTHORIZE = 'https://api.backblazeb2.com/b2api/v4/b2_authorize_account'
 # A job's saved output is cut to its last 4 MiB, and base64 adds a third.
 PART_BYTES = 2 * 1024 * 1024
@@ -73,9 +74,12 @@ class Bucket:
         allowed = storage['allowed']
         buckets = allowed['buckets'] or []
         rights = set(allowed['capabilities'])
-        if (not NEEDED <= rights or not all(map(only_reads, rights)) or allowed['namePrefix'] is not None
+        if (not NEEDED <= rights <= ALLOWED or allowed['namePrefix'] is not None
                 or [one['name'] for one in buckets] != [BUCKET]):
             raise Refused('Nothing was read: the kept key is not read-only for %s alone' % BUCKET)
+        expires = account.get('applicationKeyExpirationTimestamp')
+        if expires is None or not 0 < expires / 1000 - time.time() <= LIFETIME + CLOCK_SLACK:
+            raise Refused('Nothing was read: the kept key does not end within 14 days')
         self.capabilities = sorted(rights)
         self.account_id, self.token = account['accountId'], account['authorizationToken']
         self.api_url, self.download_url = storage['apiUrl'], storage['downloadUrl']

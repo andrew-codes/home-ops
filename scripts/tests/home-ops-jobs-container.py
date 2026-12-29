@@ -242,9 +242,10 @@ print(given)
 '''
 
 # In place of the bucket read, which would call Backblaze: records what it is handed and prints the kept values.
-B2_READ = r'''import os
+B2_READ = r'''import os, subprocess
 exec(open("/fixture/bin/record.py").read())
-record()
+record(op_reads=[subprocess.run(["op", "read", "--no-newline", name], capture_output=True, text=True).stdout
+                 for name in ("HOME_OPS_KEPT_B2_KEY_ID", "HOME_OPS_KEPT_B2_KEY")])
 print(*(value for name, value in os.environ.items() if name.startswith("HOME_OPS_KEPT_")))
 '''
 
@@ -754,12 +755,19 @@ class Jobs(Harness):
                 self.reset()
                 code, receipt = self.run_job(job, *self.inputs(job))
                 self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
-                for name, value in KEPT.items():
-                    holders = [child for child in self.seen()
-                               if value in json.dumps([child["argv"], child["env"]])]
-                    self.assertEqual(len(holders), 1 if name in entry.get("kept", []) else 0)
-                    if self.jobs[job].get("output"):
-                        self.assertNotIn(value, (FIXTURE / "out/output").read_text())
+                named = {name: KEPT[name] for name in entry.get("kept", [])}
+                [*children] = self.seen()
+                # Each variable where the entry names it, and no kept value in an argument or another variable.
+                self.assertEqual([{name: child["env"][name] for name in KEPT if name in child["env"]}
+                                  for child in children], [named for _ in children])
+                for child in children:
+                    rest = json.dumps([child["argv"], {k: v for k, v in child["env"].items() if k not in named}])
+                    self.assertEqual([value for value in KEPT.values() if value in rest], [])
+                    # The job's `op` answers only for vault fields.
+                    self.assertEqual([value for value in child.get("op_reads", []) if value], [])
+                if self.jobs[job].get("output"):
+                    output = (FIXTURE / "out/output").read_text()
+                    self.assertEqual([value for value in KEPT.values() if value in output], [])
         with self.subTest("a job that was not handed one"):
             self.reset()
             code, receipt = self.run_job("truenas:b2-read", *self.inputs("truenas:b2-read"),

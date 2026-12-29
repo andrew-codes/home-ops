@@ -25,6 +25,9 @@ loader.exec_module(module)
 BUCKET = 'smith-simms-family-truenas'
 BUCKET_ID = '98599c3ea130c1c8a3110819'
 READ_ONLY = ['listBuckets', 'listFiles', 'readFiles']
+# As Backblaze's key list showed the key its website made as Read Only for this bucket.
+WEBSITE_KEY = ['listBuckets', 'listFiles', 'readBucketEncryption', 'readBucketLifecycleRules', 'readBucketLogging',
+               'readBucketNotifications', 'readBucketReplications', 'readBuckets', 'readFiles', 'shareFiles']
 SECRET = 'K004standInStandInStandInSta01'
 TOKEN = '4_0089ce10183189_standInToken'
 # The kept values the job is handed, under the names its entry gives them.
@@ -69,6 +72,7 @@ class World:
         self.versions = list(versions)
         self.by_id = {v['fileId']: v for v in self.versions}
         self.capabilities = READ_ONLY
+        self.expires = NIGHT + 13 * DAY
         self.scope, self.prefix = [{'id': BUCKET_ID, 'name': BUCKET}], None
         self.calls = []
         # Returned for a download in place of the stored bytes.
@@ -87,7 +91,8 @@ class World:
 
     def answer(self, name, request):
         if name == 'b2_authorize_account':
-            return {'accountId': '89ce10183189', 'authorizationToken': TOKEN, 'apiInfo': {'storageApi': {
+            return {'accountId': '89ce10183189', 'authorizationToken': TOKEN,
+                    'applicationKeyExpirationTimestamp': self.expires, 'apiInfo': {'storageApi': {
                 'apiUrl': 'https://api004.backblazeb2.com', 'downloadUrl': 'https://f004.backblazeb2.com',
                 'allowed': {'buckets': self.scope, 'capabilities': self.capabilities, 'namePrefix': self.prefix}}}}
         body = json.loads(request.data)
@@ -123,6 +128,7 @@ class ReadTest(unittest.TestCase):
         """The job's output, and why it failed if it did."""
         printed, failure = io.StringIO(), None
         with mock.patch.object(module.urllib.request, 'urlopen', world.urlopen), \
+                mock.patch.object(module.time, 'time', return_value=NIGHT / 1000), \
                 mock.patch.dict(module.os.environ, {**VALUES, 'HOME_OPS_B2_REQUEST': request}), \
                 contextlib.redirect_stdout(printed):
             try:
@@ -217,32 +223,55 @@ class ReadTest(unittest.TestCase):
         self.assertIn('Nothing was read', failure)
         self.assertEqual(world.calls[-1], 'b2_authorize_account')
 
-    def test_signs_in_only_a_key_that_reads_the_bucket_and_cannot_change_it(self):
+    def test_reads_with_the_key_the_website_made(self):
+        world = World()
+        world.capabilities = WEBSITE_KEY
+        output, failure = self.run_job(world, 'rule')
+        self.assertIsNone(failure)
+        self.assertIn('lifecycleRules: ', output)
+
+    def test_uses_only_a_key_that_ends_within_14_days(self):
+        # A minute ahead of this computer's clock is the clock's doing; a key made to last longer is not.
+        for expires, used in ((None, False), (NIGHT - 1000, False), (NIGHT, False), (NIGHT + 1000, True),
+                              (NIGHT + 14 * DAY + 60_000, True), (NIGHT + 15 * DAY, False),
+                              (NIGHT + 1000 * DAY, False)):
+            with self.subTest(expires=expires):
+                world = World()
+                world.expires = expires
+                _, failure = self.run_job(world, 'rule')
+                self.assertEqual(failure is None, used, failure)
+                if not used:
+                    self.assertIn('does not end within 14 days', failure)
+                    self.assertEqual(world.calls, ['b2_authorize_account'])
+
+    def test_signs_in_only_a_key_that_reads_this_bucket_alone(self):
         # The rule, for every case below: a key is used only if it may list buckets, list files and read files, holds
-        # no right that writes or deletes, and is limited to this bucket alone, with no name prefix.
+        # no right beyond those of a Read Only key on one bucket, and is limited to this bucket alone, with no name
+        # prefix.
         reads = ['listBuckets', 'listFiles', 'readFiles']
-        # Backblaze's other application key capabilities: those that only read, then those that change something.
-        reading = ['listKeys', 'listAllBucketNames', 'readBuckets', 'readBucketEncryption', 'readBucketLogging',
-                   'readBucketNotifications', 'readBucketReplications', 'readBucketRetentions', 'readFileLegalHolds',
-                   'readFileRetentions', 'shareFiles']
-        changing = ['bypassGovernance', 'deleteBuckets', 'deleteFiles', 'deleteKeys', 'writeBuckets',
-                    'writeBucketEncryption', 'writeBucketLifecycleRules', 'writeBucketLogging',
-                    'writeBucketNotifications', 'writeBucketReplications', 'writeBucketRetentions', 'writeFiles',
-                    'writeFileLegalHolds', 'writeFileRetentions', 'writeKeys']
+        # Backblaze's other application key capabilities: what a Read Only key on one bucket also holds, then the rest.
+        further = ['readBuckets', 'readBucketEncryption', 'readBucketLifecycleRules', 'readBucketLogging',
+                   'readBucketNotifications', 'readBucketReplications', 'shareFiles']
+        others = ['listAllBucketNames', 'listKeys', 'readBucketRetentions', 'readFileLegalHolds',
+                  'readFileRetentions', 'bypassGovernance', 'deleteBuckets', 'deleteFiles', 'deleteKeys',
+                  'writeBuckets', 'writeBucketEncryption', 'writeBucketLifecycleRules', 'writeBucketLogging',
+                  'writeBucketNotifications', 'writeBucketReplications', 'writeBucketRetentions', 'writeFiles',
+                  'writeFileLegalHolds', 'writeFileRetentions', 'writeKeys']
         own, other = {'id': BUCKET_ID, 'name': BUCKET}, {'id': '1' * 24, 'name': 'smith-simms-family-pbs'}
         scopes = [None, [], [own], [other], [own, other]]
         held = [list(some) for size in range(len(reads) + 1) for some in itertools.combinations(reads, size)]
-        for rights, extra, buckets, prefix in itertools.product(held, [None, *reading, *changing], scopes, (None, 'license-db/')):
+        for rights, extra, buckets, prefix in itertools.product(held, [None, *further, *others], scopes, (None, 'license-db/')):
             world = World()
             world.capabilities = rights + ([extra] if extra else [])
             world.scope, world.prefix = buckets, prefix
-            with mock.patch.object(module.urllib.request, 'urlopen', world.urlopen):
+            with mock.patch.object(module.urllib.request, 'urlopen', world.urlopen), \
+                    mock.patch.object(module.time, 'time', return_value=NIGHT / 1000):
                 try:
                     module.Bucket('id', SECRET)
                     used = True
                 except module.Refused:
                     used = False
-            self.assertEqual(used, rights == reads and extra not in changing and buckets == [own] and prefix is None,
+            self.assertEqual(used, rights == reads and extra not in others and buckets == [own] and prefix is None,
                              (world.capabilities, buckets, prefix))
 
     def test_refuses_another_request_before_signing_in(self):
