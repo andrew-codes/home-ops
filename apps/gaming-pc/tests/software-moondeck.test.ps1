@@ -66,11 +66,15 @@ $partFiles = @{
     download = , ''
     entry    = , 'values'
 }
+# A folder that is named like the setup program.
+$likeSetup = Join-Path $env:TEMP 'gaming-pc-software' 'MoonDeckBuddy-mods-win64.exe'
 $othersFiles = @(
     (Join-Path $programs 'WinNUT-Client' 'WinNUT-Client.exe'),
     (Join-Path $startMenu 'Raycast.lnk'),
     (Join-Path $startMenu 'Startup' 'WinNUT-Client.lnk'),
     (Join-Path $env:TEMP 'gaming-pc-software' 'rubylight-setup-7.8.5.exe'),
+    (Join-Path $env:TEMP 'gaming-pc-software' 'MoonDeckBuddy-backup.exe'),
+    (Join-Path $likeSetup 'MoonDeckBuddy.exe'),
     (Join-Path $uninstall 'Steam' 'values'),
     (Join-Path $byHand 'savegame.dat'),
     (Join-Path $byHand 'bin' 'MoonDeckBuddy.exe'),
@@ -79,7 +83,7 @@ $othersFiles = @(
 )
 $ownPrograms = @(
     @{ Name = 'MoonDeckBuddy-1.11.0-win64'; Path = $parts.download }
-    @{ Name = 'MoonDeckBuddy-1.11.0-win64.tmp'; Path = Join-Path $env:TEMP 'is-4K2FQ.tmp' 'MoonDeckBuddy-1.11.0-win64.tmp' }
+    @{ Name = 'MoonDeckBuddy-1.11.0-win64.tmp'; Path = Join-Path $env:TEMP 'is-4K2FQ81ZTB.tmp' 'MoonDeckBuddy-1.11.0-win64.tmp' }
     @{ Name = 'MoonDeckBuddy'; Path = Join-Path $parts.program 'bin' 'MoonDeckBuddy.exe' }
     @{ Name = 'MoonDeckStream'; Path = Join-Path $parts.program 'bin' 'MoonDeckStream.exe' }
 )
@@ -87,6 +91,10 @@ $ownPrograms = @(
 $othersPrograms = @(
     @{ Name = 'Steam'; Path = Join-Path $tmp 'Steam' 'steam.exe' }
     @{ Name = 'MoonDeckBuddy'; Path = Join-Path $byHand 'bin' 'MoonDeckBuddy.exe' }
+    @{ Name = 'MoonDeckBuddy'; Path = Join-Path $likeSetup 'MoonDeckBuddy.exe' }
+    @{ Name = 'MoonDeckBuddy-backup'; Path = Join-Path $env:TEMP 'gaming-pc-software' 'MoonDeckBuddy-backup.exe' }
+    @{ Name = 'MoonDeckBuddy-1.11.0-win64.tmp'; Path = Join-Path $env:TEMP 'is-tools' 'MoonDeckBuddy-1.11.0-win64.tmp' }
+    @{ Name = 'MoonDeckBuddy'; Path = Join-Path $env:TEMP 'is-4K2FQ81ZTB.tmp' 'MoonDeckBuddy.exe' }
     @{ Name = 'MoonDeckStream'; Path = $null }
 )
 
@@ -148,9 +156,9 @@ function Test-Path {
     Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
 }
 function Get-ChildItem {
-    param($LiteralPath, $Filter, $ErrorAction)
+    param($LiteralPath, [switch]$File)
     if ($LiteralPath -like "$networkFolder*") { Add-Call "open $LiteralPath"; return }
-    Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $LiteralPath -Filter $Filter
+    Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $LiteralPath -File:$File
 }
 function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) Add-Call "start $FilePath" }
 function Invoke-RestMethod { param($Uri, $Headers) Add-Call "download $Uri"; throw 'no network in this test' }

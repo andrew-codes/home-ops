@@ -438,21 +438,26 @@ function Remove-MoonDeckBuddy {
     $program = Join-Path $env:LOCALAPPDATA 'Programs\MoonDeckBuddy'
     $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
     $downloads = Join-Path $env:TEMP 'gaming-pc-software'
+    $setup = 'MoonDeckBuddy-[^\\/]*-win64'
     $findPaths = {
         $program, (Join-Path $startMenu 'MoonDeckBuddy'), (Join-Path $startMenu 'Startup\MoonDeckBuddy.lnk') |
             Where-Object { Test-Path -LiteralPath $_ }
         if (Test-Path -LiteralPath $downloads) {
-            Get-ChildItem -LiteralPath $downloads -Filter 'MoonDeckBuddy-*.exe' | ForEach-Object FullName
+            Get-ChildItem -LiteralPath $downloads -File | Where-Object Name -Match "^$setup\.exe$" | ForEach-Object FullName
         }
     }
-    # The folder a program runs from decides, because another program can have the
-    # same name. Setup runs a copy of itself from TEMP\is-<random>.tmp, and both can
-    # outlive a stopped deploy.
-    $folders = (Join-Path $program ''), (Join-Path $downloads ''), (Join-Path $env:TEMP 'is-')
+    # The whole path decides, because another program can have the same name. Setup
+    # runs a copy of itself, TEMP\is-<random>.tmp\<setup>.tmp, and both can outlive a
+    # stopped deploy.
+    $own = @(
+        "^$([regex]::Escape((Join-Path $program '')))"
+        "^$([regex]::Escape((Join-Path $downloads '')))$setup\.exe$"
+        "^$([regex]::Escape((Join-Path $env:TEMP 'is-')))[0-9a-z]+\.tmp[\\/]$setup\.tmp$"
+    )
     $findPrograms = {
         Get-Process -Name 'MoonDeckBuddy*', 'MoonDeckStream*' -ErrorAction SilentlyContinue | Where-Object {
             $file = [string]$_.Path
-            $folders | Where-Object { $file.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }
+            $own | Where-Object { $file -match $_ }
         }
     }
     $findRest = {
