@@ -89,6 +89,44 @@ Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, 
 key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`,
 `k8s-main`, `tailscale`, `truenas`, `pihole2`, `gaming-pc` and `pbs`.
 
+## The k8s-main move's reads
+
+These jobs check the [move of k8s-main to pve-node-2](../../resources/k8s/README.md#moving-the-vm-to-pve-node-2)
+before and after it. None restarts, moves or backs up the VM, and none changes the network or a disk. Those steps of
+the move stay with Andrew.
+
+| Job                         | What it answers                                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `unifi:storage-verify`      | Whether the storage network's switch ports are as declared                                                                |
+| `k8s-main:move-plan`        | The rehearsal: `move-node.yml`'s plan mode, with its checks, outage estimate and route. It reads no backup; the move does |
+| `k8s-main:vm-no-change`     | Whether `vm-plan` changes nothing. It fails on any change at all, also the NIC that `vm-plan` passes                      |
+| `k8s-main:moved`            | Whether the VM runs on `pve-node-2` with the CPU type `x86-64-v3` and a link on each bridge it uses                       |
+| `k8s-main:node-ready`       | Whether Kubernetes has the node `k8s-main` as Ready                                                                       |
+| `k8s-main:iscsi-throughput` | `iscsi/throughput` on the node                                                                                            |
+| `k8s-main:iscsi-verify`     | `iscsi/verify` on the node, over the storage path, with `--input confirmed`                                               |
+| `pve-node-2:drive`          | Each drive of `pve-node-2`: model, serial, hours, health and wear, and the guests with a disk on it                       |
+| `firstmate:memory-guard`    | Whether firstmate still fits in `pve-next`'s memory, by the check `firstmate-vm:provision` makes                          |
+
+The jobs on the Proxmox nodes run [`home-ops-pve-read.py`](home-ops-pve-read.py). It signs in as `root` on each node
+with firstmate's key, only to the saved host key, and sends only the commands on its list of reads. `move-plan` and
+`memory-guard` run their Ansible play on firstmate itself, with each command answered by the node, because Ansible
+writes temporary files on a host it runs a task on. The play's own `ssh` from `pve-next` to `pve-node-2` becomes a
+sign-in from firstmate to `pve-node-2`, since `pve-next` has no key of the job's. So
+`nx run resource-k8s:move-node/plan` as it is stays off the list.
+
+What these jobs leave on a machine is the record of the sign-in. The `iscsi` checks run Ansible on `k8s-main`, which
+keeps temporary files there while a task runs. `vm-no-change` reads the Terraform state and the Proxmox API, and takes
+no state lock, because the backend configures none. It signs in to the API with the Proxmox password, so it first reads
+each node's certificate from `pve-next` over the job's SSH login, to the saved host key, and Terraform refuses any other
+certificate the system does not vouch for, before it sends the password. It does not trust the cluster's CA, which would
+then also vouch for the state bucket. The address in `proxmox-host/pve` has to be listed on the node's certificate, and a
+node given its own certificate (`pveproxy-ssl.pem`) is refused. `vm-plan` and `provision` do not check the certificate.
+
+`k8s-main:iscsi-verify` needs the storage cables. Pass `--input confirmed` only after Andrew has said the cables are in;
+it sets `STORAGE_LINKS_CABLED` for that run, and the job refuses without it.
+
+None of them checks how fast a drive is, or that `etcd` will keep up on it.
+
 `restrict` refuses a terminal, so [`home-ops-ansible.cfg`](home-ops-ansible.cfg) turns `usetty` off.
 [`firstmate-key-options.py`](../tests/firstmate-key-options.py) checks the limits on real macOS and
 Windows in its own workflow.
@@ -117,11 +155,11 @@ never on `PATH`, and refuses one that others can write or that leads elsewhere.
 [The Pi-hole README](../../apps/pihole/README.md#phone-approved-service-status) lists them and how to
 put Node 26.15.1 in place. A job that needs more than macOS ships names it in `tools`:
 
-| Program                                                     | macOS                                  | Linux (firstmate)    |
-| ----------------------------------------------------------- | -------------------------------------- | -------------------- |
-| `op`                                                        | `/opt/homebrew/bin`                    | `~/.nix-profile/bin` |
-| `ansible-playbook`, `ansible-galaxy`, `go`, `kubectl` tools | `/etc/profiles/per-user/<account>/bin` | `~/.nix-profile/bin` |
-| `sshpass` tool                                              | `/opt/homebrew/bin`                    | not available        |
+| Program                                                            | macOS                                  | Linux (firstmate)    |
+| ------------------------------------------------------------------ | -------------------------------------- | -------------------- |
+| `op`                                                               | `/opt/homebrew/bin`                    | `~/.nix-profile/bin` |
+| `ansible-playbook`, `ansible-galaxy`, `go`, `kubectl`, `terraform` | `/etc/profiles/per-user/<account>/bin` | `~/.nix-profile/bin` |
+| `sshpass` tool                                                     | `/opt/homebrew/bin`                    | not available        |
 
 The programs of a Nix profile must lead into `/nix/store`. `~` is the account's home folder
 as the system records it, not `HOME`.
@@ -139,6 +177,8 @@ as the system records it, not `HOME`.
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
 | `<machine>:ssh-check`                        | no               | yes          |                                                                                       | yes        |
+| `k8s-main:iscsi-verify`                      | no               | yes          | `confirmed`, the cables are in (required)                                             | yes        |
+| The k8s-main move's reads (above)            | no               | yes          |                                                                                       | yes        |
 | `pbs:deploy`                                 | yes              | no           | `PBS_ENABLE_NUT`, `0` or `1` (required)                                               | no         |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
@@ -269,7 +309,8 @@ files as before.
 
 ## Tests
 
-`yarn nx test scripts` runs `scripts/tests/home-ops-jobs.test.sh`, `home-ops-ssh.test.sh` and the
+`yarn nx test scripts` runs `scripts/tests/home-ops-jobs.test.sh`, `home-ops-ssh.test.sh`,
+`home-ops-pve-read.test.sh` and the
 launcher tests in containers with stand-in 1Password items and no network. `home-ops-changing-jobs.test.sh` runs
 changing jobs under a real systemd, and kills or freezes each process that watches one. Both it and
 `home-ops-jobs.test.sh` need Docker 28 or later. `home-ops-token.test.sh` reads

@@ -101,6 +101,13 @@
         "module": "scripts/vm-plan.ts"
       }
     },
+    "vm-plan/no-change": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/vm-plan-no-change.ts"
+      }
+    },
     "vm-apply": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -175,7 +182,8 @@
           "ansible-playbook --syntax-check src/deployment/playbooks/verify-storage-network.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/backup-state.yml </dev/null",
           "ansible-playbook --syntax-check src/deployment/playbooks/restore-state.yml </dev/null",
-          "terraform -chdir=src/provision fmt -check"
+          "terraform -chdir=src/provision fmt -check",
+          "bash scripts/test-terraform.sh"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"

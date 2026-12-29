@@ -3,6 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
 import { requireConfig } from "./config"
+import { jobHostKeyVars } from "./job-login"
 
 /**
  * Read-only throughput check of one attached iSCSI disk on the running node (see
@@ -24,6 +25,7 @@ const run = async (
       "iscsi-throughput.yml",
     ),
     [ip],
+    jobHostKeyVars(ip),
   )
 }
 

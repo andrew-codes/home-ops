@@ -468,6 +468,233 @@
       "op://home-ops/k8s-main-firstmate-ssh/private key?ssh-format=openssh"
     ]
   },
+  "k8s-main:move-plan": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 600,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-pve-read.py",
+      "move-plan"
+    ],
+    "output": true,
+    "tools": ["ansible-playbook"],
+    "env": {
+      "HOME_OPS_PVE_NEXT_HOST": "{field:op://home-ops/pve-next/host}",
+      "HOME_OPS_PVE_NEXT_KNOWN_HOSTS": "{file:pve_next_known_hosts}",
+      "HOME_OPS_PVE_NODE_2_HOST": "{field:op://home-ops/pve-node-2/host}",
+      "HOME_OPS_PVE_NODE_2_KNOWN_HOSTS": "{file:pve_node_two_known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "pve_next_known_hosts": {
+        "host": "op://home-ops/pve-next/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
+      },
+      "pve_node_two_known_hosts": {
+        "host": "op://home-ops/pve-node-2/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "k8s-main:moved": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 300,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-pve-read.py",
+      "moved"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_PVE_NODE_2_HOST": "{field:op://home-ops/pve-node-2/host}",
+      "HOME_OPS_PVE_NODE_2_KNOWN_HOSTS": "{file:pve_node_two_known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "pve_node_two_known_hosts": {
+        "host": "op://home-ops/pve-node-2/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "pve-node-2:drive": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 300,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-pve-read.py",
+      "drive"
+    ],
+    "output": true,
+    "env": {
+      "HOME_OPS_PVE_NODE_2_HOST": "{field:op://home-ops/pve-node-2/host}",
+      "HOME_OPS_PVE_NODE_2_KNOWN_HOSTS": "{file:pve_node_two_known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "pve_node_two_known_hosts": {
+        "host": "op://home-ops/pve-node-2/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "firstmate:memory-guard": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 300,
+    "command": [
+      "/usr/bin/python3",
+      "-I",
+      "scripts/bin/home-ops-pve-read.py",
+      "memory-guard"
+    ],
+    "output": true,
+    "tools": ["ansible-playbook"],
+    "env": {
+      "HOME_OPS_PVE_NEXT_HOST": "{field:op://home-ops/pve-next/host}",
+      "HOME_OPS_PVE_NEXT_KNOWN_HOSTS": "{file:pve_next_known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "pve_next_known_hosts": {
+        "host": "op://home-ops/pve-next/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "k8s-main:node-ready": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 180,
+    "command": ["bash", "scripts/bin/home-ops-cluster-status.sh", "node-ready"],
+    "tools": ["kubectl"],
+    "reads": ["op://home-ops/k8s-firstmate-readonly/kubeconfig"],
+    "output": true
+  },
+  "k8s-main:iscsi-verify": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 600,
+    "target": "resource-k8s:iscsi/verify",
+    "output": true,
+    "tools": ["ansible-playbook"],
+    "reads": ["op://home-ops/k8s/ip", "op://home-ops/truenas/ip"],
+    "env": {
+      "TRUENAS_ISCSI_PATH": "storage",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/k8s/ip",
+        "hostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/k8s-main-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/k8s-main-firstmate-ssh/private key?ssh-format=openssh"
+    ],
+    "input": {
+      "pattern": "confirmed",
+      "env": "STORAGE_LINKS_CABLED"
+    }
+  },
+  "k8s-main:iscsi-throughput": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 600,
+    "target": "resource-k8s:iscsi/throughput",
+    "output": true,
+    "tools": ["ansible-playbook"],
+    "reads": ["op://home-ops/k8s/ip"],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/k8s/ip",
+        "hostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/k8s-main-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/k8s-main-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "k8s-main:vm-no-change": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 900,
+    "target": "resource-k8s:vm-plan/no-change",
+    "output": true,
+    "tools": ["terraform"],
+    "reads": [
+      "op://home-ops/k8s/ip",
+      "op://home-ops/unifi/ip",
+      "op://home-ops/proxmox-host/pve",
+      "op://home-ops/pve-next/host",
+      "op://home-ops/proxmox/username",
+      "op://home-ops/proxmox/password",
+      "op://home-ops/proxmox-ssh-key/public",
+      "op://home-ops/dev-ssh-key/public",
+      "op://home-ops/proxmox/nameserver",
+      "op://home-ops/terraform-state/bucket",
+      "op://home-ops/terraform-state/s3-url",
+      "op://home-ops/terraform-state/key-id",
+      "op://home-ops/terraform-state/application-key"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/pve-next/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
   "tailscale:ssh-check": {
     "changes": false,
     "firstmate": true,

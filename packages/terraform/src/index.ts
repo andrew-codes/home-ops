@@ -192,9 +192,15 @@ const statePull = async (
 }
 
 type TerraformPlan = {
+  /** Whether applying the plan would change anything. */
+  applyable?: boolean
+  output_changes?: Record<string, { actions: string[] }>
   resource_changes?: Array<{
     address: string
+    /** The address the resource moves from. */
+    previous_address?: string
     change: {
+      importing?: unknown
       actions: string[]
       before?: Record<string, unknown> | null
       after?: Record<string, unknown> | null

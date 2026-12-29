@@ -1,0 +1,42 @@
+---
+# Stops when the VM does not fit beside the other running guests of its node (pve-prepare.yml, check 3).
+- name: Read the host's memory
+  ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/status --output-format json
+  register: node_status
+  changed_when: false
+
+# The listing covers the whole cluster; only guests on pve_node use this host's memory.
+- name: Read every guest in the cluster
+  ansible.builtin.command: pvesh get /cluster/resources --type vm --output-format json
+  register: guests
+  changed_when: false
+
+- name: Work out the memory the other running guests of this node are configured with
+  ansible.builtin.set_fact:
+    host_total_mib: "{{ ((node_status.stdout | from_json).memory.total / 1048576) | int }}"
+    other_guests: >-
+      {{ (guests.stdout | from_json)
+         | selectattr('node', 'equalto', pve_node)
+         | selectattr('status', 'equalto', 'running')
+         | rejectattr('vmid', 'equalto', vm_id | int)
+         | list }}
+
+- name: Add the guests up
+  ansible.builtin.set_fact:
+    other_guests_mib: "{{ (other_guests | map(attribute='maxmem') | map('int') | sum / 1048576) | int }}"
+
+- name: Report the memory budget
+  ansible.builtin.debug:
+    msg: >-
+      Host {{ host_total_mib }} MiB. Running guests: {{ other_guests | map(attribute='name') | join(', ') }}
+      = {{ other_guests_mib }} MiB configured. This VM {{ memory_mib }} MiB (floor {{ balloon_mib }}).
+      Reserve {{ host_reserve_mib }} MiB. Total {{ (other_guests_mib | int) + (memory_mib | int) + (host_reserve_mib | int) }} MiB.
+
+- name: Stop when the VM does not fit in memory
+  ansible.builtin.fail:
+    msg: >-
+      Not enough host memory: running guests are configured with {{ other_guests_mib }} MiB, this VM needs
+      {{ memory_mib }} MiB and the host keeps {{ host_reserve_mib }} MiB for itself, which is
+      {{ (other_guests_mib | int) + (memory_mib | int) + (host_reserve_mib | int) }} MiB of {{ host_total_mib }} MiB.
+      Resize k8s-main (and windows-dev) first, in the order the README gives. Nothing was changed.
+  when: (other_guests_mib | int) + (memory_mib | int) + (host_reserve_mib | int) > (host_total_mib | int)

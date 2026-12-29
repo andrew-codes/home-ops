@@ -97,8 +97,8 @@ if name == "pvesh":
         out(json.dumps(items))
     if verb == "get" and path == "/storage/local":
         out(json.dumps({"storage": "local", "type": "dir", "path": os.environ["STANDIN_STORAGE"], "content": "iso,vztmpl,backup,snippets"}))
-    if verb == "get" and path == "/nodes/pve-node-2/storage/local-lvm/status":
-        out(json.dumps({"avail": state["target_pool_avail"]}))
+    if verb == "get" and path == "/storage/local-lvm":
+        out(json.dumps({"storage": "local-lvm", "type": "lvmthin", "vgname": "pve", "thinpool": "data"}))
     if verb == "get" and path == "/nodes/pve-node-2/network":
         out(json.dumps([{"iface": bridge, "type": "bridge", "bridge_ports": state["target_bridge_ports"]} for bridge in state["target_bridges"]]))
     if verb == "get" and path == "/nodes/pve-node-2/qemu/120144/status/current":
@@ -111,8 +111,6 @@ if name == "pvesh":
         sys.exit(0)
 
 if name == "pvesm":
-    if args[0] == "list" and args[1] == "local-lvm":
-        out(json.dumps([{"volid": "local-lvm:" + volume, "vmid": 120144} for volume in state["pool_volumes"]]))
     if args[0] == "list" and args[1] == "pbs-nas":
         out(json.dumps(state["backups"]))
     if args[0] == "extractconfig":
@@ -123,15 +121,27 @@ if name == "pvesm":
     fail("unknown pvesm")
 
 if name == "lvs":
+    # The source's volumes, among them other guests' and a snapshot of this VM's disk.
+    if "lv_name" in args:
+        out("".join("  %s\\n" % volume for volume in
+                    ["data", "vm-30000-disk-0", "snap_vm-120144-disk-0_before", *state["pool_volumes"]]))
     out("%d %s\\n" % (state["disk_virtual_bytes"], state["disk_data_percent"]))
 
 if name == "ssh":
     # ssh -o BatchMode=yes root@pve-node-2 mkdir -p <folder>
     if "mkdir" in args:
         sys.exit(0)
-    # ssh -o BatchMode=yes root@pve-node-2 cat /sys/class/net/<port>/carrier
+    # ssh -o BatchMode=yes root@pve-node-2 lvs --noheadings ... pve/data, a 4000 GiB pool
+    if "lvs" in args and args[-1] == "pve/data":
+        size = 4000 * 1024 ** 3
+        out("  %d %.2f\\n" % (size, 100 * (1 - state["target_pool_avail"] / size)))
+    # ssh -o BatchMode=yes root@pve-node-2 cat /sys/class/net/<bridge>/lower_<port>/carrier
     if args[-2] == "cat" and args[-1].endswith("/carrier"):
-        if state["target_carrier"] is None:
+        # A port has its own carrier file whether or not it is on a bridge; the bridge holds lower_<port> only for
+        # a port on it now.
+        entry = args[-1].split("/")[-2]
+        off = entry.startswith("lower_") and entry[len("lower_"):] not in state["target_live_ports"]
+        if off or state["target_carrier"] is None:
             fail("cat: No such device", 1)
         out("%s\\n" % state["target_carrier"])
     # ssh -o BatchMode=yes root@pve-node-2 sha256sum <path>
@@ -164,7 +174,9 @@ type Cluster = {
   vm_bridges: string[]
   target_bridges: string[]
   target_bridge_ports: string
-  // The link of the target's ports as /sys/class/net/<port>/carrier reads it: "1" up, null when unreadable.
+  // The ports on the target's running bridges. The bridge list can also name one that is only staged.
+  target_live_ports: string[]
+  // Their link as the carrier file reads it: "1" up, null when unreadable.
   target_carrier: string | null
   pool_volumes: string[]
   target_online: boolean
@@ -199,6 +211,7 @@ const healthy = (now: number): Cluster => ({
   vm_bridges: ["vmbr0", "vmbr1"],
   target_bridges: ["vmbr0", "vmbr1"],
   target_bridge_ports: "enp5s0.20",
+  target_live_ports: ["enp5s0.20"],
   target_carrier: "1",
   // The VM's disk and its cloud-init drive, both on the thin pool: the real VM's layout.
   pool_volumes: ["vm-120144-disk-0", "vm-120144-cloudinit"],
@@ -237,6 +250,7 @@ type Run = {
 const run = (
   mode: "plan" | "backup" | "restart" | "move" | "offline",
   change: (state: Cluster) => void = () => undefined,
+  variables: Record<string, unknown> = {},
 ): Run => {
   const now = Math.floor(Date.now() / 1000)
   const state = healthy(now)
@@ -287,6 +301,7 @@ const run = (
         ansible_become: false,
         start_delay_seconds: 0,
         start_retries: 1,
+        ...variables,
       }),
     ],
     {
@@ -324,7 +339,13 @@ const changed = (calls: string[][]) =>
       (name === "qm" &&
         ["shutdown", "migrate", "set", "start"].includes(args[0])) ||
       name === "vzdump" ||
-      (name === "pvesh" && args[0] === "create"),
+      (name === "pvesh" && args[0] === "create") ||
+      // Debian's lvs writes on the node without all of these: hint and lock files, and a devices
+      // file it finds out of date.
+      ([name, ...args].includes("lvs") &&
+        !["--nolocking", "devices/hints=none", "--devicesfile="].every((word) =>
+          args.includes(word),
+        )),
   )
 
 needsAnsible(describe)("move-node plan", () => {
@@ -384,6 +405,33 @@ needsAnsible(describe)("move-node plan", () => {
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain("has no link on pve-node-2")
+    expect(changed(result.calls)).toEqual([])
+  })
+
+  it.each(["plan", "move", "offline"] as const)(
+    "refuses in %s mode when the bridge's port is only staged, though it has link",
+    (mode) => {
+      const result = run(mode, (state) => {
+        state.target_bridge_ports = "enp9s0"
+      })
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain("is not on its bridge now")
+      expect(changed(result.calls)).toEqual([])
+    },
+  )
+
+  // Intent: the user's answer to the review of HOO-1145, "Skip the backup list and keep the
+  // other checks": the move's own backup checks stay.
+  it("reads the backups in a move even when told to leave them out", () => {
+    const result = run(
+      "move",
+      (state) => {
+        state.backups = []
+      },
+      { read_backups: false },
+    )
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("No recent backup")
     expect(changed(result.calls)).toEqual([])
   })
 
