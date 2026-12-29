@@ -187,6 +187,13 @@ class ReadTest(unittest.TestCase):
         self.assertIsNone(failure)
         self.assertIn('downloaded SHA-1: %s\nmatch: yes\nthis version is the current one' % sha1('new'), output)
 
+    def test_downloads_a_home_assistant_dump_of_the_size_the_bucket_holds(self):
+        # The read checks one file of every sync folder. 573307099 bytes was the smallest current file of this one.
+        dump = {**version('backup-home-assistant/home-assistant.dump', 'dump', NIGHT), 'contentLength': 573307099}
+        output, failure = self.run_job(World([dump]), 'download:' + dump['fileId'])
+        self.assertIsNone(failure)
+        self.assertIn('match: yes', output)
+
     def test_says_that_an_older_version_differs_from_the_current_one(self):
         output, _ = self.run_job(World([CURRENT, OLDER]), 'download:' + OLDER['fileId'])
         self.assertIn('downloaded SHA-1: %s\nmatch: yes\n' % sha1('old'), output)

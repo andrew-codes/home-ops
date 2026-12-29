@@ -176,7 +176,7 @@ The reviewed job `truenas:b2-read` ([`home-ops-b2-read.py`](../../scripts/bin/ho
 | `list:<folder>:<cursor>` | The next part of that list. A long folder is split, and each part's `more:` line gives this input              |
 | `download:<file id>`     | That version downloaded and thrown away, its SHA-1 compared with the listed one and with the current version's |
 
-The folders are `backup-home-assistant`, `gaming-pc`, `tank-replicas`, `tm-mba-13` and `tm-mbp-14`. `sed -n 's/^gz://p' <output> | base64 -d | gunzip` turns a part back into tab-separated lines. A name's versions come newest first. An unfinished upload (`start`) is not a version of the file; the first line of another kind says whether the file is current (`upload`) or hidden (`hide`). A download is at most 500 MB.
+The folders are `backup-home-assistant`, `gaming-pc`, `tank-replicas`, `tm-mba-13` and `tm-mbp-14`. `sed -n 's/^gz://p' <output> | base64 -d | gunzip` turns a part back into tab-separated lines. A name's versions come newest first. An unfinished upload (`start`) is not a version of the file; the first line of another kind says whether the file is current (`upload`) or hidden (`hide`). A download is at most 1 GB.
 
 Before changing how long old versions are kept, take from the job: `rule`; `list:<folder>` for all five folders, following each `more:` line to `complete: the last part`; a `download:` of one current file in each folder; and a `download:` of one older version. Keep the receipts, and see `match: yes` on every download.
 

@@ -39,8 +39,9 @@ AUTHORIZE = 'https://api.backblazeb2.com/b2api/v4/b2_authorize_account'
 # A job's saved output is cut to its last 4 MiB, and base64 adds a third.
 PART_BYTES = 2 * 1024 * 1024
 PAGE = 5000
-# A file to compare, not a restore.
-DOWNLOAD_LIMIT = 500 * 1000 * 1000
+# A file to compare, not a restore. Above the Home Assistant database dumps, the smallest files of their folder and
+# over 500 MB each.
+DOWNLOAD_LIMIT = 1000 * 1000 * 1000
 
 
 class Refused(Exception):
