@@ -66,7 +66,7 @@
     # may hold.
     pbs_prune_read: >-
       {%- set f = namespace(jobs=[], job={}, open=false, header='', refused=[], blocks=[], lines=[],
-      shown='', at='', n=0) -%}
+      shown='', seen=[], n=0) -%}
       {%- set parts = pbs_prune_text.split('\n') -%}
       {%- for raw in parts + [''] -%}
       {%- set f.n = f.n + 1 -%}
@@ -74,6 +74,7 @@
       {%- set part = line | regex_findall(pbs_prune_syntax) | first -%}
       {%- set f.shown = 'line ' ~ f.n ~ ': ' ~
       ((part[0] ~ part[1] | regex_replace('[^\\s\\x00-\\x1f\\x7f]+', '<hidden>')) | to_json) -%}
+      {%- set f.seen = f.seen + [f.shown] -%}
       {%- set head = line | regex_findall('\Aprune' ~ pbs_space ~ '*:' ~ pbs_space ~ '*(' ~ pbs_safe_id ~
       ')' ~ pbs_space ~ '*\Z') -%}
       {%- set setting = line | regex_findall('\A' ~ pbs_space ~ '+([a-z-]+)' ~ pbs_space ~ '(.*)\Z') -%}
@@ -91,8 +92,7 @@
       {%- for k in f.job | sort if k != 'id' -%}
       {%- set _ = written.append('\t' ~ k ~ ' ' ~ f.job[k]) -%}
       {%- endfor -%}
-      {%- set f.blocks = f.blocks + [{'id': f.job.id, 'found': f.lines, 'written': written,
-      'schedule_at': f.at}] -%}
+      {%- set f.blocks = f.blocks + [{'id': f.job.id, 'found': f.lines, 'written': written}] -%}
       {%- endif -%}
       {%- set f.open = false -%}
       {%- elif head and not f.open and head[0] | length in range(3, 33)
@@ -110,14 +110,16 @@
       {%- set value = value | regex_replace('\A\+?0*(?=[0-9])', '') -%}
       {%- endif -%}
       {%- set f.job = f.job | combine({key: value}) -%}{%- set f.lines = f.lines + [raw] -%}
-      {%- if key == 'schedule' -%}{%- set f.at = f.shown -%}{%- endif -%}
       {%- else -%}
       {%- set f.refused = f.refused + [f.shown] -%}
       {%- endif -%}
       {%- endfor -%}
-      {{ {'jobs': f.jobs, 'refused': f.refused, 'blocks': f.blocks} }}
+      {{ {'jobs': f.jobs, 'refused': f.refused, 'blocks': f.blocks, 'shown': f.seen} }}
     pbs_prune_text_understood: "{{ pbs_prune_read.refused | length == 0 }}"
     pbs_prune_jobs: "{{ pbs_prune_read.jobs }}"
+    # The line, and the property if it names one, of PBS's refusal to load a file. The rest of its
+    # answer quotes the file.
+    pbs_prune_parse_error: " failed: line ([0-9]+) - (?:property '([a-z-]+)')?"
 
   tasks:
     # One read gives the job and the digest. PBS takes the update only while its file still has that
@@ -145,41 +147,45 @@
           Nothing was changed. {{ pbs_prune_config }} holds lines this command does not understand, so it
           cannot tell which jobs and rules the file holds: {{ pbs_prune_read.refused | join('; ') }}
 
-    # PBS checks each schedule as read above, so its answer is about the bytes the preview and the write
-    # use. The update verifies its values before it looks for the job, and no job can have the id "!", so
-    # this writes nothing. PBS quotes the schedule in its answer, so that stays out of the log.
-    - name: Ask PBS to check each schedule
+    # PBS's loader has the rules the reader above does not copy, the calendar syntax of a schedule among
+    # them. It only reads its own path, so in a mount namespace of its own, gone with the process, a copy
+    # of the text read above covers that path: the answer is about the bytes the preview and the write
+    # use, and the real file is not touched. The text goes on stdin, since other users of the host can
+    # see a command line.
+    - name: Ask PBS to load the settings that were read
       ansible.builtin.command:
         argv:
-          [
-            proxmox-backup-manager,
-            prune-job,
-            update,
-            "!",
-            "--schedule={{ item.schedule }}",
-          ]
-      loop: "{{ pbs_prune_jobs }}"
-      register: pbs_prune_schedules
+          - unshare
+          - --mount
+          - sh
+          - -c
+          - |
+            set -e
+            mount -t tmpfs -o mode=0700 tmpfs /mnt
+            cat > /mnt/prune.cfg
+            mount --bind /mnt/prune.cfg "$1"
+            exec proxmox-backup-manager prune-job list --output-format json
+          - sh
+          - "{{ pbs_prune_config }}"
+        stdin: "{{ pbs_prune_text }}"
+        stdin_add_newline: false
+        expand_argument_vars: false
+      register: pbs_prune_loaded
       changed_when: false
       failed_when: false
       no_log: true
 
-    # Only the answer that faults the id alone accepts a schedule.
-    - name: Stop unless PBS accepts every schedule
+    - name: Stop unless PBS loads them
       ansible.builtin.assert:
-        that: pbs_prune_bad_schedules | length == 0
+        that: pbs_prune_loaded.rc == 0
         quiet: yes
         fail_msg: >-
-          Nothing was changed. PBS did not accept these schedules in {{ pbs_prune_config }}:
-          {{ pbs_prune_bad_schedules | join('; ') }}
+          Nothing was changed. {{ 'PBS does not load ' ~ pbs_prune_config ~ ', at ' ~
+          pbs_prune_read.shown[pbs_prune_refused_at[0][0] | int - 1] if pbs_prune_refused_at else
+          'PBS could not check ' ~ pbs_prune_config ~ ': the check ended with status ' ~
+          pbs_prune_loaded.rc ~ ' and named no line' }}
       vars:
-        pbs_prune_bad_schedules: >-
-          {%- set out = namespace(lines=[]) -%}
-          {%- for block, checked in pbs_prune_read.blocks | zip(pbs_prune_schedules.results)
-          if not checked.stderr | default('') is match("Error: parameter verification failed - 'id':") -%}
-          {%- set out.lines = out.lines + [block.schedule_at] -%}
-          {%- endfor -%}
-          {{ out.lines }}
+        pbs_prune_refused_at: "{{ pbs_prune_loaded.stderr | default('') | regex_findall(pbs_prune_parse_error) }}"
 
     - name: Find the prune job of the offsite datastore
       ansible.builtin.set_fact:
@@ -272,10 +278,17 @@
         that: pbs_prune_update.rc == 0
         quiet: yes
         fail_msg: >-
-          {{ 'Nothing was changed. The settings changed after this command read them. Run it again.' if
-          'detected modified configuration' in pbs_prune_update.stderr | default('') else
-          'PBS refused the change to prune job ' ~ pbs_offsite_jobs[0].id ~
-          '. Run again with PBS_CHECK=1 to check the settings as they are now.' }}
+          {%- if 'detected modified configuration' in pbs_prune_update.stderr | default('') -%}
+          Nothing was changed. The settings changed after this command read them. Run it again.
+          {%- else -%}
+          PBS refused the change to prune job {{ pbs_offsite_jobs[0].id }}
+          {%- if at %}: it does not load line {{ at[0][0] }} of {{ pbs_prune_config }} as it is now
+          {%- if at[0][1] in pbs_prune_values %}, at its {{ at[0][1] }}{% endif %}
+          {%- else %}, ending with status {{ pbs_prune_update.rc }}{% endif %}. Read the offsite prune job
+          in the web UI.
+          {%- endif -%}
+      vars:
+        at: "{{ pbs_prune_update.stderr | default('') | regex_findall(pbs_prune_parse_error) }}"
       when:
         - not (pbs_offsite_prune_check | bool)
         - pbs_offsite_wanted != pbs_offsite_jobs[0]
