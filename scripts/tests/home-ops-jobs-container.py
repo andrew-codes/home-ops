@@ -111,6 +111,9 @@ def items():
     # Each node has a host key of its own, so a job that pins one node's for the other shows.
     found["proxmox-firstmate-ssh"].update({"host-key-pve-next": machine_public,
                                            "host-key-pve-node-2": key_pair("node-two")[1]})
+    # Pi-hole 2's host key changes with each rebuild, so it is in the machine's own item.
+    del found["pihole2-firstmate-ssh"]["host-key"]
+    found["pihole2"]["ssh-host-key"] = machine_public
     found["k8s-ci-firstmate-ssh"]["address"] = "192.0.2.66"
     found["windows-ci-firstmate-ssh"]["address"] = "192.0.2.67"
     return vaults

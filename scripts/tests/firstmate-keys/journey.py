@@ -401,9 +401,11 @@ def rehearse():
            read('mac', '/root/.ssh/infinitary_crew_signing_ed25519') != '' and 'a crew task still works' in output, output)
     titles = [i['title'] for i in vault()]
     keys = [i for i in vault() if i['category'] == 'SSH_KEY']
-    # Pi-hole 2 is off, so its key cannot be compared and no item is made for it.
-    expect('ten SSH keys are saved, none for firstmate and none for Pi-hole 2 while it is off',
-           sorted(i['title'] for i in keys) == sorted(set(ITEMS.values()) - {ITEMS['pihole2']}) and len(keys) == 10, titles)
+    # HOO-1426: 1Password's CLI edits no SSH Key item, so none is made for a machine that is off and whose host key a
+    # later run would have to add.
+    off = {ITEMS['pihole2'], ITEMS['k8s-ci']}
+    expect('nine SSH keys are saved, none for firstmate and none for a machine that is off',
+           sorted(i['title'] for i in keys) == sorted(set(ITEMS.values()) - off) and len(keys) == 9, titles)
     expect('each key that can be read has its host key',
            field('proxmox-firstmate-ssh', 'host-key-pve-next') == public_key('pve-next', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('proxmox-firstmate-ssh', 'host-key-pve-node-2') == public_key('pve-node-2', '/etc/ssh/ssh_host_ed25519_key.pub')
@@ -462,8 +464,8 @@ def rehearse():
         expect(f'{machine}: one restricted line per account', installed(machine),
                [read(machine, path) for _, path in ACCOUNTS[machine]])
     added = [i['title'] for i in vault() if i['id'] not in ids]
-    expect("the rerun saves no second item, only Pi-hole 2's first",
-           added == [ITEMS['pihole2']] and len(vault()) == len(ids) + 1, vault())
+    expect('the rerun saves no second item, only the first of each machine that was off',
+           sorted(added) == sorted([ITEMS['pihole2'], ITEMS['k8s-ci']]) and len(vault()) == len(ids) + 2, vault())
     after = key_files()
     expect('every old line is still there, in order', all(
         after[key].splitlines()[:len(before[key].splitlines())] == before[key].splitlines() for key in before),
@@ -596,10 +598,16 @@ def pihole_unchecked():
 
 
 def pihole_rebuilt():
-    """The vault and this computer still hold the host key from before the rebuild."""
+    """The vault as the last real run left it: the host key from before the rebuild, in Pi-hole 2's SSH Key item."""
     print('\n=== Pi-hole 2 was rebuilt ===')
     title, path = ITEMS['pihole2'], ACCOUNTS['pihole2'][0][1]
-    old = field(title, 'host-key')
+    stored = json.loads(read('mac', '/tmp/vault.json'))
+    items = {item['title']: item for item in stored['home-ops']}
+    old = field('pihole2', 'ssh-host-key') or field(title, 'host-key')
+    items['pihole2']['fields'] = [f for f in items['pihole2']['fields'] if f['label'] != 'ssh-host-key']
+    items[title]['fields'] = [f for f in items[title]['fields'] if f['label'] != 'host-key']
+    items[title]['fields'].append({'id': 'host-key', 'label': 'host-key', 'type': 'STRING', 'value': old})
+    write('mac', '/tmp/vault.json', json.dumps(stored))
     new = rebuild_pihole()
     stored, held = read('mac', '/tmp/vault.json'), read('pihole2', path)
 
@@ -616,9 +624,12 @@ def pihole_rebuilt():
            code == 1 and read('mac', '/tmp/vault.json') == stored and read('pihole2', path) == held, output)
     sh('truenas', f"mv /tmp/container-key {ROOTFS}{HOST_KEY}")
 
+    saved = next(i for i in vault() if i['title'] == title)
     code, output = set_up()
-    expect("the container's own key, presented by Pi-hole 2, takes the old one's place and the key is installed",
-           code == 0 and old != new and field(title, 'host-key') == new and installed('pihole2'), output)
+    expect("the container's own key, presented by Pi-hole 2, is saved in its ordinary item and the key is installed",
+           code == 0 and output.rstrip().endswith('DONE') and old != new
+           and field('pihole2', 'ssh-host-key') == new and installed('pihole2'), output)
+    expect('its SSH Key item is left as it was', next(i for i in vault() if i['title'] == title) == saved, vault())
 
 
 def another_firstmate_key():
@@ -764,7 +775,7 @@ def every_stop_at_once():
     code, output = set_up(f'CI_MACBOOK_IPS={wired}')
     expect('the wired command alone finishes every stop and ends DONE',
            code == 0 and output.rstrip().endswith('DONE') and all(installed(machine) for machine in left)
-           and field(ITEMS['pihole2'], 'host-key') == new and others() == before
+           and field('pihole2', 'ssh-host-key') == new and others() == before
            and json.loads(read('mac', '/tmp/router.json')) == sorted([wired, address['firstmate']]), output)
     files = digests()
     code, output = set_up(f'CI_MACBOOK_IPS={wired}')
