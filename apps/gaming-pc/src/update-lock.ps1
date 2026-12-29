@@ -28,6 +28,17 @@ function Get-TaskIfRegistered([string]$Name) {
     Get-ScheduledTask -TaskName "$Name*" -ErrorAction Stop | Where-Object { $_.TaskName -eq $Name -and $_.TaskPath -eq '\' }
 }
 
+# Registers the task, and throws unless Windows then has it with these actions. The caller goes on to delete the script that
+# the task had before, and to the driver and DXL. When Windows gives no error but has no such task, or still the one from
+# before, the PC would be left without its midnight update or its start of DXL, or with one that takes no lock.
+function Register-Task([string]$Name, $Task) {
+    # -Force replaces an existing task without removing it first, so a registration that fails leaves the earlier task.
+    Register-ScheduledTask -TaskName $Name -InputObject $Task -Force -ErrorAction Stop | Out-Null
+    $registered = Get-TaskIfRegistered $Name
+    $asked, $has = $Task, $registered | ForEach-Object { ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join "`n" }
+    if ($has -ne $asked) { throw "Windows gave no error, but $(if ($registered) { "$Name still runs something else" } else { "there is no task $Name" }), so the driver and DXL were left alone. Run the deploy again." }
+}
+
 # What these two tasks run in an earlier version. Those scripts take no lock, and nothing of this version runs them.
 $EarlierScripts = [ordered]@{ 'Update-Gaming-PC' = 'update-self.ps1'; 'Start-DXL' = 'start-dxl.ps1' }
 # What they run in this version.
@@ -71,17 +82,12 @@ function Assert-NoEarlierUpdate([string]$Tools) {
 # before, such as a nightly run that the PC missed, which it holds back for 10 minutes. Without its script it ends at once,
 # and one that has read the script is a process by now, which the look finds. A deploy can stop between the two tasks, and
 # Start-DXL then keeps the script that it has until the next night. It gives the name of each script that it deletes.
-#
-# -Changed is the task that must run its new script before the caller goes on. While it still needs the old one, this
-# throws, because that task can start at any later moment and takes no lock. That is so when a deploy could not register
-# it and someone starts nightly-update.ps1 by hand, and when Windows leaves the task as it was and gives no error.
-function Remove-EarlierUpdate([string]$Tools, [Parameter(Mandatory = $true)][string]$Changed) {
+function Remove-EarlierUpdate([string]$Tools) {
     foreach ($earlier in $EarlierScripts.GetEnumerator()) {
         $script = Join-Path $Tools $earlier.Value
         if (-not (Get-EarlierTask $Tools $earlier.Key) -and (Test-Path -LiteralPath $script)) { Remove-Item -LiteralPath $script -Force -ErrorAction Stop; $earlier.Value }
     }
     Assert-NoEarlierUpdate $Tools
-    if (Get-EarlierTask $Tools $Changed) { throw "$Changed still runs $($EarlierScripts[$Changed]), which takes no lock, so the driver and DXL were left alone. Run the deploy, which sets the task again." }
 }
 
 # Puts a whole file in place at once, or throws and leaves what is there. The nightly task reads its scripts before it

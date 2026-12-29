@@ -26,7 +26,7 @@ param(
     [int]$EarlierBegins = 9,
     # What else is so on the PC: only the driver setup of such an earlier update still runs, or a start of DXL of that
     # version; the start of DXL that the script asks for comes at the driver update of the next run; Windows does not say
-    # what runs, does not stop DXL, or leaves a task as it was and gives no error; or, at -FailAt, the script is ended or
+    # what runs, does not stop DXL, or registers no task and gives no error; or, at -FailAt, the script is ended or
     # the power fails.
     [ValidateSet('', 'earlier setup', 'earlier DXL start', 'DXL start just before its task was changed', 'DXL start is held back',
         'processes unreadable', 'tasks unreadable', 'DXL path unreadable', 'DXL cannot be stopped', 'tasks stay as they are', 'is ended', 'power cut')][string]$Also = ''

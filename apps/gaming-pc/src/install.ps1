@@ -47,9 +47,7 @@ function Set-Task([string]$Name, $Task) {
         Write-Log "Scheduled task '$Name' is already right"
         return
     }
-    # -Force replaces an existing task without removing it first, so a registration
-    # that fails leaves the earlier task in place.
-    Register-ScheduledTask -TaskName $Name -InputObject $Task -Force -ErrorAction Stop | Out-Null
+    Register-Task $Name $Task
     Write-Log "Registered scheduled task '$Name': $($Task.Actions.Arguments)"
     $Name
 }
@@ -80,7 +78,7 @@ Set-Task "Update-Gaming-PC" (New-ScheduledTask -Action $Action -Trigger $Trigger
 
 # A nightly update of an earlier version that still runs does not hold the lock, for which the start of DXL below
 # waits. So this stops here before Start-DXL is changed, and again when an earlier start of DXL runs.
-Remove-EarlierUpdate $Tools -Changed 'Update-Gaming-PC'
+Remove-EarlierUpdate $Tools
 
 # DXL is a visible GUI app, unlike Update-Gaming-PC's headless maintenance -
 # it needs to run in the logged-in user's own desktop session, not as SYSTEM,
@@ -108,7 +106,7 @@ $DxlPrincipal = New-ScheduledTaskPrincipal `
 
 $DxlAction = New-ScriptAction "`"$(Join-Path $Tools 'launch-dxl.ps1')`""
 Set-Task "Start-DXL" (New-ScheduledTask -Action $DxlAction -Trigger $DxlTrigger -Settings $DxlSettings -Principal $DxlPrincipal)
-Remove-EarlierUpdate $Tools -Changed 'Start-DXL'
+Remove-EarlierUpdate $Tools
 
 # The deploy restarts DXL with this one: see Start-DxlAfterUpdate in dxl.ps1. Nothing else starts it, so it has no trigger.
 # Windows can begin that start long after the deploy has ended. So it runs a copy that no deploy changes or deletes.

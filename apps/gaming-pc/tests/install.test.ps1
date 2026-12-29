@@ -392,7 +392,7 @@ try {
             if ("$($case.Runs.ExitCode)" -ne $(if ($stops) { '1 0' } else { '0' })) { "exit $($case.Runs.ExitCode)" }
             if ($stops) {
                 if ($first.Output -match 'Checking for updates|Starting NVIDIA|Checking for DXL') { 'it goes on' }
-                if ($first.Output -notmatch "(?m)^\d\d:\d\d:\d\d: .*$(if ($case.FailAt) { 'failed on purpose' } else { 'takes no lock' })") { 'it does not log why it stops' }
+                if ($first.Output -notmatch "(?m)^\d\d:\d\d:\d\d: .*$(if ($case.FailAt) { 'failed on purpose' } elseif ($case.Also) { 'Windows gave no error, but Start-DXL still runs something else' } else { 'takes no lock' })") { 'it does not log why it stops' }
                 if ($case.SignIn -notmatch 'start-dxl.ps1 of the latest-release runs|starts .* DXL 1\.0') { 'a sign-in after it starts nothing' }
             }
             if ($last.Output.Contains('the earlier start: begun')) { 'both run' }
@@ -460,11 +460,17 @@ try {
         }
         Assert-Equal $night.Expected "$ends, $left, next: $next" $night.Because
     }
-    foreach ($name in 'Update-Gaming-PC', 'Start-DXL') {
-        $pc = New-Pc "kept-$name"
-        if ($name -eq 'Start-DXL') { Invoke-Job $pc 'deploy' "Register-ScheduledTask $name" | Out-Null }
+
+    Write-Host '== a deploy whose task Windows does not register, without an error'
+    $deployTask = $afterDeploy.Split(' ')[1]
+    foreach ($case in @('Update-Gaming-PC', $false), @('Start-DXL', $false), @('Update-Gaming-PC', $true), @('Start-DXL', $true), @($deployTask, $true)) {
+        $name, $rebuilt = $case
+        $pc = New-Pc "unregistered-$name-$rebuilt" -Rebuilt:$rebuilt
+        # An earlier deploy has registered the tasks that come before this one.
+        Invoke-Job $pc 'deploy' "Register-ScheduledTask $name" | Out-Null
         $deploy = Invoke-Job $pc 'deploy' -Also 'tasks stay as they are'
-        Assert-Equal '1 True False' "$($deploy.ExitCode) $($deploy.Output.Contains("FAILED step=register the tasks $name still runs")) $($deploy.Output.Contains('Starting NVIDIA driver update'))" "a deploy stops before the driver and DXL when Windows leaves $name as it was and gives no error"
+        $says = "FAILED step=register the tasks Windows gave no error, but $(if ($rebuilt) { "there is no task $name," } else { "$name still runs something else," })"
+        Assert-Equal '1 True False' "$($deploy.ExitCode) $($deploy.Output.Contains($says)) $($deploy.Output.Contains('Starting NVIDIA driver update'))" "it names $($name -replace '(Deploy)-.*', '$1') and stops before the driver and DXL $(if ($rebuilt) { 'on a rebuilt PC, which then has no such task' } else { 'when that task is as it was' })"
     }
 
     # The next deploy has replaced its own copy of src/ by then. The night installs a release from before the lock.

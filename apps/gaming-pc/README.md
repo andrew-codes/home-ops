@@ -1212,7 +1212,9 @@ A deploy runs the scripts from the checkout you start it from, so a merged fix i
    `Update-Gaming-PC`, `Start-DXL`, and `Start-DXL-After-Deploy-<version>`, which only a deploy
    starts.
    A task that already has the right settings is left alone. One that differs is replaced and
-   never removed first, so a registration that fails leaves the earlier task in place.
+   never removed first, so a registration that fails leaves the earlier task in place. Windows
+   can also give no error and still not register a task. So the script reads each one back, and
+   stops here when the task is missing or still runs something else.
 2. It saves the earlier scripts, then makes `developer\tools` hold exactly the scripts of the
    checkout. Each script is renamed into place, so a task that starts meanwhile never reads
    half of one. It keeps `dxl` and `gsync.exe`, which are not from `src/`, and deletes the
@@ -1233,8 +1235,8 @@ What `developer\tools` holds then depends on where it stopped:
 - **Before the second part:** the earlier scripts are as they were, except that
   `update-self.ps1` and `start-dxl.ps1` of
   [an earlier version](#the-first-deploy-over-an-earlier-version) can be gone. Each one goes
-  only when its task runs the new script. Scripts that were missing can have been added, and
-  the tasks can be the new ones.
+  only when its task does not need it any more. Scripts that were missing can have been added,
+  and the tasks can be the new ones.
 - **In the second part:** every earlier script is put back. Scripts that only the checkout has
   can stay. The tasks run the ones they need, and nothing runs the others.
 - **In the third part:** the new scripts and tasks stay.
@@ -1311,22 +1313,22 @@ In an earlier version, `Update-Gaming-PC` runs `update-self.ps1` and `Start-DXL`
 - **Windows starts it later still.** Windows holds a nightly run that the PC missed back for
   about 10 minutes. By then its script is gone, so it ends without doing anything.
 
-When the deploy stops, it says to run it again when that has finished. It also stops when Windows
-leaves one of the two tasks as it was.
+When the deploy stops, it says to run it again when that has finished.
 
-If it stopped because of `update-self.ps1`, or because a task did not change, `Start-DXL` can
-still run the earlier `start-dxl.ps1`. DXL then starts at a sign-in as it did before the deploy,
-without the lock, until you run the deploy again or until the next nightly run of this version.
+If it stopped because of `update-self.ps1`, or because Windows did not register a task,
+`Start-DXL` can still run the earlier `start-dxl.ps1`. DXL then starts at a sign-in as it did
+before the deploy, without the lock, until you run the deploy again or until the next nightly run
+of this version.
 
 `Update-Gaming-PC` can still run `update-self.ps1` too, and midnight then starts that as before.
 If you start `nightly-update.ps1` by hand while that is so, it stops before it changes anything,
 because the two could run at the same time. Run the deploy again instead.
 
 A nightly run of this version deletes each of the two scripts once Windows says that its task no
-longer needs it, because the task runs the new script. If Windows does not answer, the script
-stays. The nightly run also looks for a start of either one, and skips that night if one runs.
-If `Start-DXL` still has the earlier script, the nightly run then finishes that change, before
-it downloads the release:
+longer needs it: the task runs the new script, or there is no such task. If Windows does not
+answer, the script stays. The nightly run also looks for a start of either one, and skips that
+night if one runs. If `Start-DXL` still has the earlier script, the nightly run then finishes
+that change, before it downloads the release:
 
 1. It makes the action of `Start-DXL` that runs `start-dxl.ps1` run `launch-dxl.ps1`, and leaves
    everything else in that task as it is, also another action that only names `start-dxl.ps1`.
