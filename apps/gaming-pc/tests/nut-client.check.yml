@@ -191,7 +191,8 @@
           ansible.windows.win_copy:
             src: "{{ gaming_pc_src }}/{{ item }}"
             dest: "{{ check_dir.path }}\\{{ item }}"
-          loop: [logging.ps1, winget.ps1, nut-client.ps1, configure-nut-client.ps1]
+          loop:
+            [logging.ps1, winget.ps1, nut-client.ps1, configure-nut-client.ps1]
           become: yes
           become_method: runas
           vars:
