@@ -72,7 +72,9 @@ check the host name the same way `deploy` does.
    `deploy` reloads the bridge as DHCP.
 2. **Save the node in 1Password** (vault `home-ops`), item `pve-node-2`: `hostname` (the host name
    given in the installer), `host` (the address the deploy connects to) and `password` (the root
-   password). None of them is written in this repository.
+   password). None of them is written in this repository. Then save the node's SSH host key with
+   `scripts/bin/save-host-key pve-node-2`, which asks you to compare it on the node's own screen. Every
+   target signs in only to the node that holds [the saved key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes).
 3. **Reserve the node's address on the router** before the first deploy, so the lease the node gets at the
    reload is the address in its item. First save the router's certificate fingerprint in 1Password, item
    `unifi`, field `tls-fingerprint`, copied from the controller's own certificate page (see
@@ -144,12 +146,12 @@ the same checks before it writes anything. Both are the captain's: never from an
 deployed, to the PBS VM with its password, and read 1Password with `OP_VAULT=home-ops`.
 
 **Host keys, saved first.** Every connection of the check is made under strict host key checking against a key
-you verified yourself, never one read from the network during the run. At the console of each of the three
-machines (`pve-next`, the new node and the PBS VM) run `cat /etc/ssh/ssh_host_ed25519_key.pub` and save the one
-line in 1Password, item `pve-next`, `pve-node-2` (or the `PVE_NODE` item) and `pbs`, field `ssh-host-key`. A run
-refuses an empty or malformed field before any login. A machine that was rebuilt has a new key, so the
-connection is refused until you verify the new key at its console and save it: there is no certificate
-authority and nothing to accept on first use. The router's certificate is trusted the same way: save its SHA-256
+you verified yourself, never one read from the network during the run. Run `scripts/bin/save-host-key` for each of
+the three machines (`pve-next`, `pve-node-2` and `pbs`) and compare the key it shows with the one at the machine's
+console. It saves the key in that machine's 1Password item, field `ssh-host-key`. A run refuses an empty or
+malformed field before any login. A machine that was rebuilt has a new key, so every deploy refuses it until you
+compare the new key and save it [the same way](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes): there is no certificate authority and nothing to accept on
+first use. The router's certificate is trusted the same way: save its SHA-256
 fingerprint from the controller's own certificate page in 1Password, item `unifi`, field `tls-fingerprint`. The
 reservation commands use only that value, refuse an empty or malformed one, and refuse a `UNIFI_TLS_FINGERPRINT`
 that differs from it; a fingerprint read from the network by the tool itself is never a source.
@@ -331,11 +333,10 @@ until it is undone, so its `/etc/pve` is read-only, and its running guests keep 
 If the new node cannot start any more, `pvecm qdevice remove` refuses, because it needs both nodes. On `pve-next`,
 do step 3 first and step 1 after it.
 
-To put another machine in its place at the same address, first run `ssh-keygen -R <host>` on the computer that
-deploys, with the `host` of the node's 1Password item. The first deploy logs in with a password, which `ssh`
-refuses while the old node's host key is saved there. On the router, remove the old node's client and its
+To put another machine in its place at the same address, start on the router: remove the old node's client and its
 reservation, because the reservation command refuses while they hold the address. Then set the machine up as in
-[Adding another node](#adding-another-node), save its `ssh-host-key` and run `cluster-join`.
+[Adding another node](#adding-another-node), which saves its new host key before the first deploy, and run
+`cluster-join`.
 
 ### Cluster and HA
 

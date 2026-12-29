@@ -8,6 +8,7 @@ Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox
 2. **The datastore.** Create the datastore named `main` by hand, on a local disk that the host mounts itself (`/etc/fstab`). The host is a VM on TrueNAS, so the NAS provides the disk underneath and PBS sees a local file system. This app never creates a datastore. If `main` does not exist, the play stops with a message.
 3. **Populate the 1Password items this app reads from**, before the first deploy - see [Configuration](#configuration).
 4. **A key that signs in to the host.** `deploy` signs in with Andrew's key or firstmate's, never the password - see [Deploying](#deploying). On a fresh install, add Andrew's public key at the VM's console or with `ssh-copy-id`.
+5. **The host's SSH host key.** `scripts/bin/save-host-key pbs` shows it, asks you to compare it at the VM's console and saves it as `pbs/ssh-host-key`. Every target here signs in only to the machine that holds [the saved key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes).
 
 **Hostname assumption.** This app sets the hostname to `pbs`. Confirm before running that `pbs` does not collide with anything already on the network.
 
@@ -110,8 +111,8 @@ The join lets the root key of `pve-next` in to this VM while it sets the vote up
 While this VM is away, the cluster runs on the votes of its two nodes. To replace the VM with a new one at the same address:
 
 1. Run `pvecm qdevice remove` on `pve-next`. Both nodes must be running.
-2. Install the new VM with its datastore `main` ([Prerequisites](#prerequisites---not-automated)). On the computer that deploys, run `ssh-keygen -R <address>` with the address in `pbs/ip`, because `ssh` refuses a sign-in while the old VM's host key is saved there, and add Andrew's public key on the new VM (`ssh-copy-id`). Then run [`pbs:deploy`](#deploying). If the old VM ran the [UPS monitor](#nut-ups-monitoring), set `PBS_ENABLE_NUT=1` for it: without it the new VM has none.
-3. Save what is new about the VM in the `pbs` 1Password item, read at its console: the line of `cat /etc/ssh/ssh_host_ed25519_key.pub` in `ssh-host-key`, and the fingerprint of `proxmox-backup-manager cert info` in `fingerprint`.
+2. Install the new VM with its datastore `main` ([Prerequisites](#prerequisites---not-automated)). Run `scripts/bin/save-host-key pbs` and compare the key it shows at the VM's console, because `deploy` refuses the new VM while [the old key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) is saved. On the computer that deploys, run `ssh-keygen -R <address>` with the address in `pbs/ip`, because `ssh-copy-id` refuses it for the same reason, and add Andrew's public key on the new VM (`ssh-copy-id`). Then run [`pbs:deploy`](#deploying). If the old VM ran the [UPS monitor](#nut-ups-monitoring), set `PBS_ENABLE_NUT=1` for it: without it the new VM has none.
+3. Save the fingerprint of `proxmox-backup-manager cert info`, read at its console, in the `fingerprint` field of the `pbs` 1Password item.
 4. Run [`pve:deploy`](../../apps/pve/README.md#deploying), which gives the new fingerprint to the storage `pbs-nas`. On `pve-next`, `pvesm status --storage pbs-nas` must then say `active`: the join stops while the nodes cannot use that storage.
 5. Run `pbs:deploy-qdevice`, then [`pve:cluster-join`](../../apps/pve/README.md#joining-the-cluster), which sets the vote up on the new VM.
 

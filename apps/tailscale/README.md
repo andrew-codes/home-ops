@@ -22,6 +22,10 @@ Terraform signs in with the `pve-next/host` and `pve-next/password` fields.
 The join hands the key to `tailscale up` on its standard input. The task enables pipelining, a transport setting, and uses `no_log`, which keeps its task output out of Ansible's log. Never deploy with `ANSIBLE_KEEP_REMOTE_FILES` on. Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. If the join fails,
 provision stops with Tailscale's reason.
 
+Provision signs in to the Proxmox host in `proxmox/ip`, so it stops before it makes anything until that host's
+[SSH host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) is saved: `scripts/bin/save-host-key proxmox`. It reads the new container's own host key
+through the Proxmox node and saves it, so `deploy` and `update` sign in to that container and nothing else.
+
 The new container accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before Terraform runs, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)). The keys are set when the container is created; a key added later reaches the live exit node only by adding it to `/root/.ssh/authorized_keys` in place.
 
 A freshly provisioned exit node resolves DNS through both Pi-holes: the `nameserver` variable in `src/provision/provision.tf`

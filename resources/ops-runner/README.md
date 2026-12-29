@@ -98,7 +98,8 @@ administered by an AI agent: no agent key, agent forwarding, shared mount or CI 
 2. In a reviewed change, turn on `runnerEnabled` and set `ops_runner_home_id` in
    [`src/deployment/vars/main.yml`](src/deployment/vars/main.yml) to the id the approving app reports
    for this home. It is `unpaired` until then. Production use needs its own approval.
-3. Fill in the `ops-runner` fields in 1Password, then run `yarn nx run ops-runner:provision` and
+3. Fill in the `ops-runner` fields in 1Password, then run `yarn nx run ops-runner:provision`, save the VM's
+   [host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) with `scripts/bin/save-host-key ops-runner`, comparing it at the VM's console, and run
    `yarn nx run ops-runner:deploy`.
 4. On the runner, its administrator creates `/etc/ops-runner/op-token` (owner root, mode 0600) with a
    read-only service account for the `home-ops` vault. Then set `ops_runner_serving` and deploy again.

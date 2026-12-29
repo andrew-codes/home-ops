@@ -66,7 +66,7 @@ so that Infinitary can be quit before the long part. In order, it:
    host key can be read. A run that finds a field missing from an item, or another host key than the saved one,
    names the field and leaves the item as it is. Pi-hole 2's host key is the exception: it is in
    `pihole2/ssh-host-key`. The command never replaces a saved `firstmate-vm/ssh-host-key`: after a rebuild of
-   firstmate, delete that field and run the command again;
+   firstmate, run [`save-host-key firstmate-vm`](save-host-key) first;
 2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
    terminal and no forwarding. The key in `k8s-main-storage-firstmate-ssh` also carries a `command=`: it is
    for a `storage-check` account on `k8s-main` that the command makes, and runs one installed
@@ -109,6 +109,39 @@ rebuilt gets it back from a rerun of the command, except Windows CI while it has
 To replace a key on purpose, delete its item and rerun: this gives firstmate a new login key there, and it
 cannot sign in to that machine until a run has installed the new one, so do it only when the rerun can reach
 the machine. To take a machine away, follow the revocation steps below, not this one.
+
+### After a machine's host key changes
+
+A rebuild gives a machine a new SSH host key. Deploys and the reviewed jobs then refuse the machine until
+its new key is saved. [`machines.json`](../../packages/ssh-public-keys/machines.json) says where each
+machine's key is kept. Andrew saves the new one, in Terminal on the MacBook Pro:
+
+```sh
+scripts/bin/save-host-key <machine>
+```
+
+It prints the old and the new fingerprint, and changes nothing when the saved key is already right. How it
+learns the new key depends on the machine:
+
+| Machine                                                                          | Where the new key is read                                                                                               |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `k8s-main`, `windows-dev`, `firstmate-vm`, `tailscale`, `pihole`                 | Through the Proxmox node that holds the guest. `provision` runs the command itself, for `windows-dev` `finish-install`. |
+| `pihole2`                                                                        | From the container's files on the NAS. `provision` runs the command itself.                                             |
+| `pve-next`, `pve-node-2`, `pbs`, `truenas`, `gaming-pc`, `proxmox`, `ops-runner` | From the machine's address. The command asks for a `yes` once both keys are compared on its own screen.                 |
+
+The CI cluster and Windows CI record their key in their own `provision`, and the Mac mini keeps its own record
+([apps/mac-mini](../../apps/mac-mini/README.md)).
+
+Deploys read the machine's own field, such as `pbs/ssh-host-key`. The reviewed jobs read the copy in its
+SSH Key item, which 1Password's CLI cannot edit. So a changed key leaves that machine's jobs refused, and the
+command says so. Replace the item to bring them back:
+
+- `<machine>-firstmate-ssh`: delete the item, then run `set-up-firstmate-keys` again. It takes the saved new
+  host key and gives firstmate a new login key there. `proxmox-firstmate-ssh` serves both nodes, so both
+  have to answer.
+- `pihole-phone-ssh`: its own setup makes it, and stops at one that is already there. The
+  [Pi-hole README](../../apps/pihole/README.md#run-the-setup-again) says how it is removed, which needs its own
+  approval, and how the setup runs again.
 
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host
 key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`,

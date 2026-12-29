@@ -34,16 +34,16 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 4. `OP_VAULT=home-ops yarn nx run firstmate-vm:deploy` sets up the guest. Drain active work and plan a safe window before running it again.
 5. `OP_VAULT=home-ops yarn nx run firstmate-vm:verify` prints PASS or FAIL per check.
 
-| Target                            | What it does                                                                                                                                                         | Changes something |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| `plan`                            | `terraform init` and `terraform plan` only.                                                                                                                          | No                |
-| `provision`                       | Terraform plan, then prepares the host, applies that plan and waits for the guest agent and SSH.                                                                     | Yes               |
-| `deploy`                          | Ansible over SSH as the admin user. Applies devtools and `kernel-limits` too; pass `--devtools=false` to skip it for one run.                                        | Yes               |
-| `resize-disk`                     | [Grows the disk](#growing-the-disk) of the VM that exists to the declared size, without a restart. Run once after that size changed; `provision` never does it.      | Yes               |
-| `kernel-limits`                   | Raises the guest's [inotify limit](#inotify-limit-for-container-tests) and nothing else. Restarts nothing, so it needs no safe window.                               | Yes               |
-| `infinitary-computers`            | Installs the [sender](#infinitary-computers-in-grafana) behind the computers dashboard and nothing else. Restarts nothing, so it needs no safe window.               | Yes               |
-| `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`.                                   | Probe file only   |
-| `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python, Terraform and alert rule tests (the last need Docker). No host contact. | Local only        |
+| Target                            | What it does                                                                                                                                                                                            | Changes something |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `plan`                            | `terraform init` and `terraform plan` only.                                                                                                                                                             | No                |
+| `provision`                       | Terraform plan, then prepares the host, applies that plan, waits for the guest agent and SSH, and saves a new guest's [host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes). | Yes               |
+| `deploy`                          | Ansible over SSH as the admin user. Applies devtools and `kernel-limits` too; pass `--devtools=false` to skip it for one run.                                                                           | Yes               |
+| `resize-disk`                     | [Grows the disk](#growing-the-disk) of the VM that exists to the declared size, without a restart. Run once after that size changed; `provision` never does it.                                         | Yes               |
+| `kernel-limits`                   | Raises the guest's [inotify limit](#inotify-limit-for-container-tests) and nothing else. Restarts nothing, so it needs no safe window.                                                                  | Yes               |
+| `infinitary-computers`            | Installs the [sender](#infinitary-computers-in-grafana) behind the computers dashboard and nothing else. Restarts nothing, so it needs no safe window.                                                  | Yes               |
+| `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`.                                                                      | Probe file only   |
+| `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python, Terraform and alert rule tests (the last need Docker). No host contact.                                    | Local only        |
 
 `test` runs the Python tests several at a time with [`tests/run_in_parallel.py`](tests/run_in_parallel.py),
 one per processor it may use unless `FIRSTMATE_VM_TEST_JOBS` sets how many. Most of them run a whole
@@ -1243,7 +1243,8 @@ item for the system disk only when the filesystem is smaller than that. `provisi
   [cloud-init template](src/provision/templates/cloud-init-user.yaml.j2):** cloud-init repeats its first-boot steps at
   the next **Reboot** in Proxmox. It locks the admin password, which the desktop and RDP need, and makes new SSH host
   keys. Any change of the template counts, even with the same keys and username, once `provision` has written the file
-  to the host. Your SSH key still works: run `yarn nx run firstmate-vm:deploy` **after** the Reboot to unlock the password.
+  to the host. Your SSH key still works. **After** the Reboot, run `scripts/bin/save-host-key firstmate-vm`, which reads
+  the [new host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) through the Proxmox node, then `yarn nx run firstmate-vm:deploy` to unlock the password.
   A `deploy` before the Reboot does not help, because the Reboot locks the password again.
 - **Rebuild:** `prevent_destroy` stops a plan that would destroy or replace the VM. Remove it by hand
   in `provision.tf`, deliberately, and restore it afterwards.

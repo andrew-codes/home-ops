@@ -144,6 +144,13 @@ this is the order to do them in.
    public key already filled in. Paste that block into an **Administrator
    PowerShell** on the gaming PC (the block is also in the README under
    [On the Windows machine](../README.md#on-the-windows-machine-once-from-an-administrator-powershell)).
+   A new Windows install has a new SSH host key, so save it on the Mac and compare it on the gaming PC's
+   screen when the command asks:
+
+   ```bash
+   scripts/bin/save-host-key gaming-pc
+   ```
+
    Re-run `pre-deploy`; it must exit 0.
 
 4. **Change one Windows Security setting by hand before you deploy.** The steps

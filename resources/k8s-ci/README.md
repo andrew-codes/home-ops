@@ -38,8 +38,8 @@ cluster until that check changes. This VM can make it stop even though it runs o
 Proxmox root password, so they stop at an unknown SSH host key or certificate. Set this up once on
 the MacBook Pro.
 
-**SSH host keys of the two Proxmox nodes.** The logins use `~/.ssh/known_hosts`. `pve:deploy` adds
-keys there without a check, so compare each one:
+**SSH host keys of the two Proxmox nodes.** The logins use `~/.ssh/known_hosts`, which no deploy fills.
+Compare each key:
 
 1. In the node's shell in the Proxmox web UI, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 2. On the MacBook Pro, run `ssh-keygen -l -F <host>`, with `<host>` as the `pve-node-2/host` field
@@ -104,7 +104,9 @@ from the machines the CI network's policies name (apps/unifi README). Do
 it.
 
 `deploy` waits up to six minutes for the machine to answer over SSH before its first step, and stops
-with a plain message if it does not. When the connection drops during the play, `deploy` runs the play
+with a plain message if it does not. When the machine answers with another host key than the trusted
+one, `deploy` stops at once, names the key it saw and sends nothing. After a rebuild, run `provision`,
+which records the new key. When the connection drops during the play, `deploy` runs the play
 again, up to three tries in all, closing the lost connection first. A step that ran and failed is not
 run again. Every step of the play is safe to run twice; the k3s step restarts k3s again only when its
 start record is missing.

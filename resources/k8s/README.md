@@ -28,7 +28,7 @@ The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERV
    `qemu-guest-agent`), and builds the template from the Ubuntu cloud image if the template ID does not exist yet. A
    template ID another node of the cluster holds is refused, since a clone needs its template on the VM's node.
 2. Terraform (`src/provision/provision.tf`): clones the template into the VM.
-3. `src/provision/provision.yml`: waits for SSH.
+3. `src/provision/provision.yml`: waits for SSH. Then the VM's [host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) is read through its node and saved, so step 4 signs in to a VM it just made.
 
 For the node that takes the VM after the move (pve-node-2), `yarn nx run resource-k8s:snippet-node` writes the same
 `k8s-main-user.yaml` on that node (`src/provision/snippet-node.yml`, the same tasks as step 1 through
