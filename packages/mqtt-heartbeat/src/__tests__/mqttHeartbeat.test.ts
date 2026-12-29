@@ -12,7 +12,7 @@ import { reducer, saga } from "../redux"
 import createMqttHeartbeat from "../mqttHeartbeat"
 
 describe("mqttHeartbeat", () => {
-  let dispatch = jest.fn()
+  const dispatch = jest.fn()
   const sagaRun = jest.fn()
   let sagaMiddleware
   const enhancer = jest.fn()

@@ -48,7 +48,7 @@ new lines`,
 
       expect(sh.exec).toHaveBeenCalledTimes(1)
       expect(sh.exec).toHaveBeenCalledWith(
-        expect.stringMatching(/ --ext-str 'TEST_1=test \"value\"'/),
+        expect.stringMatching(/ --ext-str 'TEST_1=test "value"'/),
         { silent: true },
       )
       expect(sh.exec).toHaveBeenCalledWith(
