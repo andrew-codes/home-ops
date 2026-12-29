@@ -39,14 +39,18 @@ function Get-ScriptAction($Actions, [string]$Script) {
     $Actions | Where-Object { $_.Execute -eq 'pwsh.exe' -and $_.Arguments -eq "-NoProfile -ExecutionPolicy Bypass -File `"$Script`"" }
 }
 
-# Gives the task while one of its actions still runs its script of an earlier version. An action that only names that script
-# counts too while none runs the script of this version, because it can then be the one that does the task's work.
+# Gives the task while it still needs its script of an earlier version: while an action names that script and none runs the
+# script of this version, because that action can then be the one that does the task's work. Start-DXL also needs it while
+# an action runs it beside the new script, until the night has changed that action. Update-Gaming-PC does not: Windows runs
+# its actions one after another, so the earlier one would update without the lock after each night, and without its script
+# it ends at once.
 function Get-EarlierTask([string]$Tools, [string]$Name) {
     $task = Get-TaskIfRegistered $Name
     $earlier = Join-Path $Tools $EarlierScripts[$Name]
     $names = "$($task.Actions.Arguments)".Contains($earlier, 'OrdinalIgnoreCase')
     $changed = Get-ScriptAction $task.Actions (Join-Path $Tools $CurrentScripts[$Name])
-    if ((Get-ScriptAction $task.Actions $earlier) -or ($names -and -not $changed)) { $task }
+    $beside = $Name -eq 'Start-DXL' -and (Get-ScriptAction $task.Actions $earlier)
+    if ($beside -or ($names -and -not $changed)) { $task }
 }
 
 # Holding the lock is not enough while one of them runs, so whoever holds it looks for them before a change.

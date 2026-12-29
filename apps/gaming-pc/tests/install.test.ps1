@@ -412,22 +412,50 @@ try {
     }
     Assert-Equal '1 14 ' "$($deploy.ExitCode) $($cases.Count) $($wrong -join '; ')" 'the night changes only the script that starts DXL in Start-DXL, before it touches DXL. When the old script runs or the change fails, it stops there and the next night does it. A sign-in after the change waits for the night'
 
-    # What a night cannot change by itself: an action that runs the old script in another form, and the old updater as one
-    # more action of the task that this night belongs to.
-    foreach ($case in @('Start-DXL', 'start-dxl.ps1', 'Run the deploy, which sets the task again'), @('Update-Gaming-PC', 'update-self.ps1', 'Run the deploy again')) {
-        $name, $script, $says = $case
-        $pc = Copy-Pc $stopped "own-$name"
-        $path = Join-Path $pc 'tools' $script
-        Copy-Item -LiteralPath (Join-Path $before $script) -Destination $path
+    # What a night cannot change by itself: an action that runs the old script in another form.
+    $pc = Copy-Pc $stopped 'own-form'
+    $path = Join-Path $pc 'tools' 'start-dxl.ps1'
+    $file = Join-Path $pc 'tasks.json'
+    $own = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+    $own['Start-DXL'].Actions[0].Arguments = "-NoProfile -Command & '$path'"
+    $own | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file
+    $own = Get-Content -LiteralPath $file -Raw
+    $night = Invoke-Job $pc 'Update-Gaming-PC'
+    $said = "$([regex]::Match($night.Output, 'Checking for updates|Starting NVIDIA|Checking for DXL'))$(if (-not $night.Output.Contains('Run the deploy, which sets the task again')) { 'it does not say what to do' })"
+    Assert-Equal '1 True True ' "$($night.ExitCode) $($own -eq (Get-Content -LiteralPath $file -Raw)) $(Test-Path -LiteralPath $path) $said" 'a night that cannot tell what to change in Start-DXL leaves that task and its script as they are, says what to do and stops before the release, the driver and DXL'
+
+    # Someone added the old updater to the nightly task, after the new one. Windows runs a task's actions one after another,
+    # however each of them ends, so this runs both.
+    $nights = @(
+        @{ Name = 'goes on to its end'; Expected = 'True False' }
+        @{ Name = 'cannot read Task Scheduler'; Options = @('-Also', '"tasks unreadable"'); Expected = 'False False' }
+        @{ Name = 'is ended while it waits for the lock'; Waits = $true; Expected = 'False False' }
+        # The control: this task needs its script, so the updater does run.
+        @{ Name = 'is started by hand while the task runs only the old updater'; ByHand = $true; Expected = 'True True' }
+    )
+    foreach ($night in $nights) {
+        $pc = Copy-Pc $stopped "both-$($nights.IndexOf($night))"
+        $tools = Join-Path $pc 'tools'
+        Copy-Item -LiteralPath (Join-Path $before 'update-self.ps1') -Destination $tools
         $file = Join-Path $pc 'tasks.json'
         $own = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
-        if ($name -eq 'Start-DXL') { $own[$name].Actions[0].Arguments = "-NoProfile -Command & '$path'" }
-        else { $own[$name].Actions += @{ Execute = 'pwsh.exe'; Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$path`""; WorkingDirectory = Join-Path $pc 'tools' } }
+        $actions = @($own['Update-Gaming-PC'].Actions[0], $own['Update-Gaming-PC'].Actions[0].Clone())
+        $actions[1].Arguments = $actions[1].Arguments.Replace('nightly-update.ps1', 'update-self.ps1')
+        $own['Update-Gaming-PC'].Actions = @(if ($night.ByHand) { $actions[1] } else { $actions })
         $own | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file
-        $own = Get-Content -LiteralPath $file -Raw
-        $night = Invoke-Job $pc 'Update-Gaming-PC'
-        $said = "$([regex]::Match($night.Output, 'Checking for updates|Starting NVIDIA|Checking for DXL'))$(if (-not $night.Output.Contains($says)) { 'it does not say what to do' })"
-        Assert-Equal '1 True True ' "$($night.ExitCode) $($own -eq (Get-Content -LiteralPath $file -Raw)) $(Test-Path -LiteralPath $path) $said" "a night that finds $script still run by $name leaves that task and script as they are, says what to do and stops before the release, the driver and DXL"
+        $lock = if ($night.Waits) { [IO.File]::Open((Join-Path $tools 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        try {
+            $runs = foreach ($action in $actions) {
+                $job = Get-Job $pc 'Update-Gaming-PC'
+                $job[4] = Get-TaskScript @{ Actions = @($action) }
+                $output = Join-Path $pc "$(Split-Path -Leaf $job[4]).txt"
+                $run = Start-Process $pwsh -PassThru -RedirectStandardOutput $output -RedirectStandardError "$output.err" -ArgumentList ($job + @($night.Options | Where-Object { $_ }))
+                while (-not $run.WaitForExit(20)) { if ($night.Waits -and (Select-String -LiteralPath $output -SimpleMatch 'Waiting up to 720 minutes' -Quiet)) { $run.Kill() } }
+                @{ ExitCode = $run.ExitCode; Output = Get-Content -LiteralPath $output -Raw }
+            }
+        }
+        finally { if ($lock) { $lock.Dispose() } }
+        Assert-Equal "2 $($night.Expected)" "$($runs.Count) $($runs[0].ExitCode -eq 0) $("$($runs[1].Output)".Contains('update-self.ps1 of the latest-release runs'))" "when the night $($night.Name), the task's old updater after it $(if ($night.Expected -like '*True') { 'runs' } else { 'finds no script' })"
     }
 
     # The next deploy has replaced its own copy of src/ by then. The night installs a release from before the lock.

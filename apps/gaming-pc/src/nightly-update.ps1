@@ -8,6 +8,17 @@
 . (Join-Path $PSScriptRoot 'logging.ps1')
 . (Join-Path $PSScriptRoot 'update-lock.ps1')
 
+# Windows runs the next action of this task however this one ends, also when someone ends it while it waits for the lock. So
+# before anything else, the updater of an earlier version loses its script, because it takes no lock. That needs no lock
+# itself: nothing of this version runs that script. It stays only when Windows says that the task still runs that updater
+# and not this script, which someone then started by hand.
+$updater = Join-Path $PSScriptRoot $EarlierScripts['Update-Gaming-PC']
+$needed = try { Get-EarlierTask $PSScriptRoot 'Update-Gaming-PC' } catch { }
+if (-not $needed -and (Test-Path -LiteralPath $updater)) {
+    Write-Log "Deleting $updater, which takes no lock, so that this task cannot run it next"
+    Remove-Item -LiteralPath $updater -Force -ErrorAction Ignore
+}
+
 # Far longer than a deploy waits: this is the only start of the night, and a deploy that installs a driver can be slow.
 try {
     $lock = Enter-UpdateLock $PSScriptRoot -WaitMinutes 720
