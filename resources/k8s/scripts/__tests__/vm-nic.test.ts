@@ -18,11 +18,9 @@ const api = () => {
   const all: Record<string, string> = {
     "k8s/ip": "10.2.0.144",
     "unifi/ip": "10.0.0.1",
-    "proxmox/host/pve": "pve.local",
     "pve-next/host": "pve-next.local",
+    "pve-next/password": "pw",
     "pve-node-2/host": "pve-node-2.local",
-    "proxmox/username": "root@pam",
-    "proxmox/password": "pw",
     "proxmox/ssh-key/public": KEY,
     // A bad line in a key field: the NIC-only workflow does not install keys.
     "dev/ssh-key/public": "not a key",

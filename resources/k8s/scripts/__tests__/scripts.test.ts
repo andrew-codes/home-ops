@@ -56,11 +56,9 @@ const values: Record<string, string> = {
   "truenas/ip": "10.5.90.74",
   "k8s/pod-network-cidr": "10.244.0.0/16",
   "unifi/ip": "10.0.0.1",
-  "proxmox/host/pve": "pve.local",
   "pve-next/host": "pve-next.local",
+  "pve-next/password": "pw",
   "pve-node-2/host": "pve-node-2.local",
-  "proxmox/username": "root@pam",
-  "proxmox/password": "pw",
   "proxmox/ssh-key/public": PROXMOX_KEY,
   "dev/ssh-key/public": `${DEV_KEY}\r\n${DEV_KEY_2}\n`,
   "proxmox/nameserver": "10.0.0.2",
@@ -151,7 +149,7 @@ describe("k8s scripts read configuration values as strings", () => {
     expect((terraform.applyPlan as jest.Mock).mock.calls[0][1]).toEqual({
       ip: "10.2.0.144/8",
       gateway: "10.0.0.1",
-      pmApiUrl: "https://pve.local/api2/json",
+      pmApiUrl: "https://pve-next.local:8006/api2/json",
       pmUsername: "root@pam",
       pmPassword: "pw",
       hostname: "k8s-main",
@@ -324,6 +322,7 @@ describe("k8s scripts fail fast on a missing configuration value", () => {
     ["provision", provision, "proxmox/nameserver"],
     ["provision", provision, "dev/ssh-key/public"],
     ["provision", provision, "unifi/ip"],
+    ["provision", provision, "pve-next/password"],
   ])("%s names %s when it is empty", async (_name, script, key) => {
     for (const missing of ["", undefined]) {
       await expect(

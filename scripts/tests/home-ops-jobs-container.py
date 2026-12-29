@@ -86,8 +86,7 @@ def items():
             "mac-mini-firstmate-ssh": {"host-key": mac_public, "public key": mac_public, "private key": mac_private},
             "firstmate-vm": {"public": public, "ip": "192.0.2.5"},
             # What vm-plan reads.
-            "proxmox-host": {"pve": "192.0.2.41"},
-            "proxmox": {"username": "root@pam", "password": "Lantern-orchard-88", "nameserver": "192.0.2.1"},
+            "proxmox": {"nameserver": "192.0.2.1"},
             "proxmox-ssh-key": {"public": public},
             "dev-ssh-key": {"public": public},
             "terraform-state": {"bucket": "stand-in-states", "s3-url": "https://s3.us-west-004.backblazeb2.com",
@@ -99,7 +98,7 @@ def items():
     # What the set-up command saves, and the addresses and names each machine's check reads beside it. One key
     # pair stands for all of them; the Mac mini keeps the pair its deploy jobs sign in with.
     found = vaults["home-ops"]
-    for title, fields in (("pve-next", {"host": "192.0.2.41"}), ("windows-dev", {"ip": "192.0.2.61", "username": "dev"}),
+    for title, fields in (("pve-next", {"host": "192.0.2.41", "password": "Lantern-orchard-88"}), ("windows-dev", {"ip": "192.0.2.61", "username": "dev"}),
                           ("tailscale", {"ip": "192.0.2.63"}), ("truenas", {"username": "truenas-admin"}),
                           ("pihole2", {"ip": "192.0.2.64"}), ("gaming-pc", {"ip": "192.0.2.65", "username": "gamer"}),
                           ("pbs", {})):

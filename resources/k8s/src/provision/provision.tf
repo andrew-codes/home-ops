@@ -22,18 +22,13 @@ terraform {
 }
 
 provider "proxmox" {
-  pm_api_url      = var.pmApiUrl
-  pm_user         = var.pmUsername
-  pm_password     = var.pmPassword
-  pm_tls_insecure = var.pmTlsInsecure
+  pm_api_url  = var.pmApiUrl
+  pm_user     = var.pmUsername
+  pm_password = var.pmPassword
+  # The login sends the administrator password, so no run may skip the certificate. The computer
+  # must trust it: README.md, "The Proxmox certificate".
+  pm_tls_insecure = false
   pm_log_enable   = false
-}
-
-# False for the job that checks from a phone (scripts/vm-plan-no-change.ts), which trusts the
-# nodes' certificates first. The other runs do not check the certificate.
-variable "pmTlsInsecure" {
-  type    = bool
-  default = true
 }
 
 variable "vmId" {
@@ -47,8 +42,8 @@ variable "vmId" {
 variable "pmApiUrl" {
   type = string
   validation {
-    condition     = length(var.pmApiUrl) > 0
-    error_message = "Proxmox API URL is required."
+    condition     = startswith(var.pmApiUrl, "https://")
+    error_message = "The Proxmox API URL must start with https://. Over http the password would go to a server nobody checked."
   }
 }
 

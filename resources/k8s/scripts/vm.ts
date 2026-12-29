@@ -22,9 +22,8 @@ const terraformSettings = async (
 ) => {
   const ip = await requireConfig(configurationApi, "k8s/ip")
   const gateway = await requireConfig(configurationApi, "unifi/ip")
-  const pveHost = await requireConfig(configurationApi, "proxmox/host/pve")
-  const pmUsername = await requireConfig(configurationApi, "proxmox/username")
-  const pmPassword = await requireConfig(configurationApi, "proxmox/password")
+  const pveNextHost = await requireConfig(configurationApi, "pve-next/host")
+  const pmPassword = await requireConfig(configurationApi, "pve-next/password")
   const proxmoxSshKey = await requireConfig(
     configurationApi,
     "proxmox/ssh-key/public",
@@ -43,13 +42,16 @@ const terraformSettings = async (
   const nameserver = await requireConfig(configurationApi, "proxmox/nameserver")
   return {
     ip,
+    pveNextHost,
     sshPublicKeys,
     sourceTemplateId: vmTemplateId,
     terraformVars: {
       ip: `${ip}/8`,
       gateway,
-      pmApiUrl: `https://${pveHost}/api2/json`,
-      pmUsername,
+      // Any node's API plans for the whole cluster. pve-next's is the one whose certificate the
+      // computers that run this trust (README.md, "The Proxmox certificate").
+      pmApiUrl: `https://${pveNextHost}:8006/api2/json`,
+      pmUsername: "root@pam",
       pmPassword,
       hostname: nodeHostname,
       sshKey,
@@ -67,9 +69,8 @@ const vmSettings = async (
   options: { installKeys?: boolean } = {},
 ) => {
   const settings = await terraformSettings(configurationApi, options)
-  const pveNextHost = await requireConfig(configurationApi, "pve-next/host")
   const vmNodeHost = await requireConfig(configurationApi, `${vmNode}/host`)
-  return { ...settings, pveNextHost, vmNode, vmNodeHost }
+  return { ...settings, vmNode, vmNodeHost }
 }
 
 /** The ID Terraform's state holds for the VM. */
