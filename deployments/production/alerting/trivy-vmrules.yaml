@@ -34,7 +34,6 @@ spec:
                 or (
                   trivy_vulnerability_id{image_repository="homeassistant/home-assistant", vuln_id=~"CVE-2026-135736|CVE-2026-58016|CVE-2026-115490|CVE-2026-116375|CVE-2026-123158"}
                   or trivy_vulnerability_id{image_repository="zwavejs/zwave-js-ui", vuln_id=~"CVE-2026-137199|CVE-2026-90711"}
-                  or trivy_vulnerability_id{image_repository="darthsim/imgproxy", vuln_id=~"CVE-2026-8376|CVE-2026-13221|CVE-2026-42496"}
                 ) and on () (vector(time()) < 1801371600)
               )
             ) > 0
