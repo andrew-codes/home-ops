@@ -1029,6 +1029,7 @@ export {
   checkHostKeys,
   HostKeyRefused,
   machines,
+  ownConnection,
   parseHostKey,
   savedHost,
   savedHosts,

@@ -198,6 +198,12 @@ const hostKeyPin = (file: string): string[] => [
   "HostKeyAlgorithms=-*-cert-*",
 ]
 
+/**
+ * The ssh options that open a new connection. Over one that another run left open, ssh would check
+ * no host key.
+ */
+const ownConnection = ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
+
 const run = (
   command: string,
   args: string[],
@@ -242,6 +248,7 @@ const askHostKey = async (
     sshCommand,
     [
       ...trust,
+      ...ownConnection,
       ...[
         "PreferredAuthentications=none",
         "PubkeyAuthentication=no",
@@ -249,8 +256,6 @@ const askHostKey = async (
         "KbdInteractiveAuthentication=no",
         // With an agent named, ssh would still ask it for its keys.
         "IdentityAgent=none",
-        "ControlMaster=no",
-        "ControlPath=none",
         "ForwardAgent=no",
         "BatchMode=yes",
         `ConnectTimeout=${connectTimeoutSeconds}`,
@@ -369,8 +374,14 @@ const knownHostsOf = (hosts: ReadonlyArray<MachineHost>): string => {
 }
 
 type HostKeyPin = {
-  /** ssh options that must lead every other option of a sign-in to one of the hosts. */
+  /**
+   * ssh options that must lead every other option of a sign-in to one of the hosts. ssh checks a
+   * host key only when it opens a connection, so the caller also has to keep the sign-in off the
+   * shared ones the account's configuration names, as Ansible does with `controlFolder`.
+   */
   sshArgs: string[]
+  /** `sshArgs` for a command that runs ssh itself: it opens a connection of its own. */
+  ownConnectionArgs: string[]
   /** A private folder with a short path, for the sockets of connections this run shares. */
   controlFolder: string
 }
@@ -409,7 +420,11 @@ const withHostKeyPin = async <T>(
     await writeFile(file, knownHosts, { mode: 0o600 })
     const sshArgs = hostKeyPin(file)
     if (!skip) await refuseWrongKeys(hosts, user, sshArgs, route, signal)
-    return await use({ sshArgs, controlFolder: folder })
+    return await use({
+      sshArgs,
+      ownConnectionArgs: [...sshArgs, ...ownConnection],
+      controlFolder: folder,
+    })
   } finally {
     await Promise.all(
       readdirSync(folder)
@@ -450,6 +465,7 @@ export {
   knownHostsOf,
   machines,
   optionFolder,
+  ownConnection,
   parseHostKey,
   refuseWrongKeys,
   run,

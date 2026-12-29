@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -31,8 +32,8 @@ type SshServer = {
   signIns: () => number
   /** Its whole log: a connection that signed in to nothing is there too. */
   log: () => string
-  /** Starts it again under another host key, as a rebuild does. */
-  rebuild: () => Promise<void>
+  /** Starts it again under another host key, as a rebuild does, and of another type when one is named. */
+  rebuild: (type?: "ed25519" | "ecdsa") => Promise<void>
   stop: () => Promise<void>
   start: () => Promise<void>
 }
@@ -50,12 +51,12 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
     encoding: "utf8",
   }).trim()
   let keys = 0
-  const keygen = (): { file: string; publicKey: string } => {
+  const keygen = (type = "ed25519"): { file: string; publicKey: string } => {
     const file = path.join(dir, `key-${++keys}`)
     execFileSync("ssh-keygen", [
       "-q",
       "-t",
-      "ed25519",
+      type,
       "-N",
       "",
       "-C",
@@ -87,12 +88,15 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
   // The account's own known hosts, which no run may read or change.
   const accountKnownHosts = path.join(dir, "account-known-hosts")
   writeFileSync(accountKnownHosts, "")
+  // Empty until a connection is left open, so that no other test shares one.
+  const shared: string[] = []
   const writeConfig = () =>
     writeFileSync(
       config,
       [
         ...blocks,
         "Host *",
+        ...shared,
         `  User ${user}`,
         `  IdentityFile "${operator.file}"`,
         "  IdentityAgent none",
@@ -165,16 +169,71 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
       },
       signIns: () => (readLog().match(/^Accepted /gm) ?? []).length,
       log: readLog,
-      rebuild: async () => {
+      rebuild: async (type) => {
         await stop()
-        hostKey = keygen()
+        hostKey = keygen(type)
         await start()
       },
       stop,
       start,
     }
   }
-  return { dir, bin, user, realSsh, config, accountKnownHosts, serve }
+
+  /**
+   * Leaves a connection to `address` open that took whatever key answered, and has every later ssh
+   * of the account use it, as a computer whose settings share connections does.
+   */
+  const leaveConnectionOpen = (address: string) => {
+    if (shared.length === 0) {
+      mkdirSync(path.join(dir, "shared"))
+      shared.push(`  ControlPath "${path.join(dir, "shared", "%C")}"`)
+      writeConfig()
+    }
+    execFileSync(
+      path.join(bin, "ssh"),
+      [
+        ...["-f", "-N", "-M", "-o", "ControlPersist=yes"],
+        ...["-o", "StrictHostKeyChecking=no"],
+        ...["-o", "UserKnownHostsFile=/dev/null", address],
+      ],
+      { stdio: "ignore" },
+    )
+  }
+
+  /**
+   * Makes the addresses that start with `network` look off to the host key check, and only to it: it
+   * is the one ssh call that offers no credential.
+   */
+  const silentAtTheCheck = (network: string) => {
+    const ssh = path.join(bin, "ssh")
+    writeFileSync(
+      ssh,
+      readFileSync(ssh, "utf8").replace(
+        "exec",
+        `case "$*" in *PreferredAuthentications=none*${network}*) echo "Connection timed out" >&2; exit 255 ;; esac\nexec`,
+      ),
+    )
+  }
+
+  const closeConnections = () => {
+    const folder = path.join(dir, "shared")
+    if (!existsSync(folder)) return
+    readdirSync(folder).forEach((name) =>
+      spawnSync(realSsh, ["-S", path.join(folder, name), "-O", "exit", "x"]),
+    )
+  }
+  return {
+    dir,
+    bin,
+    user,
+    realSsh,
+    config,
+    accountKnownHosts,
+    serve,
+    leaveConnectionOpen,
+    closeConnections,
+    silentAtTheCheck,
+  }
 }
 
 type SshServers = Awaited<ReturnType<typeof sshServers>>
@@ -189,12 +248,14 @@ const withSshServers = async (
   const dir = mkdtempSync(path.join(tmpdir(), "servers-"))
   const processes: ChildProcess[] = []
   const savedPath = process.env.PATH
+  let servers: SshServers | undefined
   try {
-    const servers = await sshServers(dir, processes)
+    servers = await sshServers(dir, processes)
     process.env.PATH = `${servers.bin}:${savedPath}`
     await body(servers)
   } finally {
     process.env.PATH = savedPath
+    servers?.closeConnections()
     processes.forEach((child) => child.kill())
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
   }

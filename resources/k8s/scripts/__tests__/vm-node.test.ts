@@ -1,4 +1,8 @@
 import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
+import {
+  sshdAvailable,
+  withSshServers,
+} from "@ha/ssh-public-keys/test-support/ssh-servers"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -63,4 +67,23 @@ describe("where Proxmox runs the k8s-main VM", () => {
       "found 0 (and 1 other guest with that ID)",
     )
   })
+
+  // The node gives the check no answer and another machine answers after it, over a connection the
+  // account already had open, on which ssh would look at no key.
+  ;(sshdAvailable ? it : it.skip)(
+    "asks nobody else over a connection that was left open",
+    () =>
+      withSshServers(async (servers) => {
+        const node = await servers.serve("pve-next", "192.0.2.1")
+        const saved = node.host
+        await node.rebuild()
+        servers.leaveConnectionOpen(saved.address)
+        servers.silentAtTheCheck(saved.address)
+
+        await expect(runningNode(saved, "120144")).rejects.toThrow(
+          "Host key verification failed",
+        )
+      }),
+    30_000,
+  )
 })

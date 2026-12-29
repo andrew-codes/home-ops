@@ -1,4 +1,8 @@
-import { existingHostKeyArgs, jobLogin } from "@ha/ssh-public-keys"
+import {
+  existingHostKeyArgs,
+  jobLogin,
+  ownConnection,
+} from "@ha/ssh-public-keys"
 import { X509Certificate } from "node:crypto"
 import { execFile } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
@@ -25,6 +29,7 @@ const readFromNode = (host: string, knownHostsFile: string): Promise<string> =>
         "-o",
         "ConnectTimeout=20",
         ...existingHostKeyArgs(host, knownHostsFile),
+        ...ownConnection,
         `root@${host}`,
         DOMAIN_AND_CERTIFICATE,
       ],

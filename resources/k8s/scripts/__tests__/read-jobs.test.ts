@@ -360,6 +360,8 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
         "StrictHostKeyChecking=yes",
         `UserKnownHostsFile=${knownHosts}`,
         "GlobalKnownHostsFile=/dev/null",
+        // No connection another run left open, over which ssh would check no key.
+        "ControlPath=none",
         `root@${address}`,
       ]),
     )

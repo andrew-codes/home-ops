@@ -16,8 +16,8 @@ const runningNode = (
   vmId: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> =>
-  withHostKeyPin([host], ({ sshArgs }) =>
-    readRunningNode(host.address, sshArgs, vmId, env),
+  withHostKeyPin([host], ({ ownConnectionArgs }) =>
+    readRunningNode(host.address, ownConnectionArgs, vmId, env),
   )
 
 const readRunningNode = (

@@ -44,8 +44,9 @@ const POWERSHELL_DEFAULT_SHELL =
 
 type Capture = SpawnSyncReturns<string>
 
+// env is named so that the PATH in force here finds the program.
 const capture = (command: string, args: string[]): Capture =>
-  spawnSync(command, args, { encoding: "utf8" })
+  spawnSync(command, args, { encoding: "utf8", env: process.env })
 
 const isMissingExecutable = (result: Capture): boolean =>
   (result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
@@ -353,9 +354,9 @@ const checkOverSsh = async (
   try {
     return await withHostKeyPin(
       [host],
-      async ({ sshArgs }) => {
+      async ({ ownConnectionArgs }) => {
         const windows = checkWindowsPrerequisites(
-          sshArgs,
+          ownConnectionArgs,
           username,
           address,
           redact,
@@ -363,7 +364,7 @@ const checkOverSsh = async (
         return {
           windows,
           ...(windows.satisfied && {
-            tamper: checkTamperProtection(sshArgs, username, address),
+            tamper: checkTamperProtection(ownConnectionArgs, username, address),
           }),
         }
       },

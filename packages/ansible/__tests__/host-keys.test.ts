@@ -110,21 +110,6 @@ const withPlayground = (
   })
 
 /**
- * Makes the addresses that start with `network` look off to the check, and only to it: it is the one
- * ssh call of a run that offers no credential.
- */
-const silentAtTheCheck = ({ bin }: Servers, network: string) => {
-  const ssh = join(bin, "ssh")
-  writeFileSync(
-    ssh,
-    readFileSync(ssh, "utf8").replace(
-      "exec",
-      `case "$*" in *PreferredAuthentications=none*${network}*) echo "Connection timed out" >&2; exit 255 ;; esac\nexec`,
-    ),
-  )
-}
-
-/**
  * The folders a run left in the temporary folder withPlayground sets for one test. Where that path
  * is longer than a socket allows, as on macOS, the runner uses /tmp and nothing shows here.
  */
@@ -217,7 +202,7 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
             off: (place) => off[place]!.host,
             unsaved: (place) => ({ ...right[place]!.host, hostKey: "" }),
           }
-          silentAtTheCheck(servers, "203.0.113.")
+          servers.silentAtTheCheck("203.0.113.")
           const untrusted = [...wrong, ...late]
           if (open) {
             leaveConnectionsOpen(
@@ -358,7 +343,7 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
             ansible_ssh_common_args: loose,
           })
         await expect(run()).rejects.toThrow("ssh refused a host key")
-        silentAtTheCheck(servers, saved.address)
+        servers.silentAtTheCheck(saved.address)
         await expect(run()).rejects.toThrow()
         expect(server.signIns()).toBe(0)
       }),
