@@ -301,8 +301,9 @@ TECHNICAL = {"class", "colspan", "data-access-level", "data-annotation-id", "dat
 
 
 # What a `children` macro can be set to and still show only links. A `page` parameter points it anywhere, another space
-# included, and an excerpt type other than none previews the text and pictures of each page.
-LINKS_ONLY = {"all", "depth", "first", "reverse", "sort", "style"}
+# included, and an excerpt type other than none previews the text and pictures of each page. `_parentId` is not a
+# setting anyone chooses: the editor writes it into a draft, and the published page drops it.
+LINKS_ONLY = {"_parentId", "all", "depth", "first", "reverse", "sort", "style"}
 
 
 def lists_its_own(parameters):

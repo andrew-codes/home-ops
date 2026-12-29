@@ -374,7 +374,8 @@ class Finds(Site):
                 self.assert_finds("embedded content is not read", "body", "excerpt-include:")
         # An index page as the editor writes it. The live check blocked such pages, so it must pass.
         own = html_text(json.dumps({"macroParams": {"all": {"value": "true"}, "depth": {"value": "0"},
-                                                    "excerptType": {"value": "none"}}}))
+                                                    "excerptType": {"value": "none"},
+                                                    "_parentId": {"value": "101"}}}))
         self.page["body"] = (f'<div data-type="extension" data-extension-key="toc" {core}></div>'
                              f'<div data-type="extension" data-extension-key="children" {core} data-parameters="{own}"></div>'
                              '<div data-type="bodied-sync-block" data-resource-id="r2"><p>kept here</p></div>')
