@@ -38,9 +38,11 @@ import { committedRecipe, SOURCE, TOKEN } from "./harness.mts"
 
 const UBUNTU =
   "ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18"
-const IMAGE = "ops-runner-journey"
+// Images carry the run's own name too, so that runs side by side do not remove
+// each other's.
 const NAME = `ops-runner-journey-${process.pid}`
-const STAND_IN_IMAGE = `${IMAGE}-stand-in`
+const IMAGE = `${NAME}-host`
+const STAND_IN_IMAGE = `${NAME}-stand-in`
 const ONEPASSWORD = `${NAME}-1password`
 const DNS = `${NAME}-dns`
 const REQUESTERS = ["andrew-mbp", "firstmate", "windows-dev", "mac-mini"]
@@ -446,45 +448,67 @@ printf 'disposable-%s-MARKER' "\${4##*/}"
   console.log(`${replies.length} replies and the journal searched`)
 
   step("The service reaches 1Password and nothing else")
-  const connect = (user: string, url: string) =>
-    attemptInside(
-      "runuser",
-      "-u",
-      user,
-      "--",
-      "curl",
-      "-sS",
-      "--max-time",
-      "8",
-      // The stand-in signs its own certificate. The address says who answered.
-      "--insecure",
-      "-o",
-      "/dev/null",
-      "-w",
-      "%{http_code} from %{remote_ip}",
-      url,
-    )
-  const allowed = connect("opsrunner", "https://my.1password.com/")
+  const as = (user: string, ...args: string[]) =>
+    attemptInside("runuser", "-u", user, "--", ...args)
+  // Looked up and checked before anything connects: a host whose DNS server is
+  // set up wrong would otherwise reach the real 1Password.
+  const lookUp = (user: string, name: string) => {
+    const answer = as(user, "getent", "ahosts", name).stdout
+    const addresses = [...new Set(answer.match(/^\S+/gm))]
+    assert.ok(addresses.length > 0, `${user} found no address for ${name}`)
+    if (name === "my.1password.com")
+      assert.equal(addresses.join(), onepassword, `${name} is ${addresses}`)
+    return addresses[0]
+  }
+  const allowed = as(
+    "opsrunner",
+    "curl",
+    "-sS",
+    "--max-time",
+    "8",
+    // The stand-in signs its own certificate.
+    "--insecure",
+    "--connect-to",
+    `::${lookUp("opsrunner", "my.1password.com")}:`,
+    "-o",
+    "/dev/null",
+    "-w",
+    "%{http_code}",
+    "https://my.1password.com/",
+  )
   assert.equal(allowed.status, 0, allowed.stderr)
-  assert.equal(allowed.stdout, `200 from ${onepassword}`)
-  console.log(`service to my.1password.com: HTTP ${allowed.stdout}`)
-  for (const [user, url] of [
-    ["opsrunner", "https://example.com/"],
-    ["opsrunner", "http://my.1password.com/"],
-    ["opsrunner", "https://1.1.1.1/"],
-    ["opsrunner", `https://${dns}/`],
-    ["opsclient", "https://my.1password.com/"],
-    ["admin", "https://example.com/"],
+  assert.equal(allowed.stdout, "200")
+  console.log(`service to my.1password.com at ${onepassword}: HTTP 200`)
+  for (const [user, name, port] of [
+    ["opsrunner", "example.com", "443"],
+    ["opsrunner", "my.1password.com", "80"],
+    ["opsrunner", "1.1.1.1", "443"],
+    ["opsrunner", dns, "443"],
+    ["opsclient", "my.1password.com", "443"],
+    ["admin", "example.com", "443"],
   ]) {
-    const refused = connect(user, url)
-    // The firewall drops a packet without an answer, so curl runs out of time
-    // (28). A closed port or a name without an address ends differently.
+    // Only a TCP connection, because curl reports a server that stalls in TLS
+    // just like a packet that the firewall drops.
+    const outcome = as(
+      user,
+      "python3",
+      "-c",
+      `import socket, sys
+try:
+    socket.create_connection(sys.argv[1:], 8)
+    print("connected")
+except OSError as error:
+    print(type(error).__name__)`,
+      lookUp(user, name),
+      port,
+    ).stdout.trim()
+    // The firewall drops without an answer. A closed port refuses at once.
     assert.equal(
-      refused.status,
-      28,
-      `${user} to ${url}: HTTP ${refused.stdout} ${refused.stderr}`,
+      outcome,
+      "TimeoutError",
+      `${user} to ${name} port ${port}: ${outcome}`,
     )
-    console.log(`${user} to ${url}: no connection`)
+    console.log(`${user} to ${name} port ${port}: no connection`)
   }
   // A refused datagram fails at sendto; an allowed one needs no answer.
   const datagram = (user: string) =>
