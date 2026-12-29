@@ -460,7 +460,8 @@ class TrustingTheContainersKey(unittest.TestCase):
         for saved, presented, nas, revoked, vault in itertools.product(
                 ('no item', None, self.STALE, self.OWN, self.OTHER), (None, self.OWN, self.STALE, self.OTHER),
                 ('answers', 'off', 'unreadable'), (False, True),
-                ('works', 'lookup fails once', 'write fails', 'pin changes before install', 'pin gone before install')):
+                ('works', 'lookup fails once', 'write fails', 'pin changes before install', 'pin gone before install',
+                 'item gone before install')):
             with self.subTest(saved=saved, presented=presented, nas=nas, revoked=revoked, vault=vault):
                 writes, pinned, setup = self.save_and_install(saved, presented, nas, revoked, vault)
                 trusted = nas == 'answers' and presented == self.OWN and not revoked
@@ -538,6 +539,8 @@ class TrustingTheContainersKey(unittest.TestCase):
                 held['host-key'] = self.OTHER
             elif held and vault_state == 'pin gone before install':
                 held.pop('host-key', None)
+            elif held and vault_state == 'item gone before install':
+                del items['pihole2-firstmate-ssh']
             setup.step(machine.label, lambda: setup.install(machine, '10.0.0.5'))
         return writes, pinned, setup
 

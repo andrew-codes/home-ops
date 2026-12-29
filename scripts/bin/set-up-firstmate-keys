@@ -852,6 +852,10 @@ class Setup:
             reason = self.distrusted.get(machine.name, 'its host key check did not finish')
             raise Skip(f'{reason}, so no key was installed')
         fields = self.vault.fields(machine.item)
+        # The vault is read again after a write, and can answer with another pin or no item by then.
+        if any(key_data((fields or {}).get(field)) != pin
+               for field, pin in self.confirmed.get(machine.name, {}).items()):
+            raise Failed(f'{machine.item} no longer holds the host key compared in this run, so no key was installed')
         if fields is None:
             raise Skip('it has no key in the vault yet')
         public = key_data(fields.get('public_key') or fields.get('public key'))
@@ -863,10 +867,6 @@ class Setup:
         for target in machine.targets:
             label = target.get('node', machine.label)
             host_key = key_data(fields.get(target['field']))
-            # The vault is read again after a write, and can answer with another key by then.
-            if 'container' in machine.entry and host_key != self.confirmed[machine.name][target['field']]:
-                raise Failed(f'{machine.item} holds another host key than the one compared in this run, so no key '
-                             'was installed')
             if not host_key:
                 self.say('SKIP', label, 'no host key is saved for it, so no key was installed')
                 continue
