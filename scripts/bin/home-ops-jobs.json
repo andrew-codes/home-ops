@@ -127,6 +127,55 @@
       "env": "CI_MACBOOK_IPS"
     }
   },
+  "ci:network-isolation": {
+    "changes": true,
+    "firstmate": true,
+    "timeoutSeconds": 1500,
+    "target": "resource-k8s:ci-isolation",
+    "tools": ["kubectl"],
+    "reads": [
+      "op://home-ops/unifi/ip",
+      "op://home-ops/unifi/username",
+      "op://home-ops/unifi/password",
+      "op://home-ops/k8s/ip",
+      "op://home-ops/pve-node-2/host",
+      "op://home-ops/pve-node-2/hostname"
+    ],
+    "env": {
+      "HOME_OPS_CI_PIN_FILE": "{file:pin}",
+      "HOME_OPS_CONTROL_IDENTITY": "{file:control_identity}",
+      "HOME_OPS_CONTROL_KNOWN_HOSTS": "{file:control_known_hosts}",
+      "HOME_OPS_HOST_IDENTITY": "{file:host_identity}",
+      "HOME_OPS_HOST_KNOWN_HOSTS": "{file:host_known_hosts}"
+    },
+    "files": {
+      "pin": {
+        "fingerprint": "op://home-ops/unifi/tls-fingerprint"
+      },
+      "control_identity": {
+        "publicKey": "op://home-ops/k8s-main-firstmate-ssh/public key"
+      },
+      "control_known_hosts": {
+        "host": "op://home-ops/k8s/ip",
+        "hostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
+      },
+      "host_identity": {
+        "publicKey": "op://home-ops/k8s-ci-firstmate-ssh/public key"
+      },
+      "host_known_hosts": {
+        "host": "op://home-ops/k8s-ci-firstmate-ssh/address",
+        "hostKey": "op://home-ops/k8s-ci-firstmate-ssh/host-key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/k8s-main-firstmate-ssh/private key?ssh-format=openssh",
+      "op://home-ops/k8s-ci-firstmate-ssh/private key?ssh-format=openssh"
+    ],
+    "input": {
+      "pattern": "(?:\\d{1,3}\\.){3}\\d{1,3}(,(?:\\d{1,3}\\.){3}\\d{1,3}){0,3}",
+      "env": "CI_MACBOOK_IPS"
+    }
+  },
   "stream-token:check": {
     "changes": false,
     "firstmate": true,
