@@ -5,7 +5,7 @@ deletes and prints no key. HOME_OPS_B2_REQUEST is one of
 
   rule                     the bucket's lifecycle rules
   list:<folder>            every version in one folder, first part
-  list:<folder>:<file id>  the part that starts at this version
+  list:<folder>:<cursor>   the next part, as the `more:` line of the one before names it
   download:<file id>       downloads this version, keeps none of it, and compares its SHA-1 with the listed one
 """
 
@@ -27,8 +27,8 @@ KEY_ID = 'op://home-ops/truenas-b2-verify/key-id'
 KEY = 'op://home-ops/truenas-b2-verify/application-key'
 # The folders of the five cloud sync tasks.
 FOLDERS = ('backup-home-assistant', 'gaming-pc', 'tank-replicas', 'tm-mba-13', 'tm-mbp-14')
-# A key with any other right is not used, whatever put it in the item.
-READ_ONLY = {'listBuckets', 'listAllBucketNames', 'listFiles', 'readFiles', 'readBucketLifecycleRules'}
+# A key with other rights than these is not used, whatever put it in the item.
+READ_ONLY = {'listBuckets', 'listFiles', 'readFiles'}
 AUTHORIZE = 'https://api.backblazeb2.com/b2api/v4/b2_authorize_account'
 # A job's saved output is cut to its last 4 MiB, and base64 adds a third.
 PART_BYTES = 2 * 1024 * 1024
@@ -49,8 +49,10 @@ def op_read(reference):
 
 
 def open_url(url, authorization, body=None):
-    request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
-                                     headers={'Authorization': authorization})
+    headers = {'Authorization': authorization}
+    if body is not None:
+        headers['Content-Type'] = 'application/json'
+    request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), headers=headers)
     try:
         return urllib.request.urlopen(request, timeout=60)
     except urllib.error.HTTPError as error:
@@ -72,7 +74,7 @@ class Bucket:
         storage = account['apiInfo']['storageApi']
         allowed = storage['allowed']
         buckets = allowed['buckets'] or []
-        if (set(allowed['capabilities']) - READ_ONLY or allowed['namePrefix'] is not None
+        if (set(allowed['capabilities']) != READ_ONLY or allowed['namePrefix'] is not None
                 or [one['name'] for one in buckets] != [BUCKET]):
             raise Refused('Nothing was read: the key of truenas-b2-verify is not read-only for %s alone' % BUCKET)
         self.account_id, self.token = account['accountId'], account['authorizationToken']
@@ -114,30 +116,49 @@ def print_rule(bucket):
     print('lifecycleRules: %s' % json.dumps(found['lifecycleRules']))
 
 
-def print_list(bucket, folder, first):
+def cursor_of(page):
+    """Backblaze's nextFileName and nextFileId, as one request word. Neither need name an existing version, so both
+    are passed back as they came."""
+    both = json.dumps([page['nextFileName'], page['nextFileId']], ensure_ascii=False, separators=(',', ':'))
+    return base64.urlsafe_b64encode(both.encode()).decode().rstrip('=')
+
+
+def start_of(cursor):
+    try:
+        name, file_id = json.loads(base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4)))
+    except (ValueError, TypeError):
+        raise Refused('The cursor is not one a `more:` line printed') from None
+    return {'startFileName': name, **({'startFileId': file_id} if file_id else {})}
+
+
+def print_list(bucket, folder, cursor):
     """The versions of one folder, as gzipped tab-separated lines in base64. A name's versions come newest first, so
     its first line says whether it is current (upload) or hidden (hide)."""
-    start = {}
-    if first:
-        version = bucket.call('b2_get_file_info', fileId=first)
-        if folder_of(version['fileName']) != folder:
-            raise Refused('The version to start at is not in %s' % folder)
-        start = {'startFileName': version['fileName'], 'startFileId': first}
-    packed, count = b'', 0
+    start = start_of(cursor) if cursor else {}
+    packed, count, size, more = b'', 0, PAGE, None
     while True:
-        page = bucket.call('b2_list_file_versions', bucketId=bucket.id, prefix=folder + '/', maxFileCount=PAGE,
+        page = bucket.call('b2_list_file_versions', bucketId=bucket.id, prefix=folder + '/', maxFileCount=size,
                            **start)
         rows = ''.join('\t'.join((v['fileName'], v['action'], str(v['contentLength']), time_of(v),
                                   listed_sha1(v) or '-', v['fileId'])) + '\n' for v in page['files'])
         # Each page is its own gzip member; gunzip reads them as one.
-        packed += gzip.compress(rows.encode())
+        member = gzip.compress(rows.encode())
+        if len(packed) + len(member) > PART_BYTES:
+            # This page waits for the next part, unless it is too big to be any part: then ask for less of it.
+            if packed:
+                break
+            size //= 2
+            continue
+        packed += member
         count += len(page['files'])
-        start = {'startFileName': page['nextFileName'], 'startFileId': page['nextFileId']}
-        if not page['nextFileName'] or len(packed) >= PART_BYTES:
+        if not page['nextFileName']:
+            more = None
             break
+        more = cursor_of(page)
+        start = start_of(more)
     print('folder: %s' % folder)
     print('versions in this part: %d' % count)
-    print('more: list:%s:%s' % (folder, start['startFileId']) if start['startFileName'] else 'complete: the last part')
+    print('more: list:%s:%s' % (folder, more) if more else 'complete: the last part')
     print('columns: name, action, bytes, uploaded, sha1, file id')
     encoded = base64.b64encode(packed).decode()
     for at in range(0, len(encoded), 200):
@@ -186,7 +207,7 @@ def run(request):
     if not (mode == 'rule' and not rest
             or mode == 'list' and len(rest) in (1, 2) and rest[0] in FOLDERS
             or mode == 'download' and len(rest) == 1 and rest[0]):
-        raise Refused('HOME_OPS_B2_REQUEST is rule, list:<folder>[:<file id>] or download:<file id>; the folders are '
+        raise Refused('HOME_OPS_B2_REQUEST is rule, list:<folder>[:<cursor>] or download:<file id>; the folders are '
                       + ', '.join(FOLDERS))
     bucket = Bucket(op_read(KEY_ID), op_read(KEY))
     if mode == 'rule':

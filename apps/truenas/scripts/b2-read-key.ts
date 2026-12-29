@@ -2,6 +2,9 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import { spawnSync } from "node:child_process"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
+import { join } from "node:path"
 
 import {
   authorize,
@@ -9,7 +12,7 @@ import {
   call,
   describe,
   ending,
-  isWithin,
+  onlyReads,
   readCapabilities,
   readKeyFields,
   readKeyItem,
@@ -27,6 +30,10 @@ import {
 
 const keyName = "smith-simms-family-truenas-verify"
 const days = 14
+const lifetimeMs = days * 24 * 60 * 60 * 1000
+// Where 1Password's SSH agent listens on a Mac.
+const agentSocket =
+  "Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
 // tasks/credentials.yml and vars/cloudsync.yml name the same credential.
 const credentialName = "Backblaze B2"
 // To create the key, and to delete it again should 1Password not take it.
@@ -35,7 +42,7 @@ const parentNeeds = ["writeKeys", "deleteKeys", "listBuckets"]
 type Run = (
   command: string,
   args: string[],
-  options?: { input?: string },
+  options?: { input?: string; env?: Record<string, string> },
 ) => { status: number | null; stdout: string; stderr: string }
 
 type Ports = { fetch: typeof fetch; run: Run }
@@ -45,35 +52,74 @@ const realPorts: Ports = {
   run: (command, args, options) => {
     const result = spawnSync(command, args, {
       input: options?.input,
+      env: { ...process.env, ...options?.env },
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
     })
     return {
       status: result.status,
       stdout: result.stdout ?? "",
-      stderr: result.error ? result.error.message : (result.stderr ?? ""),
+      stderr: result.stderr ?? "",
     }
   },
 }
 
+// What a failing command or a parse error says can quote a key, so neither is
+// repeated.
 const must = (
   run: Run,
+  what: string,
   command: string,
   args: string[],
   input?: string,
 ): string => {
   const result = run(command, args, { input })
   if (result.status !== 0) {
-    // The arguments hold no secret; stdout can, so it is left out.
-    throw new Error(
-      `${command} ${args.join(" ")} failed: ${result.stderr.trim()}`,
-    )
+    throw new Error(`${what} failed: ${command} exited ${result.status}.`)
   }
   return result.stdout
 }
 
+const parsed = (what: string, text: string): any => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new Error(`${what} answered with something that is not JSON.`)
+  }
+}
+
 const mayCreate = (account: Account | undefined): account is Account =>
   parentNeeds.every((c) => account?.capabilities.includes(c))
+
+/**
+ * Makes 1Password show its approval prompt before ssh waits on it. The login
+ * decides whether a key works, so a request that is not signed ends nothing.
+ */
+const requestApproval = async (
+  ports: Ports,
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<void> => {
+  let publicKey: string
+  try {
+    publicKey = await configurationApi.get("andrew-mbp/public-key")
+  } catch {
+    logger.info(
+      "No andrew-mbp/public-key to sign with; 1Password asks when ssh needs the key.",
+    )
+    return
+  }
+  const directory = mkdtempSync(join(tmpdir(), "b2-read-key-"))
+  try {
+    const file = join(directory, "login.pub")
+    writeFileSync(file, `${publicKey.trim()}\n`)
+    ports.run("ssh-keygen", ["-Y", "sign", "-n", "home-ops", "-f", file], {
+      input: "truenas:b2-read-key: log in to the NAS\n",
+      env: { SSH_AUTH_SOCK: join(homedir(), agentSocket) },
+    })
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
 
 /**
  * A key that may create the new one: 1Password's truenas key, or else the one
@@ -99,13 +145,16 @@ const parentKey = async (
 
   const ip = await configurationApi.get("truenas/ip")
   const username = await configurationApi.get("truenas/username")
-  const credentials = JSON.parse(
-    must(ports.run, "ssh", [
+  await requestApproval(ports, configurationApi)
+  // The NAS answers with the key itself, so it is asked for that credential alone.
+  const credentials = parsed(
+    "The NAS",
+    must(ports.run, "Reading the NAS's credential", "ssh", [
       `${username}@${ip}`,
-      "midclt call cloudsync.credentials.query",
+      `midclt call cloudsync.credentials.query '${JSON.stringify([["name", "=", credentialName]])}' '{"select": ["provider"]}'`,
     ]),
   ) as any[]
-  const nas = credentials.find((c) => c.name === credentialName)?.provider
+  const nas = credentials[0]?.provider
   if (nas) {
     const account = await authorize(ports.fetch, {
       id: nas.account,
@@ -129,12 +178,19 @@ const run = async (
 ): Promise<void> => {
   const vault = process.env.OP_VAULT
   if (!vault) throw new Error("Set OP_VAULT to the vault of the truenas item.")
-  const op = (args: string[], input?: string) =>
-    must(ports.run, "op", ["item", ...args, "--vault", vault], input)
-  const getItem = () => JSON.parse(op(["get", readKeyItem, "--format", "json"]))
+  const op = (what: string, args: string[], input?: string) =>
+    must(ports.run, what, "op", ["item", ...args, "--vault", vault], input)
+  const getItem = () =>
+    parsed(
+      "1Password",
+      op(`Reading ${readKeyItem}`, ["get", readKeyItem, "--format", "json"]),
+    )
 
   const exists = (
-    JSON.parse(op(["list", "--format", "json"])) as { title: string }[]
+    parsed(
+      "1Password",
+      op("Listing the vault", ["list", "--format", "json"]),
+    ) as { title: string }[]
   ).some((item) => item.title === readKeyItem)
   const item = exists
     ? getItem()
@@ -146,9 +202,11 @@ const run = async (
   }
   if (held.id && held.key) {
     const account = await authorize(ports.fetch, held as Key)
-    if (account && isWithin(account, readCapabilities)) {
+    const left = (account?.expiresAt ?? 0) - Date.now()
+    // A key that ends later than a new one would is not a temporary one.
+    if (account && onlyReads(account) && left > 0 && left <= lifetimeMs) {
       logger.info(
-        `1Password ${readKeyItem} already holds the working read-only key ${ending(held.id)}.`,
+        `1Password ${readKeyItem} already holds the working read-only key ${ending(held.id)}; it ends ${new Date(account.expiresAt!).toISOString()}.`,
       )
       return
     }
@@ -164,7 +222,7 @@ const run = async (
     accountId: parent.accountId,
     keyName,
     capabilities: readCapabilities,
-    validDurationInSeconds: days * 24 * 60 * 60,
+    validDurationInSeconds: lifetimeMs / 1000,
     bucketIds: [buckets[0].bucketId],
   })
   const key: Key = {
@@ -174,7 +232,7 @@ const run = async (
 
   try {
     const account = await authorize(ports.fetch, key)
-    if (!account || !isWithin(account, readCapabilities)) {
+    if (!account || !onlyReads(account)) {
       throw new Error(
         `The key ${ending(key.id)} is not limited as expected: ${describe(account)}`,
       )
@@ -187,8 +245,11 @@ const run = async (
     set(readKeyFields.id, key.id, "STRING")
     set(readKeyFields.key, key.key, "CONCEALED")
     // The item goes to `op` on standard input, so no value is an argument.
-    if (exists) op(["edit", readKeyItem], JSON.stringify(item))
-    else op(["create", "-"], JSON.stringify(item))
+    op(
+      `Storing the key in ${readKeyItem}`,
+      exists ? ["edit", readKeyItem] : ["create", "-"],
+      JSON.stringify(item),
+    )
     const saved = getItem()
     if (
       fieldOf(saved, readKeyFields.id) !== key.id ||

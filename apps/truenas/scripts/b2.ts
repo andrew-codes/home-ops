@@ -9,13 +9,8 @@ export const bucketName = "smith-simms-family-truenas"
 export const readKeyItem = "truenas-b2-verify"
 export const readKeyFields = { id: "key-id", key: "application-key" }
 
-/** To list, to download and to read the bucket's lifecycle rule. */
-export const readCapabilities = [
-  "listBuckets",
-  "listFiles",
-  "readFiles",
-  "readBucketLifecycleRules",
-]
+/** To list and to download. listBuckets also returns the bucket's lifecycle rules. */
+export const readCapabilities = ["listBuckets", "listFiles", "readFiles"]
 
 const authorizeUrl = "https://api.backblazeb2.com/b2api/v4/b2_authorize_account"
 
@@ -29,10 +24,23 @@ export type Account = {
   capabilities: string[]
   buckets: { id: string; name: string | null }[] | null
   namePrefix: string | null
+  /** When the key ends, in milliseconds since 1970; null for one that does not. */
+  expiresAt: number | null
 }
 
 /** A key id is not a secret, but its ending is enough to tell keys apart. */
 export const ending = (id: string): string => `...${id.slice(-4)}`
+
+// A parse error quotes the body, and an answer can hold a key or a token.
+const json = async (response: Response, name: string): Promise<any> => {
+  try {
+    return await response.json()
+  } catch {
+    throw new Error(
+      `Backblaze answered ${name} with ${response.status} and no JSON`,
+    )
+  }
+}
 
 export const call = async (
   request: typeof fetch,
@@ -42,10 +50,13 @@ export const call = async (
 ): Promise<any> => {
   const response = await request(`${account.apiUrl}/b2api/v4/${name}`, {
     method: "POST",
-    headers: { Authorization: account.token },
+    headers: {
+      Authorization: account.token,
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify(body),
   })
-  const answer: any = await response.json()
+  const answer = await json(response, name)
   if (response.status !== 200) {
     throw new Error(
       `Backblaze refused ${name}: ${response.status} ${answer.code}`,
@@ -65,7 +76,7 @@ export const authorize = async (
     },
   })
   if (response.status === 401) return undefined
-  const answer: any = await response.json()
+  const answer = await json(response, "b2_authorize_account")
   if (response.status !== 200) {
     throw new Error(
       `Backblaze refused to sign in the key ${ending(key.id)}: ${response.status} ${answer.code}`,
@@ -80,12 +91,14 @@ export const authorize = async (
     capabilities: allowed.capabilities,
     buckets: allowed.buckets,
     namePrefix: allowed.namePrefix,
+    expiresAt: answer.applicationKeyExpirationTimestamp ?? null,
   }
 }
 
-/** Whether every right of the key is one of `allowed`, in the bucket alone. */
-export const isWithin = (account: Account, allowed: string[]): boolean =>
-  account.capabilities.every((c) => allowed.includes(c)) &&
+/** Whether the key has exactly the read rights, in the bucket alone. */
+export const onlyReads = (account: Account): boolean =>
+  account.capabilities.length === readCapabilities.length &&
+  readCapabilities.every((c) => account.capabilities.includes(c)) &&
   account.namePrefix === null &&
   account.buckets?.length === 1 &&
   account.buckets[0].name === bucketName

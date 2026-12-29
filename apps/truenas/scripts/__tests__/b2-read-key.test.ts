@@ -36,27 +36,60 @@ const wideCapabilities = [
   "writeFiles",
   "writeKeys",
 ]
-const licenseCapabilities = ["listBuckets", "listFiles", "readFiles"]
+const readCapabilities = ["listBuckets", "listFiles", "readFiles"]
+// What Backblaze's b2_create_key accepts beyond the wide key's.
+const otherCapabilities = [
+  "listAllBucketNames",
+  "readBucketEncryption",
+  "readBucketLogging",
+  "readBucketNotifications",
+  "readBucketReplications",
+  "readBucketRetentions",
+  "readFileLegalHolds",
+  "readFileRetentions",
+  "writeBucketEncryption",
+  "writeBucketLogging",
+  "writeBucketNotifications",
+  "writeBucketReplications",
+  "writeBucketRetentions",
+  "writeFileLegalHolds",
+  "writeFileRetentions",
+]
+const knownCapabilities = [...wideCapabilities, ...otherCapabilities]
+const now = Date.now()
+const day = 86400000
+// andrew-mbp/public-key, the half a signing request names.
+const publicKey =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
 const wideId = "00089ce10183189000000000b"
 const otherId = "00089ce101831890000000011"
 const newId = "00089ce101831890000000012"
 const secrets = ["secret-wide-000b", "secret-other-0011", "secret-new-0012"]
 
+type Held = {
+  secret: string
+  capabilities: string[]
+  bucketIds?: string[]
+  expiresAt?: number
+}
+
 type World = {
-  keys: Map<string, { secret: string; capabilities: string[] }>
+  keys: Map<string, Held>
   stored: { id: string; key: string }
   nas: { account: string; key: string }
   item?: { title: string; fields: any[] }
   lifetimes: number[]
   commands: string[]
   refuseStore?: boolean
+  signed: { publicKey: string; socket: string }[]
+  sshFails?: string
 }
 
 const world = (stored = wideId, nas = wideId): World => {
-  const keys = new Map([
+  const keys = new Map<string, Held>([
     [wideId, { secret: secrets[0], capabilities: wideCapabilities }],
-    [otherId, { secret: secrets[1], capabilities: licenseCapabilities }],
+    [otherId, { secret: secrets[1], capabilities: readCapabilities }],
   ])
   return {
     keys,
@@ -64,6 +97,7 @@ const world = (stored = wideId, nas = wideId): World => {
     nas: { account: nas, key: keys.get(nas)!.secret },
     lifetimes: [],
     commands: [],
+    signed: [],
   }
 }
 
@@ -83,8 +117,8 @@ const fakeFetch =
         .split(":")
       const key = w.keys.get(id)
       if (!key || key.secret !== secret) return unauthorized()
-      const limited = id === newId
       return json(200, {
+        applicationKeyExpirationTimestamp: key.expiresAt ?? null,
         accountId: "89ce10183189",
         authorizationToken: `token:${id}`,
         apiInfo: {
@@ -92,7 +126,11 @@ const fakeFetch =
             apiUrl: "https://api004.backblazeb2.com",
             downloadUrl: "https://f004.backblazeb2.com",
             allowed: {
-              buckets: limited ? [{ id: bucketId, name: bucketName }] : null,
+              buckets:
+                key.bucketIds?.map((bucket) => ({
+                  id: bucket,
+                  name: bucket === bucketId ? bucketName : null,
+                })) ?? null,
               capabilities: key.capabilities,
               namePrefix: null,
             },
@@ -100,6 +138,7 @@ const fakeFetch =
         },
       })
     }
+    expect(init.headers["Content-Type"]).toBe("application/json")
     const body = JSON.parse(init.body)
     const key = w.keys.get(auth.slice("token:".length))
     const may = (capability: string) => key?.capabilities.includes(capability)
@@ -107,10 +146,17 @@ const fakeFetch =
       return json(200, { buckets: [{ bucketId, bucketName }] })
     }
     if (name === "b2_create_key" && may("writeKeys")) {
+      if (
+        !body.capabilities.every((c: string) => knownCapabilities.includes(c))
+      ) {
+        return json(400, { status: 400, code: "bad_request", message: "" })
+      }
       w.lifetimes.push(body.validDurationInSeconds)
       w.keys.set(newId, {
         secret: secrets[2],
         capabilities: body.capabilities,
+        bucketIds: body.bucketIds,
+        expiresAt: now + body.validDurationInSeconds * 1000,
       })
       return json(200, {
         applicationKeyId: newId,
@@ -128,8 +174,17 @@ const fakeRun =
   (w: World): Ports["run"] =>
   (command, args, options) => {
     w.commands.push([command, ...args].join(" "))
+    if (command === "ssh-keygen") {
+      w.signed.push({
+        publicKey: fs.readFileSync(args.at(-1)!, "utf8"),
+        socket: options!.env!.SSH_AUTH_SOCK,
+      })
+      return { status: 0, stdout: "", stderr: "" }
+    }
     const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" })
     if (command === "ssh") {
+      // What ssh or midclt says on failing can quote the credential.
+      if (w.sshFails) return { status: 1, stdout: "", stderr: w.sshFails }
       return ok(
         JSON.stringify([
           {
@@ -150,7 +205,7 @@ const fakeRun =
     }
     if (args[1] === "get") return ok(JSON.stringify(w.item))
     if (w.refuseStore) {
-      return { status: 1, stdout: "", stderr: "not allowed to create" }
+      return { status: 1, stdout: "", stderr: `refused ${options!.input}` }
     }
     w.item = JSON.parse(options!.input!)
     return ok()
@@ -164,6 +219,7 @@ const config = (w: World) =>
         "truenas/username": "admin",
         "truenas/b2-key-id": w.stored.id,
         "truenas/b2-key": w.stored.key,
+        "andrew-mbp/public-key": publicKey,
       }
       return values[name]
     },
@@ -193,12 +249,8 @@ test("stores a 14 day key that only reads, once", async () => {
   await command(w)
   await command(w)
 
-  expect(w.keys.get(newId)!.capabilities).toEqual([
-    "listBuckets",
-    "listFiles",
-    "readFiles",
-    "readBucketLifecycleRules",
-  ])
+  expect(w.keys.get(newId)!.capabilities).toEqual(readCapabilities)
+  expect(w.keys.get(newId)!.bucketIds).toEqual([bucketId])
   expect(w.lifetimes).toEqual([14 * 86400])
   expect(
     w.item!.fields.map((f) => [
@@ -218,7 +270,64 @@ test("uses the NAS's key when 1Password's may not create one", async () => {
   await command(w)
 
   expect(w.item!.fields.map((f) => f.value)).toEqual([newId, secrets[2]])
+  expect(w.signed).toEqual([
+    {
+      publicKey: `${publicKey}\n`,
+      socket: expect.stringMatching(/com\.1password\/t\/agent\.sock$/),
+    },
+  ])
+  expect(
+    w.commands.map((c) => c.split(" ")[0]).filter((c) => c.startsWith("ssh")),
+  ).toEqual(["ssh-keygen", "ssh"])
+  // Only the named credential leaves the NAS.
+  expect(w.commands.find((c) => c.startsWith("ssh "))).toContain(
+    `cloudsync.credentials.query '[["name","=","Backblaze B2"]]'`,
+  )
   expectNoSecretShown(w)
+})
+
+test.each<[string, Partial<Held>]>([
+  [
+    "lacks a right",
+    { capabilities: ["listBuckets", "listFiles"], expiresAt: now + day },
+  ],
+  [
+    "has another right",
+    {
+      capabilities: [...readCapabilities, "listAllBucketNames"],
+      expiresAt: now + day,
+    },
+  ],
+  ["never ends", {}],
+  ["ends after more than 14 days", { expiresAt: now + 30 * day }],
+])("replaces a stored key that %s", async (_case, held) => {
+  const w = world()
+  w.keys.set(otherId, {
+    secret: secrets[1],
+    capabilities: readCapabilities,
+    bucketIds: [bucketId],
+    ...held,
+  })
+  w.item = {
+    title: "truenas-b2-verify",
+    fields: [
+      { label: "key-id", value: otherId },
+      { label: "application-key", value: secrets[1] },
+    ],
+  }
+  await command(w)
+
+  expect(w.item.fields.map((f) => f.value)).toEqual([newId, secrets[2]])
+})
+
+test("repeats nothing an SSH failure says", async () => {
+  const w = world(otherId, wideId)
+  w.sshFails = `midclt: key ${secrets[0]}`
+
+  await expect(command(w)).rejects.toThrow(
+    "Reading the NAS's credential failed: ssh exited 1.",
+  )
+  await expect(command(w)).rejects.not.toThrow(secrets[0])
 })
 
 test("changes nothing when neither key may create one", async () => {
@@ -233,6 +342,10 @@ test("removes the key again when 1Password refuses to store it", async () => {
   const w = world()
   w.refuseStore = true
 
-  await expect(command(w)).rejects.toThrow("not allowed to create")
+  // The stand-in's error holds the item it was given, so the new key.
+  await expect(command(w)).rejects.toThrow(
+    "Storing the key in truenas-b2-verify failed: op exited 1.",
+  )
   expect(w.keys.has(newId)).toBe(false)
+  expectNoSecretShown(w)
 })

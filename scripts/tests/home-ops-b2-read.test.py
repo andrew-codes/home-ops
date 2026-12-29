@@ -25,7 +25,7 @@ loader.exec_module(module)
 
 BUCKET = 'smith-simms-family-truenas'
 BUCKET_ID = '98599c3ea130c1c8a3110819'
-READ_ONLY = ['listBuckets', 'listFiles', 'readFiles', 'readBucketLifecycleRules']
+READ_ONLY = ['listBuckets', 'listFiles', 'readFiles']
 SECRET = 'K004standInStandInStandInSta01'
 TOKEN = '4_0089ce10183189_standInToken'
 # The item fields the job may read, from its entry.
@@ -85,6 +85,8 @@ class World:
         if name == 'b2_download_file_by_id':
             stored = self.by_id[urllib.parse.parse_qs(url.query)['fileId'][0]]['content']
             return io.BytesIO((self.served or stored).encode())
+        if request.data is not None:
+            assert request.get_header('Content-type') == 'application/json'
         return io.BytesIO(json.dumps(self.answer(name, request)).encode())
 
     def answer(self, name, request):
@@ -99,12 +101,15 @@ class World:
             return {k: v for k, v in self.by_id[body['fileId']].items() if k != 'content'}
         if name == 'b2_list_file_versions':
             matching = [v for v in self.versions if v['fileName'].startswith(body['prefix'])]
-            start = body.get('startFileId')
-            first = next((i for i, v in enumerate(matching) if v['fileId'] == start), 0) if start else 0
+            first, start = 0, body.get('startFileId')
+            if start and start.startswith('cursor_'):
+                first = int(start.removeprefix('cursor_'))
+                assert body['startFileName'] == matching[first - 1]['fileName'] + ' '
             to = first + body['maxFileCount']
-            after = matching[to] if to < len(matching) else {}
+            after = to < len(matching)
             return {'files': [{k: v for k, v in one.items() if k != 'content'} for one in matching[first:to]],
-                    'nextFileName': after.get('fileName'), 'nextFileId': after.get('fileId')}
+                    'nextFileName': matching[to - 1]['fileName'] + ' ' if after else None,
+                    'nextFileId': 'cursor_%d' % to if after else None}
         raise urllib.error.HTTPError(request.full_url, 401, '', {}, io.BytesIO(b'{"code": "unauthorized"}'))
 
 
@@ -138,6 +143,15 @@ class ReadTest(unittest.TestCase):
     def test_lists_a_large_folder_in_parts_that_each_fit_a_jobs_output(self):
         bands = sorted((version('tm-mbp-14/mbp-14.sparsebundle/bands/%x' % i, 'band %d' % i, NIGHT)
                         for i in range(80_000)), key=lambda v: v['fileName'])
+        self.list_in_parts(bands)
+
+    def test_loses_no_row_to_long_names_that_do_not_compress(self):
+        # Names near Backblaze's 1024 bytes: one full page of them is over a part's room on its own.
+        long = sorted((version('tm-mbp-14/' + ''.join(sha1('%d %d' % (i, n)) for n in range(25)), 'x', NIGHT)
+                       for i in range(9_000)), key=lambda v: v['fileName'])
+        self.list_in_parts(long)
+
+    def list_in_parts(self, bands):
         world = World([CURRENT, *bands])
         listed, request, parts = [], 'list:tm-mbp-14', 0
         while request:
@@ -188,16 +202,16 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(world.calls[-1], 'b2_authorize_account')
 
     def test_signs_in_only_a_key_that_can_do_nothing_but_read_the_bucket(self):
-        # The rule, for every case below: a key is used only if each of its rights is a read right of this list, and
-        # it is limited to this bucket alone, with no name prefix.
-        reads = ['listBuckets', 'listAllBucketNames', 'listFiles', 'readFiles', 'readBucketLifecycleRules']
+        # The rule, for every case below: a key is used only if its rights are exactly these three, and it is limited
+        # to this bucket alone, with no name prefix.
+        reads = ['listBuckets', 'listFiles', 'readFiles']
         # Backblaze's other application key capabilities.
         others = ['bypassGovernance', 'deleteBuckets', 'deleteFiles', 'deleteKeys', 'listKeys', 'readBuckets',
                   'readBucketEncryption', 'readBucketLogging', 'readBucketNotifications', 'readBucketReplications',
                   'readBucketRetentions', 'readFileLegalHolds', 'readFileRetentions', 'shareFiles', 'writeBuckets',
                   'writeBucketEncryption', 'writeBucketLifecycleRules', 'writeBucketLogging',
                   'writeBucketNotifications', 'writeBucketReplications', 'writeBucketRetentions', 'writeFiles',
-                  'writeFileLegalHolds', 'writeFileRetentions', 'writeKeys']
+                  'writeFileLegalHolds', 'writeFileRetentions', 'writeKeys', 'listAllBucketNames']
         own, other = {'id': BUCKET_ID, 'name': BUCKET}, {'id': '1' * 24, 'name': 'smith-simms-family-pbs'}
         scopes = [None, [], [own], [other], [own, other]]
         held = [list(some) for size in range(len(reads) + 1) for some in itertools.combinations(reads, size)]
@@ -211,11 +225,11 @@ class ReadTest(unittest.TestCase):
                     used = True
                 except module.Refused:
                     used = False
-            self.assertEqual(used, extra is None and buckets == [own] and prefix is None,
+            self.assertEqual(used, rights == reads and extra is None and buckets == [own] and prefix is None,
                              (world.capabilities, buckets, prefix))
 
     def test_refuses_another_request_before_reading_the_key(self):
-        for request in ('', 'delete:4_z0', 'list:license-db', 'rule:all'):
+        for request in ('', 'delete:4_z0', 'list:license-db', 'rule:all', 'list:gaming-pc:a:b'):
             with self.subTest(request=request):
                 world = World()
                 _, failure = self.run_job(world, request)
