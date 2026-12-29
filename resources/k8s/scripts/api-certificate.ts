@@ -4,9 +4,13 @@ import { execFile } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
 import path from "path"
 
-/** Prints the certificate file pveproxy serves: the node's own, when someone gave it one. */
-const SERVED_CERTIFICATE =
-  "cd /etc/pve/local && if [ -e pveproxy-ssl.pem ]; then cat pveproxy-ssl.pem; else cat pve-ssl.pem; fi"
+/**
+ * Prints the certificate the node's API presents now. The files do not tell: pveproxy leaves
+ * pveproxy-ssl.pem alone when its key is missing, and loads a new file only when it restarts.
+ * Over loopback, so no other machine can answer.
+ */
+const PRESENTED_CERTIFICATE =
+  "timeout 20 openssl s_client -connect 127.0.0.1:8006 </dev/null | openssl x509"
 
 const readFromNode = (host: string, knownHostsFile: string): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -19,7 +23,7 @@ const readFromNode = (host: string, knownHostsFile: string): Promise<string> =>
         "ConnectTimeout=20",
         ...existingHostKeyArgs(host, knownHostsFile),
         `root@${host}`,
-        SERVED_CERTIFICATE,
+        PRESENTED_CERTIFICATE,
       ],
       // Named so that the job's ssh and agent are the ones used.
       { env: process.env },
@@ -34,21 +38,17 @@ const readFromNode = (host: string, knownHostsFile: string): Promise<string> =>
     )
   })
 
-/**
- * The server's certificate in the file a node serves. The file may go on with the authorities
- * that signed it, which are left out: see trustApiCertificate.
- */
-const serverCertificate = (served: string, host: string): string => {
+/** The one certificate in what the node printed, when trusting it trusts that server alone. */
+const serverCertificate = (printed: string, host: string): string => {
   const refuse = (why: string) =>
     new Error(
       `Cannot trust the certificate of the Proxmox API at ${host}: ${why}. Nothing was changed.`,
     )
   let certificate: X509Certificate
   try {
-    // Reads the first certificate, which is the one pveproxy presents as its own.
-    certificate = new X509Certificate(served)
+    certificate = new X509Certificate(printed)
   } catch {
-    throw refuse("the node's file holds no certificate")
+    throw refuse("the node printed no certificate")
   }
   if (certificate.ca) {
     throw refuse(
@@ -62,7 +62,7 @@ const serverCertificate = (served: string, host: string): string => {
 }
 
 /**
- * Makes Terraform, started after this, trust the certificate the Proxmox API at `host` serves. A
+ * Makes Terraform, started after this, trust the certificate the Proxmox API at `host` presents. A
  * job of the reviewed list runs where nothing trusts it, so it is read from the node over SSH,
  * and only from the node whose host key the job was handed: read without that check it could be
  * anyone's. Every other run relies on what its computer already trusts.

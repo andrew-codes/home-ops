@@ -50,17 +50,18 @@ This is how the running VM was created. The VM (guest ID `120144`) was created o
 
 `provision`, `vm-plan`, `vm-apply` and `vm-plan/no-change` sign in to the Proxmox API of pve-next as `root@pam`, with the
 fields `pve-next/host` and `pve-next/password`. Terraform checks the server's certificate before it sends the password, and
-no setting turns that off. When the computer does not trust the certificate, Terraform stops with an `x509` error and the
-server gets nothing.
+no setting turns that off. It checks again when it applies a saved plan, because it signs in again. When the computer does
+not trust the certificate, Terraform stops with an `x509` error and the server gets nothing. An API address that does not
+start with `https://` is refused too.
 
 - **On the MacBook Pro**, the keychain decides. Trust the cluster's CA for pve-next once, as
   [Trust the machines](../k8s-ci/README.md#trust-the-machines) shows. The CI cluster uses the same trust.
 - **In the job `k8s-main:vm-no-change`**, nothing trusts pve-next yet.
-  [`scripts/api-certificate.ts`](scripts/api-certificate.ts) reads the certificate from pve-next over the job's checked
-  SSH login, and Terraform trusts that one certificate and no CA.
+  [`scripts/api-certificate.ts`](scripts/api-certificate.ts) signs in to pve-next with the job's checked SSH login and
+  reads the certificate that the running API presents. Terraform trusts that one certificate and no CA.
 
-When pve-next has a certificate of its own (`pveproxy-ssl.pem`), its API serves that one, and the job reads that one. The
-job stops before Terraform runs, and says why, in two cases:
+When pve-next has a certificate of its own (`pveproxy-ssl.pem`) and its API presents that one, the job trusts that one. The
+job stops before it plans, and says why, in two cases:
 
 - The certificate does not list the address in `pve-next/host`. Terraform would refuse it too.
 - The certificate can sign other certificates. Trusting it would also trust every server it signs, the state bucket's

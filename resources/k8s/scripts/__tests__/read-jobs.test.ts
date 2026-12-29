@@ -4,14 +4,16 @@ import type { TerraformPlan } from "@ha/terraform"
 import {
   chmodSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { execFileSync } from "node:child_process"
+import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { createServer } from "node:tls"
 import { trustApiCertificate } from "../api-certificate"
 import iscsiThroughput from "../iscsi-throughput"
 import iscsiVerify from "../iscsi-verify"
@@ -190,20 +192,22 @@ describe("vm-plan/no-change, the Proxmox certificate", () => {
   const knownHosts = path.join(folder, "known_hosts")
   const identity = path.join(folder, "identity.pub")
   const asked = path.join(folder, "ssh-asked")
-  // What the node keeps in /etc/pve/local.
-  const local = path.join(folder, "local")
+  const answer = path.join(folder, "ssh-answer")
   const before = { ...process.env }
   writeFileSync(
     identity,
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ job\n",
   )
-  // Stands in for ssh: records what it was asked and runs the command on the node's files.
+  // Stands in for ssh: records what it was asked, then prints what the node would. With API_PORT
+  // it runs the command itself, against a server on that port.
   writeFileSync(
     path.join(folder, "ssh"),
     `#!/bin/sh
 printf '%s\\n' "$@" >"${asked}"
+[ -n "$API_PORT" ] || exec cat "${answer}"
 for command; do :; done
-eval "$(printf '%s' "$command" | sed 's|/etc/pve/local|${local}|g')"
+timeout() { shift; "$@"; }
+eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
 `,
   )
   chmodSync(path.join(folder, "ssh"), 0o755)
@@ -229,16 +233,8 @@ eval "$(printf '%s' "$command" | sed 's|/etc/pve/local|${local}|g')"
   const certificates: Record<string, string> = JSON.parse(
     readFileSync(path.join(__dirname, "fixtures/certificates.json"), "utf8"),
   )
-  const nodeHolds = (files: Record<string, string[]>) => {
-    rmSync(local, { recursive: true, force: true })
-    mkdirSync(local)
-    Object.entries(files).forEach(([file, held]) => {
-      writeFileSync(
-        path.join(local, file),
-        held.map((name) => certificates[name]).join(""),
-      )
-    })
-  }
+  const nodePrints = (...names: string[]) =>
+    writeFileSync(answer, names.map((name) => certificates[name]).join(""))
   // The name of the certificate Terraform would trust, or why it would not run.
   const trusted = async (): Promise<string> => {
     delete process.env.SSL_CERT_FILE
@@ -257,8 +253,8 @@ eval "$(printf '%s' "$command" | sed 's|/etc/pve/local|${local}|g')"
   }
 
   // Rule: a job trusts only the certificate pve-next's API presents, and never one that can sign
-  // others. Every case: each file of up to two certificates of these six kinds, in either order,
-  // as the node's pve-ssl.pem and as the pveproxy-ssl.pem that replaces it.
+  // others. Every case: up to two certificates of these six kinds, in either order, as what the
+  // node prints. The API presents the first.
   const names = [
     "node",
     "own",
@@ -267,7 +263,7 @@ eval "$(printf '%s' "$command" | sed 's|/etc/pve/local|${local}|g')"
     "elsewhere",
     "versionOne",
   ]
-  const files: string[][] = [
+  const printed: string[][] = [
     [],
     ...names.map((one) => [one]),
     ...names.flatMap((one) => names.map((two) => [one, two])),
@@ -284,26 +280,47 @@ eval "$(printf '%s' "$command" | sed 's|/etc/pve/local|${local}|g')"
     elsewhere: refusal("it does not list that address"),
     versionOne: refusal("it does not list that address"),
   }
-  it.each([
-    ["pve-ssl.pem", {}],
-    ["pveproxy-ssl.pem", { "pve-ssl.pem": ["node"] }],
-  ])(
-    "trusts only the server's own certificate, whatever %s holds",
-    async (served, beside) => {
-      for (const file of files) {
-        nodeHolds({ ...beside, [served]: file })
-        expect({ file, outcome: await trusted() }).toEqual({
-          file,
-          outcome:
-            outcomes[file[0]] ??
-            refusal("the node's file holds no certificate"),
-        })
-      }
-    },
-  )
+  it("trusts only the server's own certificate, whatever the node prints", async () => {
+    for (const prints of printed) {
+      nodePrints(...prints)
+      expect({ prints, outcome: await trusted() }).toEqual({
+        prints,
+        outcome:
+          outcomes[prints[0]] ?? refusal("the node printed no certificate"),
+      })
+    }
+  })
+
+  it("reads what the running API presents, without the authority it sends along", async () => {
+    // The API's own key is needed to serve, so this pair is made for the test and goes with it.
+    const key = path.join(folder, "api.key")
+    const made = path.join(folder, "api.pem")
+    execFileSync(
+      "openssl",
+      [
+        ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1"],
+        ...["-subj", "/CN=node-a.example.com"],
+        ...["-config", path.join(__dirname, "fixtures/api-certificate.cnf")],
+        ...["-keyout", key, "-out", made],
+      ],
+      { stdio: "ignore" },
+    )
+    const presented = readFileSync(made, "utf8")
+    const api = createServer({
+      key: readFileSync(key),
+      cert: presented + certificates.authority,
+    })
+    await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve))
+    process.env.API_PORT = String((api.address() as AddressInfo).port)
+    try {
+      expect(await trusted()).toBe(presented)
+    } finally {
+      await new Promise((resolve) => api.close(resolve))
+    }
+  })
 
   it("reads it over the job's login, from the node with the saved host key", async () => {
-    nodeHolds({ "pve-ssl.pem": ["node"] })
+    nodePrints("node")
     await trustApiCertificate(address, folder)
     expect(readFileSync(asked, "utf8").split("\n")).toEqual(
       expect.arrayContaining([
@@ -316,7 +333,7 @@ eval "$(printf '%s' "$command" | sed 's|/etc/pve/local|${local}|g')"
   })
 
   it("plans nothing when the certificate cannot be read", async () => {
-    nodeHolds({})
+    rmSync(answer, { force: true })
     await expect(vmPlanNoChange(jobConfiguration)).rejects.toThrow(
       "Could not read the API's certificate",
     )

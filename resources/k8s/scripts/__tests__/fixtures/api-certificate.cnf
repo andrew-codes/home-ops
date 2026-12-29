@@ -1,0 +1,8 @@
+[req]
+distinguished_name = name
+x509_extensions = server
+[name]
+[server]
+basicConstraints = CA:FALSE
+extendedKeyUsage = serverAuth
+subjectAltName = IP:192.0.2.10
