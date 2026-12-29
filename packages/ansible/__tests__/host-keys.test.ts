@@ -110,6 +110,21 @@ const withPlayground = (
   })
 
 /**
+ * Makes the addresses that start with `network` look off to the check, and only to it: it is the one
+ * ssh call of a run that offers no credential.
+ */
+const silentAtTheCheck = ({ bin }: Servers, network: string) => {
+  const ssh = join(bin, "ssh")
+  writeFileSync(
+    ssh,
+    readFileSync(ssh, "utf8").replace(
+      "exec",
+      `case "$*" in *PreferredAuthentications=none*${network}*) echo "Connection timed out" >&2; exit 255 ;; esac\nexec`,
+    ),
+  )
+}
+
+/**
  * The folders a run left in the temporary folder withPlayground sets for one test. Where that path
  * is longer than a socket allows, as on macOS, the runner uses /tmp and nothing shows here.
  */
@@ -202,15 +217,7 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
             off: (place) => off[place]!.host,
             unsaved: (place) => ({ ...right[place]!.host, hostKey: "" }),
           }
-          // The one ssh call of a run that offers no credential is the check.
-          const ssh = join(servers.bin, "ssh")
-          writeFileSync(
-            ssh,
-            readFileSync(ssh, "utf8").replace(
-              "exec",
-              'case "$*" in *PreferredAuthentications=none*203.0.113.*) echo "Connection timed out" >&2; exit 255 ;; esac\nexec',
-            ),
-          )
+          silentAtTheCheck(servers, "203.0.113.")
           const untrusted = [...wrong, ...late]
           if (open) {
             leaveConnectionsOpen(
@@ -240,8 +247,8 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
           const stops = (combination: State[]) =>
             combination.includes("wrong") || combination.includes("unsaved")
           const inTurns = async (combinations: State[][]) => {
-            for (let next = 0; next < combinations.length; next += 8) {
-              await Promise.all(combinations.slice(next, next + 8).map(run))
+            for (let next = 0; next < combinations.length; next += 4) {
+              await Promise.all(combinations.slice(next, next + 4).map(run))
             }
           }
           await inTurns(cases.filter(stops))
@@ -277,12 +284,8 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
     - ansible.builtin.file: { path: "${asked}", state: touch }
       delegate_to: localhost
       connection: local
+    - ansible.builtin.wait_for_connection: { sleep: 1, timeout: 60 }
     - ansible.builtin.raw: "echo up > ${reached}"
-      register: up
-      until: up is not unreachable
-      ignore_unreachable: true
-      retries: 30
-      delay: 1
 `,
         )
         const run = runPlaybook(playbook, [server.host])
@@ -346,15 +349,17 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
         await server.rebuild()
         const loose =
           "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-        await expect(
+        const run = () =>
           runPlaybook(join(servers.dir, "play.yml"), [saved], {
             folder: servers.dir,
             secret: "",
             ansible_host_key_checking: false,
             ansible_ssh_args: loose,
             ansible_ssh_common_args: loose,
-          }),
-        ).rejects.toThrow("ssh refused a host key")
+          })
+        await expect(run()).rejects.toThrow("ssh refused a host key")
+        silentAtTheCheck(servers, saved.address)
+        await expect(run()).rejects.toThrow()
         expect(server.signIns()).toBe(0)
       }),
     60_000,
