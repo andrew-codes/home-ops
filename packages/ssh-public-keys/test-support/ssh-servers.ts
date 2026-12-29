@@ -186,7 +186,9 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
   const leaveConnectionOpen = (address: string) => {
     if (shared.length === 0) {
       mkdirSync(path.join(dir, "shared"))
-      shared.push(`  ControlPath "${path.join(dir, "shared", "%C")}"`)
+      // Named by the address alone: the operator's connection also answers for a call that signs in
+      // as root, which the servers here have no login for.
+      shared.push(`  ControlPath "${path.join(dir, "shared", "%n")}"`)
       writeConfig()
     }
     execFileSync(
