@@ -1,0 +1,4 @@
+---
+# The oldest TrueNAS release the middleware calls in tasks/ are written and
+# checked against; tasks/version.yml fails the play on anything older.
+truenas_deploy_min_version: "27.0"

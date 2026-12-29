@@ -35,7 +35,10 @@
 
 - name: Report what the datasets did
   ansible.builtin.debug:
-    msg: "{{ item }}: {{ 'created' if item in truenas_datasets_missing else 'exists, unchanged' }}"
+    msg: >-
+      {{ item }}: {{
+        ('would be created' if truenas_dry_run | default(ansible_check_mode) else 'created')
+        if item in truenas_datasets_missing else 'exists, unchanged' }}
   loop: "{{ truenas_datasets }}"
 
 - name: List the retired datasets that still exist

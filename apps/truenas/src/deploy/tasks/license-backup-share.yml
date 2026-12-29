@@ -1,0 +1,66 @@
+---
+# The NFS share the license database backup job writes through: the Kubernetes
+# node only, root not squashed because the job runs as root. A share that
+# already exists for the path is never changed: one that differs is reported as
+# DRIFT, and fails the play when truenas_license_backup_strict is set, so that
+# the job never writes to a share open to more than the node.
+- name: Read the license backup's NFS share
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - sharing.nfs.query
+      - "{{ [['path', '=', truenas_license_backup_path]] | to_json }}"
+      - '{"select": ["id", "path", "networks", "hosts", "maproot_user", "maproot_group", "mapall_user", "mapall_group", "enabled", "ro", "security"]}'
+  register: truenas_license_backup_nfs_query
+  changed_when: false
+  check_mode: false
+
+- name: Compare the share with the wanted one
+  ansible.builtin.set_fact:
+    truenas_license_backup_nfs_drift: >-
+      {%- set ns = namespace(drift=[]) -%}
+      {%- for share in truenas_license_backup_nfs_query.stdout | from_json -%}
+      {%- if share.hosts | sort != truenas_license_backup_nfs_hosts | sort or share.networks | length > 0 -%}
+      {%- set ns.drift = ns.drift + ['allowed are ' ~ ((share.hosts + share.networks) | join(', ') | default('everyone', true)) ~ ', not only ' ~ (truenas_license_backup_nfs_hosts | join(', '))] -%}
+      {%- endif -%}
+      {%- if share.maproot_user != 'root' or share.maproot_group != 'root' or share.mapall_user or share.mapall_group -%}
+      {%- set ns.drift = ns.drift + ['users are not mapped as maproot root'] -%}
+      {%- endif -%}
+      {%- if share.ro -%}
+      {%- set ns.drift = ns.drift + ['it is read-only'] -%}
+      {%- endif -%}
+      {%- if share.security | length > 0 and 'SYS' not in share.security -%}
+      {%- set ns.drift = ns.drift + ['it does not offer SYS security'] -%}
+      {%- endif -%}
+      {%- if not share.enabled -%}
+      {%- set ns.drift = ns.drift + ['it is disabled'] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.drift }}
+
+- name: Refuse a share that differs from the wanted one
+  ansible.builtin.assert:
+    that: truenas_license_backup_nfs_drift | length == 0
+    fail_msg: "The NFS share of {{ truenas_license_backup_path }} is not the wanted one: {{ truenas_license_backup_nfs_drift | join('; ') }}. Nothing was changed."
+  when: truenas_license_backup_strict | default(false)
+
+- name: Create the license backup's NFS share
+  ansible.builtin.command:
+    argv:
+      - midclt
+      - call
+      - sharing.nfs.create
+      - "{{ {'path': truenas_license_backup_path, 'comment': 'License database backup, written by the Kubernetes node', 'hosts': truenas_license_backup_nfs_hosts, 'networks': [], 'maproot_user': 'root', 'maproot_group': 'root', 'ro': false, 'enabled': true} | to_json }}"
+  when: truenas_license_backup_nfs_query.stdout | from_json | length == 0
+
+- name: Report what the license backup's share did
+  ansible.builtin.debug:
+    msg: >-
+      NFS share {{ truenas_license_backup_path }}: {{
+        ('would be created' if truenas_dry_run | default(ansible_check_mode) else 'created')
+          ~ ' for ' ~ (truenas_license_backup_nfs_hosts | join(', '))
+        if truenas_license_backup_nfs_query.stdout | from_json | length == 0
+        else 'exists, left as is, DRIFT: ' ~ (truenas_license_backup_nfs_drift | join('; ')) if truenas_license_backup_nfs_drift | length > 0
+        else 'exists, unchanged'
+      }}

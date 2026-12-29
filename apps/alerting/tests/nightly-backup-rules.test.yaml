@@ -1,7 +1,8 @@
 # vmalert-tool unit tests for deployments/production/alerting/nightly-backup-vmrules.yaml.
 # scripts/test-rules.sh extracts the rule groups into nightly-backup-rules.yaml.
-# Intent: someone is alerted when the nightly Velero backup or the Home Assistant
-# pg_dump fails or stops running. A failed or skipped night leaves the last
+# Intent: someone is alerted when the nightly Velero backup, the Home Assistant
+# pg_dump or the license database export fails or stops running (the export's
+# part of HOO-450's approved plan: an alert fires when a copy is stale or missing). A failed or skipped night leaves the last
 # success in place, so the stale rules fire 26 hours after it plus their 15 minute
 # wait, about 2 hours 15 minutes after the missed run.
 rule_files:
@@ -265,3 +266,268 @@ tests:
             exp_annotations:
               summary: "Home Assistant database dump last-success reporting unavailable"
               description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob home-assistant-postgres-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob home-assistant-postgres-backup -n default`), that the Flux Kustomization home-assistant-db is ready, and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: HomeAssistantDatabaseBackupStale judges its age."
+
+  # Exports finish at 0h01m, 24h01m and 48h01m.
+  - name: a license database export every night fires nothing
+    interval: 5m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",instance="k",namespace="default",cronjob="license-db-backup"}'
+        values: "946684860x288 946771260x287 946857660x287"
+    alert_rule_test:
+      - {
+          eval_time: 26h30m,
+          alertname: LicenseDatabaseBackupStale,
+          exp_alerts: [],
+        }
+      - {
+          eval_time: 50h30m,
+          alertname: LicenseDatabaseBackupStale,
+          exp_alerts: [],
+        }
+      - {
+          eval_time: 72h,
+          alertname: LicenseDatabaseBackupStale,
+          exp_alerts: [],
+        }
+      - {
+          eval_time: 72h,
+          alertname: LicenseDatabaseBackupMissing,
+          exp_alerts: [],
+        }
+
+  - name: a failed or skipped export fires after 26 hours and the 15 minute wait
+    interval: 5m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",instance="k",namespace="default",cronjob="license-db-backup"}'
+        values: "946684800x360"
+    alert_rule_test:
+      - {
+          eval_time: 26h15m,
+          alertname: LicenseDatabaseBackupStale,
+          exp_alerts: [],
+        }
+      - eval_time: 26h20m
+        alertname: LicenseDatabaseBackupStale
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                namespace: default,
+                cronjob: license-db-backup,
+              }
+            exp_annotations:
+              summary: "No successful license database export in 26 hours"
+              description: "The last successful run of the CronJob license-db-backup finished 1d 2h 20m 0s ago. The nightly D1 export at 08:00 UTC failed, did not start or is still running, or the CronJob is suspended or gone. Check `kubectl get cronjob license-db-backup -n default`, its Jobs (`kubectl get jobs -n default -l app=license-db-backup`) and the logs of their pods."
+      - {
+          eval_time: 26h20m,
+          alertname: LicenseDatabaseBackupMissing,
+          exp_alerts: [],
+        }
+
+  # The CronJob is deleted at 2h.
+  - name: a deleted license export CronJob still fires on time, then Missing takes over
+    interval: 5m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",instance="k",namespace="default",cronjob="license-db-backup"}'
+        values: "946684800x24"
+    alert_rule_test:
+      - eval_time: 26h20m
+        alertname: LicenseDatabaseBackupStale
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                namespace: default,
+                cronjob: license-db-backup,
+              }
+            exp_annotations:
+              summary: "No successful license database export in 26 hours"
+              description: "The last successful run of the CronJob license-db-backup finished 1d 2h 20m 0s ago. The nightly D1 export at 08:00 UTC failed, did not start or is still running, or the CronJob is suspended or gone. Check `kubectl get cronjob license-db-backup -n default`, its Jobs (`kubectl get jobs -n default -l app=license-db-backup`) and the logs of their pods."
+      - {
+          eval_time: 27h55m,
+          alertname: LicenseDatabaseBackupMissing,
+          exp_alerts: [],
+        }
+      - eval_time: 28h30m
+        alertname: LicenseDatabaseBackupMissing
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                namespace: default,
+                cronjob: license-db-backup,
+              }
+            exp_annotations:
+              summary: "License database export last-success reporting unavailable"
+              description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob license-db-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob license-db-backup -n default`), that the Flux Kustomization license-db-backup is ready, and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: LicenseDatabaseBackupStale judges its age."
+      - {
+          eval_time: 50h30m,
+          alertname: LicenseDatabaseBackupStale,
+          exp_alerts: [],
+        }
+
+  - name: a license export CronJob that has never succeeded
+    interval: 5m
+    input_series:
+      - series: 'up{job="kube-state-metrics",instance="k"}'
+        values: "1x360"
+    alert_rule_test:
+      - {
+          eval_time: 25h55m,
+          alertname: LicenseDatabaseBackupMissing,
+          exp_alerts: [],
+        }
+      - eval_time: 26h05m
+        alertname: LicenseDatabaseBackupMissing
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                namespace: default,
+                cronjob: license-db-backup,
+              }
+            exp_annotations:
+              summary: "License database export last-success reporting unavailable"
+              description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob license-db-backup. The CronJob is gone or has never succeeded. Check that it exists (`kubectl get cronjob license-db-backup -n default`), that the Flux Kustomization license-db-backup is ready, and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: LicenseDatabaseBackupStale judges its age."
+
+  - name: a copy that passes its check every hour fires nothing
+    interval: 1h
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",instance="k",namespace="default",cronjob="license-db-backup-check"}'
+        values: "946684800+3600x48"
+    alert_rule_test:
+      - {
+          eval_time: 26h30m,
+          alertname: LicenseDatabaseCopyUnverified,
+          exp_alerts: [],
+        }
+      - {
+          eval_time: 48h,
+          alertname: LicenseDatabaseCopyUnverified,
+          exp_alerts: [],
+        }
+      - {
+          eval_time: 48h,
+          alertname: LicenseDatabaseCopyCheckMissing,
+          exp_alerts: [],
+        }
+
+  # The copy goes bad after the check at 5h, so later checks fail and the last success stays.
+  - name: a copy that stops passing its check fires after 3 hours and the 15 minute wait
+    interval: 5m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",instance="k",namespace="default",cronjob="license-db-backup-check"}'
+        values: "946702800x120"
+    alert_rule_test:
+      - {
+          eval_time: 8h15m,
+          alertname: LicenseDatabaseCopyUnverified,
+          exp_alerts: [],
+        }
+      - eval_time: 8h20m
+        alertname: LicenseDatabaseCopyUnverified
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                namespace: default,
+                cronjob: license-db-backup-check,
+              }
+            exp_annotations:
+              summary: "The license database copy has not passed its check in 3 hours"
+              description: "The last successful run of the CronJob license-db-backup-check finished 3h 20m 0s ago. The newest copy on the backup share is missing, older than the last nightly run or does not match its checksums, or the check is not running. Read the logs of its Jobs' pods (`kubectl logs -n default -l app=license-db-backup-check`)."
+
+  - name: a copy check that has never succeeded
+    interval: 5m
+    input_series:
+      - series: 'up{job="kube-state-metrics",instance="k"}'
+        values: "1x360"
+    alert_rule_test:
+      - {
+          eval_time: 25h55m,
+          alertname: LicenseDatabaseCopyCheckMissing,
+          exp_alerts: [],
+        }
+      - eval_time: 26h05m
+        alertname: LicenseDatabaseCopyCheckMissing
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                namespace: default,
+                cronjob: license-db-backup-check,
+              }
+            exp_annotations:
+              summary: "License database copy check last-success reporting unavailable"
+              description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob license-db-backup-check. The CronJob is gone or has never found a good copy. Check that it exists (`kubectl get cronjob license-db-backup-check -n default`) and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: LicenseDatabaseCopyUnverified judges its age."
+
+  - name: a copy seen in Backblaze every hour fires nothing
+    interval: 1h
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",instance="k",namespace="default",cronjob="license-db-backup-offsite-check"}'
+        values: "946684800+3600x48"
+    alert_rule_test:
+      - {
+          eval_time: 26h30m,
+          alertname: LicenseDatabaseOffsiteUnverified,
+          exp_alerts: [],
+        }
+      - {
+          eval_time: 48h,
+          alertname: LicenseDatabaseOffsiteUnverified,
+          exp_alerts: [],
+        }
+      - {
+          eval_time: 48h,
+          alertname: LicenseDatabaseOffsiteCheckMissing,
+          exp_alerts: [],
+        }
+
+  # The copy goes bad after the check at 5h, so later checks fail and the last success stays.
+  - name: a copy no longer seen in Backblaze fires after 3 hours and the 15 minute wait
+    interval: 5m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",instance="k",namespace="default",cronjob="license-db-backup-offsite-check"}'
+        values: "946702800x120"
+    alert_rule_test:
+      - {
+          eval_time: 8h15m,
+          alertname: LicenseDatabaseOffsiteUnverified,
+          exp_alerts: [],
+        }
+      - eval_time: 8h20m
+        alertname: LicenseDatabaseOffsiteUnverified
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                namespace: default,
+                cronjob: license-db-backup-offsite-check,
+              }
+            exp_annotations:
+              summary: "The license database copy has not been seen in Backblaze for 3 hours"
+              description: "The last successful run of the CronJob license-db-backup-offsite-check finished 3h 20m 0s ago. The last nightly copy is not in Backblaze, the check's key or Backblaze fails, or the check is not running. Read the logs of its Jobs' pods (`kubectl logs -n default -l app=license-db-backup-offsite-check`)."
+
+  - name: a Backblaze check that has never succeeded
+    interval: 5m
+    input_series:
+      - series: 'up{job="kube-state-metrics",instance="k"}'
+        values: "1x360"
+    alert_rule_test:
+      - {
+          eval_time: 25h55m,
+          alertname: LicenseDatabaseOffsiteCheckMissing,
+          exp_alerts: [],
+        }
+      - eval_time: 26h05m
+        alertname: LicenseDatabaseOffsiteCheckMissing
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                namespace: default,
+                cronjob: license-db-backup-offsite-check,
+              }
+            exp_annotations:
+              summary: "License database Backblaze check last-success reporting unavailable"
+              description: "For 26 hours kube-state-metrics has reported no successful run of the CronJob license-db-backup-offsite-check. The CronJob is gone or has never found a copy in Backblaze. Check that it exists (`kubectl get cronjob license-db-backup-offsite-check -n default`) and the logs of its Jobs' pods. This alert resolves when a success is reported again, which does not mean it is recent: LicenseDatabaseOffsiteUnverified judges its age."

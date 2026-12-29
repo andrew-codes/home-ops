@@ -28,7 +28,10 @@ type Result = {
 }
 
 type Options = {
-  tasks: "datasets" | "cloudsync" | "credentials"
+  // one tasks file, or the whole license-backup.yml playbook
+  tasks: "datasets" | "cloudsync" | "credentials" | "license-backup"
+  // what sharing.nfs.query returns; none by default
+  shares?: Task[]
   // what cloudsync.query returns; defaults to the converged host
   live?: Task[]
   credentials?: string
@@ -64,6 +67,8 @@ const runPlay = (options: Options): Result => {
   const log = path.join(dir, "calls.log")
   const live = path.join(dir, "cloudsync.json")
   fs.writeFileSync(live, JSON.stringify(options.live ?? converged()))
+  const shares = path.join(dir, "shares.json")
+  fs.writeFileSync(shares, JSON.stringify(options.shares ?? []))
   const vars = path.join(dir, "vars.json")
   fs.writeFileSync(
     vars,
@@ -88,7 +93,10 @@ case "$1" in
   cloudsync.update)
     ${options.failUpdateId !== undefined ? `[ "$2" = '${options.failUpdateId}' ] && { echo "[EINVAL] refused" >&2; exit 1; }` : ":"}
     echo '{}' ;;
-  cloudsync.create|pool.dataset.create) echo '{}' ;;
+  cloudsync.create|pool.dataset.create|sharing.nfs.create) echo '{}' ;;
+  sharing.nfs.query) cat '${shares}' ;;
+  system.version) echo TrueNAS-27.0.0 ;;
+  service.query) echo '[{"service":"nfs","enable":true,"state":"RUNNING"}]' ;;
   cloudsync.credentials.create|cloudsync.credentials.update)
     ${options.failWrites ? `echo "failed: $*" >&2; exit 1` : "echo '{}'"} ;;
   *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
@@ -96,9 +104,13 @@ esac
 `,
     { mode: 0o755 },
   )
-  const playbook = path.join(dir, "play.yml")
+  const written = path.join(dir, "play.yml")
+  const playbook =
+    options.tasks === "license-backup"
+      ? path.join(deploy, "license-backup.yml")
+      : written
   fs.writeFileSync(
-    playbook,
+    written,
     `---
 - hosts: localhost
   gather_facts: no
@@ -116,7 +128,16 @@ esac
   delete baseEnv.TRUENAS_B2_KEY
   const result = spawnSync(
     "ansible-playbook",
-    [playbook, "-e", `@${vars}`, ...(options.extraArgs ?? [])],
+    [
+      playbook,
+      // the playbook's own `hosts: all` and ssh, turned to this computer
+      ...(options.tasks === "license-backup"
+        ? ["-i", "localhost,", "-e", "ansible_connection=local"]
+        : []),
+      "-e",
+      `@${vars}`,
+      ...(options.extraArgs ?? []),
+    ],
     {
       encoding: "utf8",
       env: {
@@ -164,7 +185,7 @@ needsAnsible(describe)("dataset tasks", () => {
 
     expect(result.status).toBe(0)
     const creates = writes(result.calls)
-    expect(creates).toHaveLength(9)
+    expect(creates).toHaveLength(10)
     expect(creates.map(payload)).toContainEqual({
       name: "tank/backups/home-assistant",
       create_ancestors: true,
@@ -214,6 +235,39 @@ needsAnsible(describe)("cloud sync convergence", () => {
     expect(result.output).not.toContain("fake-secret-key-do-not-print")
     expect(result.output).not.toContain("fake-account-id")
   })
+
+  // Intent (the license backup's off-site check reads one bucket): a bucket set
+  // for the other tasks does not move the license backup's copies.
+  it.each([
+    { license: "exists", creates: [] },
+    { license: "is missing", creates: ["smith-simms-family-truenas"] },
+  ])(
+    "moves the other tasks, not the license backup's, to another bucket when its task $license",
+    ({ license, creates }) => {
+      const live = converged().filter(
+        (task) =>
+          license === "exists" || task.path !== "/mnt/tank/backups/license-db",
+      )
+      const result = runPlay({
+        tasks: "cloudsync",
+        live,
+        vars: { truenas_cloudsync_bucket: "another-bucket" },
+      })
+
+      expect(result.status).toBe(0)
+      const bucketsOf = (method: string) =>
+        writes(result.calls)
+          .filter((call) => call.startsWith(method))
+          .map(
+            (call) =>
+              (payload(call).attributes as Record<string, unknown>).bucket,
+          )
+      expect(bucketsOf("cloudsync.update")).toEqual(
+        Array(5).fill("another-bucket"),
+      )
+      expect(bucketsOf("cloudsync.create")).toEqual(creates)
+    },
+  )
 
   // each managed field of the mba-13 task, drifted on the host: exactly one
   // update that carries only that field
@@ -307,6 +361,21 @@ needsAnsible(describe)("cloud sync convergence", () => {
     ])
   })
 
+  // Intent (the review's answered question, "skip staging folders; change the NAS
+  // sync"): the license backup's unfinished folders are not uploaded, and what
+  // the task already excluded stays excluded.
+  it("adds the license backup's exclusion and keeps the task's own", () => {
+    const live = converged()
+    live[5].exclude = ["/tmp/**"]
+
+    const result = runPlay({ tasks: "cloudsync", live })
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls).map(payload)).toEqual([
+      { exclude: ["/tmp/**", "/.*.partial/**"] },
+    ])
+  })
+
   it("manages transfers once the vars set them", () => {
     const result = runPlay({
       tasks: "cloudsync",
@@ -320,6 +389,7 @@ needsAnsible(describe)("cloud sync convergence", () => {
           create_empty_src_dirs: false,
           args: "",
           transfers: 8,
+          exclude: null,
           schedule: { minute: "0", hour: "0", dom: "*", month: "*", dow: "*" },
         },
       },
@@ -327,8 +397,8 @@ needsAnsible(describe)("cloud sync convergence", () => {
 
     expect(result.status).toBe(0)
     const updates = writes(result.calls)
-    expect(updates).toHaveLength(5)
-    expect(updates.map(payload)).toEqual(Array(5).fill({ transfers: 8 }))
+    expect(updates).toHaveLength(6)
+    expect(updates.map(payload)).toEqual(Array(6).fill({ transfers: 8 }))
   })
 
   it("leaves a folder alone when the vars do not know it", () => {
@@ -440,8 +510,8 @@ needsAnsible(describe)("cloud sync convergence", () => {
     const result = runPlay({ tasks: "cloudsync", live, failUpdateId: 4 })
 
     expect(result.status).not.toBe(0)
-    // all five were attempted, not just the ones before the failure
-    expect(writes(result.calls)).toHaveLength(5)
+    // all six were attempted, not just the ones before the failure
+    expect(writes(result.calls)).toHaveLength(6)
     expect(result.output).toContain("could not be written")
     expect(result.output).toContain("/mnt/tank/replicas")
     expect(result.output).toContain("[EINVAL] refused")
@@ -471,7 +541,7 @@ needsAnsible(describe)("cloud sync convergence", () => {
     expect(result.calls.length).toBeGreaterThan(0)
     expect(writes(result.calls)).toEqual([])
     expect(result.output).toContain(
-      "/mnt/tank/backups/time-machine/mba-13: updated (snapshot)",
+      "/mnt/tank/backups/time-machine/mba-13: would be updated (snapshot)",
     )
   })
 })
@@ -686,5 +756,142 @@ needsAnsible(describe)("cloud credential from 1Password", () => {
     expect(writes(result.calls)).toEqual([])
     expect(result.output).toContain("Backblaze B2: created")
     expectNoSecrets(result)
+  })
+})
+
+// Intent: the captain's choice of a separate backup folder, made by one deploy
+// step that first says what would change and stops before a write when something
+// unexpected would.
+describe("license database backup on TrueNAS", () => {
+  const node = "192.0.2.10"
+  const folder = "/mnt/tank/backups/license-db"
+  const share = {
+    id: 3,
+    path: folder,
+    hosts: [node],
+    networks: [],
+    maproot_user: "root",
+    maproot_group: "root",
+    mapall_user: null,
+    mapall_group: null,
+    enabled: true,
+    ro: false,
+    security: [],
+  }
+  const others = () => converged().filter((task) => task.path !== folder)
+  const onNas = (apply: boolean, options: Partial<Options> = {}) =>
+    runPlay({
+      tasks: "license-backup",
+      datasets: "datasets_some",
+      live: others(),
+      ...options,
+      vars: { observability_host: node, truenas_license_backup_apply: apply },
+    })
+  // the whole play would update this task
+  const drifted = () => {
+    const live = others()
+    live[0].enabled = false
+    return live
+  }
+
+  it("only says what it would make when checking", () => {
+    const result = onNas(false, { live: drifted() })
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls)).toEqual([])
+    expect(result.output).toContain("tank/backups/license-db: would be created")
+    expect(result.output).toContain(
+      `NFS share ${folder}: would be created for ${node}`,
+    )
+    expect(result.output).toContain(`${folder}: would be created`)
+    expect(result.output).not.toContain("time-machine")
+  })
+
+  it("makes the dataset, the share for the node and the sync task, and nothing else", () => {
+    const result = onNas(true, { live: drifted() })
+
+    expect(result.status).toBe(0)
+    const calls = writes(result.calls)
+    expect(calls.map((call) => call.split(" ")[0])).toEqual([
+      "pool.dataset.create",
+      "sharing.nfs.create",
+      "cloudsync.create",
+    ])
+    expect(payload(calls[0])).toEqual({
+      name: "tank/backups/license-db",
+      create_ancestors: true,
+    })
+    expect(payload(calls[1])).toEqual({
+      path: folder,
+      comment: "License database backup, written by the Kubernetes node",
+      hosts: [node],
+      networks: [],
+      maproot_user: "root",
+      maproot_group: "root",
+      ro: false,
+      enabled: true,
+    })
+    expect(payload(calls[2])).toMatchObject({
+      path: folder,
+      attributes: {
+        bucket: "smith-simms-family-truenas",
+        folder: "license-db",
+      },
+      exclude: ["/.*.partial/**"],
+      schedule: { hour: "6" },
+    })
+  })
+
+  it("changes nothing when all three exist", () => {
+    const result = onNas(true, {
+      datasets: "datasets_all",
+      live: converged(),
+      shares: [share],
+    })
+
+    expect(result.status).toBe(0)
+    expect(writes(result.calls)).toEqual([])
+    expect(result.output).toContain("tank/backups/license-db: exists")
+    expect(result.output).toContain(`NFS share ${folder}: exists, unchanged`)
+    expect(result.output).toContain(`${folder}: unchanged`)
+  })
+
+  it.each([
+    ["is open to every host", { hosts: [] }, "allowed are everyone"],
+    ["is disabled", { enabled: false }, "it is disabled"],
+    ["is read-only", { ro: true }, "it is read-only"],
+    ["takes Kerberos only", { security: ["KRB5"] }, "not offer SYS security"],
+  ])("writes nothing when the share %s", (_name, drift, said) => {
+    const result = onNas(true, { shares: [{ ...share, ...drift }] })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain(said)
+    expect(writes(result.calls)).toEqual([])
+  })
+
+  it.each([
+    ["leaves out the dated folders", { exclude: ["/.*.partial/**", "/2*/**"] }],
+    ["takes only some files", { include: ["/SHA256SUMS"] }],
+    ["encrypts what it uploads", { encryption: true }],
+  ])("writes nothing when the sync task %s", (_name, drift) => {
+    const live = converged()
+    Object.assign(live[5], drift)
+    const result = onNas(true, { live })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("filters or encryption of its own")
+    expect(writes(result.calls)).toEqual([])
+  })
+
+  it("writes nothing when the sync task exists and differs", () => {
+    const live = converged()
+    live[5].attributes.folder = "somewhere-else"
+    const result = onNas(true, { live })
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain(
+      "exists and differs in attributes, and this run only creates",
+    )
+    expect(writes(result.calls)).toEqual([])
   })
 })

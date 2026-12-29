@@ -30,6 +30,7 @@
     "transfers": 4,
     "follow_symlinks": false,
     "create_empty_src_dirs": false,
+    "exclude": [],
     "args": ""
   },
   {
@@ -63,6 +64,7 @@
     "transfers": 4,
     "follow_symlinks": false,
     "create_empty_src_dirs": false,
+    "exclude": [],
     "args": ""
   },
   {
@@ -96,6 +98,7 @@
     "transfers": 4,
     "follow_symlinks": false,
     "create_empty_src_dirs": false,
+    "exclude": [],
     "args": ""
   },
   {
@@ -129,6 +132,7 @@
     "transfers": 4,
     "follow_symlinks": false,
     "create_empty_src_dirs": false,
+    "exclude": [],
     "args": ""
   },
   {
@@ -162,6 +166,41 @@
     "transfers": 4,
     "follow_symlinks": false,
     "create_empty_src_dirs": false,
+    "exclude": [],
+    "args": ""
+  },
+  {
+    "id": 6,
+    "description": "Backblaze B2 - /mnt/tank/backups/license-db",
+    "path": "/mnt/tank/backups/license-db",
+    "credentials": {
+      "id": 3,
+      "name": "Backblaze B2",
+      "provider": {
+        "type": "B2",
+        "account": "fake-account-id",
+        "key": "fake-secret-key-do-not-print"
+      }
+    },
+    "attributes": {
+      "bucket": "smith-simms-family-truenas",
+      "folder": "license-db"
+    },
+    "schedule": {
+      "minute": "0",
+      "hour": "6",
+      "dom": "*",
+      "month": "*",
+      "dow": "*"
+    },
+    "direction": "PUSH",
+    "transfer_mode": "SYNC",
+    "snapshot": true,
+    "enabled": true,
+    "transfers": 4,
+    "follow_symlinks": false,
+    "create_empty_src_dirs": false,
+    "exclude": ["/.*.partial/**"],
     "args": ""
   }
 ]

@@ -1,0 +1,11 @@
+---
+# The license database backup's own dataset, share and Backblaze sync task,
+# read by tasks/license-backup-share.yml and license-backup.yml. The dataset and
+# the sync task are also entries of vars/cloudsync.yml.
+truenas_license_backup_dataset: tank/backups/license-db
+truenas_license_backup_path: "/mnt/{{ truenas_license_backup_dataset }}"
+# The Kubernetes node only, which scripts pass as observability_host (k8s/ip in
+# 1Password). A single address goes in hosts, as in
+# vars/home-assistant-config.yml.
+truenas_license_backup_nfs_hosts:
+  - "{{ observability_host }}"

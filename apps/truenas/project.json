@@ -7,7 +7,7 @@
     "lint": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "ansible-playbook --syntax-check src/deploy/index.yml </dev/null && ansible-playbook --syntax-check src/deploy/storage-verify.yml </dev/null && ansible-playbook --syntax-check src/upgrade/index.yml </dev/null && ansible-playbook --syntax-check src/containers/index.yml </dev/null",
+        "command": "ansible-playbook --syntax-check src/deploy/index.yml </dev/null && ansible-playbook --syntax-check src/deploy/storage-verify.yml </dev/null && ansible-playbook --syntax-check src/deploy/license-backup.yml </dev/null && ansible-playbook --syntax-check src/upgrade/index.yml </dev/null && ansible-playbook --syntax-check src/containers/index.yml </dev/null",
         "cwd": "{projectRoot}"
       }
     },
@@ -62,6 +62,22 @@
         "module": "scripts/upgrade.ts",
         "cwd": "{projectRoot}",
         "mode": "postcheck"
+      }
+    },
+    "license-backup-check": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/license-backup.ts",
+        "cwd": "{projectRoot}",
+        "mode": "check"
+      }
+    },
+    "license-backup": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/license-backup.ts",
+        "cwd": "{projectRoot}",
+        "mode": "apply"
       }
     },
     "deploy": {

@@ -30,8 +30,8 @@ truenas_cloudsync_credential_name: Backblaze B2
 truenas_b2_key_id: "{{ lookup('env', 'TRUENAS_B2_KEY_ID') }}"
 truenas_b2_key: "{{ lookup('env', 'TRUENAS_B2_KEY') }}"
 
-# B2 bucket of every task. scripts/deploy.ts overrides it with truenas/b2-bucket
-# from 1Password when that is set.
+# B2 bucket of every task without a bucket of its own. scripts/deploy.ts
+# overrides it with truenas/b2-bucket from 1Password when that is set.
 truenas_cloudsync_bucket: smith-simms-family-truenas
 
 # A source path counts as a PBS dataset, and is never given a snapshot, when it
@@ -47,6 +47,7 @@ truenas_datasets:
   - tank/backups/time-machine/mbp-14
   - tank/backups/windows/gaming-pc
   - tank/backups/home-assistant
+  - tank/backups/license-db
   - tank/replicas
   # The Kubernetes volume datasets and their replica targets. fast/k8s (iSCSI
   # zvols) and fast/nfs (one dataset per NFS volume) are the parents the CSI
@@ -101,6 +102,9 @@ truenas_cloudsync_defaults:
   args: ""
   # TODO: not managed until set. Read it from cloudsync.query.
   transfers: null
+  # rclone filter patterns, from the task's path, that are never uploaded. The
+  # listed ones are added to what the task already excludes.
+  exclude: null
   # Every field of the cron schedule; a task sets only hour and minute.
   schedule: { minute: "0", hour: "0", dom: "*", month: "*", dow: "*" }
 
@@ -143,3 +147,15 @@ truenas_cloudsync_tasks:
     # TODO: unknown.
     folder: null
     schedule: { minute: "0", hour: "7" }
+  # The license database backup (deployments/production/license-db-backup).
+  # Its off-site check signs in to Backblaze for this folder by name, and its
+  # job finishes before 06:00 local.
+  - description: "Backblaze B2 - /mnt/tank/backups/license-db"
+    path: /mnt/tank/backups/license-db
+    folder: license-db
+    # Pinned, so that truenas/b2-bucket cannot move these copies away from the
+    # bucket the off-site check reads.
+    bucket: smith-simms-family-truenas
+    # The folders a killed job leaves half written.
+    exclude: ["/.*.partial/**"]
+    schedule: { minute: "0", hour: "6" }
