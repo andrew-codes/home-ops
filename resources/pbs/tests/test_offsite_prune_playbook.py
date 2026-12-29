@@ -245,7 +245,7 @@ class OffsitePruneTests(unittest.TestCase):
         # the syntax of a refused line is printed.
         cases = {
             "a key with no space after it": (offsite + "\tns\n\n" + main, 7, '"\\tns"'),
-            "a section of another type": (offsite + "\nsync: copy\n\tstore main\n\n" + main, 8, '"<hidden>: <hidden>"'),
+            "a section of another type": (offsite + "\nsync: copy\n\tstore main\n\n" + main, 8, '"<hidden> <hidden>"'),
             "a setting after the blank line": (offsite + "\n\tns lab\n\n" + main, 8, '"\\tns <hidden>"'),
             "a comment line": (offsite + "# note\n\n" + main, 7, '"<hidden> <hidden>"'),
             "a key PBS does not have": (offsite + "\tkeep-foo 1\n\n" + main, 7, '"\\t<hidden> <hidden>"'),
@@ -258,6 +258,11 @@ class OffsitePruneTests(unittest.TestCase):
             "a keep value that is no number": (offsite.replace("keep-daily 7", "keep-daily x") + "\n" + main, 2, '"\\tkeep-daily <hidden>"'),
             "a keep value of zero": (offsite.replace("keep-daily 7", "keep-daily 0") + "\n" + main, 2, '"\\tkeep-daily <hidden>"'),
             "a depth past the last": (offsite + "\tmax-depth 8\n\n" + main, 7, '"\\tmax-depth <hidden>"'),
+            "a keep value past PBS's largest": (offsite.replace("keep-daily 7", "keep-daily 9223372036854775808") + "\n" + main, 2, '"\\tkeep-daily <hidden>"'),
+            "a comment past 128 characters": (offsite + "\tcomment " + "a" * 129 + "\n\n" + main, 7, '"\\tcomment <hidden>"'),
+            "a comment with a control character": (offsite + "\tcomment a\tb\n\n" + main, 7, '"\\tcomment <hidden>\\t<hidden>"'),
+            "a namespace past 255 characters": (offsite + "\tns " + "a" * 256 + "\n\n" + main, 7, '"\\tns <hidden>"'),
+            "a boolean in letters PBS does not fold": (offsite + "\tdisable ye\u017f\n\n" + main, 7, '"\\tdisable <hidden>"'),
             "a namespace PBS cannot have": (offsite + "\tns a//b\n\n" + main, 7, '"\\tns <hidden>"'),
             "a disable that is no boolean": (offsite + "\tdisable maybe\n\n" + main, 7, '"\\tdisable <hidden>"'),
             "a job with no store": (offsite + "\n" + main.replace("\tstore main\n", ""), 8, '"prune: <hidden>" has no store'),
@@ -305,6 +310,10 @@ class OffsitePruneTests(unittest.TestCase):
             "a key": prune_cfg([OFFSITE]) + f"\t{secret} 1\n",
             "under a refused header": prune_cfg([OFFSITE]) + f"\nbad {secret}\n\tcomment {secret}\n",
         }
+        # A secret can be made of the format's own words; in a value they are text like any other.
+        words = "comment:store-prune:ns"
+        cases["a value of format words"] = prune_cfg([OFFSITE]) + f"\tkeep-daily {words}\n"
+        cases["an id of format words"] = f"prune: {words}\n"
         for name, config in cases.items():
             with self.subTest(name):
                 result = self.run_play([], config=config)
@@ -312,6 +321,7 @@ class OffsitePruneTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("<hidden>", result.stdout)
                 self.assertNotIn(secret, result.stdout + result.stderr)
+                self.assertNotIn(words, result.stdout + result.stderr)
 
     # The user's choice: PBS writes the whole file again, so stop if that would change another job's lines.
     def test_a_change_that_would_rewrite_another_job_stops_the_run_unchanged(self):
@@ -323,6 +333,9 @@ class OffsitePruneTests(unittest.TestCase):
             "a number with a leading zero": offsite + "\n" + main.replace("keep-daily 7", "keep-daily 07"),
             "a disable spelled as PBS does not write it": offsite + "\n" + main.replace("\tkeep-daily", "\tdisable no\n\tkeep-daily"),
             "no line end at the end of the file": offsite + "\n" + main.removesuffix("\n"),
+            "a space on the line between jobs": offsite + " \n" + main,
+            "two empty lines between jobs": offsite + "\n\n" + main,
+            "a space between two jobs that are not the offsite one": offsite + "\n" + main + " \n" + prune_cfg([{**MAIN, "id": "prune-more", "store": "other"}]),
         }
         for name, config in cases.items():
             for check in (False, True):
@@ -330,7 +343,8 @@ class OffsitePruneTests(unittest.TestCase):
                     result = self.run_play([], check=check, config=config)
 
                     self.assertNotEqual(result.returncode, 0, result.stdout)
-                    self.assertIn("lines of prune job prune-main are not", result.stdout)
+                    self.assertIn("would change more than the lines of prune job offsite-prune", result.stdout)
+                    self.assertNotIn("would leave", result.stdout)
                     self.assertEqual(self.updates(), [])
                     self.assertEqual(self.config_file.read_bytes(), config.encode())
 
@@ -386,24 +400,25 @@ class OffsitePruneTests(unittest.TestCase):
             # Half the time main is spelled as PBS writes it.
             as_written = rng.random() < 0.5
             written = prune_cfg([{key: main[key] for key in sorted(main)}]).splitlines()
-            lines, headers = [], []
+            lines, headers, blocks = [], [], {}
             for number, job in enumerate(jobs):
                 headers.append(len(lines))
                 if fault == "a missing field" and number == 1:
                     job = {key: value for key, value in job.items() if key != missing}
                 block = written if as_written and job is main else spelled(job)
-                if job["id"] == main["id"]:
-                    main_lines = block
-                lines += block + [rng.choice(["", " ", "\t"])] * rng.randint(1, 2)
-            newline = rng.choice(["\n", "\r\n"])
-            last = rng.choice(["", newline])
+                blocks[job["id"]] = block
+                blank = [""] if as_written else [rng.choice(["", " ", "\t"])] * rng.randint(1, 2)
+                # PBS writes one empty line between jobs and none after the last.
+                lines += block + (blank if number == 0 or not as_written else [])
+            newline = "\n" if as_written else rng.choice(["\n", "\r\n"])
+            last = newline if as_written else rng.choice(["", newline])
             bad = None
             if fault == "a stray line":
                 # Each line, and what of it may be printed.
                 text, shown = rng.choice([
-                    ("# note", "<hidden> <hidden>"), ("keep-daily 1", "keep-daily <hidden>"), ("\tns", "\tns"),
+                    ("# note", "<hidden> <hidden>"), ("keep-daily 1", "<hidden> <hidden>"), ("\tns", "\tns"),
                     ("\tns\x1c", "\tns\x1c"), ("\tkeep-foo 1", "\t<hidden> <hidden>"),
-                    ("\tKeep-Daily 1", "\t<hidden> <hidden>"), ("sync: copy", "<hidden>: <hidden>"),
+                    ("\tKeep-Daily 1", "\t<hidden> <hidden>"), ("sync: copy", "<hidden> <hidden>"),
                 ])
                 at = rng.randint(0, len(lines))
                 lines.insert(at, text)
@@ -420,7 +435,10 @@ class OffsitePruneTests(unittest.TestCase):
                 at, shown, why = bad
                 # The "\r" of a CRLF file is part of the line end, so it is not printed.
                 bad = f"line {at + 1}: {json.dumps(shown)}{why}"
-            respelled = newline != "\n" or main_lines != written
+            # What PBS would leave: its own spelling of main, one empty line between the jobs and no
+            # more, and whatever the offsite job's lines are.
+            expected = "\n\n".join("\n".join(written if job is main else blocks[job["id"]]) for job in jobs) + "\n"
+            respelled = newline.join(lines) + last != expected
             return offsite, newline.join(lines) + last, bad, respelled
 
         cases = [case() for _ in range(80)]
@@ -442,7 +460,7 @@ class OffsitePruneTests(unittest.TestCase):
                         self.assertEqual(self.printed(result, "Setting before"), offsite)
                         if respelled:
                             self.assertNotEqual(result.returncode, 0, result.stdout)
-                            self.assertIn("lines of prune job prune-main are not", result.stdout)
+                            self.assertIn("would change more than the lines of prune job", result.stdout)
                         else:
                             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     else:
