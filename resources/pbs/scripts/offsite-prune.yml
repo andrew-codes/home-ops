@@ -1,0 +1,129 @@
+---
+# Sets the prune job of the offsite datastore to keep the last 4 backups of each machine, and changes
+# nothing else. The datastore, the job itself and its schedule are made by hand. Run by
+# scripts/deploy-offsite-prune.ts. See README.md#offsite-prune-job.
+- name: Keep the last 4 offsite backups of each machine
+  hosts: all
+  become: yes
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: no
+  connection: ssh
+  vars:
+    pbs_offsite_datastore: backblaze-offsite
+    pbs_prune_config: /etc/proxmox-backup/prune.cfg
+    pbs_offsite_keep_last: 4
+    # true reads and reports only (PBS_CHECK=1).
+    pbs_offsite_prune_check: false
+    # PBS keeps what any one keep rule selects, so every other rule has to go for the count to hold.
+    pbs_other_keep_rules:
+      [keep-hourly, keep-daily, keep-weekly, keep-monthly, keep-yearly]
+    # The jobs in the bytes pbs_prune_file holds: a "prune: <id>" line, then "<tab><key> <value>"
+    # lines. `prune-job list` is a second read, which can see an edit that is gone again by the time of
+    # the write, so the digest PBS checks would not cover the job picked from it.
+    pbs_prune_text: "{{ pbs_prune_file.content | b64decode }}"
+    # Blank lines, and jobs made of exactly those two kinds of line. PBS may read more spellings, and a
+    # line the parse below passed over could be a namespace limit or a keep rule, so anything else stops
+    # the run.
+    pbs_prune_text_understood: >-
+      {{ pbs_prune_text is regex('\A(?:\n|prune: \S+\n(?:\t[a-z-]+ \S(?:.*\S)?\n)*)*\Z') }}
+    pbs_prune_jobs: >-
+      {%- set found = namespace(jobs=[]) -%}
+      {%- for id, settings in pbs_prune_text |
+      regex_findall('^prune: (\S+)\n((?:\t.*\n)*)', multiline=True) -%}
+      {%- set found.jobs = found.jobs + [dict([['id', id]] +
+      (settings | regex_findall('^\t(\S+) (.*)$', multiline=True)))] -%}
+      {%- endfor -%}
+      {{ found.jobs }}
+
+  tasks:
+    # One read gives the job and the digest. PBS takes the update only while its file still has that
+    # digest, so the id written names the job picked here.
+    - name: Read the prune job settings
+      ansible.builtin.slurp:
+        src: "{{ pbs_prune_config }}"
+      register: pbs_prune_file
+
+    - name: Stop unless every line of the settings is understood
+      ansible.builtin.assert:
+        that: pbs_prune_text_understood
+        quiet: yes
+        fail_msg: >-
+          Nothing was changed. {{ pbs_prune_config }} has a line this command does not understand, so it
+          cannot tell which jobs and rules the file holds. Save the job again in the web UI, or compare
+          the file with what PBS lists.
+
+    - name: Find the prune job of the offsite datastore
+      ansible.builtin.set_fact:
+        pbs_offsite_jobs: "{{ pbs_prune_jobs | selectattr('store', 'equalto', pbs_offsite_datastore) | list }}"
+
+    - name: Stop unless the offsite datastore has exactly one prune job
+      ansible.builtin.assert:
+        that: pbs_offsite_jobs | length == 1
+        quiet: yes
+        fail_msg: >-
+          Nothing was changed. Datastore {{ pbs_offsite_datastore }} has
+          {{ pbs_offsite_jobs | length }} prune jobs
+          ({{ pbs_offsite_jobs | map(attribute='id') | join(', ') }}), and this command changes
+          exactly one. Leave one in the web UI, under the datastore's Prune & GC Jobs.
+
+    - name: Setting before
+      ansible.builtin.debug:
+        msg: "{{ pbs_offsite_jobs[0] }}"
+
+    # Such a job would leave some machines, or all of them, unpruned whatever its keep rules say.
+    - name: Stop if the job does not prune every machine
+      ansible.builtin.assert:
+        that:
+          - not (pbs_offsite_jobs[0].disable | default(false) | bool)
+          - pbs_offsite_jobs[0].ns | default('') == ''
+          - pbs_offsite_jobs[0]['max-depth'] is not defined
+        quiet: yes
+        fail_msg: >-
+          Nothing was changed. Prune job {{ pbs_offsite_jobs[0].id }} is disabled, or limited to a
+          namespace or a depth, so it would not prune every machine. Fix it in the web UI first.
+
+    - name: Work out the setting to have
+      ansible.builtin.set_fact:
+        pbs_offsite_rules_to_delete: "{{ pbs_other_keep_rules | select('in', pbs_offsite_jobs[0]) | list }}"
+        pbs_offsite_wanted: >-
+          {{ pbs_offsite_jobs[0] | dict2items | rejectattr('key', 'in', pbs_other_keep_rules) |
+          items2dict | combine({'keep-last': pbs_offsite_keep_last | string}) }}
+
+    - name: Keep the last backups only
+      ansible.builtin.command:
+        argv: >-
+          {{ ['proxmox-backup-manager', 'prune-job', 'update', pbs_offsite_jobs[0].id,
+          '--keep-last', pbs_offsite_keep_last | string, '--digest',
+          pbs_prune_text | hash('sha256')]
+          + (['--delete'] | product(pbs_offsite_rules_to_delete) | flatten) }}
+      when:
+        - not (pbs_offsite_prune_check | bool)
+        - pbs_offsite_wanted != pbs_offsite_jobs[0]
+
+    - name: Read the prune job settings again
+      ansible.builtin.slurp:
+        src: "{{ pbs_prune_config }}"
+      register: pbs_prune_file
+      when: not (pbs_offsite_prune_check | bool)
+
+    - name: Setting after
+      ansible.builtin.debug:
+        msg: "{{ pbs_prune_jobs | selectattr('id', 'equalto', pbs_offsite_jobs[0].id) | first }}"
+      when: not (pbs_offsite_prune_check | bool)
+
+    - name: Setting a run without PBS_CHECK would leave (nothing was changed)
+      ansible.builtin.debug:
+        msg: "{{ pbs_offsite_wanted }}"
+      when: pbs_offsite_prune_check | bool
+
+    - name: Stop unless the job now holds that setting
+      ansible.builtin.assert:
+        that:
+          - pbs_prune_text_understood
+          - >-
+            pbs_prune_jobs | selectattr('id', 'equalto', pbs_offsite_jobs[0].id) | first ==
+            pbs_offsite_wanted
+        quiet: yes
+        fail_msg: The offsite prune job does not hold the wanted setting. Read it in the web UI.
+      when: not (pbs_offsite_prune_check | bool)
