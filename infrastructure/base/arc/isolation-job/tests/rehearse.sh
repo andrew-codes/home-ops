@@ -16,8 +16,11 @@ cp "$root/apps/unifi/src/ci/settings.ts" "$work/work/apps/unifi/src/ci/"
 : > "$work/work/resources/k8s/._secrets/ci/.kube/config"
 cp -R "$root/infrastructure/base/arc/isolation-job/tests/bin" "$work/lab/"
 cp "$root/infrastructure/base/arc/isolation-job/tests/"{sitecustomize.py,phone_job_lab.py} "$work/lab/"
-/usr/bin/ruby -ryaml -rjson -e 'print JSON.generate(YAML.safe_load(File.read(ARGV[0])).dig("spec","values","template","spec"))' \
-  "$root/infrastructure/base/arc/helm-release-runner-set.yaml" > "$work/lab/template.json"
+# A reader other than the job's own kubectl makes the template the stand-in cluster answers with.
+(cd "$root/resources/k8s" && yarn node -e 'const { parse } = require("yaml")
+const manifest = require("fs").readFileSync(process.argv[1], "utf8")
+console.log(JSON.stringify(parse(manifest).spec.values.template.spec))' \
+  "$root/infrastructure/base/arc/helm-release-runner-set.yaml") > "$work/lab/template.json"
 docker run --rm --network none \
   -v "$work/work:/work:ro" -v "$work/lab:/lab:ro" \
   python:3.13-alpine python3 /lab/phone_job_lab.py

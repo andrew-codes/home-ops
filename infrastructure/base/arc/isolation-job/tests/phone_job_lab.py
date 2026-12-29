@@ -1,4 +1,4 @@
-import base64, importlib.util, io, json, os, pathlib, socket, struct, subprocess, sys, tempfile, threading, unittest
+import base64, importlib.util, io, itertools, json, os, pathlib, pwd, shutil, socket, struct, subprocess, sys, tempfile, threading, unittest
 from unittest.mock import patch
 LAB = pathlib.Path('/lab')
 ROOT = pathlib.Path('/work')
@@ -8,7 +8,7 @@ def link(source, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not dest.exists():
         dest.symlink_to(source)
-for name, path in [('ipconfig', '/usr/sbin/ipconfig'), ('ssh', '/usr/bin/ssh'), ('ruby', '/usr/bin/ruby')]:
+for name, path in [('ssh', '/usr/bin/ssh')]:
     link('/lab/bin/' + name, path)
 
 class Checks(unittest.TestCase):
@@ -58,7 +58,7 @@ class Checks(unittest.TestCase):
         self.agent = socket.socket(socket.AF_UNIX)
         self.agent.bind(str(self.path / 'agent'))
         self.addCleanup(self.agent.close)
-        self.env = dict(os.environ, PATH='/lab/bin:/usr/local/bin:/usr/bin:/bin', PYTHONPATH='/lab', FAKE_NET='1', OPEN_PORT=str(self.server.getsockname()[1]), CLOSED_PORT=str(self.closed), STATE=str(self.path), SSH_AUTH_SOCK=str(self.path / 'agent'), TMPDIR=str(self.path / 'private-tmp'))
+        self.env = dict(os.environ, PATH='/lab/bin:/usr/local/bin:/usr/bin:/bin', PYTHONPATH='/lab', FAKE_NET='1', OPEN_PORT=str(self.server.getsockname()[1]), CLOSED_PORT=str(self.closed), STATE=str(self.path), SSH_AUTH_SOCK=str(self.path / 'agent'), CI_MACBOOK_IPS='10.9.0.20,10.9.0.5', TMPDIR=str(self.path / 'private-tmp'))
         self.env.pop('FAIL', None)
         self.env.pop('OP_SERVICE_ACCOUNT_TOKEN', None)
         self.input = json.dumps({'host': '10.0.0.1', 'username': 'fixture', 'password': 'standin-password-value', 'k8s': '10.0.0.4', 'nodeHost': '10.0.0.5', 'nodeName': 'fixture-node'}).encode() + b'\n'
@@ -161,6 +161,27 @@ class Checks(unittest.TestCase):
             before, after = (result[0] for result in cap.results)
             observations = [(before, 'open'), (key, 'timeout'), (after, 'open')]
             self.assertEqual(module.verdict(observations, cap.sent, cap.reached, True), 'unproven')
+
+    # HOO-1198: "private evidence kept when pod cleanup is uncertain", and the runbook's rule that no other attempt
+    # starts until that pod is checked. Every mix of up to three earlier runs, each with or without its handle.
+    def test_no_run_starts_while_an_earlier_cleanup_is_unconfirmed(self):
+        state = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/ci-isolation'
+        self.addCleanup(shutil.rmtree, state, True)
+        cases = [case for size in range(4) for case in itertools.product((False, True), repeat=size)]
+        self.assertEqual(len(cases), 15)
+        for case in cases:
+            with self.subTest(case=case):
+                shutil.rmtree(state, True)
+                for number, held in enumerate(case):
+                    evidence = state / str(number) / 'evidence'
+                    evidence.mkdir(parents=True)
+                    if held:
+                        (evidence / 'pod-cleanup.json').write_text('{}')
+                # With no op on PATH, a run that starts stops at its first field.
+                p = subprocess.run([sys.executable, '-B', str(ROOT / 'infrastructure/base/arc/isolation-job/phone.py')], env=dict(self.env, PATH='/nowhere', HOME_OPS_HOST_IDENTITY='x', HOME_OPS_HOST_KNOWN_HOSTS='x'), capture_output=True, timeout=20)
+                self.assertEqual(p.returncode, 1)
+                self.assertEqual(len(list(state.iterdir())) if state.exists() else 0, len(case) + (not any(case)))
+                self.assertEqual(sum((state / str(number) / 'evidence/pod-cleanup.json').exists() for number in range(len(case))), sum(case))
 
     def test_phone_job_and_readonly_ssh_controls(self):
         p = self.run_case()

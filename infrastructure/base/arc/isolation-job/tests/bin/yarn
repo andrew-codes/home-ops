@@ -3,7 +3,7 @@ import json, os, sys
 with open(os.environ['STATE'] + '/log', 'a') as f:
     f.write('router\n')
 request = json.load(sys.stdin)
-if request.get('pin') != ':'.join(['AA'] * 32):
+if request.get('pin') != ':'.join(['AA'] * 32) or request.get('macbook') != '10.9.0.20,10.9.0.5':
     sys.exit(1)
 network = lambda name, ip: {'name': name, 'purpose': 'corporate', 'enabled': True, 'ip_subnet': ip, 'ipv6_interface_type': 'none'}
 failure = os.environ.get('FAIL')

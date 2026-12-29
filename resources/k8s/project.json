@@ -52,6 +52,13 @@
         "module": "scripts/deploy-upgrade.ts"
       }
     },
+    "ci-isolation": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "python3 -B infrastructure/base/arc/isolation-job/phone.py",
+        "cwd": "{workspaceRoot}"
+      }
+    },
     "iscsi": {
       "executor": "@ha/nx-executors:invoke",
       "options": {

@@ -8,6 +8,10 @@ import sys
 state = Path(os.environ['STATE'])
 args = sys.argv[1:]
 failure = os.environ.get('FAIL')
+if 'patch' in args:
+    spec = json.loads(Path('/lab/template.json').read_text())
+    print(json.dumps({'spec': {'values': {'template': {'spec': spec}}}}))
+    sys.exit(0 if '--local' in args else 1)
 if '--kubeconfig' not in args or args[args.index('--kubeconfig') + 1] != '/work/resources/k8s/._secrets/ci/.kube/config' or not Path(args[args.index('--kubeconfig') + 1]).is_file():
     sys.exit(1)
 with (state / 'log').open('a') as log:

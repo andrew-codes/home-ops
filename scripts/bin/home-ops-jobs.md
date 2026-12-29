@@ -131,6 +131,7 @@ as the system records it, not `HOME`.
 | `stream-token:check`                         | no               | yes          |                                                                                       | yes        |
 | `cluster:status`                             | no               | yes          |                                                                                       | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
+| `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
 | `<machine>:ssh-check`                        | no               | yes          |                                                                                       | yes        |
 | `pbs:deploy`                                 | yes              | no           | `PBS_ENABLE_NUT`, `0` or `1` (required)                                               | no         |
@@ -140,6 +141,10 @@ setting shorter than four characters (an address, host name or user name) is rep
 stands alone; any other field that short stops the run with `FIELD_FORMAT`. A job that changes
 something returns only its receipt. Nx's cache of a run is kept in a folder that goes with it, and
 the copy of the task's output that Nx writes there is left empty.
+
+`ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. It keeps its
+results on firstmate, since a changing job returns only its receipt
+([CI isolation job](../../infrastructure/base/arc/isolation-job/README.md)).
 
 No job deploys the backup server from a phone. The `pbs:deploy` entry is not marked for firstmate, and Andrew
 runs the deploy himself in Terminal on the MacBook Pro
@@ -267,4 +272,5 @@ packages for Linux x64.
 Two journeys run on demand. `scripts/tests/home-ops-launcher-journey.sh` checks the real Yarn and Nx path; run
 it when the launcher or its coverage changes. `scripts/tests/home-ops-mac-mini-journey.sh` runs the Mac mini's
 jobs with the real Ansible and OpenSSH against a stand-in Mac; run it when the launcher, those jobs or the Mac
-mini's targets change.
+mini's targets change. `scripts/tests/home-ops-ci-isolation-journey.sh` runs `ci:network-isolation` with the real
+OpenSSH against a stand-in router, cluster and CI host; run it when the launcher, that job or its code changes.

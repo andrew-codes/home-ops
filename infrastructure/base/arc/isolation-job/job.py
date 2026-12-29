@@ -64,19 +64,13 @@ def config():
         raise Stop('Job input is invalid') from None
 
 def pin(path):
-    value = ''.join(Path(path).read_text().split()).upper()
+    value = ''.join(Path(path).read_text().split()).replace(':', '').upper()
     if len(value) != 64 or any((c not in '0123456789ABCDEF' for c in value)):
         raise Stop('The router pin is invalid')
     return ':'.join((value[i:i + 2] for i in range(0, 64, 2)))
 
-def get_mac():
-    try:
-        return str(ipaddress.IPv4Address(invoke(['/usr/sbin/ipconfig', 'getifaddr', 'en7']).decode().strip()))
-    except (UnicodeError, ValueError):
-        raise Stop('The wired source address is unavailable') from None
-
-def read_router(cfg, mac, router_pin):
-    payload = {**cfg, 'macbook': mac, 'pin': router_pin}
+def read_router(cfg, sources, router_pin):
+    payload = {**cfg, 'macbook': sources, 'pin': router_pin}
     raw = invoke(['yarn', 'tsx', str(HERE / 'router-session.ts')], json.dumps(payload).encode(), 120)
     try:
         return json.loads(raw)
@@ -97,6 +91,11 @@ def ci_address():
         raise Stop('CI address is ambiguous')
     return str(ipaddress.IPv4Address(found[0]))
 
+def ssh_command(address, remote, agentsock, identity, known_hosts):
+    if any(not os.path.isabs(path) or '"' in path or '\n' in path for path in (agentsock, identity, known_hosts)):
+        raise Stop('SSH paths are invalid')
+    return ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ForwardAgent=no', '-o', f'IdentityAgent="{agentsock}"', '-o', 'ConnectTimeout=10', 'root@' + address, remote]
+
 def ssh(agent, address, payload, agentsock, identity, known_hosts):
     source = (HERE / agent).read_text()
     marker = '__FIXED_PROBE_BASE64__'
@@ -104,9 +103,7 @@ def ssh(agent, address, payload, agentsock, identity, known_hosts):
         raise Stop('The fixed SSH command is invalid')
     source = source.replace(marker, b64(PROBE.read_bytes()))
     remote = 'command -v python3 >/dev/null || { printf \'%s\\n\' \'{"ok":false,"python_missing":true}\'; exit 0; }; python3 -u -c ' + shlex.quote(source)
-    if any(not os.path.isabs(path) or '"' in path or '\n' in path for path in (agentsock, identity, known_hosts)):
-        raise Stop('SSH paths are invalid')
-    args = ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ForwardAgent=no', '-o', f'IdentityAgent="{agentsock}"', '-o', 'ConnectTimeout=10', 'root@' + address, remote]
+    args = ssh_command(address, remote, agentsock, identity, known_hosts)
     try:
         raw = invoke(args, json.dumps(payload).encode() + b'\n', 150)
     except Stop:
@@ -140,7 +137,8 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or any(directory.iterdir()):
         raise Stop('The private evidence directory is invalid')
-    raw = read_router(cfg, get_mac(), pin(pinfile))
+    # The addresses the CI network admits, as unifi:ci-verify takes them: the MacBook Pro's, then firstmate's.
+    raw = read_router(cfg, os.environ.get('CI_MACBOOK_IPS', ''), pin(pinfile))
     raw.update(storage.read(ROOT))
 
     def discovery_timeout(_signal, _frame):

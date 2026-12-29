@@ -1,3 +1,0 @@
-#!/usr/local/bin/python3
-import pathlib
-print(pathlib.Path('/lab/template.json').read_text())
