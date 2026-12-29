@@ -435,18 +435,29 @@ function Remove-MoonDeckBuddy {
         'Removed' if there was anything to stop or delete, otherwise 'Absent'.
         Throws when some of it is still there.
     #>
+    $program = Join-Path $env:LOCALAPPDATA 'Programs\MoonDeckBuddy'
     $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
-    $paths = @(
-        (Join-Path $env:LOCALAPPDATA 'Programs\MoonDeckBuddy'),
-        (Join-Path $startMenu 'MoonDeckBuddy'),
-        (Join-Path $startMenu 'Startup\MoonDeckBuddy.lnk'),
-        (Join-Path $env:TEMP 'gaming-pc-software\MoonDeckBuddy-*.exe')
-    )
-    # Setup is MoonDeckBuddy-<version>-win64 and can outlive a stopped deploy.
-    $programs = 'MoonDeckBuddy*', 'MoonDeckStream*'
+    $downloads = Join-Path $env:TEMP 'gaming-pc-software'
+    $findPaths = {
+        $program, (Join-Path $startMenu 'MoonDeckBuddy'), (Join-Path $startMenu 'Startup\MoonDeckBuddy.lnk') |
+            Where-Object { Test-Path -LiteralPath $_ }
+        if (Test-Path -LiteralPath $downloads) {
+            Get-ChildItem -LiteralPath $downloads -Filter 'MoonDeckBuddy-*.exe' | ForEach-Object FullName
+        }
+    }
+    # The folder a program runs from decides, because another program can have the
+    # same name. Setup runs a copy of itself from TEMP\is-<random>.tmp, and both can
+    # outlive a stopped deploy.
+    $folders = (Join-Path $program ''), (Join-Path $downloads ''), (Join-Path $env:TEMP 'is-')
+    $findPrograms = {
+        Get-Process -Name 'MoonDeckBuddy*', 'MoonDeckStream*' -ErrorAction SilentlyContinue | Where-Object {
+            $file = [string]$_.Path
+            $folders | Where-Object { $file.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }
+        }
+    }
     $findRest = {
-        Get-Process -Name $programs -ErrorAction SilentlyContinue | ForEach-Object { "running $($_.Name)" }
-        $paths | Where-Object { Test-Path -Path $_ }
+        & $findPrograms | ForEach-Object { "running $($_.Path)" }
+        & $findPaths
     }
 
     $rest = @(& $findRest)
@@ -462,20 +473,21 @@ function Remove-MoonDeckBuddy {
         if ($attempt -gt 1) { Start-Sleep -Seconds 2 }
         $reason = ''
         try {
-            Get-Process -Name $programs -ErrorAction SilentlyContinue | Stop-Process -Force
-            Get-Item -Path $paths -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+            & $findPrograms | Stop-Process -Force
+            & $findPaths | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force }
         }
         catch { $reason = $_.Exception.Message }
         $rest = @(& $findRest)
     }
 
     # An install someone made by hand can be in a folder that also holds other
-    # files, so it is reported and not deleted. Its entry stays, so that every
-    # deploy reports it until it is gone.
+    # files, so it is reported and not deleted, and its entry stays. That folder is
+    # not opened: it can be on a network share, and a wait for one has no limit here.
     $elsewhere = @()
     if (Test-Path -LiteralPath $script:MoonDeckBuddyUserKey) {
-        $folder = (Get-ItemProperty -LiteralPath $script:MoonDeckBuddyUserKey).InstallLocation
-        if ($folder -and (Get-ChildItem -LiteralPath "$folder\bin" -Filter 'MoonDeck*.exe' -ErrorAction SilentlyContinue)) {
+        $folder = ([string](Get-ItemProperty -LiteralPath $script:MoonDeckBuddyUserKey).InstallLocation).TrimEnd('\', '/')
+        # A setup that is stopped while it registers itself leaves no folder here.
+        if ($folder -and $folder -ne $program) {
             $elsewhere += "in $folder"
         }
         else {

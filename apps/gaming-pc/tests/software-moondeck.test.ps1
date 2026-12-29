@@ -7,7 +7,8 @@
 # lifted out of it with the PowerShell parser. The files are real, in a temp
 # folder. The registry is two folders behind HKCU: and HKLM: drives, and the
 # process list is a fake. The paths, the uninstall entry and the program names are
-# those of the real 1.11.0 setup, which was run for this.
+# those of the real 1.11.0 setup, which was run for this. A copy in another folder
+# that has no uninstall entry is outside what the removal looks for.
 
 $ErrorActionPreference = 'Stop'
 
@@ -36,9 +37,10 @@ foreach ($name in 'Remove-MoonDeckBuddy', 'Invoke-Step', 'Invoke-UserPhase', '$s
 }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "moondeck-test-$([guid]::NewGuid())"
-$env:LOCALAPPDATA = Join-Path $tmp 'Local'
-$env:APPDATA = Join-Path $tmp 'Roaming'
-$env:TEMP = Join-Path $tmp 'Local' 'Temp'
+# As a wildcard, "user [1]" means the folder "user 1", which belongs to someone else.
+$env:LOCALAPPDATA = Join-Path $tmp 'user [1]' 'Local'
+$env:APPDATA = Join-Path $tmp 'user [1]' 'Roaming'
+$env:TEMP = Join-Path $env:LOCALAPPDATA 'Temp'
 foreach ($hive in 'HKCU', 'HKLM') {
     New-Item -ItemType Directory -Path (Join-Path $tmp $hive) -Force | Out-Null
     New-PSDrive -Name $hive -PSProvider FileSystem -Root (Join-Path $tmp $hive) | Out-Null
@@ -49,6 +51,7 @@ $startMenu = Join-Path $env:APPDATA 'Microsoft' 'Windows' 'Start Menu' 'Programs
 $uninstall = Join-Path $tmp 'HKCU' 'Software' 'Microsoft' 'Windows' 'CurrentVersion' 'Uninstall'
 $machineEntry = Join-Path $tmp 'HKLM' 'SOFTWARE' 'Microsoft' 'Windows' 'CurrentVersion' 'Uninstall' 'MoonDeckBuddy_is1'
 $byHand = Join-Path $tmp 'Games'
+$networkFolder = '\\nas\games\MoonDeckBuddy'
 $parts = [ordered]@{
     program  = Join-Path $programs 'MoonDeckBuddy'
     menu     = Join-Path $startMenu 'MoonDeckBuddy'
@@ -69,7 +72,22 @@ $othersFiles = @(
     (Join-Path $startMenu 'Startup' 'WinNUT-Client.lnk'),
     (Join-Path $env:TEMP 'gaming-pc-software' 'rubylight-setup-7.8.5.exe'),
     (Join-Path $uninstall 'Steam' 'values'),
-    (Join-Path $byHand 'savegame.dat')
+    (Join-Path $byHand 'savegame.dat'),
+    (Join-Path $byHand 'bin' 'MoonDeckBuddy.exe'),
+    (Join-Path $tmp 'user 1' 'Local' 'Programs' 'MoonDeckBuddy' 'bin' 'MoonDeckBuddy.exe'),
+    (Join-Path $tmp 'user 1' 'Roaming' 'Microsoft' 'Windows' 'Start Menu' 'Programs' 'Startup' 'MoonDeckBuddy.lnk')
+)
+$ownPrograms = @(
+    @{ Name = 'MoonDeckBuddy-1.11.0-win64'; Path = $parts.download }
+    @{ Name = 'MoonDeckBuddy-1.11.0-win64.tmp'; Path = Join-Path $env:TEMP 'is-4K2FQ.tmp' 'MoonDeckBuddy-1.11.0-win64.tmp' }
+    @{ Name = 'MoonDeckBuddy'; Path = Join-Path $parts.program 'bin' 'MoonDeckBuddy.exe' }
+    @{ Name = 'MoonDeckStream'; Path = Join-Path $parts.program 'bin' 'MoonDeckStream.exe' }
+)
+# Windows gives no path for a program of another user.
+$othersPrograms = @(
+    @{ Name = 'Steam'; Path = Join-Path $tmp 'Steam' 'steam.exe' }
+    @{ Name = 'MoonDeckBuddy'; Path = Join-Path $byHand 'bin' 'MoonDeckBuddy.exe' }
+    @{ Name = 'MoonDeckStream'; Path = $null }
 )
 
 # --- fakes -----------------------------------------------------------------
@@ -101,28 +119,38 @@ function Get-ItemProperty {
 function Get-Process {
     param($Name, $ErrorAction)
     foreach ($process in $script:Running) {
-        if ($Name | Where-Object { $process -like $_ }) { [pscustomobject]@{ Name = $process } }
+        if ($Name | Where-Object { $process.Name -like $_ }) { [pscustomobject]$process }
     }
 }
 function Stop-Process {
     param([Parameter(ValueFromPipeline = $true)]$InputObject, [switch]$Force)
     process {
-        Add-Call "stop $($InputObject.Name)"
+        Add-Call "stop $($InputObject.Path)"
         if ($script:Obstacle -eq 'a program does not stop') { return }
-        $script:Running = @($script:Running | Where-Object { $_ -ne $InputObject.Name })
+        $script:Running = @($script:Running | Where-Object { $_.Path -ne $InputObject.Path })
     }
 }
 function Remove-Item {
-    param([Parameter(ValueFromPipeline = $true)]$InputObject, [string]$LiteralPath, [switch]$Recurse, [switch]$Force)
-    process {
-        $path = if ($LiteralPath) { $LiteralPath } else { $InputObject.FullName }
-        Add-Call "delete $path"
-        if ($InputObject -and $script:Obstacle -eq 'files stay without an error') { return }
-        if ($InputObject -and ($script:Obstacle -eq 'files stay in use' -or $script:BusyDeletes-- -gt 0)) {
-            throw "The process cannot access the file '$path' because it is being used by another process."
+    param([string]$LiteralPath, [switch]$Recurse, [switch]$Force)
+    Add-Call "delete $LiteralPath"
+    if ($LiteralPath -notlike 'HKCU:*') {
+        if ($script:Obstacle -eq 'files stay without an error') { return }
+        if ($script:Obstacle -eq 'files stay in use' -or $script:BusyDeletes-- -gt 0) {
+            throw "The process cannot access the file '$LiteralPath' because it is being used by another process."
         }
-        Microsoft.PowerShell.Management\Remove-Item -LiteralPath $path -Recurse -Force
     }
+    Microsoft.PowerShell.Management\Remove-Item -LiteralPath $LiteralPath -Recurse -Force
+}
+# A folder on a network share that does not answer can hold whoever opens it.
+function Test-Path {
+    param($LiteralPath)
+    if ($LiteralPath -like "$networkFolder*") { Add-Call "open $LiteralPath" }
+    Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+}
+function Get-ChildItem {
+    param($LiteralPath, $Filter, $ErrorAction)
+    if ($LiteralPath -like "$networkFolder*") { Add-Call "open $LiteralPath"; return }
+    Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $LiteralPath -Filter $Filter
 }
 function Start-Process { param($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) Add-Call "start $FilePath" }
 function Invoke-RestMethod { param($Uri, $Headers) Add-Call "download $Uri"; throw 'no network in this test' }
@@ -142,20 +170,16 @@ function Set-PcState {
         foreach ($file in $partFiles[$part]) { New-TestFile $(if ($file) { Join-Path $parts[$part] $file } else { $parts[$part] }) }
     }
     foreach ($path in $othersFiles) { New-TestFile $path }
-    switch ($Install) {
-        'another folder' { foreach ($file in $partFiles.program) { New-TestFile (Join-Path $byHand $file) } }
-        'another folder, without its main program' { New-TestFile (Join-Path $byHand 'bin' 'MoonDeckStream.exe') }
-        'all users' { New-TestFile (Join-Path $machineEntry 'values') }
-    }
-    $script:InstallLocation = if ($Install -like 'another folder*') { $byHand } else { $parts.program }
-    $script:Running = @('Steam'; if ($Present -contains 'running') { 'MoonDeckBuddy-1.11.0-win64', 'MoonDeckBuddy-1.11.0-win64.tmp', 'MoonDeckBuddy', 'MoonDeckStream' })
+    if ($Install -eq 'for all users') { New-TestFile (Join-Path $machineEntry 'values') }
+    $script:InstallLocation = switch ($Install) { 'in another folder' { $byHand } 'on the network' { $networkFolder } default { $parts.program } }
+    $script:Running = @($othersPrograms; if ($Present -contains 'running') { $ownPrograms })
     $script:Obstacle = $Obstacle
     $script:BusyDeletes = if ($Obstacle -eq 'files are in use at first') { 2 } else { 0 }
     $script:Calls.Clear()
 }
 function Get-LeftOver {
     foreach ($part in $parts.Keys) { if ([IO.Path]::Exists($parts[$part])) { $part } }
-    foreach ($process in $script:Running) { if ($process -ne 'Steam') { "running $process" } }
+    foreach ($process in $script:Running) { if ($process -in $ownPrograms) { "running $($process.Path)" } }
 }
 
 try {
@@ -165,16 +189,18 @@ try {
     $cases = 0
     $settings = @(
         foreach ($obstacle in 'nothing', 'files are in use at first', 'files stay in use', 'files stay without an error', 'a program does not stop') { @{ Obstacle = $obstacle } }
-        foreach ($install in 'another folder', 'another folder, without its main program', 'all users') { @{ Install = $install } }
+        foreach ($install in 'in another folder', 'on the network', 'for all users') { @{ Install = $install } }
     )
     foreach ($setting in $settings) {
         for ($bits = 0; $bits -lt (1 -shl $names.Count); $bits++) {
             $present = @(for ($i = 0; $i -lt $names.Count; $i++) { if ($bits -band (1 -shl $i)) { $names[$i] } })
+            # The entry is what says that there is an install in another folder.
+            $elsewhere = $setting.ContainsKey('Install')
+            if ($elsewhere -and $setting.Install -ne 'for all users' -and $present -notcontains 'entry') { continue }
             Set-PcState -Present $present @setting
             $cases++
             $files = @($present | Where-Object { $_ -notin 'entry', 'running' })
             $stuck = ($setting.Obstacle -like 'files stay*' -and $files) -or ($setting.Obstacle -eq 'a program does not stop' -and $present -contains 'running')
-            $elsewhere = ($setting.Install -like 'another folder*' -and $present -contains 'entry') -or $setting.Install -eq 'all users'
             $expected = if ($stuck -or $elsewhere) { 'failed' } elseif ($present) { 'Removed' } else { 'Absent' }
 
             $message = ''
@@ -184,26 +210,20 @@ try {
             $problems = @(
                 if ($outcome -ne $expected) { "reported $outcome, not $expected ($message)" }
                 if ($expected -eq 'Absent' -and $script:Calls.Count -gt 0) { "changed a clean PC: $($script:Calls -join ', ')" }
-                if (-not $stuck) { foreach ($part in $left) { if ($part -ne 'entry' -or -not $elsewhere) { "left $part" } } }
+                if (-not $stuck) { foreach ($part in $left) { if ($part -ne 'entry' -or -not $elsewhere -or $setting.Install -eq 'for all users') { "left $part" } } }
                 if ($stuck -and $message -notlike '*still there after 5 attempts*') { "failed without saying what is still there ($message)" }
                 if ($stuck -and $present -contains 'entry' -and $left -notcontains 'entry') { 'deleted the entry of a MoonDeck Buddy that is still there' }
-                if ($elsewhere -and $message -notlike "*$(if ($setting.Install -eq 'all users') { 'for all users' } else { $byHand })*") { "did not say where it is installed ($message)" }
-                if ($elsewhere -and $setting.Install -ne 'all users' -and $left -notcontains 'entry') { 'deleted the entry of an install in another folder' }
+                if ($elsewhere -and $message -notlike "*$(if ($setting.Install -eq 'for all users') { 'for all users' } else { "in $script:InstallLocation" })*") { "did not say where it is installed ($message)" }
+                if ($elsewhere -and $setting.Install -ne 'for all users' -and $left -notcontains 'entry') { 'deleted the entry of an install in another folder' }
                 if ($tries -gt 5 -or $script:Calls.Count -gt 60) { "tried $tries times with $($script:Calls.Count) steps" }
                 foreach ($path in $othersFiles) { if (-not [IO.File]::Exists($path)) { "deleted $path" } }
-                if ($script:Running -notcontains 'Steam') { 'stopped Steam' }
-                foreach ($call in $script:Calls) { if ($call -like 'start *') { $call } }
+                foreach ($process in $othersPrograms) { if ($process -notin $script:Running) { "stopped $($process.Name) of $($process.Path)" } }
+                foreach ($call in $script:Calls) { if ($call -like 'start *' -or $call -like 'open *') { $call } }
             )
             if ($problems) { $wrong.Add("[$($present -join ' ')] $($setting.Values): $($problems -join '; ')") }
         }
     }
-    Assert-Equal '' ($wrong -join "`n            ") "in all $cases cases it is gone, or the step fails and says what is left, within 5 tries and without starting a program"
-
-    # --- after someone removed the install the step reported --------------------------
-    Set-PcState -Present 'entry' -Install 'another folder'
-    foreach ($file in $partFiles.program) { Microsoft.PowerShell.Management\Remove-Item -LiteralPath (Join-Path $byHand $file) }
-    Assert-Equal 'Removed' (Remove-MoonDeckBuddy) 'an entry whose programs are gone is deleted'
-    Assert-Equal 'Absent' (Remove-MoonDeckBuddy) 'and the next deploy finds nothing'
+    Assert-Equal '' ($wrong -join "`n            ") "in all $cases cases it is gone, or the step fails and says what is left, within 5 tries, and it touches nothing of others"
 
     # --- the user phase the deploy runs -----------------------------------------------------
     $StorePackages = @(); $UserWingetPackages = @()
