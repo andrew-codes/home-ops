@@ -25,7 +25,9 @@ HOSTS = ['mac', 'firstmate', *LINUX, *WINDOWS]
 LAN = {'k8s-main': '10.2.0.144', 'tailscale': '10.2.0.170'}
 GUESTS = {'windows-dev': ('pve-next', '30000', 'qm'), 'k8s-main': ('pve-next', '120144', 'qm'),
           'tailscale': ('pve-next', '20170', 'pct'), 'k8s-ci': ('pve-node-2', '30200', 'qm'),
-          'windows-ci': ('pve-node-2', '30400', 'qm')}
+          'windows-ci': ('pve-node-2', '30400', 'qm'),
+          # firstmate is a guest too: it gets no key, and its own host key is read through its agent.
+          'firstmate': ('pve-next', '30100', 'qm')}
 # machine -> [(account, the file its sshd reads that account's keys from)]
 ACCOUNTS = {
     'pve-next': [('root', '/etc/pve/priv/authorized_keys'), ('andrew', '/home/andrew/.ssh/authorized_keys')],
@@ -44,6 +46,10 @@ ACCOUNTS = {
 ITEMS = {machine: f"{'proxmox' if machine.startswith('pve-') else machine}-firstmate-ssh" for machine in ACCOUNTS}
 address = {}
 failures = []
+# Where the TrueNAS stand-in holds the files of the Pi-hole 2 container, readable by root alone, as on the NAS.
+DATASET = 'fast/.truenas_containers/containers/pihole2'
+ROOTFS = '/mnt/.truenas_containers/fast/containers/pihole2'
+HOST_KEY = '/etc/ssh/ssh_host_ed25519_key.pub'
 
 
 def docker(*words, data=None, check=True):
@@ -97,12 +103,18 @@ def start_network():
                                name(host)).stdout.strip()
 
 
+def container_holds(key):
+    """The host key in the Pi-hole 2 container's own files on the NAS."""
+    write('truenas', f'{ROOTFS}/etc/os-release', 'ID=debian')
+    write('truenas', f'{ROOTFS}{HOST_KEY}', f'{key} root@pihole2')
+
+
 def public_key(host, path):
     return ' '.join(read(host, path).split()[:2])
 
 
 def start_sshd(host):
-    accounts = ' '.join(account for account, _ in ACCOUNTS[host] if account != 'root')
+    accounts = ' '.join(account for account, _ in ACCOUNTS.get(host, []) if account != 'root')
     home = '/users' if host in WINDOWS else '/home'
     for account in accounts.split():
         folder = '/users/Gamer' if account == 'gamer' else f'{home}/{account}'
@@ -174,7 +186,7 @@ grep -qx "prompt $key" /tmp/approvals 2>/dev/null || { echo "prompt $key" >> /tm
           'Host *\n    IdentityAgent /tmp/agent.sock\n'
           '    IdentityFile /root/.ssh/id_ed25519\n    IdentityFile /root/second_key.pub')
 
-    for host in [*LINUX, *WINDOWS]:
+    for host in [*LINUX, *WINDOWS, 'firstmate']:
         start_sshd(host)
     write('truenas', '/etc/relay-relay', jump)
     sh('mac', f"ip route add unreachable {address['mac-mini']}")
@@ -206,7 +218,11 @@ grep -qx "prompt $key" /tmp/approvals 2>/dev/null || { echo "prompt $key" >> /tm
         write(guest, '/etc/agent-channel.pub', read(node, '/etc/stand-in/channel.pub'))
 
     write('truenas', '/etc/stand-in/midclt.json', json.dumps({'users': [
-        {'id': 70, 'username': 'admin', 'home': '/home/admin', 'sshpubkey': read('truenas', '/home/admin/.ssh/authorized_keys')}]}))
+        {'id': 70, 'username': 'admin', 'home': '/home/admin', 'sshpubkey': read('truenas', '/home/admin/.ssh/authorized_keys')}],
+        'containers': [{'name': 'pihole2', 'dataset': DATASET}]}))
+    container_holds(public_key('pihole2', HOST_KEY))
+    sh('truenas', f'''cp {STAND_INS}/zfs.py /usr/local/bin/zfs; chmod +x /usr/local/bin/zfs
+printf 'admin ALL=(ALL) NOPASSWD: ALL\\n' > /etc/sudoers.d/admin; chmod 700 /mnt/.truenas_containers''')
     sh('truenas', f'cp {STAND_INS}/midclt.py /usr/local/bin/midclt; chmod +x /usr/local/bin/midclt; '
                   'chown -R admin: /etc/stand-in')
 
@@ -385,14 +401,17 @@ def rehearse():
            read('mac', '/root/.ssh/infinitary_crew_signing_ed25519') != '' and 'a crew task still works' in output, output)
     titles = [i['title'] for i in vault()]
     keys = [i for i in vault() if i['category'] == 'SSH_KEY']
-    expect('eleven SSH keys are saved, none for firstmate',
-           sorted(i['title'] for i in keys) == sorted(set(ITEMS.values())) and len(keys) == 11, titles)
+    # Pi-hole 2 is off, so its key cannot be compared and no item is made for it.
+    expect('ten SSH keys are saved, none for firstmate and none for Pi-hole 2 while it is off',
+           sorted(i['title'] for i in keys) == sorted(set(ITEMS.values()) - {ITEMS['pihole2']}) and len(keys) == 10, titles)
     expect('each key that can be read has its host key',
            field('proxmox-firstmate-ssh', 'host-key-pve-next') == public_key('pve-next', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('proxmox-firstmate-ssh', 'host-key-pve-node-2') == public_key('pve-node-2', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('windows-dev-firstmate-ssh', 'host-key') == public_key('windows-dev', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('windows-ci-firstmate-ssh', 'host-key') == public_key('windows-ci', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('pbs', 'ssh-host-key') == public_key('pbs', '/etc/ssh/ssh_host_ed25519_key.pub'))
+    expect("firstmate's own host key is saved, as its guest agent reports it",
+           field('firstmate-vm', 'ssh-host-key') == public_key('firstmate', HOST_KEY), vault())
     expect("this computer's public key is saved for the PBS deploy",
            field('andrew-mbp', 'public-key') == public_key('mac', '/root/agent_key.pub'))
     crew_key = read('mac-mini', '/home/andrew/.ssh/infinitary_crew_signing_ed25519')
@@ -442,7 +461,9 @@ def rehearse():
     for machine in ACCOUNTS:
         expect(f'{machine}: one restricted line per account', installed(machine),
                [read(machine, path) for _, path in ACCOUNTS[machine]])
-    expect('the rerun saves no second item', sorted(i['id'] for i in vault()) == ids, vault())
+    added = [i['title'] for i in vault() if i['id'] not in ids]
+    expect("the rerun saves no second item, only Pi-hole 2's first",
+           added == [ITEMS['pihole2']] and len(vault()) == len(ids) + 1, vault())
     after = key_files()
     expect('every old line is still there, in order', all(
         after[key].splitlines()[:len(before[key].splitlines())] == before[key].splitlines() for key in before),
@@ -477,9 +498,16 @@ def rehearse():
     expect('fourth run changes nothing', code == 0 and output.rstrip().endswith('DONE') and read('mac', '/tmp/vault.json') == stored
            and key_files() == files and 'ci-apply' not in read('mac', '/tmp/yarn.log'), output)
 
+    lost_answers()
+    failed_read()
+    pihole_unchecked()
+    pihole_rebuilt()
+    another_firstmate_key()
+    infinitary_running()
     proxy_command()
     revoked_under_the_other_name()
     wrong_router_address()
+    every_stop_at_once()
     no_crew_key()
     node_off()
     # The checks of what the installed keys allow connect from here to every machine directly.
@@ -487,6 +515,161 @@ def rehearse():
     options()
     pbs_deploy()
     job_checks()
+
+
+def lost_answers():
+    print('\n=== the guest agent loses answers ===')
+    path = ACCOUNTS['windows-dev'][0][1]
+    held = read('windows-dev', path)
+    without = f"sed -i '/home-ops-firstmate:windows-dev/d' '{path}'"
+    sh('windows-dev', without)
+    write('pve-next', '/etc/stand-in/lose-30000', 'read write')
+    code, output = set_up()
+    expect('one lost answer on a read and one on a write are asked again, and the key is installed once',
+           code == 0 and installed('windows-dev') and read('windows-dev', path).split() == held.split()
+           and read('pve-next', '/etc/stand-in/lose-30000').strip() == '', output)
+    for lose, what in (('every-read', 'reading'), ('every-write', 'installing')):
+        sh('windows-dev', without)
+        before = read('windows-dev', path)
+        write('pve-next', '/etc/stand-in/lose-30000', lose)
+        code, output = set_up()
+        expect(f'with every answer lost when {what}, the run is not done and names the guest agent',
+               code == 1 and 'NOT DONE' in output and 'guest agent' in output and 'got timeout' in output
+               and 'old-developer' in read('windows-dev', path), output)
+        if lose == 'every-read':
+            expect('nothing is written where the keys could not be read', read('windows-dev', path) == before, output)
+    write('pve-next', '/etc/stand-in/lose-30000', '')
+
+    # A write sent again after a lost answer can run beside the first, which still holds its staging file open.
+    sh('windows-dev', without)
+    docker('exec', '-d', name('windows-dev'), 'pwsh', '-NoProfile', '-Command',
+           f"$held = [IO.File]::Open('{path}.firstmate', 'Create', 'Write', 'None'); "
+           "Set-Content /tmp/holder $PID; Start-Sleep 600")
+    sh('windows-dev', 'i=0; until [ -s /tmp/holder ]; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done')
+    code, output = set_up()
+    expect('a write is not stopped by the staging file of another still running',
+           code == 0 and installed('windows-dev'), output)
+    sh('windows-dev', f"kill \"$(cat /tmp/holder)\"; rm /tmp/holder; rm -f '{path}.firstmate'")
+    write('windows-dev', path, held)
+
+
+def failed_read():
+    print('\n=== a guest cannot read its keys ===')
+    path = ACCOUNTS['k8s-ci'][0][1]
+    sh('k8s-ci', f"mv '{path}' /tmp/held; mkdir '{path}'")
+    code, output = set_up()
+    expect("a failed read is a failure, with the guest's own words for it",
+           code == 1 and 'NOT DONE' in output
+           and any(line.startswith('FAIL') and 'reading the keys of root on CI cluster' in line and 'directory' in line.lower()
+                   for line in output.splitlines()), output)
+    sh('k8s-ci', f"rmdir '{path}'; mv /tmp/held '{path}'")
+
+
+def rebuild_pihole():
+    """A new host key, as a rebuild of the container makes, and no key for firstmate. Returns the host key."""
+    sh('pihole2', "kill \"$(cat /run/sshd.pid)\"; rm /etc/ssh/ssh_host_ed25519_key*; "
+                  "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key; sleep 1; /usr/sbin/sshd; "
+                  f"sed -i '/home-ops-firstmate:pihole2$/d' '{ACCOUNTS['pihole2'][0][1]}'")
+    return public_key('pihole2', HOST_KEY)
+
+
+def pihole_unchecked():
+    """The saved host key is still right, but nothing can be compared with it."""
+    print('\n=== Pi-hole 2 cannot be compared with its files ===')
+    path = ACCOUNTS['pihole2'][0][1]
+    sh('pihole2', f"sed -i '/home-ops-firstmate:pihole2$/d' '{path}'")
+    stored, held = read('mac', '/tmp/vault.json'), read('pihole2', path)
+    sh('truenas', f"mv {ROOTFS}{HOST_KEY} /tmp/container-key")
+    code, output = set_up()
+    expect("with its files unreadable, a saved key that still works installs nothing and fails the run",
+           code == 1 and 'NOT DONE' in output and read('mac', '/tmp/vault.json') == stored
+           and read('pihole2', path) == held, output)
+    sh('truenas', f"mv /tmp/container-key {ROOTFS}{HOST_KEY}")
+    stop_sshd('truenas')
+    code, output = set_up()
+    expect("with TrueNAS unreachable, Pi-hole 2 is a failure and nothing is written on it",
+           code == 1 and any(line.startswith('FAIL') and 'Pi-hole 2' in line for line in output.splitlines())
+           and read('mac', '/tmp/vault.json') == stored and read('pihole2', path) == held, output)
+    sh('truenas', '/usr/sbin/sshd')
+    code, output = set_up()
+    expect('once its files can be read, the key is installed', code == 0 and installed('pihole2'), output)
+
+
+def pihole_rebuilt():
+    """The vault and this computer still hold the host key from before the rebuild."""
+    print('\n=== Pi-hole 2 was rebuilt ===')
+    title, path = ITEMS['pihole2'], ACCOUNTS['pihole2'][0][1]
+    old = field(title, 'host-key')
+    new = rebuild_pihole()
+    stored, held = read('mac', '/tmp/vault.json'), read('pihole2', path)
+
+    # The container's files still hold the old key: whatever answers at the address is not that container.
+    code, output = set_up()
+    expect('a key the container does not hold is not trusted, and nothing changes',
+           code == 1 and "does not present the key the container pihole2 on TrueNAS holds" in output
+           and read('mac', '/tmp/vault.json') == stored and read('pihole2', path) == held, output)
+
+    container_holds(new)
+    sh('truenas', f"mv {ROOTFS}{HOST_KEY} /tmp/container-key")
+    code, output = set_up()
+    expect("with the container's own key unreadable, nothing changes",
+           code == 1 and read('mac', '/tmp/vault.json') == stored and read('pihole2', path) == held, output)
+    sh('truenas', f"mv /tmp/container-key {ROOTFS}{HOST_KEY}")
+
+    code, output = set_up()
+    expect("the container's own key, presented by Pi-hole 2, takes the old one's place and the key is installed",
+           code == 0 and old != new and field(title, 'host-key') == new and installed('pihole2'), output)
+
+
+def another_firstmate_key():
+    print('\n=== another host key is saved for firstmate ===')
+    stored = json.loads(read('mac', '/tmp/vault.json'))
+    other = public_key('pihole2', HOST_KEY)
+    for item in stored['home-ops']:
+        if item['title'] == 'firstmate-vm':
+            next(f for f in item['fields'] if f['label'] == 'ssh-host-key')['value'] = other
+    write('mac', '/tmp/vault.json', json.dumps(stored))
+    before = read('mac', '/tmp/vault.json')
+    code, output = set_up()
+    expect("a different saved key for firstmate is left as it is, and the run says so",
+           code == 1 and 'firstmate-vm/ssh-host-key holds another key' in output
+           and read('mac', '/tmp/vault.json') == before, output)
+    for item in stored['home-ops']:
+        if item['title'] == 'firstmate-vm':
+            next(f for f in item['fields'] if f['label'] == 'ssh-host-key')['value'] = public_key('firstmate', HOST_KEY)
+    write('mac', '/tmp/vault.json', json.dumps(stored))
+
+
+def infinitary_running():
+    print('\n=== Infinitary is running ===')
+    sh('mac', 'cp /bin/sleep /tmp/infinitary; rm /tmp/op.log')
+    docker('exec', '-d', name('mac'), 'sh', '-c', 'echo $$ > /tmp/app.pid; exec /tmp/infinitary 300')
+    asked = subprocess.Popen(['docker', 'exec', '-i', '-e', 'HOME=/root', '-e',
+                              'PATH=/stand-ins/bin:/usr/local/bin:/usr/bin:/bin', name('mac'),
+                              '/repo/scripts/bin/set-up-firstmate-keys'],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    said = ''
+    while 'press Return' not in said:
+        line = asked.stdout.readline()
+        if not line:
+            break
+        said += line
+    # Longer than a command that did not wait would take to call 1Password.
+    time.sleep(3)
+    waited = asked.poll() is None and read('mac', '/tmp/op.log') == '' and '1. Keys in the vault' not in said
+    sh('mac', 'kill "$(cat /tmp/app.pid)"')
+    rest, _ = asked.communicate('\n', timeout=600)
+    print(said + rest)
+    expect('a running Infinitary is named first, and nothing is read until Return', waited, said + rest)
+    expect('after Return the run goes on', asked.returncode == 0 and rest.rstrip().endswith('DONE'), rest)
+
+    docker('exec', '-d', name('mac'), 'sh', '-c', 'echo $$ > /tmp/app.pid; exec /tmp/infinitary 300')
+    sh('mac', 'rm /tmp/op.log')
+    # docker exec without -i gives the command a closed input.
+    code, output = set_up()
+    expect('with its input closed while Infinitary runs, it stops before reading anything',
+           code == 1 and 'Nothing was changed' in output and read('mac', '/tmp/op.log') == '', output)
+    sh('mac', 'kill "$(cat /tmp/app.pid)"')
 
 
 def proxy_command():
@@ -536,13 +719,57 @@ def revoked_under_the_other_name():
 
 def wrong_router_address():
     print('\n=== an address the router does not admit ===')
-    write('mac', '/tmp/router.json', json.dumps([address['mac']]))
+    # The router holds another address of this computer than the one it reaches the router from.
+    wired = '192.0.2.5'
+    admitted = read('mac', '/tmp/router.json')
+    write('mac', '/tmp/router.json', json.dumps([wired]))
     sh('mac', 'rm /tmp/yarn.log')
     code, output = set_up('CI_MACBOOK_IPS=192.0.2.99')
-    expect('a wrong CI_MACBOOK_IPS changes no rule and says so',
-           code == 0 and 'the CI rules do not match 192.0.2.99' in output
-           and json.loads(read('mac', '/tmp/router.json')) == [address['mac']] and 'ci-apply' not in read('mac', '/tmp/yarn.log'),
+    expect('a wrong CI_MACBOOK_IPS changes no rule and fails the run',
+           code == 1 and 'NOT DONE' in output and 'the CI rules do not match 192.0.2.99' in output
+           and json.loads(read('mac', '/tmp/router.json')) == [wired] and 'ci-apply' not in read('mac', '/tmp/yarn.log'),
            output + read('mac', '/tmp/yarn.log'))
+    files = key_files()
+    code, output = set_up(f'CI_MACBOOK_IPS={wired}')
+    expect("the router's own address for this computer finishes the rules, and no machine's keys change",
+           code == 0 and json.loads(read('mac', '/tmp/router.json')) == sorted([wired, address['firstmate']])
+           and key_files() == files, output)
+    # The later steps run without CI_MACBOOK_IPS.
+    write('mac', '/tmp/router.json', admitted)
+
+
+def every_stop_at_once():
+    """The four stops of the first real run together, then one rerun with nothing corrected by hand."""
+    print('\n=== every stop of the first run at once ===')
+    left = ('k8s-ci', 'k8s-main', 'windows-dev', 'pihole2')
+    for machine in ('k8s-ci', 'k8s-main', 'windows-dev'):
+        for _, path in ACCOUNTS[machine]:
+            sh(machine, f"sed -i '/home-ops-firstmate:{machine}$/d' '{path}'")
+    new = rebuild_pihole()
+    container_holds(new)
+    write('pve-next', '/etc/stand-in/lose-30000', 'read')
+    wired = '192.0.2.5'
+    admitted = read('mac', '/tmp/router.json')
+    write('mac', '/tmp/router.json', json.dumps([wired]))
+
+    def digests():
+        """Each key file's bytes, which reading it as text would not keep: a changed line ending shows."""
+        return {(host, account): sh(host, f"sha256sum < '{path}' 2>/dev/null", check=False).stdout
+                for host, accounts in ACCOUNTS.items() for account, path in accounts}
+
+    def others():
+        return {account: digest for account, digest in digests().items() if account[0] not in left}
+
+    before = others()
+    code, output = set_up(f'CI_MACBOOK_IPS={wired}')
+    expect('the wired command alone finishes every stop and ends DONE',
+           code == 0 and output.rstrip().endswith('DONE') and all(installed(machine) for machine in left)
+           and field(ITEMS['pihole2'], 'host-key') == new and others() == before
+           and json.loads(read('mac', '/tmp/router.json')) == sorted([wired, address['firstmate']]), output)
+    files = digests()
+    code, output = set_up(f'CI_MACBOOK_IPS={wired}')
+    expect('a second run of it changes no key file', code == 0 and digests() == files, output)
+    write('mac', '/tmp/router.json', admitted)
 
 
 def no_crew_key():

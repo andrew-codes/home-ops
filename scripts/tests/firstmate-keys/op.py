@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import uuid
 
 STATE = '/tmp/vault.json'
 words = sys.argv[1:]
@@ -43,7 +44,8 @@ def assign(item, assignment):
 
 
 def add(vault, title, category, fields):
-    item = {'id': f'item{sum(map(len, state.values()))}x', 'title': title, 'category': category, 'fields': fields}
+    # 1Password never gives an id twice, also after an item is removed.
+    item = {'id': uuid.uuid4().hex, 'title': title, 'category': category, 'fields': fields}
     state[vault].append(item)
     return item
 
