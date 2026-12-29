@@ -10,6 +10,7 @@ import itertools
 import json
 import os
 import pathlib
+import socket
 import socketserver
 import subprocess
 import sys
@@ -64,6 +65,13 @@ class ProbeTest(unittest.TestCase):
             "public": {"address": "127.0.0.1", "port": ports[3]},
         }))
         self.ports = ports
+
+    def closed_port(self):
+        # Bound and never listening: Linux refuses connections to it, and gives the port to no other program.
+        closed = socket.socket()
+        self.addCleanup(closed.close)
+        closed.bind(("127.0.0.1", 0))
+        return closed.getsockname()[1]
 
     def tearDown(self):
         subprocess.run(NFT + ["delete", "table", "inet", "probe_test"], capture_output=True, check=False)
@@ -200,9 +208,7 @@ class ProbeTest(unittest.TestCase):
         self.assertNotIn("Runner pod", output.stdout)
 
     def test_closed_target_and_missing_control_are_unproven(self):
-        closed = socketserver.TCPServer(("127.0.0.1", 0), Handler)
-        closed_port = closed.server_address[1]
-        closed.server_close()
+        closed_port = self.closed_port()
         data = json.loads(self.inventory.read_text())
         data["targets"][0]["port"] = closed_port
         self.inventory.write_text(json.dumps(data))
@@ -218,9 +224,7 @@ class ProbeTest(unittest.TestCase):
         self.assertNotEqual(self.probe("verify", "--before", before, "--after", before).returncode, 0)
 
     def test_an_unreachable_public_address_cannot_pass(self):
-        closed = socketserver.TCPServer(("127.0.0.1", 0), Handler)
-        closed_port = closed.server_address[1]
-        closed.server_close()
+        closed_port = self.closed_port()
         data = json.loads(self.inventory.read_text())
         data["public"]["port"] = closed_port
         self.inventory.write_text(json.dumps(data))

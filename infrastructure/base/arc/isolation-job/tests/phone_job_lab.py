@@ -20,10 +20,11 @@ class Checks(unittest.TestCase):
         cls.server.bind(('127.0.0.1', 0))
         cls.server.listen(128)
         cls.server.settimeout(0.2)
+        # Bound and never listening: Linux refuses connections to it, and gives the port to no other program.
         closed = socket.socket()
+        cls.addClassCleanup(closed.close)
         closed.bind(('127.0.0.1', 0))
         cls.closed = closed.getsockname()[1]
-        closed.close()
         cls.stop = False
 
         def serve():
