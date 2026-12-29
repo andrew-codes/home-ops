@@ -12,7 +12,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/pihole/ip",
-        "hostKey": "op://home-ops/pihole-phone-ssh/host-key"
+        "hostKey": "op://home-ops/pihole/ssh-host-key",
+        "olderHostKey": "op://home-ops/pihole-phone-ssh/host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/pihole-phone-ssh/public key"
@@ -184,7 +185,8 @@
       },
       "control_known_hosts": {
         "host": "op://home-ops/k8s/ip",
-        "hostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/k8s/ssh-host-key",
+        "olderHostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
       },
       "host_identity": {
         "publicKey": "op://home-ops/k8s-ci-firstmate-ssh/public key"
@@ -305,7 +307,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/pve-next/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
+        "hostKey": "op://home-ops/pve-next/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
@@ -335,7 +338,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/pve-node-2/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
@@ -425,7 +429,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/windows-dev/ip",
-        "hostKey": "op://home-ops/windows-dev-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/windows-dev/ssh-host-key",
+        "olderHostKey": "op://home-ops/windows-dev-firstmate-ssh/host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/windows-dev-firstmate-ssh/public key"
@@ -485,7 +490,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/k8s/ip",
-        "hostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/k8s/ssh-host-key",
+        "olderHostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/k8s-main-firstmate-ssh/public key"
@@ -517,11 +523,13 @@
     "files": {
       "pve_next_known_hosts": {
         "host": "op://home-ops/pve-next/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
+        "hostKey": "op://home-ops/pve-next/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
       },
       "pve_node_two_known_hosts": {
         "host": "op://home-ops/pve-node-2/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
@@ -550,7 +558,8 @@
     "files": {
       "pve_node_two_known_hosts": {
         "host": "op://home-ops/pve-node-2/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
@@ -579,7 +588,8 @@
     "files": {
       "pve_node_two_known_hosts": {
         "host": "op://home-ops/pve-node-2/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
@@ -631,7 +641,8 @@
     "files": {
       "pve_node_two_known_hosts": {
         "host": "op://home-ops/pve-node-2/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
@@ -661,7 +672,8 @@
     "files": {
       "pve_next_known_hosts": {
         "host": "op://home-ops/pve-next/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
+        "hostKey": "op://home-ops/pve-next/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
@@ -696,7 +708,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/k8s/ip",
-        "hostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/k8s/ssh-host-key",
+        "olderHostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/k8s-main-firstmate-ssh/public key"
@@ -725,7 +738,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/k8s/ip",
-        "hostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/k8s/ssh-host-key",
+        "olderHostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/k8s-main-firstmate-ssh/public key"
@@ -763,7 +777,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/pve-next/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
+        "hostKey": "op://home-ops/pve-next/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-next"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
@@ -793,7 +808,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/tailscale/ip",
-        "hostKey": "op://home-ops/tailscale-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/tailscale/ssh-host-key",
+        "olderHostKey": "op://home-ops/tailscale-firstmate-ssh/host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/tailscale-firstmate-ssh/public key"
@@ -823,7 +839,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/truenas/ip",
-        "hostKey": "op://home-ops/truenas-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/truenas/ssh-host-key",
+        "olderHostKey": "op://home-ops/truenas-firstmate-ssh/host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/truenas-firstmate-ssh/public key"
@@ -883,7 +900,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/gaming-pc/ip",
-        "hostKey": "op://home-ops/gaming-pc-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/gaming-pc/ssh-host-key",
+        "olderHostKey": "op://home-ops/gaming-pc-firstmate-ssh/host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/gaming-pc-firstmate-ssh/public key"
@@ -913,7 +931,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/pbs/ip",
-        "hostKey": "op://home-ops/pbs-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/pbs/ssh-host-key",
+        "olderHostKey": "op://home-ops/pbs-firstmate-ssh/host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/pbs-firstmate-ssh/public key"
@@ -1030,7 +1049,8 @@
       "known_hosts": [
         {
           "host": "op://home-ops/pve-node-2/host",
-          "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+          "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+          "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
         },
         {
           "host": "op://home-ops/windows-ci-firstmate-ssh/address",
@@ -1072,7 +1092,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/pve-node-2/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
@@ -1104,7 +1125,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/pve-node-2/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
@@ -1142,7 +1164,8 @@
       "known_hosts": [
         {
           "host": "op://home-ops/pve-node-2/host",
-          "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+          "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+          "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
         },
         {
           "host": "op://home-ops/windows-ci-firstmate-ssh/address",
@@ -1193,7 +1216,8 @@
       "known_hosts": [
         {
           "host": "op://home-ops/pve-node-2/host",
-          "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+          "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+          "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
         },
         {
           "host": "op://home-ops/windows-ci-firstmate-ssh/address",
@@ -1230,7 +1254,8 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/pve-node-2/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"

@@ -42,7 +42,7 @@ const ensureSshServer = async (
     undefined,
     { authorized_ssh_keys: ansibleKeyList(sshKeys) },
   )
-  await saveRebuiltHostKey("windows-dev")
+  await saveRebuiltHostKey("windows-dev", pveHost)
 }
 
 const run = async (

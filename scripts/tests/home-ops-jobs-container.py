@@ -172,7 +172,7 @@ elif argv[0] == "read":
     name = vault[3:]
     value = vaults[name][data["titles"][name][int(item.rsplit("-", 1)[1])]].get(field)
     if value is None:
-        sys.stderr.write("[ERROR] the field does not exist\n")
+        sys.stderr.write("[ERROR] could not read secret: item '%s/%s' does not have a field '%s'\n" % (vault, item, field))
         sys.exit(1)
     sys.stdout.write(value if "--no-newline" in argv or value.endswith("\n") else value + "\n")
 else:
@@ -701,6 +701,18 @@ class Jobs(WindowsCiJobs, Harness):
                              [home[node]["host"], *key["host-key-" + node].split()[:2]])
         self.assertEqual(child["files"]["HOME_OPS_IDENTITY"].split(), key["public key"].split()[:2])
 
+    # HOO-1363: "The rebuild saves it, and the next deploy goes on". The rebuild saves the new key in the machine's own
+    # item, and the older copy beside firstmate's login key, which nothing can edit, still holds the old one.
+    def test_requested_a_job_signs_in_only_to_the_key_a_rebuild_saved(self):
+        new = key_pair("rebuilt")[1]
+        data = self.reset(lambda data: data["vaults"]["home-ops"]["pve-next"].update({"ssh-host-key": new}))
+        code, receipt = self.run_job("k8s-main:move-plan", *self.inputs("k8s-main:move-plan"))
+        self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+        [child] = self.seen()
+        older = data["vaults"]["home-ops"]["proxmox-firstmate-ssh"]
+        for prefix, key in (("HOME_OPS_PVE_NEXT", new), ("HOME_OPS_PVE_NODE_2", older["host-key-pve-node-2"])):
+            self.assertEqual(child["files"][prefix + "_KNOWN_HOSTS"].split()[1:3], key.split()[:2])
+
     # HOO-1105: each entry names its "Nx target or script" and the "vault fields and SSH keys it may load".
     def test_requested_pbs_deploy_gets_its_fields_and_no_others(self):
         self.reset(also_read=["op://home-ops/unifi/password", "op://Private/andrew-mbp/public key"])
@@ -812,7 +824,8 @@ class Jobs(WindowsCiJobs, Harness):
             code, receipt = self.run_job("pihole:phone-status")
             self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
             self.assertNotIn("pbs", json.dumps([call for call in self.calls() if call[0] == "read"]))
-            self.assertEqual(len([call for call in self.calls() if call[0] == "read"]), 4)
+            # Four values, and the machine's own host key field, which is absent here.
+            self.assertEqual(len([call for call in self.calls() if call[0] == "read"]), 5)
         finally:
             listing.write_bytes(kept)
             subprocess.run(git + ["--no-assume-unchanged", "scripts/bin/home-ops-jobs.json"], check=True)

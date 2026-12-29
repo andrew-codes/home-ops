@@ -543,6 +543,8 @@ class Machine:
         self.system = entry['system']
         self.entry = entry
         self.item = f'{self.name}-firstmate-ssh'
+        # Where its guest is looked for. scripts/bin/save-host-key names the one node a provision checked.
+        self.nodes = ('pve-next', 'pve-node-2')
         # How many answers its guest agent has lost.
         self.lost = 0
 
@@ -574,7 +576,7 @@ class Machine:
         """The signed-in node that holds this guest."""
         tool = self.route
         reasons = []
-        for node in ('pve-next', 'pve-node-2'):
+        for node in self.nodes:
             try:
                 route = self.setup.node_route(node)
             except (Skip, Failed) as error:
@@ -587,7 +589,7 @@ class Machine:
                 return node, route
         if reasons:
             raise Skip('its Proxmox node could not be reached (' + '; '.join(reasons) + ')')
-        raise Skip('no Proxmox node has it')
+        raise Skip(f'{" and ".join(self.nodes)} {"do" if len(self.nodes) > 1 else "does"} not have it')
 
     def execute(self, script, timeout=180):
         """Run one script on the machine, as (exit status, output), with the errors first where it failed."""
@@ -644,9 +646,12 @@ class Machine:
 
 
 class Setup:
-    def __init__(self, vault, ssh):
+    def __init__(self, vault, ssh, saved_only=False):
         self.vault = vault
         self.ssh = ssh
+        # Whether a host is trusted by its key in the vault alone, as a deploy trusts it, and never by a key this
+        # computer has learned.
+        self.saved_only = saved_only
         self.done = []
         self.left = []
         self.deferred = []
@@ -678,14 +683,17 @@ class Setup:
             self.say('FAIL', label, str(error) or type(error).__name__)
 
     def node_route(self, node):
-        address = str(ipaddress.ip_address(self.vault.get(f'{node}/host') or ''))
-        return self.ssh.connect('root', address, self.host_key_of(node, address))
+        address = str(ipaddress.ip_address(self.vault.get(PLACES[node]['address']) or ''))
+        return self.ssh.connect('root', address, self.host_key_of(node, address, 'root'))
 
-    def host_key_of(self, node, address):
-        saved = self.deployed_host_key(node)
+    def host_key_of(self, name, address, login):
+        saved = self.deployed_host_key(name)
         if saved:
             return saved
-        return self.only_known_key(address, 'root', 'unix')
+        if self.saved_only:
+            raise Failed(f'no SSH host key is saved for {name}, so it was not asked; save it first: '
+                         f'scripts/bin/save-host-key {name}')
+        return self.only_known_key(address, login, 'unix')
 
     def only_known_key(self, address, login, system):
         keys, revoked = self.ssh.known_host_keys(address, login)
@@ -730,10 +738,8 @@ class Setup:
         if not login or not address:
             raise Failed('the vault has no truenas/username or truenas/ip')
         address = str(ipaddress.ip_address(address))
-        saved = self.deployed_host_key('truenas') or key_data(
-            (self.vault.fields('truenas-firstmate-ssh') or {}).get('host-key'))
         try:
-            route = self.ssh.connect(login, address, saved or self.only_known_key(address, login, 'unix'))
+            route = self.ssh.connect(login, address, self.host_key_of('truenas', address, login))
         except Skip as error:
             # TrueNAS is what the check reads, not the machine being skipped, so its absence is a failure.
             raise Failed(f'its host key could not be read from TrueNAS: {error}') from None
@@ -760,17 +766,25 @@ class Setup:
         return own
 
     def deployed_host_key(self, name):
-        """The host key in the ordinary item, which scripts/bin/save-host-key replaces after a rebuild, or None."""
-        return key_data(self.vault.get(PLACES[name]['hostKey'])) if name in PLACES else None
+        """The host key every deploy and every reviewed job holds a machine to, or None.
+
+        A rebuild replaces the one in the machine's ordinary item, since 1Password's CLI edits no SSH Key item. The
+        copy beside the login key is the older of the two, so it counts only where the ordinary item has none.
+        """
+        return next((key for place in ('hostKey', 'olderHostKey') if place in PLACES[name]
+                     for key in [key_data(self.vault.get(PLACES[name][place]))] if key), None)
+
+    def deployed_as(self, machine, field):
+        """The name in PLACES of the machine a host key field is about, or None for one whose deploy keeps its own."""
+        # The two nodes share one item, whose fields end in their names.
+        name = field[len('host-key-'):] if 'nodes' in machine.entry else machine.name
+        return name if name in PLACES else None
 
     def saved_host_key(self, machine, field):
-        """The host key the vault holds for a machine, or None.
-
-        A container's changes with each rebuild, and 1Password's CLI edits no SSH Key item, so it is kept in the
-        machine's ordinary item and not beside its key.
-        """
-        if 'container' in machine.entry:
-            return self.deployed_host_key(machine.name)
+        """The host key the vault holds for a machine, or None."""
+        name = self.deployed_as(machine, field)
+        if name:
+            return self.deployed_host_key(name)
         return key_data((self.vault.fields(machine.item) or {}).get(field))
 
     # Vault writes.
@@ -787,15 +801,13 @@ class Setup:
             saved = self.saved_host_key(machine, target['field'])
             try:
                 if 'node' in target:
-                    found = self.host_key_of(target['node'], target['address'])
+                    found = self.host_key_of(target['node'], target['address'], machine.login)
                 elif contained:
                     found = compared[target['field']] = self.container_host_key(machine, target)
                 elif machine.route != 'ssh':
                     found = machine.read_host_key()
                 else:
-                    # The one deploys use may be newer: the copy beside the key is then named below as old.
-                    found = (self.deployed_host_key(machine.name) or saved
-                             or self.only_known_key(target['address'], machine.login, machine.system))
+                    found = saved or self.only_known_key(target['address'], machine.login, machine.system)
             except (Skip, Failed) as error:
                 if contained:
                     self.distrusted[machine.name] = (str(error) if isinstance(error, Skip)
@@ -806,6 +818,10 @@ class Setup:
                 continue
             if saved and saved != found and not contained:
                 self.distrusted[machine.name] = 'its host key check failed above'
+                name = self.deployed_as(machine, target['field'])
+                if name:
+                    raise Failed(f'{target["address"]} has another host key than the one saved for {name}, so nothing '
+                                 f'was changed; if it was rebuilt, run scripts/bin/save-host-key {name}')
                 raise Failed(f'{machine.item} field {target["field"]} holds another host key than {target["address"]} '
                              f'has now, and the item was left as it is; {REPLACING}')
             if saved != found and not contained:
@@ -820,8 +836,11 @@ class Setup:
             self.vault.create_key(machine.item, texts)
             self.say('OK', machine.label, f'saved a new key as {machine.item}')
         elif texts:
+            names = [None if field == 'address' else self.deployed_as(machine, field) for field in texts]
+            mend = REPLACING if None in names else ' and '.join(
+                f'scripts/bin/save-host-key {name}' for name in names) + ' saves it where deploys and jobs read it'
             raise Failed(f'{machine.item} lacks {", ".join(texts)} and 1Password\'s CLI cannot edit an SSH Key item, '
-                         f'so it was left as it is; {REPLACING}')
+                         f'so it was left as it is; {mend}')
         else:
             self.say('OK', machine.label, f'{machine.item} is already saved')
         if contained:

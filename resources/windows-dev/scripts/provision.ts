@@ -145,7 +145,7 @@ const run = async (
   logger.info(
     `The autounattend ISO is gone from pve-next. The running VM was not restarted, so any change that needs a restart is still pending. Save open work and press Reboot on the VM in Proxmox to apply it. After an install, do this now: until then Windows can still read the install media, and the guest agent is off. This run waits up to ${rebootWaitSeconds / 60} minutes for it and then saves the guest's SSH host key for \`yarn nx run windows-dev:deploy\`.`,
   )
-  await saveRebuiltHostKey("windows-dev", rebootWaitSeconds)
+  await saveRebuiltHostKey("windows-dev", pveHost, rebootWaitSeconds)
 }
 
 export default run

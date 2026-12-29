@@ -213,8 +213,8 @@ beforeEach(() => {
   })
   ;(saveRebuiltHostKey as jest.Mock)
     .mockReset()
-    .mockImplementation(async (machine) => {
-      calls.push(`save ${machine}`)
+    .mockImplementation(async (machine, holder) => {
+      calls.push(`save ${machine} through ${holder.machine}`)
     })
   ;(canLogin as jest.Mock).mockReset().mockResolvedValue(true)
   ;(waitForPort as jest.Mock).mockReset().mockResolvedValue(undefined)
@@ -251,7 +251,7 @@ describe("provision", () => {
       "playbook",
       "apply",
       "playbook",
-      "save firstmate-vm",
+      "save firstmate-vm through pve-next",
     ])
   })
 

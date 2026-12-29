@@ -159,6 +159,47 @@ class ScopeTest(unittest.TestCase):
                 if not field.endswith(("username", "ip", "host", "hostname")):
                     self.assertEqual(module.redact(("x%sy" % held).encode(), [held]), b"x[redacted]y")
 
+    # HOO-1363: "The rebuild saves it, and the next deploy goes on". Rule: a job pins the key in the machine's own item
+    # whenever that field holds one, and the older copy only when it is absent or empty; anything else stops the run.
+    # Bounded over every pinned machine of the real list and every state of its two fields.
+    def test_requested_a_job_pins_the_key_a_deploy_would(self):
+        jobs = json.loads((ROOT / "scripts/bin/home-ops-jobs.json").read_text())
+        pinned = {json.dumps(part): part for job in jobs.values() for part in module.file_parts(job)
+                  if "olderHostKey" in part}
+        self.assertTrue(pinned)
+        for spec in pinned.values():
+            # Alone, and as one machine of a file for several.
+            for file, own, older in itertools.product((spec, [spec]), ("new key", "", "no field", "no item", "fails"),
+                                                      ("old key", "", "no field", "no item", "fails")):
+                fields = {spec["host"]: "192.0.2.7", spec["hostKey"]: own, spec["olderHostKey"]: older}
+                titles = {}
+                for name in fields:
+                    title = name.split("/")[3]
+                    titles[title] = titles.get(title, False) or fields[name] != "no item"
+
+                def op(*words, stage="VAULT_SCOPE"):
+                    if words[0] == "vault":
+                        return json.dumps([{"name": name, "id": name} for name in ("home-ops", "agents")]).encode()
+                    if words[0] == "item":
+                        return json.dumps([{"title": title, "id": title} for title, held in titles.items() if held]
+                                          ).encode()
+                    value = fields[words[-1]]
+                    if value in ("no field", "no item", "fails"):
+                        raise module.Stop(stage, absent=value != "fails")
+                    return value.encode()
+
+                absent = ("", "no field", "no item")
+                expected = own if own == "new key" else older if own in absent and older == "old key" else None
+                with self.subTest(host_key=spec["hostKey"], own=own, older=older):
+                    try:
+                        held = module.read_values({"files": {"known_hosts": file}}, None, op)[spec["hostKey"]]
+                    except module.Stop as stop:
+                        held = None
+                        # The receipt names the field that save-host-key fills, unless reading the older one failed.
+                        named = "olderHostKey" if own in absent and older == "fails" else "hostKey"
+                        self.assertEqual("op://home-ops/" + stop.field, spec[named])
+                    self.assertEqual(held, expected)
+
     # HOO-1105: each entry names "vault fields ... it may load": the job's op reads those and nothing else.
     def test_requested_job_op_answers_only_its_fields(self):
         held = "op://home-ops/pbs/password"

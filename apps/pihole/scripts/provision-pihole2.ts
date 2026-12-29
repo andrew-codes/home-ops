@@ -96,7 +96,7 @@ const run = async (
   await checkHostKeys([truenas, await savedHost(configurationApi, "pihole")])
 
   await provisionOnTrueNAS(configurationApi, truenas, ip2, gateway, sshKeys)
-  await saveRebuiltHostKey("pihole2")
+  await saveRebuiltHostKey("pihole2", truenas)
 
   await deploy(configurationApi)
 }

@@ -9,11 +9,12 @@ import machines from "../machines.json"
 /**
  * The machines a deploy signs in to: for each, the 1Password names of its address and of the public
  * host key it was verified to hold. machines.json is the only place that says where a host key is
- * kept; the command that saves a rebuilt machine's key reads the same file.
+ * kept; the command that saves a rebuilt machine's key reads the same file, and the reviewed jobs
+ * (scripts/bin/home-ops-jobs.json) name the same two fields.
  *
- * `jobHostKey` is the copy that was saved beside firstmate's own key for the machine, in an SSH Key
- * item, and that the reviewed jobs read. 1Password's command line cannot change such an item, so a
- * new key goes to `hostKey`, in an ordinary one, and the copy counts only while `hostKey` is empty.
+ * `olderHostKey` is the copy that was saved beside firstmate's own key for the machine, in an SSH
+ * Key item. 1Password's command line cannot change such an item, so a new key goes to `hostKey`, in
+ * an ordinary one, and the copy counts only while `hostKey` is empty.
  */
 type MachineName = keyof typeof machines
 
@@ -27,7 +28,7 @@ type MachineHost = {
 
 const places: Record<
   MachineName,
-  { address: string; hostKey: string; jobHostKey?: string }
+  { address: string; hostKey: string; olderHostKey?: string }
 > = machines
 
 /** What `op read` says about an item or a field that is not there. */
@@ -117,7 +118,7 @@ const savedHost = async (
       hostKey: parseHostKey(jobHostKey(jobFile, at)),
     }
   }
-  for (const name of [names.hostKey, names.jobHostKey]) {
+  for (const name of [names.hostKey, names.olderHostKey]) {
     if (!name) continue
     const problem = (why: string) =>
       new Error(

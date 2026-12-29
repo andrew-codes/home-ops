@@ -5,7 +5,7 @@
  */
 
 /** The Proxmox node the VM lives on, the name `nx run pve:deploy` gives the host. */
-const nodeName = "pve-next" as const
+const nodeName = "pve-next"
 
 /** The VM's name in Proxmox and its hostname. */
 const vmName = "firstmate"

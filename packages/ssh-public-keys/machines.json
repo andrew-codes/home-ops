@@ -2,42 +2,42 @@
   "pve-next": {
     "address": "pve-next/host",
     "hostKey": "pve-next/ssh-host-key",
-    "jobHostKey": "proxmox-firstmate-ssh/host-key-pve-next"
+    "olderHostKey": "proxmox-firstmate-ssh/host-key-pve-next"
   },
   "pve-node-2": {
     "address": "pve-node-2/host",
     "hostKey": "pve-node-2/ssh-host-key",
-    "jobHostKey": "proxmox-firstmate-ssh/host-key-pve-node-2"
+    "olderHostKey": "proxmox-firstmate-ssh/host-key-pve-node-2"
   },
   "pbs": {
     "address": "pbs/ip",
     "hostKey": "pbs/ssh-host-key",
-    "jobHostKey": "pbs-firstmate-ssh/host-key"
+    "olderHostKey": "pbs-firstmate-ssh/host-key"
   },
   "k8s-main": {
     "address": "k8s/ip",
     "hostKey": "k8s/ssh-host-key",
-    "jobHostKey": "k8s-main-firstmate-ssh/host-key"
+    "olderHostKey": "k8s-main-firstmate-ssh/host-key"
   },
   "windows-dev": {
     "address": "windows-dev/ip",
     "hostKey": "windows-dev/ssh-host-key",
-    "jobHostKey": "windows-dev-firstmate-ssh/host-key"
+    "olderHostKey": "windows-dev-firstmate-ssh/host-key"
   },
   "tailscale": {
     "address": "tailscale/ip",
     "hostKey": "tailscale/ssh-host-key",
-    "jobHostKey": "tailscale-firstmate-ssh/host-key"
+    "olderHostKey": "tailscale-firstmate-ssh/host-key"
   },
   "truenas": {
     "address": "truenas/ip",
     "hostKey": "truenas/ssh-host-key",
-    "jobHostKey": "truenas-firstmate-ssh/host-key"
+    "olderHostKey": "truenas-firstmate-ssh/host-key"
   },
   "pihole": {
     "address": "pihole/ip",
     "hostKey": "pihole/ssh-host-key",
-    "jobHostKey": "pihole-phone-ssh/host-key"
+    "olderHostKey": "pihole-phone-ssh/host-key"
   },
   "pihole2": {
     "address": "pihole2/ip",
@@ -46,7 +46,7 @@
   "gaming-pc": {
     "address": "gaming-pc/ip",
     "hostKey": "gaming-pc/ssh-host-key",
-    "jobHostKey": "gaming-pc-firstmate-ssh/host-key"
+    "olderHostKey": "gaming-pc-firstmate-ssh/host-key"
   },
   "firstmate-vm": {
     "address": "firstmate-vm/ip",

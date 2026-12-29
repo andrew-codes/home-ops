@@ -96,7 +96,7 @@ const run = async (
     { playChecks: [ip] },
     {},
   )
-  await saveRebuiltHostKey("k8s-main")
+  await saveRebuiltHostKey("k8s-main", vmNodeHost)
 
   await deploy(configurationApi, context, options)
 }

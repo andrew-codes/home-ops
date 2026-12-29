@@ -837,18 +837,36 @@ def node_off():
            code == 0 and installed('pve-next') and installed('pve-node-2'), output)
 
 
-def pbs_deploy():
-    """The backup server's deploy as Andrew runs it, on a copy of the repository whose play only says who signed in."""
-    print('\n=== the PBS deploy from this computer, by key ===')
+def copy_repository():
+    """The repository as it stands, in /work on Andrew's computer, with its packages installed."""
     with tempfile.TemporaryDirectory() as folder:
         tree = f'{folder}/tree/'
         subprocess.run(['git', '-C', REPOSITORY, 'checkout-index', '--all', f'--prefix={tree}'], check=True)
-        # The changed folders as they stand, beside what git has staged.
-        listed = subprocess.run(['git', '-C', REPOSITORY, 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
-                                 '--', 'resources/pbs', 'packages/ssh-public-keys'], capture_output=True, check=True).stdout
-        subprocess.run(['xargs', '-0', 'cp', '-P', '--remove-destination', '--parents', '-t', tree], input=listed, cwd=REPOSITORY, check=True)
+        # What is changed or new, over what git has staged.
+        listed = subprocess.run(['git', '-C', REPOSITORY, 'ls-files', '-z', '--modified', '--others', '--exclude-standard'],
+                                capture_output=True, check=True).stdout.split(b'\0')
+        held = [path for path in listed if path and os.path.lexists(os.path.join(REPOSITORY.encode(), path))]
+        subprocess.run(['xargs', '-0', '-r', 'cp', '-P', '--remove-destination', '--parents', '-t', tree],
+                       input=b'\0'.join(held), cwd=REPOSITORY, check=True)
         sh('mac', 'mkdir /work')
         subprocess.run(['docker', 'cp', f'{tree}.', f'{name("mac")}:/work'], check=True, capture_output=True)
+    done = sh('mac', '''cd /work && git init -q . && export HOME=/root PATH=/usr/local/bin:/usr/bin:/bin
+node .yarn/releases/yarn-*.cjs install --immutable --immutable-cache --mode=skip-build >/tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }''',
+              check=False)
+    expect('the packages install', done.returncode == 0, done.stdout + done.stderr)
+
+
+def nx(target):
+    """An Nx target as Andrew runs it on his computer, as (exit status, output)."""
+    done = sh('mac', f'''cd /work && export OP_VAULT=home-ops HOME=/root PATH=/stand-ins/op:/usr/local/bin:/usr/bin:/bin NX_DAEMON=false NX_TUI=false
+node .yarn/releases/yarn-*.cjs nx run {target} --output-style=stream''', check=False)
+    return done.returncode, done.stdout + done.stderr
+
+
+def pbs_deploy():
+    """The backup server's deploy as Andrew runs it, on a copy of the repository whose play only says who signed in."""
+    print('\n=== the PBS deploy from this computer, by key ===')
+    copy_repository()
     write('mac', '/work/resources/pbs/scripts/deploy.yml', '''- hosts: all
   gather_facts: false
   tasks:
@@ -857,11 +875,9 @@ def pbs_deploy():
     - ansible.builtin.copy:
         content: "{{ who.stdout }} {{ pbs_backup_username }}"
         dest: /tmp/pbs-probe''')
-    done = sh('mac', '''cd /work && git init -q . && export OP_VAULT=home-ops HOME=/root PATH=/stand-ins/op:/usr/local/bin:/usr/bin:/bin NX_DAEMON=false NX_TUI=false
-node .yarn/releases/yarn-*.cjs install --immutable --immutable-cache --mode=skip-build >/tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
-node .yarn/releases/yarn-*.cjs nx run pbs:deploy --output-style=stream''', check=False)
+    code, output = nx('pbs:deploy')
     expect("pbs:deploy signs in with this computer's key and runs its play",
-           done.returncode == 0 and read('pbs', '/tmp/pbs-probe') == 'pbsadmin backup-user', done.stdout + done.stderr)
+           code == 0 and read('pbs', '/tmp/pbs-probe') == 'pbsadmin backup-user', output)
 
 
 def job_checks():
@@ -903,18 +919,28 @@ cd /fixture/repo && git init -q . && git add -A && git -c user.name=test -c user
   scripts/bin/with-home-ops-secrets --revision "$(git rev-parse HEAD)" --job pbs:deploy --input 0 \\
   --receipt /tmp/deploy.receipt; echo "exit $?"; cat /tmp/deploy.receipt''', check=False)
     expect('firstmate refuses to run the PBS deploy', 'STAGE=NOT_ON_FIRSTMATE' in done.stdout, done.stdout + done.stderr)
-    # The host key is pinned: a machine that presents another one is not signed in to.
-    stored = json.loads(read('firstmate', '/tmp/vault.json'))
-    other = public_key('pihole2', '/etc/ssh/ssh_host_ed25519_key.pub')
-    for item in stored['home-ops']:
-        if item['title'] == ITEMS['mac-mini']:
-            next(f for f in item['fields'] if f['label'] == 'host-key')['value'] = other
-    write('firstmate', '/tmp/vault.json', json.dumps(stored), '600')
-    done = sh('firstmate', '''cd /fixture/repo && env -i HOME=/root PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable \\
-  scripts/bin/with-home-ops-secrets --revision "$(git rev-parse HEAD)" --job mac-mini:ssh-check \\
+    # The host key is pinned: a machine that presents another one is not signed in to. After a rebuild the new key is in
+    # the machine's own item, and the copy beside firstmate's login key still holds the old one.
+    other, own = public_key('pihole2', HOST_KEY), public_key('k8s-main', HOST_KEY)
+    for machine, held, passes, what in (
+            ('mac-mini', {ITEMS['mac-mini']: ('host-key', other)}, False, 'a machine that presents another host key is refused'),
+            ('k8s-main', {'k8s': ('ssh-host-key', own), ITEMS['k8s-main']: ('host-key', other)}, True,
+             'the key a rebuild saved is the one a job checks'),
+            ('k8s-main', {'k8s': ('ssh-host-key', other), ITEMS['k8s-main']: ('host-key', own)}, False,
+             'the key from before the rebuild is trusted no more')):
+        stored = json.loads(json.dumps(copied))
+        for item in stored['home-ops']:
+            if item['title'] in held:
+                label, value = held[item['title']]
+                item['fields'] = [f for f in item['fields'] if f['label'] != label]
+                item['fields'].append({'id': label, 'label': label, 'type': 'STRING', 'value': value})
+        write('firstmate', '/tmp/vault.json', json.dumps(stored), '600')
+        done = sh('firstmate', f'''cd /fixture/repo && env -i HOME=/root PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable \\
+  scripts/bin/with-home-ops-secrets --revision "$(git rev-parse HEAD)" --job {machine}:ssh-check \\
   --receipt /tmp/pinned.receipt --output /tmp/pinned.output; echo "exit $?"; cat /tmp/pinned.output''', check=False)
-    expect('a check refuses a machine that presents another host key',
-           'exit 0' not in done.stdout and 'FAIL  mac-mini' in done.stdout, done.stdout + done.stderr)
+        expect(what, ('exit 0' in done.stdout) == passes and f"{'PASS' if passes else 'FAIL'}  {machine}" in done.stdout,
+               done.stdout + done.stderr)
+
 
 def options():
     """What the installed keys allow, asked of real sshd from firstmate's address and from another."""
@@ -995,8 +1021,8 @@ def rehearse_saving():
     code, output = save('k8s-main')
     expect("a rebuilt guest's key is read through its node and saved without a question",
            code == 0 and new != old['k8s-main'] and field('k8s', 'ssh-host-key') == new and 'Type yes' not in output, output)
-    expect('the copy beside the SSH key is left as it was, and named as old',
-           field('k8s-main-firstmate-ssh', 'host-key') == old['k8s-main'] and 'still holds the old key' in output, output)
+    expect('the copy beside the SSH key is left as it was',
+           field('k8s-main-firstmate-ssh', 'host-key') == old['k8s-main'], output)
 
     print('\n=== a guest still starts ===')
     guests['pve-next']['30000']['status'] = 'stopped'
@@ -1012,6 +1038,12 @@ def rehearse_saving():
            and field('windows-dev', 'ssh-host-key') == public_key('windows-dev', HOST_KEY), said)
 
     print('\n=== Pi-hole 2 was rebuilt ===')
+    before = vault()
+    code, output = save('pihole2')
+    expect('a key this computer has learned for the NAS is not trusted',
+           code == 1 and 'scripts/bin/save-host-key truenas' in output and vault() == before, output)
+    code, output = save('truenas', typed='yes\n')
+    expect("the NAS's own key is saved once it was compared", code == 0, output)
     new, before = rebuild_pihole(), vault()
     code, output = save('pihole2')
     expect("a key the container's own files do not hold is not saved", code == 1 and 'NOT SAVED' in output and vault() == before, output)
@@ -1042,7 +1074,64 @@ def rehearse_saving():
     expect("the node's key is saved once it was compared", code == 0 and field('pve-next', 'ssh-host-key') == new, output)
     code, output = save('k8s-main')
     expect('its guests can be read again', code == 0 and 'already holds' in output, output)
+    rebuilt_exit_node(guests)
     expect('1Password is asked without the job token', '"token": true' not in read('mac', '/tmp/op.log'))
+
+
+def add_fields(title, **fields):
+    stored = json.loads(read('mac', '/tmp/vault.json'))
+    item = next((item for item in stored['home-ops'] if item['title'] == title), None)
+    if not item:
+        item = {'id': 'seed' + title.replace('-', ''), 'title': title, 'category': 'SECURE_NOTE', 'fields': []}
+        stored['home-ops'].append(item)
+    for label, value in fields.items():
+        label = label.replace('_', '-')
+        item['fields'] = [f for f in item['fields'] if f['label'] != label]
+        item['fields'].append({'id': label, 'label': label, 'type': 'STRING', 'value': value})
+    write('mac', '/tmp/vault.json', json.dumps(stored))
+
+
+def rebuilt_exit_node(guests):
+    """The exit node's own provision and deploy, whose plays only say where they ran, on a host that no search of the
+    two nodes would ask: pve-next holds another guest under the same number."""
+    print('\n=== a rebuild, from the provision to the next deploy ===')
+    vmid = ''.join(address['tailscale'].split('.')[1:])
+    guests['pve-next'][vmid] = {'host': address['k8s-main'], 'status': 'running', 'tool': 'pct'}
+    guests['pve-node-2'][vmid] = {'host': address['tailscale'], 'status': 'running', 'tool': 'pct'}
+    place_guests(guests)
+    write('tailscale', '/etc/agent-channel.pub', read('pve-node-2', '/etc/stand-in/channel.pub'))
+    old = public_key('tailscale', HOST_KEY)
+    agent = read('mac', '/root/agent_key.pub').strip()
+    add_fields('tailscale', ip=address['tailscale'], ssh_host_key=old, auth_key='stand-in-key', subnet_routes='10.0.0.0/8')
+    add_fields('proxmox', ip=address['pve-node-2'], username='root@pam', password='stand-in-password',
+               ssh_host_key=public_key('pve-node-2', HOST_KEY))
+    for title, fields in (('proxmox-host', {'pve': address['pve-node-2']}), ('proxmox-ssh-key', {'public': agent}),
+                          ('dev-ssh-key', {'public': agent}), ('pihole', {'ip': '10.2.0.3'}),
+                          ('terraform-state', {'bucket': 'stand-in-states', 'key-id': 'stand-in-id', 'application-key': 'stand-in-key',
+                                               's3-url': 'https://s3.us-west-004.backblazeb2.com'})):
+        add_fields(title, **fields)
+    copy_repository()
+    write('mac', '/stand-ins/op/terraform', '#!/bin/sh', '755')
+    probe = '''- hosts: all
+  remote_user: root
+  gather_facts: false
+  tasks:
+    - ansible.builtin.shell: echo {} >> /tmp/probe'''
+    for play in ('provision/provision', 'deployment/index', 'observability/index'):
+        write('mac', f'/work/apps/tailscale/src/{play}.yml', probe.format(play.split('/')[0]))
+    ran = lambda host: read(host, '/tmp/probe').split()
+    code, output = nx('tailscale:deploy-observability')
+    expect('the deploy signs in to the machine it knows', code == 0 and ran('tailscale') == ['observability'], output)
+    new = new_host_key('tailscale')
+    code, output = nx('tailscale:deploy-observability')
+    expect('after the rebuild it signs in no more, and says which command saves the new key',
+           code != 0 and len(ran('tailscale')) == 1 and 'scripts/bin/save-host-key tailscale' in output, output)
+    code, output = nx('tailscale:provision')
+    expect("the provision saves the new key, read on the host it made the container on, and its deploy goes on",
+           code == 0 and new != old and field('tailscale', 'ssh-host-key') == new and ran('pve-node-2') == ['provision']
+           and ran('tailscale') == ['observability', 'deployment', 'observability'], output)
+    code, output = nx('tailscale:deploy-observability')
+    expect('the next deploy signs in', code == 0 and len(ran('tailscale')) == 4, output)
 
 
 started = time.monotonic()

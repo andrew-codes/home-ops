@@ -36,9 +36,10 @@ A host is authorized only from the fields its deploy names.
 A deploy signs in to a machine only after the machine has shown the SSH host key that was saved for it.
 [`machines.json`](machines.json) is the one list of machines, with the 1Password names of each one's address and host key.
 
-- `savedHost(configurationApi, machine)` gives the machine, its address and its key, and throws when no usable key is saved. In a [reviewed job](../../scripts/bin/home-ops-jobs.md) the key comes from the file the job was given (`HOME_OPS_KNOWN_HOSTS`), and no key field is read.
+- `savedHost(configurationApi, machine)` gives the machine, its address and its key, and throws when no usable key is saved. It reads the machine's own field, `hostKey`, first, and an `olderHostKey` only while that one is missing or empty. In a [reviewed job](../../scripts/bin/home-ops-jobs.md) the key comes from the file the job was given (`HOME_OPS_KNOWN_HOSTS`), which was made by the same rule.
 - `runPlaybook` ([`@ha/ansible`](../ansible)) takes those hosts. It asks every host for its key at the same time, over connections that offer no credential, and starts `ansible-playbook` only when none was refused. The play then trusts those keys alone and shares no connection with an earlier run. A host that gives no answer goes on to Ansible, which holds it to the same key.
 - `withHostKeyPin(hosts, use)` does the same for a script's own `ssh`, and `checkHostKeys(hosts)` only asks, for a script that changes one machine before it reaches the next.
+- `saveRebuiltHostKey(machine, holder)` saves the key of a machine that `provision` made again. It reads the key through `holder`, the host the run checked and changed, and through no other.
 - The CI cluster and Windows CI plays check the key themselves, so their scripts pass `{ playChecks: [...] }`. The runner refuses that form for a play that does not turn the check on.
 
 To add a machine, add it to `machines.json` and its names to [`@ha/configuration-1password`](../configuration-1password), then save its key with `scripts/bin/save-host-key <machine>`. After a rebuild, see [After a machine's host key changes](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes).

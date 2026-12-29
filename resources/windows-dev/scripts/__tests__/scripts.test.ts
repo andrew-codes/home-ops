@@ -2,7 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
-import { saveRebuiltHostKey } from "@ha/ssh-public-keys"
+import { type MachineHost, saveRebuiltHostKey } from "@ha/ssh-public-keys"
 import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import * as terraform from "@ha/terraform"
 import fs from "fs"
@@ -155,8 +155,8 @@ beforeEach(() => {
   fs.rmSync(path.join(standInSshDirectory, "refuse"), { force: true })
   ;(saveRebuiltHostKey as jest.Mock)
     .mockReset()
-    .mockImplementation(async (machine: string) => {
-      calls.push(`save ${machine}`)
+    .mockImplementation(async (machine: string, holder: MachineHost) => {
+      calls.push(`save ${machine} through ${holder.machine}`)
     })
   delete process.env.TAILSCALE_AUTH_KEY
   ;(runPlaybook as jest.Mock).mockReset().mockImplementation(async () => {
@@ -337,7 +337,11 @@ describe("provision", () => {
     ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
     await provision(configurationApi(), undefined, { installMedia: "false" })
 
-    expect(calls).toEqual(["terraform", "playbook", "save windows-dev"])
+    expect(calls).toEqual([
+      "terraform",
+      "playbook",
+      "save windows-dev through pve-next",
+    ])
     expect((runPlaybook as jest.Mock).mock.calls[0][0]).toMatch(
       /pve-prepare\.yml$/,
     )
@@ -376,7 +380,11 @@ describe("provision", () => {
         { installMedia: "false" },
       )
 
-      expect(calls).toEqual(["terraform", "playbook", "save windows-dev"])
+      expect(calls).toEqual([
+        "terraform",
+        "playbook",
+        "save windows-dev through pve-next",
+      ])
     },
   )
 
@@ -397,7 +405,11 @@ describe("provision", () => {
     ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
     await provision(configurationApi(), undefined, { installMedia: false })
 
-    expect(calls).toEqual(["terraform", "playbook", "save windows-dev"])
+    expect(calls).toEqual([
+      "terraform",
+      "playbook",
+      "save windows-dev through pve-next",
+    ])
   })
 
   it.each([
@@ -737,7 +749,12 @@ describe("deploy", () => {
 
     expect(environments[0]).toEqual(before)
     // The new server's key has to be saved before the second sign-in, which trusts no other.
-    expect(calls).toEqual(["playbook", "save windows-dev", "wait", "playbook"])
+    expect(calls).toEqual([
+      "playbook",
+      "save windows-dev through pve-next",
+      "wait",
+      "playbook",
+    ])
     const [first, second] = (runPlaybook as jest.Mock).mock.calls
     expect(first[0]).toMatch(/src\/provision\/enable-ssh\.yml$/)
     expect(first[1]).toEqual([NODE])

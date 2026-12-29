@@ -204,9 +204,11 @@ describe("k8s scripts read configuration values as strings", () => {
     ;(runPlaybook as jest.Mock).mockImplementation(async (playbook) => {
       steps.push(path.basename(playbook))
     })
-    ;(saveRebuiltHostKey as jest.Mock).mockImplementation(async (name) => {
-      steps.push(`save ${name}`)
-    })
+    ;(saveRebuiltHostKey as jest.Mock).mockImplementation(
+      async (name, holder) => {
+        steps.push(`save ${name} through ${holder.machine}`)
+      },
+    )
 
     await provision(createApi(), {}, {})
 
@@ -215,7 +217,7 @@ describe("k8s scripts read configuration values as strings", () => {
       "read pve-next",
       "pve-prepare.yml",
       "provision.yml",
-      "save k8s-main",
+      "save k8s-main through pve-node-2",
       "deploy.yml",
     ])
   })

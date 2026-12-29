@@ -98,10 +98,10 @@ const run = async (
     },
   )
 
-  await saveRebuiltHostKey("pihole")
+  await saveRebuiltHostKey("pihole", proxmox)
 
   await provisionOnTrueNAS(configurationApi, truenas, ip2, gateway, sshKeys)
-  await saveRebuiltHostKey("pihole2")
+  await saveRebuiltHostKey("pihole2", truenas)
 
   await deploy(configurationApi)
 }

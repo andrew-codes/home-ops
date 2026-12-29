@@ -112,9 +112,11 @@ beforeEach(() => {
   runPlaybook.mockImplementation(async (_playbook, hosts) => {
     steps.push(`play ${hosts.map((host: any) => host.machine).join(" ")}`)
   })
-  saveRebuiltHostKey.mockImplementation(async (name: string) => {
-    steps.push(`save ${name}`)
-  })
+  saveRebuiltHostKey.mockImplementation(
+    async (name: string, holder: { machine: string }) => {
+      steps.push(`save ${name} through ${holder.machine}`)
+    },
+  )
   deploy.mockImplementation(async () => {
     steps.push("deploy")
   })
@@ -174,7 +176,7 @@ describe("pihole:provision-pihole2", () => {
     expect(steps).toEqual([
       "check truenas pihole",
       "play truenas",
-      "save pihole2",
+      "save pihole2 through truenas",
       "deploy",
     ])
   })
@@ -273,9 +275,9 @@ describe("pihole:provision", () => {
       "plan",
       "terraform",
       "play pve-next",
-      "save pihole",
+      "save pihole through pve-next",
       "play truenas",
-      "save pihole2",
+      "save pihole2 through truenas",
       "deploy",
     ])
   })

@@ -150,25 +150,46 @@ describe("in a job of the reviewed list", () => {
 // These plays compare the key of their machine themselves, against the item their own rebuild saves.
 const comparedByTheirPlay = ["k8s-ci", "windows-ci", "mac-mini"]
 
-test("a job trusts the same saved keys as a deploy does", () => {
-  const jobs: Record<string, { files?: Record<string, { hostKey?: string }> }> =
+// HOO-1363: "The rebuild saves it, and the next deploy goes on" holds for the reviewed jobs too: one
+// that read only the older copy would refuse the machine for good, since nothing can edit that copy.
+test("a job reads each machine's key from the same places, in the same order, as a deploy does", () => {
+  type File = { host?: string; hostKey?: string; olderHostKey?: string }
+  const jobs: Record<string, { files?: Record<string, File | File[]> }> =
     JSON.parse(
       readFileSync(
         join(__dirname, "../../../../scripts/bin/home-ops-jobs.json"),
         "utf8",
       ),
     )
-  const places = Object.keys(machines).flatMap((name) => {
-    const machine: { hostKey: string; jobHostKey?: string } =
-      machines[name as MachineName]
-    return [machine.hostKey, machine.jobHostKey]
-  })
-  const others = Object.values(jobs)
-    .flatMap(({ files = {} }) => Object.values(files))
-    .flatMap(({ hostKey }) => (hostKey ? [hostKey] : []))
-    .map((reference) => reference.replace("op://home-ops/", ""))
-    .filter((name) => !places.includes(name))
-  expect([...new Set(others)].sort()).toEqual(
-    comparedByTheirPlay.map((name) => `${name}-firstmate-ssh/host-key`).sort(),
+  const field = (name?: string) => name && `op://home-ops/${name}`
+  const places = Object.values(
+    machines as Record<string, { address: string } & File>,
+  ).map(({ address: at, hostKey, olderHostKey }) => ({
+    host: field(at),
+    hostKey: field(hostKey),
+    olderHostKey: field(olderHostKey),
+  }))
+  const pinned = Object.values(jobs)
+    .flatMap(({ files = {} }) => Object.values(files).flat())
+    .filter(({ hostKey }) => hostKey)
+  const compared = pinned.filter(({ host }) =>
+    places.some((place) => place.host === host),
+  )
+  expect(compared.length).toBeGreaterThan(0)
+  for (const file of compared) {
+    expect(places).toContainEqual(file)
+  }
+  expect(
+    [
+      ...new Set(
+        pinned
+          .filter((file) => !compared.includes(file))
+          .map(({ hostKey }) => hostKey),
+      ),
+    ].sort(),
+  ).toEqual(
+    comparedByTheirPlay
+      .map((name) => field(`${name}-firstmate-ssh/host-key`))
+      .sort(),
   )
 })

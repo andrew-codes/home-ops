@@ -88,7 +88,7 @@ const run = async (
     },
   )
 
-  await saveRebuiltHostKey("tailscale")
+  await saveRebuiltHostKey("tailscale", proxmox)
 
   await deploy(configurationApi)
 }

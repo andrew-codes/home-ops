@@ -11,6 +11,7 @@ import io
 import itertools
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -69,13 +70,13 @@ def vault_with(values):
 
 
 class Saving(unittest.TestCase):
-    def run_command(self, name, own, copy, answers=NEW, typed=None):
+    def run_command(self, name, own, copy, answers=NEW, typed=None, holder=None):
         """One run as (writes, output, whether it ended well). `answers` is the key read, or None for no answer."""
         place = PLACES[name]
         values = {**VALUES, **{split_place['address']: VALUES.get(split_place['address'], '10.0.0.9')
                                for split_place in PLACES.values()}}
         values.update({place['hostKey']: own} if own else {})
-        values.update({place['jobHostKey']: copy} if copy else {})
+        values.update({place['olderHostKey']: copy} if copy else {})
         vault, writes = vault_with(values)
 
         def read(*_):
@@ -97,7 +98,7 @@ class Saving(unittest.TestCase):
                 mock.patch.object(command, 'presented', read), mock.patch('builtins.input', type_in), \
                 contextlib.redirect_stdout(output):
             try:
-                command.update(set_up.Setup(vault, None), name, 0)
+                command.update(set_up.Setup(vault, None, saved_only=True), name, 0, holder)
                 ended = True
             except (set_up.Failed, set_up.Skip):
                 ended = False
@@ -111,7 +112,7 @@ class Saving(unittest.TestCase):
         for name, own, copy, answers, typed in itertools.product(
                 PLACES, (None, OLD, NEW), (None, OLD, NEW), (None, NEW), (None, 'yes', 'no', '')):
             place = PLACES[name]
-            if copy and 'jobHostKey' not in place:
+            if copy and 'olderHostKey' not in place:
                 continue
             with self.subTest(name=name, own=own, copy=copy, answers=answers, typed=typed):
                 writes, output, ended, asked = self.run_command(name, own, copy, answers, typed)
@@ -120,14 +121,79 @@ class Saving(unittest.TestCase):
                 self.assertEqual(writes, [(place['hostKey'], NEW)] if trusted and not saved else [])
                 self.assertEqual(ended, bool(answers and (saved or trusted)))
                 self.assertEqual(asked, bool(answers and not saved and name not in GUESTS))
-                # The reviewed jobs read the copy, which nothing here can change.
-                self.assertEqual('still holds the old key' in output, ended and copy == OLD)
+
+    # The rebuild's own key, so the host that made the machine is the only one that can say what it is.
+    def test_only_a_host_that_can_hold_the_machine_is_asked(self):
+        for name, holder in itertools.product(PLACES, PLACES):
+            with self.subTest(name=name, holder=holder):
+                writes, _, ended, asked = self.run_command(name, OLD, None, typed='yes', holder=holder)
+                can = name in GUESTS and holder in (('truenas',) if name == 'pihole2'
+                                                    else ('pve-next', 'pve-node-2', 'proxmox'))
+                self.assertEqual((bool(writes), ended, asked), (can, can, False))
 
     def test_a_vault_that_does_not_give_the_key_back_is_a_failure(self):
         vault, _ = vault_with({'k8s/ip': '10.0.0.13'})
         vault.set_text = lambda *_: None
         with self.assertRaisesRegex(set_up.Failed, 'does not give it back'):
             command.save(vault, 'k8s/ssh-host-key', NEW)
+
+
+class AskingTheHolder(unittest.TestCase):
+    """Which host is asked for a guest's key, and under which key of its own."""
+
+    # HOO-1363's plan: a rebuilt guest's key is read "over the checked host that holds it". Bounded over every guest,
+    # every holder a run can name and none, and every state of the holders' two saved keys, with the same guest number
+    # on every node, so that a search would find another guest first.
+    def test_every_guest_is_read_through_the_named_holder_under_its_saved_key(self):
+        holders = ('pve-next', 'pve-node-2', 'proxmox', 'truenas')
+        for name, holder, own, older in itertools.product(sorted(GUESTS), (None, *holders), (None, 'own'),
+                                                          (None, 'older')):
+            wanted = ('truenas',) if name == 'pihole2' else holders[:3]
+            if holder and holder not in wanted:
+                continue
+            values = dict(VALUES)
+            keys = {}
+            for number, host in enumerate(holders):
+                place = PLACES[host]
+                values[place['address']] = f'10.0.0.{20 + number}'
+                held = {'hostKey': own, 'olderHostKey': older if 'olderHostKey' in place else None}
+                values.update({place[part]: f'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{host.replace("-", "")}{word}'
+                               for part, word in held.items() if word})
+                keys[values[place['address']]] = next(
+                    (values[place[part]] for part, word in held.items() if word), None)
+            asked = []
+
+            def connect(login, address, host_key, **_):
+                asked.append((address, host_key))
+                return [address], None
+
+            def remote(route, line, *_):
+                return subprocess.CompletedProcess([], 0, b'status: running' if ' status ' in line else (
+                    f'{NEW} of {route[0][0]}'.encode()), b'')
+
+            def execute(machine, *_):
+                return 0, f'{NEW} of {machine.node()[1][0][0]}'.encode()
+
+            vault, _ = vault_with(values)
+            # A key this computer has learned is no key a deploy would trust.
+            ssh = mock.Mock(connect=connect, known_host_keys=lambda *_: ({OLD}, set()))
+            with self.subTest(name=name, holder=holder, own=own, older=older), \
+                    mock.patch.object(set_up, 'remote', remote), \
+                    mock.patch.object(set_up.Machine, 'execute', execute), \
+                    mock.patch.object(set_up.Setup, 'container_host_key',
+                                      lambda setup, machine, _: setup.read_container_key('pihole2')):
+                saved = [address for address, key in keys.items() if key]
+                asks = [values[PLACES[host]['address']]
+                        for host in ([holder] if holder else ['truenas'] if name == 'pihole2' else holders[:2])]
+                try:
+                    command.read_from_holder(set_up.Setup(vault, ssh, saved_only=True), name, 0, holder)
+                    read = True
+                except set_up.Failed as error:
+                    read = False
+                    self.assertIn('scripts/bin/save-host-key', str(error))
+                self.assertEqual(read, any(address in saved for address in asks))
+                self.assertTrue({address for address, _ in asked} <= set(asks))
+                self.assertTrue(all(key == keys[address] for address, key in asked))
 
 
 class WaitingForAGuest(unittest.TestCase):
