@@ -23,7 +23,7 @@ NODES = {'pve-next': 'PVE_NEXT', 'pve-node-2': 'PVE_NODE_2'}
 # What may reach a node: the arguments of each command, joined with one space. No argument holds a space or anything
 # a shell reads, so the joined form says exactly what runs.
 ARGUMENT = re.compile(r'[A-Za-z0-9/_.:,=+%-]+')
-LVM_READ_ONLY = '--nolocking --config devices/hints=none'
+LVM_READ_ONLY = '--nolocking --config devices/hints=none --devicesfile='
 READS = {
     # lower_<port> exists only while the port is on the running bridge.
     'cat': r'/sys/class/net/[A-Za-z0-9_.-]+/lower_[A-Za-z0-9_.-]+/carrier',
@@ -31,7 +31,8 @@ READS = {
     'findmnt': r'-n -o SOURCE --target /[A-Za-z0-9/_.-]+',
     # Without --tree, lsblk lists a partition beside its drive rather than under it.
     'lsblk': r'-J --tree -o PATH,TYPE',
-    # Without LVM_READ_ONLY's words, an LVM report writes a hint file and lock files on the node.
+    # Without LVM_READ_ONLY's words, an LVM report writes on the node: a hint file, lock files, and, where it finds the
+    # devices file out of date, a new one and a backup of the old. An empty --devicesfile turns that file off.
     'lvs': LVM_READ_ONLY + r' --noheadings (--units b --nosuffix -o lv_size,data_percent [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
            r'|-o lv_name [A-Za-z0-9_.-]+)',
     'pct': r'config [0-9]+ --current 1',
@@ -39,7 +40,7 @@ READS = {
     # Not a storage's status or content: Proxmox activates storages to answer those.
     'pvesh': r'(--noproxy )?get /(cluster/resources( --type vm)?|storage(/[A-Za-z0-9_-]+)?'
              r'|nodes/[a-z0-9-]+/(status|network)) --output-format json',
-    # Listing activates the storage, which for a Proxmox Backup Server only asks the server for its datastores.
+    # Listing activates the storage, which for a Proxmox Backup Server only asks the server. run_on checks the type.
     'pvesm': r'list pbs-nas --vmid [0-9]+ --output-format json',
     'pvs': LVM_READ_ONLY + r' --reportformat json -o pv_name,vg_name',
     'qm': r'config [0-9]+ --current 1',
@@ -83,6 +84,9 @@ def run_on(node, words):
     command = read_command(words)
     if named_node(words) not in (None, node):
         raise Refused('%s asks another node than %s' % (' '.join(words), node))
+    # Proxmox activates whatever type the storage is configured as, and another type's activation can mount a share.
+    if words[0] == 'pvesm' and api(node, f'/storage/{words[2]}').get('type') != 'pbs':
+        raise Refused('%s: %s is not a Proxmox Backup Server storage' % (' '.join(words), words[2]))
     prefix = 'HOME_OPS_' + NODES[node]
     host = str(ipaddress.ip_address(os.environ[prefix + '_HOST']))
     identity, known_hosts, agent = (os.environ[name] for name in

@@ -49,11 +49,15 @@ if name == "pvesh":
         effect("ssh to " + other)
     if "/storage/" in args[1] and args[1].startswith("/nodes/"):
         effect("activates storages")
-if name == "pvesm" and args[1] != "pbs-nas":
+# Proxmox activates a storage as the type it is configured with, whatever its name.
+if name == "pvesm" and [one["type"] for one in state["storages"] if one["storage"] == args[1]] != ["pbs"]:
     effect("activates " + args[1])
-# Debian's lvs and pvs create files under /run/lvm and /run/lock/lvm without both of these.
+# Debian's lvs and pvs create files under /run/lvm and /run/lock/lvm without the first two, and rewrite a devices
+# file they find out of date, with a backup, unless it is turned off.
 if name in ("lvs", "pvs") and not ("--nolocking" in args and "devices/hints=none" in args):
     effect("writes /run/lvm/hints")
+if name in ("lvs", "pvs") and "--devicesfile=" not in args:
+    effect("rewrites /etc/lvm/devices/system.devices")
 if (name in ("qm", "pct") and args[0] != "config") or (name == "pvesh" and args[0] != "get"):
     effect("changes: %s %s" % (name, args[0]))
 
@@ -276,6 +280,14 @@ class ReadJobs(unittest.TestCase):
         self.assertIn(["pve-node-2", "sha256sum", "/var/lib/vz/snippets/k8s-main-user.yaml"], self.calls())
         self.assertNotIn("ssh", [words[1] for words in self.calls()])
 
+    def test_move_plan_lists_no_storage_that_is_not_a_backup_server(self):
+        share = {"storage": "pbs-nas", "type": "cifs", "path": "/mnt/pve/pbs-nas"}
+        status, output = self.job("move-plan", lambda s: s["storages"].__setitem__(2, share))
+        self.assertEqual(status, 1, output)
+        self.assertIn("pbs-nas is not a Proxmox Backup Server storage", output)
+        self.assertNotIn("pvesm", [words[1] for words in self.calls()])
+        self.assertSentOnlyListedReads()
+
     # The approved order rehearses first: the restart and the protected backup come after.
     def test_move_plan_passes_before_the_restart_and_says_it_is_still_to_come(self):
         host_cpu = lambda s: s["configs"]["120144"].remove("cpu: x86-64-v3")
@@ -482,7 +494,7 @@ class OnlyReads(unittest.TestCase):
                 if program in self.CHANGING:
                     self.assertNotIn(arguments[0], self.CHANGING[program])
                 if program in ("lvs", "pvs"):
-                    self.assertEqual(arguments[:3], ["--nolocking", "--config", "devices/hints=none"])
+                    self.assertEqual(arguments[:4], ["--nolocking", "--config", "devices/hints=none", "--devicesfile="])
                 if program == "cat":
                     self.assertRegex(" ".join(arguments), r"^/sys/class/net/[^/ ]+/lower_[^/ ]+/carrier$")
                 if program == "smartctl":

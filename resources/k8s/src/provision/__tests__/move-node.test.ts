@@ -338,9 +338,12 @@ const changed = (calls: string[][]) =>
         ["shutdown", "migrate", "set", "start"].includes(args[0])) ||
       name === "vzdump" ||
       (name === "pvesh" && args[0] === "create") ||
-      // Debian's lvs creates /run/lvm and /run/lock/lvm files without both of these.
+      // Debian's lvs writes on the node without all of these: hint and lock files, and a devices
+      // file it finds out of date.
       ([name, ...args].includes("lvs") &&
-        !(args.includes("--nolocking") && args.includes("devices/hints=none"))),
+        !["--nolocking", "devices/hints=none", "--devicesfile="].every((word) =>
+          args.includes(word),
+        )),
   )
 
 needsAnsible(describe)("move-node plan", () => {

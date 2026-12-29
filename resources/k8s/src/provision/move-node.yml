@@ -64,7 +64,7 @@
     backup_storage: pbs-nas
     backup_max_age_seconds: 7200
     # For every LVM report: without them lvs writes its hint file and lock files on the node it reads.
-    lvm_read_only: --nolocking --config devices/hints=none
+    lvm_read_only: --nolocking --config devices/hints=none --devicesfile=
     # The measured management-path speed, 900 Mbit/s, for the printed estimate. The storage path is not measured.
     link_mib_per_s: 107
     # The CPU flags of x86-64-v3 (what QEMU's x86-64-v3 model needs), as /proc/cpuinfo names them.
