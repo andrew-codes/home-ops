@@ -113,7 +113,8 @@ it.
 with a plain message if it does not. When the machine answers with another host key than the trusted
 one, `deploy` stops at once, says the key was refused and sends nothing. After a rebuild, run `provision`,
 which records the new key. When the connection drops during the play, `deploy` runs the play
-again, up to three tries in all, closing the lost connection first. A step that ran and failed is not
+again, up to three tries in all, closing the lost connection first. It does not when the machine that comes
+back shows another host key: it stops there and says so. A step that ran and failed is not
 run again. Every step of the play is safe to run twice; the k3s step restarts k3s again only when its
 start record is missing.
 

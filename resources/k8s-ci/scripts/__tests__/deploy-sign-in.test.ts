@@ -6,9 +6,11 @@ import {
 import type { SshServers } from "@ha/ssh-public-keys/test-support/ssh-servers"
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { parse } from "yaml"
 import deploy from "../deploy"
+import { closeConnections } from "../ssh-session"
 import { network } from "../vm"
 
 // Intent (HOO-1055): "When the CI machine's SSH host key is not the trusted one, resource-k8s-ci
@@ -18,7 +20,7 @@ import { network } from "../vm"
 // This runs the deploy itself against a real sshd. Its play is the real one up to the first step on
 // the machine, which here only says that the sign-in worked.
 
-const mockRun = { deploymentDir: "", vars: {}, output: "" }
+const mockRun = { deploymentDir: "", vars: {}, controlFolder: "" }
 jest.mock("../paths", () => ({
   get deploymentDir() {
     return mockRun.deploymentDir
@@ -32,8 +34,10 @@ jest.mock("@ha/ansible", () => {
       playbook: string,
       hosts: string[],
       vars: Record<string, unknown>,
-    ) =>
-      `{ ${buildPlaybookCommand(playbook, hosts, { ...vars, ...mockRun.vars })} } >> '${mockRun.output}' 2>&1`,
+    ) => {
+      mockRun.controlFolder = path.dirname(String(vars.ssh_control_path))
+      return `{ ${buildPlaybookCommand(playbook, hosts, { ...vars, ...mockRun.vars })} } 2>&1`
+    },
   }
 })
 jest.mock("@ha/logger", () => ({ logger: { warn: jest.fn() } }))
@@ -46,21 +50,24 @@ const withCiMachine = (
     trust: (hostKey?: string) => void,
     run: (waitSeconds?: number) => Promise<{ failure: string; output: string }>,
     knownHosts: string,
+    printed: () => string,
   ) => Promise<void>,
+  tasks: object[] = [{ "ansible.builtin.raw": "echo signed-in" }],
 ) =>
   withSshServers(async (servers) => {
     fs.cpSync(source, path.join(servers.dir, "src"), { recursive: true })
     mockRun.deploymentDir = path.join(servers.dir, "src/deployment")
     const playbook = path.join(mockRun.deploymentDir, "deploy.yml")
     const [play] = parse(fs.readFileSync(playbook, "utf8"))
-    fs.writeFileSync(
-      playbook,
-      JSON.stringify([
-        { ...play, tasks: [{ "ansible.builtin.raw": "echo signed-in" }] },
-      ]),
-    )
+    fs.writeFileSync(playbook, JSON.stringify([{ ...play, tasks }]))
     const knownHosts = path.join(servers.dir, "known_hosts")
-    mockRun.output = path.join(servers.dir, "output")
+    let output = ""
+    const stdout = jest
+      .spyOn(process.stdout, "write")
+      .mockImplementation((text) => {
+        output += text
+        return true
+      })
     await body(
       await servers.serve("k8s-ci", network.address),
       (hostKey) =>
@@ -78,10 +85,11 @@ const withCiMachine = (
           () => "",
           (error: Error) => error.message,
         )
-        return { failure, output: fs.readFileSync(mockRun.output, "utf8") }
+        return { failure, output }
       },
       knownHosts,
-    )
+      () => output,
+    ).finally(() => stdout.mockRestore())
   })
 
 ;(sshdAvailable ? needsAnsible(describe) : describe.skip)(
@@ -151,6 +159,71 @@ const withCiMachine = (
               ),
           ).toHaveLength(1)
         }),
+      60_000,
+    )
+
+    // The machine lets the play in, and the connection is lost before the next step.
+    const goAhead = path.join(os.tmpdir(), `go-ahead-${process.pid}`)
+    const twoSteps = [
+      { "ansible.builtin.raw": "echo signed-in" },
+      {
+        name: "Wait for the test",
+        "ansible.builtin.wait_for": { path: goAhead, sleep: 1 },
+        delegate_to: "localhost",
+        connection: "local",
+      },
+      { "ansible.builtin.raw": "echo signed-in-again" },
+    ]
+    const seen = async (printed: () => string, words: string) => {
+      while (!printed().includes(words)) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    }
+    const loseTheConnection = () => {
+      closeConnections(mockRun.controlFolder)
+      fs.writeFileSync(goAhead, "")
+    }
+    afterEach(() => fs.rmSync(goAhead, { force: true }))
+
+    it.each(["ed25519", "ecdsa"] as const)(
+      "stops when the machine presents another key, of type %s, once it has let the deploy in",
+      (type) =>
+        withCiMachine(async (server, trust, run, _knownHosts, printed) => {
+          trust(server.host.hostKey)
+          const running = run()
+          await seen(printed, "Wait for the test")
+          await server.rebuild(type)
+          loseTheConnection()
+
+          const { failure, output } = await running
+
+          expect(failure).toContain(
+            `ssh refused the CI machine's host key when it connected to ${network.address} again.`,
+          )
+          expect(output.match(/^PLAY \[/gm)).toHaveLength(1)
+          expect(server.signIns()).toBe(1)
+        }, twoSteps),
+      60_000,
+    )
+
+    it(
+      "tries again when the machine goes away once it has let the deploy in",
+      () =>
+        withCiMachine(async (server, trust, run, _knownHosts, printed) => {
+          trust(server.host.hostKey)
+          const running = run()
+          await seen(printed, "Wait for the test")
+          await server.stop()
+          loseTheConnection()
+          await seen(printed, "UNREACHABLE!")
+          await server.start()
+
+          const { failure, output } = await running
+
+          expect(failure).toBe("")
+          expect(output.match(/^PLAY \[/gm)).toHaveLength(2)
+          expect(server.signIns()).toBe(2)
+        }, twoSteps),
       60_000,
     )
 

@@ -24,9 +24,18 @@ const unreachableStatus = 4
 const deployAttempts = 3
 
 /**
+ * What ssh says when the machine presents another host key than the trusted one, or has none of its
+ * type. Ansible reports that as unreachable too, once the play is past its first login
+ * (src/deployment/tasks/ssh-login.yml).
+ */
+const hostKeyRefused =
+  /UNREACHABLE!.*(Host key verification failed|no matching host key type found)/
+
+/**
  * Runs the play once and resolves with its exit status, or null when a signal ended it.
  * The command is the one runPlaybook builds, but run here so that the status is kept:
- * runPlaybook reports only the error text.
+ * runPlaybook reports only the error text. Rejects when the machine was unreachable because its
+ * host key was refused: no later try makes that key right.
  */
 const runPlayOnce = (ssh: SshSessionVars): Promise<number | null> =>
   new Promise((resolve, reject) => {
@@ -49,12 +58,28 @@ const runPlayOnce = (ssh: SshSessionVars): Promise<number | null> =>
           ...process.env,
           ANSIBLE_HOST_KEY_CHECKING: "True",
           OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES",
+          ...(process.stdout.isTTY && { ANSIBLE_FORCE_COLOR: "True" }),
         },
-        stdio: "inherit",
+        stdio: ["inherit", "pipe", "inherit"],
       },
     )
+    let output = ""
+    child.stdout.setEncoding("utf8").on("data", (text: string) => {
+      process.stdout.write(text)
+      output += text
+    })
     child.on("error", reject)
-    child.on("close", (code) => resolve(code))
+    child.on("close", (code) => {
+      if (code === unreachableStatus && hostKeyRefused.test(output)) {
+        reject(
+          new Error(
+            `ssh refused the CI machine's host key when it connected to ${network.address} again. The deploy stopped there and was not run again. If the machine was rebuilt, \`yarn nx run resource-k8s-ci:provision\` records its new key. Otherwise another machine may be answering at that address.`,
+          ),
+        )
+        return
+      }
+      resolve(code)
+    })
   })
 
 /**
