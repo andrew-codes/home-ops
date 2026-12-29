@@ -42,8 +42,8 @@ variable "vmId" {
 variable "pmApiUrl" {
   type = string
   validation {
-    condition     = length(var.pmApiUrl) > 0
-    error_message = "Proxmox API URL is required."
+    condition     = startswith(var.pmApiUrl, "https://")
+    error_message = "The Proxmox API URL must start with https://. Over http the password would go to a server nobody checked."
   }
 }
 

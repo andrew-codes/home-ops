@@ -3,7 +3,8 @@
 # password, so provision.tf has the provider check the certificate first. This runs the real
 # provider against local HTTPS stand-ins whose certificates one private CA signed, as Proxmox's
 # are: a login arrives only at the server whose own certificate the computer trusts and which
-# lists the address. No shared backend and no Proxmox.
+# lists the address, for a plan and again when a saved plan is applied. No shared backend and no
+# Proxmox.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 resource="$PWD"
@@ -27,17 +28,33 @@ for node in node other elsewhere; do
   openssl x509 -req -in "$work/$node.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -set_serial "$serial" -days 1 \
     -extfile "$work/$node.ext" -out "$work/$node.crt" 2>/dev/null
   python3 -I -c '
-import http.server, os, ssl, sys
+import http.server, json, os, ssl, sys
 work, node = sys.argv[1:]
+# What the provider asks for before it plans a new VM: a ticket, its user and what that user may do.
+allowed = """Datastore.AllocateSpace Datastore.Audit Pool.Allocate Pool.Audit Sys.Audit Sys.Console Sys.Modify
+VM.Allocate VM.Audit VM.Clone VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType
+VM.Config.Memory VM.Config.Network VM.Config.Options VM.Migrate VM.PowerMgmt""".split()
+answers = {"/api2/json/access/ticket": {"username": "root@pam", "ticket": "PVE:stand-in", "CSRFPreventionToken": "stand-in"},
+           "/api2/json/access/users": [{"userid": "root@pam", "enable": 1, "expire": 0}],
+           "/api2/json/access/permissions": {"/": dict.fromkeys(allowed, 1)}}
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with open(work + "/" + node + ".requests", "a") as log:
             log.write(self.command + " " + self.path + "\n")
-        self.send_error(401)
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        answer = answers.get(self.path.split("?")[0])
+        if answer is None:
+            return self.send_error(501)
+        body = json.dumps({"data": answer}).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
     do_POST = do_GET
     def log_message(self, *args):
         pass
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 context.load_cert_chain(work + "/" + node + ".crt", work + "/" + node + ".key")
 server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -48,7 +65,13 @@ os.rename(work + "/" + node + ".port.new", work + "/" + node + ".port")
 server.serve_forever()
 ' "$work" "$node" &
   servers+=($!)
-  timeout 30 sh -c "until [ -s '$work/$node.port' ]; do sleep 0.1; done"
+  # No `timeout` here: macOS has none.
+  tries=0
+  until [ -s "$work/$node.port" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -le 300 ] || { echo "FAIL - the stand-in $node did not start" >&2; exit 1; }
+    sleep 0.1
+  done
 done
 
 # The real configuration, with a local state in place of the shared bucket.
@@ -62,26 +85,28 @@ export TF_VAR_vmId=120144 TF_VAR_hostname=k8s-main TF_VAR_ip=192.0.2.10/24 TF_VA
 export TF_VAR_nameserver=192.0.2.1 TF_VAR_targetNode=node-b TF_VAR_sourceTemplateId=9001
 export TF_VAR_sshKey="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto operator"
 
-# $1 names the stand-in, and what follows is the environment of the plan. The stand-in answers
-# every login with 401, so no plan succeeds.
-plan() {
-  local server="$1"
-  shift
+# $1 names the stand-in, $2 the one whose certificate the computer trusts, or nothing. The rest is
+# the Terraform command.
+run() {
+  local server="$1" trusted="$2" command="$3"
+  shift 3
   : >"$work/$server.requests"
-  if env "$@" TF_VAR_pmApiUrl="https://127.0.0.1:$(cat "$work/$server.port")/api2/json" \
-    terraform -chdir="$work/src/provision" plan -input=false -no-color >"$work/plan.log" 2>&1; then
-    echo "FAIL - planned against the stand-in $server" >&2
-    exit 1
-  fi
+  env ${trusted:+SSL_CERT_FILE="$work/$trusted.crt"} \
+    TF_VAR_pmApiUrl="${scheme:-https}://127.0.0.1:$(cat "$work/$server.port")/api2/json" \
+    terraform -chdir="$work/src/provision" "$command" -input=false -no-color "$@" >"$work/run.log" 2>&1
 }
 fail() {
-  cat "$work/plan.log" "$work/$1.requests" >&2
+  cat "$work/run.log" "$work/$1.requests" >&2
   echo "FAIL - $2" >&2
   exit 1
 }
+accepted() {
+  run "$@" || fail "$1" "the trusted certificate of $1 did not let the run through ($*)"
+  grep -q "^POST /api2/json/access/ticket" "$work/$1.requests" || fail "$1" "$1 got no login ($*)"
+}
 refused() {
-  plan "$@"
-  grep -q "x509" "$work/plan.log" || fail "$1" "the provider did not stop at the certificate of $1 ($*)"
+  ! run "$@" || fail "$1" "went on with $1 ($*)"
+  grep -q "x509" "$work/run.log" || fail "$1" "the provider did not stop at the certificate of $1 ($*)"
   [ ! -s "$work/$1.requests" ] || fail "$1" "$1 was sent a request ($*)"
 }
 
@@ -97,20 +122,28 @@ else
 fi
 
 for server in node other elsewhere; do
-  refused "$server"
+  refused "$server" "" plan
 done
 echo "PASS - nothing is sent to a server with an unknown certificate"
+
+# The stand-in speaks TLS, so a login over http cannot show in its log: the URL itself is refused.
+! scheme=http run node "" plan || fail node "planned over http"
+grep -q "must start with https://" "$work/run.log" || fail node "http was not refused for what it is"
+echo "PASS - an address without TLS is refused"
 
 [ "$(uname)" = Linux ] || exit 0
 for trusted in node other elsewhere; do
   for server in node other elsewhere; do
     if [ "$trusted" = "$server" ] && [ "$server" != elsewhere ]; then
-      plan "$server" SSL_CERT_FILE="$work/$trusted.crt"
-      grep -q "^POST /api2/json/access/ticket" "$work/$server.requests" ||
-        fail "$server" "the trusted certificate of $server did not let the login through"
+      accepted "$server" "$trusted" plan
     else
-      refused "$server" SSL_CERT_FILE="$work/$trusted.crt"
+      refused "$server" "$trusted" plan
     fi
   done
 done
 echo "PASS - a trusted certificate lets the login through, to no other server of its CA and no other address"
+
+# An apply starts the provider again, so it signs in again.
+accepted node node plan -out="$work/saved.plan"
+refused node other apply "$work/saved.plan"
+echo "PASS - applying a saved plan checks the certificate again"
