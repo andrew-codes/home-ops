@@ -150,6 +150,7 @@ const world = () => ({
   // Faults.
   signingRefused: false,
   editFails: false,
+  editSays: "",
   deletesAnyway: false,
   syncHardDeletes: false,
   keepsOldTimes: false,
@@ -341,6 +342,30 @@ const state = (w: World) =>
     backups: w.backups,
   })
 
+// Really runs the command that edits the item, against a stand-in `op` that
+// takes its input as op 2.34.0 does: from a pipe, and from nothing else. A
+// direct spawn hands it a socket, and the item stays as it was.
+const editItem = (command: string, args: string[], input: string): string => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "b2-key-op-"))
+  const written = path.join(bin, "written")
+  try {
+    fs.writeFileSync(
+      path.join(bin, "op"),
+      `#!${process.execPath}\nconst fs = require("node:fs")\nif (process.argv.slice(2).join(" ") !== "item edit truenas --vault home-ops") process.exit(2)\nif (fs.fstatSync(0).isFIFO()) fs.writeFileSync(${JSON.stringify(written)}, fs.readFileSync(0))\n`,
+      { mode: 0o755 },
+    )
+    const result = spawnSync(command, args, {
+      input,
+      env: { PATH: `${bin}:/usr/bin:/bin` },
+      encoding: "utf8",
+    })
+    expect(result.status).toBe(0)
+    return fs.existsSync(written) ? fs.readFileSync(written, "utf8") : ""
+  } finally {
+    fs.rmSync(bin, { recursive: true, force: true })
+  }
+}
+
 const fakeRun =
   (w: World, shell = true): Ports["run"] =>
   (command, args, options) => {
@@ -407,13 +432,17 @@ const fakeRun =
     if (line === "op item get truenas --vault home-ops --format json") {
       return ok(JSON.stringify(w.item))
     }
-    if (line === "op item edit truenas --vault home-ops") {
-      if (w.editFails) return fail()
-      w.item = JSON.parse(options!.input!)
+    if (line.includes("op item edit truenas")) {
+      if (w.editFails) return { ...fail(), stderr: w.editSays }
+      const written = editItem(command, args, options!.input!)
+      if (written) w.item = JSON.parse(written)
       return ok()
     }
     throw new Error(`unexpected command ${line}`)
   }
+
+const isEdit = (args: string[]): boolean =>
+  args.some((arg) => arg.includes("op item edit"))
 
 const applied: Record<string, string | undefined>[] = []
 const command = (w: World, over: Partial<Ports> = {}) =>
@@ -617,6 +646,20 @@ test("when 1Password does not take the key, the key stays and is named", async (
   expectNoSecretShown(w, failure)
 })
 
+test("what op says about a refused write is shown without any of the item", async () => {
+  const w = Object.assign(world(), {
+    editFails: true,
+    editSays: `[ERROR] item edit refused near "K000refused" and ${secrets[newId]}\n`,
+  })
+  const failure = await failureOf(w)
+
+  expect(failure).toContain(
+    'op said: [ERROR] item edit refused near "[hidden]" and [hidden]',
+  )
+  expectNoSecretShown(w, failure)
+  expect(failure).not.toContain("K000refused")
+})
+
 test("an item read back without its fields deletes no key", async () => {
   const w = world()
   const commands = fakeRun(w)
@@ -624,7 +667,7 @@ test("an item read back without its fields deletes no key", async () => {
   const failure = await failureOf(w, {
     run: (name, args, options) => {
       const result = commands(name, args, options)
-      if (args[1] === "edit") edited = true
+      if (isEdit(args)) edited = true
       else if (name === "op" && edited) return { ...result, stdout: "{}" }
       return result
     },
@@ -676,7 +719,7 @@ test("a late write that lands after a second run leaves both keys working", asyn
   let land: () => unknown = () => {}
   const failure = await failureOf(w, {
     run: (name, args, options) => {
-      if (args[1] !== "edit") return commands(name, args, options)
+      if (!isEdit(args)) return commands(name, args, options)
       land = () => commands(name, args, options)
       return { status: 1, stdout: "", stderr: "" }
     },
@@ -990,7 +1033,7 @@ const attempt = async (w: World, faults: Fault[]) => {
       throw new TypeError("fetch failed")
     },
     run: (name, args, options) => {
-      if (args[1] === "edit") canBeLate.push(step)
+      if (isEdit(args)) canBeLate.push(step)
       const fault = next()
       const failed = { status: 1, stdout: "", stderr: "" }
       if (fault === "refused") return failed

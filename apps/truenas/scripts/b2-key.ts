@@ -520,6 +520,19 @@ const fieldValue = (field: any): string =>
   JSON.stringify([field.label, field.value])
 
 /**
+ * What op wrote when the item did not save, which alone says why. It can quote
+ * the item, so every value of it goes, and every other run long enough to be
+ * part of a key.
+ */
+const saidWithout = (stderr: string, values: unknown[]): string =>
+  values
+    .map((value) => String(value ?? ""))
+    .filter((value) => value.length >= 4)
+    .reduce((text, value) => text.split(value).join("[hidden]"), stderr)
+    .replace(/[A-Za-z0-9+/=_-]{20,}/g, "[hidden]")
+    .trim()
+
+/**
  * Writes a key that passed the trial into the truenas item. The item goes to
  * `op` and back on standard input and output, so no value is in an argument or a
  * file. From the edit on, 1Password may hold the key: an edit can be committed
@@ -549,6 +562,8 @@ const save = (
       ]),
     )
   const item = read()
+  // The values the edit replaces as well as the ones it writes.
+  const held: unknown[] = item.fields.map((f: any) => f.value)
   const set = (label: string, value: string, type: string) => {
     const fields = item.fields.filter((f: any) => f.label === label)
     if (fields.length > 1) {
@@ -561,14 +576,23 @@ const save = (
   set("b2-key", key.key, "CONCEALED")
   set("b2-key-trial-id", key.id, "STRING")
 
-  const unconfirmed = () =>
-    new Kept(
-      `1Password did not confirm the write of the key ${ending(key.id)}, ${keyName ? `named ${keyName}, ` : ""}and may still make it. Keep that key on Backblaze, even while the truenas item does not name it, and do not run this again until the write has been reconciled: report this message. The item's history has the earlier values.`,
+  // Through cat, because op reads the item from a pipe only, and the standard
+  // input Node gives a child is a socket, which op ignores without a word. Its
+  // status decides nothing: the read back does.
+  const edit = ports.run(
+    "sh",
+    ["-c", 'cat | op item edit truenas --vault "$1"', "sh", vault],
+    { input: JSON.stringify(item) },
+  )
+  const unconfirmed = () => {
+    const said = saidWithout(edit.stderr, [
+      ...held,
+      ...item.fields.map((f: any) => f.value),
+    ])
+    return new Kept(
+      `1Password did not confirm the write of the key ${ending(key.id)}, ${keyName ? `named ${keyName}, ` : ""}and may still make it. Keep that key on Backblaze, even while the truenas item does not name it, and do not run this again until the write has been reconciled: report this message. The item's history has the earlier values.${said && ` op said: ${said}`}`,
     )
-  // Its status decides nothing: the read back does.
-  ports.run("op", ["item", "edit", "truenas", "--vault", vault], {
-    input: JSON.stringify(item),
-  })
+  }
   let saved: Set<string>
   try {
     saved = new Set(read().fields.map(fieldValue))
