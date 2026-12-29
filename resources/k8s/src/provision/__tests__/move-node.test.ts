@@ -135,9 +135,13 @@ if name == "ssh":
     if "lvs" in args and args[-1] == "pve/data":
         size = 4000 * 1024 ** 3
         out("  %d %.2f\\n" % (size, 100 * (1 - state["target_pool_avail"] / size)))
-    # ssh -o BatchMode=yes root@pve-node-2 cat /sys/class/net/<port>/carrier
+    # ssh -o BatchMode=yes root@pve-node-2 cat /sys/class/net/<bridge>/lower_<port>/carrier
     if args[-2] == "cat" and args[-1].endswith("/carrier"):
-        if state["target_carrier"] is None:
+        # A port has its own carrier file whether or not it is on a bridge; the bridge holds lower_<port> only for
+        # a port on it now.
+        entry = args[-1].split("/")[-2]
+        off = entry.startswith("lower_") and entry[len("lower_"):] not in state["target_live_ports"]
+        if off or state["target_carrier"] is None:
             fail("cat: No such device", 1)
         out("%s\\n" % state["target_carrier"])
     # ssh -o BatchMode=yes root@pve-node-2 sha256sum <path>
@@ -170,7 +174,9 @@ type Cluster = {
   vm_bridges: string[]
   target_bridges: string[]
   target_bridge_ports: string
-  // The link of the target's ports as /sys/class/net/<port>/carrier reads it: "1" up, null when unreadable.
+  // The ports on the target's running bridges. The bridge list can also name one that is only staged.
+  target_live_ports: string[]
+  // Their link as the carrier file reads it: "1" up, null when unreadable.
   target_carrier: string | null
   pool_volumes: string[]
   target_online: boolean
@@ -205,6 +211,7 @@ const healthy = (now: number): Cluster => ({
   vm_bridges: ["vmbr0", "vmbr1"],
   target_bridges: ["vmbr0", "vmbr1"],
   target_bridge_ports: "enp5s0.20",
+  target_live_ports: ["enp5s0.20"],
   target_carrier: "1",
   // The VM's disk and its cloud-init drive, both on the thin pool: the real VM's layout.
   pool_volumes: ["vm-120144-disk-0", "vm-120144-cloudinit"],
@@ -330,7 +337,10 @@ const changed = (calls: string[][]) =>
       (name === "qm" &&
         ["shutdown", "migrate", "set", "start"].includes(args[0])) ||
       name === "vzdump" ||
-      (name === "pvesh" && args[0] === "create"),
+      (name === "pvesh" && args[0] === "create") ||
+      // Debian's lvs creates /run/lvm and /run/lock/lvm files without both of these.
+      ([name, ...args].includes("lvs") &&
+        !(args.includes("--nolocking") && args.includes("devices/hints=none"))),
   )
 
 needsAnsible(describe)("move-node plan", () => {
@@ -392,6 +402,18 @@ needsAnsible(describe)("move-node plan", () => {
     expect(result.output).toContain("has no link on pve-node-2")
     expect(changed(result.calls)).toEqual([])
   })
+
+  it.each(["plan", "move", "offline"] as const)(
+    "refuses in %s mode when the bridge's port is only staged, though it has link",
+    (mode) => {
+      const result = run(mode, (state) => {
+        state.target_bridge_ports = "enp9s0"
+      })
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain("is not on its bridge now")
+      expect(changed(result.calls)).toEqual([])
+    },
+  )
 
   it("refuses when the VM has a disk on the pool besides its own and its cloud-init drive", () => {
     const result = run("plan", (state) => {

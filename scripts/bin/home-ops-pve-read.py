@@ -23,13 +23,16 @@ NODES = {'pve-next': 'PVE_NEXT', 'pve-node-2': 'PVE_NODE_2'}
 # What may reach a node: the arguments of each command, joined with one space. No argument holds a space or anything
 # a shell reads, so the joined form says exactly what runs.
 ARGUMENT = re.compile(r'[A-Za-z0-9/_.:,=+%-]+')
+LVM_READ_ONLY = '--nolocking --config devices/hints=none'
 READS = {
-    'cat': r'/sys/class/net/[A-Za-z0-9_.-]+/carrier',
+    # lower_<port> exists only while the port is on the running bridge.
+    'cat': r'/sys/class/net/[A-Za-z0-9_.-]+/lower_[A-Za-z0-9_.-]+/carrier',
     'date': r'\+%s',
     'findmnt': r'-n -o SOURCE --target /[A-Za-z0-9/_.-]+',
     # Without --tree, lsblk lists a partition beside its drive rather than under it.
     'lsblk': r'-J --tree -o PATH,TYPE',
-    'lvs': r'--noheadings (--units b --nosuffix -o lv_size,data_percent [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+    # Without LVM_READ_ONLY's words, an LVM report writes a hint file and lock files on the node.
+    'lvs': LVM_READ_ONLY + r' --noheadings (--units b --nosuffix -o lv_size,data_percent [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
            r'|-o lv_name [A-Za-z0-9_.-]+)',
     'pct': r'config [0-9]+ --current 1',
     'pvecm': r'status',
@@ -38,7 +41,7 @@ READS = {
              r'|nodes/[a-z0-9-]+/(status|network)) --output-format json',
     # Listing activates the storage, which for a Proxmox Backup Server only asks the server for its datastores.
     'pvesm': r'list pbs-nas --vmid [0-9]+ --output-format json',
-    'pvs': r'--reportformat json -o pv_name,vg_name',
+    'pvs': LVM_READ_ONLY + r' --reportformat json -o pv_name,vg_name',
     'qm': r'config [0-9]+ --current 1',
     'sha256sum': r'/[A-Za-z0-9/_.-]+/snippets/[A-Za-z0-9_.-]+',
     'smartctl': r'-j -i -H -A /dev/[a-z0-9]+',
@@ -196,8 +199,10 @@ def moved():
     ]
     for bridge in bridges:
         one_port = len(ports.get(bridge, [])) == 1
-        link = one_port and answer(node, ['cat', f'/sys/class/net/{ports[bridge][0]}/carrier']).strip() == '1'
-        checks.append((f'{bridge} on {node} has one port with link', link))
+        # The network list can name a staged port; the read fails unless the port is on the running bridge.
+        link = one_port and run_on(node, ['cat', f'/sys/class/net/{bridge}/lower_{ports[bridge][0]}/carrier'])
+        checks.append((f'{bridge} on {node} has one port, on it now and with link',
+                       bool(link) and link.returncode == 0 and link.stdout.strip() == b'1'))
     for text, passed in checks:
         print(f'{"PASS" if passed else "FAIL"}  {text}')
     return 0 if all(passed for _, passed in checks) else 1
@@ -237,6 +242,10 @@ def smart(node, disk):
     for attribute in said.get('ata_smart_attributes', {}).get('table', []):
         if re.search(r'Wear|Life|Realloc|Pending|Uncorrect', attribute.get('name', '')):
             wear[attribute['name']] = 'value %s, raw %s' % (attribute.get('value'), attribute.get('raw', {}).get('value'))
+    # A spinning drive does not wear as flash does. For any other, a report without a wear reading is not complete.
+    if (not said.get('rotation_rate') and wear['NVMe wear used, percent'] is None
+            and not any(re.search('Wear|Life', name) for name in wear if not name.startswith('NVMe'))):
+        facts['wear'] = None
     return facts, {name: value for name, value in wear.items() if value is not None}
 
 
@@ -259,7 +268,7 @@ def drive():
     disks = [device['path'] for device in tree
              if device['type'] == 'disk' and not re.match(r'/dev/(zd|rbd|nbd|zram)', device['path'])]
     volume_groups = {}
-    for pv in json.loads(answer(node, ['pvs', '--reportformat', 'json', '-o', 'pv_name,vg_name']))['report'][0]['pv']:
+    for pv in json.loads(answer(node, ['pvs', *LVM_READ_ONLY.split(), '--reportformat', 'json', '-o', 'pv_name,vg_name']))['report'][0]['pv']:
         volume_groups.setdefault(pv['vg_name'], []).append(pv['pv_name'])
     storages = {one['storage']: one for one in api(node, '/storage')
                 if not one.get('nodes') or node in one['nodes'].split(',')}

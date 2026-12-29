@@ -13,6 +13,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import iscsiThroughput from "../iscsi-throughput"
 import iscsiVerify from "../iscsi-verify"
+import { trustNodeCertificates } from "../node-certificates"
 import { plannedChanges } from "../plan-check"
 import vmPlanNoChange from "../vm-plan-no-change"
 
@@ -219,25 +220,18 @@ describe("vm-plan/no-change, the Proxmox certificate", () => {
     get: async (name: string) =>
       name === "pve-next/host" ? "192.0.2.10" : values[name],
   } as any
-  /** What Terraform was started with. */
-  const planned = () => {
-    const seen: { verifies?: boolean; trusted?: string } = {}
-    ;(terraform.plan as jest.Mock).mockImplementation(async (vars) => {
-      seen.verifies = vars.pmTlsInsecure === false
-      const file = process.env.SSL_CERT_FILE
-      seen.trusted = file && readFileSync(file, "utf8")
-      return plans.unchanged
-    })
-    return seen
+  const trusted = () => {
+    const file = process.env.SSL_CERT_FILE
+    return file && { file, text: readFileSync(file, "utf8") }
   }
-
-  it("trusts the CA it reads over the job's login, and verifies", async () => {
+  // The job's own function writes beside the Terraform configuration, so the certificates of
+  // these tests go to their temporary folder.
+  it("trusts the nodes' certificates it reads over the job's login", async () => {
     inJob()
-    const seen = planned()
-    await vmPlanNoChange(jobConfiguration)
-    expect(seen).toEqual({
-      verifies: true,
-      trusted: "-----BEGIN CERTIFICATE-----\nnode\n",
+    await trustNodeCertificates(jobConfiguration, folder)
+    expect(trusted()).toEqual({
+      file: path.join(folder, "pve-nodes.pem"),
+      text: "-----BEGIN CERTIFICATE-----\nnode\n",
     })
     const args = readFileSync(asked, "utf8").split("\n")
     expect(args).toEqual(
@@ -246,26 +240,31 @@ describe("vm-plan/no-change, the Proxmox certificate", () => {
         `UserKnownHostsFile=${knownHosts}`,
         "GlobalKnownHostsFile=/dev/null",
         "root@192.0.2.10",
-        "cat /etc/pve/pve-root-ca.pem",
+        "cat /etc/pve/nodes/*/pve-ssl.pem",
       ]),
     )
   })
 
-  it("plans nothing when the CA cannot be read", async () => {
+  it("plans nothing when the certificates cannot be read", async () => {
     inJob()
     rmSync(answer)
     await expect(vmPlanNoChange(jobConfiguration)).rejects.toThrow(
-      "Could not read the cluster's certificate",
+      "Could not read the nodes' certificates",
     )
     expect(terraform.plan).not.toHaveBeenCalled()
   })
 
-  it("still verifies outside a job, with the computer's own trust", async () => {
+  it("plans with certificate checking on, outside a job with the computer's own trust", async () => {
     delete process.env.HOME_OPS_KNOWN_HOSTS
     delete process.env.HOME_OPS_IDENTITY
-    const seen = planned()
+    let verifies: boolean | undefined
+    ;(terraform.plan as jest.Mock).mockImplementation(async (vars) => {
+      verifies = vars.pmTlsInsecure === false
+      return plans.unchanged
+    })
     await vmPlanNoChange(jobConfiguration)
-    expect(seen).toEqual({ verifies: true, trusted: undefined })
+    expect(verifies).toBe(true)
+    expect(process.env.SSL_CERT_FILE).toBeUndefined()
     expect(existsSync(asked)).toBe(false)
   })
 })

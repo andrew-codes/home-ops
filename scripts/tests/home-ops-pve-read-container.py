@@ -51,6 +51,9 @@ if name == "pvesh":
         effect("activates storages")
 if name == "pvesm" and args[1] != "pbs-nas":
     effect("activates " + args[1])
+# Debian's lvs and pvs create files under /run/lvm and /run/lock/lvm without both of these.
+if name in ("lvs", "pvs") and not ("--nolocking" in args and "devices/hints=none" in args):
+    effect("writes /run/lvm/hints")
 if (name in ("qm", "pct") and args[0] != "config") or (name == "pvesh" and args[0] != "get"):
     effect("changes: %s %s" % (name, args[0]))
 
@@ -58,6 +61,18 @@ def out(value):
     print(value if isinstance(value, str) else json.dumps(value))
     sys.exit(0)
 
+# sysfs gives every port its own carrier file, and a bridge holds lower_<port> only for a port on it now, whatever
+# the API's list says.
+if name == "cat":
+    parts = args[0].split("/")
+    if parts[5].startswith("lower_"):
+        carrier = state["live"].get(parts[4], {}).get(parts[5][len("lower_"):])
+    else:
+        carrier = next((ports[parts[4]] for ports in state["live"].values() if parts[4] in ports), None)
+    if carrier is None:
+        sys.stderr.write("cat: %s: No such file or directory\n" % args[0])
+        sys.exit(1)
+    out(carrier)
 if name == "pvecm":
     out("Quorate:          " + ("Yes" if state["quorate"] else "No"))
 if name == "sha256sum":
@@ -141,8 +156,9 @@ def healthy():
         },
         # Changes that wait for a guest's next restart.
         "pending": {},
-        # The port is the container's own loopback, the one interface with a carrier to read.
-        "bridges": {"vmbr0": "lo", "vmbr1": "lo"},
+        "bridges": {"vmbr0": "enp5s0", "vmbr1": "enp5s0.20"},
+        # What the running bridges hold, with each port's carrier.
+        "live": {"vmbr0": {"enp5s0": "1"}, "vmbr1": {"enp5s0.20": "1"}},
         "pool_volumes": ["vm-120144-disk-0", "vm-120144-cloudinit"],
         "pool_avail": 900 * GIB,
         "snippet": {"pve-next": SNIPPET, "pve-node-2": SNIPPET},
@@ -164,7 +180,7 @@ def healthy():
                              "nvme_smart_health_information_log": {"percentage_used": 37, "available_spare": 100,
                                                                    "media_errors": 0, "critical_warning": 0}},
             "/dev/sda": {"model_name": "CT500MX500SSD1", "serial_number": "2105E4F00001",
-                         "smart_status": {"passed": True}, "power_on_time": {"hours": 8000},
+                         "smart_status": {"passed": True}, "power_on_time": {"hours": 8000}, "rotation_rate": 0,
                          "ata_smart_attributes": {"table": [
                              {"name": "Percent_Lifetime_Remain", "value": 92, "raw": {"value": 8}},
                              {"name": "Temperature_Celsius", "value": 70, "raw": {"value": 30}}]}},
@@ -177,7 +193,7 @@ def setUpModule():
     node_bin = FIXTURE / "node-bin"
     node_bin.mkdir(parents=True)
     Path("/run/sshd").mkdir(exist_ok=True)
-    for name in ("findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh", "pvesm", "pvs", "qm", "sha256sum", "smartctl"):
+    for name in ("cat", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh", "pvesm", "pvs", "qm", "sha256sum", "smartctl"):
         (node_bin / name).write_text(NODE_COMMAND)
         (node_bin / name).chmod(0o755)
     # Every command a node is asked to run, as its sshd got it, then run as asked.
@@ -277,7 +293,9 @@ class ReadJobs(unittest.TestCase):
             "The cluster is not quorate": lambda s: s.update(quorate=False),
             "is missing or differs from": lambda s: s["snippet"].update({"pve-node-2": "0" * 64}),
             "is missing on pve-next": lambda s: s["snippet"].update({"pve-next": None}),
-            "has no link on pve-node-2": lambda s: s.update(bridges={"vmbr0": "lo", "vmbr1": "enp9s0"}),
+            "has no link on pve-node-2": lambda s: s["live"].update(vmbr1={"enp5s0.20": "0"}),
+            # The staged port has link too, on another bridge.
+            "is not on its bridge now": lambda s: s["bridges"].update(vmbr1="enp5s0"),
             "and no other disk there": lambda s: s.update(pool_volumes=["vm-120144-disk-0", "vm-120144-disk-1"]),
             # The disk holds 32 GiB and 50 GiB stay free beside it.
             "has 81 GiB free": lambda s: s.update(pool_avail=81 * GIB),
@@ -306,7 +324,8 @@ class ReadJobs(unittest.TestCase):
             "still on pve-next": lambda s: None,
             "stopped": lambda s: (self.after_move(s), s["guests"][0].update(status="stopped")),
             "the host CPU type": lambda s: (self.after_move(s), s["configs"]["120144"].remove("cpu: x86-64-v3")),
-            "a port with no link": lambda s: (self.after_move(s), s.update(bridges={"vmbr0": "enp9s0"})),
+            "a port with no link": lambda s: (self.after_move(s), s["live"].update(vmbr0={"enp5s0": "0"})),
+            "a port that is only staged": lambda s: (self.after_move(s), s["bridges"].update(vmbr0="enp5s0.20")),
             "a bridge of two ports": lambda s: (self.after_move(s), s.update(bridges={"vmbr0": "lo enp9s0"})),
             "the CPU type set but waiting for a restart": lambda s: (
                 self.after_move(s), s["configs"]["120144"].remove("cpu: x86-64-v3"),
@@ -339,12 +358,26 @@ class ReadJobs(unittest.TestCase):
             "/dev/sda: serial was not read": lambda s: s["smart"]["/dev/sda"].pop("serial_number"),
             "/dev/nvme0n1: health was not read": lambda s: s["smart"]["/dev/nvme0n1"].pop("smart_status"),
             "the drive of qemu 120144": lambda s: (self.after_move(s), s["storages"].pop(1)),
+            # Without its wear attribute an SSD's report does not say how worn it is.
+            "/dev/sda: wear was not read": lambda s: s["smart"]["/dev/sda"]["ata_smart_attributes"]["table"].pop(0),
+            "/dev/nvme0n1: wear was not read":
+                lambda s: s["smart"]["/dev/nvme0n1"]["nvme_smart_health_information_log"].pop("percentage_used"),
         }
         for said, change in cases.items():
             with self.subTest(said):
                 status, output = self.job("drive", change)
                 self.assertEqual(status, 1, output)
                 self.assertIn(said, output)
+
+    # A spinning drive has no flash to wear out.
+    def test_drive_passes_a_spinning_drive_that_reports_no_wear(self):
+        def spinning(state):
+            state["smart"]["/dev/sda"]["rotation_rate"] = 7200
+            state["smart"]["/dev/sda"]["ata_smart_attributes"]["table"].pop(0)
+
+        status, output = self.job("drive", spinning)
+        self.assertEqual(status, 0, output)
+        self.assertNotIn("not read", output)
 
     def test_memory_guard_stops_as_provision_does_at_the_limit(self):
         # What provision hands pve-prepare.yml, from the constants it hands them from.
@@ -385,7 +418,9 @@ class ReadJobs(unittest.TestCase):
 
 
 class OnlyReads(unittest.TestCase):
-    """Rule: a node is sent only a command that reads, whatever the words are."""
+    """Rule: a node is sent only a command of the forms listed as reads, whatever the words are. This checks the words
+    of a command, not what a node does with it: the stand-ins above record the effects known from Proxmox's and LVM's
+    behavior."""
 
     # Forms of these programs, from their manuals, that change a node.
     CHANGING = {"qm": {"set", "start", "stop", "shutdown", "reboot", "migrate", "destroy", "create", "resize", "unlock"},
@@ -413,7 +448,10 @@ class OnlyReads(unittest.TestCase):
         real = [["qm", "config", "120144", "--current", "1"], ["pvesh", "get", "/storage", "--output-format", "json"],
                 ["pvesm", "list", "pbs-nas", "--vmid", "120144", "--output-format", "json"],
                 ["pvesh", "get", "/nodes/pve-node-2/network", "--output-format", "json"],
-                ["smartctl", "-j", "-i", "-H", "-A", "/dev/nvme0n1"], ["date", "+%s"], ["pvecm", "status"]]
+                ["smartctl", "-j", "-i", "-H", "-A", "/dev/nvme0n1"], ["date", "+%s"], ["pvecm", "status"],
+                ["pvs", *READS.LVM_READ_ONLY.split(), "--reportformat", "json", "-o", "pv_name,vg_name"],
+                ["lvs", *READS.LVM_READ_ONLY.split(), "--noheadings", "-o", "lv_name", "pve"],
+                ["cat", "/sys/class/net/vmbr0/lower_enp5s0/carrier"]]
         sent = 0
         for case in range(self.CASES):
             if case % 2:
@@ -443,6 +481,10 @@ class OnlyReads(unittest.TestCase):
                     self.assertEqual(arguments[:2], ["list", "pbs-nas"])
                 if program in self.CHANGING:
                     self.assertNotIn(arguments[0], self.CHANGING[program])
+                if program in ("lvs", "pvs"):
+                    self.assertEqual(arguments[:3], ["--nolocking", "--config", "devices/hints=none"])
+                if program == "cat":
+                    self.assertRegex(" ".join(arguments), r"^/sys/class/net/[^/ ]+/lower_[^/ ]+/carrier$")
                 if program == "smartctl":
                     self.assertFalse({"-t", "-s", "-S", "--set"} & set(arguments))
                 if program == "date":

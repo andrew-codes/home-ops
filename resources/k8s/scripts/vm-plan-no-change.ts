@@ -3,7 +3,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import path from "path"
-import { trustClusterCa } from "./cluster-ca"
+import { trustNodeCertificates } from "./node-certificates"
 import { plannedChanges } from "./plan-check"
 import { assertVmState } from "./state"
 import { provisionDir, terraformSettings, vmGuestId } from "./vm"
@@ -25,7 +25,7 @@ const run = async (
   // The saved plan holds passwords, and a killed job skips the removal @ha/terraform makes. A
   // job's checkout goes with the run however it ends, so the plan is saved inside it.
   process.env.TMPDIR = dataDir
-  await trustClusterCa(configurationApi, dataDir)
+  await trustNodeCertificates(configurationApi, dataDir)
   const planned = plannedChanges(
     await terraform.plan(
       { ...terraformVars, pmTlsInsecure: false },

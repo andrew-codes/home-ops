@@ -30,7 +30,7 @@ provider "proxmox" {
 }
 
 # False for the job that checks from a phone (scripts/vm-plan-no-change.ts), which trusts the
-# cluster's CA first. The other runs do not check the certificate.
+# nodes' certificates first. The other runs do not check the certificate.
 variable "pmTlsInsecure" {
   type    = bool
   default = true
