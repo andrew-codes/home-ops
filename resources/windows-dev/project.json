@@ -105,7 +105,11 @@
     },
     "test": {
       "executor": "nx:run-commands",
-      "inputs": ["default", "^default", "{workspaceRoot}/packages/terraform/test-certificate.sh"],
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/packages/terraform/test-certificate.sh"
+      ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "commands": [

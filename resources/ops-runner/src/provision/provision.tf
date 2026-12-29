@@ -21,9 +21,9 @@ terraform {
 }
 
 provider "proxmox" {
-  pm_api_url      = var.pmApiUrl
-  pm_user         = var.pmUsername
-  pm_password     = var.pmPassword
+  pm_api_url  = var.pmApiUrl
+  pm_user     = var.pmUsername
+  pm_password = var.pmPassword
   # The login sends the administrator password, so no run may skip the certificate. The computer
   # must trust it: resources/k8s/README.md, "The Proxmox certificate".
   pm_tls_insecure = false

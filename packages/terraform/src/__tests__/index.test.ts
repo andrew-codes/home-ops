@@ -375,15 +375,18 @@ describe("a certificate the computer cannot verify", () => {
   it.each([
     "certificate signed by unknown authority",
     "certificate is valid for 192.0.2.10, not 127.0.0.1",
-  ])("keeps Terraform's words (%s) and names the trust step", async (reason) => {
-    failWith(failure(reason))
+  ])(
+    "keeps Terraform's words (%s) and names the trust step",
+    async (reason) => {
+      failWith(failure(reason))
 
-    await expect(load().plan(undefined, "/w", "/d")).rejects.toThrow(
-      new RegExp(
-        `x509: ${reason.replace(/\./g, "\\.")}\n\nNothing was sent to the Proxmox API.*resources/k8s/README\\.md`,
-      ),
-    )
-  })
+      await expect(load().plan(undefined, "/w", "/d")).rejects.toThrow(
+        new RegExp(
+          `x509: ${reason.replace(/\./g, "\\.")}\n\nNothing was sent to the Proxmox API.*resources/k8s/README\\.md`,
+        ),
+      )
+    },
+  )
 
   it("adds nothing to a failure of another server or kind", async () => {
     const bucket =

@@ -93,7 +93,8 @@ const environment = (
 
 // The provider's words for a Proxmox certificate it cannot verify. Its x509 reason names no step,
 // so the note says where the step is. The state bucket's errors name no /api2 path.
-const unverifiedProxmox = /\/api2\/json\/[^"]*": tls: failed to verify certificate/
+const unverifiedProxmox =
+  /\/api2\/json\/[^"]*": tls: failed to verify certificate/
 const certificateNote =
   'Nothing was sent to the Proxmox API: this computer could not verify its certificate. See "The Proxmox certificate" in resources/k8s/README.md for how to trust it and which address it must list.'
 
