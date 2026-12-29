@@ -194,6 +194,14 @@ class ReadTest(unittest.TestCase):
         self.assertIsNone(failure)
         self.assertIn('match: yes', output)
 
+    def test_starts_no_download_of_a_file_over_1_gb(self):
+        # The download's approved cost is at most 1 GB.
+        dump = {**version('backup-home-assistant/home-assistant.dump', 'dump', NIGHT), 'contentLength': 1000000001}
+        world = World([dump])
+        output, failure = self.run_job(world, 'download:' + dump['fileId'])
+        self.assertIn('choose a smaller one', failure)
+        self.assertNotIn('b2_download_file_by_id', world.calls)
+
     def test_says_that_an_older_version_differs_from_the_current_one(self):
         output, _ = self.run_job(World([CURRENT, OLDER]), 'download:' + OLDER['fileId'])
         self.assertIn('downloaded SHA-1: %s\nmatch: yes\n' % sha1('old'), output)
