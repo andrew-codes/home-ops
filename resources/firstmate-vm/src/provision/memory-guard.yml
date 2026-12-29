@@ -1,0 +1,11 @@
+---
+# The memory check of pve-prepare.yml alone, which reads and changes nothing. The firstmate:memory-guard job
+# (scripts/bin/home-ops-pve-read.py) runs it with pve-prepare.yml's own pve_node, vm_id, memory_mib, balloon_mib and
+# host_reserve_mib.
+- name: Check that firstmate still fits in pve-next's memory
+  hosts: all
+  gather_facts: false
+
+  tasks:
+    - name: Require the VM to fit in the host's memory
+      ansible.builtin.import_tasks: tasks/memory-budget.yml

@@ -85,6 +85,7 @@
       "options": {
         "commands": [
           "ansible-playbook --syntax-check --inventory localhost, src/provision/pve-prepare.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/provision/memory-guard.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/provision/provision.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/provision/resize-disk.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",

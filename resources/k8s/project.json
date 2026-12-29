@@ -101,6 +101,13 @@
         "module": "scripts/vm-plan.ts"
       }
     },
+    "vm-plan/no-change": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/vm-plan-no-change.ts"
+      }
+    },
     "vm-apply": {
       "executor": "@ha/nx-executors:invoke",
       "options": {

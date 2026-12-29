@@ -1,0 +1,305 @@
+#!/usr/bin/python3 -I
+"""The read jobs of the k8s-main move on the two Proxmox nodes (home-ops-jobs.md).
+
+Every command that reaches a node goes through `run_on`, which sends only the reads of READS. So a job cannot change a
+node, whatever a play it runs asks for. `move-plan` and `memory-guard` run the project's own plays on this computer,
+with the node's commands answered that way, because Ansible itself writes temporary files on a host it works on."""
+import ipaddress
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+MOVE_PLAY = REPOSITORY / 'resources/k8s/src/provision/move-node.yml'
+MEMORY_PLAY = REPOSITORY / 'resources/firstmate-vm/src/provision/memory-guard.yml'
+PVE_PREPARE_PLAY = MEMORY_PLAY.with_name('pve-prepare.yml')
+NODES = {'pve-next': 'PVE_NEXT', 'pve-node-2': 'PVE_NODE_2'}
+
+# What may reach a node: the arguments of each command, joined with one space. No argument holds a space or anything
+# a shell reads, so the joined form says exactly what runs.
+ARGUMENT = re.compile(r'[A-Za-z0-9/_.:,=+%-]+')
+READS = {
+    'cat': r'/sys/class/net/[A-Za-z0-9_.-]+/carrier',
+    'date': r'\+%s',
+    'findmnt': r'-n -o SOURCE --target /[A-Za-z0-9/_.-]+',
+    'lsblk': r'-J -o PATH,TYPE',
+    'lvs': r'--noheadings --units b --nosuffix -o lv_size,data_percent [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',
+    'pct': r'config [0-9]+',
+    'pvecm': r'status',
+    'pvesh': r'get /[A-Za-z0-9/_.-]+( --type vm)? --output-format json',
+    'pvesm': r'list [A-Za-z0-9_-]+ --vmid [0-9]+ --output-format json',
+    'pvs': r'--reportformat json -o pv_name,vg_name',
+    'qm': r'config [0-9]+',
+    'sha256sum': r'/[A-Za-z0-9/_.-]+/snippets/[A-Za-z0-9_.-]+',
+    'smartctl': r'-j -i -H -A /dev/[a-z0-9]+',
+}
+# The lines of a guest's configuration that name a disk. Nothing else of a configuration is printed: it also holds
+# keys, a password mask and free text.
+DISK_LINE = re.compile(r'(?:scsi|virtio|sata|ide|efidisk|tpmstate|rootfs|mp|unused)[0-9]*:.*')
+
+
+class Refused(Exception):
+    """A command that is not one of the reads."""
+
+
+class Unread(Exception):
+    """A read that did not answer."""
+
+
+def read_command(words):
+    """The words as one line for the node's shell, when they are one of READS."""
+    name, arguments = words[0] if words else '', words[1:]
+    pattern = READS.get(name)
+    if (pattern is None or not all(ARGUMENT.fullmatch(word) for word in arguments)
+            or not re.fullmatch(pattern, ' '.join(arguments))):
+        raise Refused('%s is not a read a job may run on a node' % ' '.join(words))
+    return ' '.join(shlex.quote(word) for word in words)
+
+
+def run_on(node, words):
+    """Runs one read on a node, with the key and the host key the job was handed."""
+    command = read_command(words)
+    prefix = 'HOME_OPS_' + NODES[node]
+    host = str(ipaddress.ip_address(os.environ[prefix + '_HOST']))
+    identity, known_hosts, agent = (os.environ[name] for name in
+                                    ('HOME_OPS_IDENTITY', prefix + '_KNOWN_HOSTS', 'SSH_AUTH_SOCK'))
+    return subprocess.run(
+        ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
+         '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-o', 'GlobalKnownHostsFile=/dev/null',
+         '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'ConnectTimeout=20', '-o', f'IdentityAgent="{agent}"',
+         '-l', 'root', host, command],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+
+
+def forward(node, words):
+    """Stands in for a command of a play: the node's answer, its errors and its status."""
+    try:
+        done = run_on(node, words)
+    except Refused as refused:
+        print(f'REFUSED  {refused}', file=sys.stderr)
+        return 126
+    sys.stdout.buffer.write(done.stdout)
+    sys.stderr.buffer.write(done.stderr)
+    return done.returncode
+
+
+def forward_ssh(words):
+    """The one hop a play makes itself, from pve-next to pve-node-2 as root. The job signs in to pve-node-2 directly:
+    pve-next has no key of the job's, and no command runs through it."""
+    if words[:3] != ['-o', 'BatchMode=yes', 'root@pve-node-2']:
+        print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
+        return 126
+    return forward('pve-node-2', words[3:])
+
+
+def play_setting(play, name):
+    """A plain `name: value` of a play's vars, so the job and the play cannot disagree."""
+    found = re.findall(r'(?m)^ +%s: "?([A-Za-z0-9_.-]+)"?$' % name, play.read_text())
+    if len(found) != 1:
+        raise Unread(f'{play.name} has no single {name}')
+    return found[0]
+
+
+def run_play(node, commands, play, variables):
+    """Runs a play on this computer with those commands answered by `node`."""
+    with tempfile.TemporaryDirectory() as folder:
+        for name in [*commands, 'ssh']:
+            stand_in = Path(folder, name)
+            target = ['as-ssh'] if name == 'ssh' else ['as', node, name]
+            stand_in.write_text('#!/bin/sh\nexec %s "$@"\n' % ' '.join(
+                shlex.quote(word) for word in ['/usr/bin/python3', '-I', __file__, *target]))
+            stand_in.chmod(0o700)
+        variables = dict(variables, ansible_connection='local', ansible_become=False)
+        return subprocess.run(
+            ['ansible-playbook', '-i', 'localhost,', str(play), '-e', json.dumps(variables)],
+            # To Ansible this computer is the host it works on, so its temporary files would go to the account's home.
+            env=dict(os.environ, PATH=os.pathsep.join([folder, os.environ['PATH']]),
+                     ANSIBLE_LOCALHOST_WARNING='False', ANSIBLE_REMOTE_TEMP=folder, ANSIBLE_LOCAL_TEMP=folder),
+            stdin=subprocess.DEVNULL, timeout=480).returncode
+
+
+def move_plan():
+    """move-node.yml in its plan mode, with pve-next's commands run there and its hop to pve-node-2 made directly."""
+    status = run_play('pve-next', ['date', 'lvs', 'pvecm', 'pvesh', 'pvesm', 'qm', 'sha256sum'], MOVE_PLAY,
+                      {'move_mode': 'plan'})
+    print('PASS  the move can run' if status == 0 else 'FAIL  the move cannot run: see the task that failed')
+    return 1 if status else 0
+
+
+def memory_guard():
+    """The memory check pve-prepare.yml makes before it gives firstmate its memory, on pve-next as it is now."""
+    variables = {name: play_setting(PVE_PREPARE_PLAY, name)
+                 for name in ('pve_node', 'vm_id', 'memory_mib', 'balloon_mib', 'host_reserve_mib')}
+    status = run_play('pve-next', ['pvesh'], MEMORY_PLAY, variables)
+    print('PASS  firstmate and the running guests fit in pve-next' if status == 0 else
+          'FAIL  the memory guard stops, or could not read pve-next: see the task that failed')
+    return 1 if status else 0
+
+
+def answer(node, words):
+    done = run_on(node, words)
+    if done.returncode:
+        raise Unread('%s: %s ended with status %d' % (node, ' '.join(words), done.returncode))
+    return done.stdout.decode()
+
+
+def api(node, path, *options):
+    return json.loads(answer(node, ['pvesh', 'get', path, *options, '--output-format', 'json']))
+
+
+def guest_config(node, guest):
+    command = 'qm' if guest['type'] == 'qemu' else 'pct'
+    return answer(node, [command, 'config', str(guest['vmid'])]).splitlines()
+
+
+def moved():
+    """What the move leaves behind: k8s-main running on pve-node-2, with the shared CPU type, and a link on the port
+    of each bridge it uses."""
+    node, vm_id, vm_name = (play_setting(MOVE_PLAY, name) for name in ('to_node', 'vm_id', 'vm_name'))
+    guests = [item for item in api(node, '/cluster/resources') if item.get('vmid') == int(vm_id)]
+    config = answer(node, ['qm', 'config', vm_id]).splitlines() if [g.get('node') for g in guests] == [node] else []
+    bridges = sorted({found for line in config for found in re.findall(r'bridge=([^,]+)', line)})
+    ports = {one['iface']: one.get('bridge_ports', '').split()
+             for one in api(node, f'/nodes/{node}/network') if one.get('type') == 'bridge'}
+    checks = [
+        (f'{vm_name} ({vm_id}) is one VM on {node}',
+         len(guests) == 1 and guests[0].get('node') == node and guests[0].get('name') == vm_name),
+        (f'{vm_name} is running', len(guests) == 1 and guests[0].get('status') == 'running'),
+        (f'{vm_name} has the CPU type x86-64-v3', 'cpu: x86-64-v3' in config),
+        ('it has a network card on a bridge', bool(bridges)),
+    ]
+    for bridge in bridges:
+        one_port = len(ports.get(bridge, [])) == 1
+        link = one_port and answer(node, ['cat', f'/sys/class/net/{ports[bridge][0]}/carrier']).strip() == '1'
+        checks.append((f'{bridge} on {node} has one port with link', link))
+    for text, passed in checks:
+        print(f'{"PASS" if passed else "FAIL"}  {text}')
+    return 0 if all(passed for _, passed in checks) else 1
+
+
+def walk(devices, disk=None):
+    """Every block device of `lsblk -J` with the drive it sits on."""
+    for device in devices:
+        drive = disk or (device['path'] if device['type'] == 'disk' else None)
+        yield device['path'], drive
+        yield from walk(device.get('children', []), drive)
+
+
+def smart(node, disk):
+    """What the drive says of itself. smartctl ends non-zero for a drive with something to report, so its answer is
+    read whatever the status."""
+    done = run_on(node, ['smartctl', '-j', '-i', '-H', '-A', disk])
+    try:
+        said = json.loads(done.stdout)
+    except ValueError:
+        said = {}
+    health = said.get('smart_status', {}).get('passed')
+    nvme = said.get('nvme_smart_health_information_log', {})
+    facts = {
+        'model': said.get('model_name'),
+        'serial': said.get('serial_number'),
+        'powered on, hours': said.get('power_on_time', {}).get('hours'),
+        'health': None if health is None else 'passed' if health else 'FAILED',
+    }
+    wear = {
+        'NVMe wear used, percent': nvme.get('percentage_used'),
+        'NVMe spare left, percent': nvme.get('available_spare'),
+        'NVMe media errors': nvme.get('media_errors'),
+        'NVMe critical warning': nvme.get('critical_warning'),
+    }
+    # A SATA drive reports wear as attributes whose names and scales are the maker's own, so they are shown as read.
+    for attribute in said.get('ata_smart_attributes', {}).get('table', []):
+        if re.search(r'Wear|Life|Realloc|Pending|Uncorrect', attribute.get('name', '')):
+            wear[attribute['name']] = 'value %s, raw %s' % (attribute.get('value'), attribute.get('raw', {}).get('value'))
+    return facts, {name: value for name, value in wear.items() if value is not None}
+
+
+def storage_drives(node, storage, drive_of, volume_groups):
+    """The drives a storage keeps its files or volumes on, None when this cannot tell, and none for a network one."""
+    kind = storage.get('type')
+    if kind in ('lvm', 'lvmthin'):
+        return {drive_of.get(path) for path in volume_groups.get(storage.get('vgname'), [])} or {None}
+    if kind == 'dir':
+        source = answer(node, ['findmnt', '-n', '-o', 'SOURCE', '--target', storage['path']]).strip()
+        return {drive_of.get(source.split('[')[0])}
+    return set() if kind in ('nfs', 'cifs', 'pbs', 'cephfs', 'rbd', 'iscsi', 'glusterfs') else {None}
+
+
+def drive():
+    """pve-node-2's drives, and which guests keep a disk on each."""
+    node = 'pve-node-2'
+    tree = json.loads(answer(node, ['lsblk', '-J', '-o', 'PATH,TYPE']))['blockdevices']
+    drive_of = dict(walk(tree))
+    disks = [device['path'] for device in tree
+             if device['type'] == 'disk' and not re.match(r'/dev/(zd|rbd|nbd|zram)', device['path'])]
+    volume_groups = {}
+    for pv in json.loads(answer(node, ['pvs', '--reportformat', 'json', '-o', 'pv_name,vg_name']))['report'][0]['pv']:
+        volume_groups.setdefault(pv['vg_name'], []).append(pv['pv_name'])
+    storages = {one['storage']: one for one in api(node, '/storage')
+                if not one.get('nodes') or node in one['nodes'].split(',')}
+    used = {name: storage_drives(node, one, drive_of, volume_groups) for name, one in storages.items()
+            if not one.get('disable')}
+
+    problems = [] if disks else ['no drive was found']
+    users = {}
+    for guest in sorted(api(node, '/cluster/resources'), key=lambda item: item.get('vmid', 0)):
+        if guest.get('type') not in ('qemu', 'lxc') or guest.get('node') != node:
+            continue
+        for line in guest_config(node, guest):
+            found = DISK_LINE.fullmatch(line)
+            if not found:
+                continue
+            volume = line.split(':', 1)[1].strip().split(',')[0].removeprefix('volume=')
+            if volume == 'none' or ',media=cdrom' in line and ':' not in volume:
+                continue
+            if volume.startswith('/'):
+                drives = {drive_of.get(volume)}
+            else:
+                drives = used.get(volume.split(':')[0], {None})
+            said = '%s %s (%s, %s): %s' % (guest['type'], guest['vmid'], guest.get('name'), guest.get('status'), line)
+            if None in drives:
+                problems.append(f'the drive of {said} could not be told')
+            for one in drives - {None}:
+                users.setdefault(one, []).append(said)
+
+    for disk in disks:
+        facts, wear = smart(node, disk)
+        print(f'{node} {disk}')
+        for name, value in {**facts, **wear}.items():
+            print(f'  {name}: {"not read" if value is None else value}')
+        problems += [f'{disk}: {name} was not read' for name, value in facts.items() if value is None]
+        print('  storages on it: ' + (', '.join(sorted(n for n, on in used.items() if disk in on)) or 'none'))
+        print('  guest disks on it:' + ('' if disk in users else ' none'))
+        for said in users.get(disk, []):
+            print('    ' + said)
+    for problem in problems:
+        print('FAIL  ' + problem)
+    if not problems:
+        print(f"PASS  read every drive of {node}. A drive's health and wear are its own report, not a speed test")
+    return 1 if problems else 0
+
+
+JOBS = {'move-plan': move_plan, 'memory-guard': memory_guard, 'moved': moved, 'drive': drive}
+
+
+def main(argv):
+    if argv[:1] == ['as']:
+        return forward(argv[1], argv[2:])
+    if argv[:1] == ['as-ssh']:
+        return forward_ssh(argv[1:])
+    try:
+        return JOBS[argv[0]]()
+    except (KeyError, ValueError, OSError, Refused, Unread, subprocess.TimeoutExpired) as error:
+        # The type and, for a read, which one failed: an error's own text can carry what a node or a tool said.
+        detail = f': {error}' if isinstance(error, (Refused, Unread)) else ''
+        print(f'FAIL  {type(error).__name__}{detail}')
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

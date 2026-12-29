@@ -26,7 +26,7 @@ PROFILE = Path("/root/.nix-profile/bin")
 MAC_PROFILE = Path("/etc/profiles/per-user/root/bin")
 STORE = Path("/nix/store/stand-in/bin")
 SSHPASS = Path("/opt/homebrew/bin/sshpass")
-TOOLS = ("ansible-galaxy", "ansible-playbook", "go", "kubectl", "sshpass")
+TOOLS = ("ansible-galaxy", "ansible-playbook", "go", "kubectl", "terraform", "sshpass")
 # The cluster job is also given its full path, so a job that misses it reaches no real kubectl.
 STAND_IN_KUBECTL = STORE / "kubectl"
 TOKEN = "ops_eyJzaWduSW5BZGRyZXNzIjoic3RhbmQtaW4uMXBhc3N3b3JkLmNvbSJ9"
@@ -85,6 +85,13 @@ def items():
             "mac-mini": {"ip": "192.0.2.60", "username": "operator"},
             "mac-mini-firstmate-ssh": {"host-key": mac_public, "public key": mac_public, "private key": mac_private},
             "firstmate-vm": {"public": public, "ip": "192.0.2.5"},
+            # What vm-plan reads.
+            "proxmox-host": {"pve": "192.0.2.41"},
+            "proxmox": {"username": "root@pam", "password": "Lantern-orchard-88", "nameserver": "192.0.2.1"},
+            "proxmox-ssh-key": {"public": public},
+            "dev-ssh-key": {"public": public},
+            "terraform-state": {"bucket": "stand-in-states", "s3-url": "https://s3.us-west-004.backblazeb2.com",
+                                "key-id": "004standinkeyid", "application-key": "K004standInApplicationKey"},
         },
         # The second vault the account sees; no job reads it.
         "agents": {},
@@ -214,7 +221,7 @@ if behaviour.get("escape"):
                             stdout=subprocess.PIPE, start_new_session=True)
     left.stdout.readline()
     left = left.pid
-found = {name: shutil.which(name) for name in ("ansible-galaxy", "ansible-playbook", "go", "kubectl", "sshpass")}
+found = {name: shutil.which(name) for name in ("ansible-galaxy", "ansible-playbook", "go", "kubectl", "terraform", "sshpass")}
 # What is still alive of the jobs that started before this one.
 earlier = []
 for name in os.listdir("/fixture/seen"):
@@ -239,6 +246,8 @@ given = open(path).read()
 record(kubeconfig=given, path=path, pipe=not os.path.isfile(path))
 print("NAME READY STATUS")
 print(given)
+if "wait" in sys.argv and json.load(open("/fixture/vault/behaviour.json")).get("not_ready"):
+    sys.exit("error: timed out waiting for the condition on nodes/k8s-main")
 '''
 
 # In place of the bucket read, which would call Backblaze: records what it is handed and prints the kept values.
@@ -258,6 +267,15 @@ KEPT = {"HOME_OPS_KEPT_B2_KEY_ID": "0000standinkeyid000000012",
 OBSERVE = r'''op() {
   /usr/bin/python3 -I -c 'exec(open("/fixture/bin/record.py").read()); record()' && command op "$@"
 }
+'''
+
+
+# In place of home-ops-pve-read.py, which home-ops-pve-read.test.sh runs for real: records what the job hands it.
+PVE_READ = r'''
+import os
+exec(open("/fixture/bin/record.py").read())
+record(files={name: open(value).read() for name, value in os.environ.items()
+              if name.startswith("HOME_OPS_") and os.path.isfile(value)})
 '''
 
 
@@ -336,14 +354,16 @@ class Harness(unittest.TestCase):
                      "with-stream-token.sh", "home-ops-ansible.cfg", "home-ops-machine-check.py"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
         (REPO / "scripts/bin/home-ops-b2-read.py").write_text(B2_READ)
+        (REPO / "scripts/bin/home-ops-pve-read.py").write_text(PVE_READ)
         unused = "#!/bin/sh\nexit 1\n"
         for path, text in ((STORE / "op", OP), (Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused), (STORE / "go", unused),
+                           (STORE / "terraform", unused),
                            (SSHPASS, unused), (Path("/usr/bin/ssh"), SSH), (BIN / "record.py", RECORD),
                            (BIN / "observe.sh", OBSERVE)):
             path.write_text(text)
             path.chmod(0o755)
-        for name in TOOLS[:4]:
+        for name in TOOLS[:-1]:
             (PROFILE / name).symlink_to(STORE / name)
             (MAC_PROFILE / name).symlink_to(STORE / name)
         (PROFILE / "op").symlink_to(STORE / "op")
@@ -351,12 +371,13 @@ class Harness(unittest.TestCase):
         cls.listed = listing.read_text()
         cls.jobs = json.loads(cls.listed)
         (FIXTURE / "kubeconfig-empty").write_text("")
-        cls.jobs["cluster:status"]["env"] = {"KUBECTL": str(STAND_IN_KUBECTL),
-                                             "KUBECONFIG": str(FIXTURE / "kubeconfig-empty")}
+        for name in ("cluster:status", "k8s-main:node-ready"):
+            cls.jobs[name]["env"] = {"KUBECTL": str(STAND_IN_KUBECTL), "KUBECONFIG": str(FIXTURE / "kubeconfig-empty")}
         cls.jobs["stream-token:check"]["env"] = {"BASH_ENV": str(BIN / "observe.sh")}
         cls.jobs.update(cls.stand_ins)
         add_routes(REPO / "scripts/bin/with-home-ops-secrets",
-                   {name: cls.jobs[name] for name in ("cluster:status", "stream-token:check", *cls.stand_ins)})
+                   {name: cls.jobs[name]
+                    for name in ("cluster:status", "k8s-main:node-ready", "stream-token:check", *cls.stand_ins)})
         # No listed job names sshpass now; the deploy's entry takes it here, so that the launcher's handling of
         # a Homebrew tool stays covered.
         cls.jobs["pbs:deploy"]["tools"].append("sshpass")
@@ -384,7 +405,7 @@ class Harness(unittest.TestCase):
         vaults = json.loads(json.dumps(self.items))
         titles = {name: list(found) for name, found in vaults.items()}
         private = [vaults["home-ops"][item]["private key"].splitlines()[1]
-                   for item in ("pihole-phone-ssh", "mac-mini-firstmate-ssh", "pbs-firstmate-ssh")]
+                   for item in ("pihole-phone-ssh", "mac-mini-firstmate-ssh", "pbs-firstmate-ssh", "proxmox-firstmate-ssh")]
         data = {"token": TOKEN, "vaults": vaults, "titles": titles, "private": private,
                 "markers": [TOKEN, *private, "c3RhbmQtaW4ta3ViZWNvbmZpZy10b2tlbg", "Harbor $7", "correct horse"]}
         if change:
@@ -514,6 +535,21 @@ class Jobs(Harness):
                     else:
                         self.assertIsNone(child["agent"])
                 self.assertNoAgent()
+
+    # HOO-1145: the move's reads on the Proxmox nodes sign in with firstmate's key, each node only to its saved host
+    # key.
+    def test_requested_a_node_read_job_gets_each_nodes_address_and_host_key(self):
+        data = self.reset()
+        code, receipt = self.run_job("k8s-main:move-plan", *self.inputs("k8s-main:move-plan"))
+        self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (0, "OK", "no"), receipt)
+        [child] = self.seen()
+        home = data["vaults"]["home-ops"]
+        key = home["proxmox-firstmate-ssh"]
+        for node, prefix in (("pve-next", "HOME_OPS_PVE_NEXT"), ("pve-node-2", "HOME_OPS_PVE_NODE_2")):
+            self.assertEqual(child["env"][prefix + "_HOST"], home[node]["host"])
+            self.assertEqual(child["files"][prefix + "_KNOWN_HOSTS"].split()[:3],
+                             [home[node]["host"], *key["host-key-" + node].split()[:2]])
+        self.assertEqual(child["files"]["HOME_OPS_IDENTITY"].split(), key["public key"].split()[:2])
 
     # HOO-1105: each entry names its "Nx target or script" and the "vault fields and SSH keys it may load".
     def test_requested_pbs_deploy_gets_its_fields_and_no_others(self):
@@ -716,6 +752,17 @@ class Jobs(Harness):
             self.assertEqual((self.calls(), self.seen()), ([], []))
 
     # HOO-1105: the kubeconfig is "kept inside --kubeconfig <(op read ...) and never saved or shown".
+    # HOO-1145: the job list's "node readiness" check fails unless k8s-main is Ready.
+    def test_requested_node_ready_fails_unless_the_node_is_ready(self):
+        for not_ready, expected in ((False, (0, "OK")), (True, (1, "JOB"))):
+            with self.subTest(not_ready=not_ready):
+                self.reset(not_ready=not_ready)
+                code, receipt = self.run_job("k8s-main:node-ready", "--output", str(FIXTURE / "out/output"))
+                self.assertEqual((code, receipt["STAGE"]), expected, receipt)
+                waited = [child["argv"] for child in self.seen() if "wait" in child["argv"]]
+                self.assertEqual([argv[argv.index("wait"):] for argv in waited],
+                                 [["wait", "--for=condition=Ready", "node/k8s-main", "--timeout=60s"]])
+
     def test_requested_cluster_status_never_saves_or_shows_the_kubeconfig(self):
         code, receipt = self.run_job("cluster:status", "--output", str(FIXTURE / "out/output"))
         self.assertEqual(code, 0, receipt)
@@ -864,7 +911,8 @@ class Jobs(Harness):
     # HOO-1132, "keeping HOO-1132's fixed locations and checks": a job's own programs come from fixed places too.
     def test_requested_a_job_finds_only_the_tools_its_entry_names(self):
         for job, named in (("pbs:deploy", {"ansible-galaxy", "ansible-playbook", "sshpass"}), ("unifi:probe", set()),
-                           ("mac-mini:deploy-crew-tools", {"ansible-playbook"}), ("stand-in:handed", {"go"})):
+                           ("mac-mini:deploy-crew-tools", {"ansible-playbook"}), ("stand-in:handed", {"go"}),
+                           ("k8s-main:vm-no-change", {"terraform"})):
             with self.subTest(job=job):
                 self.reset()
                 code, receipt = self.run_job(job, *self.inputs(job))

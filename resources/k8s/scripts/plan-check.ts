@@ -147,6 +147,30 @@ const checkPlan = (plan: TerraformPlan): Verdict => {
 }
 
 /**
+ * What a plan would change, empty only when it changes nothing: every resource of it is left or
+ * only read, and the VM is among them. A plan without the VM says nothing about it.
+ */
+const plannedChanges = (plan: TerraformPlan): string[] => {
+  const changes = plan.resource_changes ?? []
+  const planned = changes
+    .filter(({ change }) => {
+      const actions = change.actions.join("+")
+      return actions !== "no-op" && actions !== "read"
+    })
+    .map(({ address, change }) => {
+      const { before, after } = change
+      const keys = Object.keys({ ...before, ...after }).filter(
+        (key) => !same(before?.[key], after?.[key]),
+      )
+      return `${address}: ${change.actions.join("+")} (${keys.join(", ")})`
+    })
+  if (!changes.some(({ address }) => address === VM_ADDRESS)) {
+    planned.push(`${VM_ADDRESS} is not in the plan.`)
+  }
+  return planned
+}
+
+/**
  * True when the plan changes the VM's CPU type on the running VM. The provider would send it to
  * Proxmox, where it waits for a restart that is not picked: the restart is move-node's restart
  * mode, which the captain times. `provision` refuses such a plan. A create has no running VM to
@@ -162,5 +186,5 @@ const cpuTypeChanges = (plan: TerraformPlan): boolean => {
   return cpuType(vm.change.before) !== cpuType(vm.change.after)
 }
 
-export { checkPlan, cpuTypeChanges, STORAGE_NIC, VM_ADDRESS }
+export { checkPlan, cpuTypeChanges, plannedChanges, STORAGE_NIC, VM_ADDRESS }
 export type { Verdict }

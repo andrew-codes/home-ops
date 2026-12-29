@@ -3,6 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "path"
 import { requireConfig } from "./config"
+import { jobHostKeyVars } from "./job-login"
 
 /** The NAS on the storage network (src/deployment/vars/storage-network.yml). */
 const STORAGE_NAS_ADDRESS = "192.168.20.1"
@@ -39,9 +40,11 @@ const run = async (
       "verify-iscsi.yml",
     ),
     [ip],
-    onStorage
-      ? { truenasIp, truenasIscsiIp: STORAGE_NAS_ADDRESS }
-      : { truenasIp },
+    {
+      truenasIp,
+      ...(onStorage && { truenasIscsiIp: STORAGE_NAS_ADDRESS }),
+      ...jobHostKeyVars(ip),
+    },
   )
 }
 

@@ -266,15 +266,17 @@
       ansible.builtin.set_fact:
         snippet_path: "{{ (snippet_storage_config.stdout | from_json).path }}/snippets/{{ snippet_name }}"
 
+    # A command, not the stat module: the move-plan read job (scripts/bin/home-ops-pve-read.py) runs this play
+    # where the node's commands, and no module, reach the node.
     - name: Read the snippet on the source node
-      ansible.builtin.stat:
-        path: "{{ snippet_path }}"
-        checksum_algorithm: sha256
+      ansible.builtin.command: sha256sum {{ snippet_path }}
       register: snippet_source
+      failed_when: false
+      changed_when: false
 
     - name: Require the snippet on the source node
       ansible.builtin.assert:
-        that: snippet_source.stat.exists
+        that: snippet_source.rc == 0
         fail_msg: The cloud-init snippet {{ snippet_path }} is missing on {{ from_node }}. Nothing was changed.
         quiet: true
 
@@ -286,7 +288,7 @@
 
     - name: Work out whether the snippet on the target node is the same as on the source
       ansible.builtin.set_fact:
-        snippet_matches: "{{ snippet_target.rc == 0 and (snippet_target.stdout.split() | first | default('')) == snippet_source.stat.checksum }}"
+        snippet_matches: "{{ snippet_target.rc == 0 and (snippet_target.stdout.split() | first | default('')) == (snippet_source.stdout.split() | first) }}"
 
     - name: Require the same snippet on the target node (plan, move and offline modes)
       ansible.builtin.assert:
