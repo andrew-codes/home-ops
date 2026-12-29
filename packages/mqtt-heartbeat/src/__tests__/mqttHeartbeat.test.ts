@@ -15,6 +15,7 @@ describe("mqttHeartbeat", () => {
   let dispatch = jest.fn()
   const sagaRun = jest.fn()
   let sagaMiddleware
+  const enhancer = jest.fn()
 
   beforeEach(() => {
     jest.resetAllMocks()
@@ -23,16 +24,15 @@ describe("mqttHeartbeat", () => {
     jest
       .mocked(createSagaMiddleware)
       .mockReturnValue(sagaMiddleware as unknown as SagaMiddleware)
+    jest.mocked(applyMiddleware).mockReturnValue(enhancer)
   })
 
   test("saga middleware is created, added to redux and run", async () => {
     await createMqttHeartbeat("service_name")
-    expect(createStore).toHaveBeenCalledWith(
-      reducer,
-      applyMiddleware(sagaMiddleware),
-    )
+    expect(applyMiddleware).toHaveBeenCalledWith(sagaMiddleware)
+    expect(createStore).toHaveBeenCalledWith(reducer, enhancer)
 
-    expect(sagaRun).toBeCalledWith(saga)
+    expect(sagaRun).toHaveBeenCalledWith(saga)
   })
 
   test("creating a mqtt heartbeat will dispatch to register the service with Home Assistant", async () => {
