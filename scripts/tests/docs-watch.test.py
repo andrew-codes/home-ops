@@ -644,8 +644,11 @@ class Watching(Case):
         self.run_job()
         self.site.edit("1", doc(paragraph("Backups.")))
         self.site.once_after("/wiki/api/v2/pages/1", lambda: self.site.edit("1", doc(paragraph(ADDRESS))))
+        writes = [r for r in self.site.requests if r[0] in ("PUT", "DELETE")]
         self.run_job()
         self.assertFalse(self.site.can_view("1", FRIEND))
+        # Viewing is never widened, not even to be narrowed again.
+        self.assertEqual([r for r in self.site.requests if r[0] in ("PUT", "DELETE")], writes)
 
     def test_a_deleted_version_does_not_stop_the_later_ones_or_the_restore(self):
         self.site.add("1", doc(paragraph(ADDRESS)))
