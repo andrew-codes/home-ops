@@ -4,6 +4,7 @@ import type { TerraformPlan } from "@ha/terraform"
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -11,9 +12,9 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { trustApiCertificate } from "../api-certificate"
 import iscsiThroughput from "../iscsi-throughput"
 import iscsiVerify from "../iscsi-verify"
-import { trustNodeCertificates } from "../node-certificates"
 import { plannedChanges } from "../plan-check"
 import vmPlanNoChange from "../vm-plan-no-change"
 
@@ -29,11 +30,9 @@ const values: Record<string, string> = {
   "k8s/ip": "10.2.0.144",
   "truenas/ip": "10.5.90.74",
   "unifi/ip": "10.0.0.1",
-  "proxmox/host/pve": "pve.local",
   "pve-next/host": "pve-next.local",
+  "pve-next/password": "pw",
   "pve-node-2/host": "pve-node-2.local",
-  "proxmox/username": "root@pam",
-  "proxmox/password": "pw",
   "proxmox/ssh-key/public": "ssh-ed25519 AAAA proxmox",
   "dev/ssh-key/public": "ssh-ed25519 AAAA dev",
   "proxmox/nameserver": "10.0.0.2",
@@ -136,7 +135,7 @@ describe("vm-plan/no-change", () => {
     expect(savedIn).toBe(path.resolve(__dirname, "../../.terraform"))
   })
 
-  it("passes on a plan that changes nothing, reading no SSH host", async () => {
+  it("passes on a plan that changes nothing, reading no SSH host of the VM's node", async () => {
     ;(terraform.plan as jest.Mock).mockResolvedValue(plans.unchanged)
     const read: string[] = []
     await expect(
@@ -147,7 +146,6 @@ describe("vm-plan/no-change", () => {
         },
       } as any),
     ).resolves.toBeUndefined()
-    expect(read).not.toContain("pve-next/host")
     expect(read).not.toContain("pve-node-2/host")
   })
 
@@ -184,86 +182,152 @@ describe("vm-plan/no-change", () => {
   })
 })
 
-// Intent: the user's answer to the review of HOO-1145, "Keep the phone check and verify the server".
+// Intent: the user's answer to the review of HOO-1145, "Keep the phone check and verify the server",
+// and HOO-1413, which "covers a node with its own pveproxy-ssl.pem or says why not".
 describe("vm-plan/no-change, the Proxmox certificate", () => {
+  const address = "192.0.2.10"
   const folder = mkdtempSync(path.join(tmpdir(), "vm-job-"))
   const knownHosts = path.join(folder, "known_hosts")
   const identity = path.join(folder, "identity.pub")
   const asked = path.join(folder, "ssh-asked")
-  const answer = path.join(folder, "ssh-answer")
+  // What the node keeps in /etc/pve/local.
+  const local = path.join(folder, "local")
   const before = { ...process.env }
   writeFileSync(
     identity,
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ job\n",
   )
-  // Stands in for ssh: records what it was asked and prints the node's certificate.
+  // Stands in for ssh: records what it was asked and runs the command on the node's files.
   writeFileSync(
     path.join(folder, "ssh"),
-    `#!/bin/sh\nprintf '%s\\n' "$@" >"${asked}"\ncat "${answer}"\n`,
+    `#!/bin/sh
+printf '%s\\n' "$@" >"${asked}"
+for command; do :; done
+eval "$(printf '%s' "$command" | sed 's|/etc/pve/local|${local}|g')"
+`,
   )
   chmodSync(path.join(folder, "ssh"), 0o755)
   afterAll(() => rmSync(folder, { recursive: true, force: true }))
   beforeEach(() => {
     rmSync(asked, { force: true })
-    writeFileSync(answer, "-----BEGIN CERTIFICATE-----\nnode\n")
     process.env.PATH = `${folder}:${before.PATH}`
+    process.env.HOME_OPS_KNOWN_HOSTS = knownHosts
+    process.env.HOME_OPS_IDENTITY = identity
     delete process.env.SSL_CERT_FILE
   })
   afterEach(() => {
     process.env = { ...before }
   })
-  const inJob = () => {
-    process.env.HOME_OPS_KNOWN_HOSTS = knownHosts
-    process.env.HOME_OPS_IDENTITY = identity
-  }
   const jobConfiguration = {
     get: async (name: string) =>
-      name === "pve-next/host" ? "192.0.2.10" : values[name],
+      name === "pve-next/host" ? address : values[name],
   } as any
-  const trusted = () => {
-    const file = process.env.SSL_CERT_FILE
-    return file && { file, text: readFileSync(file, "utf8") }
-  }
-  // The job's own function writes beside the Terraform configuration, so the certificates of
-  // these tests go to their temporary folder.
-  it("trusts the nodes' certificates it reads over the job's login", async () => {
-    inJob()
-    await trustNodeCertificates(jobConfiguration, folder)
-    expect(trusted()).toEqual({
-      file: path.join(folder, "pve-nodes.pem"),
-      text: "-----BEGIN CERTIFICATE-----\nnode\n",
+
+  // Made once with openssl, in the forms Proxmox VE 9 gives its own: `authority` signed `node`,
+  // `own` and `elsewhere`. `elsewhere` lists another address, and `signing` and `versionOne` are
+  // self-signed.
+  const certificates: Record<string, string> = JSON.parse(
+    readFileSync(path.join(__dirname, "fixtures/certificates.json"), "utf8"),
+  )
+  const nodeHolds = (files: Record<string, string[]>) => {
+    rmSync(local, { recursive: true, force: true })
+    mkdirSync(local)
+    Object.entries(files).forEach(([file, held]) => {
+      writeFileSync(
+        path.join(local, file),
+        held.map((name) => certificates[name]).join(""),
+      )
     })
-    const args = readFileSync(asked, "utf8").split("\n")
-    expect(args).toEqual(
+  }
+  // The name of the certificate Terraform would trust, or why it would not run.
+  const trusted = async (): Promise<string> => {
+    delete process.env.SSL_CERT_FILE
+    try {
+      await trustApiCertificate(address, folder)
+    } catch (error) {
+      return (error as Error).message
+    }
+    const file = process.env.SSL_CERT_FILE
+    if (!file) return "nothing"
+    const text = readFileSync(file, "utf8")
+    const found = Object.keys(certificates).filter(
+      (name) => certificates[name] === text,
+    )
+    return found.join() || text
+  }
+
+  // Rule: a job trusts only the certificate pve-next's API presents, and never one that can sign
+  // others. Every case: each file of up to two certificates of these six kinds, in either order,
+  // as the node's pve-ssl.pem and as the pveproxy-ssl.pem that replaces it.
+  const names = [
+    "node",
+    "own",
+    "authority",
+    "signing",
+    "elsewhere",
+    "versionOne",
+  ]
+  const files: string[][] = [
+    [],
+    ...names.map((one) => [one]),
+    ...names.flatMap((one) => names.map((two) => [one, two])),
+  ]
+  const refusal = (why: string) =>
+    `Cannot trust the certificate of the Proxmox API at ${address}: ${why}. Nothing was changed.`
+  const signs =
+    "it can sign other certificates, so trusting it would trust every server it signs"
+  const outcomes: Record<string, string> = {
+    node: "node",
+    own: "own",
+    authority: refusal(signs),
+    signing: refusal(signs),
+    elsewhere: refusal("it does not list that address"),
+    versionOne: refusal("it does not list that address"),
+  }
+  it.each([
+    ["pve-ssl.pem", {}],
+    ["pveproxy-ssl.pem", { "pve-ssl.pem": ["node"] }],
+  ])(
+    "trusts only the server's own certificate, whatever %s holds",
+    async (served, beside) => {
+      for (const file of files) {
+        nodeHolds({ ...beside, [served]: file })
+        expect({ file, outcome: await trusted() }).toEqual({
+          file,
+          outcome:
+            outcomes[file[0]] ??
+            refusal("the node's file holds no certificate"),
+        })
+      }
+    },
+  )
+
+  it("reads it over the job's login, from the node with the saved host key", async () => {
+    nodeHolds({ "pve-ssl.pem": ["node"] })
+    await trustApiCertificate(address, folder)
+    expect(readFileSync(asked, "utf8").split("\n")).toEqual(
       expect.arrayContaining([
         "StrictHostKeyChecking=yes",
         `UserKnownHostsFile=${knownHosts}`,
         "GlobalKnownHostsFile=/dev/null",
-        "root@192.0.2.10",
-        "cat /etc/pve/nodes/*/pve-ssl.pem",
+        `root@${address}`,
       ]),
     )
   })
 
-  it("plans nothing when the certificates cannot be read", async () => {
-    inJob()
-    rmSync(answer)
+  it("plans nothing when the certificate cannot be read", async () => {
+    nodeHolds({})
     await expect(vmPlanNoChange(jobConfiguration)).rejects.toThrow(
-      "Could not read the nodes' certificates",
+      "Could not read the API's certificate",
     )
     expect(terraform.plan).not.toHaveBeenCalled()
   })
 
-  it("plans with certificate checking on, outside a job with the computer's own trust", async () => {
+  it("leaves the trust to the computer outside a job", async () => {
     delete process.env.HOME_OPS_KNOWN_HOSTS
     delete process.env.HOME_OPS_IDENTITY
-    let verifies: boolean | undefined
-    ;(terraform.plan as jest.Mock).mockImplementation(async (vars) => {
-      verifies = vars.pmTlsInsecure === false
-      return plans.unchanged
-    })
+    ;(terraform.plan as jest.Mock).mockResolvedValue(plans.unchanged)
     await vmPlanNoChange(jobConfiguration)
-    expect(verifies).toBe(true)
     expect(process.env.SSL_CERT_FILE).toBeUndefined()
     expect(existsSync(asked)).toBe(false)
   })

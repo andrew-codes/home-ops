@@ -666,10 +666,8 @@
     "reads": [
       "op://home-ops/k8s/ip",
       "op://home-ops/unifi/ip",
-      "op://home-ops/proxmox-host/pve",
       "op://home-ops/pve-next/host",
-      "op://home-ops/proxmox/username",
-      "op://home-ops/proxmox/password",
+      "op://home-ops/pve-next/password",
       "op://home-ops/proxmox-ssh-key/public",
       "op://home-ops/dev-ssh-key/public",
       "op://home-ops/proxmox/nameserver",

@@ -46,6 +46,29 @@ This is how the running VM was created. The VM (guest ID `120144`) was created o
 [below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is gone. The Terraform node is `pve-node-2`
 (`scripts/node.ts`), so `provision` refuses while Proxmox still runs the VM on `pve-next`.
 
+### The Proxmox certificate
+
+`provision`, `vm-plan`, `vm-apply` and `vm-plan/no-change` sign in to the Proxmox API of pve-next as `root@pam`, with the
+fields `pve-next/host` and `pve-next/password`. Terraform checks the server's certificate before it sends the password, and
+no setting turns that off. When the computer does not trust the certificate, Terraform stops with an `x509` error and the
+server gets nothing.
+
+- **On the MacBook Pro**, the keychain decides. Trust the cluster's CA for pve-next once, as
+  [Trust the machines](../k8s-ci/README.md#trust-the-machines) shows. The CI cluster uses the same trust.
+- **In the job `k8s-main:vm-no-change`**, nothing trusts pve-next yet.
+  [`scripts/api-certificate.ts`](scripts/api-certificate.ts) reads the certificate from pve-next over the job's checked
+  SSH login, and Terraform trusts that one certificate and no CA.
+
+When pve-next has a certificate of its own (`pveproxy-ssl.pem`), its API serves that one, and the job reads that one. The
+job stops before Terraform runs, and says why, in two cases:
+
+- The certificate does not list the address in `pve-next/host`. Terraform would refuse it too.
+- The certificate can sign other certificates. Trusting it would also trust every server it signs, the state bucket's
+  included.
+
+The MacBook Pro needs no step for such a certificate when a public authority signed it and it lists the `pve-next/host`
+value. If another CA signed it, trust that CA the same way as the cluster's.
+
 ## Moving the VM to pve-node-2
 
 The move has one planned restart, then a live move. The restart gives the VM a CPU type both nodes have (`x86-64-v3`), because a live move needs the same CPU type on both sides. The live move keeps the VM running while its disk copies. The steps run in this order. The play is `src/provision/move-node.yml`, and each mode is an nx target:
@@ -256,8 +279,8 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
    `rsync -a root@<k8s/ip>:/mnt/data/home-assistant-postgres/ <destination>/`. Run `pct config 20144` on the old host
    first: if `/mnt/data` is a bind mount from the Proxmox host, the data is already off the container.
 3. Confirm nothing else is on the node's disk: `kubectl get pv` should show only `nfs` volumes plus that local PV.
-4. Confirm the Proxmox settings: `vmTemplateId` in `scripts/node.ts` is a free ID in the cluster, `proxmox/*` entries
-   point at pve-next, and `pve-next/host` is set.
+4. Confirm the Proxmox settings: `vmTemplateId` in `scripts/node.ts` is a free ID in the cluster, `pve-next/host`
+   and `pve-next/password` are set, and the computer [trusts pve-next's certificate](#the-proxmox-certificate).
 
 ### Cut over
 
