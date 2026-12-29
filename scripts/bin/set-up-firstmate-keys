@@ -463,11 +463,17 @@ class Write:
         self.marker = marker
         self.prior = None
         self.said = ''
+        # A write whose answer was lost may still be running after the one sent again has ended.
+        self.doubtful = False
 
     def run(self, line, **mode):
         values = {'account': self.account, 'line': line, 'marker': self.marker, **mode}
         script = assignments(self.system, values) + (HERE / 'firstmate-keys' / SCRIPT[self.system]).read_text()
+        lost = getattr(self.run_script, 'lost', int)
+        before = lost()
         status, output = self.run_script(self.system, script)
+        if not mode and lost() != before:
+            self.doubtful = True
         self.said = guest_words(output.encode())
         return status, output.split()[-1] if output.split() else '', output
 
@@ -499,6 +505,8 @@ class Machine:
         self.system = entry['system']
         self.entry = entry
         self.item = f'{self.name}-firstmate-ssh'
+        # How many answers its guest agent has lost.
+        self.lost = 0
 
         def fill(value):
             if not value.startswith('{'):
@@ -561,6 +569,7 @@ class Machine:
             said = last_words(done.stderr)
             if not LOST_ANSWER.search(said):
                 raise Failed(f'its guest agent does not answer: {said}')
+            self.lost += 1
             if attempt == AGENT_TRIES:
                 raise Failed(f'its guest agent lost its answer {AGENT_TRIES} times: {said}')
             # The same script is safe to run again: a read writes nothing, and a write that landed answers PRESENT.
@@ -684,7 +693,8 @@ class Setup:
         try:
             route = self.ssh.connect(login, address, saved or self.only_known_key(address, login, 'unix'))
         except Skip as error:
-            raise Skip(f'its host key could not be read from TrueNAS: {error}') from None
+            # TrueNAS is what the check reads, not the machine being skipped, so its absence is a failure.
+            raise Failed(f'its host key could not be read from TrueNAS: {error}') from None
         script = assignments('truenas', {'name': name}) + (HERE / 'firstmate-keys/container-host-key.py').read_text()
         done = remote(route, 'python3 -', script.encode())
         found = key_data(done.stdout.decode(errors='replace'))
@@ -717,6 +727,9 @@ class Setup:
             raise Failed(f'the vault item {machine.item} is not an ed25519 SSH key; rename it and run again')
         problems, failures = [], []
         contained = 'container' in machine.entry
+        if contained:
+            # Neither its item nor the machine is written unless the comparison succeeds, however it ends.
+            self.distrusted[machine.name] = 'its host key check did not finish'
         for target in machine.targets:
             saved = key_data((fields or {}).get(target['field']))
             try:
@@ -724,19 +737,18 @@ class Setup:
                     found = self.host_key_of(target['node'], target['address'])
                 elif contained:
                     found = self.container_host_key(machine, target)
+                    del self.distrusted[machine.name]
                 elif machine.route != 'ssh':
                     found = machine.read_host_key()
                 else:
                     found = saved or self.only_known_key(target['address'], machine.login, machine.system)
             except (Skip, Failed) as error:
-                # A container's saved key is used only once its own files agree with it.
                 if contained:
                     self.distrusted[machine.name] = (str(error) if isinstance(error, Skip)
                                                      else 'its host key check failed above')
-                if isinstance(error, Failed) and (contained or not saved):
-                    failures.append(str(error))
-                elif contained or not saved:
-                    problems.append(str(error))
+                    raise
+                if not saved:
+                    (failures if isinstance(error, Failed) else problems).append(str(error))
                 continue
             if saved and saved != found and not contained:
                 self.distrusted[machine.name] = 'its host key check failed above'
@@ -834,14 +846,14 @@ class Setup:
     # Installs.
 
     def install(self, machine, source):
+        if machine.name in self.distrusted:
+            raise Skip(f'{self.distrusted[machine.name]}, so no key was installed')
         fields = self.vault.fields(machine.item)
         if fields is None:
             raise Skip('it has no key in the vault yet')
         public = key_data(fields.get('public_key') or fields.get('public key'))
         if not public or not public.startswith('ssh-ed25519 ') or not self.ssh.readable(public):
             raise Failed(f'the vault item {machine.item} holds no readable ed25519 public key')
-        if machine.name in self.distrusted:
-            raise Skip(f'{self.distrusted[machine.name]}, so no key was installed')
         marker = MARKER + machine.name
         line = f'restrict,from="{source}" {public} {marker}'
         places = []
@@ -872,6 +884,7 @@ class Setup:
                 if status == OTHER_HOST_KEY:
                     raise Failed(f'{machine.label} has another host key than the one saved for it')
                 return status, output.decode(errors='replace')
+            through_node.lost = lambda: machine.lost
             return through_node
         route = self.ssh.connect(machine.login, target['address'], host_key, password=machine.entry.get('password'))
 
@@ -950,7 +963,8 @@ class Setup:
                                   f'{write.said}')
                 done.append((write.where, write.account, write.marker, outcome == 'PRESENT'))
         except BaseException as error:
-            unsure = [f'{write.account} on {write.where}' for write in reversed(tried) if not write.put_back()]
+            unsure = [f'{write.account} on {write.where}' for write in reversed(tried)
+                      if not write.put_back() or write.doubtful]
             if unanswered:
                 # With no answer, its write may still be running, whatever a reading shows now.
                 name = f'{unanswered.account} on {unanswered.where}'
@@ -1128,7 +1142,8 @@ def main():
                 try:
                     input()
                 except EOFError:
-                    print('There is no terminal to wait at, so this goes on.')
+                    raise Failed('Infinitary is running and there is no terminal to wait at; quit it, then run '
+                                 'this again') from None
             vault.op('vault', 'get', VAULT, '--format=json')
             # The restricted line, the deploys and the CI rules all take IPv4 alone.
             source = str(ipaddress.IPv4Address(vault.get('firstmate-vm/ip') or ''))

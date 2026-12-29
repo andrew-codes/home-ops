@@ -397,7 +397,7 @@ class LostGuestAnswers(unittest.TestCase):
             answer = {'exited': 1, 'exitcode': done.returncode, 'out-data': done.stdout.decode()}
             return subprocess.CompletedProcess(command, 0, json.dumps(answer).encode(), b'')
 
-        machine = SimpleNamespace(route='qm', system='unix', vmid='30000', node=lambda: ('pve-next', ([], None)))
+        machine = SimpleNamespace(route='qm', system='unix', vmid='30000', lost=0, node=lambda: ('pve-next', ([], None)))
         with mock.patch.object(set_up, 'run', run), mock.patch.object(set_up.time, 'sleep'):
             try:
                 return set_up.Machine.execute(machine, script), len(sent)
@@ -426,6 +426,28 @@ class LostGuestAnswers(unittest.TestCase):
                         self.assertEqual(result[0], 0, result)
                         self.assertEqual(sent, lost.index(False) + 1)
 
+    # Intent: a refused install leaves the old keys as they were, and "The command names any account it could not
+    # confirm it put back" (scripts/bin/home-ops-jobs.md). A write with a lost answer may still be running.
+    def test_a_write_refused_after_a_lost_answer_is_named_as_unconfirmed(self):
+        lost = b"VM 30200 qga command 'guest-exec-status' failed - got timeout\n"
+
+        def answered(status, output):
+            answer = {'exited': 1, 'exitcode': status, 'out-data': output}
+            return subprocess.CompletedProcess([], 0, json.dumps(answer).encode(), b'')
+
+        # The read, the write whose answer is lost, the same write refused, then the reading that checks it.
+        answers = iter([answered(0, 'READ\n'), subprocess.CompletedProcess([], 1, b'', lost), answered(1, ''),
+                        answered(0, 'READ\n')])
+        machine = SimpleNamespace(route='qm', system='unix', vmid='30200', lost=0, label='CI cluster',
+                                  node=lambda: ('pve-node-2', ([], None)))
+        machine.execute = lambda script: set_up.Machine.execute(machine, script)
+        setup = set_up.Setup(None, None)
+        write = set_up.Write(setup.runner(machine, {}, f'{KEY}TheGuest'), 'unix', 'CI cluster', 'root', LINE, MARKER)
+        with mock.patch.object(set_up, 'run', lambda *_, **__: next(answers)), \
+                mock.patch.object(set_up.time, 'sleep'), mock.patch('builtins.print'):
+            setup.step('CI cluster', lambda: (setup.look(write), setup.write_all([write])))
+        self.assertIn('check the keys of root on CI cluster', ' '.join(setup.failed))
+
 
 class TrustingTheContainersKey(unittest.TestCase):
     """Pi-hole 2's host key is saved only when its container's own files hold the one it presents."""
@@ -436,22 +458,28 @@ class TrustingTheContainersKey(unittest.TestCase):
     # from the container's own files over the TrueNAS sign-in, and change nothing when they differ."
     def test_every_saved_presented_and_readable_state(self):
         for saved, presented, nas, revoked in itertools.product(
-                (None, self.STALE, self.OWN, self.OTHER), (None, self.OWN, self.STALE, self.OTHER),
+                ('no item', None, self.STALE, self.OWN, self.OTHER), (None, self.OWN, self.STALE, self.OTHER),
                 ('answers', 'off', 'unreadable'), (False, True)):
             with self.subTest(saved=saved, presented=presented, nas=nas, revoked=revoked):
                 writes, setup = self.save(saved, presented, nas, revoked)
                 trusted = nas == 'answers' and presented == self.OWN and not revoked
-                self.assertEqual(writes, [('pihole2-firstmate-ssh', 'host-key', self.OWN)]
-                                 if trusted and saved != self.OWN else [])
+                written = {'no item': [('pihole2-firstmate-ssh', {'host-key': self.OWN})],
+                           self.OWN: []}.get(saved, [('pihole2-firstmate-ssh', 'host-key', self.OWN)])
+                self.assertEqual(writes, written if trusted else [])
                 self.assertEqual('pihole2' in setup.distrusted, not trusted)
+                # Only Pi-hole 2 being off is a skip: a comparison that could not be made or did not hold is a failure.
+                self.assertEqual(bool(setup.failed),
+                                 nas != 'answers' or revoked or presented not in (None, self.OWN), setup.failed)
 
     def save(self, saved, presented, nas, revoked):
         """Setup.save_keys for Pi-hole 2 with this state: the vault writes, and the setup."""
+        item = {'public key': f'{KEY}Machine', **({'host-key': saved} if saved else {})}
         items = {'truenas-firstmate-ssh': {'host-key': f'{KEY}TheNas'},
-                 'pihole2-firstmate-ssh': {'public key': f'{KEY}Machine', **({'host-key': saved} if saved else {})}}
+                 **({} if saved == 'no item' else {'pihole2-firstmate-ssh': item})}
         writes = []
         vault = SimpleNamespace(fields=items.get, get={'truenas/ip': '10.0.0.2', 'truenas/username': 'admin'}.get,
-                                set_text=lambda *words: writes.append(words))
+                                set_text=lambda *words: writes.append(words),
+                                create_key=lambda *words: writes.append(words))
 
         def connect(*_):
             if nas == 'off':
