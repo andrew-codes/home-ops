@@ -8,7 +8,12 @@ resources/firstmate-vm, apps/pihole, apps/tailscale).
 Each of these projects, and `resources/ops-runner`, checks the certificate of the Proxmox API before it sends the password.
 [`test-certificate.sh`](test-certificate.sh) shows it with the real provider for `resources/k8s`, `resources/windows-dev`,
 `resources/firstmate-vm`, `resources/ops-runner`, `apps/pihole` and `apps/tailscale`: the `scripts/test-terraform.sh` of
-each calls it with stand-in variables. `resources/k8s-ci` has a check of its own. A run that stops at the certificate adds where the trust step is to Terraform's error.
+each calls it with stand-in variables. `resources/k8s-ci` has a check of its own. A run that stops at the certificate adds
+where the trust step is to Terraform's error.
+
+The check does not cover a redirect. The Proxmox provider follows one from a server whose certificate it accepted, and can
+send the password on to the new address, over plain HTTP too. Point the API address straight at Proxmox, with no proxy in
+front that redirects.
 
 ## Where the states live
 
