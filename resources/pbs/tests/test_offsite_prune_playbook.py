@@ -178,8 +178,8 @@ class OffsitePruneTests(unittest.TestCase):
 
         result = self.run_play([OFFSITE, MAIN], listed=during_the_edit)
 
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.jobs(), [KEPT, MAIN])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_a_job_that_already_keeps_the_last_4_is_not_written(self):
         result = self.run_play([KEPT, MAIN])
