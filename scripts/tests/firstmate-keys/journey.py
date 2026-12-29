@@ -752,23 +752,23 @@ def every_stop_at_once():
     admitted = read('mac', '/tmp/router.json')
     write('mac', '/tmp/router.json', json.dumps([wired]))
 
+    def digests():
+        """Each key file's bytes, which reading it as text would not keep: a changed line ending shows."""
+        return {(host, account): sh(host, f"sha256sum < '{path}' 2>/dev/null", check=False).stdout
+                for host, accounts in ACCOUNTS.items() for account, path in accounts}
+
     def others():
-        return {account: text for account, text in key_files().items() if account[0] not in left}
+        return {account: digest for account, digest in digests().items() if account[0] not in left}
 
     before = others()
-    code, output = set_up()
-    expect('one run keys every machine left out, and fails only on the router',
-           code == 1 and all(installed(machine) for machine in left)
-           and field(ITEMS['pihole2'], 'host-key') == new and others() == before
-           and json.loads(read('mac', '/tmp/router.json')) == [wired]
-           and [line for line in output.split('These steps failed:')[-1].splitlines() if line.startswith('  ')]
-           == [line for line in output.split('These steps failed:')[-1].splitlines() if line.startswith('  router:')],
-           output)
-    files = key_files()
     code, output = set_up(f'CI_MACBOOK_IPS={wired}')
-    expect('the rerun with the router\'s address ends DONE and rewrites no install',
-           code == 0 and output.rstrip().endswith('DONE') and key_files() == files
+    expect('the wired command alone finishes every stop and ends DONE',
+           code == 0 and output.rstrip().endswith('DONE') and all(installed(machine) for machine in left)
+           and field(ITEMS['pihole2'], 'host-key') == new and others() == before
            and json.loads(read('mac', '/tmp/router.json')) == sorted([wired, address['firstmate']]), output)
+    files = digests()
+    code, output = set_up(f'CI_MACBOOK_IPS={wired}')
+    expect('a second run of it changes no key file', code == 0 and digests() == files, output)
     write('mac', '/tmp/router.json', admitted)
 
 

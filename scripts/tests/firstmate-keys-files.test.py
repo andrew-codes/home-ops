@@ -456,33 +456,54 @@ class TrustingTheContainersKey(unittest.TestCase):
 
     # Intent: "Never trust Pi-hole 2's new host key only because its address presents it: compare it with the key read
     # from the container's own files over the TrueNAS sign-in, and change nothing when they differ."
-    def test_every_saved_presented_and_readable_state(self):
-        for saved, presented, nas, revoked in itertools.product(
+    def test_every_saved_presented_readable_and_vault_state(self):
+        for saved, presented, nas, revoked, vault in itertools.product(
                 ('no item', None, self.STALE, self.OWN, self.OTHER), (None, self.OWN, self.STALE, self.OTHER),
-                ('answers', 'off', 'unreadable'), (False, True)):
-            with self.subTest(saved=saved, presented=presented, nas=nas, revoked=revoked):
-                writes, setup = self.save(saved, presented, nas, revoked)
+                ('answers', 'off', 'unreadable'), (False, True), ('works', 'lookup fails once', 'write fails')):
+            with self.subTest(saved=saved, presented=presented, nas=nas, revoked=revoked, vault=vault):
+                writes, pinned, setup = self.save_and_install(saved, presented, nas, revoked, vault)
                 trusted = nas == 'answers' and presented == self.OWN and not revoked
                 written = {'no item': [('pihole2-firstmate-ssh', {'host-key': self.OWN})],
                            self.OWN: []}.get(saved, [('pihole2-firstmate-ssh', 'host-key', self.OWN)])
-                self.assertEqual(writes, written if trusted else [])
-                self.assertEqual('pihole2' in setup.distrusted, not trusted)
+                refused = vault == 'lookup fails once' or (vault == 'write fails' and trusted and bool(written))
+                self.assertEqual(writes, written if trusted and vault == 'works' else [])
+                # The machine is signed in to only with the pin this run compared and the vault holds.
+                self.assertEqual(pinned, [self.OWN] if trusted and not refused else [])
                 # Only Pi-hole 2 being off is a skip: a comparison that could not be made or did not hold is a failure.
                 self.assertEqual(bool(setup.failed),
-                                 nas != 'answers' or revoked or presented not in (None, self.OWN), setup.failed)
+                                 refused or nas != 'answers' or revoked or presented not in (None, self.OWN),
+                                 setup.failed)
 
-    def save(self, saved, presented, nas, revoked):
-        """Setup.save_keys for Pi-hole 2 with this state: the vault writes, and the setup."""
+    def save_and_install(self, saved, presented, nas, revoked, vault_state):
+        """Pi-hole 2 saved and installed in one run: the vault writes, the pins signed in with, and the setup."""
         item = {'public key': f'{KEY}Machine', **({'host-key': saved} if saved else {})}
         items = {'truenas-firstmate-ssh': {'host-key': f'{KEY}TheNas'},
                  **({} if saved == 'no item' else {'pihole2-firstmate-ssh': item})}
-        writes = []
-        vault = SimpleNamespace(fields=items.get, get={'truenas/ip': '10.0.0.2', 'truenas/username': 'admin'}.get,
-                                set_text=lambda *words: writes.append(words),
-                                create_key=lambda *words: writes.append(words))
+        writes, pinned, lookups = [], [], []
 
-        def connect(*_):
-            if nas == 'off':
+        def fields(title):
+            if title == 'pihole2-firstmate-ssh':
+                lookups.append(title)
+                if vault_state == 'lookup fails once' and len(lookups) == 1:
+                    raise set_up.Failed('1Password (item list) failed')
+            return dict(items[title]) if title in items else None
+
+        def write(*words):
+            if vault_state == 'write fails':
+                raise set_up.Failed('1Password (item edit) failed')
+            writes.append(words)
+            if len(words) == 2:
+                items[words[0]] = {'public key': f'{KEY}Machine', **words[1]}
+            else:
+                items[words[0]][words[1]] = words[2]
+
+        vault = SimpleNamespace(fields=fields, get={'truenas/ip': '10.0.0.2', 'truenas/username': 'admin'}.get,
+                                set_text=write, create_key=write)
+
+        def connect(login, address, host_key, **_):
+            if address == '10.0.0.3':
+                pinned.append(host_key)
+            elif nas == 'off':
                 raise set_up.Skip('it is off or unreachable')
             return [], None
 
@@ -494,6 +515,7 @@ class TrustingTheContainersKey(unittest.TestCase):
                 raise set_up.Failed('did not present the host key saved for it')
 
         ssh = SimpleNamespace(connect=connect, reach=reach, temporary=lambda text: text, base=lambda pin: [pin],
+                              readable=lambda _: True,
                               routed=lambda _: 'config',
                               known_host_keys=lambda *_: (set(), {self.OWN} if revoked else set()))
 
@@ -505,9 +527,11 @@ class TrustingTheContainersKey(unittest.TestCase):
                                   login='root', entry={'container': 'pihole2'},
                                   targets=[{'field': 'host-key', 'address': '10.0.0.3'}])
         setup = set_up.Setup(vault, ssh)
+        setup.install_on = lambda *_: None
         with mock.patch.object(set_up, 'remote', remote), mock.patch('builtins.print'):
             setup.step(machine.label, lambda: setup.save_keys(machine))
-        return writes, setup
+            setup.step(machine.label, lambda: setup.install(machine, '10.0.0.5'))
+        return writes, pinned, setup
 
 
 class RemovingTheCrewKey(unittest.TestCase):

@@ -77,7 +77,8 @@ so that Infinitary can be quit before the long part. In order, it:
 
 Pi-hole 2 is a container on the NAS. The command reads its host key from the container's own files over the
 TrueNAS sign-in, and saves it only when Pi-hole 2's address presents that same key, which also replaces the
-key saved before a rebuild. When the two differ, it changes nothing for Pi-hole 2.
+key saved before a rebuild. When the two differ, it changes nothing for Pi-hole 2. It installs a key there
+only in a run that made this comparison and holds its result in the vault.
 
 The Windows guest agent sometimes loses an answer. The command sends the same script again, up to 5 times,
 and then fails that machine.

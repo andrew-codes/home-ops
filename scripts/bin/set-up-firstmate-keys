@@ -615,6 +615,8 @@ class Setup:
         self.failed = []
         # Machines whose host key could not be trusted while saving, with why: nothing is installed on them.
         self.distrusted = {}
+        # Containers whose host key this run compared with their files and holds in the vault. No other is installed.
+        self.confirmed = set()
 
     def say(self, kind, label, message):
         print(f'{kind:<5} {label}: {message}', flush=True)
@@ -727,9 +729,6 @@ class Setup:
             raise Failed(f'the vault item {machine.item} is not an ed25519 SSH key; rename it and run again')
         problems, failures = [], []
         contained = 'container' in machine.entry
-        if contained:
-            # Neither its item nor the machine is written unless the comparison succeeds, however it ends.
-            self.distrusted[machine.name] = 'its host key check did not finish'
         for target in machine.targets:
             saved = key_data((fields or {}).get(target['field']))
             try:
@@ -737,7 +736,6 @@ class Setup:
                     found = self.host_key_of(target['node'], target['address'])
                 elif contained:
                     found = self.container_host_key(machine, target)
-                    del self.distrusted[machine.name]
                 elif machine.route != 'ssh':
                     found = machine.read_host_key()
                 else:
@@ -767,6 +765,8 @@ class Setup:
                 self.vault.set_text(machine.item, name, value)
             self.say('OK', machine.label, f'{machine.item} is already saved' if not texts else
                      f'saved {", ".join(texts)} in {machine.item}')
+        if contained:
+            self.confirmed.add(machine.name)
         if problems:
             self.say('NOTE', machine.label, 'host key not saved or checked: ' + '; '.join(problems))
         if failures:
@@ -846,8 +846,10 @@ class Setup:
     # Installs.
 
     def install(self, machine, source):
-        if machine.name in self.distrusted:
-            raise Skip(f'{self.distrusted[machine.name]}, so no key was installed')
+        unconfirmed = 'container' in machine.entry and machine.name not in self.confirmed
+        if unconfirmed or machine.name in self.distrusted:
+            reason = self.distrusted.get(machine.name, 'its host key check did not finish')
+            raise Skip(f'{reason}, so no key was installed')
         fields = self.vault.fields(machine.item)
         if fields is None:
             raise Skip('it has no key in the vault yet')
