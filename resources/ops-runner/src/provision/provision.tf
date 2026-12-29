@@ -24,7 +24,9 @@ provider "proxmox" {
   pm_api_url      = var.pmApiUrl
   pm_user         = var.pmUsername
   pm_password     = var.pmPassword
-  pm_tls_insecure = true
+  # The login sends the administrator password, so no run may skip the certificate. The computer
+  # must trust it: resources/k8s/README.md, "The Proxmox certificate".
+  pm_tls_insecure = false
   pm_log_enable   = false
 }
 
@@ -33,7 +35,13 @@ variable "enabled" {
   default = false
 }
 
-variable "pmApiUrl" { type = string }
+variable "pmApiUrl" {
+  type = string
+  validation {
+    condition     = startswith(var.pmApiUrl, "https://")
+    error_message = "The Proxmox API URL must start with https://. Over http the password would go to a server nobody checked."
+  }
+}
 variable "pmUsername" { type = string }
 variable "pmPassword" {
   type      = string

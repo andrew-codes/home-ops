@@ -11,12 +11,11 @@ import deploy from "./deploy"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  logger.info("Provisioning Pi-hole")
+  logger.info("Provisioning the Tailscale exit node")
   const ip1 = await configurationApi.get("tailscale/ip")
   const gateway = await configurationApi.get("unifi/ip")
-  const pveHost = await configurationApi.get("proxmox/host/pve")
-  const pmUsername = await configurationApi.get("proxmox/username")
-  const pmPassword = await configurationApi.get("proxmox/password")
+  const pveHost = await configurationApi.get("pve-next/host")
+  const pmPassword = await configurationApi.get("pve-next/password")
   const hostname = `tailscale-${uuid()}`
   // Both Pi-holes, so the exit node's tailscaled (which forwards DNS through the
   // OS resolver) fails over when one is down. Proxmox takes the two addresses
@@ -47,8 +46,8 @@ const run = async (
   var vars = {
     ip: `${ip1}/8`,
     gateway,
-    pmApiUrl: `https://${pveHost}/api2/json`,
-    pmUsername,
+    pmApiUrl: `https://${pveHost}:8006/api2/json`,
+    pmUsername: "root@pam",
     pmPassword,
     sshKey,
     hostname,
@@ -62,10 +61,9 @@ const run = async (
     path.join(__dirname, "..", ".terraform"),
   )
 
-  const proxmoxIp = await configurationApi.get("proxmox/ip")
   await runPlaybook(
     path.join(__dirname, "..", "src", "provision", "provision.yml"),
-    [proxmoxIp],
+    [pveHost],
     {
       vmId,
     },

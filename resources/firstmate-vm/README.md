@@ -12,6 +12,11 @@ personal-profile devtools.
 
 ## Run order
 
+`plan` and `provision` check the certificate of the Proxmox API before they send the password, and no setting turns that
+off. **On the MacBook Pro**, trust the cluster's CA for pve-next first, once, as
+[The Proxmox certificate](../k8s/README.md#the-proxmox-certificate) says. The
+CI cluster uses the same trust, so a computer that already has it needs no new step.
+
 These steps built the VM, which is running now. Only a rebuild needs all of them. To change a setting of the
 VM itself, see [Resizing, rebuilding, removing](#resizing-rebuilding-removing). To change what is set up inside
 it, plan a safe window before running `deploy` and then `verify`. The deploy can restart Tailscale.

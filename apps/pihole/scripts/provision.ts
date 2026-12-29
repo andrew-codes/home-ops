@@ -18,14 +18,22 @@ import { getSshKeys, provisionOnTrueNAS } from "./provision-pihole2"
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
+  _context?: unknown,
+  options: { createPihole1?: boolean | string } = {},
 ): Promise<void> => {
+  // Pi-hole 1 on pve-next was restored from a backup, so Terraform does not know it and an
+  // ordinary run has nothing to create. Before any read, so a refused run touches nothing.
+  if (String(options.createPihole1) !== "true") {
+    throw new Error(
+      "pihole:provision creates Pi-hole 1, which already exists on pve-next, so it did nothing. For Pi-hole 2, run `yarn nx run pihole:provision-pihole2`. Only to make a lost Pi-hole 1 again, run `yarn nx run pihole:provision --createPihole1=true`.",
+    )
+  }
   logger.info("Provisioning Pi-hole")
   const ip1 = await configurationApi.get("pihole/ip")
   const ip2 = await configurationApi.get("pihole2/ip")
   const gateway = await configurationApi.get("unifi/ip")
-  const pveHost = await configurationApi.get("proxmox/host/pve")
-  const pmUsername = await configurationApi.get("proxmox/username")
-  const pmPassword = await configurationApi.get("proxmox/password")
+  const pveHost = await configurationApi.get("pve-next/host")
+  const pmPassword = await configurationApi.get("pve-next/password")
 
   const sshKeys = await getSshKeys(configurationApi)
 
@@ -34,8 +42,8 @@ const run = async (
   const vars = {
     ip: `${ip1}/8`,
     gateway,
-    pmApiUrl: `https://${pveHost}/api2/json`,
-    pmUsername,
+    pmApiUrl: `https://${pveHost}:8006/api2/json`,
+    pmUsername: "root@pam",
     pmPassword,
     sshKey: joinSshPublicKeys(sshKeys),
     hostname: `pihole1-${uuid()}`,
@@ -49,10 +57,9 @@ const run = async (
     path.join(__dirname, "..", ".terraform"),
   )
 
-  const proxmoxIp = await configurationApi.get("proxmox/ip")
   await runPlaybook(
     path.join(__dirname, "..", "src", "provision", "startContainer.yml"),
-    [proxmoxIp],
+    [pveHost],
     {
       vmId,
     },

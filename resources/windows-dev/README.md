@@ -595,6 +595,11 @@ not used), and `tailscale/auth-key` (see [Tailscale](#tailscale)).
 Not from an agent session: see [AGENTS.md](AGENTS.md). Needs `terraform` and `ansible` on
 the machine that runs it, and the host prepared as below.
 
+`plan`, `provision` and `finish-install` check the certificate of the Proxmox API before they send the password, and no
+setting turns that off. **On the MacBook Pro**, trust the cluster's CA for pve-next first, once, as
+[The Proxmox certificate](../k8s/README.md#the-proxmox-certificate) says. The
+CI cluster uses the same trust, so a computer that already has it needs no new step.
+
 If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault,
 run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 

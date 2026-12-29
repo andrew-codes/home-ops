@@ -34,12 +34,14 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": ["default", "^default", "{workspaceRoot}/packages/terraform/test-certificate.sh"],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "commands": [
           "python3 -I -m unittest discover -s tests -p 'test_*.py'",
           "jest",
-          "scripts/test-rules.sh"
+          "scripts/test-rules.sh",
+          "scripts/test-terraform.sh"
         ],
         "parallel": false,
         "cwd": "{projectRoot}"

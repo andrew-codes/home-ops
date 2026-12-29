@@ -1346,9 +1346,9 @@ the same as every other host app in this repo, from the 1Password vault `home-op
 secret `item/field` is the field `field` of the item `item`.
 
 **The old host's entries are not reused for pve-next.** `proxmox/ip`, `proxmox/password`,
-`proxmox/ssh-key/public`, `proxmox2/ip` and `pve-nas-iso/*` still hold the old host's
-values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here) and `apps/tailscale` still read them for their
-`provision` targets. `resources/k8s` reads only the SSH keys from them. pve-next has entries of its own.
+`proxmox2/ip` and `pve-nas-iso/*` still hold the old host's values. `resources/k8s`, `apps/pihole` (Pi-hole 1; Pi-hole 2 is on
+TrueNAS, not here) and `apps/tailscale` sign in with `pve-next/host` and `pve-next/password`, and read only SSH keys from
+`proxmox/*`. pve-next has entries of its own.
 
 **Create these (new):**
 
@@ -1374,12 +1374,6 @@ values, and `apps/pihole` (Pi-hole 1; Pi-hole 2 is on TrueNAS, not here) and `ap
 | `nut/monitor-username`, `nut/monitor-password`         | The NUT monitor account, shared with [`pbs`](../../resources/pbs/README.md#nut-ups-monitoring) and [`gaming-pc`](../gaming-pc/README.md#nut-ups-monitoring).      |
 | `proxmox-ssh-key/public`                               | The operator's SSH **public** keys, one per line (a single key still works), authorized for root and the admin user. Never read the private field.                |
 | `k8s/ip`                                               | The k8s-main VM, for `deploy-metrics` (and the observability tasks). It must be the address k8s-main has once it runs on pve-next.                                |
-
-**Update before the first `provision` run against pve-next, and not before the guests have
-moved:** `proxmox/ip`, `proxmox/host/pve`, `proxmox/password`, `proxmox/username`,
-and `proxmox/ssh-key/public`, which the `provision` targets of `apps/pihole` and `apps/tailscale` read. Those targets now
-name the node `pve-next`, so they fail against the old host. `resources/k8s` signs in with `pve-next/host` and
-`pve-next/password` instead.
 
 `yarn nx run pve:deploy` fails fast with `op`'s own "item not found" error if a secret is
 missing - it does not silently skip a step.

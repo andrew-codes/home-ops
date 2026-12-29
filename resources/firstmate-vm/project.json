@@ -105,7 +105,8 @@
       "inputs": [
         "default",
         "^default",
-        "{workspaceRoot}/resources/k8s/src/deployment/tasks/kernel-limits.yml"
+        "{workspaceRoot}/resources/k8s/src/deployment/tasks/kernel-limits.yml",
+        "{workspaceRoot}/packages/terraform/test-certificate.sh"
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {

@@ -84,6 +84,10 @@ look up names through the local resolver. A lookup leaves the machine, so it sta
 Proxmox's nightly backup leaves this VM's disk out. Rebuild the VM; never restore it or roll it back
 to a snapshot, because both bring back the token and revoked grants.
 
+`provision` checks the certificate of the Proxmox API before it sends the password, and no setting turns that off. Before
+the first run, the MacBook Pro must trust the cluster's CA for pve-next, as
+[The Proxmox certificate](../k8s/README.md#the-proxmox-certificate) says.
+
 Both run from Andrew's MacBook Pro only. The runner's VM and its Proxmox host must never be
 administered by an AI agent: no agent key, agent forwarding, shared mount or CI job.
 

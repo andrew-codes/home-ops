@@ -166,6 +166,7 @@
     },
     "lint": {
       "executor": "nx:run-commands",
+      "inputs": ["default", "^default", "{workspaceRoot}/packages/terraform/test-certificate.sh"],
       "options": {
         "commands": [
           "ansible-playbook --syntax-check src/provision/pve-prepare.yml </dev/null",

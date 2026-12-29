@@ -36,10 +36,8 @@ const values: Record<string, string> = {
   "unifi/ip": "10.0.0.1",
   "truenas/ip": "10.0.0.50",
   "truenas/username": "admin",
-  "proxmox/host/pve": "10.0.0.10",
-  "proxmox/ip": "10.0.0.10",
-  "proxmox/username": "root@pam",
-  "proxmox/password": "old-secret",
+  "pve-next/host": "pve-next.local",
+  "pve-next/password": "root-api-password",
   "proxmox/ssh-key/public": `${PROXMOX_KEY}\n`,
   // Two keys on separate lines, one with a quote and a colon-space in its comment.
   "dev/ssh-key/public": `${DEV_KEY}\r\n${DEV_KEY_2}\n`,
@@ -107,19 +105,38 @@ describe("pihole:provision-pihole2", () => {
   })
 })
 
+// Intent (the task's goal): pihole:provision signs in to pve-next, and makes Pi-hole 1 only when
+// asked (README.md, "Pi-hole 1 Terraform").
 describe("pihole:provision", () => {
-  test("Runs the Pi-hole 1 Terraform, then Pi-hole 2.", async () => {
-    const { api } = makeApi()
+  test("Asked for Pi-hole 1, it signs in to pve-next and starts the container there, then does Pi-hole 2.", async () => {
+    const { get, api } = makeApi()
 
-    await provision(api)
+    await provision(api, undefined, { createPihole1: true })
 
     expect(terraformApply).toHaveBeenCalledTimes(1)
     expect(terraformApply.mock.calls[0][0]).toMatchObject({
-      pmApiUrl: "https://10.0.0.10/api2/json",
+      pmApiUrl: "https://pve-next.local:8006/api2/json",
+      pmUsername: "root@pam",
+      pmPassword: "root-api-password",
       // One key per line, in field order, the repeat dropped.
       sshKey: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2, HA_KEY].join("\n"),
     })
     expect(runPlaybook).toHaveBeenCalledTimes(2)
+    expect(runPlaybook.mock.calls[0][1]).toEqual(["pve-next.local"])
+    expect(get.mock.calls.map(([key]) => key)).not.toContain("proxmox/password")
     expect(deploy).toHaveBeenCalledWith(api)
+  })
+
+  test("Not asked for Pi-hole 1, it stops before it reads anything and says what to run.", async () => {
+    const { get, api } = makeApi()
+
+    await expect(provision(api)).rejects.toThrow(
+      /already exists on pve-next.*pihole:provision-pihole2.*--createPihole1=true/,
+    )
+
+    expect(get).not.toHaveBeenCalled()
+    expect(terraformApply).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(deploy).not.toHaveBeenCalled()
   })
 })

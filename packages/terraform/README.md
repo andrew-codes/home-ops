@@ -3,6 +3,12 @@
 Runs Terraform for the projects that provision a guest (resources/k8s, resources/k8s-ci, resources/windows-dev,
 resources/firstmate-vm, apps/pihole, apps/tailscale).
 
+## The Proxmox certificate
+
+Each of these projects, and `resources/ops-runner`, checks the certificate of the Proxmox API before it sends the password.
+[`test-certificate.sh`](test-certificate.sh) shows it with the real provider: each project's `scripts/test-terraform.sh`
+calls it with stand-in variables. A run that stops at the certificate adds where the trust step is to Terraform's error.
+
 ## Where the states live
 
 Every project keeps its state in one private Backblaze B2 bucket, through Terraform's built-in `s3` backend. Each
