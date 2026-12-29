@@ -1,9 +1,9 @@
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { parseHostKey, withPinnedPasswordLogin } from "@ha/ssh-public-keys"
 import { isIP } from "net"
 import path from "path"
+import { reader, withPbsLogin } from "./pbs-login"
 
 /**
  * Prepares the PBS VM to hold the third vote of the Proxmox VE cluster (apps/pve): corosync-qnetd,
@@ -18,10 +18,7 @@ import path from "path"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const read = async (name: string): Promise<string> =>
-    (
-      await (configurationApi.get as (name: string) => Promise<string>)(name)
-    ).trim()
+  const read = reader(configurationApi)
 
   const nodeItem = process.env.PVE_NODE?.trim() || "pve-node-2"
   const nodes: string[] = []
@@ -34,26 +31,14 @@ const run = async (
     }
     nodes.push(address)
   }
-  const savedKey = await read("pbs/ssh-host-key")
-  let hostKey: string
-  try {
-    hostKey = parseHostKey(savedKey)
-  } catch {
-    throw new Error(
-      "The pbs/ssh-host-key field in 1Password is empty or not one public key line (ssh-ed25519 AAAA...). Read the key at the PBS VM's console and save it first, see the README.",
-    )
-  }
-  const ip = await read("pbs/ip")
-  const username = await read("pbs/username")
-  const password = await configurationApi.get("pbs/password")
 
-  await withPinnedPasswordLogin(`${username}@${ip}`, hostKey, (sshVars) =>
+  await withPbsLogin(configurationApi, ({ ip, vars, secretVars }) =>
     runPlaybook(
       path.join(__dirname, "qdevice.yml"),
       [ip],
-      { ...sshVars, ansible_user: username, pbs_qdevice_nodes: nodes },
+      { ...vars, pbs_qdevice_nodes: nodes },
       undefined,
-      { ansible_password: password },
+      secretVars,
     ),
   )
 }

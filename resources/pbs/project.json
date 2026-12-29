@@ -19,6 +19,14 @@
         "module": "scripts/deploy-qdevice.ts"
       }
     },
+    "deploy-offsite-prune": {
+      "executor": "@ha/nx-executors:invoke",
+      "dependsOn": ["^prepare", "prepare"],
+      "options": {
+        "cwd": "{projectRoot}",
+        "module": "scripts/deploy-offsite-prune.ts"
+      }
+    },
     "test": {
       "executor": "nx:run-commands",
       "inputs": ["default", "{workspaceRoot}/scripts/bin/home-ops-jobs.json"],

@@ -13,26 +13,27 @@ Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox
 
 ## What it manages
 
-| Concern                                                                                                                                     | Where                                        |
-| ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| Timezone (`America/New_York`)                                                                                                               | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| DNS (`1.1.1.1`, `1.0.0.1`) and search domain (`smith-simms.family`)                                                                         | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| Hostname (`pbs`) and `/etc/hosts`                                                                                                           | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| Andrew's SSH public key                                                                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| apt sources: no enterprise source, one no-subscription source (see [below](#package-and-repositories))                                      | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| Proxmox Backup Server package: installed only when absent, never pinned or held                                                             | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| Backup user, its ACL, prune and verify jobs and the GC schedule of datastore `main`, each added only when missing (see [Storage](#storage)) | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| QXL display driver kept from loading (see [below](#qxl-display-driver))                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| Firewall (`ufw`: SSH and the PBS web UI)                                                                                                    | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| NUT UPS monitoring, opt-in and off by default (see [below](#nut-ups-monitoring))                                                            | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| Logs and metrics sent to the cluster (see [below](#observability))                                                                          | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| Backup and task health timer (see [below](#backup-and-task-health))                                                                         | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| Garbage collection retry timer (see [below](#garbage-collection-retry))                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)   |
-| Third vote of the Proxmox cluster (see [below](#third-vote-of-the-proxmox-cluster))                                                         | [`scripts/qdevice.yml`](scripts/qdevice.yml) |
+| Concern                                                                                                                                     | Where                                                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Timezone (`America/New_York`)                                                                                                               | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| DNS (`1.1.1.1`, `1.0.0.1`) and search domain (`smith-simms.family`)                                                                         | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| Hostname (`pbs`) and `/etc/hosts`                                                                                                           | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| Andrew's SSH public key                                                                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| apt sources: no enterprise source, one no-subscription source (see [below](#package-and-repositories))                                      | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| Proxmox Backup Server package: installed only when absent, never pinned or held                                                             | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| Backup user, its ACL, prune and verify jobs and the GC schedule of datastore `main`, each added only when missing (see [Storage](#storage)) | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| QXL display driver kept from loading (see [below](#qxl-display-driver))                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| Firewall (`ufw`: SSH and the PBS web UI)                                                                                                    | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| NUT UPS monitoring, opt-in and off by default (see [below](#nut-ups-monitoring))                                                            | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| Logs and metrics sent to the cluster (see [below](#observability))                                                                          | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| Backup and task health timer (see [below](#backup-and-task-health))                                                                         | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| Garbage collection retry timer (see [below](#garbage-collection-retry))                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| Keep rules of the offsite datastore's prune job (see [below](#offsite-prune-job))                                                           | [`scripts/offsite-prune.yml`](scripts/offsite-prune.yml) |
+| Third vote of the Proxmox cluster (see [below](#third-vote-of-the-proxmox-cluster))                                                         | [`scripts/qdevice.yml`](scripts/qdevice.yml)             |
 
-Not managed: the network, the datastore itself, any mount, and every datastore other than `main`.
+Not managed: the network, any datastore itself, any mount, and everything of a datastore other than `main` except the keep rules above.
 
-All rows but the last are applied by one playbook, [`scripts/deploy.yml`](scripts/deploy.yml), run by [`scripts/deploy.ts`](scripts/deploy.ts) against the single host `pbs/ip` names. The last row has a playbook and a target of its own.
+All rows but the last two are applied by one playbook, [`scripts/deploy.yml`](scripts/deploy.yml), run by [`scripts/deploy.ts`](scripts/deploy.ts) against the single host `pbs/ip` names. Each of the last two has a playbook and a target of its own.
 
 ## Deploying
 
@@ -56,20 +57,20 @@ The deploy installs Andrew's public key as an `authorized_key` for the account t
 
 ### Configuration
 
-| Secret                             | 1Password location       | Needed when                     |
-| ---------------------------------- | ------------------------ | ------------------------------- |
-| `pbs/ip`                           | infra vault (`OP_VAULT`) | always                          |
-| `pbs/username`                     | infra vault (`OP_VAULT`) | always                          |
-| `pbs/password`                     | infra vault (`OP_VAULT`) | always                          |
-| `pbs/backup-username`              | infra vault (`OP_VAULT`) | always                          |
-| `pbs/backup-password`              | infra vault (`OP_VAULT`) | always                          |
-| `k8s/ip`                           | infra vault (`OP_VAULT`) | always (the observability node) |
-| `pbs/ssh-host-key`                 | infra vault (`OP_VAULT`) | `deploy-qdevice`                |
-| `pve-next/host`, `pve-node-2/host` | infra vault (`OP_VAULT`) | only for `deploy-qdevice`       |
-| `andrew-mbp/public-key`            | infra vault (`OP_VAULT`) | always                          |
-| `truenas/ip`                       | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`    |
-| `nut/monitor-username`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`    |
-| `nut/monitor-password`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`    |
+| Secret                             | 1Password location       | Needed when                              |
+| ---------------------------------- | ------------------------ | ---------------------------------------- |
+| `pbs/ip`                           | infra vault (`OP_VAULT`) | always                                   |
+| `pbs/username`                     | infra vault (`OP_VAULT`) | always                                   |
+| `pbs/password`                     | infra vault (`OP_VAULT`) | always                                   |
+| `pbs/backup-username`              | infra vault (`OP_VAULT`) | always                                   |
+| `pbs/backup-password`              | infra vault (`OP_VAULT`) | always                                   |
+| `k8s/ip`                           | infra vault (`OP_VAULT`) | always (the observability node)          |
+| `pbs/ssh-host-key`                 | infra vault (`OP_VAULT`) | `deploy-qdevice`, `deploy-offsite-prune` |
+| `pve-next/host`, `pve-node-2/host` | infra vault (`OP_VAULT`) | only for `deploy-qdevice`                |
+| `andrew-mbp/public-key`            | infra vault (`OP_VAULT`) | always                                   |
+| `truenas/ip`                       | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`             |
+| `nut/monitor-username`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`             |
+| `nut/monitor-password`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`             |
 
 A default deploy needs `andrew-mbp/public-key` saved in `OP_VAULT` (see above). Save `pbs/ssh-host-key` before the first `deploy-qdevice`: run `cat /etc/ssh/ssh_host_ed25519_key.pub` at the VM's console and save that line.
 
@@ -234,6 +235,27 @@ The name of the adopted datastore is `pbs_datastore_name` in [`scripts/deploy.ym
 
 An older host can still carry an NFS mount at `/mnt/pbs` and a `proxmox-backup.service` drop-in (`RequiresMountsFor=/mnt/pbs`) from an earlier version of this app. The play no longer writes either and does not remove them. Remove them by hand if the host no longer uses that mount.
 
+## Offsite prune job
+
+The offsite datastore `backblaze-offsite` (Backblaze B2 bucket `smith-simms-family-pbs-next`), its prune job and its garbage collection are made by hand. This app owns one thing of them: the keep rules of the prune job, which keep the **last 4 backups of each machine** and nothing more.
+
+Andrew runs it himself in Terminal on the MacBook Pro, and no crew runs it, because the offsite copy holds firstmate's backups. First see what it would change, then run it:
+
+```bash
+PBS_CHECK=1 OP_VAULT=home-ops yarn nx run pbs:deploy-offsite-prune --output-style=stream
+OP_VAULT=home-ops yarn nx run pbs:deploy-offsite-prune --output-style=stream
+```
+
+[`scripts/offsite-prune.yml`](scripts/offsite-prune.yml) prints the job's setting before and after. With `PBS_CHECK=1` it prints the setting a run would leave and changes nothing. A run sets `keep-last 4` and removes every other keep rule, since PBS keeps whatever any one rule selects. The job's id, schedule and comment stay. It changes nothing else on the server: not the datastore, its garbage collection or sync, and nothing of datastore `main`, which keeps its longer history. It stops without a change unless the datastore has exactly one prune job that is enabled and covers every namespace and depth. It logs in only to the machine that has the host key saved as `pbs/ssh-host-key`, and needs `sshpass` like `deploy`.
+
+What to expect afterwards:
+
+- **The count holds at each prune.** The job keeps its own schedule, so backups made since the last prune are there too until the next one. PBS also keeps a snapshot marked protected, beyond the 4.
+- **Space is freed by the next garbage collection**, not by the prune. Then the bucket shrinks.
+- **A retired machine keeps its last 4** until someone removes its backup group. ct/20131 and ct/20144 are such machines.
+- **Pruned backups do not come back from `main`.** A PBS sync copies only snapshots as new as the newest one the group has in the target. A group removed offsite as a whole is copied again while `main` still has it, so remove a retired machine from both.
+- **The older offsite backups cannot be recovered** once garbage collection has run, unless `main` still has them.
+
 ## Manual steps - not run by this task
 
 - The PBS install itself and the creation of datastore `main` (see [Prerequisites](#prerequisites---not-automated)).
@@ -265,8 +287,9 @@ The official PBS installation docs URL was fetched and confirmed live.
 
 ## Nx targets
 
-| Target           | What it does                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `deploy`         | Runs [`scripts/deploy.ts`](scripts/deploy.ts), which reads its values from 1Password and runs [`scripts/deploy.yml`](scripts/deploy.yml) against the host.                                                                                                                                                                                                                                     |
-| `deploy-qdevice` | Runs [`scripts/deploy-qdevice.ts`](scripts/deploy-qdevice.ts), which prepares the VM to hold the [third vote of the Proxmox cluster](#third-vote-of-the-proxmox-cluster) and changes nothing else on it.                                                                                                                                                                                       |
-| `test`           | Runs the Python unit tests (`python3 -m unittest`: the health script, and the backup user and `upsmon.conf` tasks, checking that Ansible stages no file holding their passwords, and the removal of a leftover setup key), the `vmalert-tool` tests of the alert rules ([`scripts/test-rules.sh`](scripts/test-rules.sh), needs Docker and `yq`) and the tests of the target scripts (`jest`). |
+| Target                 | What it does                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy`               | Runs [`scripts/deploy.ts`](scripts/deploy.ts), which reads its values from 1Password and runs [`scripts/deploy.yml`](scripts/deploy.yml) against the host.                                                                                                                                                                                                                                                            |
+| `deploy-offsite-prune` | Runs [`scripts/deploy-offsite-prune.ts`](scripts/deploy-offsite-prune.ts), which sets the [offsite prune job](#offsite-prune-job) to keep the last 4 backups of each machine.                                                                                                                                                                                                                                         |
+| `deploy-qdevice`       | Runs [`scripts/deploy-qdevice.ts`](scripts/deploy-qdevice.ts), which prepares the VM to hold the [third vote of the Proxmox cluster](#third-vote-of-the-proxmox-cluster) and changes nothing else on it.                                                                                                                                                                                                              |
+| `test`                 | Runs the Python unit tests (`python3 -m unittest`: the health script, the offsite prune job, and the backup user and `upsmon.conf` tasks, checking that Ansible stages no file holding their passwords, and the removal of a leftover setup key), the `vmalert-tool` tests of the alert rules ([`scripts/test-rules.sh`](scripts/test-rules.sh), needs Docker and `yq`) and the tests of the target scripts (`jest`). |
