@@ -367,7 +367,9 @@ class Finds(Site):
                      *(f'<div data-type="extension" data-extension-key="children" {core} data-parameters="'
                        f'{html_text(json.dumps({"macroParams": {name: {"value": value}}}))}"></div>'
                        for name, value in (("page", "OTHER:Notes"), ("excerptType", "simple"),
-                                           ("excerptType", "rich content"), ("excerpt", "true"), ("unknown", "x"))),
+                                           ("excerptType", "rich content"), ("excerpt", "true"), ("unknown", "x"),
+                                           # An editor draft carries this and nothing says which page it selects.
+                                           ("_parentId", "101"))),
                      '<div data-type="extension" data-extension-key="toc" data-extension-type="com.example.app"></div>'):
             with self.subTest(body=body):
                 self.page["body"] = body
@@ -380,25 +382,15 @@ class Finds(Site):
                              '<div data-type="bodied-sync-block" data-resource-id="r2"><p>kept here</p></div>')
         status, output = self.run_check("100")
         self.assertEqual(status, 0, output)
+        # A draft may change a link-only setting of a list that is already published.
+        def listed(depth):
+            settings = html_text(json.dumps({"macroParams": {"depth": {"value": depth}}}))
+            return (f'<div data-type="extension" data-extension-key="children" {core} data-local-id="a1" '
+                    f'data-parameters="{settings}"></div>')
 
-    def test_a_draft_s_editor_setting_passes_only_on_the_published_list(self):
-        # The live check blocked every index page: the editor's draft of its child list carries `_parentId`.
-        def child_list(local, **settings):
-            parameters = json.dumps({"macroParams": {name: {"value": value} for name, value in settings.items()}})
-            return ('<div data-type="extension" data-extension-key="children" data-extension-type='
-                    f'"com.atlassian.confluence.macro.core" data-local-id="{local}" '
-                    f'data-parameters="{html_text(parameters)}"></div>')
-
-        self.page["body"] = child_list("a1", depth="1")
-        self.page["draft"] = child_list("a1", depth="1", _parentId="101") + paragraph("Edited.")
+        self.page["body"], self.page["draft"] = listed("1"), listed("2")
         status, output = self.run_check("100")
         self.assertEqual(status, 0, output)
-        for draft in (child_list("b2", depth="1", _parentId="101"), child_list("a1", depth="2", _parentId="101")):
-            with self.subTest(draft=draft):
-                self.page["draft"] = draft
-                self.assert_finds("embedded content is not read", "draft", "101")
-        self.page["body"] = self.page["draft"] = child_list("a1", depth="1", _parentId="101")
-        self.assert_finds("embedded content is not read", "body", "101")
 
     def test_a_row_of_headings_is_not_a_label_and_its_value(self):
         self.page["body"] = "<table><tr><th>Secret</th><th>Purpose</th></tr></table>"

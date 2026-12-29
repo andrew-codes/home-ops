@@ -305,29 +305,22 @@ TECHNICAL = {"class", "colspan", "data-access-level", "data-annotation-id", "dat
 LINKS_ONLY = {"all", "depth", "first", "reverse", "sort", "style"}
 
 
-def macro_settings(parameters):
-    """A macro's settings, or None where they cannot be read."""
-    try:
-        settings = json.loads(parameters or "{}").get("macroParams", {})
-        return settings if isinstance(settings, dict) else None
-    except (ValueError, AttributeError):
-        return None
-
-
-def lists_its_own(settings):
+def lists_its_own(parameters):
     """Whether a `children` macro only links the pages under its own page, whose titles are checked when they are
     published."""
-    return settings is not None and all(
-        name in LINKS_ONLY or name == "excerptType" and value == {"value": "none"} for name, value in settings.items())
+    try:
+        settings = json.loads(parameters or "{}").get("macroParams", {})
+        return all(name in LINKS_ONLY or name == "excerptType" and value["value"] == "none"
+                   for name, value in settings.items())
+    except (ValueError, AttributeError, TypeError, KeyError):
+        return False
 
 
 class Page(HTMLParser):
     """Splits HTML into (place, text) segments, and collects the pictures and files it shows."""
 
-    def __init__(self, source, label, published=None):
+    def __init__(self, source, label):
         super().__init__(convert_charrefs=True)
-        # The `children` macros that passed, by local ID: here, and in the published body that a draft is read against.
-        self.lists, self.published = {}, published or {}
         self.label, self.segments, self.media, self.outside, self.embeds = label, [], [], [], []
         self.data_row = False
         self.block, self.section, self.text, self.row, self.cell = 0, 0, [], [], []
@@ -377,23 +370,10 @@ class Page(HTMLParser):
         if source:
             self.outside.append(self._place())
         key = attributes.get("data-extension-key")
-        core = attributes.get("data-extension-type") == CORE_MACRO
-        own = core and (key in OWN_CONTENT or key == "children" and self._child_list(attributes))
+        own = attributes.get("data-extension-type") == CORE_MACRO and (
+            key in OWN_CONTENT or key == "children" and lists_its_own(attributes.get("data-parameters")))
         if attributes.get("data-type") == "sync-block" or key and not own:
             self.embeds.append(self._place())
-
-    def _child_list(self, attributes):
-        settings, local = macro_settings(attributes.get("data-parameters")), attributes.get("data-local-id")
-        # The editor writes `_parentId` into a draft and the published page drops it. What it selects is unknown, so it
-        # passes only where the draft's macro is otherwise the one already published on this page.
-        if settings and local in self.published:
-            settings = {name: value for name, value in settings.items() if name != "_parentId"}
-            if settings != self.published[local]:
-                return False
-        passes = lists_its_own(settings)
-        if passes and local:
-            self.lists[local] = settings
-        return passes
 
     def handle_endtag(self, tag):
         if tag in BLOCKS:
@@ -585,8 +565,8 @@ class Check:
     def outside(self, place):
         self.findings.append(("picture or embed from outside Confluence, attach a copy instead", place))
 
-    def html(self, source, label, published=None):
-        page = Page(source, label, published)
+    def html(self, source, label):
+        page = Page(source, label)
         for place, text in page.segments:
             self.text(place, text)
         for place in page.outside:
@@ -699,7 +679,7 @@ def check_content(check, content_id, new_title, new_body, new_pages):
             draft_value = whole(f"the draft of page {content_id}", draft)
             pages.append(check.html(value, "body"))
             if draft_value != value:
-                pages.append(check.html(draft_value, "draft", pages[-1].lists))
+                pages.append(check.html(draft_value, "draft"))
     pages.extend(check.comments(content_id))
     check.media(pages, check.files(content_id))
 
