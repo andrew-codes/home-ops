@@ -1,8 +1,8 @@
 """Runs the docs check on every edit published to the Home Ops space, and hides what fails. See README.md.
 
-Each run reads every page, title, comment and attachment that changed since it last read it whole. A page that fails is
-limited to the owner until it passes, when it gets its earlier viewing settings back. Findings go to VictoriaMetrics,
-where the alert rules read them. The run fails when anything could not be read, hidden, restored or reported.
+Each run reads every page, title, comment and attachment that changed since it last read it whole. What fails is
+limited to the owner until it passes, when it gets its earlier viewing settings back. Findings go to VictoriaMetrics as
+each is found, where the alert rules read them. The run fails when anything could not be read, hidden, restored or reported.
 
 Nothing it prints, stores or sends holds page text: only IDs, version numbers, kinds and places. That includes errors,
 so no message carries an answer's body or an exception's text.
@@ -25,10 +25,14 @@ from docs_rules import Rules, Unchecked
 
 WORD_LIST = "Docs check word list"
 ACCEPTED = "Docs check accepted files"
-# What the API reads the text of. The others have no readable content, so a changed one is hidden until someone reads
-# it and gives it its viewing settings back by hand.
+# What the API reads the text of. The others have no readable content, so each version of one is hidden until someone
+# reads it and adds its key to the accepted files.
 READABLE = ("page", "blogpost")
 UNREADABLE = ("whiteboard", "database", "embed")
+# The API gives no viewing settings for these, so a failing one can only be alerted.
+UNHIDEABLE = ("embed",)
+# The most of one attachment that is read, so one large file cannot run the pod out of memory.
+MAX_FILE_BYTES = 32 * 1024 * 1024
 # How long a version that failed and was replaced before any run saw it keeps alerting.
 REPLACED_ALERT_SECONDS = 3600
 METRIC = "docs_check_failing"
@@ -51,7 +55,8 @@ class Confluence:
         self.opener = urllib.request.build_opener(NoRedirectAuth)
 
     def call(self, what, method, path, body=None, raw=False):
-        """`what` names the call in an error, so it is fixed text or an ID."""
+        """`what` names the call in an error, so it is fixed text or an ID. `raw` gives a file's bytes, or None when it
+        is larger than is read."""
         request = urllib.request.Request(self.base + path, method=method,
                                          data=None if body is None else json.dumps(body).encode())
         request.add_header("Authorization", self.authorization)
@@ -60,8 +65,11 @@ class Confluence:
             request.add_header("Content-Type", "application/json")
         try:
             with self.opener.open(request, timeout=60) as response:
+                if raw:
+                    content = response.read(MAX_FILE_BYTES + 1)
+                    return content if len(content) <= MAX_FILE_BYTES else None
                 content = response.read()
-            return content if raw or not content else json.loads(content)
+            return json.loads(content) if content else content
         except urllib.error.HTTPError as error:
             error.close()
             raise Unchecked(f"{what} failed with status {error.code}") from None
@@ -234,11 +242,11 @@ class Watch:
                   for one in self.api.paged(what, path + "/permissions", limit=250)]
         return {"state": state, "grants": sorted(grants, key=lambda g: (g["operation"], g["type"], g["id"]))}
 
-    def set_grants(self, collection, content_id, grants):
+    def set_grants(self, collection, content_id, grants, lock_out=False):
         what = f"the viewing settings of {content_id}"
-        path = f"/wiki/api/v2/{collection}/{content_id}/permissions"
+        path = f"/wiki/api/v2/{collection}/{content_id}/permissions" + ("?allow-self-lockout=true" if lock_out else "")
         if not grants:
-            # With no filter this removes every grant of the page, which is the point.
+            # With no filter this removes every grant of the content, which is the point.
             self.api.call(what, "DELETE", path)
             return
         self.api.call(what, "PUT", path, {"permissions": [
@@ -247,83 +255,99 @@ class Watch:
                             for g in grants if g["operation"] == operation]}
             for operation in ("read", "update") if any(g["operation"] == operation for g in grants)]})
 
-    def set_state(self, collection, content_id, state):
+    def set_state(self, collection, content_id, state, lock_out=False):
         self.api.call(f"the viewing settings of {content_id}", "PUT",
-                      f"/wiki/api/v2/{collection}/{content_id}/restriction-state", {"state": state})
+                      f"/wiki/api/v2/{collection}/{content_id}/restriction-state"
+                      + ("?allow-self-lockout=true" if lock_out else ""), {"state": state})
 
-    def hide(self, kind, content_id):
+    def hide(self, kind, content_id, version, kinds):
         collection = kind + "s"
-        if content_id not in self.state["hidden"]:
+        record = self.state["hidden"].get(content_id)
+        if record is None:
             # Kept before anything changes, so that a run stopped half way cannot lose what to give back.
-            self.state["hidden"][content_id] = {"type": kind, **self.settings(collection, content_id)}
-            self._save()
-        # The job keeps access too, or it could never read the page again. Grants go first: the moment the state says
-        # restricted, nobody else is among them.
+            record = self.state["hidden"][content_id] = {"type": kind, **self.settings(collection, content_id)}
+        record.update(version=version, kinds=kinds)
+        self._save()
+        # The job keeps access too, or it could never read the content again. Grants go first: the moment the state
+        # says restricted, nobody else is among them.
         users = sorted({self.owner, self.me})
         self.set_grants(collection, content_id, [{"operation": "update", "type": "user", "id": u} for u in users])
         self.set_state(collection, content_id, "VIEW_RESTRICTED")
 
     def restore(self, content_id):
-        earlier = self.state["hidden"][content_id]
-        collection = earlier["type"] + "s"
-        # Confluence refuses a view restriction that locks out its author. The job's own grant is only sure to be in
-        # the earlier grants of a page that was view restricted, so any other state is set before its grants.
-        if earlier["state"] == "VIEW_RESTRICTED":
-            self.set_grants(collection, content_id, earlier["grants"])
-            self.set_state(collection, content_id, earlier["state"])
-        else:
-            self.set_state(collection, content_id, earlier["state"])
-            self.set_grants(collection, content_id, earlier["grants"])
+        record = self.state["hidden"][content_id]
+        collection = record["type"] + "s"
+        earlier = {"state": record["state"], "grants": record["grants"]}
+        # The earlier settings may leave the job's account out, which Confluence refuses unless told that it may.
+        self.set_state(collection, content_id, earlier["state"], lock_out=True)
+        self.set_grants(collection, content_id, earlier["grants"], lock_out=True)
+        # Read back, as the saved copy is dropped next.
+        if self.settings(collection, content_id) != earlier:
+            raise Unchecked(f"the earlier viewing settings of {content_id} did not come back")
         del self.state["hidden"][content_id]
         self._save()
-        print(f"RESTORED {earlier['type']} {content_id}", flush=True)
+        print(f"RESTORED {record['type']} {content_id}", flush=True)
 
     # --- one item -------------------------------------------------------------------------------------------------
 
     def judge(self, content_id, version, kinds):
-        """Hides a failing page. Its finding is reported whether or not that works."""
+        """Alerts at once, so a long run does not hold a finding back. It is reported whether or not hiding works."""
         print(f"FAIL {content_id} version {version}: {kinds}", flush=True)
         self.failing[content_id] = (version, kinds)
+        series = (content_id, str(version), kinds)
+        if self.send([(series, 1)]):
+            self.state["reported"] = sorted({*map(tuple, self.state["reported"]), series})
+            self._save()
+
+    def attached(self, collection, content_id):
+        """The comments and attachments as they are now."""
+        return (list(self.comments(collection, content_id)),
+                list(self.api.paged(f"the attachments of {content_id}",
+                                    f"/wiki/api/v2/{collection}/{content_id}/attachments", limit=250)))
+
+    def fingerprint(self, item, comments, files):
+        return hashlib.sha256(json.dumps([
+            self.digest, int(item["version"]["number"]), item.get("title"),
+            sorted((str(c["id"]), c["version"]["number"]) for c in comments),
+            sorted((str(f["id"]), f["version"]["number"]) for f in files),
+        ]).encode()).hexdigest()
 
     def page(self, kind, item):
         content_id = digits(item["id"])
         collection = kind + "s"
-        version = int(item["version"]["number"])
-        comments = list(self.comments(collection, content_id))
-        files = list(self.api.paged(f"the attachments of {content_id}",
-                                    f"/wiki/api/v2/{collection}/{content_id}/attachments", limit=250))
-        fingerprint = hashlib.sha256(json.dumps([
-            self.digest, version, item.get("title"),
-            sorted((str(c["id"]), c["version"]["number"]) for c in comments),
-            sorted((str(f["id"]), f["version"]["number"]) for f in files),
-        ]).encode()).hexdigest()
+        comments, files = self.attached(collection, content_id)
         known = self.state["items"].get(content_id)
-        if known and known["fingerprint"] == fingerprint and content_id not in self.state["hidden"]:
+        if (known and known["fingerprint"] == self.fingerprint(item, comments, files)
+                and content_id not in self.state["hidden"]):
             return
 
+        # An edit may land after the listing, so what is recorded as read is the version this answer holds.
+        published = self.api.get(content_id, f"/wiki/api/v2/{collection}/{content_id}",
+                                 **{"body-format": "atlas_doc_format"})
+        version = int(published["version"]["number"])
+        fingerprint = self.fingerprint(published, comments, files)
         check = Check(self.rules, self.accepted)
         unread = None
         try:
-            self.read_page(check, collection, content_id, comments, files)
+            self.read_page(check, content_id, published, comments, files)
         except Unchecked as error:
             unread = error
         if check.findings:
             self.judge(content_id, version, check.kinds())
-            self.hide(kind, content_id)
+            self.hide(kind, content_id, version, check.kinds())
         if unread:
             raise unread
         self.replaced_versions(collection, content_id, version, known)
         if not check.findings and content_id in self.state["hidden"]:
+            now = self.api.get(content_id, f"/wiki/api/v2/{collection}/{content_id}")
+            if self.fingerprint(now, *self.attached(collection, content_id)) != fingerprint:
+                # Edited while it was being read: the next run reads it before anyone else may.
+                return
             self.restore(content_id)
         # A failing page stays unrecorded, so every run reads it again, whatever was done to its restrictions.
-        if check.findings:
-            self.state["items"][content_id] = {"fingerprint": "", "version": version}
-        else:
-            self.state["items"][content_id] = {"fingerprint": fingerprint, "version": version}
+        self.state["items"][content_id] = {"fingerprint": "" if check.findings else fingerprint, "version": version}
 
-    def read_page(self, check, collection, content_id, comments, files):
-        published = self.api.get(f"{content_id}", f"/wiki/api/v2/{collection}/{content_id}",
-                                 **{"body-format": "atlas_doc_format"})
+    def read_page(self, check, content_id, published, comments, files):
         check.text("title", str(published.get("title") or ""))
         media = list(check.document(adf(content_id, published), "body").media)
         for comment in comments:
@@ -336,11 +360,19 @@ class Watch:
             attachment = str(item.get("id", ""))
             if not attachment.replace("att", "", 1).isdigit():
                 raise Unchecked(f"an attachment of {content_id} has no usable ID")
+            number = int(item["version"]["number"])
             content = self.api.call(f"attachment {attachment}", "GET",
-                                    f"/wiki/rest/api/content/{content_id}/child/attachment/{attachment}/download",
-                                    raw=True)
-            if check.file(f"attachment {attachment}", str(item.get("title", "")), str(item.get("comment") or ""),
-                          content):
+                                    f"/wiki/rest/api/content/{content_id}/child/attachment/{attachment}/download"
+                                    f"?version={number}", raw=True)
+            place, name = f"attachment {attachment}", str(item.get("title", ""))
+            if content is None:
+                key = f"large@{attachment}-{number}"
+                check.text(place + ", name", name)
+                if key in self.accepted:
+                    accepted.add(item.get("fileId"))
+                else:
+                    check.findings.append((f"file too large to read (key {key})", place))
+            elif check.file(place, name, str(item.get("comment") or ""), content):
                 accepted.add(item.get("fileId"))
         for place, one in media:
             if one not in accepted:
@@ -354,7 +386,14 @@ class Watch:
             first = 1
         else:
             return  # History from before the first run is not this job's.
-        for number in range(first, version):
+        if first >= version:
+            return
+        # Only the versions still listed: a deleted one can no longer be read, by anyone.
+        listed = self.api.paged(f"the versions of {content_id}", f"/wiki/api/v2/{collection}/{content_id}/versions",
+                                limit=50)
+        for number in sorted(int(one["number"]) for one in listed):
+            if not first <= number < version:
+                continue
             old = self.api.get(f"{content_id} version {number}", f"/wiki/api/v2/{collection}/{content_id}",
                                version=number, **{"body-format": "atlas_doc_format"})
             check = Check(self.rules, self.accepted)
@@ -365,43 +404,31 @@ class Watch:
                 self.state["replaced"][f"{content_id} {number}"] = [check.kinds(), time.time()]
 
     def other(self, kind, item):
-        """A folder is only its title. A whiteboard, database or embed holds text the API does not give."""
+        """A folder is only its title. A whiteboard, database or embed also holds text the API does not give."""
         content_id = digits(item["id"])
         version = int((item.get("version") or {}).get("number") or 1)
         title = str(item.get("title") or "")
         check = Check(self.rules, self.accepted)
         check.text("title", title)
-        if kind == "folder":
-            if check.findings:
-                # A folder has no viewing settings of its own to limit.
-                self.judge(content_id, version, check.kinds())
-            return
-        fingerprint = json.dumps([version, item.get("modified"), title])
-        known = self.state["items"].get(content_id)
-        unchanged = known and known["fingerprint"] == fingerprint
-        if unchanged and content_id in self.state["hidden"]:
-            if self.settings(kind + "s", content_id)["state"] != "VIEW_RESTRICTED":
-                # Someone read it and showed it again.
-                del self.state["hidden"][content_id]
-            else:
-                self.judge(content_id, version, known["kinds"])
-                self.hide(kind, content_id)
-            return
-        if unchanged:
-            return
-        # What was there before the first run was read by a person, and hiding it would tell nobody anything.
-        if not known and not self.state["started"] and not check.findings:
-            self.state["items"][content_id] = {"fingerprint": fingerprint, "version": version}
-            return
-        check.findings.append(("content the check cannot read", kind))
-        self.judge(content_id, version, check.kinds())
-        self.hide(kind, content_id)
-        self.state["items"][content_id] = {"fingerprint": fingerprint, "version": version, "kinds": check.kinds()}
+        if kind in UNREADABLE:
+            # One key for each version, so a review covers only what was read. A hash, as the title may be private.
+            seen = json.dumps([content_id, version, item.get("modified"), title])
+            key = "review@" + hashlib.sha256(seen.encode()).hexdigest()[:16]
+            if key not in self.accepted:
+                check.findings.append((f"content the check cannot read (key {key})", kind))
+        if check.findings and kind in UNHIDEABLE:
+            check.findings.append(("cannot be hidden, so it is still visible", kind))
+            self.judge(content_id, version, check.kinds())
+        elif check.findings:
+            self.judge(content_id, version, check.kinds())
+            self.hide(kind, content_id, version, check.kinds())
+        elif content_id in self.state["hidden"]:
+            self.restore(content_id)
 
     # --- a run ----------------------------------------------------------------------------------------------------
 
     def run(self, metrics_url):
-        self.failing = {}
+        self.failing, self.metrics_url = {}, metrics_url
         self.load_rules()
         self.me = self.api.get("the token's account", "/wiki/rest/api/user/current")["accountId"]
         items = self.listing()
@@ -419,18 +446,42 @@ class Watch:
                 # Only Unchecked carries text written here.
                 reason = error if isinstance(error, Unchecked) else type(error).__name__
                 self.error(f"{kind} {item.get('id') if str(item.get('id')).isdigit() else ''}: {reason}")
+        listed = {str(item.get("id")) for _, item in items}
+        self.unlisted(listed)
         if read_all:
             self.state["started"] = True
-            listed = {str(item.get("id")) for _, item in items}
-            for content_id in set(self.state["items"]) | set(self.state["hidden"]):
-                if content_id not in listed:
-                    self.state["items"].pop(content_id, None)
-                    self.state["hidden"].pop(content_id, None)
+            for content_id in set(self.state["items"]) - listed:
+                del self.state["items"][content_id]
         self._save()
-        self.report(metrics_url, read_all)
+        self.report(read_all)
         return 1 if self.failed else 0
 
-    def report(self, metrics_url, read_all):
+    def unlisted(self, listed):
+        """Hidden content the listing no longer holds. A restriction or a move can take it out of the job's sight as
+        well as a deletion, so its earlier settings are kept until someone confirms it is gone."""
+        for content_id, record in list(self.state["hidden"].items()):
+            if content_id in listed:
+                continue
+            if f"gone@{content_id}" in self.accepted:
+                del self.state["hidden"][content_id]
+                continue
+            self.failing[content_id] = (record["version"], record["kinds"])
+            self.error(f"{record['type']} {content_id} is hidden but no longer listed; its earlier settings are kept")
+
+    def send(self, series):
+        """Pushes (page, version, kinds) series with their values, and says whether that worked."""
+        lines = [f'{METRIC}{{page="{page}",version="{version}",kind="{escape(kinds)}"}} {value}'
+                 for (page, version, kinds), value in series]
+        request = urllib.request.Request(self.metrics_url.rstrip("/") + "/api/v1/import/prometheus",
+                                         data=("\n".join(lines) + "\n").encode(), method="POST")
+        try:
+            urllib.request.urlopen(request, timeout=30).close()
+        except OSError:
+            self.error("the findings could not be reported")
+            return False
+        return True
+
+    def report(self, read_all):
         """One series for each failing version: 1 while it fails, then one 0 so its alert resolves at once."""
         now = time.time()
         active = {(content_id, str(version), kinds) for content_id, (version, kinds) in self.failing.items()}
@@ -443,19 +494,9 @@ class Watch:
         if not read_all:
             # A page this run could not read may still fail, so its series stays up.
             active |= {one for one in before if one[0] not in self.state["items"] or one[0] in self.state["hidden"]}
-        lines = [f'{METRIC}{{page="{page}",version="{version}",kind="{escape(kinds)}"}} {value}'
-                 for value, series in ((1, active), (0, before - active))
-                 for page, version, kinds in sorted(series)]
-        if not lines:
-            return
-        request = urllib.request.Request(metrics_url.rstrip("/") + "/api/v1/import/prometheus",
-                                         data=("\n".join(lines) + "\n").encode(), method="POST")
-        try:
-            urllib.request.urlopen(request, timeout=30).close()
-        except OSError:
-            self.error("the findings could not be reported")
-            return
-        self.state["reported"] = sorted(active)
+        series = [(one, value) for value, group in ((1, active), (0, before - active)) for one in sorted(group)]
+        if series and self.send(series):
+            self.state["reported"] = sorted(active)
         self._save()
 
 

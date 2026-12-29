@@ -20,6 +20,8 @@ import tempfile
 import threading
 import unittest
 import urllib.parse
+import zipfile
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "packages/test-leftovers"))
@@ -61,6 +63,8 @@ class Site:
         self.words = [WORD]
         self.error = f"could not render {ADDRESS}"
         self.accepted = []
+        self.unlisted, self.deleted_versions, self.after = set(), set(), {}
+        self.ignores_writes = False
 
     def add(self, content_id, document, title="Running the backups", kind="page", settings=None):
         self.pages[content_id] = {"kind": kind, "versions": [(title, document)], "comments": [], "files": [],
@@ -68,6 +72,15 @@ class Site:
 
     def edit(self, content_id, document, title="Running the backups"):
         self.pages[content_id]["versions"].append((title, document))
+
+    def add_other(self, content_id, kind, title="Network", settings=None):
+        self.others[content_id] = {"kind": kind, "title": title, "version": 1, "modified": "2026-12-29T10:00:00Z",
+                                   "state": "OPEN", "grants": [], **copy.deepcopy(settings or {})}
+        return self.others[content_id]
+
+    def once_after(self, path, change):
+        """Runs `change` once, after the next answer to `path`: an edit that lands in the middle of a run."""
+        self.after[path] = change
 
     def can_view(self, content_id, user, groups=(GROUP,)):
         page = self.pages.get(content_id) or self.others[content_id]
@@ -112,19 +125,20 @@ class Site:
         if path == "/wiki/rest/api/search":
             results = [{"content": {"id": i, "type": o["kind"], "title": o["title"],
                                     "version": {"number": o["version"]}}, "lastModified": o["modified"]}
-                       for i, o in self.others.items()]
+                       for i, o in self.others.items() if i not in self.unlisted]
             return 200, {"results": results, "_links": {}}
         parts = path.split("/")
         if path.startswith("/wiki/api/v2/spaces/100/"):
             kind = {"pages": "page", "blogposts": "blogpost"}[parts[-1]]
-            ids = [i for i, p in self.pages.items() if p["kind"] == kind]
+            ids = [i for i, p in self.pages.items() if p["kind"] == kind and i not in self.unlisted]
             # One a page, so that following the next link is part of every run.
             start = int(query.get("cursor", 0))
             following = {"next": f"{path}?cursor={start + 1}"} if start + 1 < len(ids) else {}
             found = [{k: v for k, v in self.page_data(i).items() if k != "body"} for i in ids[start:start + 1]]
             return 200, {"results": found, "_links": following}
         if path.startswith("/wiki/rest/api/content/") and parts[-1] == "download":
-            content = next(f for f in self.pages[parts[5]]["files"] if f["id"] == parts[-2])["content"]
+            content = next(f for f in self.pages[parts[5]]["files"] if f["id"] == parts[-2]
+                           and f["version"]["number"] == int(query["version"]))["content"]
             return 200, content
         collection, content_id, rest = parts[4], parts[5], "/".join(parts[6:])
         if content_id in self.broken:
@@ -133,19 +147,32 @@ class Site:
             replies = [c for p in self.pages.values() for c in p["comments"] if c["parent"] == content_id]
             return 200, {"results": [self.comment(c) for c in replies], "_links": {}}
         item = self.pages.get(content_id) or self.others[content_id]
+        if collection == "embeds":
+            return 404, {}
+        # Confluence refuses a write that takes away the caller's own edit access unless told that it may.
+        may_lock_out = query.get("allow-self-lockout") == "true"
+        edits = lambda grants: any(g["operation"] == "update" and g["id"] == ME for g in grants)
         if rest == "":
-            return 200, self.page_data(content_id, int(query["version"]) if "version" in query else None)
+            number = int(query["version"]) if "version" in query else None
+            if (content_id, number) in self.deleted_versions:
+                return 404, {}
+            return 200, self.page_data(content_id, number)
+        if rest == "versions":
+            numbers = range(len(item["versions"]), 0, -1)
+            return 200, {"results": [{"number": n} for n in numbers if (content_id, n) not in self.deleted_versions],
+                         "_links": {}}
         if rest in ("footer-comments", "inline-comments"):
             found = [c for c in item["comments"] if c["surface"] == rest and c["parent"] is None]
             return 200, {"results": [self.comment(c) for c in found], "_links": {}}
         if rest == "attachments":
             return 200, {"results": [{k: v for k, v in f.items() if k != "content"} for f in item["files"]],
                          "_links": {}}
+        if self.ignores_writes and method != "GET":
+            return 200, {}
         if rest == "restriction-state":
             if method == "GET":
                 return 200, {"state": item["state"]}
-            if data["state"] == "VIEW_RESTRICTED" and not any(
-                    g["operation"] == "update" and g["id"] == ME for g in item["grants"]):
+            if data["state"] != "OPEN" and not edits(item["grants"]) and not may_lock_out:
                 return 400, {"errors": [{"code": "SELF_LOCKOUT"}]}
             item["state"] = data["state"]
             return 200, {"state": item["state"]}
@@ -155,12 +182,12 @@ class Site:
                                           "principal": {"principalType": g["type"], "principalId": g["id"]}}
                                          for g in item["grants"]], "_links": {}}
             if method == "DELETE":
-                assert not query, query
+                assert set(query) <= {"allow-self-lockout"}, query
                 grants = []
             else:
                 grants = [{"operation": one["operation"], "type": p["principalType"], "id": p["principalId"]}
                           for one in data["permissions"] for p in one["principals"]]
-            if item["state"] == "VIEW_RESTRICTED" and not any(g["id"] == ME for g in grants):
+            if item["state"] != "OPEN" and not edits(grants) and not may_lock_out:
                 return 400, {"errors": [{"code": "SELF_LOCKOUT"}]}
             item["grants"] = grants
             return (204, None) if method == "DELETE" else (200, {"results": [], "_links": {}})
@@ -199,6 +226,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.reply(status, answer)
+        if url.path in site.after:
+            site.after.pop(url.path)()
 
     def reply(self, status, answer):
         content = b"" if answer is None else answer if isinstance(answer, bytes) else json.dumps(answer).encode()
@@ -385,23 +414,143 @@ class Watching(Case):
         self.run_job()
         self.assertEqual(self.site.settings("1"), ("OPEN", []))
 
-    def test_a_changed_whiteboard_stays_hidden_until_someone_shows_it(self):
-        board = {"kind": "whiteboard", "title": "Network", "version": 1, "modified": "2026-12-29T10:00:00Z",
-                 "state": "OPEN", "grants": []}
-        self.site.others["5"] = board
-        self.run_job()
-        self.assertTrue(self.site.can_view("5", FRIEND))
+    def review_key(self, content_id):
+        found = [series for series in self.site.failing() if f'page="{content_id}"' in series]
+        self.assertEqual(len(found), 1, self.site.failing())
+        return found[0].split("(key ")[1].split(")")[0]
 
-        board["modified"] = "2026-12-29T11:00:00Z"
-        self.run_job()
+    def test_each_version_of_a_whiteboard_stays_hidden_until_that_version_is_reviewed(self):
+        earlier = {"state": "VIEW_RESTRICTED", "grants": [{"operation": "update", "type": "user", "id": ME},
+                                                          {"operation": "read", "type": "group", "id": GROUP}]}
+        board = self.site.add_other("5", "whiteboard", settings=earlier)
+        before = self.site.settings("5")
         self.run_job()
         self.assertFalse(self.site.can_view("5", FRIEND))
-        self.assertEqual(self.site.failing(), [key("5", 1, "content the check cannot read in whiteboard")])
+        first = self.review_key("5")
 
         board.update(state="OPEN", grants=[])
         self.run_job()
-        self.assertTrue(self.site.can_view("5", FRIEND))
+        self.assertFalse(self.site.can_view("5", FRIEND), "showing it by hand is not a review")
+
+        self.site.accepted = [first]
+        self.run_job()
+        self.run_job()
+        self.assertEqual(self.site.settings("5"), before)
         self.assertEqual(self.site.failing(), [])
+
+        board.update(version=2, modified="2026-12-29T11:00:00Z")
+        self.run_job()
+        self.assertFalse(self.site.can_view("5", FRIEND))
+        self.assertNotEqual(self.review_key("5"), first)
+
+    def test_a_folder_with_a_failing_title_is_hidden_and_an_embed_is_reported_as_still_visible(self):
+        folder = self.site.add_other("5", "folder", title=f"{WORD} things")
+        self.site.add_other("6", "embed", title=f"{WORD} link")
+        self.run_job()
+        self.assertFalse(self.site.can_view("5", FRIEND))
+        self.assertTrue(self.site.can_view("6", FRIEND))
+        embed = [series for series in self.site.failing() if 'page="6"' in series]
+        self.assertIn("cannot be hidden, so it is still visible", embed[0])
+
+        folder["title"] = "Things"
+        self.run_job()
+        self.assertEqual(self.site.settings("5"), ("OPEN", []))
+
+    def test_a_restore_that_does_not_take_keeps_the_earlier_settings_for_the_next_run(self):
+        self.site.add("1", doc(paragraph(ADDRESS)),
+                      settings={"grants": [{"operation": "read", "type": "group", "id": GROUP}]})
+        before = self.site.settings("1")
+        self.run_job()
+        self.site.edit("1", doc(paragraph("Backups.")))
+        self.site.ignores_writes = True
+        self.run_job(status=1)
+        self.assertIn("did not come back", self.output)
+        self.site.ignores_writes = False
+        self.run_job()
+        self.assertEqual(self.site.settings("1"), before)
+
+    def test_hidden_content_that_leaves_the_listing_keeps_its_earlier_settings(self):
+        earlier = {"grants": [{"operation": "read", "type": "group", "id": GROUP}]}
+        self.site.add("1", doc(paragraph(ADDRESS)), settings=earlier)
+        before = self.site.settings("1")
+        self.run_job()
+        self.site.unlisted = {"1"}
+        self.run_job(status=1)
+        self.assertIn("page 1 is hidden but no longer listed", self.output)
+        self.assertEqual(len(self.site.failing()), 1)
+
+        self.site.unlisted = set()
+        self.site.edit("1", doc(paragraph("Backups.")))
+        self.run_job()
+        self.assertEqual(self.site.settings("1"), before)
+
+    def test_confirmed_removed_content_is_forgotten(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        del self.site.pages["1"]
+        self.run_job(status=1)
+        self.site.accepted = ["gone@1"]
+        self.run_job()
+        self.assertEqual(self.site.failing(), [])
+
+    def test_a_version_published_while_the_run_reads_does_not_hide_the_one_before_it(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.run_job()
+        self.site.edit("1", doc(paragraph(ADDRESS)))
+        self.site.once_after("/wiki/api/v2/spaces/100/pages", lambda: self.site.edit("1", doc(paragraph("Backups."))))
+        self.run_job()
+        self.assertEqual(self.site.failing(), [key("1", 2, "internal address in body")])
+
+    def test_an_edit_that_lands_while_a_fixed_page_is_read_keeps_it_hidden(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        self.site.edit("1", doc(paragraph("Backups.")))
+        self.site.once_after("/wiki/api/v2/pages/1", lambda: self.site.edit("1", doc(paragraph(ADDRESS))))
+        self.run_job()
+        self.assertFalse(self.site.can_view("1", FRIEND))
+
+    def test_a_deleted_version_does_not_stop_the_later_ones_or_the_restore(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        for text in ("Draft.", f"Ask {WORD}.", "Backups."):
+            self.site.edit("1", doc(paragraph(text)))
+        self.site.deleted_versions = {("1", 2)}
+        self.run_job()
+        self.assertTrue(self.site.can_view("1", FRIEND))
+        self.assertEqual(self.site.failing(), [key("1", 3, "private word in body")])
+
+    def test_a_finding_is_sent_before_the_next_page_is_read(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.site.add("2", doc(paragraph("Backups.")))
+        self.run_job()
+        order = [role if role == "metrics" else path for _, path, role, _ in self.site.requests]
+        self.assertLess(order.index("metrics"), order.index("/wiki/api/v2/pages/2"))
+
+    def test_a_file_too_large_to_read_is_reported_and_the_other_pages_are_still_checked(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.add("2", doc(paragraph(ADDRESS)))
+        self.site.pages["1"]["files"] = [{"id": "att5", "title": "video.mov", "fileId": "f-5", "version": {"number": 1},
+                                          "content": b"0" * 2000}]
+        with mock.patch.object(docs_watch, "MAX_FILE_BYTES", 1000):
+            self.run_job()
+            self.assertFalse(self.site.can_view("2", FRIEND))
+            self.assertEqual(self.review_key("1"), "large@att5-1")
+            self.site.accepted = ["large@att5-1"]
+            self.run_job()
+        self.assertTrue(self.site.can_view("1", FRIEND))
+
+    def test_an_office_file_that_unpacks_too_large_is_not_unpacked(self):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml", f"<w:t>{ADDRESS}</w:t>" + " " * 5000)
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.pages["1"]["files"] = [{"id": "att5", "title": "a.docx", "fileId": "f-5", "version": {"number": 1},
+                                          "content": packed.getvalue()}]
+        with mock.patch.object(docs_watch.docs_rules, "MAX_UNPACKED_BYTES", 1000):
+            self.run_job()
+        self.assertFalse(self.site.can_view("1", FRIEND))
+        self.assertTrue(self.site.failing()[0].count("file not accepted"), self.site.failing())
+        self.assertNotIn("internal address", self.site.failing()[0])
 
     def test_a_page_that_cannot_be_read_fails_the_run_and_the_others_are_still_checked(self):
         self.site.add("1", doc(paragraph("Backups.")))
@@ -443,6 +592,9 @@ class NoFoundValue(Case):
         comment = {"id": "7", "parent": None, "surface": "footer-comments", "document": text}
         inline = {"id": "7", "parent": None, "surface": "inline-comments", "document": around}
         attachment = {"id": "att5", "title": "notes.txt", "fileId": "f-5", "version": {"number": 1}, "content": b"ok"}
+        if place.endswith(" title") and place != "title":
+            self.site.add_other("1", place.split()[0], title=value)
+            return
         page = {"title": around, "body": text, "link": link}.get(place, around)
         self.site.add("1", page, title=value if place == "title" else "Running the backups")
         stored = self.site.pages["1"]
@@ -466,7 +618,8 @@ class NoFoundValue(Case):
 
     def test_wherever_the_value_is(self):
         places = ("title", "body", "link", "comment", "reply", "selected text", "attachment name",
-                  "attachment content", "body that cannot be parsed", "refused read", "replaced version")
+                  "attachment content", "body that cannot be parsed", "refused read", "replaced version",
+                  "folder title", "whiteboard title", "database title", "embed title")
         generator = random.Random(self.SEED)
         for number in range(self.CASES):
             place, value = generator.choice(places), generator.choice((ADDRESS, WORD))
@@ -501,6 +654,8 @@ class ViewingSettings(Case):
         {"state": "VIEW_RESTRICTED", "grants": [{"operation": "update", "type": "user", "id": ME},
                                                 {"operation": "read", "type": "user", "id": FRIEND}]},
         {"state": "VIEW_RESTRICTED", "grants": [{"operation": "update", "type": "user", "id": ME},
+                                                {"operation": "update", "type": "user", "id": OWNER}]},
+        {"state": "VIEW_RESTRICTED", "grants": [{"operation": "read", "type": "user", "id": ME},
                                                 {"operation": "update", "type": "user", "id": OWNER}]},
     ]
     # Hiding and restoring each write twice. None is a run that is not killed.
@@ -574,7 +729,7 @@ class ViewingSettings(Case):
                 self.run_job()
                 self.assert_rules(False, earlier)
             self.doCleanups()
-        self.assertEqual(count, 500)
+        self.assertEqual(count, 600)
 
 
 if __name__ == "__main__":

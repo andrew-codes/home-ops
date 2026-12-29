@@ -1,30 +1,42 @@
 # Docs watch
 
-The CronJob `docs-watch` runs the [docs check](../../../scripts/bin/docs-check.py) on every edit published to the Home Ops Confluence space, by hand or by an agent, every 15 minutes. Flux deploys it from this folder.
+The CronJob `docs-watch` runs the [docs check](../../../scripts/bin/docs-check.py) on every edit published to the Home Ops Confluence space, by hand or by an agent, within 15 minutes of publishing. Flux deploys it from this folder.
 
 ## What a run does
 
 - Reads the title, body, comments and attachments of every page and blog post that changed since it last passed. A change to the patterns, the private word list or the accepted files reads everything again.
-- Reads the versions that were published and replaced between two runs. Such a version is alerted for an hour, and the page is left as it is.
-- Checks the titles of folders, whiteboards, databases and embeds. The API gives no text of the last three, so a changed one is hidden until someone reads it.
-- Sends one `docs_check_failing` series for each failing version to VictoriaMetrics.
+- Reads the versions that were published and replaced between two runs, among those Confluence still lists. Such a version is alerted for an hour, and the page is left as it is.
+- Checks the titles of folders, whiteboards, databases and embeds. The API gives no text of the last three, so each version of one fails until someone has read it.
+- Sends a `docs_check_failing` series for each failing version to VictoriaMetrics as soon as it is found.
 
-It prints, stores and sends only IDs, version numbers, kinds and places, never page text.
+It prints, stores and sends only IDs, version numbers, kinds, places and keys, never page text.
 
-## A page fails
+It runs every 5 minutes, so that an edit reaches a phone within 15: up to 5 minutes waiting for a run and 5 for Alertmanager to group the push leave 5 for the run and the rule.
 
-The job saves the page's viewing settings, then limits viewing and editing to the owner and the job's own account. When the page passes, it gets the saved settings back, so a change made to them while it was hidden is undone.
+## Something fails
 
-1. Read the alert, which names the page ID, version and kind.
+The job saves the viewing settings, then limits viewing and editing to the owner and the job's own account. When the content passes, it gets the saved settings back, so a change made to them while it was hidden is undone. Showing it by hand does not pass it: the next run hides it again.
+
+1. Read the alert, which names the content's ID, version and kind.
 2. Run `scripts/bin/docs-check.py` on the page to see each place, then fix it.
 3. The next run restores the page and resolves the alert.
 4. The failed version is still in the page's history. Ask the owner before you delete it.
 
-A whiteboard, database or embed: read it, then give it its viewing settings back by hand. It is hidden again the next time it changes.
+**A whiteboard or database.** Read it. If it holds nothing sensitive, add the key from the alert, such as `review@0123456789abcdef`, as a line in the code block of the private page of accepted files. The key covers that version only.
+
+**An embed.** Confluence has no viewing settings for one, so it stays visible and the alert says so. Remove it, or read it and add its key the same way.
+
+**An attachment too large to read** (over 32 MiB, or an office file that unpacks to more). Open it, then accept its key the same way.
+
+**Hidden content that is no longer listed.** A parent's restriction, a move or a deletion can take it out of the job's sight. The job keeps its saved settings and the run fails. Give the job sight of it again, or, once you know it is deleted for good, add `gone@<ID>` to the same code block.
 
 ## The run fails
 
-The alerts are in [Home Ops docs check](../../base/alerting/README.md#home-ops-docs-check). The log names what could not be read. A run that cannot read the word list changes nothing.
+The alerts are in [Home Ops docs check](../../base/alerting/README.md#home-ops-docs-check). The log of the `docs-watch-*` pods, which `gcx` reads from VictoriaLogs, names what could not be read or changed. A run that cannot read the word list changes nothing.
+
+## The job's account
+
+A service account that can open only the space it watches and the private space with the word list. It needs to view both, and to administer the watched space: without that it cannot change the viewing settings of a page whose editing is limited to others. It cannot see a page whose viewing is limited to others, so it does not check one.
 
 ## Configuration
 
@@ -40,7 +52,7 @@ The token is a scoped one. It expires within a year, and `DocsWatchRunFailed` fi
 
 ## State
 
-The volume `docs-watch-state` keeps what passed and the earlier viewing settings of each hidden page. If it is lost, the next run reads everything again, but it cannot give a hidden page its earlier settings back: set them by hand.
+The volume `docs-watch-state` keeps what passed and the earlier viewing settings of everything hidden. If it is lost, the next run reads everything again, but it cannot give a hidden page its earlier settings back: set them by hand.
 
 ## Tests
 

@@ -67,6 +67,11 @@ export const ENVIRONMENT_SECRETS: Record<string, string> = {
   "docs-watch/owner-account-id": "DOCS_WATCH_OWNER_ACCOUNT_ID",
 }
 
+const firstFieldOf = (secret: string) =>
+  Object.keys(ENVIRONMENT_SECRETS).find(
+    (field) => field.split("/")[0] === secret,
+  )
+
 // Thrown when a 1Password value cannot be sealed. The message names the field
 // and never the value, because most values are secrets.
 export class SecretValueError extends Error {}
@@ -385,27 +390,39 @@ export async function secretsSealGenerator(
       continue
     }
     const variable = ENVIRONMENT_SECRETS[name]
+    // A Secret sealed with only some of its keys would replace the whole one in
+    // the cluster, so one unset variable leaves all of it.
+    const unset = Object.entries(ENVIRONMENT_SECRETS)
+      .filter(
+        ([field, one]) =>
+          field.split("/")[0] === k8sSecretName && !env[one]?.trim(),
+      )
+      .map(([, one]) => one)
     let value: string
     if (variable === undefined) {
       value = await sealedOnePasswordConfiguration.get(
         name as Parameters<typeof sealedOnePasswordConfiguration.get>[0],
       )
     } else {
-      value = env[variable]?.trim() ?? ""
-      if (!value) {
+      if (unset.length > 0) {
         if (onlySecret !== undefined) {
           throw new SecretValueError(
-            `Sealing ${k8sSecretName} needs the environment variable ${variable}. No file changed.`,
+            `Sealing ${k8sSecretName} needs the environment variable ${unset.join(" and ")}. No file changed.`,
           )
         }
-        if (
-          tree.exists(path.join(secretsDir, `${k8sSecretName}-sealed.yaml`))
-        ) {
-          unchanged.push(k8sSecretName)
+        if (name === firstFieldOf(k8sSecretName)) {
+          if (
+            tree.exists(path.join(secretsDir, `${k8sSecretName}-sealed.yaml`))
+          ) {
+            unchanged.push(k8sSecretName)
+          }
+          console.info(
+            `Left ${k8sSecretName} as it is: ${unset.join(" and ")} is not set.`,
+          )
         }
-        console.info(`Left ${k8sSecretName} as it is: ${variable} is not set.`)
         continue
       }
+      value = env[variable]!.trim()
     }
 
     secrets = merge({}, secrets, {

@@ -6,7 +6,10 @@ metadata:
   name: docs-watch
   namespace: default
 spec:
-  schedule: "*/15 * * * *"
+  # An edit has to reach a phone within 15 minutes. Up to 5 go on waiting for a
+  # run and up to 5 on Alertmanager grouping the push (group_interval), which
+  # leaves 5 for the run and the rule.
+  schedule: "*/5 * * * *"
   # Two runs would share the state file and undo each other's viewing settings.
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 600

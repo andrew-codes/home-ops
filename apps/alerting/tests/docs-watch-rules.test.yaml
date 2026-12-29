@@ -19,28 +19,26 @@ tests:
           - exp_labels:
               {
                 severity: warning,
-                incident: "true",
                 page: "123456",
                 version: "7",
                 kind: "internal address in body",
               }
             exp_annotations:
               summary: "Home Ops docs page 123456 version 7 failed the docs check"
-              description: "Page 123456, version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and gives its viewing settings back. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+              description: "Page 123456, version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
       - eval_time: 29m
         alertname: DocsPageFailing
         exp_alerts:
           - exp_labels:
               {
                 severity: warning,
-                incident: "true",
                 page: "123456",
                 version: "7",
                 kind: "internal address in body",
               }
             exp_annotations:
               summary: "Home Ops docs page 123456 version 7 failed the docs check"
-              description: "Page 123456, version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and gives its viewing settings back. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+              description: "Page 123456, version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
       - { eval_time: 31m, alertname: DocsPageFailing, exp_alerts: [] }
 
   - name: a page stays alerted across runs that do not finish
@@ -55,22 +53,21 @@ tests:
           - exp_labels:
               {
                 severity: warning,
-                incident: "true",
                 page: "123456",
                 version: "7",
                 kind: "internal address in body",
               }
             exp_annotations:
               summary: "Home Ops docs page 123456 version 7 failed the docs check"
-              description: "Page 123456, version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and gives its viewing settings back. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+              description: "Page 123456, version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
 
   - name: runs that succeed, one of them after 9 minutes, fire nothing
     interval: 1m
     input_series:
       - series: 'kube_cronjob_status_last_schedule_time{namespace="default",cronjob="docs-watch"}'
-        values: "946684800x14 946685700x14 946686600x14 946687500x14 946688400x14 946689300x14 946690200x14 946691100x14"
+        values: "946684800x4 946685100x4 946685400x4 946685700x4 946686000x4 946686300x4 946686600x4 946686900x4 946687200x4 946687500x4 946687800x4 946688100x4 946688400x4 946688700x4 946689000x4 946689300x4 946689600x4 946689900x4 946690200x4 946690500x4 946690800x4 946691100x4 946691400x4 946691700x4"
       - series: 'kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"}'
-        values: "946684800 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946686240 946686240 946686240 946686240 946686240 946686240 946686240 946686660 946686660 946686660 946686660 946686660 946686660 946686660 946686660 946686660 946686660 946686660 946686660 946686660 946686660 946686660 946687560 946687560 946687560 946687560 946687560 946687560 946687560 946687560 946687560 946687560 946687560 946687560 946687560 946687560 946687560 946688460 946688460 946688460 946688460 946688460 946688460 946688460 946688460 946688460 946688460 946688460 946688460 946688460 946688460 946688460 946689360 946689360 946689360 946689360 946689360 946689360 946689360 946689360 946689360 946689360 946689360 946689360 946689360 946689360 946689360 946690260 946690260 946690260 946690260 946690260 946690260 946690260 946690260 946690260 946690260 946690260 946690260 946690260 946690260 946690260 946691160 946691160 946691160 946691160 946691160 946691160 946691160 946691160 946691160 946691160 946691160 946691160 946691160 946691160"
+        values: "946684800 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946685640 946685640 946685760 946685760 946685760 946685760 946685760 946686060 946686060 946686060 946686060 946686060 946686360 946686360 946686360 946686360 946686360 946686660 946686660 946686660 946686660 946686660 946686960 946686960 946686960 946686960 946686960 946687260 946687260 946687260 946687260 946687260 946687560 946687560 946687560 946687560 946687560 946687860 946687860 946687860 946687860 946687860 946688160 946688160 946688160 946688160 946688160 946688460 946688460 946688460 946688460 946688460 946688760 946688760 946688760 946688760 946688760 946689060 946689060 946689060 946689060 946689060 946689360 946689360 946689360 946689360 946689360 946689660 946689660 946689660 946689660 946689660 946689960 946689960 946689960 946689960 946689960 946690260 946690260 946690260 946690260 946690260 946690560 946690560 946690560 946690560 946690560 946690860 946690860 946690860 946690860 946690860 946691160 946691160 946691160 946691160 946691160 946691460 946691460 946691460 946691460 946691460 946691760 946691760 946691760 946691760"
     alert_rule_test:
       - { eval_time: 23m, alertname: DocsWatchRunFailed, exp_alerts: [] }
       - { eval_time: 23m, alertname: DocsWatchStale, exp_alerts: [] }
@@ -86,19 +83,19 @@ tests:
     interval: 1m
     input_series:
       - series: 'kube_cronjob_status_last_schedule_time{namespace="default",cronjob="docs-watch"}'
-        values: "946684800x14 946685700x14 946686600x14 946687500x14 946688400x14 946689300x14 946690200x14 946691100x14"
+        values: "946684800x4 946685100x4 946685400x4 946685700x4 946686000x4 946686300x4 946686600x4 946686900x4 946687200x4 946687500x4 946687800x4 946688100x4 946688400x4 946688700x4 946689000x4 946689300x4 946689600x4 946689900x4 946690200x4 946690500x4 946690800x4 946691100x4 946691400x4 946691700x4"
       - series: 'kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"}'
         values: "946684800x119"
     alert_rule_test:
-      - { eval_time: 25m, alertname: DocsWatchRunFailed, exp_alerts: [] }
-      - eval_time: 26m
+      - { eval_time: 15m, alertname: DocsWatchRunFailed, exp_alerts: [] }
+      - eval_time: 16m
         alertname: DocsWatchRunFailed
         exp_alerts:
           - exp_labels:
               { severity: warning, namespace: default, cronjob: docs-watch }
             exp_annotations:
               summary: "The Home Ops docs check run failed"
-              description: "The last scheduled run of the CronJob docs-watch did not succeed: it failed, could not read the space or the private word list, could not change a page's viewing settings, or is stuck. Read its log (`kubectl logs -n default -l app=docs-watch`); an expired token shows as status 401."
+              description: "The last scheduled run of the CronJob docs-watch did not succeed: it failed, could not read the space or the private word list, could not change a page's viewing settings, or is stuck. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."
       - { eval_time: 1h, alertname: DocsWatchStale, exp_alerts: [] }
       - eval_time: 1h5m
         alertname: DocsWatchStale
@@ -107,7 +104,7 @@ tests:
               { severity: warning, namespace: default, cronjob: docs-watch }
             exp_annotations:
               summary: "No successful Home Ops docs check in an hour"
-              description: "The last successful run of the CronJob docs-watch finished 1h 5m 0s ago, so edits since then are unchecked. Check that it is not suspended (`kubectl get cronjob docs-watch -n default`) and read the logs of its Jobs' pods."
+              description: "The last successful run of the CronJob docs-watch finished 1h 5m 0s ago, so edits since then are unchecked. Check that the CronJob is not suspended, and read the log of its pods in VictoriaLogs with gcx."
 
   - name: no success ever reported alerts after an hour
     interval: 5m
@@ -123,4 +120,20 @@ tests:
               { severity: warning, namespace: default, cronjob: docs-watch }
             exp_annotations:
               summary: "The Home Ops docs check has never succeeded, or its CronJob is gone"
-              description: "For an hour kube-state-metrics has reported no successful run of the CronJob docs-watch. Check that the Flux Kustomization docs-watch is ready and read the logs of its Jobs' pods."
+              description: "For an hour kube-state-metrics has reported no successful run of the CronJob docs-watch. Check that the Flux Kustomization docs-watch is ready and read the log of its pods in VictoriaLogs with gcx."
+
+  - name: a first run that fails alerts 11 minutes after it was scheduled, long before an hour passes
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_schedule_time{namespace="default",cronjob="docs-watch"}'
+        values: "946684800x4 946685100x4 946685400x4 946685700x4 946686000x4 946686300x4 946686600x4 946686900x4 946687200x4 946687500x4 946687800x4 946688100x4 946688400x4 946688700x4 946689000x4 946689300x4 946689600x4 946689900x4 946690200x4 946690500x4 946690800x4 946691100x4 946691400x4 946691700x4"
+    alert_rule_test:
+      - { eval_time: 10m, alertname: DocsWatchRunFailed, exp_alerts: [] }
+      - eval_time: 11m
+        alertname: DocsWatchRunFailed
+        exp_alerts:
+          - exp_labels:
+              { severity: warning, namespace: default, cronjob: docs-watch }
+            exp_annotations:
+              summary: "The Home Ops docs check run failed"
+              description: "The last scheduled run of the CronJob docs-watch did not succeed: it failed, could not read the space or the private word list, could not change a page's viewing settings, or is stuck. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."

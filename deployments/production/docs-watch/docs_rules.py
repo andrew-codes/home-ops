@@ -381,13 +381,20 @@ def code_lines(source):
     return [line for block in blocks for line in html.unescape(re.sub(r"<[^>]*>", "", block)).splitlines()]
 
 
+MAX_UNPACKED_BYTES = 32 * 1024 * 1024
+
+
 def file_texts(content):
     """The text inside a file, as far as it can be read without opening it: a text file, or a zipped office file."""
     if content.startswith(b"PK"):
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as archive:
-                for name in archive.namelist():
-                    if name.endswith((".xml", ".rels", ".txt")):
+                members = [one for one in archive.infolist() if one.filename.endswith((".xml", ".rels", ".txt"))]
+                # A small file can unpack to far more than the job has memory for. It stays unread, so it fails until
+                # someone opens it and accepts it.
+                if sum(one.file_size for one in members) > MAX_UNPACKED_BYTES:
+                    return
+                for name in (one.filename for one in members):
                         xml = archive.read(name).decode("utf-8", "replace")
                         # A word processor splits one word over several runs, so tags go without a space.
                         yield html.unescape(re.sub(r"<[^>]*>", "", re.sub(r"</(?:\w+:)?(?:p|row|si)>", "\n", xml)))

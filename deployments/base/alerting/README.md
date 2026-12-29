@@ -402,12 +402,12 @@ The `docs-watch` VMRule (`deployments/production/alerting/docs-watch-vmrules.yam
 | Alert                | Fires when                                                                        |
 | -------------------- | --------------------------------------------------------------------------------- |
 | `DocsPageFailing`    | the job reported a page version that fails the check, in the last hour            |
-| `DocsWatchRunFailed` | the last scheduled run has not succeeded 11 minutes after it was scheduled        |
+| `DocsWatchRunFailed` | runs have not succeeded for 11 minutes, the first run included                    |
 | `DocsWatchStale`     | the last successful run finished over an hour ago                                 |
 | `DocsWatchMissing`   | no successful run has been reported for an hour, so it never ran or it is deleted |
 
 - **The finding.** The job pushes `docs_check_failing` with the labels `page`, `version` and `kind`: 1 while the version fails, then one 0, which resolves the alert. No label or annotation holds page text.
-- **Incidents.** `DocsPageFailing` carries `incident: "true"`, so it also opens a Jira work item (see [Incidents in Jira](#incidents-in-jira)). The work item stays after the page is fixed, because the failed version is still in the page's history.
+- **The push only.** `DocsPageFailing` carries no `incident` label, so it opens no Jira work item: nothing about the page is written anywhere else.
 - **Unit tests.** `apps/alerting/tests/docs-watch-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
 
 ## PS5 bridge PlayStation sign-in
