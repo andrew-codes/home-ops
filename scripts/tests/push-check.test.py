@@ -452,6 +452,18 @@ class Installing(Repository):
         self.assertEqual(self.install(CI="true").returncode, 0)
         self.assertFalse(hook.exists())
 
+    def test_a_push_that_is_reading_the_hook_keeps_all_of_it_while_it_is_installed_again(self):
+        # The ask: refuse a push that holds a private word. Git passes an empty hook, so a hook rewritten in place
+        # would let a push that lands during an install through unchecked.
+        hook = self.clone / ".git/hooks/pre-push"
+        older = hook.read_text() + "# an older version\n"
+        hook.write_text(older)
+        with hook.open() as running:
+            self.assertEqual(self.install().returncode, 0)
+            self.assertEqual(running.read(), older)
+        self.assertNotIn("an older version", hook.read_text())
+        self.assertTrue(os.access(hook, os.X_OK))
+
 
 class EveryPlace(Repository):
     """Bounded check: a listed word that today's files lack is refused and never printed, in each of the eight places

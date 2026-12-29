@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   writeFileSync,
 } from "node:fs"
 import { dirname, join, resolve } from "node:path"
@@ -73,8 +74,12 @@ function install() {
         "`node scripts/bin/install-push-check.mjs`.",
     )
   mkdirSync(dirname(hook), { recursive: true })
-  writeFileSync(hook, HOOK)
-  chmodSync(hook, 0o755)
+  // Replaced whole, never rewritten: git passes an empty hook, so a push landing mid-write would go unchecked. The
+  // worktrees of a clone share this file, and any of them may be pushing.
+  const next = `${hook}.${process.pid}`
+  writeFileSync(next, HOOK)
+  chmodSync(next, 0o755)
+  renameSync(next, hook)
 }
 
 // A CI job has no sign-in for the private word list, so the hook there would refuse every push a job makes.
