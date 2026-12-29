@@ -21,6 +21,7 @@ const configurationApi = {
 // Intent: the captain's deploy step starts with a check that changes nothing.
 describe("license-backup script", () => {
   it.each([
+    [undefined, false],
     [{}, false],
     [{ mode: "check" }, false],
     [{ mode: "apply" }, true],
@@ -44,4 +45,14 @@ describe("license-backup script", () => {
       ])
     },
   )
+
+  it("refuses a mistyped mode before it runs the playbook", async () => {
+    jest.mocked(runPlaybook).mockClear()
+
+    await expect(
+      run(configurationApi, undefined, { mode: "aply" }),
+    ).rejects.toThrow('Unknown mode "aply"; use "check" or "apply".')
+
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
 })
