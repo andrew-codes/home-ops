@@ -225,7 +225,7 @@ those machines' provision or deploy targets prerequisites. The steps below are s
    `OP_VAULT=home-ops yarn nx run resource-windows-ci:verify`. Send no jobs until both checks pass.
 
 `provision` reads the fields `windows-ci/product-key`, `pve-node-2/hostname`, `pve-node-2/host`,
-`pve-next/host`, `pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`. `deploy-reset`
+`pve-node-2/ssh-host-key`, `pve-next/host`, `pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`. `deploy-reset`
 also reads `k8s/ip` and the three `arc-github-app` fields, and the `probe` job reads `k8s/ip`. The install
 needs the Windows 11 and virtio-win ISOs on `nas-iso`, as
 [`windows-dev`](../windows-dev/README.md#the-unattended-install) does.

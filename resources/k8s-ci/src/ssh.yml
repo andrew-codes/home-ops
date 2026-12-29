@@ -1,19 +1,18 @@
 ---
 # Every login of this project checks the host key, whatever the caller's environment and
 # ansible.cfg say: these runs act as root and carry the cluster's admin key. runPlaybook starts a
-# play it was given no saved host key for only when this is true.
+# play it was given no saved host key for only when this is true. A play on the Proxmox node is
+# given that node's saved key, and runPlaybook's own options then come before all of these.
 ansible_host_key_checking: true
 # A connection is reused only inside the run that made it: scripts/ssh-session.ts gives
 # each run its own control directory, so a connection another run left open is never
 # reused. The run's master is made under the host key check below. Without a run's folder, multiplexing is off.
-# ServerAlive ends a master whose path has stopped answering, so a run fails within about a minute.
-ansible_ssh_args: -C -o ControlMaster=auto -o ControlPersist=60s -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o "ControlPath={{ ssh_control_path | default('none') }}"
+ansible_ssh_args: -C -o ControlMaster=auto -o ControlPersist=60s -o "ControlPath={{ ssh_control_path | default('none') }}"
 # Pipelining sends most module code over the connection rather than copying it to the host, so
 # fewer secrets reach its disk. Copy and template tasks still write files, and no_log still hides values.
 ansible_pipelining: true
 # A job on the reviewed list (scripts/bin/home-ops-jobs.json) names its own known_hosts and the
-# public key to sign in with: the node's, or the Windows guest's for a PowerShell connection. Its
-# known_hosts is then the only one: ssh would also take a key from the computer's global files.
+# public key to sign in with: the node's, or the Windows guest's for a PowerShell connection.
 job_identity: >-
   {{ lookup('env', 'HOME_OPS_GUEST_IDENTITY' if ansible_shell_type | default('sh') == 'powershell'
      else 'HOME_OPS_IDENTITY') }}
@@ -23,11 +22,17 @@ job_identity: >-
 # whatever the caller's own SSH settings say.
 # The path is quoted twice, for Ansible, which splits these options at blanks, and for ssh,
 # which reads an unquoted path with a blank as two files and trusts the first.
+# That file alone vouches for a key, and only under the machine's own address: not another file or
+# name that this computer's ssh settings give, no command of theirs, and no DNS record. The server
+# adds none of its other keys to it either.
+# ServerAlive ends a master whose path has stopped answering, so a run fails within about a minute.
 ansible_ssh_common_args: >-
   -o StrictHostKeyChecking=yes -o {{ ('UserKnownHostsFile="' ~ known_hosts_file ~ '"') | quote }}
   -o HostKeyAlgorithms=ssh-ed25519
   -o ForwardAgent=no
-  {{ '-o GlobalKnownHostsFile=/dev/null' if lookup('env', 'HOME_OPS_KNOWN_HOSTS') else '' }}
+  -o HostKeyAlias={{ ansible_host | default(inventory_hostname) }}
+  -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=4
   {{ ('-o IdentitiesOnly=yes -o ' ~ (('IdentityFile="' ~ job_identity ~ '"') | quote)) if job_identity else '' }}
 # Overridable so the tests can use a file of their own.
 known_hosts_file: "{{ lookup('env', 'HOME_OPS_KNOWN_HOSTS') or '~/.ssh/known_hosts' }}"

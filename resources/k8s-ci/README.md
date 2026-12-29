@@ -38,17 +38,22 @@ cluster until that check changes. This VM can make it stop even though it runs o
 Proxmox root password, so they stop at an unknown SSH host key or certificate. Set this up once on
 the MacBook Pro.
 
-**SSH host keys of the two Proxmox nodes.** The logins use `~/.ssh/known_hosts`, which no deploy fills.
-Compare each key:
+**The SSH host key of the second node.** The plays on it trust the key saved in 1Password as
+`pve-node-2/ssh-host-key`, and no key from `~/.ssh/known_hosts`. When none is saved, run
+`scripts/bin/save-host-key pve-node-2`
+([how it works](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes)).
+
+`provision` records the key of the VM itself in `~/.ssh/known_hosts`. It reads the key through the
+node's guest agent.
+
+**The SSH host key of pve-next.** You sign in to it yourself for the certificate below, with
+`~/.ssh/known_hosts`. Compare its key first:
 
 1. In the node's shell in the Proxmox web UI, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
-2. On the MacBook Pro, run `ssh-keygen -l -F <host>`, with `<host>` as the `pve-node-2/host` field
+2. On the MacBook Pro, run `ssh-keygen -l -F <host>`, with `<host>` as the `pve-next/host` field
    has it. The ED25519 fingerprint must match.
 3. If no ED25519 key is listed, run `ssh -o HostKeyAlgorithms=ssh-ed25519 andrew@<host>` and compare the
    fingerprint before you accept it.
-4. Do the same for pve-next with the `pve-next/host` field.
-
-`provision` records the key of the VM itself. It reads the key through the node's guest agent.
 
 **The Proxmox certificate.** Terraform calls the API of pve-next and checks its certificate against
 the macOS keychain. Copy the cluster's CA over the checked SSH login, then trust it for TLS:
@@ -68,7 +73,8 @@ The `pve-next/host` value must be a name or an address that the certificate list
 
 **When a key changes:**
 
-- A node is reinstalled: run `ssh-keygen -R <host>`, then compare and add the new key.
+- The second node is reinstalled: run `scripts/bin/save-host-key pve-node-2`.
+- pve-next is reinstalled: run `ssh-keygen -R <host>`, then compare and add the new key.
 - The VM is rebuilt: `provision` replaces its key.
 - You use another computer: repeat the steps above, then run `provision`. It records the VM's key
   and leaves the VM as it is.
@@ -96,8 +102,8 @@ from the machines the CI network's policies name (apps/unifi README). Do
 5. `OP_VAULT=home-ops yarn nx run resource-k8s-ci:deploy`
 6. `OP_VAULT=home-ops yarn nx run resource-k8s-ci:verify`
 
-`provision` reads the fields `pve-node-2/hostname`, `pve-node-2/host`, `pve-next/host`,
-`pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`.
+`provision` reads the fields `pve-node-2/hostname`, `pve-node-2/host`, `pve-node-2/ssh-host-key`,
+`pve-next/host`, `pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`.
 
 `deploy` writes the kubeconfig to `resources/k8s/._secrets/ci/.kube/config`, which
 [`packages/kubectl`](../../packages/kubectl) reads for env `ci`. Git ignores it, and no task prints
@@ -105,7 +111,7 @@ it.
 
 `deploy` waits up to six minutes for the machine to answer over SSH before its first step, and stops
 with a plain message if it does not. When the machine answers with another host key than the trusted
-one, `deploy` stops at once, names the key it saw and sends nothing. After a rebuild, run `provision`,
+one, `deploy` stops at once, says the key was refused and sends nothing. After a rebuild, run `provision`,
 which records the new key. When the connection drops during the play, `deploy` runs the play
 again, up to three tries in all, closing the lost connection first. A step that ran and failed is not
 run again. Every step of the play is safe to run twice; the k3s step restarts k3s again only when its

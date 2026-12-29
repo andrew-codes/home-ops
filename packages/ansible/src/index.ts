@@ -190,9 +190,9 @@ const runUninterruptible = async (
 const defaultSshArgs = "-C -o ControlMaster=auto -o ControlPersist=60s"
 
 /**
- * The hosts of plays that need no saved key from their caller: the plays of the CI machines
- * (resources/k8s-ci, resources/windows-ci), which learn a new machine's key inside the play that
- * makes it, and plays that run on this computer. runPlaybook starts nothing when a play of the file
+ * The hosts of plays that need no saved key from their caller: the plays that sign in to a CI
+ * machine (resources/k8s-ci, resources/windows-ci), whose key the play that makes the machine
+ * records on this computer, and plays that run on this computer. runPlaybook starts nothing when a play of the file
  * signs in to a machine and its vars_files do not turn the host key check on.
  */
 type PlayChecks = { playChecks: ReadonlyArray<string> }

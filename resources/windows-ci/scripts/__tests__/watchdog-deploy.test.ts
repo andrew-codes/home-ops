@@ -1,5 +1,9 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import {
+  answersTheQuestion,
+  standInHostKey,
+} from "@ha/ssh-public-keys/test-support/host-keys"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -16,6 +20,7 @@ jest.mock("@ha/logger", () => ({
 const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b",
   "pve-node-2/host": "192.0.2.42",
+  "pve-node-2/ssh-host-key": standInHostKey("pve-node-2"),
 }
 const configurationApi = {
   get: async (name: string) => {
@@ -65,7 +70,7 @@ it.each(["start.yml", "deploy.yml"])(
   "cancels %s and saves no snapshot when the session with the node ends",
   async (hanging) => {
     process.env.HANG = hanging
-    program("ssh", "echo ok\nsleep 1")
+    program("ssh", `${answersTheQuestion}\necho ok\nsleep 1`)
 
     await expect(
       deploy(configurationApi, undefined, { watchdog: true }),
@@ -83,7 +88,7 @@ it.each(["start.yml", "deploy.yml"])(
 it("stops watching before the planned shutdown", async () => {
   program(
     "ssh",
-    `echo $$ >"${file("ssh.pid")}"\nprintf '%s\\n' "$@" >"${file("ssh.args")}"\nwhile :; do echo ok; sleep 1; done`,
+    `${answersTheQuestion}\necho $$ >"${file("ssh.pid")}"\nprintf '%s\\n' "$@" >"${file("ssh.args")}"\nwhile :; do echo ok; sleep 1; done`,
   )
 
   await deploy(configurationApi, undefined, { watchdog: true })

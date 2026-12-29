@@ -87,7 +87,7 @@ needsAnsible(available ? describe : describe.skip)("a job's login", () => {
         const pin = (name: string) =>
           fs.writeFileSync(
             file(name === "host" ? "known_hosts" : "pinned_other"),
-            `[127.0.0.1]:${port} ${read(`${name}.pub`)}`,
+            `127.0.0.1 ${read(`${name}.pub`)}`,
           )
         pin("host")
         pin("changed")

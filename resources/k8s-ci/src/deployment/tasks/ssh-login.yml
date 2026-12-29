@@ -1,9 +1,9 @@
 ---
 # Waits for the machine to come back, and ends at once when it presents another host key than the
-# trusted one: no wait makes that key right.
+# trusted one, or has none of the trusted one's type: no wait makes that key right.
 - name: Wait for the machine to answer over SSH
   vars:
-    host_key_refused: Host key verification failed
+    host_key_refused: Host key verification failed|no matching host key type found
   block:
     - name: Note when the wait ends
       ansible.builtin.set_fact:
@@ -17,7 +17,7 @@
         sleep: 5
       register: ssh_login
       until: >-
-        ssh_login is succeeded or host_key_refused in ssh_login.msg
+        ssh_login is succeeded or ssh_login.msg is search(host_key_refused)
         or now().timestamp() > connection_deadline | float
       retries: "{{ connection_wait_seconds }}"
       delay: 0
@@ -30,7 +30,7 @@
           {{ known_hosts_file }} trusts another one, or none, for {{ inventory_hostname }}.
           Nothing was sent to it. If the machine was rebuilt, `yarn nx run resource-k8s-ci:provision`
           records its new key. Otherwise another machine may be answering at that address.
-      when: host_key_refused in ssh_login.msg
+      when: ssh_login.msg is search(host_key_refused)
 
     - name: Stop when the machine does not answer in time
       ansible.builtin.fail:

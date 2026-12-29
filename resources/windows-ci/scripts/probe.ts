@@ -52,7 +52,7 @@ const run = async (
   ensureCollection("ansible.windows")
   // The list is the user's own, so each call holds it to the two paths a job must never have.
   // Node's own error names the host.
-  const node = await lookup(nodeHost, 4).catch(() => {
+  const node = await lookup(nodeHost.address, 4).catch(() => {
     throw new Error("The Proxmox node's name does not resolve.")
   })
   const required = [ciMachine.address, node.address]
@@ -95,7 +95,7 @@ const run = async (
   const onNode = (playbook: string, vars: Record<string, unknown> = {}) =>
     runPlaybook(
       playbook,
-      { playChecks: [nodeHost] },
+      [nodeHost],
       {
         pve_node: nodeName,
         vm_id: vmId,

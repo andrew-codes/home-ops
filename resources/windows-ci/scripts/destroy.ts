@@ -24,9 +24,7 @@ const run = async (
   const node = await loadNode(configurationApi)
   // Before the VM goes: the service would otherwise go on rolling back and starting it.
   const removeReset = () =>
-    runPlaybook(path.join(resetDir, "remove.yml"), {
-      playChecks: [node.nodeHost],
-    })
+    runPlaybook(path.join(resetDir, "remove.yml"), [node.nodeHost])
   if (holdsVm) {
     const settings = { ...node, ...(await loadApi(configurationApi)) }
     // Terraform wants every variable set; a destroy takes the disk's storage from the state.
@@ -44,13 +42,9 @@ const run = async (
       `The ${vmName} state holds no VM, so there is nothing to destroy.`,
     )
   }
-  await runPlaybook(
-    path.join(provisionDir, "cleanup.yml"),
-    { playChecks: [node.nodeHost] },
-    {
-      guest_ip: network.address,
-    },
-  )
+  await runPlaybook(path.join(provisionDir, "cleanup.yml"), [node.nodeHost], {
+    guest_ip: network.address,
+  })
 }
 
 export default run

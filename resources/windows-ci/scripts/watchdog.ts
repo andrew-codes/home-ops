@@ -1,5 +1,6 @@
 import { logger } from "@ha/logger"
-import { jobLogin } from "@ha/ssh-public-keys"
+import { jobLogin, withHostKeyPin } from "@ha/ssh-public-keys"
+import type { MachineHost } from "@ha/ssh-public-keys"
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { note } from "./note"
@@ -38,50 +39,35 @@ const createJudge = (startedAt: number) => {
   return { check, line }
 }
 
-const sshArguments = (nodeHost: string): string[] => {
-  const login = jobLogin()
-  return [
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "StrictHostKeyChecking=yes",
-    "-o",
-    "HostKeyAlgorithms=ssh-ed25519",
-    "-o",
-    "ConnectTimeout=20",
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=3",
-    ...(login
-      ? [
-          "-o",
-          `UserKnownHostsFile="${login.knownHostsFile}"`,
-          "-o",
-          "GlobalKnownHostsFile=/dev/null",
-          "-o",
-          "IdentitiesOnly=yes",
-          "-o",
-          `IdentityFile="${process.env.HOME_OPS_IDENTITY}"`,
-        ]
-      : []),
-    `andrew@${nodeHost}`,
-    nodeLoop,
-  ]
-}
+const sshArguments = (address: string, pinned: string[]): string[] => [
+  ...pinned,
+  "-o",
+  "BatchMode=yes",
+  "-o",
+  "ConnectTimeout=20",
+  "-o",
+  "ServerAliveInterval=15",
+  "-o",
+  "ServerAliveCountMax=3",
+  ...(jobLogin()
+    ? [
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        `IdentityFile="${process.env.HOME_OPS_IDENTITY}"`,
+      ]
+    : []),
+  `andrew@${address}`,
+  nodeLoop,
+]
 
-/**
- * Runs `run` while a session on the node watches the VM and its guest agent. `signal` aborts when the
- * VM stays down, or the watch itself is lost, since a play that waits on a VM it cannot reach ends only
- * at its own long limits. `run` starts once the node has answered.
- */
-const withWatchdog = async <T>(
-  nodeHost: string,
+const watched = async <T>(
+  sshSession: string[],
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> => {
   const controller = new AbortController()
   const judge = createJudge(performance.now())
-  const session = spawn("ssh", sshArguments(nodeHost), {
+  const session = spawn("ssh", sshSession, {
     env: process.env,
     stdio: ["ignore", "pipe", "inherit"],
   })
@@ -118,5 +104,22 @@ const withWatchdog = async <T>(
     session.kill()
   }
 }
+
+/**
+ * Runs `run` while a session on the node watches the VM and its guest agent. `signal` aborts when the
+ * VM stays down, or the watch itself is lost, since a play that waits on a VM it cannot reach ends only
+ * at its own long limits. `run` starts once the node has answered.
+ */
+const withWatchdog = <T>(
+  nodeHost: MachineHost,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> =>
+  // No question first: the session is the only connection here, and it checks the key itself.
+  withHostKeyPin(
+    [nodeHost],
+    ({ ownConnectionArgs }) =>
+      watched(sshArguments(nodeHost.address, ownConnectionArgs), run),
+    { skip: true },
+  )
 
 export { createJudge, withWatchdog }

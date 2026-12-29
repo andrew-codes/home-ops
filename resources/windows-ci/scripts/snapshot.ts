@@ -78,7 +78,7 @@ const saveCleanSnapshot = async (
       const setUp = async (signal?: AbortSignal) => {
         await runPlaybook(
           path.join(deploymentDir, "start.yml"),
-          { playChecks: [nodeHost] },
+          [nodeHost],
           {
             ...nodeVars,
             from_clean: fromClean,
@@ -99,14 +99,10 @@ const saveCleanSnapshot = async (
     })
     note("Windows is set up and shut down")
     const snapshot = cleanSnapshotName(new Date())
-    await runPlaybook(
-      path.join(deploymentDir, "snapshot.yml"),
-      { playChecks: [nodeHost] },
-      {
-        ...nodeVars,
-        snapshot_name: snapshot,
-      },
-    )
+    await runPlaybook(path.join(deploymentDir, "snapshot.yml"), [nodeHost], {
+      ...nodeVars,
+      snapshot_name: snapshot,
+    })
     note(`Saved the snapshot ${snapshot}`)
     return snapshot
   })

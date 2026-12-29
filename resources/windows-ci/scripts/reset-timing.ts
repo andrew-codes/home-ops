@@ -10,9 +10,7 @@ const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   const { nodeHost } = await loadNode(configurationApi)
-  await runPlaybook(path.join(resetDir, "timing.yml"), {
-    playChecks: [nodeHost],
-  })
+  await runPlaybook(path.join(resetDir, "timing.yml"), [nodeHost])
 }
 
 export default run
