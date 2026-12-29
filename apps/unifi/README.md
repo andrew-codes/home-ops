@@ -4,7 +4,7 @@ Creates the storage VLAN on the UDM and puts the ports of the storage link into 
 
 It also builds the [CI network](#ci-network) for the two CI VMs.
 
-The writes run on the captain's machine with his own UniFi login, and no agent runs them. An agent may run the reads (`probe`, `storage-plan`, `storage-verify`, `ci-probe`, `ci-plan` and `ci-verify`) only through the [reviewed job list](../../scripts/bin/home-ops-jobs.md) on firstmate, after the captain approves the run.
+The writes run on the captain's machine with his own UniFi login, and no agent runs them. An agent may run the reads (`probe`, `storage-plan`, `storage-verify`, `ci-probe`, `ci-plan`, `ci-verify`, and the reads of the [CI isolation check](../../infrastructure/base/arc/isolation-job/README.md)) only through the [reviewed job list](../../scripts/bin/home-ops-jobs.md) on firstmate, after the captain approves the run.
 
 ## What it manages
 
