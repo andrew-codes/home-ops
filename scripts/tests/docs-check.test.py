@@ -206,6 +206,10 @@ SENSITIVE = [
 ]
 
 
+# Elsewhere the check refuses to save one, which test_no_copy_is_saved_where_access_cannot_be_checked covers.
+SAVES_COPIES = unittest.skipUnless(sys.platform.startswith("linux"), "copies are saved only on Linux")
+
+
 class Site(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -332,7 +336,10 @@ class Finds(Site):
     def test_a_value_typed_as_a_credential_fails_however_short_or_masked_it_looks(self):
         for line in ('password: "ab"', "password=q7", 'password: "***swordfish"', 'password: "...swordfish"',
                      "password: ...swordfish", 'token: "<id>swordfish"', 'password: "${PASS:-swordfish}"',
-                     "password=$PASS-swordfish", 'if password == "swordfish"'):
+                     "password=$PASS-swordfish", 'if password == "swordfish"', 'password: "<x>\\"swordfish"',
+                     'password: "$(echo swordfish)"', "password: \"{{ 'swordfish' }}\"", "password=correct.swordfish",
+                     "password=SWORD_FISH", "password=/swordfish", "password: (swordfish)",
+                     'password: "' + "*" * 80 + 'swordfish"'):
             with self.subTest(line=line):
                 self.page["body"] = code([html_text(line)])
                 self.assert_finds("token", "body", "swordfish")
@@ -343,7 +350,9 @@ class Finds(Site):
                  "password: {{ lookup('env', 'PASS') }}", "token: ${{ secrets.TOKEN }}",
                  'password="$(op read op://home-ops/item/password)"', "password: <your password>",
                  "password: ***", 'token: "..."', "password: !secret wifi", 'password: ""',
-                 "password: (kept in 1Password)", "password: [see the vault]"]
+                 "password: (kept in 1Password)", "password: [see the vault]", 'password = os.environ["HA_PASSWORD"]',
+                 "token=get_token()", "password: config.password", "password=HA_DB_PASSWORD",
+                 "password=/run/secrets/database", 'password="$(cat /run/secrets/database)"']
         self.page["body"] = code([html_text(line) for line in lines])
         status, output = self.run_check("100")
         self.assertEqual(status, 0, output)
@@ -489,19 +498,25 @@ class FilesAndPictures(Site):
     def test_a_new_file_fails_until_accepted_and_again_when_replaced(self):
         self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0one")]
         self.page["body"] = '<div data-type="media" data-media-type="file" data-id="file-1"></div>'
-        saved = self.folder / "saved"
-        status, output = self.run_check("100", "--save-files", str(saved))
+        status, output = self.run_check("100")
         self.assertEqual(status, 1, output)
-        self.assertEqual((saved / "att1.png").read_bytes(), b"\x89PNG\0one")
-        if os.name == "posix":
-            self.assertEqual(saved.stat().st_mode & 0o777, 0o700)
-            self.assertEqual((saved / "att1.png").stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.run_check("--accept", self.key(output))[0], 0)
         status, output = self.run_check("100")
         self.assertEqual(status, 0, output)
         self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0two")]
         self.assertEqual(self.run_check("100")[0], 1)
 
+    @SAVES_COPIES
+    def test_a_saved_copy_holds_the_file_and_only_its_owner_can_open_it(self):
+        self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0one")]
+        saved = self.folder / "saved"
+        status, output = self.run_check("100", "--save-files", str(saved))
+        self.assertEqual(status, 1, output)
+        self.assertEqual((saved / "att1.png").read_bytes(), b"\x89PNG\0one")
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((saved / "att1.png").stat().st_mode & 0o777, 0o600)
+
+    @SAVES_COPIES
     def test_a_file_already_where_a_copy_would_go_is_kept(self):
         self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0one")]
         saved = self.folder / "saved"
@@ -512,19 +527,17 @@ class FilesAndPictures(Site):
         self.assertEqual(status, 2, output)
         self.assertEqual(copy_.read_bytes(), b"someone else's")
 
+    @SAVES_COPIES
     def test_copies_are_not_saved_where_others_could_read_them(self):
         self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0one")]
         repository = self.folder / "repository"
         (repository / ".git").mkdir(parents=True)
-        unsafe = [repository / "saved"]
-        if os.name == "posix":
-            shared = self.folder / "shared"
-            shared.mkdir()
-            shared.chmod(0o755)
-            link = self.folder / "link"
-            link.symlink_to(shared)
-            unsafe += [shared, link]
-        for folder in unsafe:
+        shared = self.folder / "shared"
+        shared.mkdir()
+        shared.chmod(0o755)
+        link = self.folder / "link"
+        link.symlink_to(shared)
+        for folder in [repository / "saved", shared, link]:
             with self.subTest(folder=folder.name):
                 status, output = self.run_check("100", "--save-files", str(folder))
                 self.assertEqual(status, 2, output)

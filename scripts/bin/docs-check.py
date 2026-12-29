@@ -85,25 +85,33 @@ def _addresses(text):
     return False
 
 
-# Stands for a value kept elsewhere. It has to be the whole value: a mask or a variable with more typed after it, or
-# a variable with a default, still holds a value.
-_ONE_REFERENCE = (
-    r"\$\{\{[^{}]*\}\}|\$\{[A-Za-z_][\w.]*(?::?\?[^{}]*)?\}|\$\((?:[^()]|\([^()]*\))*\)"
-    r"|\$env:[A-Za-z_]\w*|\$(?:[A-Za-z_]+|[A-Z_][A-Z0-9_]*)(?!\w)|\$[\d@*#?]|<[A-Za-z_][^<>]*>|\{\{.*?\}\}|\{%.*?%\}|\{[A-Za-z_]\w*\}"
-    r"|\*{2,}|\.{3}|!(?:secret|env_var|vault)(?!\w)")
-_REFERENCE = rf"(?:op://[^\s\"'`]+|(?:{_ONE_REFERENCE})+)"
+# Says where a credential is kept, or stands in for it. A command or a template counts only when nothing in it can be
+# the value. Each form matches once, never repeated, so that a line it rejects cannot stall the check.
+_KEPT = (
+    r"\$\{\{\s*secrets\.\w+\s*\}\}|\$\{[A-Za-z_]\w*(?::?\?[^{}]*)?\}|\$env:[A-Za-z_]\w*"
+    r"|\$(?:[A-Za-z_]+|[A-Z_][A-Z0-9_]*)(?!\w)|\$\d"
+    r"|\$\((?:op read|cat) +[\"']?(?:op://|/|~/)[\w./ -]*[\"']?\)"
+    r"|\{\{\s*[A-Za-z_][\w.]*\s*\}\}|\{\{\s*lookup\( *'(?:env|file)' *, *'[\w./ -]+' *\) *\}\}|\{[A-Za-z_]\w*\}"
+    r"|<[A-Za-z][A-Za-z_ -]*>|\*{2,}|\.{3}|!(?:secret|env_var|vault)(?!\w)")
 # Between quotes an item path may hold spaces.
-_QUOTED_REFERENCE = re.compile(rf"op://.+|{_REFERENCE}")
-# Without quotes only punctuation may follow, up to where the word ends. A bracketed note is a placeholder too.
-_BARE_REFERENCE = re.compile(rf"(?:{_REFERENCE}|\[[^\[\]]*\]|\([^()]*\))(?=(?:[\"'`.,;:)\]}}]|\\+[\"'nr])*(?:$|[\s<|&]))")
-# Reads as prose or a name when bare, and as the value itself between quotes.
-_PLACEHOLDER = re.compile(r"^(?i:1password$|https?:|/|~/|\./)|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"
-                          r"|^(?i:[\w-]+\.(?:ya?ml|json|env|sh|py|ts|js|md|txt|conf|toml))$")
+_QUOTED_REFERENCE = re.compile(rf"op://.+|{_KEPT}")
+# A name in code or configuration says where the value is only when it says it holds a credential.
+_NAMES_ONE = r"(?=[\w.]*(?i:pass|pwd|secret|token|key|cred|vault|env|psk))"
+_ARGUMENT = r"(?:\d+|[\"'][\w./-]+[\"'])"
+# Without quotes there are more ways to say it, and only punctuation may follow, up to where the word ends.
+_BARE_REFERENCE = re.compile(
+    rf"(?:op://[^\s\"'`]+|{_KEPT}"
+    # A note in brackets, a path, a link or a file, a constant, and a call, an item or a member in code.
+    r"|\[(?:[^\[\]\s]*\s[^\[\]]*|redacted|hidden)\]|\((?:[^()\s]*\s[^()]*|redacted|hidden)\)"
+    r"|(?:[~.]/|/[\w.-]+/)(?:[\w.-]+/)*[\w.-]*|(?i:https?://)[^\s\"'`]+|(?i:1password)"
+    r"|[\w-]+\.(?i:ya?ml|json|env|sh|py|ts|js|md|txt|conf|toml)"
+    r"|(?=[A-Z0-9_]*(?:PASS|PWD|SECRET|TOKEN|KEY|PSK))[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
+    rf"|{_NAMES_ONE}[A-Za-z_][\w.]*(?:\(\s*{_ARGUMENT}?\s*\)|\[\s*{_ARGUMENT}\s*\])"
+    rf"|{_NAMES_ONE}[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)"
+    r"(?=(?:[\"'`.,;:)\]}]|\\+[\"'nr])*(?:$|[\s<|&]))")
 # Words that say something about a credential where its value would stand.
 _STATES = set("above below changed correct different empty encrypted expired false generated kept missing needed no none "
               "null optional required rotated saved sealed secret set shared stored there true unchanged wrong yes".split())
-# A variable, a member or a call in a line of code, and not a value.
-_CODE_NAME = re.compile(r"^[A-Za-z_][\w.]*[\[(]|^[a-z_]+(?:\.[a-z_]+)+$")
 
 
 # `--secret=` names a sealed Secret to a generator, so it assigns none.
@@ -118,20 +126,20 @@ def _assigns_a_secret(match):
     raw = match["value"] + match["rest"]
     if quote in ('"', "'"):
         # What is typed between quotes is the value itself, however short, unless it only says where one is.
-        end = raw.find(quote)
-        content = (raw[:end] if end >= 0 else match["value"]).rstrip("\\")
-        return bool(content) and not _QUOTED_REFERENCE.fullmatch(content)
+        # Where the opening quote is escaped, only an escaped quote closes it.
+        literal = (rf"(.*?)(?<!\\\\)\\\\{quote}" if match["quote"].startswith("\\")
+                   else rf"((?:\\\\.|[^{quote}\\\\])*){quote}")
+        closed = re.match(literal, raw)
+        return not closed or bool(closed[1]) and not _QUOTED_REFERENCE.fullmatch(closed[1])
     literal = "=" in match["how"]
     value = match["value"].strip("\\\"'`.,;:)]}")
-    if not value or _BARE_REFERENCE.match(raw) or _PLACEHOLDER.search(value):
+    if not value or _BARE_REFERENCE.match(raw):
         return False
     if not literal and (len(value) < 3 or value.lower() in _STATES):
         return False
     mixed = bool(re.search(r"\d|[!@#%^&*+=?]", value))
     if mixed and len(value) >= 6:
         return True
-    if _CODE_NAME.search(value):
-        return False
     if literal or mixed and ":" in match["how"]:
         return True
     # A letters-only value counts where the statement ends at it; "password: see the vault" goes on.
