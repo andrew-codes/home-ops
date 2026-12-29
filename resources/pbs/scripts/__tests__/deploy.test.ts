@@ -6,7 +6,11 @@ import {
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { withSshPublicKeyIdentities } from "@ha/ssh-public-keys"
-import childProcess, { execFileSync, type ChildProcess } from "child_process"
+import childProcess, {
+  execFileSync,
+  spawnSync,
+  type ChildProcess,
+} from "child_process"
 import fs from "fs"
 import os from "os"
 import path from "path"
@@ -221,12 +225,14 @@ describe("deploy", () => {
   // Intent: a refused request is reported in the deploy's own words even when ssh-keygen exits before it reads
   // its input, and no other error is hidden ("write EPIPE" in CI run 52561420696, where the exit came first by
   // chance).
-  const untilExited = ({ pid }: ChildProcess) =>
-    // An exited child stays a zombie until this process, which waits here, returns to its event loop.
-    execFileSync("sh", [
-      "-c",
-      `while ps -o stat= -p ${pid} | grep -q '^[^Z]'; do :; done`,
-    ])
+  const untilExited = ({ pid }: ChildProcess) => {
+    // An exited child stays a zombie until this process, which waits here, returns to its event loop. So only
+    // that state proves the exit, and a ps that finds no such process failed.
+    const wait = `while state=$(ps -o stat= -p ${pid}); do case $state in Z*) exit 0 ;; esac; done; exit 1`
+    if (spawnSync("sh", ["-c", wait], { timeout: 3_000 }).status !== 0) {
+      throw new Error("ssh-keygen was not seen to exit")
+    }
+  }
   const failTheWrite = ({ stdin }: ChildProcess) =>
     stdin!.destroy(Object.assign(new Error("write EIO"), { code: "EIO" }))
   it.each([
@@ -238,11 +244,13 @@ describe("deploy", () => {
     ["any other error of writing that input", failTheWrite, "write EIO"],
   ])("reports %s", async (_case, beforeTheWrite, why) => {
     const { execFile } = childProcess
+    let signer: ChildProcess | undefined
     const started = jest.spyOn(childProcess, "execFile").mockImplementation(((
       ...args: Parameters<typeof execFile>
     ) => {
       const child = execFile(...args)
       if (args[0] === "ssh-keygen") {
+        signer = child
         beforeTheWrite(child)
       }
       return child
@@ -254,6 +262,8 @@ describe("deploy", () => {
         ).rejects.toThrow(why)
       })
     } finally {
+      // One that is still running would keep Jest from ending.
+      signer?.kill("SIGKILL")
       started.mockRestore()
     }
   })
