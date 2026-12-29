@@ -117,9 +117,11 @@
       {{ {'jobs': f.jobs, 'refused': f.refused, 'blocks': f.blocks, 'shown': f.seen} }}
     pbs_prune_text_understood: "{{ pbs_prune_read.refused | length == 0 }}"
     pbs_prune_jobs: "{{ pbs_prune_read.jobs }}"
-    # The line, and the property if it names one, of PBS's refusal to load a file. The rest of its
-    # answer quotes the file.
-    pbs_prune_parse_error: " failed: line ([0-9]+) - (?:property '([a-z-]+)')?"
+    # The line, and the property if it names one, of PBS's refusal to load prune.cfg. PBS loads user.cfg
+    # first, so only an error that opens by naming prune.cfg is about its lines. The rest of the answer
+    # quotes the file.
+    pbs_prune_parse_error: >-
+      \AError: parsing "/etc/proxmox-backup/prune\.cfg" failed: line ([0-9]+) - (?:property '([a-z-]+)')?
 
   tasks:
     # One read gives the job and the digest. PBS takes the update only while its file still has that
@@ -181,11 +183,14 @@
         quiet: yes
         fail_msg: >-
           Nothing was changed. {{ 'PBS does not load ' ~ pbs_prune_config ~ ', at ' ~
-          pbs_prune_read.shown[pbs_prune_refused_at[0][0] | int - 1] if pbs_prune_refused_at else
+          pbs_prune_read.shown[pbs_prune_refused_line | int - 1]
+          if pbs_prune_refused_line | int in range(1, pbs_prune_read.shown | length + 1) else
           'PBS could not check ' ~ pbs_prune_config ~ ': the check ended with status ' ~
-          pbs_prune_loaded.rc ~ ' and named no line' }}
+          pbs_prune_loaded.rc ~ ' and named no line of it' }}
       vars:
-        pbs_prune_refused_at: "{{ pbs_prune_loaded.stderr | default('') | regex_findall(pbs_prune_parse_error) }}"
+        pbs_prune_refused_line: >-
+          {{ pbs_prune_loaded.stderr | default('') | regex_findall(pbs_prune_parse_error) |
+          map(attribute=0) | first | default(0) }}
 
     - name: Find the prune job of the offsite datastore
       ansible.builtin.set_fact:
@@ -278,7 +283,7 @@
         that: pbs_prune_update.rc == 0
         quiet: yes
         fail_msg: >-
-          {%- if 'detected modified configuration' in pbs_prune_update.stderr | default('') -%}
+          {%- if pbs_prune_update.stderr | default('') is match('Error: detected modified configuration - ') -%}
           Nothing was changed. The settings changed after this command read them. Run it again.
           {%- else -%}
           PBS refused the change to prune job {{ pbs_offsite_jobs[0].id }}

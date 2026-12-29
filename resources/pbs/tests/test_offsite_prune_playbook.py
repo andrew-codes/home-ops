@@ -72,6 +72,9 @@ pathlib.Path(os.environ["PBM_CHECKED"]).write_bytes(text)
 if "PBM_CHECK_STATUS" in os.environ:
     sys.stderr.write("unshare: unshare failed: Operation not permitted\\n")
     sys.exit(int(os.environ["PBM_CHECK_STATUS"]))
+if "PBM_CHECK_ERROR" in os.environ:
+    sys.stderr.write(os.environ["PBM_CHECK_ERROR"] + "\\n")
+    sys.exit(255)
 refused = {{"SeKr3t nonsense": ("SeKr", "weekday"), "$LAB_CALENDAR": ("$LAB_CALENDAR", "date or time specification")}}
 for number, line in enumerate(text.decode().split("\\n"), 1):
     key, _, value = line.strip().partition(" ")
@@ -136,7 +139,7 @@ class OffsitePruneTests(unittest.TestCase):
         self.config_file = self.root / "prune.cfg"
         self.calls_file = self.root / "calls.jsonl"
 
-    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None, config=None, written=None, verbosity=0, missing=False, check_status=None, update_error=None, environment=None):
+    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None, config=None, written=None, verbosity=0, missing=False, check_status=None, update_error=None, environment=None, check_error=None):
         folder = folder or self.root
         config_file, calls_file = folder / "prune.cfg", folder / "calls.jsonl"
         config_file.write_bytes((prune_cfg(jobs) if config is None else config).encode(errors="surrogateescape"))
@@ -148,6 +151,8 @@ class OffsitePruneTests(unittest.TestCase):
         if changed_before_update is not None:
             changed["PBM_CONFIG_BEFORE_UPDATE"] = prune_cfg(changed_before_update)
         changed.update(environment or {}, PBM_CHECKED=str(folder / "checked.cfg"))
+        if check_error is not None:
+            changed["PBM_CHECK_ERROR"] = check_error
         if check_status is not None:
             changed["PBM_CHECK_STATUS"] = str(check_status)
         if update_error is not None:
@@ -438,6 +443,39 @@ class OffsitePruneTests(unittest.TestCase):
         self.assertIn("PBS refused the change to prune job offsite-prune: it does not load line 7 of", result.stdout)
         self.assertIn("as it is now, at its schedule.", result.stdout)
         self.assertNotIn("SeKr", result.stdout + result.stderr)
+
+    # A refusal names a line only for the file it is about. PBS 4.2.16 loads user.cfg first, and this is
+    # what it answered for one it does not load.
+    def test_an_error_about_another_file_names_no_prune_line(self):
+        answer = (
+            'Error: parsing "/etc/proxmox-backup/user.cfg" failed: line 1 - syntax error in section identifier: '
+            "value does not match the regex pattern"
+        )
+        cases = {
+            "the check": ({"check_error": answer}, "named no line of it"),
+            # The same error for a line past the end of prune.cfg.
+            "the check, a late line": ({"check_error": answer.replace("line 1 ", "line 900 ")}, "named no line of it"),
+            "the update": ({"update_error": answer}, "PBS refused the change to prune job offsite-prune, ending with status 1."),
+        }
+        for name, (given, words) in cases.items():
+            with self.subTest(name):
+                result = self.run_play([OFFSITE, MAIN], **given)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(words, result.stdout)
+                self.assertEqual(self.jobs(), [OFFSITE, MAIN])
+
+    # PBS quotes the file in its errors, so only the digest error itself says the settings changed.
+    def test_quoted_text_is_not_taken_for_a_change_of_the_settings(self):
+        answer = (
+            'Error: parsing "/etc/proxmox-backup/prune.cfg" failed: line 2 - property \'comment\': '
+            "detected modified configuration - "
+        )
+
+        result = self.run_play([OFFSITE, MAIN], update_error=answer)
+
+        self.assertIn("it does not load line 2 of", result.stdout)
+        self.assertNotIn("changed after this command read them", result.stdout)
 
     # The same after the write: a job read back that is not the one wanted is not printed.
     def test_a_job_read_back_that_is_not_the_one_wanted_is_not_printed(self):
