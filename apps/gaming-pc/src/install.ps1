@@ -1,62 +1,43 @@
-# Install script to create/update the Update-Gaming-PC and Start-DXL scheduled tasks
+# Install script to create/update the Update-Gaming-PC and Start-DXL scheduled tasks,
+# and the Start-DXL-After-Deploy-* one of this deploy when the deploy runs it
 # Automatically elevates to administrator if needed
+#
+# It registers the scripts in -Tools, by default the ones beside it, and never
+# downloads a release: the deploy runs it from its own copy of src/ to put the
+# checkout's scripts in use. Installing the latest release is the nightly task's job.
+# It gives the name of each task it registers and each script of an earlier version it deletes.
+param([string]$Tools = $PSScriptRoot)
 
-$TaskName = "Update-Gaming-PC"
-$DxlTaskName = "Start-DXL"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$ScriptPath = Join-Path $ScriptDir "update-self.ps1"
-$DxlStartScriptPath = Join-Path $ScriptDir "start-dxl.ps1"
 
 # Load shared modules
 . (Join-Path $ScriptDir "logging.ps1")
-. (Join-Path $ScriptDir "github-release.ps1")
+. (Join-Path $ScriptDir "update-lock.ps1")
+. (Join-Path $ScriptDir "dxl.ps1")
 
 # Check if running as administrator, elevate if not
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Log "Elevating to administrator..."
     $scriptFullPath = $MyInvocation.MyCommand.Definition
-    Start-Process pwsh.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptFullPath`""
+    Start-Process pwsh.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptFullPath`" -Tools `"$Tools`""
     exit 0
 }
 
-# Download latest release artifact
-Write-Log "Fetching latest release from GitHub..."
-$tmpDir = Get-ReleaseArtifact -WorkingDirectory $ScriptDir
-if (-not $tmpDir) {
-    Write-Log "Failed to download release artifact"
-    exit 1
+function Set-Task([string]$Name, $Task) {
+    $current = Get-TaskIfRegistered $Name
+    if ($current -and (Get-TaskContract $current) -eq (Get-TaskContract $Task)) {
+        Write-Log "Scheduled task '$Name' is already right"
+        return
+    }
+    Register-Task $Name $Task
+    Write-Log "Registered scheduled task '$Name': $($Task.Actions.Arguments)"
+    $Name
 }
 
-# Check if the target script exists in the extracted files
-$extractedScript = Join-Path $tmpDir "update-self.ps1"
-if (-not (Test-Path $extractedScript)) {
-    Write-Log "Cannot find update-self.ps1 in downloaded release"
-    exit 1
+function New-ScriptAction([string]$Arguments) {
+    New-ScheduledTaskAction -Execute "pwsh.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File $Arguments" -WorkingDirectory $Tools
 }
-
-# Copy extracted files to script directory (overwrite existing)
-Write-Log "Installing files..."
-Get-ChildItem -Path $tmpDir -File | ForEach-Object {
-    Write-Log "  Copying $($_.Name)"
-    Copy-Item -Path $_.FullName -Destination $ScriptDir -Force
-}
-
-# Clean up tmp directory
-Remove-Item $tmpDir -Recurse -Force
-
-# Remove existing task if it exists
-$existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-if ($existingTask) {
-    Write-Log "Removing existing task '$TaskName'..."
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-}
-
-# Create the action - run pwsh with the script, working directory set to script location
-$Action = New-ScheduledTaskAction `
-    -Execute "pwsh.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$ScriptPath`"" `
-    -WorkingDirectory $ScriptDir
 
 # Create the trigger - daily at midnight, wake to run
 $Trigger = New-ScheduledTaskTrigger -Daily -At "00:00"
@@ -75,31 +56,12 @@ $Principal = New-ScheduledTaskPrincipal `
     -LogonType ServiceAccount `
     -RunLevel Highest
 
-# Register the scheduled task
-$Task = New-ScheduledTask -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal
+$Action = New-ScriptAction "`"$(Join-Path $Tools 'nightly-update.ps1')`""
+Set-Task "Update-Gaming-PC" (New-ScheduledTask -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal)
 
-Register-ScheduledTask -TaskName $TaskName -InputObject $Task | Out-Null
-
-# Verify the task was created
-$createdTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-if ($createdTask) {
-    Write-Log "Successfully created scheduled task '$TaskName'"
-    Write-Log "  Schedule: Daily at midnight"
-    Write-Log "  Wake to run: Enabled"
-    Write-Log "  Script: $ScriptPath"
-    Write-Log "  Working Directory: $ScriptDir"
-}
-else {
-    Write-Log "Failed to create scheduled task"
-    exit 1
-}
-
-# Remove existing DXL task if it exists
-$existingDxlTask = Get-ScheduledTask -TaskName $DxlTaskName -ErrorAction SilentlyContinue
-if ($existingDxlTask) {
-    Write-Log "Removing existing task '$DxlTaskName'..."
-    Unregister-ScheduledTask -TaskName $DxlTaskName -Confirm:$false
-}
+# A nightly update of an earlier version that still runs does not hold the lock, for which the start of DXL below
+# waits. So this stops here before Start-DXL is changed, and again when an earlier start of DXL runs.
+Remove-EarlierUpdate $Tools
 
 # DXL is a visible GUI app, unlike Update-Gaming-PC's headless maintenance -
 # it needs to run in the logged-in user's own desktop session, not as SYSTEM,
@@ -112,34 +74,33 @@ if ($existingDxlTask) {
 # self-elevation.
 $InteractiveUser = "$env:USERDOMAIN\$env:USERNAME"
 
-$DxlAction = New-ScheduledTaskAction `
-    -Execute "pwsh.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$DxlStartScriptPath`"" `
-    -WorkingDirectory $ScriptDir
-
 $DxlTrigger = New-ScheduledTaskTrigger -AtLogOn -User $InteractiveUser
 
+# By default Windows drops a start while an earlier one still runs, and that one can be waiting for the update lock.
 $DxlSettings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries
+    -DontStopIfGoingOnBatteries `
+    -MultipleInstances Parallel
 
 $DxlPrincipal = New-ScheduledTaskPrincipal `
     -UserId $InteractiveUser `
     -LogonType Interactive `
     -RunLevel Limited
 
-$DxlTask = New-ScheduledTask -Action $DxlAction -Trigger $DxlTrigger -Settings $DxlSettings -Principal $DxlPrincipal
+$DxlAction = New-ScriptAction "`"$(Join-Path $Tools 'launch-dxl.ps1')`""
+Set-Task "Start-DXL" (New-ScheduledTask -Action $DxlAction -Trigger $DxlTrigger -Settings $DxlSettings -Principal $DxlPrincipal)
+Remove-EarlierUpdate $Tools
 
-Register-ScheduledTask -TaskName $DxlTaskName -InputObject $DxlTask | Out-Null
-
-$createdDxlTask = Get-ScheduledTask -TaskName $DxlTaskName -ErrorAction SilentlyContinue
-if ($createdDxlTask) {
-    Write-Log "Successfully created scheduled task '$DxlTaskName'"
-    Write-Log "  Trigger: At logon of $InteractiveUser"
-    Write-Log "  Run level: Limited (no elevation - DXL does not require it)"
-    Write-Log "  Script: $DxlStartScriptPath"
-}
-else {
-    Write-Log "Failed to create scheduled task '$DxlTaskName'"
-    exit 1
+# The deploy restarts DXL with this one: see Start-DxlAfterUpdate in dxl.ps1. Nothing else starts it, so it has no trigger.
+# Windows can begin that start long after the deploy has ended. So it runs a copy that no deploy changes or deletes.
+if ($ScriptDir -ne $Tools) {
+    $taskName = Get-DxlDeployStartTaskName
+    $launchDir = Join-Path "$Tools-dxl-launch" $taskName
+    New-Item -ItemType Directory -Path $launchDir -Force -ErrorAction Stop | Out-Null
+    foreach ($name in $script:DxlStartScripts) {
+        $copy = Join-Path $launchDir $name
+        if (-not (Test-Path -LiteralPath $copy)) { Install-Script (Join-Path $ScriptDir $name) $copy }
+    }
+    $DxlDeployAction = New-ScriptAction "`"$(Join-Path $launchDir 'launch-dxl.ps1')`" -Tools `"$Tools`""
+    Set-Task $taskName (New-ScheduledTask -Action $DxlDeployAction -Settings $DxlSettings -Principal $DxlPrincipal)
 }

@@ -183,7 +183,8 @@ time. What it does, in order (the full list is in [the README](../README.md)):
    UAC, unwanted apps removed.
 2. Chocolatey, PowerShell 7, rsync, small tools; SSH server config and keys; the
    `andrew` account; Remote Desktop.
-3. Copies `apps/gaming-pc/src` to `C:\Users\<user>\developer\tools`.
+3. Copies `apps/gaming-pc/src` to a new folder `C:\Users\<user>\developer\tools-deploy-<time>`,
+   where the steps below run it.
 4. **Build the games drive** (`storage.ps1`). On the rebuilt machine it finds
    exactly two empty NVMe drives, creates the pool `GamesPool`, a Simple (striped,
    no redundancy) virtual disk `Games` with 2 columns, and formats it NTFS as `G:`.
@@ -195,17 +196,21 @@ time. What it does, in order (the full list is in [the README](../README.md)):
    removed.
 6. **Register the Steam library** (`steam-library.ps1`): creates `G:\SteamLibrary` and
    adds it to Steam's `libraryfolders.vdf`, keeping a backup of that file.
-7. Installs the FanControl profiles (`fancontrol.ps1`): both profiles into FanControl, `balance`
+7. Puts the same scripts in `C:\Users\<user>\developer\tools`, registers the nightly
+   `Update-Gaming-PC` task and the two tasks that start DXL (`Start-DXL` at sign-in,
+   `Start-DXL-After-Deploy-<version>` for the deploy), and updates the NVIDIA driver and DXL
+   (`deploy-update.ps1`).
+8. Installs the FanControl profiles (`fancontrol.ps1`): both profiles into FanControl, `balance`
    as the default on a first install, and two Start menu shortcuts.
-8. Installs the metrics exporters and the drive health collector.
-9. Configures WinNUT-Client (UPS monitoring) and starts it in the signed-in
-   session (see [NUT UPS monitoring](../README.md#nut-ups-monitoring)). The step
-   does not need the NAS to answer. If it fails, the
-   `Report the WinNUT-Client step` task names the part that failed and why, with
-   the NUT credentials and address hidden. While `nut/monitor-username` and
-   `nut/monitor-password` are both blank, as they are until the UPS is installed,
-   the deploy skips this step and prints `WinNUT-Client step skipped`. If only one
-   of them is blank, the deploy stops before it starts and names the blank one.
+9. Installs the metrics exporters and the drive health collector.
+10. Configures WinNUT-Client (UPS monitoring) and starts it in the signed-in
+    session (see [NUT UPS monitoring](../README.md#nut-ups-monitoring)). The step
+    does not need the NAS to answer. If it fails, the
+    `Report the WinNUT-Client step` task names the part that failed and why, with
+    the NUT credentials and address hidden. While `nut/monitor-username` and
+    `nut/monitor-password` are both blank, as they are until the UPS is installed,
+    the deploy skips this step and prints `WinNUT-Client step skipped`. If only one
+    of them is blank, the deploy stops before it starts and names the blank one.
 
 Read the end of the output: the `Show the games drive output` and `Show the Steam
 library output` tasks print only when there is a warning, and they say what to

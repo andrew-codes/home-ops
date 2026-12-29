@@ -15,6 +15,15 @@
 $script:DxlRepo = "LCPD15/DXL"
 $script:DxlProcessName = "DXL"
 $script:DxlStartTaskName = "Start-DXL"
+# What a start of DXL runs. install.ps1 keeps a copy of these for the starts that a deploy asks for.
+$script:DxlStartScripts = "launch-dxl.ps1", "update-lock.ps1", "logging.ps1"
+
+# The task that a deploy starts DXL with. It is named after the scripts it runs, so a deploy with other scripts
+# registers another one: Windows can still hold a start of this one back, which then keeps its task and its scripts.
+function Get-DxlDeployStartTaskName {
+    $hashes = $script:DxlStartScripts | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $_) -ErrorAction Stop).Hash.Substring(0, 8) }
+    "Start-DXL-After-Deploy-$($hashes -join '-')"
+}
 
 function Get-DxlInstalledVersion {
     param(
@@ -115,29 +124,46 @@ function Expand-DxlArchive {
     }
 }
 
-function Stop-DxlProcess {
-    Get-Process -Name $script:DxlProcessName -ErrorAction SilentlyContinue | Stop-Process -Force
+function Stop-DxlProcess([string]$DxlDir) {
+    $exe = Join-Path $DxlDir "DXL.exe"
+    $running = Get-Process -Name $script:DxlProcessName -ErrorAction SilentlyContinue | Where-Object {
+        if (-not $_.Path) { throw "Windows does not say which DXL process $($_.Id) is, so DXL was left as it is." }
+        $_.Path -eq $exe
+    }
+    # By default a failed stop does not end the update. The exe stays locked until the process has ended.
+    $running | Stop-Process -Force -PassThru -ErrorAction Stop | Wait-Process -Timeout 30 -ErrorAction Stop
 }
 
 function Start-DxlAfterUpdate {
     <#
     .SYNOPSIS
-        Restarts DXL after an update by way of the Start-DXL scheduled task.
+        Asks for a restart of DXL after an update, by way of a scheduled task.
     .DESCRIPTION
         Update-DXL runs from run.ps1 under the nightly Update-Gaming-PC task,
         which executes as SYSTEM in session 0 - a process it starts directly
         cannot show a window or reach the logged-in user's desktop, and DXL is
         a GUI app that injects into games running in that user's session.
-        Start-ScheduledTask hands the actual launch to Start-DXL, which is
-        already registered (by install.ps1) to run in the interactive user's
-        own session, and start-dxl.ps1 additionally no-ops instead of double-
-        launching if DXL is somehow already running.
+        Start-ScheduledTask hands the actual launch to a task that install.ps1
+        registered to run in the interactive user's own session, and
+        launch-dxl.ps1 additionally no-ops instead of double-launching if DXL
+        is somehow already running.
+
+        Windows can begin that start at any later moment, so launch-dxl.ps1
+        waits for the update lock, which the caller holds, and nothing here
+        waits for the start. A deploy asks for a task of its own, which runs
+        the scripts of its checkout.
     #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DxlDir
+    )
+
+    $taskName = if ($PSScriptRoot -eq (Split-Path -Parent $DxlDir)) { $script:DxlStartTaskName } else { Get-DxlDeployStartTaskName }
     try {
-        Start-ScheduledTask -TaskName $script:DxlStartTaskName -ErrorAction Stop
+        Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
     }
     catch {
-        Write-Log "Could not start the '$script:DxlStartTaskName' task ($($_.Exception.Message)); install.ps1 may not have run yet."
+        Write-Log "Could not start the '$taskName' task ($($_.Exception.Message)); install.ps1 may not have run yet."
     }
 }
 
@@ -181,7 +207,7 @@ function Update-DXL {
         Invoke-WebRequest -Uri $latest.ArtifactUrl -OutFile $zipPath -Headers @{ "User-Agent" = "home-ops-gaming-pc" }
 
         Write-Log "Stopping DXL if it is running..."
-        Stop-DxlProcess
+        Stop-DxlProcess -DxlDir $DxlDir
 
         Write-Log "Extracting DXL to $DxlDir..."
         Expand-DxlArchive -ZipPath $zipPath -Destination $DxlDir
@@ -191,7 +217,7 @@ function Update-DXL {
     }
 
     Write-Log "Restarting DXL..."
-    Start-DxlAfterUpdate
+    Start-DxlAfterUpdate -DxlDir $DxlDir
 
     Write-Log "DXL updated to $($latest.Version)."
 }

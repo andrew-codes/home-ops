@@ -181,7 +181,7 @@
 
     - name: Check the step and clean up
       block:
-        - name: Make a folder for the scripts, as the deploy's developer/tools
+        - name: Make a folder for the scripts, as the deploy's own copy of src/
           ansible.windows.win_tempfile:
             state: directory
             suffix: nut-client-check
@@ -191,7 +191,8 @@
           ansible.windows.win_copy:
             src: "{{ gaming_pc_src }}/{{ item }}"
             dest: "{{ check_dir.path }}\\{{ item }}"
-          loop: [logging.ps1, winget.ps1, nut-client.ps1, configure-nut-client.ps1]
+          loop:
+            [logging.ps1, winget.ps1, nut-client.ps1, configure-nut-client.ps1]
           become: yes
           become_method: runas
           vars:

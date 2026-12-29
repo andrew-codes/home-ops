@@ -89,6 +89,14 @@ shipped release). Reuse whichever mechanism that reveals - registry keys here,
 reflection into a compiled Settings class elsewhere - before inventing a new one for
 the next installed-but-unscriptable Windows app.
 
+# Adding a deploy step that runs a script
+
+Run it from `gaming_pc_scripts_dir`, the deploy's own copy of `src/`, never from
+`developer\tools`: the nightly self-update can put the latest release there in the
+middle of a deploy. A step that changes something the nightly self-update also
+changes belongs in `src/deploy-update.ps1`, which holds the lock against it. See
+[README.md](README.md#deploying-src-scripts-to-the-machine).
+
 # Adding a scheduled task for a GUI app
 
 `Start-DXL` (in `src/install.ps1`) is the precedent for a task that launches a
@@ -104,6 +112,13 @@ for how that was confirmed for DXL.
 The deploy itself cannot start a GUI app: a process it starts runs in its SSH
 session, with no desktop, and may end with it. Start the app's Interactive task
 instead (`Start-ScheduledTask`), as `src/dxl.ps1` and `src/nut-client.ps1` do.
+That call only asks, and Windows can begin the start after the deploy has ended, when the
+nightly self-update or the next deploy is running. If the task runs a script that touches what
+those change, let the script take the update lock itself, as `src/launch-dxl.ps1` does. Give the
+deploy its own task that runs a kept copy of the script, and name both after the script's
+contents, like `Start-DXL-After-Deploy-<version>`: the nightly self-update replaces the scripts
+in `developer\tools`, a later deploy deletes the deploy's own copy, and Windows can drop a start
+that waits when its task is registered again.
 Anything that uses DPAPI (`ProtectedData`, CurrentUser) needs `become` too: the
 key-authenticated SSH logon has no password to unlock it.
 
@@ -115,13 +130,15 @@ rules that are not obvious from the code:
 
 - Versions and SHA-256 hashes are pinned at the top of `monitoring.ps1`. Bump them there.
 - Binaries and the SYSTEM task's scripts live in `C:\ProgramData\gaming-pc\monitoring`, never in
-  `developer\tools`, because the deploy empties that directory. The monitoring directory is locked
-  to administrators: a SYSTEM task runs what is in it.
+  `developer\tools` or the deploy's own copy of `src/`, because the deploy deletes what is not
+  from `src/` in both. The monitoring directory is locked to administrators: a SYSTEM task runs
+  what is in it.
 - OhmGraphite stays CPU-class only. FanControl already polls the same hardware and controls fans
   through the Super I/O, so do not enable its motherboard, storage or GPU classes.
 - No "PC down" alert: the PC is off most of the day. `TargetDown` skips the `gaming-pc` job.
 - `yarn nx test gaming-pc` needs `pwsh`, `ansible-playbook`, Docker and `yq`. Run it after touching
-  the FPS scripts, the WinNUT-Client step or the thermal alert rules.
+  the FPS scripts, `deploy-update.ps1`, `nightly-update.ps1`, `update-lock.ps1`, `install.ps1`,
+  `run.ps1`, `dxl.ps1`, `launch-dxl.ps1`, the WinNUT-Client step or the thermal alert rules.
 
 # Confluence Sync
 
