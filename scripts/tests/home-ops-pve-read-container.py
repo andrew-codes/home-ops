@@ -121,12 +121,14 @@ if name == "lvs":
 if name == "pvs":
     out({"report": [{"pv": state["pvs"]}]})
 if name == "findmnt":
+    if args[-1] in state["gone"]:
+        sys.exit(1)
     out(state["findmnt"])
 if name == "lsblk":
-    # As util-linux prints `-o PATH,TYPE`: children only with --tree, else one flat list.
+    # As util-linux prints `-o PATH,TYPE,MAJ:MIN`: children only with --tree, else one flat list.
     def flat(devices):
         for device in devices:
-            yield {"path": device["path"], "type": device["type"]}
+            yield {name: device[name] for name in ("path", "type", "maj:min")}
             yield from flat(device.get("children", []))
     out({"blockdevices": state["blockdevices"] if "--tree" in args else list(flat(state["blockdevices"]))})
 if name == "smartctl":
@@ -171,11 +173,13 @@ def healthy():
                      {"storage": "pbs-nas", "type": "pbs"}],
         "pvs": [{"pv_name": "/dev/nvme0n1p3", "vg_name": "pve"}],
         "findmnt": "/dev/mapper/pve-root",
+        # Folders of a storage that do not exist, for which findmnt prints nothing.
+        "gone": [],
         "blockdevices": [
-            {"path": "/dev/sda", "type": "disk"},
-            {"path": "/dev/nvme0n1", "type": "disk", "children": [
-                {"path": "/dev/nvme0n1p3", "type": "part", "children": [
-                    {"path": "/dev/mapper/pve-root", "type": "lvm"}]}]},
+            {"path": "/dev/sda", "type": "disk", "maj:min": "8:0"},
+            {"path": "/dev/nvme0n1", "type": "disk", "maj:min": "259:0", "children": [
+                {"path": "/dev/nvme0n1p3", "type": "part", "maj:min": "259:3", "children": [
+                    {"path": "/dev/mapper/pve-root", "type": "lvm", "maj:min": "252:1"}]}]},
         ],
         # The shapes `smartctl -j -i -H -A` of smartmontools 7 prints for an NVMe and a SATA drive.
         "smart": {
@@ -200,9 +204,10 @@ def setUpModule():
     for name in ("cat", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh", "pvesm", "pvs", "qm", "sha256sum", "smartctl"):
         (node_bin / name).write_text(NODE_COMMAND)
         (node_bin / name).chmod(0o755)
-    # Every command a node is asked to run, as its sshd got it, then run as asked.
+    # Every command a node is asked to run, as its sshd got it, then run as asked. `node-environment` is a test's own.
     logged = FIXTURE / "logged"
-    logged.write_text('#!/bin/sh\nprintf "%s\\n" "$SSH_ORIGINAL_COMMAND" >> /fixture/sshd-commands.log\n'
+    logged.write_text('#!/bin/sh\nprintf "%s %s\\0" "$STAND_IN_NODE" "$SSH_ORIGINAL_COMMAND" >> /fixture/sshd-commands.log\n'
+                      '[ ! -e /fixture/node-environment ] || . /fixture/node-environment\n'
                       'exec sh -c "$SSH_ORIGINAL_COMMAND"\n')
     logged.chmod(0o755)
     for key in ("job", "host"):
@@ -217,7 +222,9 @@ def setUpModule():
                         "SetEnv=STAND_IN_NODE=%s PATH=%s:/usr/bin:/bin" % (node, node_bin)], check=True)
 
 
-class ReadJobs(unittest.TestCase):
+class OnNodes(unittest.TestCase):
+    """A job's sign-in to the stand-in nodes, and what they were asked."""
+
     def setUp(self):
         for log in ("calls.log", "sshd-commands.log", "effects.log"):
             (FIXTURE / log).write_text("")
@@ -242,6 +249,15 @@ class ReadJobs(unittest.TestCase):
             self.env[prefix + "_HOST"] = address
             self.env[prefix + "_KNOWN_HOSTS"] = str(known)
 
+    def sent(self):
+        """Each command a node was sent, with the node."""
+        return [tuple(entry.split(" ", 1)) for entry in (FIXTURE / "sshd-commands.log").read_text().split("\0")[:-1]]
+
+    def assertNodesUntouched(self):
+        self.assertEqual((FIXTURE / "effects.log").read_text(), "")
+
+
+class ReadJobs(OnNodes):
     def job(self, what, change=None):
         state = healthy()
         if change:
@@ -254,14 +270,10 @@ class ReadJobs(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in (FIXTURE / "calls.log").read_text().splitlines()]
 
-    def assertNodesUntouched(self):
-        self.assertEqual((FIXTURE / "effects.log").read_text(), "")
-
     def assertSentOnlyListedReads(self):
         # What the sshds were asked to run, so a module Ansible sent or a command around run_on would show.
-        sent = (FIXTURE / "sshd-commands.log").read_text().splitlines()
-        self.assertTrue(sent, "no command reached a node")
-        for line in sent:
+        self.assertTrue(self.sent(), "no command reached a node")
+        for _, line in self.sent():
             self.assertEqual(READS.read_command(shlex.split(line)), line)
         self.assertNodesUntouched()
 
@@ -366,6 +378,24 @@ class ReadJobs(unittest.TestCase):
             self.assertNotIn(kept, output)
         self.assertSentOnlyListedReads()
 
+    # lsblk shows a volume that is spread over two drives once under each.
+    def test_drive_shows_what_is_spread_over_two_drives_on_both(self):
+        def spread(state):
+            volumes = [{"path": "/dev/mapper/pve-root", "type": "lvm", "maj:min": "252:1"},
+                       {"path": "/dev/mapper/spread", "type": "lvm", "maj:min": "252:2"}]
+            state["blockdevices"][0]["children"] = [
+                {"path": "/dev/sda1", "type": "part", "maj:min": "8:1", "children": volumes}]
+            state["blockdevices"][1]["children"][0]["children"] = volumes
+            state["configs"]["90001"].append("scsi1: /dev/mapper/spread,size=32G")
+
+        status, output = self.job("drive", spread)
+        self.assertEqual(status, 0, output)
+        sata, nvme = output.split("pve-node-2 /dev/nvme0n1")
+        self.assertIn("storages on it: local\n", sata)
+        self.assertIn("storages on it: local, local-lvm\n", nvme)
+        for one in (sata, nvme):
+            self.assertIn("qemu 90001 (k8s-template, stopped): scsi1: /dev/mapper/spread", one)
+
     def test_drive_fails_when_a_fact_or_a_guest_disk_cannot_be_read(self):
         cases = {
             "/dev/sda: serial was not read": lambda s: s["smart"]["/dev/sda"].pop("serial_number"),
@@ -448,7 +478,7 @@ class OnlyReads(unittest.TestCase):
         programs = [*READS.READS, "vzdump", "lvremove", "rm", "sh", "ssh", "systemctl", "tee", "zfs", "apt-get"]
         arguments = ["get", "config", "list", "status", "/nodes/pve-next", "/cluster/resources", "120144", "+%s",
                      "--output-format", "json", "--vmid", "local-lvm", "--type", "vm", "-j", "-i", "-H", "-A",
-                     "-t", "-s", "-S", "long", "off", "/dev/nvme0n1", "-J", "-o", "PATH,TYPE", "--noheadings",
+                     "-t", "-s", "-S", "long", "off", "/dev/nvme0n1", "-J", "-o", "PATH,TYPE,MAJ:MIN", "--noheadings",
                      "--set", "--delete", "--noproxy", "--current", "1", "pbs-nas", "/storage",
                      "/nodes/pve-node-2/storage/local-lvm/status", "/nodes/pve-next/network", "--tree", "lv_name",
                      "/sys/class/net/eno1/carrier", "/etc/passwd", "/var/lib/vz/snippets/a.yaml",

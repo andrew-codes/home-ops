@@ -1,8 +1,8 @@
 #!/usr/bin/python3 -I
 """The read jobs of the k8s-main move on the two Proxmox nodes (home-ops-jobs.md).
 
-Every command that reaches a node goes through `run_on`, which sends only the reads of READS. So a job cannot change a
-node, whatever a play it runs asks for. `move-plan` and `memory-guard` run the project's own plays on this computer,
+Every command these jobs send a node goes through `run_on`, which sends only the reads of READS. So a job cannot change
+a node, whatever a play it runs asks for. `move-plan` and `memory-guard` run the project's own plays on this computer,
 with the node's commands answered that way, because Ansible itself writes temporary files on a host it works on."""
 import ipaddress
 import json
@@ -30,7 +30,7 @@ READS = {
     'date': r'\+%s',
     'findmnt': r'-n -o SOURCE --target /[A-Za-z0-9/_.-]+',
     # Without --tree, lsblk lists a partition beside its drive rather than under it.
-    'lsblk': r'-J --tree -o PATH,TYPE',
+    'lsblk': r'-J --tree -o PATH,TYPE,MAJ:MIN',
     # Without LVM_READ_ONLY's words, an LVM report writes on the node: a hint file, lock files, and, where it finds the
     # devices file out of date, a new one and a backup of the old. An empty --devicesfile turns that file off.
     'lvs': LVM_READ_ONLY + r' --noheadings (--units b --nosuffix -o lv_size,data_percent [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
@@ -77,21 +77,24 @@ def named_node(words):
     return next((match[1] for match in found if match), None)
 
 
-def run_on(node, words):
-    """Runs one read on a node, with the key and the host key the job was handed."""
-    command = read_command(words)
-    if named_node(words) not in (None, node):
-        raise Refused('%s asks another node than %s' % (' '.join(words), node))
+def sign_in(node):
+    """The ssh command that runs the word after it on a node, with the key and the host key the job was handed."""
     prefix = 'HOME_OPS_' + NODES[node]
     host = str(ipaddress.ip_address(os.environ[prefix + '_HOST']))
     identity, known_hosts, agent = (os.environ[name] for name in
                                     ('HOME_OPS_IDENTITY', prefix + '_KNOWN_HOSTS', 'SSH_AUTH_SOCK'))
-    return subprocess.run(
-        ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
-         '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-o', 'GlobalKnownHostsFile=/dev/null',
-         '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'ConnectTimeout=20', '-o', f'IdentityAgent="{agent}"',
-         '-l', 'root', host, command],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    return ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
+            '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no', '-o', 'GlobalKnownHostsFile=/dev/null',
+            '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'ConnectTimeout=20', '-o', f'IdentityAgent="{agent}"',
+            '-l', 'root', host]
+
+
+def run_on(node, words):
+    """Runs one read on a node."""
+    command = read_command(words)
+    if named_node(words) not in (None, node):
+        raise Refused('%s asks another node than %s' % (' '.join(words), node))
+    return subprocess.run([*sign_in(node), command], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
 
 
 def forward(node, words):
@@ -210,11 +213,16 @@ def moved():
 
 
 def walk(devices, disk=None):
-    """Every block device of `lsblk -J` with the drive it sits on."""
+    """Every block device of `lsblk -J` with a drive it sits on. One made of several devices comes once for each."""
     for device in devices:
         drive = disk or (device['path'] if device['type'] == 'disk' else None)
-        yield device['path'], drive
+        yield device, drive
         yield from walk(device.get('children', []), drive)
+
+
+def drives(devices, drives_of):
+    """The drives under these block devices, with None among them when one's drive cannot be told."""
+    return set().union(*(drives_of.get(device, {None}) for device in devices))
 
 
 def smart(node, disk):
@@ -250,22 +258,27 @@ def smart(node, disk):
     return facts, {name: value for name, value in wear.items() if value is not None}
 
 
-def storage_drives(node, storage, drive_of, volume_groups):
-    """The drives a storage keeps its files or volumes on, None when this cannot tell, and none for a network one."""
+def storage_devices(node, storage, volume_groups):
+    """The block devices a storage keeps its files or volumes on, None when this cannot tell, and none for a network
+    one."""
     kind = storage.get('type')
     if kind in ('lvm', 'lvmthin'):
-        return {drive_of.get(path) for path in volume_groups.get(storage.get('vgname'), [])} or {None}
+        return volume_groups.get(storage.get('vgname'), [None])
     if kind == 'dir':
         source = answer(node, ['findmnt', '-n', '-o', 'SOURCE', '--target', storage['path']]).strip()
-        return {drive_of.get(source.split('[')[0])}
-    return set() if kind in ('nfs', 'cifs', 'pbs', 'cephfs', 'rbd', 'iscsi', 'glusterfs') else {None}
+        return [source.split('[')[0]]
+    return [] if kind in ('nfs', 'cifs', 'pbs', 'cephfs', 'rbd', 'iscsi', 'glusterfs') else [None]
 
 
-def drive():
-    """pve-node-2's drives, and which guests keep a disk on each."""
-    node = 'pve-node-2'
-    tree = json.loads(answer(node, ['lsblk', '-J', '--tree', '-o', 'PATH,TYPE']))['blockdevices']
-    drive_of = dict(walk(tree))
+def storage_map(node, names=None):
+    """The node's drives, the drives under each of its block devices and that device's number, its storages, and the
+    block devices under each storage that is on: under those of `names` alone when given, so no other storage is asked
+    for."""
+    tree = json.loads(answer(node, ['lsblk', '-J', '--tree', '-o', 'PATH,TYPE,MAJ:MIN']))['blockdevices']
+    drives_of, numbers = {}, {}
+    for device, drive_under in walk(tree):
+        drives_of.setdefault(device['path'], set()).add(drive_under)
+        numbers[device['path']] = device['maj:min']
     disks = [device['path'] for device in tree
              if device['type'] == 'disk' and not re.match(r'/dev/(zd|rbd|nbd|zram)', device['path'])]
     volume_groups = {}
@@ -273,9 +286,16 @@ def drive():
         volume_groups.setdefault(pv['vg_name'], []).append(pv['pv_name'])
     storages = {one['storage']: one for one in api(node, '/storage')
                 if not one.get('nodes') or node in one['nodes'].split(',')}
-    used = {name: storage_drives(node, one, drive_of, volume_groups) for name, one in storages.items()
-            if not one.get('disable')}
+    devices = {name: storage_devices(node, one, volume_groups) for name, one in storages.items()
+               if not one.get('disable') and (names is None or name in names)}
+    return disks, drives_of, numbers, storages, devices
 
+
+def drive():
+    """pve-node-2's drives, and which guests keep a disk on each."""
+    node = 'pve-node-2'
+    disks, drives_of, _, _, devices = storage_map(node)
+    used = {name: drives(found, drives_of) for name, found in devices.items()}
     problems = [] if disks else ['no drive was found']
     users = {}
     for guest in sorted(api(node, '/cluster/resources'), key=lambda item: item.get('vmid', 0)):
@@ -288,14 +308,11 @@ def drive():
             volume = line.split(':', 1)[1].strip().split(',')[0].removeprefix('volume=')
             if volume == 'none' or ',media=cdrom' in line and ':' not in volume:
                 continue
-            if volume.startswith('/'):
-                drives = {drive_of.get(volume)}
-            else:
-                drives = used.get(volume.split(':')[0], {None})
+            on = drives([volume], drives_of) if volume.startswith('/') else used.get(volume.split(':')[0], {None})
             said = '%s %s (%s, %s): %s' % (guest['type'], guest['vmid'], guest.get('name'), guest.get('status'), line)
-            if None in drives:
+            if None in on:
                 problems.append(f'the drive of {said} could not be told')
-            for one in drives - {None}:
+            for one in on - {None}:
                 users.setdefault(one, []).append(said)
 
     for disk in disks:
@@ -304,7 +321,7 @@ def drive():
         for name, value in {**facts, **wear}.items():
             print(f'  {name}: {"not read" if value is None else value}')
         problems += [f'{disk}: {name} was not read' for name, value in facts.items() if value is None]
-        print('  storages on it: ' + (', '.join(sorted(n for n, on in used.items() if disk in on)) or 'none'))
+        print('  storages on it: ' + (', '.join(sorted(name for name, found in used.items() if disk in found)) or 'none'))
         print('  guest disks on it:' + ('' if disk in users else ' none'))
         for said in users.get(disk, []):
             print('    ' + said)

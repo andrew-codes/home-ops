@@ -151,11 +151,65 @@ against what their computer trusts
 `k8s-main:iscsi-verify` needs the storage cables. Pass `--input confirmed` only after Andrew has said the cables are in;
 it sets `STORAGE_LINKS_CABLED` for that run, and the job refuses without it.
 
-None of them checks how fast a drive is, or that `etcd` will keep up on it.
+None of them checks how fast a drive is. The [disk sync test](#the-disk-sync-test-of-pve-node-2) does.
 
 `restrict` refuses a terminal, so [`home-ops-ansible.cfg`](home-ops-ansible.cfg) turns `usetty` off.
 [`firstmate-key-options.py`](../tests/firstmate-key-options.py) checks the limits on real macOS and
 Windows in its own workflow.
+
+## The disk sync test of pve-node-2
+
+`pve-node-2:disk-sync` shows whether the drive under the VM disks of `pve-node-2` completes small synced writes fast
+enough for `etcd`. Run it before the restart in the [move](../../resources/k8s/README.md#moving-the-vm-to-pve-node-2).
+If it does not end with `OK`, do not start the move.
+
+[`home-ops-disk-sync.py`](home-ops-disk-sync.py) signs in to `pve-node-2` alone. It first reads which drive holds
+`local-lvm`, the storage of the VM disks. It stops when `local`, the storage for files, is not on that same drive, or
+when either one is spread over several drives. It asks about no other storage. Then it runs
+[`home-ops-disk-sync-node.py`](home-ops-disk-sync-node.py) there, which writes 2300 bytes and calls `fdatasync` 50 times
+a second. The first minute has no load. The second minute has a load of 64 MiB a second beside it.
+
+The move stops on any of these results. The limits were set before the drive was measured:
+
+| Result, in either minute                                    | Why                                                                                       |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Fewer than 99 of 100 syncs ended in under 10 ms             | [etcd's guidance](https://etcd.io/docs/v3.6/faq/) for the syncs of its log                |
+| One sync took 500 ms or longer                              | The threshold of the [`EtcdSlowFsync`](../../deployments/base/alerting/README.md) warning |
+| A sync was not made within a second after its minute        | The test is then not complete                                                             |
+| The drive took less than nine tenths of the load            | The second minute then does not show how the drive syncs beside that load                 |
+| No complete answer, or one that the job cannot read or keep | Nothing then shows that the drive is fast enough                                          |
+
+A sync counts from the moment it was due, so a stall also counts against the syncs that waited behind it. The load keeps
+to its pace: by the program's clock, each write of 1 MiB comes at least 1/64 second after the one before it. What a slow
+write holds up is left out.
+
+This is a changing job, because it writes on the node. It writes one file of 78 MiB at most, and only when 5 GiB is
+free. The program on the node ends after three minutes at the latest. It ends at once when the job is killed or the
+connection is cut, and after 15 seconds when the network goes silent. The file never has a name, so the kernel removes
+it when the program ends. One case takes longer: when the drive stops answering, a write can hang inside the kernel, and
+the program and its file then stay until the drive answers or the node restarts. The job writes to no VM disk and
+changes no setting.
+
+A changing job returns only its receipt. The figures and the verdict are on firstmate, in a new file for each run in
+`~/.local/state/home-ops/disk-sync`. The name of the file starts with the time of the run in UTC. Read the receipt
+first:
+
+- `STAGE=OK`: the drive passed.
+- `STAGE=JOB`, and a `FAIL` line of this run says `99 of 100 syncs must end in under 10.00 ms` or `a sync took`: the
+  drive was measured and is too slow. Do not move.
+- `STAGE=JOB`, and the `FAIL` lines of this run say only `not every sync was made` or `the drive took less than`: the
+  test is not complete, so it does not show whether the drive is fast enough. Do not move. Look for what else used the
+  node at that time, then run the job again.
+- `STAGE=JOB`, and the file of this run says `nothing shows that etcd can run`, is empty or is not there: there are no
+  figures. Do not move. Fix the reason, then run the job again.
+- Any other `STAGE`: the job did not start or did not end by itself, so there is no result. Do not move. An older file
+  there is from an earlier run, so do not read it as this one's result.
+
+Do not run it while a CI machine on `pve-node-2` is being created or reset. The two would slow each other down.
+
+The test covers two minutes. It does not show a stall that comes once a day or with the weekly trim. It writes to the
+file system of the node, so it also does not include what the thin pool and a VM's virtual disk add. After the move,
+`EtcdSlowFsync` watches the real syncs.
 
 ## Run a job
 
@@ -205,6 +259,7 @@ as the system records it, not `HOME`.
 | `<machine>:ssh-check`                        | no               | yes          |                                                                                       | yes        |
 | `k8s-main:iscsi-verify`                      | no               | yes          | `confirmed`, the cables are in (required)                                             | yes        |
 | The k8s-main move's reads (above)            | no               | yes          |                                                                                       | yes        |
+| `pve-node-2:disk-sync`                       | yes              | yes          |                                                                                       | no         |
 | `pbs:deploy`                                 | yes              | no           | `PBS_ENABLE_NUT`, `0` or `1` (required)                                               | no         |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
@@ -336,14 +391,16 @@ files as before.
 ## Tests
 
 `yarn nx test scripts` runs `scripts/tests/home-ops-jobs.test.sh`, `home-ops-ssh.test.sh`,
-`home-ops-pve-read.test.sh` and the
+`home-ops-pve-read.test.sh`, `home-ops-disk-sync.test.sh` and the
 launcher tests in containers with stand-in 1Password items and no network. `home-ops-changing-jobs.test.sh` runs
 changing jobs under a real systemd, and kills or freezes each process that watches one. Both it and
 `home-ops-jobs.test.sh` need Docker 28 or later. `home-ops-token.test.sh` reads
 `/proc` as another program of the account would, and `home-ops-packages.test.sh` installs the checkout's
 packages for Linux x64.
-Two journeys run on demand. `scripts/tests/home-ops-launcher-journey.sh` checks the real Yarn and Nx path; run
+Four journeys run on demand. `scripts/tests/home-ops-launcher-journey.sh` checks the real Yarn and Nx path; run
 it when the launcher or its coverage changes. `scripts/tests/home-ops-mac-mini-journey.sh` runs the Mac mini's
 jobs with the real Ansible and OpenSSH against a stand-in Mac; run it when the launcher, those jobs or the Mac
 mini's targets change. `scripts/tests/home-ops-ci-isolation-journey.sh` runs `ci:network-isolation` with the real
 OpenSSH against a stand-in router, cluster and CI host; run it when the launcher, that job or its code changes.
+`scripts/tests/home-ops-disk-sync-journey.sh` runs `pve-node-2:disk-sync` at its full length against a stand-in node;
+run it when the launcher, that job or its code changes.

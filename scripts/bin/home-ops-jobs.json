@@ -562,6 +562,29 @@
       "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
     ]
   },
+  "pve-node-2:disk-sync": {
+    "changes": true,
+    "firstmate": true,
+    "timeoutSeconds": 300,
+    "command": ["/usr/bin/python3", "-I", "scripts/bin/home-ops-disk-sync.py"],
+    "env": {
+      "HOME_OPS_PVE_NODE_2_HOST": "{field:op://home-ops/pve-node-2/host}",
+      "HOME_OPS_PVE_NODE_2_KNOWN_HOSTS": "{file:pve_node_two_known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "pve_node_two_known_hosts": {
+        "host": "op://home-ops/pve-node-2/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
   "firstmate:memory-guard": {
     "changes": false,
     "firstmate": true,
