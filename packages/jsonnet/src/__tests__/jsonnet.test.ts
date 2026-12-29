@@ -46,20 +46,20 @@ new lines`,
         TEST_4: ["1", "2", "3"],
       })
 
-      expect(sh.exec).toBeCalledTimes(1)
-      expect(sh.exec).toBeCalledWith(
+      expect(sh.exec).toHaveBeenCalledTimes(1)
+      expect(sh.exec).toHaveBeenCalledWith(
         expect.stringMatching(/ --ext-str 'TEST_1=test \"value\"'/),
         { silent: true },
       )
-      expect(sh.exec).toBeCalledWith(
+      expect(sh.exec).toHaveBeenCalledWith(
         expect.stringMatching(/ --ext-str 'TEST_2=some value with\nnew lines'/),
         { silent: true },
       )
-      expect(sh.exec).toBeCalledWith(
+      expect(sh.exec).toHaveBeenCalledWith(
         expect.stringMatching(/ --ext-str 'TEST_3=80'/),
         { silent: true },
       )
-      expect(sh.exec).toBeCalledWith(
+      expect(sh.exec).toHaveBeenCalledWith(
         expect.stringMatching(/ --ext-str 'TEST_4=1,2,3'/),
         { silent: true },
       )

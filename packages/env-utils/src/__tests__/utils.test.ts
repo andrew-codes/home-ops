@@ -31,13 +31,13 @@ describe('doIf', () => {
 
   test('does not invoke action when condition is false', () => {
     const action = jest.fn()
-    doIf(falsey)
-    expect(action).not.toBeCalled()
+    doIf(falsey)(action)
+    expect(action).not.toHaveBeenCalled()
   })
 
   test('invokes action when condition is true', () => {
     const action = jest.fn()
-    doIf(truthy)
-    expect(action).not.toBeCalled()
+    doIf(truthy)(action)
+    expect(action).toHaveBeenCalled()
   })
 })

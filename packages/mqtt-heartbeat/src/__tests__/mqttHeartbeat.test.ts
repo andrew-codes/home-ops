@@ -32,7 +32,7 @@ describe("mqttHeartbeat", () => {
       applyMiddleware(sagaMiddleware),
     )
 
-    expect(sagaRun).toBeCalledWith(saga)
+    expect(sagaRun).toHaveBeenCalledWith(saga)
   })
 
   test("creating a mqtt heartbeat will dispatch to register the service with Home Assistant", async () => {
