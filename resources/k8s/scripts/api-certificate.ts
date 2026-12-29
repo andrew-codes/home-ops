@@ -38,6 +38,29 @@ const readFromNode = (host: string, knownHostsFile: string): Promise<string> =>
     )
   })
 
+/** The Proxmox node whose API Terraform signs in to. Its address is `pve-next/host`. */
+const API_NODE = "pve-next"
+
+/**
+ * The first name on the certificate that is not the node's own, as Node writes it. Node quotes a
+ * name that holds a comma, so one name cannot pass for two.
+ */
+const otherName = (
+  certificate: X509Certificate,
+  host: string,
+): string | undefined => {
+  const own = [
+    `IP Address:${host}`,
+    "IP Address:127.0.0.1",
+    "IP Address:0:0:0:0:0:0:0:1",
+    "DNS:localhost",
+  ]
+  const nodeName = new RegExp(`^DNS:${API_NODE}(\\.[a-z0-9-]+)*$`, "i")
+  return certificate.subjectAltName
+    ?.split(", ")
+    .find((name) => !own.includes(name) && !nodeName.test(name))
+}
+
 /** The one certificate in what the node printed, when trusting it trusts that server alone. */
 const serverCertificate = (printed: string, host: string): string => {
   const refuse = (why: string) =>
@@ -58,6 +81,12 @@ const serverCertificate = (printed: string, host: string): string => {
   if (!certificate.checkIP(host)) {
     throw refuse("it does not list that address")
   }
+  const other = otherName(certificate, host)
+  if (other) {
+    throw refuse(
+      `it lists ${other}, which is not a name of ${API_NODE}, so trusting it would trust another server too. Give ${API_NODE} a certificate with its own names alone, or run resource-k8s:vm-plan on a computer that already trusts this one`,
+    )
+  }
   return certificate.toString()
 }
 
@@ -67,9 +96,10 @@ const serverCertificate = (printed: string, host: string): string => {
  * and only from the node whose host key the job was handed: read without that check it could be
  * anyone's. Every other run relies on what its computer already trusts.
  *
- * That one certificate, never an authority: SSL_CERT_FILE reaches every TLS connection Terraform
- * makes, the state bucket's and the provider downloads' too, and whoever holds an authority's key,
- * which for the cluster's CA is every node, could then stand in for those. Terraform is a Go
+ * That one certificate, never an authority, and only with pve-next's own names: SSL_CERT_FILE
+ * reaches every TLS connection Terraform makes, the state bucket's and the provider downloads'
+ * too. Whoever holds an authority's key, which for the cluster's CA is every node, or the key of a
+ * certificate that also names one of those servers, could then stand in for it. Terraform is a Go
  * program: SSL_CERT_FILE replaces its bundle file, and it still reads the system's certificate
  * folder, so the public certificates stay trusted.
  */

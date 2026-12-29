@@ -61,11 +61,16 @@ start with `https://` is refused too.
   reads the certificate that the running API presents. Terraform trusts that one certificate and no CA.
 
 When pve-next has a certificate of its own (`pveproxy-ssl.pem`) and its API presents that one, the job trusts that one. The
-job stops before it plans, and says why, in two cases:
+job stops before it plans, and says why, in three cases:
 
 - The certificate does not list the address in `pve-next/host`. Terraform would refuse it too.
 - The certificate can sign other certificates. Trusting it would also trust every server it signs, the state bucket's
   included.
+- The certificate lists a name that is not pve-next's own, such as a wildcard name, a second address or another service.
+  Terraform uses the same trust for every server, so the certificate could then stand for that service too. The message
+  gives the name. Give pve-next a certificate with only its own names, or run `vm-plan` on a computer that already trusts
+  the certificate. Its own names are its address, `pve-next` with or without a domain, and `localhost`. The certificate
+  that Proxmox makes for a node by default lists only those.
 
 The MacBook Pro needs no step for such a certificate when a public authority signed it and it lists the `pve-next/host`
 value. If another CA signed it, trust that CA the same way as the cluster's.

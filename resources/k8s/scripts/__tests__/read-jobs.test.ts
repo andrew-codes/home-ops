@@ -252,17 +252,11 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
     return found.join() || text
   }
 
-  // Rule: a job trusts only the certificate pve-next's API presents, and never one that can sign
-  // others. Every case: up to two certificates of these six kinds, in either order, as what the
-  // node prints. The API presents the first.
-  const names = [
-    "node",
-    "own",
-    "authority",
-    "signing",
-    "elsewhere",
-    "versionOne",
-  ]
+  // Rule: a job trusts only the certificate pve-next's API presents, never one that can sign
+  // others, and only when every name on it is pve-next's own. Every case: up to two certificates of
+  // the nine kinds in the fixture, in either order, as what the node prints. The API presents the
+  // first.
+  const names = Object.keys(certificates)
   const printed: string[][] = [
     [],
     ...names.map((one) => [one]),
@@ -272,6 +266,10 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
     `Cannot trust the certificate of the Proxmox API at ${address}: ${why}. Nothing was changed.`
   const signs =
     "it can sign other certificates, so trusting it would trust every server it signs"
+  const alsoLists = (name: string) =>
+    refusal(
+      `it lists ${name}, which is not a name of pve-next, so trusting it would trust another server too. Give pve-next a certificate with its own names alone, or run resource-k8s:vm-plan on a computer that already trusts this one`,
+    )
   const outcomes: Record<string, string> = {
     node: "node",
     own: "own",
@@ -279,6 +277,9 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
     signing: refusal(signs),
     elsewhere: refusal("it does not list that address"),
     versionOne: refusal("it does not list that address"),
+    wildcard: alsoLists("DNS:*.example.com"),
+    secondAddress: alsoLists("IP Address:192.0.2.11"),
+    shared: alsoLists("DNS:state.example.com"),
   }
   it("trusts only the server's own certificate, whatever the node prints", async () => {
     for (const prints of printed) {
@@ -299,7 +300,7 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
       "openssl",
       [
         ...["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1"],
-        ...["-subj", "/CN=node-a.example.com"],
+        ...["-subj", "/CN=pve-next.example.com"],
         ...["-config", path.join(__dirname, "fixtures/api-certificate.cnf")],
         ...["-keyout", key, "-out", made],
       ],
