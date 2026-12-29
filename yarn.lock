@@ -45,7 +45,7 @@ __metadata:
     emotion: "npm:^11.0.0"
     emotion-server: "npm:^11.0.0"
     eslint: "npm:^9.8.0"
-    eslint-config-prettier: "npm:^10.0.0"
+    eslint-config-prettier: "npm:^10.2.0"
     istanbul: "npm:^0.4.5"
     istanbul-merge: "npm:^1.1.1"
     jest: "npm:^29.7.0"
@@ -7988,14 +7988,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"eslint-config-prettier@npm:^10.0.0":
-  version: 10.1.2
-  resolution: "eslint-config-prettier@npm:10.1.2"
+"eslint-config-prettier@npm:^10.2.0":
+  version: 10.2.0
+  resolution: "eslint-config-prettier@npm:10.2.0"
   peerDependencies:
     eslint: ">=7.0.0"
   bin:
     eslint-config-prettier: bin/cli.js
-  checksum: 10/7b096cbb75ff57cee933451e9c8bd2926688bc603a7d74c3d89b2bd57324cb0346c7e95ac24b17ef2dd2050bb870602c032368f11bf57c2962210418a99caf3f
+  checksum: 10/b9ced6e85464bd425786532e70b5e84f4e418e13adfe195af773c3a2ce3c25c544e36b2bf7a24a8f9544a74e9840dcb5ec9c9be5daf328ef61613ca3a6bf661b
   languageName: node
   linkType: hard
 
