@@ -4,7 +4,8 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import {
   ansibleKeyList,
-  parseHostKey,
+  checkHostKeys,
+  savedHost,
   withPinnedPasswordLogin,
 } from "@ha/ssh-public-keys"
 import { randomUUID } from "crypto"
@@ -96,34 +97,17 @@ const run = async (
   }
 
   const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
-  const qdeviceHost = (await configurationApi.get("pbs/ip")).trim()
-  if (!qdeviceHost) {
-    throw new Error(
-      "The third vote is the PBS VM, but the pbs/ip item in 1Password is empty.",
-    )
-  }
   // The three machines' host keys, verified at their consoles and kept in 1Password: every
   // connection of the run refuses any other key, so a rebuilt machine is refused until its new
   // key is saved (README, "Checking the cluster").
-  const hostKeyOf = (name: string, value: string): string => {
-    try {
-      return parseHostKey(value)
-    } catch {
-      throw new Error(
-        `The ${name} host key in 1Password is empty or not one public key line (ssh-ed25519 AAAA...). Read it at the console, see the README, and save it before the cluster commands run.`,
-      )
-    }
-  }
-  const pbsHostKey = hostKeyOf(
-    "pbs",
-    await configurationApi.get("pbs/ssh-host-key"),
-  )
+  // The third vote is the PBS VM.
+  const pbs = await savedHost(configurationApi, "pbs")
 
   const first = await resolveNode(configurationApi, {})
   const second = await resolveNode(configurationApi, {
     PVE_NODE: item,
   } as NodeJS.ProcessEnv)
-  if (first.host === second.host) {
+  if (first.host.address === second.host.address) {
     throw new Error(
       `The host field of ${item} is the address of pve-next. Each node needs its own address.`,
     )
@@ -131,8 +115,6 @@ const run = async (
   // Every pin is checked before the first session is opened: a pin that is blank or does not
   // match the one in the environment must stop the run before any login sends a credential.
   const routerPin = await readRouterPin(configurationApi, process.env)
-  const firstHostKey = hostKeyOf("pve-next", await first.sshHostKey())
-  const secondHostKey = hostKeyOf(item, await second.sshHostKey())
   const pbsUser = (await configurationApi.get("pbs/username")).trim()
   const pbsPassword = await configurationApi.get("pbs/password")
   const rootPassword = await first.rootPassword()
@@ -161,7 +143,7 @@ const run = async (
         accepted(firstLogin, "pve-next")
         const reservations = await readReservations(
           configurationApi,
-          [first.host, second.host],
+          [first.host.address, second.host.address],
           process.env,
           routerPin,
         )
@@ -180,23 +162,23 @@ const run = async (
                 // task delegated to a node uses the connection of that node, not of the host that
                 // delegates.
                 cluster_ssh: {
-                  [first.host]: firstLogin.vars,
-                  [second.host]: secondLogin.vars,
+                  [first.host.address]: firstLogin.vars,
+                  [second.host.address]: secondLogin.vars,
                 },
                 cluster_pbs_login: pbsLogin,
                 cluster_name: process.env.PVE_CLUSTER_NAME?.trim() || "home",
-                cluster_first_host: first.host,
-                cluster_new_host: second.host,
+                cluster_first_host: first.host.address,
+                cluster_new_host: second.host.address,
                 cluster_first_name: defaultNode,
                 cluster_new_name: second.vars.pve_node_name,
                 cluster_restrict_local_lvm:
                   process.env.PVE_CLUSTER_RESTRICT_LOCAL_LVM === "confirmed",
                 cluster_reservations: reservations,
                 cluster_probe_token: randomUUID(),
-                cluster_qdevice_host: qdeviceHost,
-                cluster_pbs_host_key: pbsHostKey,
-                cluster_first_host_key: firstHostKey,
-                cluster_new_host_key: secondHostKey,
+                cluster_qdevice_host: pbs.address,
+                cluster_pbs_host_key: pbs.hostKey,
+                cluster_first_host_key: first.host.hostKey,
+                cluster_new_host_key: second.host.hostKey,
               },
               undefined,
               {
@@ -206,13 +188,11 @@ const run = async (
                 cluster_pbs_password: pbsPassword,
                 ssh_public_keys: ansibleKeyList(keys),
               },
-              { signal },
+              { signal, delegates: [pbs] },
             )
           },
-          secondHostKey,
         )
       },
-      firstHostKey,
     )
 
   logger.info(
@@ -220,26 +200,24 @@ const run = async (
       ? `Checking the cluster of pve-next and ${item}`
       : `Joining ${item} to the cluster of pve-next`,
   )
-  await withPinnedPasswordLogin(
-    `${pbsUser}@${qdeviceHost}`,
-    pbsHostKey,
-    async (sshVars) => {
-      const pbsLogin = { ...sshVars, ansible_user: pbsUser }
-      if (mode === "check") return playCluster(pbsLogin)
-      return formThenRevoke(
-        (signal) => playCluster(pbsLogin, signal),
-        () =>
-          runPlaybook(
-            path.join(deployPath, "cluster-revoke.yml"),
-            [qdeviceHost],
-            pbsLogin,
-            undefined,
-            { ansible_password: pbsPassword },
-            { uninterruptible: true },
-          ),
-      )
-    },
-  )
+  // All three before the first login: each step below checks only the machine it signs in to.
+  await checkHostKeys([first.host, second.host, pbs])
+  await withPinnedPasswordLogin(pbsUser, pbs, async (sshVars) => {
+    const pbsLogin = { ...sshVars, ansible_user: pbsUser }
+    if (mode === "check") return playCluster(pbsLogin)
+    return formThenRevoke(
+      (signal) => playCluster(pbsLogin, signal),
+      () =>
+        runPlaybook(
+          path.join(deployPath, "cluster-revoke.yml"),
+          [pbs],
+          pbsLogin,
+          undefined,
+          { ansible_password: pbsPassword },
+          { uninterruptible: true },
+        ),
+    )
+  })
 }
 
 export default run

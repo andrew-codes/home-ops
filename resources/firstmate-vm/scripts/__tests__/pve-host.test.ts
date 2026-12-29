@@ -10,6 +10,11 @@ import provision from "../provision"
 import resizeDisk from "../resize-disk"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
+// It reads the new guest's key over the login that is tested here, in a program of its own.
+jest.mock("@ha/ssh-public-keys", () => ({
+  ...jest.requireActual("@ha/ssh-public-keys"),
+  saveRebuiltHostKey: jest.fn(),
+}))
 jest.mock("@ha/terraform", () => ({
   plan: jest.fn(),
   applyPlan: jest.fn(),
@@ -85,7 +90,13 @@ describe("the login to the Proxmox host", () => {
               options,
             ) ?? []
           expect(vars.ansible_host_key_checking).toBe("true")
-          expect(hosts).toEqual(["pve-host.invalid"])
+          expect(hosts).toEqual([
+            {
+              machine: "pve-next",
+              address: "pve-host.invalid",
+              hostKey: HOST_KEY,
+            },
+          ])
           pins.push(fs.readFileSync(knownHosts, "utf8"))
         },
       )
@@ -93,14 +104,21 @@ describe("the login to the Proxmox host", () => {
       await run(configurationApi())
 
       expect(pins.length).toBeGreaterThan(0)
-      expect(new Set(pins)).toEqual(new Set([`pve-host.invalid ${HOST_KEY}\n`]))
+      expect(new Set(pins)).toEqual(
+        new Set([`pve-host.invalid,[pve-host.invalid]:* ${HOST_KEY}\n`]),
+      )
     },
   )
 
   it("stops before it reaches the host when no host key is saved", async () => {
     await expect(
-      resizeDisk(configurationApi({ "pve-next/ssh-host-key": "" })),
-    ).rejects.toThrow(/pve-next\/ssh-host-key/)
+      resizeDisk(
+        configurationApi({
+          "pve-next/ssh-host-key": "",
+          "proxmox-firstmate-ssh/host-key-pve-next": "",
+        }),
+      ),
+    ).rejects.toThrow("scripts/bin/save-host-key pve-next")
 
     expect(fs.existsSync(path.join(root, "log"))).toBe(false)
     expect(runPlaybook).not.toHaveBeenCalled()
@@ -141,6 +159,6 @@ describe("the login to the Proxmox host", () => {
     }
 
     const log = fs.readFileSync(path.join(root, "log"), "utf8").split("\n")
-    expect(log.slice(0, 2)).toEqual(["signature", "login"])
+    expect(log.slice(0, 3)).toEqual(["question", "signature", "login"])
   })
 })

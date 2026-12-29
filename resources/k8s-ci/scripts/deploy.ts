@@ -47,7 +47,7 @@ const runPlayOnce = (ssh: SshSessionVars): Promise<number | null> =>
       {
         env: {
           ...process.env,
-          ANSIBLE_HOST_KEY_CHECKING: "False",
+          ANSIBLE_HOST_KEY_CHECKING: "True",
           OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES",
         },
         stdio: "inherit",

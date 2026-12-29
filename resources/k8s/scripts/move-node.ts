@@ -58,7 +58,7 @@ const runMove = async (
   await runPlaybook(path.join(provisionDir, "move-node.yml"), [pveNextHost], {
     move_mode: mode,
     to_node: terraformVars.targetNode,
-    to_address: vmNodeHost.trim(),
+    to_address: vmNodeHost.address,
   })
   if (mode === "move" || mode === "restart" || mode === "offline") {
     await waitForNodeReady()

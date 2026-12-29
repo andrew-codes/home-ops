@@ -3,8 +3,10 @@ import type { Configuration } from "@ha/configuration-workspace"
 import {
   parseSshPublicKeys,
   probeSshLogin,
+  savedHost,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
+import type { MachineHost } from "@ha/ssh-public-keys"
 import { execFile } from "node:child_process"
 import { requireConfig } from "./config"
 import { nodeName } from "./vm"
@@ -16,7 +18,7 @@ const hostUser = "andrew"
 const approvalMs = 120_000
 
 type PveHost = {
-  host: string
+  host: MachineHost
   /** Ansible's ssh options for the plays that run on the host. */
   sshVars: Record<string, string>
 }
@@ -56,13 +58,12 @@ const withPveHost = async <T>(
   configurationApi: ConfigurationApi<Configuration>,
   use: (pveHost: PveHost) => Promise<T>,
 ): Promise<T> => {
-  const host = (await requireConfig(configurationApi, "pve-next/host")).trim()
+  const host = await savedHost(configurationApi, nodeName)
   const keys = parseSshPublicKeys(
     "proxmox-ssh-key/public",
     await requireConfig(configurationApi, "proxmox-ssh-key/public"),
   )
-  const hostKey = await requireConfig(configurationApi, "pve-next/ssh-host-key")
-  const destination = `${hostUser}@${host}`
+  const destination = `${hostUser}@${host.address}`
   return withSshPublicKeyIdentities(
     keys,
     "publickey",
@@ -73,12 +74,12 @@ const withPveHost = async <T>(
       })
       if (!found) {
         throw new Error(
-          `No key of proxmox-ssh-key/public logs in to ${destination}, or the host does not answer with the key saved in pve-next/ssh-host-key. Nothing was changed. Check that the SSH agent is unlocked and holds one of those keys. If the host was reinstalled, read its new key at its console and save that.`,
+          `No key of proxmox-ssh-key/public logs in to ${destination}, or the host does not answer. Nothing was changed. Check that the SSH agent is unlocked and holds one of those keys.`,
         )
       }
       return use({ host, sshVars: ansibleVars })
     },
-    { destination, hostKey },
+    { destination, host },
   )
 }
 

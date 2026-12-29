@@ -21,7 +21,6 @@ const run = async (
   logger.info(`Deploying ${node.item} observability configuration`)
 
   const observabilityHost = await configurationApi.get("k8s/ip")
-  const pveNextHost = node.host
 
   const playbook = path.join(
     __dirname,
@@ -30,7 +29,7 @@ const run = async (
     "deploy",
     "observability.yml",
   )
-  await runPlaybook(playbook, [pveNextHost], {
+  await runPlaybook(playbook, [node.host], {
     ...node.vars,
     observability_host: observabilityHost,
   })

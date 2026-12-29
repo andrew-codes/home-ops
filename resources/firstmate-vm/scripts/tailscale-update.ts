@@ -10,7 +10,7 @@ const run = async (
   await withGuest(configurationApi, async (guest) => {
     await runPlaybook(
       path.join(__dirname, "..", "src", "deployment", "tailscale-update.yml"),
-      [guest.ip],
+      [guest.host],
       guest.guestVars,
     )
   })

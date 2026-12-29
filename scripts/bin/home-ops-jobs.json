@@ -950,7 +950,7 @@
       "op://home-ops/pbs/ssh-host-key"
     ],
     "env": {
-      "PBS_REQUIRE_HOST_KEY": "1"
+      "PBS_JOB": "1"
     },
     "sshKeys": [
       "op://home-ops/pbs-firstmate-ssh/private key?ssh-format=openssh"

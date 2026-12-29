@@ -1,7 +1,11 @@
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { ansibleKeyList, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
+import {
+  ansibleKeyList,
+  parseSshPublicKeyFields,
+  savedHost,
+} from "@ha/ssh-public-keys"
 import path from "path"
 
 import { requireConfig } from "./config"
@@ -17,7 +21,7 @@ import { provisionDir } from "./vm"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const host = (await requireConfig(configurationApi, "pve-node-2/host")).trim()
+  const host = await savedHost(configurationApi, "pve-node-2")
   // One public key per line in each field, checked before anything is written (as vmSettings does).
   const sshPublicKeys = parseSshPublicKeyFields([
     {

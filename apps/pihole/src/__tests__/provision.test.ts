@@ -3,14 +3,18 @@ const terraformPlan = jest.fn()
 const terraformApplyPlan = jest.fn()
 const deploy = jest.fn()
 const requestSigning = jest.fn()
+const checkHostKeys = jest.fn()
+const saveRebuiltHostKey = jest.fn()
 
 jest.mock("@ha/ansible", () => ({
-  ...jest.requireActual("@ha/ansible"),
   runPlaybook: (...a: unknown[]) => runPlaybook(...a),
 }))
+// What the check and the saving do on real machines is tested in @ha/ssh-public-keys and scripts/tests.
 jest.mock("@ha/ssh-public-keys", () => ({
   ...jest.requireActual("@ha/ssh-public-keys"),
+  checkHostKeys: (...a: unknown[]) => checkHostKeys(...a),
   requestSigning: (...a: unknown[]) => requestSigning(...a),
+  saveRebuiltHostKey: (...a: unknown[]) => saveRebuiltHostKey(...a),
 }))
 jest.mock("@ha/terraform", () => ({
   plan: (...a: unknown[]) => terraformPlan(...a),
@@ -24,6 +28,7 @@ jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))
 
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import provision from "../../scripts/provision"
 import provisionPihole2 from "../../scripts/provision-pihole2"
 
@@ -41,6 +46,9 @@ const values: Record<string, string> = {
   "pihole/ip": "10.2.0.3",
   "pihole2/ip": "10.2.0.4",
   "pihole2/nic": "br0",
+  "pihole/ssh-host-key": standInHostKey("pihole"),
+  "pve-next/ssh-host-key": standInHostKey("pve-next"),
+  "truenas/ssh-host-key": standInHostKey("truenas"),
   "unifi/ip": "10.0.0.1",
   "truenas/ip": "10.0.0.50",
   "truenas/username": "admin",
@@ -75,7 +83,42 @@ const planned = (...actions: string[]) => ({
   ],
 })
 
-beforeEach(() => jest.clearAllMocks())
+const machine = (name: string, address: string) => ({
+  machine: name,
+  address,
+  hostKey: standInHostKey(name),
+})
+const TRUENAS = machine("truenas", "10.0.0.50")
+const PVE_NEXT = machine("pve-next", "192.0.2.5")
+
+/** The steps of a run in order: each machine asked for its key, changed, or saved a new key for. */
+let steps: string[]
+beforeEach(() => {
+  jest.clearAllMocks()
+  steps = []
+  checkHostKeys.mockImplementation(async (hosts: { machine: string }[]) => {
+    steps.push(`check ${hosts.map((host) => host.machine).join(" ")}`)
+  })
+  requestSigning.mockImplementation(async (destination: string) => {
+    steps.push(`ask to sign for ${destination}`)
+  })
+  terraformPlan.mockImplementation(async () => {
+    steps.push("plan")
+    return planned("create")
+  })
+  terraformApplyPlan.mockImplementation(async () => {
+    steps.push("terraform")
+  })
+  runPlaybook.mockImplementation(async (_playbook, hosts) => {
+    steps.push(`play ${hosts.map((host: any) => host.machine).join(" ")}`)
+  })
+  saveRebuiltHostKey.mockImplementation(async (name: string) => {
+    steps.push(`save ${name}`)
+  })
+  deploy.mockImplementation(async () => {
+    steps.push("deploy")
+  })
+})
 
 describe("pihole:provision-pihole2", () => {
   test("Runs only the TrueNAS container play, then deploys, without Terraform or Proxmox settings.", async () => {
@@ -85,6 +128,9 @@ describe("pihole:provision-pihole2", () => {
       "unifi/ip",
       "truenas/ip",
       "truenas/username",
+      "truenas/ssh-host-key",
+      "pihole/ip",
+      "pihole/ssh-host-key",
       "proxmox/ssh-key/public",
       "dev/ssh-key/public",
       "home-assistant/ssh-key-public",
@@ -97,7 +143,7 @@ describe("pihole:provision-pihole2", () => {
     expect(runPlaybook).toHaveBeenCalledTimes(1)
     const [playbook, hosts, vars, , secretVars] = runPlaybook.mock.calls[0]
     expect(playbook).toMatch(/apps\/truenas\/src\/containers\/index\.yml$/)
-    expect(hosts).toEqual(["10.0.0.50"])
+    expect(hosts).toEqual([TRUENAS])
     expect(vars).toMatchObject({
       ansible_user: "admin",
       container_name: "pihole2",
@@ -121,11 +167,33 @@ describe("pihole:provision-pihole2", () => {
       ),
     ).toBe(false)
   })
+
+  test("Saves the new container's host key before the deploy signs in to it.", async () => {
+    await provisionPihole2(makeApi().api)
+
+    expect(steps).toEqual([
+      "check truenas pihole",
+      "play truenas",
+      "save pihole2",
+      "deploy",
+    ])
+  })
+
+  test("Makes no container when a machine is refused.", async () => {
+    checkHostKeys.mockRejectedValue(new Error("ssh refused a host key"))
+
+    await expect(provisionPihole2(makeApi().api)).rejects.toThrow("refused")
+
+    expect(steps).toEqual([])
+  })
 })
 
 // Intent (the task's goal): pihole:provision signs in to pve-next, and makes Pi-hole 1 only when
 // asked (README.md, "Pi-hole 1 Terraform").
 describe("pihole:provision", () => {
+  const provisionPihole1 = () =>
+    provision(makeApi().api, undefined, { createPihole1: true })
+
   test("Asked for Pi-hole 1, it signs in to pve-next and starts the container there, then does Pi-hole 2.", async () => {
     const { get, api } = makeApi()
     terraformPlan.mockResolvedValue(planned("create"))
@@ -142,13 +210,8 @@ describe("pihole:provision", () => {
       sshKey: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2, HA_KEY].join("\n"),
     })
     expect(runPlaybook).toHaveBeenCalledTimes(2)
-    expect(runPlaybook.mock.calls[0][1]).toEqual(["192.0.2.5"])
     // The root login there checks the host key (README.md, "Pi-hole 1 Terraform").
-    expect(runPlaybook.mock.calls[0][2]).toMatchObject({
-      ansible_host_key_checking: true,
-      ansible_ssh_common_args: "-o StrictHostKeyChecking=yes",
-      ansible_ssh_args: "-C -o ControlPath=none",
-    })
+    expect(runPlaybook.mock.calls[0][1]).toEqual([PVE_NEXT])
     expect(get.mock.calls.map(([key]) => key)).not.toContain("proxmox/password")
     expect(deploy).toHaveBeenCalledWith(api)
     // The key that logs in as root is approved before anything is planned (d-bazooo).
@@ -161,9 +224,7 @@ describe("pihole:provision", () => {
   test("A sign-in nobody approves stops the run before anything is planned.", async () => {
     requestSigning.mockRejectedValueOnce(new Error("not approved"))
 
-    await expect(
-      provision(makeApi().api, undefined, { createPihole1: true }),
-    ).rejects.toThrow("not approved")
+    await expect(provisionPihole1()).rejects.toThrow("not approved")
 
     expect(terraformPlan).not.toHaveBeenCalled()
     expect(runPlaybook).not.toHaveBeenCalled()
@@ -192,13 +253,53 @@ describe("pihole:provision", () => {
     async (_, actions) => {
       terraformPlan.mockResolvedValue(planned(...actions))
 
-      await expect(
-        provision(makeApi().api, undefined, { createPihole1: true }),
-      ).rejects.toThrow(/only creates a lost Pi-hole 1.*nothing was changed/)
+      await expect(provisionPihole1()).rejects.toThrow(
+        /only creates a lost Pi-hole 1.*nothing was changed/,
+      )
 
       expect(terraformApplyPlan).not.toHaveBeenCalled()
       expect(runPlaybook).not.toHaveBeenCalled()
       expect(deploy).not.toHaveBeenCalled()
     },
   )
+
+  test("Saves each new container's host key before the deploy signs in to them.", async () => {
+    await provisionPihole1()
+
+    expect(checkHostKeys).toHaveBeenCalledWith([PVE_NEXT, TRUENAS])
+    expect(steps).toEqual([
+      "check pve-next truenas",
+      "ask to sign for root@192.0.2.5",
+      "plan",
+      "terraform",
+      "play pve-next",
+      "save pihole",
+      "play truenas",
+      "save pihole2",
+      "deploy",
+    ])
+  })
+
+  test("Changes nothing when a machine is refused.", async () => {
+    checkHostKeys.mockRejectedValue(new Error("ssh refused a host key"))
+
+    await expect(provisionPihole1()).rejects.toThrow("refused")
+
+    expect(steps).toEqual([])
+  })
+
+  // Signing in without the new key would only be refused, so the run says what is missing instead.
+  test("Goes no further when a new host key cannot be saved.", async () => {
+    saveRebuiltHostKey.mockRejectedValue(new Error("not saved"))
+
+    await expect(provisionPihole1()).rejects.toThrow("not saved")
+
+    expect(steps).toEqual([
+      "check pve-next truenas",
+      "ask to sign for root@192.0.2.5",
+      "plan",
+      "terraform",
+      "play pve-next",
+    ])
+  })
 })

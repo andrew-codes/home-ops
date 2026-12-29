@@ -2,7 +2,7 @@ import path from "path"
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { parseSshPublicKeyFields } from "@ha/ssh-public-keys"
+import { parseSshPublicKeyFields, savedHost } from "@ha/ssh-public-keys"
 
 /**
  * The Windows account password (the playbook elevates with it and sets up
@@ -15,7 +15,7 @@ import { parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const ip = await configurationApi.get("gaming-pc/ip")
+  const host = await savedHost(configurationApi, "gaming-pc")
   const user = await configurationApi.get("gaming-pc/user")
   const username = await configurationApi.get("gaming-pc/username")
   const password = await configurationApi.get("gaming-pc/password")
@@ -74,7 +74,7 @@ const run = async (
 
   await runPlaybook(
     path.join(__dirname, "deploy.yml"),
-    [ip],
+    [host],
     {
       // Transport lives here, not in the playbook, so the playbook stays
       // connection agnostic. Ansible reaches Windows over the OpenSSH server that

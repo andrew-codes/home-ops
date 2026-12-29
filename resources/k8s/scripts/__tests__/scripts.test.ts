@@ -1,4 +1,6 @@
 import { runPlaybook } from "@ha/ansible"
+import { checkHostKeys, saveRebuiltHostKey } from "@ha/ssh-public-keys"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import * as terraform from "@ha/terraform"
 import fs from "fs/promises"
 import path from "path"
@@ -13,10 +15,16 @@ import kernelLimitsVerify from "../kernel-limits-verify"
 import runMove from "../move-node"
 import provision from "../provision"
 import reset from "../reset"
-import { vmSettings } from "../vm"
+import { terraformSettings, vmSettings } from "../vm"
 import { runningNode } from "../vm-node"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
+// What the check and the saving do on real machines is tested in @ha/ssh-public-keys and scripts/tests.
+jest.mock("@ha/ssh-public-keys", () => ({
+  ...jest.requireActual("@ha/ssh-public-keys"),
+  checkHostKeys: jest.fn(),
+  saveRebuiltHostKey: jest.fn(),
+}))
 jest.mock("@ha/terraform", () => ({
   plan: jest.fn(),
   applyPlan: jest.fn(),
@@ -51,7 +59,19 @@ const DEV_KEY =
 const DEV_KEY_2 =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto Andrew's laptop: second"
 
+const machine = (name: string, address: string) => ({
+  machine: name,
+  address,
+  hostKey: standInHostKey(name),
+})
+const K8S_MAIN = machine("k8s-main", "10.2.0.144")
+const PVE_NEXT = machine("pve-next", "pve-next.local")
+const PVE_NODE_2 = machine("pve-node-2", "pve-node-2.local")
+
 const values: Record<string, string> = {
+  "k8s/ssh-host-key": K8S_MAIN.hostKey,
+  "pve-next/ssh-host-key": PVE_NEXT.hostKey,
+  "pve-node-2/ssh-host-key": PVE_NODE_2.hostKey,
   env: "production",
   "k8s/ip": "10.2.0.144",
   "truenas/ip": "10.5.90.74",
@@ -113,7 +133,7 @@ describe("k8s scripts read configuration values as strings", () => {
   ])("%s runs its playbook against the k8s/ip host", async (_name, script) => {
     await (script as any)(createApi(), {}, {})
 
-    expect((runPlaybook as jest.Mock).mock.calls[0][1]).toEqual(["10.2.0.144"])
+    expect((runPlaybook as jest.Mock).mock.calls[0][1]).toEqual([K8S_MAIN])
   })
 
   // One applies the limit and the other must stay read-only.
@@ -163,12 +183,51 @@ describe("k8s scripts read configuration values as strings", () => {
       sourceTemplateId: "9001",
     })
     const [, hosts, , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
-    expect(hosts).toEqual(["pve-node-2.local"])
+    expect(hosts).toEqual([PVE_NODE_2])
     expect(secretVars).toEqual({
       ssh_public_keys: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2].map((key) => ({
         __ansible_unsafe: key,
       })),
     })
+  })
+
+  // The deploy at the end signs in to the new VM, whose host key nothing has saved before.
+  it("provision checks both nodes first and saves the VM's host key before the deploy", async () => {
+    const steps: string[] = []
+    ;(checkHostKeys as jest.Mock).mockImplementation(async (hosts) => {
+      steps.push(`check ${hosts.map((host) => host.machine).join(" ")}`)
+    })
+    ;(runningNode as jest.Mock).mockImplementation(async (host) => {
+      steps.push(`read ${host.machine}`)
+      return undefined
+    })
+    ;(runPlaybook as jest.Mock).mockImplementation(async (playbook) => {
+      steps.push(path.basename(playbook))
+    })
+    ;(saveRebuiltHostKey as jest.Mock).mockImplementation(async (name) => {
+      steps.push(`save ${name}`)
+    })
+
+    await provision(createApi(), {}, {})
+
+    expect(steps).toEqual([
+      "check pve-next pve-node-2",
+      "read pve-next",
+      "pve-prepare.yml",
+      "provision.yml",
+      "save k8s-main",
+      "deploy.yml",
+    ])
+  })
+
+  it("provision writes nothing when a node is refused", async () => {
+    ;(checkHostKeys as jest.Mock).mockRejectedValueOnce(new Error("refused"))
+
+    await expect(provision(createApi(), {}, {})).rejects.toThrow("refused")
+
+    expect(runningNode).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 
   it("provision refuses while the VM runs on pve-next, before any write", async () => {
@@ -226,7 +285,7 @@ describe("k8s scripts read configuration values as strings", () => {
     await provision(createApi(), {}, {})
 
     const [, hosts] = (runPlaybook as jest.Mock).mock.calls[0]
-    expect(hosts).toEqual(["pve-node-2.local"])
+    expect(hosts).toEqual([PVE_NODE_2])
     expect(terraform.applyPlan).toHaveBeenCalledTimes(1)
   })
 
@@ -324,7 +383,7 @@ describe("provision and the state of the running VM", () => {
   })
 })
 
-describe("vmSettings", () => {
+describe("the VM settings", () => {
   // Intent: HOO-3, key-list edits must not block the NIC-only workflow. vm-plan and
   // vm-apply read the settings without installing keys, so a malformed line in a key
   // field must not stop them before the plan guard runs.
@@ -337,7 +396,7 @@ describe("vmSettings", () => {
   })
 
   it("reads the same fields as written, without validating them, for the NIC-only path", async () => {
-    const settings = await vmSettings(bad(), { installKeys: false })
+    const settings = await terraformSettings(bad(), { installKeys: false })
     expect(settings.terraformVars.sshKey).toBe(`${PROXMOX_KEY}\nhello`)
     expect(settings.sshPublicKeys).toEqual([])
   })

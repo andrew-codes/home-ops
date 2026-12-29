@@ -47,7 +47,7 @@ const run = async (
   await withSshSession((ssh) =>
     runPlaybook(
       path.join(provisionDir, "pve-prepare.yml"),
-      [settings.nodeHost],
+      { playChecks: [settings.nodeHost] },
       {
         ...ssh,
         pve_node: settings.nodeName,
@@ -86,11 +86,15 @@ const run = async (
   await terraform.applyPlan(plan, vars, provisionDir, terraformDataDir)
 
   await withSshSession((ssh) =>
-    runPlaybook(path.join(provisionDir, "provision.yml"), [settings.nodeHost], {
-      vm_id: vmId,
-      guest_ip: network.address,
-      ...ssh,
-    }),
+    runPlaybook(
+      path.join(provisionDir, "provision.yml"),
+      { playChecks: [settings.nodeHost] },
+      {
+        vm_id: vmId,
+        guest_ip: network.address,
+        ...ssh,
+      },
+    ),
   )
 
   logger.info(

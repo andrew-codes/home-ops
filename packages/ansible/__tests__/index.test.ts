@@ -17,6 +17,17 @@ import sh from "shelljs"
 import { buildPlaybookCommand, runPlaybook } from "../src/index"
 import { needsAnsible } from "../testing/needs-ansible"
 
+/** A machine as savedHost gives it. No test here has a server at its address. */
+const machine = {
+  machine: "stand-in",
+  address: "192.0.2.1",
+  hostKey: `ssh-ed25519 ${Buffer.from(`\0\0\0\x0bssh-ed25519\0\0\0 ${"k".repeat(32)}`, "latin1").toString("base64")}`,
+}
+
+/** Puts an ssh in the folder that gets no answer, as when the machine is off: the play then starts. */
+const standInSsh = (folder: string): void =>
+  writeFileSync(join(folder, "ssh"), "#!/bin/sh\nexit 255\n", { mode: 0o755 })
+
 const extraVarsOf = (command: string): Record<string, unknown> =>
   JSON.parse(command.match(/--extra-vars '(.*?)' /)![1])
 
@@ -104,7 +115,7 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
   const deployScript = `
     require("esbuild-register/dist/node").register()
     require("./src/index.ts")
-      .runPlaybook("play.yml", ["192.0.2.1"], { user: "dev" }, undefined, {
+      .runPlaybook("play.yml", [${JSON.stringify(machine)}], { user: "dev" }, undefined, {
         windows_password: ${JSON.stringify(password)},
         keys: [{ __ansible_unsafe: ${JSON.stringify(key)} }],
         product_key: undefined,
@@ -118,6 +129,7 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
     const record = join(directory, "args.txt")
     const playbook = join(directory, "operator's playbook.yml")
     mkdirSync(bin)
+    standInSsh(bin)
     writeFileSync(
       join(bin, "ansible-playbook"),
       '#!/bin/sh\nprintf "%s\\n" "$@" > "$RECORD"\n',
@@ -128,7 +140,7 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
     process.env.PATH = `${bin}:${previousPath}`
     process.env.RECORD = record
     try {
-      await runPlaybook(playbook, ["localhost"])
+      await runPlaybook(playbook, [machine])
       expect(readFileSync(record, "utf8").trimEnd().split("\n").at(-1)).toBe(
         playbook,
       )
@@ -146,6 +158,7 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
     const bin = join(directory, "bin")
     const record = join(directory, "record.txt")
     mkdirSync(bin)
+    standInSsh(bin)
     writeFileSync(join(bin, "ansible-playbook"), ansiblePlaybook, {
       mode: 0o755,
     })
@@ -162,7 +175,7 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
     )
     Object.assign(process.env, settings)
     try {
-      await runPlaybook("play.yml", ["192.0.2.1"])
+      await runPlaybook("play.yml", [machine])
 
       const [commandLine, environment] = readFileSync(record, "utf8").split(
         "\n",
@@ -236,6 +249,7 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
       const home = join(directory, "home")
       const record = join(directory, "record.txt")
       mkdirSync(bin)
+      standInSsh(bin)
       mkdirSync(temp)
       mkdirSync(home)
       writeFileSync(join(bin, "ansible-playbook"), ansiblePlaybook, {
@@ -279,7 +293,12 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
           keys: [key],
         })
         expect(filesWithSecret).toEqual([])
-        expect(readdirSync(temp)).toEqual([])
+        // A run that is killed cannot remove the folder of its host key check, which holds public keys.
+        const left = readdirSync(temp, { recursive: true, encoding: "utf8" })
+        expect(
+          left.filter((name) => !/^ssh-pin-\w+(\/known_hosts)?$/.test(name)),
+        ).toEqual([])
+        if (signal === null) expect(left).toEqual([])
         expect(readdirSync(home)).toEqual([])
       } finally {
         try {
@@ -324,6 +343,7 @@ wait
   ): Promise<void> => {
     const directory = mkdtempSync(join(tmpdir(), "run-playbook-signal-"))
     const record = join(directory, "record")
+    standInSsh(directory)
     writeFileSync(join(directory, "ansible-playbook"), playbookProgram, {
       mode: 0o755,
     })
@@ -353,7 +373,7 @@ wait
     "%s as the play ends with status %s when nothing interrupts it",
     async (_how, status, failure) => {
       await inFolder(`#!/bin/sh\nexit ${status}\n`, {}, async () => {
-        const run = runPlaybook("p.yml", ["a"], {}, undefined, undefined, {
+        const run = runPlaybook("p.yml", [machine], {}, undefined, undefined, {
           signal: new AbortController().signal,
         })
         if (failure) await expect(run).rejects.toThrow(failure)
@@ -365,7 +385,7 @@ wait
   test("starts nothing when it is already interrupted", async () => {
     await inFolder(longPlay, {}, async (record) => {
       await expect(
-        runPlaybook("p.yml", ["a"], {}, undefined, undefined, {
+        runPlaybook("p.yml", [machine], {}, undefined, undefined, {
           signal: AbortSignal.abort(new Error("stopped before")),
         }),
       ).rejects.toThrow("stopped before")
@@ -382,7 +402,7 @@ wait
       const env = { ON_INT: onInt, NODE: process.execPath }
       await inFolder(longPlay, env, async (record) => {
         const stopped = new AbortController()
-        const run = runPlaybook("p.yml", ["a"], {}, undefined, undefined, {
+        const run = runPlaybook("p.yml", [machine], {}, undefined, undefined, {
           signal: stopped.signal,
         }).catch((error: Error) => error)
         const pids = await started(record)
@@ -405,7 +425,7 @@ wait
       `#!/bin/sh\nps -o pgid= -p $$ | tr -d ' ' > "$RECORD.part"; echo $$ >> "$RECORD.part"; mv "$RECORD.part" "$RECORD"\n`,
       {},
       async (record) => {
-        await runPlaybook("p.yml", ["a"], {}, undefined, undefined, {
+        await runPlaybook("p.yml", [machine], {}, undefined, undefined, {
           signal: new AbortController().signal,
         })
         const [group, pid] = readFileSync(record, "utf8").trim().split("\n")
@@ -428,7 +448,7 @@ exit "$ENDING"
   const deployScript = `
     require("esbuild-register/dist/node").register()
     require("./src/index.ts")
-      .runPlaybook("p.yml", ["a"], {}, undefined, undefined, { uninterruptible: true })
+      .runPlaybook("p.yml", [${JSON.stringify(machine)}], {}, undefined, undefined, { uninterruptible: true })
       .then(() => console.log("play ended well"), (error) => console.log(error.message))
   `
   const below = (root: number): number[] => {
@@ -454,6 +474,7 @@ exit "$ENDING"
   const start = (ending: string, play = talkingPlay) => {
     const directory = mkdtempSync(join(tmpdir(), "run-playbook-to-its-end-"))
     const record = join(directory, "record")
+    standInSsh(directory)
     writeFileSync(join(directory, "ansible-playbook"), play, { mode: 0o755 })
     const task = spawn(process.execPath, ["-e", deployScript], {
       cwd: join(__dirname, ".."),
@@ -537,6 +558,7 @@ needsAnsible(describe)("runPlaybook with Ansible", () => {
     writeFileSync(
       playbook,
       `- hosts: all
+  connection: local
   gather_facts: false
   tasks:
     - ansible.builtin.copy:
@@ -568,9 +590,8 @@ needsAnsible(describe)("runPlaybook with Ansible", () => {
     try {
       await runPlaybook(
         playbook,
-        ["localhost"],
+        { playChecks: ["localhost"] },
         {
-          ansible_connection: "local",
           ansible_python_interpreter: sh.which("python3")!.toString(),
           out,
         },
@@ -651,7 +672,7 @@ exit 255
       await expect(
         runPlaybook(
           playbook,
-          ["127.0.0.1"],
+          [machine],
           { ansible_connection: "ssh", ansible_user: "nobody" },
           undefined,
           { ansible_password: password },

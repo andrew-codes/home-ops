@@ -5,8 +5,12 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
   encodeSshPublicKeysForPowerShell,
+  HostKeyRefused,
   parseSshPublicKeys,
+  savedHost,
+  withHostKeyPin,
 } from "@ha/ssh-public-keys"
+import type { MachineHost } from "@ha/ssh-public-keys"
 
 /**
  * Prepares both ends of `nx deploy gaming-pc`.
@@ -168,17 +172,17 @@ interface Reachability {
  * test.
  */
 const checkWindowsPrerequisites = (
+  sshArgs: string[],
   username: string,
   host: string,
   redact: (text: string) => string,
 ): Reachability => {
   const result = capture("ssh", [
+    ...sshArgs,
     "-o",
     "BatchMode=yes",
     "-o",
     "ConnectTimeout=10",
-    "-o",
-    "StrictHostKeyChecking=accept-new",
     `${username}@${host}`,
     "reg query HKLM\\SOFTWARE\\OpenSSH /v DefaultShell",
   ])
@@ -272,6 +276,11 @@ const checkWindowsPrerequisites = (
   }
 }
 
+interface TamperProtection {
+  readonly satisfied: boolean
+  readonly summary: string
+}
+
 /**
  * Windows Defender flags Chocolatey's bootstrap script (a WebClient download
  * piped into `iex`) as a false positive and kills the running process
@@ -283,16 +292,16 @@ const checkWindowsPrerequisites = (
  * enforce, so this is checked here rather than attempted in the playbook.
  */
 const checkTamperProtection = (
+  sshArgs: string[],
   username: string,
   host: string,
-): { readonly satisfied: boolean; readonly summary: string } => {
+): TamperProtection => {
   const result = capture("ssh", [
+    ...sshArgs,
     "-o",
     "BatchMode=yes",
     "-o",
     "ConnectTimeout=10",
-    "-o",
-    "StrictHostKeyChecking=accept-new",
     `${username}@${host}`,
     "(Get-MpComputerStatus).IsTamperProtected",
   ])
@@ -312,6 +321,64 @@ const checkTamperProtection = (
     summary: isOn
       ? "Windows Defender Tamper Protection is ON."
       : "Windows Defender Tamper Protection is off.",
+  }
+}
+
+/**
+ * Both checks over SSH, which sign in only to the machine that holds the saved host key. A machine
+ * whose SSH was never set up has none saved yet, and still needs the block below to get there.
+ */
+const checkOverSsh = async (
+  configurationApi: ConfigurationApi<Configuration>,
+  username: string,
+  address: string,
+  redact: (text: string) => string,
+): Promise<{ windows: Reachability; tamper?: TamperProtection }> => {
+  let host: MachineHost
+  try {
+    host = await savedHost(configurationApi, "gaming-pc", address)
+  } catch (error) {
+    return {
+      windows: {
+        satisfied: false,
+        summary: "Its SSH host key is not known, so nothing was sent to it.",
+        remedy:
+          `${redact((error as Error).message)}\n\n` +
+          "If its OpenSSH server is not set up yet, run the whole block below\n" +
+          "first, which makes that key.",
+        needsWindowsBlock: true,
+      },
+    }
+  }
+  try {
+    return await withHostKeyPin(
+      [host],
+      async ({ sshArgs }) => {
+        const windows = checkWindowsPrerequisites(
+          sshArgs,
+          username,
+          address,
+          redact,
+        )
+        return {
+          windows,
+          ...(windows.satisfied && {
+            tamper: checkTamperProtection(sshArgs, username, address),
+          }),
+        }
+      },
+      { user: username },
+    )
+  } catch (error) {
+    if (!(error instanceof HostKeyRefused)) throw error
+    return {
+      windows: {
+        satisfied: false,
+        summary: "It did not present its saved SSH host key.",
+        remedy: redact(error.message),
+        needsWindowsBlock: false,
+      },
+    }
   }
 }
 
@@ -341,13 +408,17 @@ const run = async (
       .split(username)
       .join("<gaming-pc/username>")
 
-  const windows = checkWindowsPrerequisites(username, host, redact)
+  const { windows, tamper } = await checkOverSsh(
+    configurationApi,
+    username,
+    host,
+    redact,
+  )
 
   console.log("\nWindows prerequisites (checked over SSH)")
   console.log(`  ${windows.summary}`)
 
-  if (windows.satisfied) {
-    const tamper = checkTamperProtection(username, host)
+  if (windows.satisfied && tamper) {
     console.log(`  ${tamper.summary}`)
 
     if (!tamper.satisfied) {

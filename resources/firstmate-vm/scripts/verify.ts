@@ -26,7 +26,7 @@ const run = async (
       phoneKeyField && phoneUnlockKey(phoneKeyField, guest.operatorKeys)
     await runPlaybook(
       path.join(__dirname, "..", "src", "deployment", "verify.yml"),
-      [guest.ip],
+      [guest.host],
       { ...guest.guestVars, ...devtoolsGate(options) },
       undefined,
       {

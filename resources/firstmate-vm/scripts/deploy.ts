@@ -37,10 +37,10 @@ const run = async (
       (guest) =>
         runPlaybook(
           path.join(__dirname, "..", "src", "deployment", "op.yml"),
-          [guest.ip],
+          [guest.host],
           guest.guestVars,
         ),
-      { observability: false, knownHostOnly: true },
+      { observability: false, existingSshOnly: true },
     )
     return
   }
@@ -111,7 +111,7 @@ const run = async (
         phoneKeyField && phoneUnlockKey(phoneKeyField, guest.operatorKeys)
       await runPlaybook(
         path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
-        [guest.ip],
+        [guest.host],
         {
           ...guest.guestVars,
           ...devtoolsGate(options),

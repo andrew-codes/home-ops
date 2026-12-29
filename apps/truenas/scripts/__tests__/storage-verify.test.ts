@@ -1,3 +1,4 @@
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import path from "path"
 
 const runPlaybook = jest.fn().mockResolvedValue(undefined)
@@ -25,6 +26,7 @@ describe("storage-verify", () => {
     await run(
       config({
         "truenas/ip": "10.0.0.5",
+        "truenas/ssh-host-key": standInHostKey("truenas"),
         "truenas/username": "admin",
         "k8s/ip": "10.0.0.9",
         "truenas/health-dir": "/mnt/tank/health",
@@ -34,7 +36,13 @@ describe("storage-verify", () => {
     expect(runPlaybook).toHaveBeenCalledTimes(1)
     const [playbook, hosts, vars] = runPlaybook.mock.calls[0]
     expect(path.basename(playbook)).toBe("storage-verify.yml")
-    expect(hosts).toEqual(["10.0.0.5"])
+    expect(hosts).toEqual([
+      {
+        machine: "truenas",
+        address: "10.0.0.5",
+        hostKey: standInHostKey("truenas"),
+      },
+    ])
     expect(vars).toMatchObject({
       ansible_user: "admin",
       observability_host: "10.0.0.9",
@@ -47,6 +55,7 @@ describe("storage-verify", () => {
   test("still verifies the NAS when truenas/health-dir cannot be read", async () => {
     const values: Record<string, string> = {
       "truenas/ip": "10.0.0.5",
+      "truenas/ssh-host-key": standInHostKey("truenas"),
       "truenas/username": "admin",
       "k8s/ip": "10.0.0.9",
     }

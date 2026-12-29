@@ -83,7 +83,7 @@ beforeEach(() => {
   steps = []
   jest.mocked(terraform.statePull).mockResolvedValue(state())
   jest.mocked(runPlaybook).mockImplementation(async (playbook, hosts) => {
-    steps.push(`${path.basename(playbook)} on ${hosts.join()}`)
+    steps.push(`${path.basename(playbook)} on ${JSON.stringify(hosts)}`)
   })
   jest.mocked(terraform.plan).mockImplementation(async () => {
     steps.push("plan")
@@ -102,10 +102,10 @@ describe("provision", () => {
     await run()
 
     expect(steps).toEqual([
-      "pve-prepare.yml on 192.0.2.12",
+      'pve-prepare.yml on {"playChecks":["192.0.2.12"]}',
       "plan",
       "apply",
-      "provision.yml on 192.0.2.12",
+      'provision.yml on {"playChecks":["192.0.2.12"]}',
     ])
   })
 

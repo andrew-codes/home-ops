@@ -1,7 +1,11 @@
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { ansibleKeyList, parseSshPublicKeys } from "@ha/ssh-public-keys"
+import {
+  ansibleKeyList,
+  parseSshPublicKeys,
+  savedHost,
+} from "@ha/ssh-public-keys"
 import path from "path"
 import { requesterKey, requireConfig } from "./settings"
 import { assertEnabled, requesterIds, runnerEnabled } from "./vm"
@@ -33,7 +37,7 @@ const run = async (
   }
   await runPlaybook(
     path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
-    [await read("ops-runner/ip")],
+    [await savedHost(configurationApi, "ops-runner")],
     {
       ansible_user: await read("ops-runner/username"),
       ops_runner_enabled: runnerEnabled,

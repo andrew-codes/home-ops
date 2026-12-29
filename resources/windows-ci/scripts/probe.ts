@@ -95,7 +95,7 @@ const run = async (
   const onNode = (playbook: string, vars: Record<string, unknown> = {}) =>
     runPlaybook(
       playbook,
-      [nodeHost],
+      { playChecks: [nodeHost] },
       {
         pve_node: nodeName,
         vm_id: vmId,
@@ -146,7 +146,7 @@ const run = async (
         await withGuestSession((session) =>
           runPlaybook(
             path.join(resetDir, "probe.yml"),
-            [network.address],
+            { playChecks: [network.address] },
             {
               ...guestConnection,
               ...session,

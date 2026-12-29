@@ -1,5 +1,5 @@
 import { runPlaybook } from "@ha/ansible"
-import { jest } from "@jest/globals"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 
 import run from "../license-backup"
 
@@ -8,6 +8,7 @@ jest.mock("@ha/logger", () => ({ logger: { info: jest.fn() } }))
 
 const items: Record<string, string> = {
   "truenas/ip": "192.0.2.5",
+  "truenas/ssh-host-key": standInHostKey("truenas"),
   "truenas/username": "admin",
   "k8s/ip": "192.0.2.10",
 }
@@ -35,7 +36,13 @@ describe("license-backup script", () => {
       expect(jest.mocked(runPlaybook).mock.calls).toEqual([
         [
           expect.stringMatching(/src\/deploy\/license-backup\.yml$/),
-          ["192.0.2.5"],
+          [
+            {
+              machine: "truenas",
+              address: "192.0.2.5",
+              hostKey: standInHostKey("truenas"),
+            },
+          ],
           {
             ansible_user: "admin",
             observability_host: "192.0.2.10",

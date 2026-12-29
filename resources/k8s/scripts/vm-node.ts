@@ -1,3 +1,5 @@
+import { withHostKeyPin } from "@ha/ssh-public-keys"
+import type { MachineHost } from "@ha/ssh-public-keys"
 import { execFile } from "node:child_process"
 
 type ClusterVm = { type: string; vmid: number; node: string }
@@ -10,17 +12,28 @@ type ClusterVm = { type: string; vmid: number; node: string }
  * when more than one VM does.
  */
 const runningNode = (
-  host: string,
+  host: MachineHost,
   vmId: string,
   env: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> =>
+  withHostKeyPin([host], ({ sshArgs }) =>
+    readRunningNode(host.address, sshArgs, vmId, env),
+  )
+
+const readRunningNode = (
+  address: string,
+  sshArgs: string[],
+  vmId: string,
+  env: NodeJS.ProcessEnv,
 ): Promise<string | undefined> =>
   new Promise((resolve, reject) => {
     execFile(
       "ssh",
       [
+        ...sshArgs,
         "-o",
         "BatchMode=yes",
-        `root@${host}`,
+        `root@${address}`,
         "pvesh get /cluster/resources --type vm --output-format json",
       ],
       { env },
@@ -28,7 +41,7 @@ const runningNode = (
         if (error) {
           reject(
             new Error(
-              `Could not read where the VM runs from ${host}: ${error.message}. Nothing was changed.`,
+              `Could not read where the VM runs from ${address}: ${error.message}. Nothing was changed.`,
             ),
           )
           return

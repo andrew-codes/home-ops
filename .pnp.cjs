@@ -3839,6 +3839,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@jest/globals", "npm:29.7.0"],\
           ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
@@ -4970,6 +4971,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
+          ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/truenas", "workspace:apps/truenas"],\
           ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\

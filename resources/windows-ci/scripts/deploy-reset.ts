@@ -47,7 +47,7 @@ const run = async (
 
   await runPlaybook(
     path.join(resetDir, "deploy.yml"),
-    [nodeHost],
+    { playChecks: [nodeHost] },
     {
       pve_node: nodeName,
       vm_id: vmId,

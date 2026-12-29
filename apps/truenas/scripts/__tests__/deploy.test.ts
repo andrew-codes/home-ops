@@ -2,6 +2,7 @@
 // credential with a key that Backblaze refuses, that a cloud sync cannot use or
 // that could not be checked, and says which.
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -128,6 +129,7 @@ esac
     global.fetch = answers
     const values: Record<string, string> = {
       "truenas/ip": "192.0.2.5",
+      "truenas/ssh-host-key": standInHostKey("truenas"),
       "truenas/username": "admin",
       "truenas/health-dir": "/mnt/tank/health",
       "k8s/ip": "192.0.2.10",

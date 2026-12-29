@@ -4,11 +4,12 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
 import {
-  existingHostKeyArgs,
   jobLogin,
   parseSshPublicKeys,
+  savedHost,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
+import type { MachineHost } from "@ha/ssh-public-keys"
 import { readOptional, requireConfig } from "./config"
 import { ensureSshServer } from "./enable-ssh"
 import { canLogin, waitForPort } from "./ssh-probe"
@@ -24,8 +25,10 @@ import { canLogin, waitForPort } from "./ssh-probe"
  *
  * Before the play, a read-only login probe checks that SSH works. When it does
  * not (no server yet, a first logon that did not finish, a missing key), the
- * idempotent enable-ssh step runs through the Proxmox guest agent first, then
- * deploy waits a bounded time for port 22. A working guest is not touched.
+ * idempotent enable-ssh step runs through the Proxmox guest agent first and saves the
+ * guest's host key, which a new SSH server makes. Then deploy waits a bounded time for
+ * port 22. A working guest is not touched, and one that presents another host key than the
+ * saved one stops the deploy: enable-ssh never runs for that.
  *
  * With `only: "infinitary"` or `only: "tailscale"` (the `deploy-infinitary` and
  * `deploy-tailscale` targets) only those steps run.
@@ -85,71 +88,70 @@ const run = async (
       ? ""
       : await readOptional(configurationApi, "windows-dev/crew-signing-key")
 
-  await withSshPublicKeyIdentities(
-    job?.keys ?? sshPublicKeys,
-    "publickey",
-    async (select) => {
-      // One key per fresh connection, so a long list cannot use up the server's
-      // MaxAuthTries before the key the guest holds.
-      const login = (args: string) => canLogin(ip, username, args)
-      let identity = await select(login)
-      if (!identity.found) {
-        if (existingSsh) {
-          throw new Error(
-            "SSH to windows-dev failed. This target requires an already verified server key and does not change SSH setup.",
+  /** Runs the play on the guest. Without a key that logs in it runs nothing and gives false, unless `repaired`. */
+  const deployTo = (host: MachineHost, repaired: boolean): Promise<boolean> =>
+    withSshPublicKeyIdentities(
+      job?.keys ?? sshPublicKeys,
+      "publickey",
+      async (select) => {
+        // One key per fresh connection, so a long list cannot use up the server's
+        // MaxAuthTries before the key the guest holds.
+        const identity = await select((args) => canLogin(ip, username, args))
+        if (!identity.found && !repaired) return false
+        // Set for this call only, because shelljs writes the whole environment to a
+        // temporary file whenever it runs a command synchronously. Without a key in
+        // 1Password it is empty, so the play never uses one from the caller's shell.
+        if (!narrow) process.env.TAILSCALE_AUTH_KEY = tailscaleAuthKey
+        try {
+          await runPlaybook(
+            path.join(__dirname, "..", "src", "deployment", playbook),
+            [host],
+            {
+              ansible_user: username,
+              ansible_connection: "ssh",
+              ...identity.ansibleVars,
+              // Must match the DefaultShell the first-logon script sets.
+              ansible_shell_type: "powershell",
+              ansible_port: 22,
+              windows_timezone: "Eastern Standard Time",
+            },
+            undefined,
+            narrow
+              ? undefined
+              : {
+                  windows_password: password,
+                  ...(crewSigningKey
+                    ? { crew_signing_key: crewSigningKey }
+                    : {}),
+                },
           )
+        } finally {
+          if (!narrow) delete process.env.TAILSCALE_AUTH_KEY
         }
-        logger.info(
-          "SSH to windows-dev does not work yet: running enable-ssh through the guest agent first.",
-        )
-        await ensureSshServer(configurationApi)
-        await waitForPort(
-          ip,
-          22,
-          sshWaitMs,
-          `windows-dev (${ip}) still does not answer on port 22 ${sshWaitMs / 1000}s after enable-ssh. Read C:\\Windows\\Temp\\windows-dev-enable-ssh.log in the guest, see "No SSH" in resources/windows-dev/README.md.`,
-        )
-        identity = await select(login)
-      }
-      // Set for this call only, because shelljs writes the whole environment to a
-      // temporary file whenever it runs a command synchronously. Without a key in
-      // 1Password it is empty, so the play never uses one from the caller's shell.
-      if (!narrow) process.env.TAILSCALE_AUTH_KEY = tailscaleAuthKey
-      try {
-        await runPlaybook(
-          path.join(__dirname, "..", "src", "deployment", playbook),
-          [ip],
-          {
-            ansible_user: username,
-            ansible_connection: "ssh",
-            ...identity.ansibleVars,
-            // Must match the DefaultShell the first-logon script sets.
-            ansible_shell_type: "powershell",
-            ansible_port: 22,
-            windows_timezone: "Eastern Standard Time",
-          },
-          undefined,
-          narrow
-            ? undefined
-            : {
-                windows_password: password,
-                ...(crewSigningKey ? { crew_signing_key: crewSigningKey } : {}),
-              },
-        )
-      } finally {
-        if (!narrow) delete process.env.TAILSCALE_AUTH_KEY
-      }
-    },
-    {
-      destination: `${username}@${ip}`,
-      ...(existingSsh
-        ? {
-            hostKeyArgs: existingHostKeyArgs(ip, job?.knownHostsFile),
-            direct: true,
-          }
-        : {}),
-    },
+        return true
+      },
+      { destination: `${username}@${ip}`, host, direct: existingSsh },
+    )
+
+  if (await deployTo(await savedHost(configurationApi, "windows-dev"), false)) {
+    return
+  }
+  if (existingSsh) {
+    throw new Error(
+      "SSH to windows-dev failed. This target only uses the SSH server that is there and does not change SSH setup.",
+    )
+  }
+  logger.info(
+    "SSH to windows-dev does not work yet: running enable-ssh through the guest agent first.",
   )
+  await ensureSshServer(configurationApi)
+  await waitForPort(
+    ip,
+    22,
+    sshWaitMs,
+    `windows-dev (${ip}) still does not answer on port 22 ${sshWaitMs / 1000}s after enable-ssh. Read C:\\Windows\\Temp\\windows-dev-enable-ssh.log in the guest, see "No SSH" in resources/windows-dev/README.md.`,
+  )
+  await deployTo(await savedHost(configurationApi, "windows-dev"), true)
 }
 
 export default run

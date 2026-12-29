@@ -4,11 +4,19 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import path from "path"
-import { ansibleKeyList, parseSshPublicKeys } from "@ha/ssh-public-keys"
+import {
+  ansibleKeyList,
+  parseSshPublicKeys,
+  savedHost,
+  saveRebuiltHostKey,
+} from "@ha/ssh-public-keys"
 import { readOptional, requireConfig } from "./config"
 import { gpuAudioMappingId, gpuMappingId, nodeName, vmId } from "./vm"
 import { stateHoldsVm } from "./state"
 import { provisionDir, terraformDataDir, terraformVars } from "./terraform-vars"
+
+/** For a person to press Reboot in Proxmox and Windows to start again. */
+const rebootWaitSeconds = 900
 
 /**
  * Creates the windows-dev VM, or with `installMedia: "false"` (the
@@ -23,7 +31,8 @@ import { provisionDir, terraformDataDir, terraformVars } from "./terraform-vars"
  *
  * Finishing: Terraform takes the ISOs out of the VM's settings and turns the guest
  * agent on first, and only then does the playbook delete the autounattend ISO, so
- * the Windows password does not stay on the host.
+ * the Windows password does not stay on the host. Last it waits for that Reboot, since only then the
+ * guest agent answers, and saves the SSH host key Windows made: `deploy` signs in to no other.
  *
  * The Windows password and product key go to the playbook through runPlaybook's
  * secretVars, in ansible-playbook's environment, never on a command line. They do not reach
@@ -37,7 +46,7 @@ const run = async (
 ): Promise<void> => {
   const installMedia = String(options?.installMedia) !== "false"
 
-  const pveHost = await requireConfig(configurationApi, "pve-next/host")
+  const pveHost = await savedHost(configurationApi, nodeName)
   const pmPassword = await requireConfig(configurationApi, "pve-next/password")
   const windowsUsername = await requireConfig(
     configurationApi,
@@ -92,7 +101,7 @@ const run = async (
 
   const applyVm = async (): Promise<void> => {
     await terraform.apply(
-      terraformVars(pveHost, pmPassword, installMedia),
+      terraformVars(pveHost.address, pmPassword, installMedia),
       provisionDir,
       terraformDataDir,
     )
@@ -131,8 +140,9 @@ const run = async (
   await applyVm()
   await prepare()
   logger.info(
-    "The autounattend ISO is gone from pve-next. The running VM was not restarted, so any change that needs a restart is still pending. Save open work and press Reboot on the VM in Proxmox to apply it. After an install, do this before `yarn nx run windows-dev:deploy`: until then Windows can still read the install media, and the guest agent is off.",
+    `The autounattend ISO is gone from pve-next. The running VM was not restarted, so any change that needs a restart is still pending. Save open work and press Reboot on the VM in Proxmox to apply it. After an install, do this now: until then Windows can still read the install media, and the guest agent is off. This run waits up to ${rebootWaitSeconds / 60} minutes for it and then saves the guest's SSH host key for \`yarn nx run windows-dev:deploy\`.`,
   )
+  await saveRebuiltHostKey("windows-dev", rebootWaitSeconds)
 }
 
 export default run

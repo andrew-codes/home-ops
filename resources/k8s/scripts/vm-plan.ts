@@ -5,7 +5,7 @@ import * as terraform from "@ha/terraform"
 import path from "path"
 import { checkPlan } from "./plan-check"
 import { assertVmState } from "./state"
-import { provisionDir, vmGuestId, vmSettings } from "./vm"
+import { provisionDir, terraformSettings, vmGuestId } from "./vm"
 
 /**
  * Shows what Terraform would change on the k8s-main VM and checks that it is the storage
@@ -16,7 +16,7 @@ import { provisionDir, vmGuestId, vmSettings } from "./vm"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const { terraformVars } = await vmSettings(configurationApi, {
+  const { terraformVars } = await terraformSettings(configurationApi, {
     installKeys: false,
   })
   const dataDir = path.join(__dirname, "..", ".terraform")

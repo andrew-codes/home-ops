@@ -98,7 +98,7 @@ const provision = async (
   ) =>
     runPlaybook(
       path.join(provisionDir, "pve-prepare.yml"),
-      [settings.nodeHost],
+      { playChecks: [settings.nodeHost] },
       {
         media_action: mediaAction,
         pve_node: settings.nodeName,
@@ -157,7 +157,11 @@ const provision = async (
   }
 
   const onNode = (playbook: string, vars: Record<string, unknown>) =>
-    runPlaybook(path.join(provisionDir, playbook), [settings.nodeHost], vars)
+    runPlaybook(
+      path.join(provisionDir, playbook),
+      { playChecks: [settings.nodeHost] },
+      vars,
+    )
 
   await prepare(installed ? "keep" : "stage", initialState.holdsVm)
   if (!installed) {

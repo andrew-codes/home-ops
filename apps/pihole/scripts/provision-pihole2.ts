@@ -2,7 +2,14 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
-import { ansibleKeyList, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
+import {
+  ansibleKeyList,
+  checkHostKeys,
+  parseSshPublicKeyFields,
+  savedHost,
+  saveRebuiltHostKey,
+} from "@ha/ssh-public-keys"
+import type { MachineHost } from "@ha/ssh-public-keys"
 import path from "path"
 import deploy from "./deploy"
 
@@ -31,18 +38,18 @@ const getSshKeys = async (
 }
 
 /**
- * Creates Pi-hole 2 as a TrueNAS container. truenas/ip and truenas/username are
- * the same values apps/truenas reads. pihole2/nic is required: it names
+ * Creates Pi-hole 2 as a TrueNAS container. truenas/username is the same value
+ * apps/truenas reads. pihole2/nic is required: it names
  * the NAS bridge or interface on the Pi-holes' layer 2 network, which nothing in
  * the repo can tell, so the play fails without it rather than guess.
  */
 const provisionOnTrueNAS = async (
   configurationApi: ConfigurationApi<Configuration>,
+  truenas: MachineHost,
   ip2: string,
   gateway: string,
   sshKeys: string[],
 ): Promise<void> => {
-  const truenasIp = await configurationApi.get("truenas/ip")
   const truenasUsername = await configurationApi.get("truenas/username")
   const nic = await configurationApi.get("pihole2/nic")
 
@@ -56,7 +63,7 @@ const provisionOnTrueNAS = async (
       "containers",
       "index.yml",
     ),
-    [truenasIp],
+    [truenas],
     {
       ansible_user: truenasUsername,
       container_name: "pihole2",
@@ -83,7 +90,13 @@ const run = async (
   const gateway = await configurationApi.get("unifi/ip")
   const sshKeys = await getSshKeys(configurationApi)
 
-  await provisionOnTrueNAS(configurationApi, ip2, gateway, sshKeys)
+  const truenas = await savedHost(configurationApi, "truenas")
+  // Pi-hole 1 as well, which the deploy at the end signs in to: a wrong key there stops the run
+  // while Pi-hole 2 is still as it was.
+  await checkHostKeys([truenas, await savedHost(configurationApi, "pihole")])
+
+  await provisionOnTrueNAS(configurationApi, truenas, ip2, gateway, sshKeys)
+  await saveRebuiltHostKey("pihole2")
 
   await deploy(configurationApi)
 }

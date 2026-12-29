@@ -19,13 +19,17 @@ const run = async (
 ): Promise<void> => {
   const routerMac = routerMacOption(options)
   const { nodeName, nodeHost } = await loadNode(configurationApi)
-  await runPlaybook(path.join(resetDir, "filter-check.yml"), [nodeHost], {
-    pve_node: nodeName,
-    vm_id: vmId,
-    router_mac: routerMac,
-    ...filterSettings,
-    require_hold: String(options?.requireHold) === "true",
-  })
+  await runPlaybook(
+    path.join(resetDir, "filter-check.yml"),
+    { playChecks: [nodeHost] },
+    {
+      pve_node: nodeName,
+      vm_id: vmId,
+      router_mac: routerMac,
+      ...filterSettings,
+      require_hold: String(options?.requireHold) === "true",
+    },
+  )
 }
 
 export default run

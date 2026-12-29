@@ -2,6 +2,8 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { saveRebuiltHostKey } from "@ha/ssh-public-keys"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import * as terraform from "@ha/terraform"
 import fs from "fs"
 import os from "os"
@@ -13,6 +15,10 @@ import provision from "../provision"
 import { canLogin, waitForPort } from "../ssh-probe"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
+jest.mock("@ha/ssh-public-keys", () => ({
+  ...jest.requireActual("@ha/ssh-public-keys"),
+  saveRebuiltHostKey: jest.fn(),
+}))
 jest.mock("@ha/terraform", () => ({
   apply: jest.fn(),
   plan: jest.fn(),
@@ -40,10 +46,23 @@ const KEY =
 const SECOND_KEY =
   "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= Andrew's laptop: second"
 
+const NODE = {
+  machine: "pve-next",
+  address: "pve-next.local",
+  hostKey: standInHostKey("pve-next"),
+}
+const GUEST = {
+  machine: "windows-dev",
+  address: "10.2.0.181",
+  hostKey: standInHostKey("windows-dev"),
+}
+
 const values: Record<string, string> = {
-  "pve-next/host": "pve-next.local",
+  "pve-next/host": NODE.address,
+  "pve-next/ssh-host-key": NODE.hostKey,
   "pve-next/password": API_PASSWORD,
-  "windows-dev/ip": "10.2.0.181",
+  "windows-dev/ip": GUEST.address,
+  "windows-dev/ssh-host-key": GUEST.hostKey,
   "windows-dev/username": "dev",
   "windows-dev/password": PASSWORD,
   "windows-dev/product-key": PRODUCT_KEY,
@@ -66,8 +85,9 @@ const configurationApi = (overrides: Record<string, string | null> = {}) => {
   } as unknown as ConfigurationApi<Configuration>
 }
 
-// A stand-in ssh for the deploy's own connection: it plays a control master that
-// logged in with the identity file it was given, and keeps running until stopped.
+// A stand-in ssh for the deploy's own connection: it presents the saved host key to the question
+// that offers no key, or another one while the file `refuse` is there, and otherwise plays a control
+// master that logged in with the identity file it was given, and keeps running until stopped.
 const standInSshDirectory = fs.mkdtempSync(
   path.join(os.tmpdir(), "stand-in-ssh-"),
 )
@@ -77,6 +97,14 @@ fs.writeFileSync(
 [ "$1" = "-G" ] && exit 0
 for a in "$@"; do
   case "$a" in
+    PubkeyAuthentication=no)
+      if [ -e "\${0%/*}/refuse" ]; then
+        echo "debug1: Server host key: ssh-ed25519 SHA256:another" >&2
+        echo "Host key verification failed." >&2
+      else
+        echo "debug1: Host '10.2.0.181' is known and matches the ED25519 host key." >&2
+      fi
+      exit 255 ;;
     ControlPath=*) socket="\${a#ControlPath=}" ;;
     IdentityFile=*) key="\${a#IdentityFile=}" ;;
   esac
@@ -124,6 +152,12 @@ const calls: string[] = []
 
 beforeEach(() => {
   calls.length = 0
+  fs.rmSync(path.join(standInSshDirectory, "refuse"), { force: true })
+  ;(saveRebuiltHostKey as jest.Mock)
+    .mockReset()
+    .mockImplementation(async (machine: string) => {
+      calls.push(`save ${machine}`)
+    })
   delete process.env.TAILSCALE_AUTH_KEY
   ;(runPlaybook as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("playbook")
@@ -178,7 +212,7 @@ describe("provision", () => {
 
     const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[1]
     expect(playbook).toMatch(/src\/provision\/press-boot-key\.yml$/)
-    expect(hosts).toEqual(["pve-next.local"])
+    expect(hosts).toEqual([NODE])
     expect(vars).toEqual({ pve_node: "pve-next", vm_id: "30000" })
   })
 
@@ -187,7 +221,7 @@ describe("provision", () => {
 
     const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[0]
     expect(playbook).toMatch(/src\/provision\/pve-prepare\.yml$/)
-    expect(hosts).toEqual(["pve-next.local"])
+    expect(hosts).toEqual([NODE])
     expect(vars).toEqual({
       install_media: true,
       vm_id: "30000",
@@ -303,7 +337,7 @@ describe("provision", () => {
     ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
     await provision(configurationApi(), undefined, { installMedia: "false" })
 
-    expect(calls).toEqual(["terraform", "playbook"])
+    expect(calls).toEqual(["terraform", "playbook", "save windows-dev"])
     expect((runPlaybook as jest.Mock).mock.calls[0][0]).toMatch(
       /pve-prepare\.yml$/,
     )
@@ -331,7 +365,7 @@ describe("provision", () => {
         { installMedia: "false" },
       )
 
-      expect(calls).toEqual(["terraform", "playbook"])
+      expect(calls).toEqual(["terraform", "playbook", "save windows-dev"])
     },
   )
 
@@ -352,7 +386,7 @@ describe("provision", () => {
     ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
     await provision(configurationApi(), undefined, { installMedia: false })
 
-    expect(calls).toEqual(["terraform", "playbook"])
+    expect(calls).toEqual(["terraform", "playbook", "save windows-dev"])
   })
 
   it.each([
@@ -414,7 +448,7 @@ describe("deploy", () => {
         expect(playbook).toMatch(new RegExp(`src/deployment/${name}\\.yml$`))
         expect(vars.ansible_host_key_checking).toBe("true")
         expect(vars.ansible_ssh_common_args).toMatch(
-          /^-o HostName=\S+ .* -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\S+\/known_hosts /,
+          /^-o StrictHostKeyChecking=yes -o UserKnownHostsFile=\S+\/known_hosts .* -o HostName=\S+ /,
         )
         expect(vars.ansible_ssh_common_args).toContain(
           "-o ProxyJump=none -o ProxyCommand=none",
@@ -422,7 +456,7 @@ describe("deploy", () => {
         expect(secrets).toBeUndefined()
       } else {
         await expect(run).rejects.toThrow(
-          "This target requires an already verified server key and does not change SSH setup",
+          "This target only uses the SSH server that is there and does not change SSH setup",
         )
         expect(runPlaybook).not.toHaveBeenCalled()
       }
@@ -430,7 +464,25 @@ describe("deploy", () => {
         "windows-dev/ip",
         "windows-dev/username",
         "windows-dev/public",
+        "windows-dev/ip",
+        "windows-dev/ssh-host-key",
       ])
+    },
+  )
+
+  // HOO-1363: a refused key is not a guest without SSH, so no target may repair it through the node.
+  it.each(["deploy", "deploy-infinitary", "deploy-tailscale", "deploy-op"])(
+    "%s stops at a refused host key, and neither signs in nor repairs",
+    async (target) => {
+      fs.writeFileSync(path.join(standInSshDirectory, "refuse"), "")
+
+      await expect(runTarget(target, configurationApi())).rejects.toThrow(
+        /ssh refused a host key[^]*windows-dev \(10\.2\.0\.181\)[^]*presented SHA256:another/,
+      )
+
+      expect(canLogin).not.toHaveBeenCalled()
+      expect(runPlaybook).not.toHaveBeenCalled()
+      expect(saveRebuiltHostKey).not.toHaveBeenCalled()
     },
   )
 
@@ -474,7 +526,7 @@ describe("deploy", () => {
 
     const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[0]
     expect(playbook).toMatch(/src\/deployment\/deploy\.yml$/)
-    expect(hosts).toEqual(["10.2.0.181"])
+    expect(hosts).toEqual([GUEST])
     expect(vars).toMatchObject({
       ansible_user: "dev",
       ansible_connection: "ssh",
@@ -673,10 +725,11 @@ describe("deploy", () => {
     await deploy(configurationApi())
 
     expect(environments[0]).toEqual(before)
-    expect(calls).toEqual(["playbook", "wait", "playbook"])
+    // The new server's key has to be saved before the second sign-in, which trusts no other.
+    expect(calls).toEqual(["playbook", "save windows-dev", "wait", "playbook"])
     const [first, second] = (runPlaybook as jest.Mock).mock.calls
     expect(first[0]).toMatch(/src\/provision\/enable-ssh\.yml$/)
-    expect(first[1]).toEqual(["pve-next.local"])
+    expect(first[1]).toEqual([NODE])
     expect(first[2]).toEqual({
       pve_node: "pve-next",
       vm_id: "30000",
@@ -739,10 +792,16 @@ describe("deploy", () => {
   // known_hosts ... so the targets must accept that file", without "weakening an SSH check". A target that
   // repairs SSH through the Proxmox node must not do so in a job, which has no key for that node.
   describe("in a reviewed job", () => {
+    // Not the key in 1Password, so a target that read that one would show.
+    const jobKey = standInHostKey("the key the launcher wrote")
     let directory: string
     beforeEach(() => {
       directory = fs.mkdtempSync(path.join(os.tmpdir(), "windows-dev-job-"))
       fs.writeFileSync(path.join(directory, "identity.pub"), `${SECOND_KEY}\n`)
+      fs.writeFileSync(
+        path.join(directory, "known_hosts"),
+        `${GUEST.address} ${jobKey}\n`,
+      )
       process.env.HOME_OPS_KNOWN_HOSTS = path.join(directory, "known_hosts")
       process.env.HOME_OPS_IDENTITY = path.join(directory, "identity.pub")
     })
@@ -756,11 +815,17 @@ describe("deploy", () => {
     it.each(targets)(
       "%s checks the host key it was given and offers its own key alone",
       async (target) => {
-        const pinned = `-o UserKnownHostsFile=${path.join(directory, "known_hosts")} `
         const connections: string[] = []
+        const trusted: string[] = []
         const offered: string[] = []
         const see = (args: string) => {
           connections.push(args)
+          trusted.push(
+            fs.readFileSync(
+              args.match(/UserKnownHostsFile=(\S+)/)?.[1] ?? "",
+              "utf8",
+            ),
+          )
           for (const [, file] of args.matchAll(/IdentityFile=(\S+)/g))
             offered.push(fs.readFileSync(file, "utf8"))
         }
@@ -778,10 +843,12 @@ describe("deploy", () => {
 
         expect(connections).toHaveLength(2)
         for (const args of connections) {
-          expect(args).toContain(pinned)
           expect(args).toContain("-o StrictHostKeyChecking=yes")
           expect(args).toContain("-o GlobalKnownHostsFile=/dev/null")
         }
+        expect(new Set(trusted)).toEqual(
+          new Set([`${GUEST.address},[${GUEST.address}]:* ${jobKey}\n`]),
+        )
         expect(new Set(offered)).toEqual(new Set([`${SECOND_KEY}\n`]))
       },
     )
@@ -791,7 +858,7 @@ describe("deploy", () => {
       async (target) => {
         ;(canLogin as jest.Mock).mockResolvedValue(false)
         await expect(runTarget(target, configurationApi())).rejects.toThrow(
-          "requires an already verified server key",
+          "only uses the SSH server that is there",
         )
         expect(runPlaybook).not.toHaveBeenCalled()
         expect(waitForPort).not.toHaveBeenCalled()
@@ -827,7 +894,7 @@ describe("enable-ssh", () => {
     const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
       .mock.calls[0]
     expect(playbook).toMatch(/src\/provision\/enable-ssh\.yml$/)
-    expect(hosts).toEqual(["pve-next.local"])
+    expect(hosts).toEqual([NODE])
     expect(vars).toEqual({
       pve_node: "pve-next",
       vm_id: "30000",

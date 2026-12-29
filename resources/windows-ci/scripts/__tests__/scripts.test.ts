@@ -181,8 +181,11 @@ describe("provision", () => {
     ])
     const nodeHosts = jest
       .mocked(runPlaybook)
-      .mock.calls.flatMap(([, hosts]) => hosts)
-    expect(new Set(nodeHosts)).toEqual(new Set(["192.0.2.12"]))
+      .mock.calls.map(([, hosts]) => hosts)
+    expect(nodeHosts.length).toBeGreaterThan(0)
+    for (const hosts of nodeHosts) {
+      expect(hosts).toEqual({ playChecks: ["192.0.2.12"] })
+    }
   })
 
   it("refuses the cluster API node as the placement target before contacting a node", async () => {
@@ -591,7 +594,7 @@ describe("deploy-reset", () => {
 
     const [, hosts, vars, , secrets] = jest.mocked(runPlaybook).mock.calls[0]
     expect(steps).toEqual(["reset/deploy.yml"])
-    expect(hosts).toEqual(["192.0.2.12"])
+    expect(hosts).toEqual({ playChecks: ["192.0.2.12"] })
     expect(vars).toMatchObject({
       vm_id: "30400",
       vm_address: "192.168.50.20",

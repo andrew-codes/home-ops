@@ -2,6 +2,7 @@
 // its public key, which it makes itself, must not run anything on the computer
 // that deploys.
 import { runPlaybook } from "@ha/ansible"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import deploy from "../deploy"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
@@ -18,6 +19,7 @@ const configuration = (firstmateKey: string) => ({
   get: async (name: string) =>
     ({
       "ops-runner/ip": "10.1.2.3",
+      "ops-runner/ssh-host-key": standInHostKey("ops-runner"),
       "ops-runner/username": "admin",
       "ops-runner/ssh-sources": "10.0.0.0/8",
       "proxmox/nameserver": "10.0.0.1",
@@ -32,7 +34,14 @@ test("a key comment with shell and template text is handed over as data only", a
 
   await deploy(configuration(key) as never)
 
-  const [, , vars, , secretVars] = jest.mocked(runPlaybook).mock.calls[0]
+  const [, hosts, vars, , secretVars] = jest.mocked(runPlaybook).mock.calls[0]
+  expect(hosts).toEqual([
+    {
+      machine: "ops-runner",
+      address: "10.1.2.3",
+      hostKey: standInHostKey("ops-runner"),
+    },
+  ])
   expect(JSON.stringify(vars)).not.toContain("touch owned")
   expect(secretVars).toEqual({
     ops_runner_requesters: [

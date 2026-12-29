@@ -20,7 +20,7 @@ const run = async (
         "deployment",
         "infinitary-computers.yml",
       ),
-      [guest.ip],
+      [guest.host],
       guest.guestVars,
     )
   })

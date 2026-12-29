@@ -1,15 +1,22 @@
 #!/bin/sh
 # Stands in for ssh against a server that accepts the first identity it is offered. A control
-# master runs until it is stopped. A login that ends at once adds a line to $STAND_IN_ROOT/log.
+# master runs until it is stopped. A login that ends at once adds a line to $STAND_IN_ROOT/log, and so
+# does the question for the server's host key, which offers no identity and which it answers as right.
 [ "$1" = "-G" ] && exit 0
-socket="" key="" master=""
+socket="" key="" master="" question=""
 for a in "$@"; do
   case "$a" in
     ControlPath=*) socket="${a#ControlPath=}" ;;
     IdentityFile=*) key="${a#IdentityFile=}" ;;
+    PubkeyAuthentication=no) question=yes ;;
     -N) master=yes ;;
   esac
 done
+if [ -n "$question" ]; then
+  [ -z "$STAND_IN_ROOT" ] || echo question >>"$STAND_IN_ROOT/log"
+  echo "debug1: Host 'host' is known and matches the ED25519 host key." >&2
+  exit 255
+fi
 fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)
 echo "debug1: Server accepts key: $key ED25519 $fingerprint agent" >&2
 echo 'Authenticated to host ([10.2.0.181]:22) using "publickey".' >&2

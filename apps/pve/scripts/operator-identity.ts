@@ -3,6 +3,7 @@ import {
   probeSshLogin,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
+import type { MachineHost } from "@ha/ssh-public-keys"
 
 const operatorKeysField = "proxmox-ssh-key/public"
 
@@ -30,18 +31,18 @@ type OperatorLogin = {
  */
 const withOperatorIdentity = async <T>(
   operatorKeys: string,
-  host: string,
+  host: MachineHost,
   rootPassword: string,
   use: (login: OperatorLogin, keys: string[]) => Promise<T>,
-  hostKey?: string,
 ): Promise<T> => {
   const keys = parseSshPublicKeys(operatorKeysField, operatorKeys)
+  const destination = `root@${host.address}`
   return withSshPublicKeyIdentities(
     keys,
     "publickey,password",
     async (select) => {
       const { ansibleVars, found } = await select((args) =>
-        probeSshLogin(`root@${host}`, args),
+        probeSshLogin(destination, args),
       )
       const login: OperatorLogin = found
         ? { vars: ansibleVars, secretVars: {} }
@@ -51,7 +52,7 @@ const withOperatorIdentity = async <T>(
           }
       return use(login, keys)
     },
-    { destination: `root@${host}`, hostKey },
+    { destination, host },
   )
 }
 

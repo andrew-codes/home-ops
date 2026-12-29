@@ -9,7 +9,7 @@ const holdReset = async (
 ): Promise<void> => {
   await runPlaybook(
     path.join(resetDir, "hold.yml"),
-    [nodeHost],
+    { playChecks: [nodeHost] },
     undefined,
     undefined,
     undefined,
@@ -24,7 +24,7 @@ const tellReset = async (
 ): Promise<void> => {
   await runPlaybook(
     path.join(resetDir, "command.yml"),
-    [nodeHost],
+    { playChecks: [nodeHost] },
     { reset_command: command },
     undefined,
     undefined,

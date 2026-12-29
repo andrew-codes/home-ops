@@ -1,5 +1,6 @@
 import { holdPort } from "@ha/configure-jest/src/hold-port"
 import {
+  HostKeyRefused,
   probeSshLogin,
   withPinnedPasswordLogin,
   withSshPublicKeyIdentities,
@@ -141,29 +142,19 @@ const available =
             const identity = await select((args) =>
               probeSshLogin(`${user}@node`, args, { sshCommand: wrapper }),
             )
-            let output = ""
-            let refused = ""
-            try {
-              output = (
-                await promisify(execFile)(wrapper, [
-                  // Ansible's own option comes first when host key checking is left off.
-                  ...(identity.ansibleVars.ansible_host_key_checking === "true"
-                    ? []
-                    : ["-o", "StrictHostKeyChecking=no"]),
-                  ...identity.sshCommonArgs.split(" "),
-                  `${user}@node`,
-                  "echo",
-                  "reached",
-                ])
-              ).stdout
-            } catch (failure) {
-              refused = String(
-                (failure as { stderr?: Buffer }).stderr ?? failure,
-              )
-            }
-            return { identity, output: output.trim(), refused }
+            const { stdout } = await promisify(execFile)(wrapper, [
+              ...identity.sshCommonArgs.split(" "),
+              `${user}@node`,
+              "echo",
+              "reached",
+            ])
+            return { identity, output: stdout.trim() }
           },
-          { destination: `${user}@node`, sshCommand: wrapper, hostKey: pinned },
+          {
+            destination: `${user}@node`,
+            sshCommand: wrapper,
+            host: { machine: "node-1", address: "node", hostKey: pinned },
+          },
         )
 
       const right = await attempt(hostKey)
@@ -175,12 +166,13 @@ const available =
         !/\s/.test(tempFolder),
       )
 
-      // The same node under another key: not logged in, and the deploy's options refuse it, even
-      // though a configured KnownHostsCommand vouches for the key the node really has.
-      const changed = await attempt(otherHostKey)
-      expect(changed.identity.found).toBe(false)
-      expect(changed.output).toBe("")
-      expect(changed.refused).toContain("Host key verification failed")
+      // The same node under another key: refused by name before any key is tried, even though a
+      // configured KnownHostsCommand vouches for the key the node really has.
+      const refusal = await attempt(otherHostKey).catch((error: Error) => error)
+      expect(refusal).toBeInstanceOf(HostKeyRefused)
+      expect((refusal as Error).message).toContain(
+        "node-1 (node): saved SHA256:",
+      )
 
       // The password login of the PBS VM, which runs the ssh found on PATH: only the machine that
       // holds the pinned key gets as far as being asked for a login, and it is offered no key.
@@ -202,21 +194,25 @@ const available =
         process.env.PATH = previousPath
       })
       const passwordLogin = (pinned: string) =>
-        withPinnedPasswordLogin(`${user}@node`, pinned, async (vars) => {
-          const failure = await promisify(execFile)(
-            "ssh",
-            [
-              ...vars.ansible_ssh_common_args.split(" "),
-              "-v",
-              "-o",
-              "BatchMode=yes",
-              `${user}@node`,
-              "true",
-            ],
-            { env: process.env },
-          ).catch((caught: { stderr: string }) => caught)
-          return { vars, log: String(failure.stderr) }
-        })
+        withPinnedPasswordLogin(
+          user,
+          { machine: "node-1", address: "node", hostKey: pinned },
+          async (vars) => {
+            const failure = await promisify(execFile)(
+              "ssh",
+              [
+                ...vars.ansible_ssh_common_args.split(" "),
+                "-v",
+                "-o",
+                "BatchMode=yes",
+                `${user}@node`,
+                "true",
+              ],
+              { env: process.env },
+            ).catch((caught: { stderr: string }) => caught)
+            return { vars, log: String(failure.stderr) }
+          },
+        )
 
       const pbs = await passwordLogin(hostKey)
       expect(pbs.vars.ansible_host_key_checking).toBe("true")
@@ -255,9 +251,13 @@ test("a pinned password login runs no ssh before the deploy does", async () => {
       ...["-q", "-t", "ed25519", "-N", "", "-f", join(dir, "host")],
     ])
     const hostKey = readFileSync(join(dir, "host.pub"), "utf8").trim()
-    await withPinnedPasswordLogin("root@192.0.2.50", hostKey, async () => {
-      expect(existsSync(ran)).toBe(false)
-    })
+    await withPinnedPasswordLogin(
+      "root",
+      { machine: "pbs", address: "192.0.2.50", hostKey },
+      async () => {
+        expect(existsSync(ran)).toBe(false)
+      },
+    )
   } finally {
     process.env.PATH = previousPath
     rmSync(dir, { recursive: true, force: true })
@@ -270,7 +270,10 @@ test("a host key that is not one public key line is refused before any connectio
       ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPbsHostKeyStandIn operator"],
       "publickey",
       async () => undefined,
-      { destination: "root@node", hostKey: "not a key" },
+      {
+        destination: "root@node",
+        host: { machine: "node-1", address: "node", hostKey: "not a key" },
+      },
     ),
   ).rejects.toThrow("not one public key line")
 })

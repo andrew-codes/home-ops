@@ -10,6 +10,7 @@
     "@ha/configure-jest": "workspace:^0.0.1",
     "@ha/logger": "workspace:^0.0.1",
     "@ha/nx-executors": "workspace:^0.1.0",
+    "@ha/ssh-public-keys": "workspace:^0.0.1",
     "@types/jest": "^30.0.0",
     "@types/node": "^18.19.76",
     "jest": "^30.5.2",
