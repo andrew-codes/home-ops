@@ -246,14 +246,14 @@ PBS_CHECK=1 OP_VAULT=home-ops yarn nx run pbs:deploy-offsite-prune --output-styl
 OP_VAULT=home-ops yarn nx run pbs:deploy-offsite-prune --output-style=stream
 ```
 
-[`scripts/offsite-prune.yml`](scripts/offsite-prune.yml) prints the job's setting before and after. With `PBS_CHECK=1` it prints the setting a run would leave and changes nothing. A run sets `keep-last 4` and removes every other keep rule, since PBS keeps whatever any one rule selects. The job's id, schedule and comment stay. It changes nothing else on the server: not the datastore, its garbage collection or sync, and nothing of datastore `main`, which keeps its longer history. It stops without a change unless the datastore has exactly one prune job that is enabled and covers every namespace and depth. It logs in only to the machine that has the host key saved as `pbs/ssh-host-key`, and needs `sshpass` like `deploy`.
+[`scripts/offsite-prune.yml`](scripts/offsite-prune.yml) prints the job's setting before and after. With `PBS_CHECK=1` it prints the setting a run would leave and changes nothing. A run sets `keep-last 4` and removes every other keep rule, since PBS keeps whatever any one rule selects. PBS refuses the write if the prune job settings changed after the run read them. `PBS_CHECK` takes `1` or `0`, and any other value, an empty one too, stops the run. The job's id, schedule and comment stay. It changes nothing else on the server: not the datastore, its garbage collection or sync, and nothing of datastore `main`, which keeps its longer history. It stops without a change unless the datastore has exactly one prune job that is enabled and covers every namespace and depth. It logs in only to the machine that has the host key saved as `pbs/ssh-host-key`, and needs `sshpass` like `deploy`.
 
 What to expect afterwards:
 
 - **The count holds at each prune.** The job keeps its own schedule, so backups made since the last prune are there too until the next one. PBS also keeps a snapshot marked protected, beyond the 4.
-- **Space is freed by the next garbage collection**, not by the prune. Then the bucket shrinks.
+- **Garbage collection frees the space**, not the prune. It removes the chunks that no kept backup uses. Read the job's result and the bucket's size afterwards to see what it saved.
 - **A retired machine keeps its last 4** until someone removes its backup group. ct/20131 and ct/20144 are such machines.
-- **Pruned backups do not come back from `main`.** A PBS sync copies only snapshots as new as the newest one the group has in the target. A group removed offsite as a whole is copied again while `main` still has it, so remove a retired machine from both.
+- **Pruned backups do not come back from `main`.** A PBS sync copies only snapshots as new as the newest one the group has in the target. A group removed offsite as a whole is copied again while `main` still has it.
 - **The older offsite backups cannot be recovered** once garbage collection has run, unless `main` still has them.
 
 ## Manual steps - not run by this task

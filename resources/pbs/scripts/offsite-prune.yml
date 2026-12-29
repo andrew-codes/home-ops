@@ -11,6 +11,7 @@
   connection: ssh
   vars:
     pbs_offsite_datastore: backblaze-offsite
+    pbs_prune_config: /etc/proxmox-backup/prune.cfg
     pbs_offsite_keep_last: 4
     # true reads and reports only (PBS_CHECK=1).
     pbs_offsite_prune_check: false
@@ -19,6 +20,14 @@
       [keep-hourly, keep-daily, keep-weekly, keep-monthly, keep-yearly]
 
   tasks:
+    # PBS takes an update only while its file still has this digest. Read before the jobs, so a job
+    # changed after that, such as its id now naming a job of another datastore, is not written.
+    - name: Read the digest of the prune job settings
+      ansible.builtin.stat:
+        path: "{{ pbs_prune_config }}"
+        checksum_algorithm: sha256
+      register: pbs_prune_file
+
     - name: Read the prune jobs
       ansible.builtin.command: proxmox-backup-manager prune-job list --output-format json
       register: pbs_prune_before
@@ -65,7 +74,7 @@
       ansible.builtin.command:
         argv: >-
           {{ ['proxmox-backup-manager', 'prune-job', 'update', pbs_offsite_jobs[0].id,
-          '--keep-last', pbs_offsite_keep_last | string]
+          '--keep-last', pbs_offsite_keep_last | string, '--digest', pbs_prune_file.stat.checksum]
           + (['--delete'] | product(pbs_offsite_rules_to_delete) | flatten) }}
       when:
         - not (pbs_offsite_prune_check | bool)

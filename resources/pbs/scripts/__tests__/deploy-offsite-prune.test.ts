@@ -51,13 +51,17 @@ describe("deploy-offsite-prune", () => {
     },
   )
 
-  it("refuses a PBS_CHECK it does not know, before it reads anything", async () => {
-    process.env.PBS_CHECK = "true"
-    const api = configurationApi()
+  // An empty value is what a shell expansion that failed leaves.
+  it.each(["true", ""])(
+    "refuses PBS_CHECK=%j before it reads anything",
+    async (value) => {
+      process.env.PBS_CHECK = value
+      const api = configurationApi()
 
-    await expect(deployOffsitePrune(api)).rejects.toThrow(/PBS_CHECK/)
+      await expect(deployOffsitePrune(api)).rejects.toThrow(/PBS_CHECK/)
 
-    expect(api.get).not.toHaveBeenCalled()
-    expect(runPlaybook).not.toHaveBeenCalled()
-  })
+      expect(api.get).not.toHaveBeenCalled()
+      expect(runPlaybook).not.toHaveBeenCalled()
+    },
+  )
 })

@@ -6,7 +6,7 @@ import { withPbsLogin } from "./pbs-login"
 
 /** A value other than 0 or 1 stops the run: a mistyped check must not change the job. */
 const checkOnly = (value: string | undefined): boolean => {
-  if (value === undefined || value === "" || value === "0") return false
+  if (value === undefined || value === "0") return false
   if (value === "1") return true
   throw new Error("PBS_CHECK takes 1 (read and report only) or 0.")
 }
