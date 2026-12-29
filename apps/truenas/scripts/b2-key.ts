@@ -594,12 +594,19 @@ const writeItem = (ports: Ports, vault: string, fields: Field[]) => {
  * Shows, before there is a key to lose, that the item takes a write as this run
  * makes it. It writes the new key's name, a value the item does not hold yet: an
  * item sent back unchanged reads back the same when op writes nothing.
+ *
+ * The line before the edit names the write: the edit sends the whole item, so
+ * one that lands late undoes later changes, and a run interrupted during it has
+ * to say which one it left behind.
  */
 const proveWrite = (ports: Ports, vault: string, keyName: string): void => {
+  logger.info(
+    `Writing the name ${keyName} to the truenas item, before the key is made.`,
+  )
   const test = writeItem(ports, vault, [["b2-key-new-name", keyName, "STRING"]])
   if (test.status !== 0 || !test.confirmed) {
     throw new Error(
-      `No key was created and the NAS is unchanged: 1Password did not confirm a test write to the truenas item (op exited ${test.status}), and may still make it. Do not run this again until this has been reconciled: report this message.${test.reason}`,
+      `No key was created and the NAS is unchanged: 1Password did not confirm the test write of the name ${keyName} to the truenas item (op exited ${test.status}), and may still make it. Do not run this again until this has been reconciled: report this message.${test.reason}`,
     )
   }
 }
@@ -623,6 +630,9 @@ const save = (
     new Kept(
       `1Password did not confirm the write of the key ${ending(key.id)}, ${keyName ? `named ${keyName}, ` : ""}and may still make it. Keep that key on Backblaze, even while the truenas item does not name it, and do not run this again until the write has been reconciled: report this message. The item's history has the earlier values.${reason}`,
     )
+  logger.info(
+    `Writing the key ${ending(key.id)}${keyName ? `, named ${keyName},` : ""} to the truenas item.`,
+  )
   const written = writeItem(ports, vault, [
     ["b2-key-id", key.id, "STRING"],
     ["b2-key", key.key, "CONCEALED"],

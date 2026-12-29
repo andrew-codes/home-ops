@@ -759,6 +759,72 @@ test("the name of the key is shown before Backblaze is asked to make it", async 
   expect(shown).toBe(true)
 })
 
+// Source: the review's ask that an interrupted write can be told apart. A run
+// stopped inside a write has to have said which one.
+test.each([
+  ["a new key", world],
+  ["a stored key with no trial record", withUntriedKey],
+])(
+  "every write to the item is named before it starts, for %s",
+  async (_, made) => {
+    const w = made()
+    const commands = fakeRun(w)
+    const said: { input: string; line: string }[] = []
+    info.mockClear()
+    await command(w, {
+      run: (name, args, options) => {
+        if (isEdit(args)) {
+          said.push({
+            input: options!.input!,
+            line: String(info.mock.calls.at(-1)?.[0]),
+          })
+        }
+        return commands(name, args, options)
+      },
+    })
+
+    expect(said.length).toBeGreaterThan(0)
+    for (const { input, line } of said) {
+      expect(line).toMatch(/^Writing the /)
+      const sent = JSON.parse(input).fields
+      const value = (label: string) =>
+        sent.find((f: any) => f.label === label)?.value
+      expect(line).toContain(
+        isSave(input) ? value("b2-key-id").slice(-4) : value("b2-key-new-name"),
+      )
+    }
+  },
+)
+
+// The same order for the test write, which holds the item as it was before there
+// was a key: it lands last and puts the old key ID back, so that run is held too.
+test("a late test write that lands after a second run deletes no key", async () => {
+  const w = world()
+  const before = field(w, "b2-key-id")
+  const commands = fakeRun(w)
+  let land: () => unknown = () => {}
+  let name = ""
+  const failure = await failureOf(w, {
+    run: (program, args, options) => {
+      if (!isEdit(args)) return commands(program, args, options)
+      name = JSON.parse(options!.input!).fields.find(
+        (f: any) => f.label === "b2-key-new-name",
+      ).value
+      land = () => commands(program, args, options)
+      return { status: 1, stdout: "", stderr: "" }
+    },
+  })
+  expect(failure).toContain(`the test write of the name ${name}`)
+  expect(failure).toContain("Do not run this again until this has been")
+
+  await command(w)
+  expect(field(w, "b2-key-id")).toBe(w.nas.account)
+  land()
+
+  expect(field(w, "b2-key-id")).toBe(before)
+  expect(w.keys.has(w.nas.account)).toBe(true)
+})
+
 // The order the spec of the switch finds when a person runs it again while the
 // first run's write is still on its way: a second key is made, and the first one
 // lands in 1Password afterwards. Neither key is deleted.
