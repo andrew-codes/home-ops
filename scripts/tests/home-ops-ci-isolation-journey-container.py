@@ -367,6 +367,8 @@ class Journey(unittest.TestCase):
                 self.setUp()
                 (STATE / "k3s.yaml").write_text(text)
                 self.assert_no_pod_or_result(*self.run_job())
+                # Refused where it is read, before kubectl is given it for anything.
+                self.assertNotIn("kubectl patch", CALLS.read_text())
 
     # HOO-1198: "the approved CI kubeconfig": approved for the CI cluster, not for what its machine's file asks of
     # firstmate.
