@@ -80,13 +80,6 @@
         "mode": "apply"
       }
     },
-    "b2-read-key": {
-      "executor": "@ha/nx-executors:invoke",
-      "options": {
-        "module": "scripts/b2-read-key.ts",
-        "cwd": "{projectRoot}"
-      }
-    },
     "deploy": {
       "executor": "@ha/nx-executors:invoke",
       "options": {

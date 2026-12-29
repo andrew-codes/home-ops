@@ -74,7 +74,6 @@ def items():
             "unifi": {"ip": "192.0.2.1", "username": "home-ops-reader", "password": 'Harbor $7 "quoted" lamp',
                       "tls-fingerprint": ":".join(["AB"] * 32)},
             "k8s": {"ip": "192.0.2.30"},
-            "truenas-b2-verify": {"key-id": "0000standinkeyid000000012", "application-key": "K000standInApplicationKey0012"},
             "pve-node-2": {"host": "192.0.2.42", "hostname": "node-two"},
             "cloudflare": {"stream-api-token": "cfut_St4ndInStreamToken0123456789", "account-id": "0f" * 16},
             "pbs": {"ip": "192.0.2.50", "username": "root", "password": "correct horse {{ 7*7 }} battery",
@@ -242,13 +241,16 @@ print("NAME READY STATUS")
 print(given)
 '''
 
-# In place of the bucket read, which would call Backblaze: reads what its entry names.
-B2_READ = r'''import subprocess, sys
+# In place of the bucket read, which would call Backblaze: records what it is handed and prints the kept values.
+B2_READ = r'''import os
 exec(open("/fixture/bin/record.py").read())
-listed = json.load(open("/fixture/listed.json"))["truenas:b2-read"]["reads"]
-record(reads={one: subprocess.run(["op", "read", "--no-newline", one], capture_output=True, text=True).stdout
-              for one in listed})
+record()
+print(*(value for name, value in os.environ.items() if name.startswith("HOME_OPS_KEPT_")))
 '''
+
+# The kept secrets a run is started with, as Infinitary maps them: every run here gets them, whatever its job.
+KEPT = {"HOME_OPS_KEPT_B2_KEY_ID": "0000standinkeyid000000012",
+        "HOME_OPS_KEPT_B2_KEY": "K000standInApplicationKey0012"}
 
 
 # Sourced by the stream check's own bash: records what the script's `op` child is handed.
@@ -396,9 +398,9 @@ class Harness(unittest.TestCase):
             shutil.rmtree(path) if path.is_dir() else path.unlink()
         return data
 
-    def command(self, job, *extra, token=True):
+    def command(self, job, *extra, token=True, kept=KEPT):
         env = {"PATH": "/usr/bin:/bin", "HOME": str(FIXTURE), "OP_CONNECT_TOKEN": TOKEN,
-               "OTHER_SERVICE_CREDENTIAL": "unrelated-credential-marker"}
+               "OTHER_SERVICE_CREDENTIAL": "unrelated-credential-marker", **kept}
         if token:
             env["OP_SERVICE_ACCOUNT_TOKEN"] = TOKEN
         return [str(REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision,
@@ -416,8 +418,8 @@ class Harness(unittest.TestCase):
                 extra += ["--handed", name, str(FIXTURE / "handed" / name)]
         return extra
 
-    def run_job(self, job, *extra, platform=None):
-        command, env = self.command(job, *extra)
+    def run_job(self, job, *extra, platform=None, kept=KEPT):
+        command, env = self.command(job, *extra, kept=kept)
         # A job that is not for firstmate runs only on the owner's Mac.
         platform = platform or ("linux" if self.jobs.get(job, {"firstmate": True}).get("firstmate") else "darwin")
         # Only the launcher itself, which checks the programs, is told where it runs.
@@ -743,6 +745,28 @@ class Jobs(Harness):
         self.assertEqual(child["env"]["CI_MACBOOK_IPS"], "192.0.2.10,192.0.2.11")
         self.assertEqual(child["env"]["UNIFI_TLS_FINGERPRINT"], ":".join(["AB"] * 32))
 
+    # HOO-1313: the read job takes its key from Infinitary Secrets, and no key is printed.
+    # Rule, checked on every job of the list with both values handed to the run: only a job whose entry names a kept
+    # value gets it, and its saved output holds none.
+    def test_requested_a_kept_value_reaches_only_the_job_that_names_it_and_no_output(self):
+        for job, entry in self.jobs.items():
+            with self.subTest(job=job):
+                self.reset()
+                code, receipt = self.run_job(job, *self.inputs(job))
+                self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+                for name, value in KEPT.items():
+                    holders = [child for child in self.seen()
+                               if value in json.dumps([child["argv"], child["env"]])]
+                    self.assertEqual(len(holders), 1 if name in entry.get("kept", []) else 0)
+                    if self.jobs[job].get("output"):
+                        self.assertNotIn(value, (FIXTURE / "out/output").read_text())
+        with self.subTest("a job that was not handed one"):
+            self.reset()
+            code, receipt = self.run_job("truenas:b2-read", *self.inputs("truenas:b2-read"),
+                                         kept={"HOME_OPS_KEPT_B2_KEY_ID": "0000standinkeyid000000012"})
+            self.assertEqual((code, receipt["STAGE"], receipt["FIELD"]), (1, "KEPT", "HOME_OPS_KEPT_B2_KEY"))
+            self.assertEqual((self.calls(), self.seen()), ([], []))
+
     # HOO-1105: "Give a rate limit its own code; never retry in a loop."
     # Rule, checked at every 1Password request of every job: a rate limit ends the run with exit 75 and STAGE
     # RATE_LIMIT, no further request follows, and the job never starts.
@@ -751,7 +775,8 @@ class Jobs(Harness):
             self.reset()
             self.assertEqual(self.run_job(job, *self.inputs(job))[0], 0)
             total = len(self.calls())
-            self.assertGreaterEqual(total, 3)
+            # A job with no vault field asks 1Password only for the vaults the token reads.
+            self.assertGreaterEqual(total, 1 if self.jobs[job].get("kept") else 3)
             for number in range(1, total + 1):
                 with self.subTest(job=job, request=number):
                     self.reset(lambda data: data.update(fail_at=number, error=RATE_LIMIT))

@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
-"""Reads the TrueNAS Backblaze bucket with the read-only key of the 1Password item truenas-b2-verify, to check the
-backups. Run by the job `truenas:b2-read` of scripts/bin/with-home-ops-secrets, so it has no mode that writes or
-deletes and prints no key. HOME_OPS_B2_REQUEST is one of
+"""Reads the TrueNAS Backblaze bucket with a read-only key kept in Infinitary Secrets, to check the backups. Run by
+the job `truenas:b2-read` of scripts/bin/with-home-ops-secrets, so it has no mode that writes or deletes and prints
+no key. HOME_OPS_B2_REQUEST is one of
 
   rule                     the bucket's lifecycle rules
   list:<folder>            every version in one folder, first part
@@ -14,7 +14,6 @@ import gzip
 import hashlib
 import json
 import os
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -22,13 +21,19 @@ import urllib.request
 from datetime import datetime, timezone
 
 BUCKET = 'smith-simms-family-truenas'
-# `nx run truenas:b2-read-key` writes the item.
-KEY_ID = 'op://home-ops/truenas-b2-verify/key-id'
-KEY = 'op://home-ops/truenas-b2-verify/application-key'
+# The job's entry names these; the launcher hands them over.
+KEY_ID = 'HOME_OPS_KEPT_B2_KEY_ID'
+KEY = 'HOME_OPS_KEPT_B2_KEY'
 # The folders of the five cloud sync tasks.
 FOLDERS = ('backup-home-assistant', 'gaming-pc', 'tank-replicas', 'tm-mba-13', 'tm-mbp-14')
-# A key with other rights than these is not used, whatever put it in the item.
-READ_ONLY = {'listBuckets', 'listFiles', 'readFiles'}
+# The rights the modes need. A key made on Backblaze's website as Read Only may hold further ones that read;
+# shareFiles only makes download links. A key with a right of another kind is not used.
+NEEDED = {'listBuckets', 'listFiles', 'readFiles'}
+
+
+def only_reads(capability):
+    return capability.startswith(('list', 'read')) or capability == 'shareFiles'
+
 AUTHORIZE = 'https://api.backblazeb2.com/b2api/v4/b2_authorize_account'
 # A job's saved output is cut to its last 4 MiB, and base64 adds a third.
 PART_BYTES = 2 * 1024 * 1024
@@ -39,13 +44,6 @@ DOWNLOAD_LIMIT = 500 * 1000 * 1000
 
 class Refused(Exception):
     """Why nothing more is read. It holds no key or token."""
-
-
-def op_read(reference):
-    result = subprocess.run(['op', 'read', '--no-newline', reference], capture_output=True, text=True)
-    if result.returncode:
-        raise Refused('op read %s failed' % reference)
-    return result.stdout
 
 
 def open_url(url, authorization, body=None):
@@ -74,9 +72,11 @@ class Bucket:
         storage = account['apiInfo']['storageApi']
         allowed = storage['allowed']
         buckets = allowed['buckets'] or []
-        if (set(allowed['capabilities']) != READ_ONLY or allowed['namePrefix'] is not None
+        rights = set(allowed['capabilities'])
+        if (not NEEDED <= rights or not all(map(only_reads, rights)) or allowed['namePrefix'] is not None
                 or [one['name'] for one in buckets] != [BUCKET]):
-            raise Refused('Nothing was read: the key of truenas-b2-verify is not read-only for %s alone' % BUCKET)
+            raise Refused('Nothing was read: the kept key is not read-only for %s alone' % BUCKET)
+        self.capabilities = sorted(rights)
         self.account_id, self.token = account['accountId'], account['authorizationToken']
         self.api_url, self.download_url = storage['apiUrl'], storage['downloadUrl']
         self.id = buckets[0]['id']
@@ -113,6 +113,7 @@ def folder_of(name):
 def print_rule(bucket):
     [found] = bucket.call('b2_list_buckets', accountId=bucket.account_id, bucketName=BUCKET)['buckets']
     print('bucket: %s' % BUCKET)
+    print('key capabilities: %s' % ', '.join(bucket.capabilities))
     print('lifecycleRules: %s' % json.dumps(found['lifecycleRules']))
 
 
@@ -209,7 +210,7 @@ def run(request):
             or mode == 'download' and len(rest) == 1 and rest[0]):
         raise Refused('HOME_OPS_B2_REQUEST is rule, list:<folder>[:<cursor>] or download:<file id>; the folders are '
                       + ', '.join(FOLDERS))
-    bucket = Bucket(op_read(KEY_ID), op_read(KEY))
+    bucket = Bucket(os.environ[KEY_ID], os.environ[KEY])
     if mode == 'rule':
         print_rule(bucket)
     elif mode == 'list':
