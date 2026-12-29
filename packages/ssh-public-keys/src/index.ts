@@ -777,9 +777,9 @@ type Isolation = HostKeyTrust & {
  * the probe and the first connection check the accepted key's fingerprint. A later
  * reconnect is not checked, but it tries the selected key first. For the first
  * key that logs in, the deploy also opens one control-master connection and
- * multiplexes its commands and transfers over it. When no key logs in, the deploy gets password options if
- * `preferredAuthentications` allows a password (the Proxmox first run) and
- * otherwise the first key's options, which fail on their own.
+ * multiplexes its commands and transfers over it. When no key logs in, the deploy gets
+ * password options if `preferredAuthentications` allows a password (the Proxmox first
+ * run) and otherwise the first key's options, which fail on their own.
  *
  * The key files, the agent socket, the connection and their directories end
  * when `use` finishes.
@@ -962,7 +962,8 @@ const withSshPublicKeyIdentities = async <T>(
 }
 
 /**
- * A password login as `user` that sends the password only to the machine holding `host`'s key. `use` gets Ansible's ssh options for runPlaybook's vars; the password itself goes in its
+ * A password login as `user` that sends the password only to the machine holding `host`'s key.
+ * `use` gets Ansible's ssh options for runPlaybook's vars; the password itself goes in its
  * secretVars as ansible_password. The connections share a socket in a private directory, so no
  * connection another run opened without the key is reused. Ansible hands the password to ssh through
  * sshpass and a pipe: its default since ansible-core 2.19 puts it in a /dev/shm segment, which a run
