@@ -121,6 +121,8 @@ if name == "lvs":
 if name == "pvs":
     out({"report": [{"pv": state["pvs"]}]})
 if name == "findmnt":
+    if args[-1] in state["gone"]:
+        sys.exit(1)
     out(state["findmnt"])
 if name == "lsblk":
     # As util-linux prints `-o PATH,TYPE`: children only with --tree, else one flat list.
@@ -171,6 +173,8 @@ def healthy():
                      {"storage": "pbs-nas", "type": "pbs"}],
         "pvs": [{"pv_name": "/dev/nvme0n1p3", "vg_name": "pve"}],
         "findmnt": "/dev/mapper/pve-root",
+        # Folders of a storage that do not exist, for which findmnt prints nothing.
+        "gone": [],
         "blockdevices": [
             {"path": "/dev/sda", "type": "disk"},
             {"path": "/dev/nvme0n1", "type": "disk", "children": [
@@ -373,6 +377,22 @@ class ReadJobs(OnNodes):
         for kept in ("sshkeys", "secretish", "not for output", "net0"):
             self.assertNotIn(kept, output)
         self.assertSentOnlyListedReads()
+
+    # lsblk shows a volume that is spread over two drives once under each.
+    def test_drive_shows_what_is_spread_over_two_drives_on_both(self):
+        def spread(state):
+            volumes = [{"path": "/dev/mapper/pve-root", "type": "lvm"}, {"path": "/dev/mapper/spread", "type": "lvm"}]
+            state["blockdevices"][0]["children"] = [{"path": "/dev/sda1", "type": "part", "children": volumes}]
+            state["blockdevices"][1]["children"][0]["children"] = volumes
+            state["configs"]["90001"].append("scsi1: /dev/mapper/spread,size=32G")
+
+        status, output = self.job("drive", spread)
+        self.assertEqual(status, 0, output)
+        sata, nvme = output.split("pve-node-2 /dev/nvme0n1")
+        self.assertIn("storages on it: local\n", sata)
+        self.assertIn("storages on it: local, local-lvm\n", nvme)
+        for one in (sata, nvme):
+            self.assertIn("qemu 90001 (k8s-template, stopped): scsi1: /dev/mapper/spread", one)
 
     def test_drive_fails_when_a_fact_or_a_guest_disk_cannot_be_read(self):
         cases = {

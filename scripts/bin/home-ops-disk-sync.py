@@ -38,8 +38,10 @@ FILE_STORAGE = 'local'
 # The account's home as the system records it: the job's HOME goes with the run.
 STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/disk-sync'
 # Of each of the two parts, and of the whole test on the node. The rest is for the first fill of the load's area and the
-# last writes of a slow drive.
-SECONDS, LIMIT = 60, 180
+# last writes of a slow drive. This computer waits MARGIN longer, for the sign-in and the answer.
+SECONDS, LIMIT, MARGIN = 60, 180, 15
+# The test ends itself after this long without a sign of this job, which gives one every second.
+SILENT = 15
 # Near the most any guest of the node wrote over five minutes in the week before this was set, 61 MB/s.
 LOAD_MIB_PER_SECOND = 64
 
@@ -50,6 +52,8 @@ SLOW = 10000
 # The EtcdSlowFsync warning's threshold (deployments/base/alerting/vmrules.yaml), which only a stalled drive reaches.
 # The warning looks at 99 of 100 syncs, which SLOW already holds far lower, so here no sync at all may take that long.
 STALLED = 500000
+# Of the load, in percent. With less, the second part does not show how the drive syncs beside that load.
+LEAST_LOAD = 90
 
 
 class Unproven(Exception):
@@ -57,31 +61,39 @@ class Unproven(Exception):
 
 
 def folder_on_the_vm_drive():
-    """The folder of the file storage, once it is certain that the one drive under it is the one under the VM disks."""
+    """The folder of the file storage and the block device of its file system, once it is certain that one drive alone
+    is under it and under the VM disks."""
     vm_storage = READ.play_setting(READ.MOVE_PLAY, 'disk_storage')
-    _, _, storages, used = READ.storage_map(NODE)
-    drives = used.get(vm_storage) or {None}
-    if None in drives or len(drives) != 1 or used.get(FILE_STORAGE) != drives or storages[FILE_STORAGE]['type'] != 'dir':
+    _, drives_of, storages, devices = READ.storage_map(NODE, (FILE_STORAGE, vm_storage))
+    files, disks = (READ.drives(devices.get(name, [None]), drives_of) for name in (FILE_STORAGE, vm_storage))
+    if None in files or len(files) != 1 or files != disks or storages[FILE_STORAGE]['type'] != 'dir':
         raise Unproven(f'{FILE_STORAGE} and {vm_storage} are not on one and the same drive of {NODE}')
-    return storages[FILE_STORAGE]['path']
+    return storages[FILE_STORAGE]['path'], devices[FILE_STORAGE][0]
 
 
-def run_test(folder):
+def run_test(folder, device):
     """What the program on the node answered: its exit status and what it printed."""
-    words = ['/usr/bin/python3', '-I', '-c', PROGRAM.read_text(), folder,
-             *map(str, (SECONDS, LOAD_MIB_PER_SECOND, LIMIT))]
-    # The program ends when its stdin closes. This process alone holds the writing end, so that happens when the job
-    # ends in any way, also when it is killed and ssh is not.
+    words = ['/usr/bin/python3', '-I', '-c', PROGRAM.read_text(), folder, device,
+             *map(str, (SECONDS, LOAD_MIB_PER_SECOND, LIMIT, SILENT))]
+    # The program ends when its stdin closes or stays silent. This process alone holds the writing end, so that happens
+    # when the job ends in any way, also when it is killed and ssh is not. It holds the reading end too, so that a write
+    # never fails because ssh has just ended.
     stdin, held = os.pipe()
-    try:
-        done = subprocess.run([*READ.sign_in(NODE), ' '.join(shlex.quote(word) for word in words)], stdin=stdin,
-                              capture_output=True, timeout=LIMIT + 15)
-    except subprocess.TimeoutExpired:
-        raise Unproven('the test did not end in time') from None
-    finally:
-        os.close(stdin)
-        os.close(held)
-    return done.returncode, done.stdout
+    with subprocess.Popen([*READ.sign_in(NODE), ' '.join(shlex.quote(word) for word in words)], stdin=stdin,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as running:
+        try:
+            for _ in range(LIMIT + MARGIN):
+                os.write(held, b'.')
+                try:
+                    printed, _ = running.communicate(timeout=1)
+                    return running.returncode, printed
+                except subprocess.TimeoutExpired:
+                    pass
+            raise Unproven('the test did not end in time')
+        finally:
+            running.kill()
+            os.close(stdin)
+            os.close(held)
 
 
 def read_answer(status, printed):
@@ -95,8 +107,9 @@ def read_answer(status, printed):
     # Only a few plain words of the node's are repeated.
     if re.fullmatch(r'[A-Za-z0-9 ]{1,40}', str(answer.get('stopped', ''))):
         raise Unproven('the test stopped on the node: %s' % answer['stopped'])
-    due = SECONDS * ON_NODE.SYNCS_PER_SECOND
+    due, load = SECONDS * ON_NODE.SYNCS_PER_SECOND, SECONDS * LOAD_MIB_PER_SECOND * ON_NODE.MIB
     if (status != 0 or set(answer) != {'alone', 'loaded', 'load_bytes'} or type(answer['load_bytes']) is not int
+            or answer['load_bytes'] not in range(0, load + 1, ON_NODE.MIB)
             or not all(isinstance(times, list) and len(times) <= due and all(type(one) is int and one > 0 for one in times)
                        for times in (answer['alone'], answer['loaded']))):
         raise Unproven('the test gave no readable answer')
@@ -112,26 +125,28 @@ def judge(answer):
     due = SECONDS * ON_NODE.SYNCS_PER_SECOND
     figures, stops = [], []
     for name, times in (('alone', answer['alone']), ('beside the load', answer['loaded'])):
-        # A sync that was due and not made counts as one that never ended.
+        # In the figures, a sync that was due and not made is one that never ended.
         ordered = sorted(times) + [math.inf] * (due - len(times))
         half, most, longest = ordered[(due + 1) // 2 - 1], ordered[(99 * due + 99) // 100 - 1], max(times, default=math.inf)
         figures.append(f'{name}: {len(times)} of {due} syncs made, half within {shown(half)}, '
                        f'99 of 100 within {shown(most)}, the longest {shown(longest)}')
+        if len(times) < due:
+            stops.append(f'{name}, not every sync was made: {len(times)} of {due}')
         if most >= SLOW:
             stops.append(f'{name}, 99 of 100 syncs must end in under {shown(SLOW)}, etcd\'s own guidance')
         if longest >= STALLED:
             stops.append(f'{name}, a sync took {shown(longest)}, and EtcdSlowFsync warns at {shown(STALLED)}')
     written, wanted = answer['load_bytes'], SECONDS * LOAD_MIB_PER_SECOND * ON_NODE.MIB
     figures.append('load: %.1f of %d MiB a second' % (written / SECONDS / ON_NODE.MIB, LOAD_MIB_PER_SECOND))
-    if written * 10 < wanted * 9:
-        stops.append('the drive did not take nine tenths of the load')
+    if written * 100 < wanted * LEAST_LOAD:
+        stops.append(f'the drive took less than {LEAST_LOAD} percent of the load')
     return figures, stops
 
 
 def test():
     """The lines to keep, and whether the drive passed."""
     try:
-        figures, stops = judge(read_answer(*run_test(folder_on_the_vm_drive())))
+        figures, stops = judge(read_answer(*run_test(*folder_on_the_vm_drive())))
     except (KeyError, ValueError, OSError, Unproven, READ.Refused, READ.Unread, subprocess.TimeoutExpired) as error:
         # The other types' text can carry what a node or a tool said.
         why = str(error) if isinstance(error, (Unproven, READ.Refused, READ.Unread)) else type(error).__name__

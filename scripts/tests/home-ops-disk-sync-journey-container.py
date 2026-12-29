@@ -6,7 +6,6 @@ from importlib.machinery import SourceFileLoader
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import unittest
@@ -16,12 +15,11 @@ harness = SourceFileLoader("harness", str(HERE / "home-ops-jobs-container.py")).
 disk = SourceFileLoader("disk", str(HERE / "home-ops-disk-sync-container.py")).load_module()
 setUpModule = disk.setUpModule
 NAME = "pve-node-2:disk-sync"
-STORAGE = "/var/lib/vz"
 PART = (r": (\d+) of 3000 syncs made, half within (?:[0-9.]+ ms|never), 99 of 100 within (?:[0-9.]+ ms|never), "
         r"the longest [0-9.]+ ms")
 
 
-class Journey(disk.nodes.OnNodes):
+class Journey(disk.SentToTheNode):
     @classmethod
     def setUpClass(cls):
         harness.start_user_manager()
@@ -43,8 +41,9 @@ class Journey(disk.nodes.OnNodes):
             subprocess.run(git + words, check=True)
         cls.revision = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
 
-    def run_entry(self, drive=None):
-        """The receipt and the kept result of a whole run through the launcher."""
+    def launch(self, drive=None, without=None):
+        """The exit status and the receipt of a run through the launcher, without one field of the node's sign-in."""
+        disk.mount(disk.STORAGE)
         (disk.nodes.FIXTURE / "state.json").write_text(json.dumps(disk.nodes.healthy()))
         if drive:
             disk.ENVIRONMENT.write_text("".join("export %s=%s\n" % one for one in drive.items()))
@@ -52,20 +51,29 @@ class Journey(disk.nodes.OnNodes):
         found = {"pve-node-2": {"host": disk.nodes.HOSTS["pve-node-2"]},
                  "proxmox-firstmate-ssh": {"public key": text("job.pub").strip(), "private key": text("job"),
                                            "host-key-pve-node-2": " ".join(text("host.pub").split()[:2])}}
+        if without:
+            del found["proxmox-firstmate-ssh"][without]
         vaults = {"home-ops": found, "agents": {}}
         (harness.VAULT / "items.json").write_text(json.dumps(
             {"token": harness.TOKEN, "vaults": vaults, "titles": {name: list(held) for name, held in vaults.items()}}))
         receipt = harness.FIXTURE / "out/receipt"
+        # The launcher never writes over one.
+        receipt.unlink(missing_ok=True)
         done = subprocess.run([str(harness.REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision,
                                "--receipt", str(receipt), "--job", NAME], cwd=harness.REPO, capture_output=True, text=True,
                               env={"PATH": "/usr/bin:/bin", "HOME": "/root", "OP_SERVICE_ACCOUNT_TOKEN": harness.TOKEN})
         self.assertEqual(done.stdout + done.stderr, "")
         said = dict(line.split("=", 1) for line in receipt.read_text().splitlines())
         print(receipt.read_text().replace("\n", " "), flush=True)
+        return done.returncode, said
+
+    def run_entry(self, drive=None):
+        """The exit status, the receipt and the kept result of a whole run."""
+        code, said = self.launch(drive)
         self.assertTrue(disk.KEPT.is_dir(), "the job kept no result")
         [kept] = disk.KEPT.iterdir()
         print(kept.read_text(), flush=True)
-        return done.returncode, said, kept.read_text()
+        return code, said, kept.read_text()
 
     def assertMeasuredAndGone(self, kept):
         for part in ("alone", "beside the load"):
@@ -74,13 +82,8 @@ class Journey(disk.nodes.OnNodes):
         # The stand-in's address and the token are nowhere in what stays on this computer.
         self.assertNotIn(harness.TOKEN, kept)
         self.assertNotRegex(kept, r"(?:\d{1,3}\.){3}\d{1,3}")
-        self.assertEqual((os.listdir(STORAGE), disk.holders(STORAGE)), ([], set()))
-        *reads, (_, program) = self.sent()
-        self.assertEqual({node for node, _ in self.sent()}, {"pve-node-2"})
-        for _, line in reads:
-            self.assertEqual(disk.nodes.READS.read_command(shlex.split(line)), line)
-        self.assertEqual(shlex.split(program)[-4:], [STORAGE, "60", "64", "180"])
-        self.assertNodesUntouched()
+        self.assertEqual((os.listdir(disk.STORAGE), disk.holders(disk.STORAGE)), ([], set()))
+        self.assertSentOnly("60", "64", "180", "15")
 
     def test_a_fast_drive(self):
         code, receipt, kept = self.run_entry({"LD_PRELOAD": disk.SLOW_DRIVE, "SYNC_US": 1000})
@@ -93,6 +96,13 @@ class Journey(disk.nodes.OnNodes):
         self.assertMeasuredAndGone(kept)
         self.assertIn("FAIL  do not move k8s-main: alone, 99 of 100 syncs must end in under 10.00 ms", kept)
         self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (1, "JOB", "yes"))
+
+    def test_a_missing_vault_field_reaches_no_node(self):
+        for field in ("private key", "host-key-pve-node-2"):
+            with self.subTest(field):
+                code, receipt = self.launch(without=field)
+                self.assertEqual((code, receipt["STAGE"], receipt.get("FIELD")), (1, "VAULT_READ", "proxmox-firstmate-ssh/" + field))
+                self.assertEqual((self.sent(), disk.KEPT.exists()), ([], False))
 
     def test_a_real_disk(self):
         code, receipt, kept = self.run_entry()

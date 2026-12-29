@@ -155,9 +155,10 @@ enough for `etcd`. Run it before the restart in the [move](../../resources/k8s/R
 If it does not end with `OK`, do not start the move.
 
 [`home-ops-disk-sync.py`](home-ops-disk-sync.py) signs in to `pve-node-2` alone. It first reads which drive holds
-`local-lvm`, the storage of the VM disks, and stops when `local`, the storage for files, is not on that same drive.
-Then it runs [`home-ops-disk-sync-node.py`](home-ops-disk-sync-node.py) there, which writes 2300 bytes and calls
-`fdatasync` 50 times a second. The first minute has no load. The second minute has a load of 64 MiB a second beside it.
+`local-lvm`, the storage of the VM disks. It stops when `local`, the storage for files, is not on that same drive, or
+when either one is spread over several drives. It asks about no other storage. Then it runs
+[`home-ops-disk-sync-node.py`](home-ops-disk-sync-node.py) there, which writes 2300 bytes and calls `fdatasync` 50 times
+a second. The first minute has no load. The second minute has a load of 64 MiB a second beside it.
 
 The move stops on any of these results. The limits were set before the drive was measured:
 
@@ -165,19 +166,31 @@ The move stops on any of these results. The limits were set before the drive was
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | Fewer than 99 of 100 syncs ended in under 10 ms             | [etcd's guidance](https://etcd.io/docs/v3.6/faq/) for the syncs of its log                |
 | One sync took 500 ms or longer                              | The threshold of the [`EtcdSlowFsync`](../../deployments/base/alerting/README.md) warning |
+| A sync was not made within a second after its minute        | It was then later than those 500 ms                                                       |
 | The drive took less than nine tenths of the load            | The second minute then does not show how the drive syncs beside that load                 |
 | No complete answer, or one that the job cannot read or keep | Nothing then shows that the drive is fast enough                                          |
 
-A sync counts from the moment it was due, so a stall also counts against the syncs that waited behind it. A sync that
-is not made within a second after its minute counts as too slow.
+A sync counts from the moment it was due, so a stall also counts against the syncs that waited behind it. The load keeps
+to its pace: what a slow write holds up is left out and never written in a burst.
 
-The test writes one file of 78 MiB at most, and only when 5 GiB is free. The test ends after three minutes at the
-latest. The file never has a name, so the kernel removes it when the program ends, also when the program is killed or the
-connection is cut. The job writes to no VM disk and changes no setting.
+This is a changing job, because it writes on the node. It writes one file of 78 MiB at most, and only when 5 GiB is
+free. The program on the node ends after three minutes at the latest. It ends at once when the job is killed or the
+connection is cut, and after 15 seconds when the network goes silent. The file never has a name, so the kernel removes
+it when the program ends. One case takes longer: when the drive stops answering, a write can hang inside the kernel, and
+the program and its file then stay until the drive answers or the node restarts. The job writes to no VM disk and
+changes no setting.
 
-The figures and the verdict are on firstmate, in the newest file of `~/.local/state/home-ops/disk-sync`, because a
-changing job returns only its receipt. `STAGE=OK` means that the drive passed. `STAGE=JOB` means that it did not, and
-the file says why.
+A changing job returns only its receipt. The figures and the verdict are on firstmate, in a new file for each run in
+`~/.local/state/home-ops/disk-sync`. The name of the file starts with the time of the run in UTC. Read the receipt
+first:
+
+- `STAGE=OK`: the drive passed.
+- `STAGE=JOB`, and the file of this run has figures and `FAIL` lines: the drive was measured and is too slow. Do not
+  move.
+- `STAGE=JOB`, and the file of this run says `nothing shows that etcd can run`, is empty or is not there: the drive was
+  not measured, or not to the end. Do not move. Fix the reason, then run the job again.
+- Any other `STAGE`: the job did not start or did not end by itself, so there is no result. Do not move. An older file
+  there is from an earlier run, so do not read it as this one's result.
 
 Do not run it while a CI machine on `pve-node-2` is being created or reset. The two would slow each other down.
 

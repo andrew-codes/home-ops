@@ -2,16 +2,18 @@
 """What home-ops-disk-sync.py runs on the node: times small synced writes as etcd makes them, first alone, then beside
 a steady load, and prints the times as one line of JSON.
 
-    home-ops-disk-sync-node.py <folder> <seconds of each part> <MiB of load a second> <seconds until it is ended>
+    home-ops-disk-sync-node.py <folder> <block device of its file system> <seconds of each part>
+        <MiB of load a second> <seconds until it is ended> <seconds of silence on stdin until it is ended>
 
-Everything goes to one file that never has a name. The kernel frees it when this process is gone, however it ends, a
-kill included, and after a crash of the node when the file system is next mounted. So there is no step that removes it,
-and only this one process, with threads, ever holds it."""
+Everything goes to one file that never has a name. The kernel frees it when this process is gone, a killed one too, and
+after a crash of the node when the file system is next mounted. So there is no step that removes it, and only this one
+process, with threads, ever holds it. A write that hangs inside the kernel keeps both until the drive answers."""
 from concurrent.futures import ThreadPoolExecutor
 import errno
 import json
 import mmap
 import os
+import select
 import signal
 import sys
 import threading
@@ -32,10 +34,15 @@ LOAD_AREA = 64 * MIB
 FREE_NEEDED = 5 * 1024 * MIB
 
 
-def leave_with_the_connection():
-    """Ends this process when the job or its connection is gone: sshd then closes stdin, and sends no signal."""
+class Stopped(Exception):
+    """The test cannot be made. The text goes to the job."""
+
+
+def leave_with_the_connection(silent):
+    """Ends this process when the job or its connection is gone. sshd sends no signal then: it closes stdin, or, when
+    the network drops everything, does nothing at all. So the job writes to stdin every second, and silence ends it."""
     # Not through sys.stdin, whose lock a thread still waiting in it would hold when Python shuts down.
-    while os.read(0, 4096):
+    while select.select([0], [], [], silent)[0] and os.read(0, 4096):
         pass
     os._exit(1)
 
@@ -44,6 +51,21 @@ def wait_until(due):
     pause = due - time.perf_counter()
     if pause > 0:
         time.sleep(pause)
+
+
+def write_whole(file, data, offset):
+    if os.pwrite(file, data, offset) != len(data):
+        raise Stopped('a write was cut short')
+
+
+def slots(start, per_second):
+    """Yields when each slot of that length begins. The slots that pass during a slow write are left out, so the drive
+    never gets a burst of the writes it missed."""
+    number = 0
+    while True:
+        wait_until(start + number / per_second)
+        yield start + number / per_second
+        number = max(number + 1, int((time.perf_counter() - start) * per_second))
 
 
 def sync_times(file, offset, start, seconds):
@@ -59,7 +81,7 @@ def sync_times(file, offset, start, seconds):
         wait_until(due)
         if time.perf_counter() >= start + seconds + LATE_SECONDS:
             break
-        os.pwrite(file, record, offset + number * RECORD_BYTES)
+        write_whole(file, record, offset + number * RECORD_BYTES)
         os.fdatasync(file)
         times.append(int((time.perf_counter() - due) * 1000000))
     return times
@@ -68,20 +90,23 @@ def sync_times(file, offset, start, seconds):
 def write_load(direct, block, start, seconds, mib_per_second):
     """Writes the load at its pace until the time is over, and returns the bytes written."""
     written = 0
-    for number in range(seconds * mib_per_second):
-        wait_until(start + number / mib_per_second)
-        if time.perf_counter() >= start + seconds:
-            break
-        written += os.pwrite(direct, block, number * MIB % LOAD_AREA)
-    return written
+    for due in slots(start, mib_per_second):
+        if due >= start + seconds:
+            return written
+        write_whole(direct, block, written % LOAD_AREA)
+        written += MIB
 
 
-def measure(folder, seconds, mib_per_second):
-    space = os.statvfs(folder)
+def measure(folder, device, seconds, mib_per_second):
+    # Everything below goes through this one opened folder, so a mount that changed since the job looked is noticed.
+    opened = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    if os.fstat(opened).st_dev != os.stat(device).st_rdev:
+        raise Stopped('the folder is on another file system')
+    space = os.fstatvfs(opened)
     if space.f_bavail * space.f_frsize < FREE_NEEDED:
-        return {'stopped': 'under %d GiB is free' % (FREE_NEEDED // MIB // 1024)}
+        raise Stopped('under %d GiB is free' % (FREE_NEEDED // MIB // 1024))
     part = seconds * SYNCS_PER_SECOND * RECORD_BYTES
-    file = os.open(folder, os.O_TMPFILE | os.O_RDWR, 0o600)
+    file = os.open('.', os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=opened)
     # Reserved before the first write, as etcd reserves its log.
     os.posix_fallocate(file, 0, LOAD_AREA + 2 * part)
     # Past the page cache, or each fdatasync of the small writes would write the load out too.
@@ -91,9 +116,9 @@ def measure(folder, seconds, mib_per_second):
     block.write(os.urandom(MIB))
     alone = sync_times(file, LOAD_AREA, time.perf_counter(), seconds)
     # The first write to a reserved block also changes the file system's own records, which a VM's writes to its disk
-    # do not. So the load's area is written once before the load is timed.
-    for offset in range(0, LOAD_AREA, MIB):
-        os.pwrite(direct, block, offset)
+    # do not. So the load's area is written once, at the load's pace, before the load is timed.
+    for offset, _ in zip(range(0, LOAD_AREA, MIB), slots(time.perf_counter(), mib_per_second)):
+        write_whole(direct, block, offset)
     os.fdatasync(file)
     with ThreadPoolExecutor(1) as pool:
         start = time.perf_counter()
@@ -102,12 +127,14 @@ def measure(folder, seconds, mib_per_second):
         return {'alone': alone, 'loaded': loaded, 'load_bytes': load.result()}
 
 
-def main(folder, seconds, mib_per_second, limit):
-    # The signal's default action ends the process, so this holds whatever the threads are doing.
+def main(folder, device, seconds, mib_per_second, limit, silent):
+    # The signal's default action ends the process, whatever its threads are doing outside the kernel.
     signal.alarm(int(limit))
-    threading.Thread(target=leave_with_the_connection, daemon=True).start()
+    threading.Thread(target=leave_with_the_connection, args=(int(silent),), daemon=True).start()
     try:
-        answer = measure(folder, int(seconds), int(mib_per_second))
+        answer = measure(folder, device, int(seconds), int(mib_per_second))
+    except Stopped as reason:
+        answer = {'stopped': str(reason)}
     except OSError as error:
         answer = {'stopped': errno.errorcode.get(error.errno, 'OSError')}
     print(json.dumps(answer))

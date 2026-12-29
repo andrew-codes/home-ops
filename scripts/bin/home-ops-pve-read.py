@@ -213,11 +213,16 @@ def moved():
 
 
 def walk(devices, disk=None):
-    """Every block device of `lsblk -J` with the drive it sits on."""
+    """Every block device of `lsblk -J` with a drive it sits on. One made of several devices comes once for each."""
     for device in devices:
         drive = disk or (device['path'] if device['type'] == 'disk' else None)
         yield device['path'], drive
         yield from walk(device.get('children', []), drive)
+
+
+def drives(devices, drives_of):
+    """The drives under these block devices, with None among them when one's drive cannot be told."""
+    return set().union(*(drives_of.get(device, {None}) for device in devices))
 
 
 def smart(node, disk):
@@ -253,21 +258,25 @@ def smart(node, disk):
     return facts, {name: value for name, value in wear.items() if value is not None}
 
 
-def storage_drives(node, storage, drive_of, volume_groups):
-    """The drives a storage keeps its files or volumes on, None when this cannot tell, and none for a network one."""
+def storage_devices(node, storage, volume_groups):
+    """The block devices a storage keeps its files or volumes on, None when this cannot tell, and none for a network
+    one."""
     kind = storage.get('type')
     if kind in ('lvm', 'lvmthin'):
-        return {drive_of.get(path) for path in volume_groups.get(storage.get('vgname'), [])} or {None}
+        return volume_groups.get(storage.get('vgname'), [None])
     if kind == 'dir':
         source = answer(node, ['findmnt', '-n', '-o', 'SOURCE', '--target', storage['path']]).strip()
-        return {drive_of.get(source.split('[')[0])}
-    return set() if kind in ('nfs', 'cifs', 'pbs', 'cephfs', 'rbd', 'iscsi', 'glusterfs') else {None}
+        return [source.split('[')[0]]
+    return [] if kind in ('nfs', 'cifs', 'pbs', 'cephfs', 'rbd', 'iscsi', 'glusterfs') else [None]
 
 
-def storage_map(node):
-    """The node's drives, the drive under each of its block devices, its storages, and the drives under each storage."""
+def storage_map(node, names=None):
+    """The node's drives, the drives under each of its block devices, its storages, and the block devices under each
+    storage that is on: under those of `names` alone when given, so no other storage is asked for."""
     tree = json.loads(answer(node, ['lsblk', '-J', '--tree', '-o', 'PATH,TYPE']))['blockdevices']
-    drive_of = dict(walk(tree))
+    drives_of = {}
+    for path, drive_under in walk(tree):
+        drives_of.setdefault(path, set()).add(drive_under)
     disks = [device['path'] for device in tree
              if device['type'] == 'disk' and not re.match(r'/dev/(zd|rbd|nbd|zram)', device['path'])]
     volume_groups = {}
@@ -275,15 +284,16 @@ def storage_map(node):
         volume_groups.setdefault(pv['vg_name'], []).append(pv['pv_name'])
     storages = {one['storage']: one for one in api(node, '/storage')
                 if not one.get('nodes') or node in one['nodes'].split(',')}
-    used = {name: storage_drives(node, one, drive_of, volume_groups) for name, one in storages.items()
-            if not one.get('disable')}
-    return disks, drive_of, storages, used
+    devices = {name: storage_devices(node, one, volume_groups) for name, one in storages.items()
+               if not one.get('disable') and (names is None or name in names)}
+    return disks, drives_of, storages, devices
 
 
 def drive():
     """pve-node-2's drives, and which guests keep a disk on each."""
     node = 'pve-node-2'
-    disks, drive_of, _, used = storage_map(node)
+    disks, drives_of, _, devices = storage_map(node)
+    used = {name: drives(found, drives_of) for name, found in devices.items()}
     problems = [] if disks else ['no drive was found']
     users = {}
     for guest in sorted(api(node, '/cluster/resources'), key=lambda item: item.get('vmid', 0)):
@@ -296,14 +306,11 @@ def drive():
             volume = line.split(':', 1)[1].strip().split(',')[0].removeprefix('volume=')
             if volume == 'none' or ',media=cdrom' in line and ':' not in volume:
                 continue
-            if volume.startswith('/'):
-                drives = {drive_of.get(volume)}
-            else:
-                drives = used.get(volume.split(':')[0], {None})
+            on = drives([volume], drives_of) if volume.startswith('/') else used.get(volume.split(':')[0], {None})
             said = '%s %s (%s, %s): %s' % (guest['type'], guest['vmid'], guest.get('name'), guest.get('status'), line)
-            if None in drives:
+            if None in on:
                 problems.append(f'the drive of {said} could not be told')
-            for one in drives - {None}:
+            for one in on - {None}:
                 users.setdefault(one, []).append(said)
 
     for disk in disks:
@@ -312,7 +319,7 @@ def drive():
         for name, value in {**facts, **wear}.items():
             print(f'  {name}: {"not read" if value is None else value}')
         problems += [f'{disk}: {name} was not read' for name, value in facts.items() if value is None]
-        print('  storages on it: ' + (', '.join(sorted(n for n, on in used.items() if disk in on)) or 'none'))
+        print('  storages on it: ' + (', '.join(sorted(name for name, found in used.items() if disk in found)) or 'none'))
         print('  guest disks on it:' + ('' if disk in users else ' none'))
         for said in users.get(disk, []):
             print('    ' + said)
