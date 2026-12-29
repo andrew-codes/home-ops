@@ -13,6 +13,9 @@ const authorizeUrl = "https://api.backblazeb2.com/b2api/v4/b2_authorize_account"
 // passes.
 const syncCapabilities = ["listBuckets", "listFiles", "readFiles", "writeFiles"]
 
+// The only addresses that get the token of a sign-in.
+const backblazeAddress = /^https:\/\/[a-z0-9-]+\.backblazeb2\.com$/
+
 type Key = { id: string; key: string }
 
 type SyncVars = {
@@ -72,13 +75,18 @@ const whySyncCannotUse = async (
   buckets: ReadonlyArray<string>,
 ): Promise<string | undefined> => {
   const wanted = [...new Set(buckets)]
-  const signal = AbortSignal.timeout(30_000)
+  // fetch follows a redirect by itself, and another server's answer shows nothing
+  // about the key.
+  const limits = {
+    signal: AbortSignal.timeout(30_000),
+    redirect: "manual",
+  } as const
   try {
     const signIn = await fetch(authorizeUrl, {
       headers: {
         Authorization: `Basic ${Buffer.from(`${key.id}:${key.key}`).toString("base64")}`,
       },
-      signal,
+      ...limits,
     })
     if (signIn.status === 401) return "Backblaze refuses it"
     const answer = await answerOf(signIn)
@@ -93,12 +101,20 @@ const whySyncCannotUse = async (
     // A key with no bucket limit reaches its own account's buckets only, and that
     // can be another account than the one the syncs upload to.
     const isInAccount = async (bucketName: string): Promise<boolean> => {
+      if (!backblazeAddress.test(apiUrl)) {
+        throw new NotChecked(
+          "its answer names an address that is not Backblaze's",
+        )
+      }
       const list = await answerOf(
         await fetch(`${apiUrl}/b2api/v4/b2_list_buckets`, {
           method: "POST",
-          headers: { Authorization: authorizationToken },
+          headers: {
+            Authorization: authorizationToken,
+            "Content-Type": "application/json",
+          },
           body: JSON.stringify({ accountId, bucketName }),
-          signal,
+          ...limits,
         }),
       )
       if (!Array.isArray(list?.buckets)) throw new NotChecked(incomplete)

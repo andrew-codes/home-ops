@@ -14,13 +14,16 @@ const listUrl = "https://api004.backblazeb2.com/b2api/v4/b2_list_buckets"
 
 // The parts of the answer that Backblaze's v4 reference documents and a key's
 // limits are in.
-const answer = (allowed: Record<string, unknown>) => ({
+const answer = (
+  allowed: Record<string, unknown>,
+  apiUrl = "https://api004.backblazeb2.com",
+) => ({
   accountId,
   applicationKeyExpirationTimestamp: null,
   authorizationToken: token,
   apiInfo: {
     storageApi: {
-      apiUrl: "https://api004.backblazeb2.com",
+      apiUrl,
       downloadUrl: "https://f004.backblazeb2.com",
       allowed,
     },
@@ -51,12 +54,17 @@ describe("whySyncCannotUse", () => {
   afterAll(() => {
     global.fetch = realFetch
   })
-  // An account with these buckets. As documented, asking for one by its name gives
-  // a list with that bucket, or an empty one.
+  // An account with these buckets. As documented, asking for one by its name in a
+  // JSON body gives a list with that bucket, or an empty one.
   const account = (allowed: Record<string, unknown>, names: string[]) =>
     backblaze.mockImplementation(async (url, init) => {
       if (url === authorizeUrl) {
         return new Response(JSON.stringify(answer(allowed)))
+      }
+      if (
+        new Headers(init!.headers).get("content-type") !== "application/json"
+      ) {
+        return new Response("{}", { status: 400 })
       }
       const { bucketName } = JSON.parse(String(init!.body))
       return new Response(
@@ -236,6 +244,44 @@ describe("whySyncCannotUse", () => {
       "the check with Backblaze could not be completed (ENOTFOUND)",
     )
   })
+
+  it.each([
+    "http://api004.backblazeb2.com",
+    "https://api004.backblazeb2.com.example.org",
+    "https://example.org/api004.backblazeb2.com",
+    "https://api004.backblazeb2.com@example.org",
+    "https://api004.backblazeb2.com:8443",
+  ])("sends the token to no other address, such as %s", async (apiUrl) => {
+    backblaze.mockImplementation(
+      async () => new Response(JSON.stringify(answer(accountWide, apiUrl))),
+    )
+
+    expect(await whySyncCannotUse(key, [ours])).toBe(
+      "the check with Backblaze could not be completed (its answer names an address that is not Backblaze's)",
+    )
+    expect(backblaze.mock.calls.map(([url]) => url)).toEqual([authorizeUrl])
+  })
+
+  it.each([authorizeUrl, listUrl])(
+    "takes no other server's answer when %s redirects",
+    async (moved) => {
+      // As fetch does, gives the answer of the other server unless told not to.
+      backblaze.mockImplementation(async (url, init) =>
+        url === moved && init!.redirect === "manual"
+          ? new Response(null, { status: 302 })
+          : new Response(
+              JSON.stringify({
+                ...answer(accountWide),
+                buckets: [{ bucketName: ours }],
+              }),
+            ),
+      )
+
+      expect(await whySyncCannotUse(key, [ours])).toBe(
+        "the check with Backblaze could not be completed (it answered HTTP 302)",
+      )
+    },
+  )
 
   it.each([authorizeUrl, listUrl])(
     "does not wait forever for %s",
