@@ -90,10 +90,10 @@ class OffsitePruneTests(unittest.TestCase):
         self.config_file = self.root / "prune.cfg"
         self.calls_file = self.root / "calls.jsonl"
 
-    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None):
+    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None, config=None):
         folder = folder or self.root
         config_file, calls_file = folder / "prune.cfg", folder / "calls.jsonl"
-        config_file.write_text(prune_cfg(jobs))
+        config_file.write_text(prune_cfg(jobs) if config is None else config)
         calls_file.write_text("")
         variables = {"ansible_connection": "local", "ansible_become": False, "ansible_python_interpreter": sys.executable, "pbs_offsite_prune_check": check, "pbs_prune_config": str(config_file)}
         changed = {} if listed is None else {"PBM_LIST": json.dumps(listed)}
@@ -204,6 +204,27 @@ class OffsitePruneTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("Nothing was changed", result.stdout)
                 self.assertEqual(self.updates(), [])
+
+    # The goal: the offsite job only, unambiguously. A line the parse does not understand may limit the
+    # job or keep more, so it stops the run.
+    def test_a_line_the_parse_does_not_understand_stops_the_run_unchanged(self):
+        offsite, main = prune_cfg([OFFSITE]), prune_cfg([MAIN])
+        cases = {
+            "a namespace limit indented with spaces": offsite + "    ns lab\n\n" + main,
+            "a keep rule indented with spaces": offsite + "  keep-yearly 1\n\n" + main,
+            "a setting with no value": offsite + "\tns\n\n" + main,
+            "a section of another type": offsite + "\nsync: copy\n\tstore main\n\n" + main,
+            "windows line ends": offsite.replace("\n", "\r\n") + "\n" + main,
+            "a setting after the blank line": offsite + "\n\tns lab\n\n" + main,
+        }
+        for name, config in cases.items():
+            with self.subTest(name):
+                result = self.run_play([], config=config)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Nothing was changed", result.stdout)
+                self.assertEqual(self.updates(), [])
+                self.assertEqual(self.config_file.read_bytes(), config.encode())
 
 
 if __name__ == "__main__":

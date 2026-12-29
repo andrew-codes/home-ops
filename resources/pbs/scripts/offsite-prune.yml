@@ -21,10 +21,16 @@
     # The jobs in the bytes pbs_prune_file holds: a "prune: <id>" line, then "<tab><key> <value>"
     # lines. `prune-job list` is a second read, which can see an edit that is gone again by the time of
     # the write, so the digest PBS checks would not cover the job picked from it.
+    pbs_prune_text: "{{ pbs_prune_file.content | b64decode }}"
+    # Blank lines, and jobs made of exactly those two kinds of line. PBS may read more spellings, and a
+    # line the parse below passed over could be a namespace limit or a keep rule, so anything else stops
+    # the run.
+    pbs_prune_text_understood: >-
+      {{ pbs_prune_text is regex('\A(?:\n|prune: \S+\n(?:\t[a-z-]+ \S(?:.*\S)?\n)*)*\Z') }}
     pbs_prune_jobs: >-
       {%- set found = namespace(jobs=[]) -%}
-      {%- for id, settings in pbs_prune_file.content | b64decode |
-      regex_findall('^prune: (\S+)\n((?:\t.*\n?)*)', multiline=True) -%}
+      {%- for id, settings in pbs_prune_text |
+      regex_findall('^prune: (\S+)\n((?:\t.*\n)*)', multiline=True) -%}
       {%- set found.jobs = found.jobs + [dict([['id', id]] +
       (settings | regex_findall('^\t(\S+) (.*)$', multiline=True)))] -%}
       {%- endfor -%}
@@ -37,6 +43,15 @@
       ansible.builtin.slurp:
         src: "{{ pbs_prune_config }}"
       register: pbs_prune_file
+
+    - name: Stop unless every line of the settings is understood
+      ansible.builtin.assert:
+        that: pbs_prune_text_understood
+        quiet: yes
+        fail_msg: >-
+          Nothing was changed. {{ pbs_prune_config }} has a line this command does not understand, so it
+          cannot tell which jobs and rules the file holds. Save the job again in the web UI, or compare
+          the file with what PBS lists.
 
     - name: Find the prune job of the offsite datastore
       ansible.builtin.set_fact:
@@ -80,7 +95,7 @@
         argv: >-
           {{ ['proxmox-backup-manager', 'prune-job', 'update', pbs_offsite_jobs[0].id,
           '--keep-last', pbs_offsite_keep_last | string, '--digest',
-          pbs_prune_file.content | b64decode | hash('sha256')]
+          pbs_prune_text | hash('sha256')]
           + (['--delete'] | product(pbs_offsite_rules_to_delete) | flatten) }}
       when:
         - not (pbs_offsite_prune_check | bool)
@@ -104,9 +119,11 @@
 
     - name: Stop unless the job now holds that setting
       ansible.builtin.assert:
-        that: >-
-          pbs_prune_jobs | selectattr('id', 'equalto', pbs_offsite_jobs[0].id) | first ==
-          pbs_offsite_wanted
+        that:
+          - pbs_prune_text_understood
+          - >-
+            pbs_prune_jobs | selectattr('id', 'equalto', pbs_offsite_jobs[0].id) | first ==
+            pbs_offsite_wanted
         quiet: yes
         fail_msg: The offsite prune job does not hold the wanted setting. Read it in the web UI.
       when: not (pbs_offsite_prune_check | bool)
