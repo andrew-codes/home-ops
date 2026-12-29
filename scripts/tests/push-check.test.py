@@ -250,7 +250,8 @@ class Pushes(Repository):
         for name, encoding, content in (
             # U+0A05 holds the byte that ends a line.
             ("wide.txt", "utf-16", f"\u0a05\u0a05\nnear {STREET}\n"),
-            ("escaped.txt", "utf-8", f"a%0Ab%0Ac\nnear {STREET}\n"),
+            # Every letter escaped, so that only the decoded text holds the word.
+            ("escaped.txt", "utf-8", "a%0Ab%0Ac\nnear " + "".join(f"%{ord(c):02X}" for c in STREET) + "\n"),
         ):
             with self.subTest(name):
                 self.branch()
@@ -259,8 +260,7 @@ class Pushes(Repository):
                 status, output = self.push()
                 self.assertNotEqual(status, 0, output)
                 self.assertRegex(output, rf"(?m)^  private word: {name}:2 ")
-                # No finding at any other line of the file.
-                self.assertNotRegex(output, rf"{name}:(?!2 )")
+                self.assertIn("REFUSED, 1 findings", output)
 
     def test_a_file_with_the_same_content_as_another_is_judged_by_its_own_change(self):
         self.git("checkout", "-q", "main")
@@ -289,17 +289,32 @@ class Pushes(Repository):
         done = self.run_(["python3", "scripts/bin/push-check.py", "--pr-title", f"docs: {POOL}"])
         self.assertEqual(done.returncode, 1, done.stderr)
 
-    def test_a_word_that_is_only_part_of_a_folder_s_or_a_domain_s_name_is_refused(self):
-        self.site["pages"]["2"]["body"] = docs_test.code([*WORDS, "quill", "forge", "apps"])
+    def test_a_folder_s_or_a_listed_domain_s_name_does_not_let_a_word_stand(self):
+        folder, label = "Brindlewood", "Fernhollow"
+        self.site["pages"]["2"]["body"] = docs_test.code([*WORDS, folder, label, f"{label.lower()}.example"])
         self.save()
-        for word in ("forge", "apps"):
+        self.git("checkout", "-q", "main")
+        self.write(f"apps/{folder.lower()}/README.md", f"{folder}, and {label}\n")
+        self.commit("docs: before the check saw them")
+        self.publish_check(self.git("rev-parse", "HEAD"))
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        for word in (folder, label):
             with self.subTest(word):
                 self.branch()
                 self.write("notes.md", f"the {word}\n")
                 self.commit("docs: add notes")
-                status, output = self.push()
-                self.assertNotEqual(status, 0, output)
-                self.assertRegex(output, r"(?m)^  private word: notes\.md:1 ")
+                self.assert_refused("private word", r"notes\.md:1 ", word)
+
+    def test_an_old_block_of_repeated_lines_under_a_changed_line_is_not_new(self):
+        self.git("checkout", "-q", "main")
+        block = f"same\nnear {STREET}\n" * 150
+        self.write("long.md", "title\n" + block)
+        self.commit("docs: a long list")
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        self.branch()
+        self.write("long.md", "new title\n" + block)
+        self.commit("docs: retitle")
+        self.assert_passes()
 
     def test_a_symbolic_link_s_target_is_read(self):
         self.branch()

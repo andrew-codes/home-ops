@@ -211,8 +211,9 @@ class Check:
         matches = self.words.matches("\n".join(lines), in_files=True)
         if not matches:
             return
+        # autojunk would ignore a line that repeats often, and so report an old block under a changed line as new.
         unchanged = [(block.b, block.b + block.size) for before in befores for block in difflib.SequenceMatcher(
-            None, [line.rstrip("\r") for line in before], lines).get_matching_blocks()]
+            None, [line.rstrip("\r") for line in before], lines, autojunk=False).get_matching_blocks()]
         for kind, first, last in matches:
             if not any(start <= first and last < end for start, end in unchanged):
                 number = next((number for number in range(first, last + 1)
