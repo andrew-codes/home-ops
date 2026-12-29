@@ -460,10 +460,14 @@ printf 'disposable-%s-MARKER' "\${4##*/}"
       assert.equal(addresses.join(), onepassword, `${name} is ${addresses}`)
     return addresses[0]
   }
+  // Docker can put a proxy into a container's environment, and curl would then
+  // test the way to the proxy.
+  const direct = ["--noproxy", "*"]
   const allowed = as(
     "opsrunner",
     "curl",
     "-sS",
+    ...direct,
     "--max-time",
     "8",
     // The stand-in signs its own certificate.
@@ -534,10 +538,15 @@ except OSError as error:
     "8080",
   ])
   inside("sleep", "1")
-  inside("curl", "-sS", "-o", "/dev/null", "http://127.0.0.1:8080/")
+  inside("curl", "-sS", ...direct, "-o", "/dev/null", "http://127.0.0.1:8080/")
   assert.notEqual(
-    attempt("curl", ["-sS", "--max-time", "5", `http://${address}:8080/`])
-      .status,
+    attempt("curl", [
+      "-sS",
+      ...direct,
+      "--max-time",
+      "5",
+      `http://${address}:8080/`,
+    ]).status,
     0,
   )
   console.log("inbound port 8080, open on the host itself: no connection")
