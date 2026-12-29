@@ -309,6 +309,25 @@ const run = (
     )
   })
 
+const output = (
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  input?: string,
+): Promise<string | undefined> =>
+  new Promise((resolve, reject) => {
+    const child = execFile(command, args, { env }, (error, stdout) =>
+      resolve(error ? undefined : String(stdout)),
+    )
+    // A command that exits before it reads its input breaks the pipe. Its exit status, above, is its answer.
+    child.stdin?.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") {
+        reject(error)
+      }
+    })
+    child.stdin?.end(input)
+  })
+
 const identityFileOf = (sshCommonArgs: string): string | undefined =>
   /IdentityFile=(\S+)/.exec(sshCommonArgs)?.[1]
 
@@ -564,6 +583,44 @@ const directSshConfiguration = (
   hostKeyArgs: ReadonlyArray<string>,
   sshCommand = "ssh",
 ) => configuredFor(sshCommand, destination, hostKeyArgs)
+
+/**
+ * Asks the agent ssh uses for one signature by this key before the first sign-in, so that 1Password shows
+ * its approval at once: a sign-in that waits on an unseen prompt times out. Does nothing when the agent
+ * does not hold the key, as with a key file or in a job with its own agent.
+ */
+const requestSigning = async (
+  destination: string,
+  publicKey: string,
+): Promise<void> => {
+  const { agent } = await configuredFor("ssh", destination)
+  if (!agent) {
+    return
+  }
+  const env = { ...process.env, SSH_AUTH_SOCK: agent }
+  const held = await output("ssh-add", ["-L"], env)
+  if (!held?.includes(publicKey.split(" ")[1]!)) {
+    return
+  }
+  const folder = await mkdtemp(join(tmpdir(), "ssh-sign-"))
+  try {
+    const file = join(folder, "key.pub")
+    await writeFile(file, `${publicKey}\n`, { mode: 0o600 })
+    const signature = await output(
+      "ssh-keygen",
+      ["-Y", "sign", "-f", file, "-n", "home-ops"],
+      env,
+      "home-ops sign-in\n",
+    )
+    if (signature === undefined) {
+      throw new Error(
+        "The signing request was not approved, so nothing signs in. Approve it in 1Password and run it again.",
+      )
+    }
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+}
 
 type Connection = { close: () => Promise<void> }
 
@@ -1019,6 +1076,7 @@ export {
   withPinnedPasswordLogin,
   parseHostKey,
   probeSshLogin,
+  requestSigning,
   ansibleKeyList,
   encodeSshPublicKeysForPowerShell,
   withSshPublicKeyIdentities,

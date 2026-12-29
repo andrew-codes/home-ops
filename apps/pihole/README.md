@@ -204,7 +204,8 @@ and plans to replace the running container.
 Before a run, the computer needs what [the Tailscale exit node](../tailscale/README.md) needs for pve-next: it trusts the
 cluster's CA ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)) and it knows the SSH host
 key of pve-next and holds a key that logs in as root there; a run stops at a host key that `~/.ssh/known_hosts` does not hold.
-Terraform signs in with `pve-next/host` and `pve-next/password`
+When your SSH agent holds a key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it plans
+anything. Terraform signs in with `pve-next/host` and `pve-next/password`
 as `root@pam`. A run has not been tried against the real `pve-next`.
 
 ### Rollback

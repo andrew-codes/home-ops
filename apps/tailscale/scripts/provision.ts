@@ -2,7 +2,12 @@ import { checkedHostKeyVars, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
-import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
+import {
+  joinSshPublicKeys,
+  parseSshPublicKeyFields,
+  parseSshPublicKeys,
+  requestSigning,
+} from "@ha/ssh-public-keys"
 import * as terraform from "@ha/terraform"
 import path from "path"
 import { v4 as uuid } from "uuid"
@@ -40,6 +45,14 @@ const run = async (
       },
     ]),
   )
+
+  // Before Terraform, so a request nobody approves leaves no half-made container.
+  for (const key of parseSshPublicKeys(
+    "proxmox-ssh-key/public",
+    await configurationApi.get("proxmox-ssh-key/public"),
+  )) {
+    await requestSigning(`root@${pveHost}`, key)
+  }
 
   const vmId = ip1.split(".").slice(1).join("")
 

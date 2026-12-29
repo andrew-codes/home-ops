@@ -15,7 +15,8 @@ for it already has them:
   ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)).
 - It knows the SSH host key of pve-next and holds a key that logs in as root there
   ([Trust the machines](../../resources/k8s-ci/README.md#trust-the-machines)). Ansible sets up the new container over that login, and stops at a host key that `~/.ssh/known_hosts` does
-  not hold.
+  not hold. When your SSH agent holds a key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it
+  plans anything.
 
 Terraform signs in with `pve-next/host` and `pve-next/password` as `root@pam`.
 

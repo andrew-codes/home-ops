@@ -2,7 +2,11 @@ import { checkedHostKeyVars, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
-import { joinSshPublicKeys } from "@ha/ssh-public-keys"
+import {
+  joinSshPublicKeys,
+  parseSshPublicKeys,
+  requestSigning,
+} from "@ha/ssh-public-keys"
 import * as terraform from "@ha/terraform"
 import path from "path"
 import { v4 as uuid } from "uuid"
@@ -36,6 +40,13 @@ const run = async (
   const pmPassword = await configurationApi.get("pve-next/password")
 
   const sshKeys = await getSshKeys(configurationApi)
+  // Before Terraform, so a request nobody approves leaves no half-made container.
+  for (const key of parseSshPublicKeys(
+    "proxmox-ssh-key/public",
+    await configurationApi.get("proxmox-ssh-key/public"),
+  )) {
+    await requestSigning(`root@${pveHost}`, key)
+  }
 
   const vmId = ip1.split(".").slice(1).join("")
 
@@ -58,8 +69,13 @@ const run = async (
   // running one.
   const changes = (plan.resource_changes ?? [])
     .map(({ address, change }) => `${address} ${change.actions.join("+")}`)
-    .filter((line) => !line.endsWith(" no-op"))
-  if (changes.join() !== "proxmox_lxc.pihole1 create") {
+    // "forget" only drops the old Pi-hole 2 from the state (provision.tf's removed block).
+    .filter(
+      (line) =>
+        !line.endsWith(" no-op") &&
+        !/^proxmox_lxc\.pihole2(\[0\])? forget$/.test(line),
+    )
+  if (changes.join() !== "proxmox_lxc.pihole1[0] create") {
     throw new Error(
       `pihole:provision only creates a lost Pi-hole 1, and the Terraform plan does not (${changes.join(", ") || "no changes"}), so nothing was changed. If an earlier run made the container and then stopped, run \`pct start ${vmId}\` on pve-next, then \`yarn nx run pihole:provision-pihole2\`.`,
     )

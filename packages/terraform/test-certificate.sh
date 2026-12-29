@@ -84,8 +84,9 @@ for file in provision/provision.tf "$@"; do
   mkdir -p "$work/src/$(dirname "$file")"
   cp "$resource/src/$file" "$work/src/$file"
 done
-# Nor may the caller's shell add arguments, pick a workspace or swap the provider.
-unset TF_WORKSPACE "${!TF_CLI_ARGS@}"
+# Nor may the caller's shell add arguments, pick a workspace, swap the provider or, through the
+# provider's PM_* defaults, add a token, a header or a proxy of its own.
+unset TF_WORKSPACE "${!TF_CLI_ARGS@}" "${!PM_@}"
 export TF_CLI_CONFIG_FILE="$work/terraformrc"
 : >"$TF_CLI_CONFIG_FILE"
 printf 'terraform {\n  backend "local" {}\n}\n' >"$work/src/provision/backend_override.tf"
