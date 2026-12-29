@@ -153,6 +153,25 @@ The `provider` payload shape (`{"type": "B2", "account": ..., "key": ...}`) is t
 
 **Schedule.** The Home Assistant task runs at 07:00 local, after the 04:00 to 05:15 uploads. It used to run at 06:00.
 
+### Bucket lifecycle: how many backups are kept
+
+The bucket `smith-simms-family-truenas` holds every cloud sync task's folder. Its lifecycle rule decides how long old versions stay. Read on 28 December 2026 with the bucket's read-only key, the one rule was `daysFromHidingToDeleting: 30`, `daysFromUploadingToHiding: null`, `fileNamePrefix: ""`. The rule has no prefix and no hide value, so it applies to every file.
+
+The planned rule is `daysFromHidingToDeleting: 3`, with `daysFromUploadingToHiding` left unset. Never set a days-from-uploading-to-hiding value: it would hide current files. A version is hidden when a newer upload replaces it, and it is deleted three days after that. So each file keeps its current version plus the versions replaced in the last 3 days. A file that changes every night then keeps the last four nightly backups.
+
+After failed nights the count falls. A failed night uploads nothing, so it replaces nothing, and the versions replaced in the 3 days before it age out on schedule. Three failed nights in a row can leave only the newest copy. The rule keeps the versions replaced in the last 3 days, not a fixed count of 4 backups.
+
+Restore a file as it was on an earlier night with rclone's `--b2-version-at` (read only, it writes only the local folder you name):
+
+```bash
+rclone --b2-version-at 2026-12-25T04:00:00Z copy \
+  b2:smith-simms-family-truenas/tm-mba-13/<path-in-folder> ./restore/
+```
+
+The time is UTC. The remote `b2` is an rclone B2 remote set up with a read-only key limited to this bucket; the key never goes on the command line. A version older than the rule's limit is gone and cannot be restored.
+
+Folders in the bucket, as read on 28 December: `tm-mba-13`, `tm-mbp-14`, `gaming-pc`, `tank-replicas` and `backup-home-assistant`. The vars file leaves the folders of the last three tasks unset until they are confirmed against the live tasks.
+
 ### TODO: values to confirm before the first deploy
 
 The author had no SSH access to the NAS. The task names, paths and daily start times came from the `truenas_task_*` health metrics, and the bucket (`smith-simms-family-truenas`) and the folder of the mba-13 task (`tm-mba-13`) from the failed task's error. Check the rest with one read-only call, then correct the vars file:

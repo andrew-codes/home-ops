@@ -124,12 +124,16 @@ truenas_cloudsync_tasks:
     schedule: { minute: "30", hour: "4" }
   - description: "Backblaze B2 - /mnt/tank/backups/windows/gaming-pc"
     path: /mnt/tank/backups/windows/gaming-pc
-    # TODO: unknown.
+    # The bucket holds a folder named gaming-pc, read on 28 December 2026. Not
+    # set here: the live task's folder is not confirmed, and a deploy would
+    # point the live task at this value.
     folder: null
     schedule: { minute: "0", hour: "5" }
   - description: "Backblaze B2 - /mnt/tank/replicas"
     path: /mnt/tank/replicas
-    # TODO: unknown.
+    # The bucket holds a folder named tank-replicas, read on 28 December 2026,
+    # which the repo's test fixture calls replicas. Not set here: the live
+    # task's folder is not confirmed, and a deploy would point it at this value.
     folder: null
     # No snapshot: TrueNAS refuses Take Snapshot for a path whose dataset has
     # child datasets ("This option is only available for datasets that have no
@@ -146,7 +150,9 @@ truenas_cloudsync_tasks:
   # other uploads.
   - description: "Backblaze B2 - /mnt/tank/backups/home-assistant"
     path: /mnt/tank/backups/home-assistant
-    # TODO: unknown.
+    # The bucket holds a folder named backup-home-assistant, read on 28 December
+    # 2026, which the repo's test fixture calls ha. Not set here: the live
+    # task's folder is not confirmed, and a deploy would point it at this value.
     folder: null
     schedule: { minute: "0", hour: "7" }
   # The license database backup (deployments/production/license-db-backup).
