@@ -137,6 +137,7 @@ class Repository(unittest.TestCase):
         self.assertRegex(output, rf"(?m)^  {kind}: {place}")
         self.assertNotIn(hidden.lower(), output.lower())
         self.assertFalse(self.on_remote(ref))
+        return output
 
 
 class Pushes(Repository):
@@ -257,9 +258,7 @@ class Pushes(Repository):
                 self.branch()
                 (self.clone / name).write_text(content, encoding=encoding)
                 self.commit("docs: add a file")
-                status, output = self.push()
-                self.assertNotEqual(status, 0, output)
-                self.assertRegex(output, rf"(?m)^  private word: {name}:2 ")
+                output = self.assert_refused("private word", rf"{name}:2 ", STREET)
                 self.assertIn("REFUSED, 1 findings", output)
 
     def test_a_file_with_the_same_content_as_another_is_judged_by_its_own_change(self):
