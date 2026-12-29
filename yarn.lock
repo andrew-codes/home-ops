@@ -2629,7 +2629,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^29.7.0"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.2.5"
+    ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
