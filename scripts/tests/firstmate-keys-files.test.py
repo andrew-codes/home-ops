@@ -269,52 +269,85 @@ class BeforeAnyKeyIsWritten(unittest.TestCase):
 
     PIN = f'{KEY}SavedHostKey'
 
-    def install(self, machine, fields, distrusted=()):
+    def install(self, machine, fields, setup=None):
         """Setup.install with these vault fields: the machines written to, and what was said."""
         written, said = [], []
-        setup = set_up.Setup(SimpleNamespace(fields=lambda _: {'public key': f'{KEY}Machine', **fields}),
-                             SimpleNamespace(readable=lambda _: True))
-        setup.distrusted.update(distrusted)
+        setup = setup or self.setup_with(fields)
         setup.install_on = lambda _, places, *rest: written.extend(label for label, _ in places)
         with mock.patch('builtins.print', lambda *words, **_: said.append(' '.join(words))):
             setup.step(machine.label, lambda: setup.install(machine, '10.0.0.5'))
         return written, '\n'.join(said)
 
-    def guest(self, host_key):
+    def setup_with(self, fields):
+        return set_up.Setup(SimpleNamespace(fields=lambda _: {'public key': f'{KEY}Machine', **fields}),
+                            SimpleNamespace(readable=lambda _: True))
+
+    def guest(self, **parts):
         return SimpleNamespace(name='k8s-main', label='k8s-main', item='k8s-main-firstmate-ssh', route='qm', entry={},
-                               targets=[{'field': 'host-key'}], read_host_key=lambda: host_key)
+                               targets=[{'field': 'host-key', 'address': '10.0.0.9'}], **parts)
 
-    # Intent: the approved host-key rule: "a known host-key failure must stop the affected write".
-    def test_a_guest_with_another_host_key_is_not_written(self):
-        written, said = self.install(self.guest(f'{KEY}AnotherHostKey'), {'host-key': self.PIN})
-        self.assertEqual(written, [])
-        self.assertIn('another host key', said)
-        self.assertEqual(self.install(self.guest(self.PIN), {'host-key': self.PIN})[0], ['k8s-main'])
+    # Intent: the approved host-key rule: "a known host-key failure must stop the affected write". The guest is
+    # asked again by its number for every script, so each one checks who answers before it does anything.
+    def test_a_guest_with_another_host_key_runs_no_script(self):
+        self.assertIsNotNone(shutil.which('pwsh'), 'PowerShell is needed for the Windows script')
+        for system, command in (('unix', ['sh', '-s']), ('windows', [shutil.which('pwsh'), *set_up.POWERSHELL[1:]])):
+            with self.subTest(system=system), tempfile.TemporaryDirectory() as folder:
+                host_key = Path(folder) / 'ssh/ssh_host_ed25519_key.pub'
+                host_key.parent.mkdir()
 
-    def test_a_machine_whose_saved_host_key_failed_the_check_is_not_written(self):
-        written, said = self.install(self.guest(self.PIN), {'host-key': self.PIN}, distrusted={'k8s-main'})
+                def execute(script):
+                    # The guest's own key file, in the folder that stands for the guest.
+                    script = script.replace('/etc/ssh/ssh_host_ed25519_key.pub', str(host_key))
+                    done = subprocess.run(command, input=script.encode(), capture_output=True,
+                                          env={**os.environ, 'ProgramData': folder})
+                    return done.returncode, done.stdout
+
+                run_script = self.setup_with({}).runner(
+                    self.guest(system=system, execute=execute), {'field': 'host-key'}, self.PIN)
+                host_key.write_text(f'{self.PIN} root@guest\n')
+                self.assertEqual(run_script(system, 'echo wrote\n')[1].split(), ['wrote'])
+                host_key.write_text(f'{KEY}AnotherHostKey root@guest\n')
+                marker = Path(folder) / 'written'
+                with self.assertRaisesRegex(set_up.Failed, 'another host key'):
+                    run_script(system, f'echo > "{marker}"\n')
+                self.assertFalse(marker.exists())
+
+    def test_a_host_key_that_fails_the_check_while_saving_stops_the_install(self):
+        answers = [f'{KEY}AnotherHostKey']
+        machine = self.guest(system='unix', read_host_key=lambda: answers[0])
+        fields = {'host-key': self.PIN, 'address': '10.0.0.9'}
+        setup = self.setup_with(fields)
+        with mock.patch('builtins.print'):
+            setup.step(machine.label, lambda: setup.save_keys(machine))
+        # The guest answering with the saved key again does not undo the failed check.
+        answers[0] = self.PIN
+        written, said = self.install(machine, fields, setup)
         self.assertEqual(written, [])
         self.assertIn('host key check failed', said)
+        self.assertEqual(self.install(machine, fields)[0], ['k8s-main'])
 
-    # Intent: the same, and the shared root file: a node that is not verified leaves both as they were.
-    def test_one_unverified_proxmox_node_leaves_both_unwritten(self):
+    # Intent: the captain's choice on the review's question about the Proxmox pair, "Wait for both nodes; rerun
+    # setup when the offline node returns", and the same for a node that is not verified.
+    def test_one_proxmox_node_that_is_off_or_unverified_leaves_both_unwritten(self):
         nodes = SimpleNamespace(name='proxmox', label='Proxmox nodes', item='proxmox-firstmate-ssh', route='ssh',
                                 login='root', entry={'nodes': ['one', 'two']}, targets=[
                                     {'field': f'host-key-{node}', 'node': node, 'address': node} for node in ('one', 'two')])
         both = {'host-key-one': self.PIN, 'host-key-two': self.PIN}
 
-        def connect(login, address, host_key, password=None):
-            if address == 'two':
-                raise set_up.Failed('two did not present the host key saved for it')
+        off = set_up.Skip('it is off or unreachable')
+        wrong_key = set_up.Failed('two did not present the host key saved for it')
+        for fields, error in (({'host-key-one': self.PIN}, None), (both, wrong_key), (both, off)):
+            def connect(_, machine, target, host_key):
+                if error and target['node'] == 'two':
+                    raise error
 
-        for fields, verifies in (({'host-key-one': self.PIN}, True), (both, False)):
-            with self.subTest(fields=sorted(fields), verifies=verifies):
-                with mock.patch.object(set_up.Setup, 'runner',
-                                       lambda _, machine, target, host_key: None if verifies else connect(
-                                           'root', target['address'], host_key)):
+            with self.subTest(fields=sorted(fields), error=error):
+                with mock.patch.object(set_up.Setup, 'runner', connect):
                     written, said = self.install(nodes, fields)
                 self.assertEqual(written, [])
                 self.assertIn('neither was changed', said)
+        with mock.patch.object(set_up.Setup, 'runner', lambda *_: None):
+            self.assertEqual(self.install(nodes, both)[0], ['one', 'two'])
 
     # Intent: the review finding that the bootstrap must reject a non-IPv4 firstmate address before writing.
     def test_an_address_that_is_not_ipv4_changes_nothing(self):

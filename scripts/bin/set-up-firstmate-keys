@@ -245,8 +245,18 @@ class Ssh:
         seen = set()
         return [one for one in found if one[0] and not (one[0] in seen or seen.add(one[0]))]
 
+    def routed(self, target):
+        """A configuration that reaches target as Andrew's does and offers none of the keys his names for it."""
+        address = target.partition('@')[2]
+        config = self.config(target)
+        lines = [f'Host {address}'] + [f'    {name} {value}'
+                                       for name in ('hostname', 'port', 'proxyjump', 'proxycommand')
+                                       for value in config.get(name, [])]
+        # A jump host is reached with this file too, so every other host gets the whole of his configuration.
+        lines += [f'Host * !{address}', '    Include ~/.ssh/config', '    Include /etc/ssh/ssh_config']
+        return str(self.temporary('\n'.join(lines) + '\n'))
+
     def base(self, pin):
-        # -F is not set: Andrew's own configuration still names jump hosts and the agent.
         return ['ssh', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
                 # ssh reads an -o value as a config line, which splits at spaces unless quoted.
                 '-o', f'UserKnownHostsFile="{pin}"', '-o', 'HostKeyAlgorithms=ssh-ed25519',
@@ -264,9 +274,12 @@ class Ssh:
         except OSError:
             raise Skip('it is off or unreachable') from None
         pin = self.temporary(f'{address} {host_key}\n')
+        # An -i adds to the keys the configuration names, and the server's answer to the probe could be about
+        # one of those. With only the candidate offered, what is signed for is what signs in.
+        routed = self.routed(target)
         for public, private, agent in self.identities(target):
             public_file = private or str(self.temporary(public + '\n'))
-            only = self.base(pin) + ['-o', 'IdentitiesOnly=yes', '-i', public_file]
+            only = self.base(pin) + ['-F', routed, '-o', 'IdentitiesOnly=yes', '-i', public_file]
             batch = ['-o', 'BatchMode=yes']
             if private:
                 done = run(only + batch + ['-o', 'IdentityAgent=none', target, 'exit'])
@@ -326,6 +339,14 @@ POWERSHELL = ['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand', 
     '$s=[Console]::In.ReadToEnd(); & ([scriptblock]::Create($s))'.encode('utf-16le')).decode()]
 INTERPRETER = {'unix': ['sh', '-s'], 'windows': POWERSHELL, 'truenas': ['python3', '-']}
 SCRIPT = {'unix': 'authorize.sh', 'windows': 'authorize.ps1', 'truenas': 'authorize-truenas.py'}
+
+
+OTHER_HOST_KEY = 5
+HOST_KEY_GUARD = {
+    'unix': f'[ "$(cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" = "$pinned" ] || exit {OTHER_HOST_KEY}\n',
+    'windows': "$own = (Get-Content (Join-Path $env:ProgramData 'ssh/ssh_host_ed25519_key.pub')) -split '\\s+'\n"
+               f"if (($own[0..1] -join ' ') -cne $pinned) {{ exit {OTHER_HOST_KEY} }}\n",
+}
 
 
 def assignments(system, values):
@@ -640,19 +661,18 @@ class Setup:
             raise Skip('its host key check failed above, so no key was installed')
         marker = MARKER + machine.name
         line = f'restrict,from="{source}" {public} {marker}'
-        places, unverified = [], False
+        places = []
         for target in machine.targets:
             label = target.get('node', machine.label)
             host_key = key_data(fields.get(target['field']))
             if not host_key:
                 self.say('SKIP', label, 'no host key is saved for it, so no key was installed')
-                unverified = True
                 continue
-            failures = len(self.failed)
             self.step(label, lambda: places.append((label, self.runner(machine, target, host_key))))
-            unverified = unverified or len(self.failed) > failures
-        if unverified and 'nodes' in machine.entry:
-            raise Skip('the nodes share root\'s key file and one of them is not verified, so neither was changed')
+        if 'nodes' in machine.entry and len(places) < len(machine.targets):
+            # Root's key file is the cluster's, so writing through one node would grant access to the other.
+            raise Skip('the nodes share root\'s key file, so neither was changed; run this again when both answer '
+                       'and are verified')
         if places:
             # The Proxmox nodes share root's key file, so what either refuses is taken back from both.
             self.step(machine.label, lambda: self.install_on(machine, places, line, marker))
@@ -660,12 +680,14 @@ class Setup:
     def runner(self, machine, target, host_key):
         """A call that runs a script of one system on the machine, as (exit status, output)."""
         if machine.route != 'ssh':
-            # The guest agent checks no host key, so the guest says which it has.
-            if machine.read_host_key() != host_key:
-                raise Failed(f'{machine.label} has another host key than the one saved for it')
+            # The guest agent checks no host key, and a number can come to name another guest between two calls,
+            # so every script reads the guest's own key before it does anything else.
+            guard = assignments(machine.system, {'pinned': host_key}) + HOST_KEY_GUARD[machine.system]
 
             def through_node(_, script):
-                status, output = machine.execute(script)
+                status, output = machine.execute(guard + script)
+                if status == OTHER_HOST_KEY:
+                    raise Failed(f'{machine.label} has another host key than the one saved for it')
                 return status, output.decode(errors='replace')
             return through_node
         route = self.ssh.connect(machine.login, target['address'], host_key, password=machine.entry.get('password'))
@@ -679,12 +701,9 @@ class Setup:
     def install_on(self, machine, places, line, marker):
         snapshot = machine.snapshot()
         if snapshot:
-            # A rollback drops anything written now, so only a key already in the snapshot counts.
-            for account in machine.accounts:
-                if not self.holds(machine, account, line):
-                    raise Skip(f'it rolls back to its snapshot {snapshot}, so its next deploy from clean adds the key')
-                self.say('OK', machine.label, f'{account} already has the key')
-            return
+            # A rollback drops anything written now, and what the snapshot holds cannot be read without one.
+            raise Skip(f'it rolls back to its snapshot {snapshot}, which was not read, so whether it has the key is '
+                       'not confirmed; yarn nx run resource-windows-ci:refresh puts it in the next one')
         own = None
         extra = machine.entry.get('also')
         if machine.route == 'ssh' and extra:
@@ -758,13 +777,6 @@ class Setup:
                 print(message, flush=True)
             raise
         return done
-
-    def holds(self, machine, account, line):
-        script = assignments('windows', {'account': account, 'line': line}) + (
-            "$f = Join-Path $env:ProgramData 'ssh/administrators_authorized_keys'\n"
-            "if ((Test-Path $f) -and (@([IO.File]::ReadAllLines($f)) -ccontains $line)) { 'PRESENT' }\n")
-        status, output = machine.execute(script)
-        return status == 0 and b'PRESENT' in output
 
 
 def router(setup, source):

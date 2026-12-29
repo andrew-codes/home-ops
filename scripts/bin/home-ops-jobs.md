@@ -62,7 +62,8 @@ reach the machines today. In order, it:
 2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
    terminal and no forwarding. It reaches the Proxmox guests through their node. Old logins stay. A
    machine that refuses the line is left without a key, with what it had. The two Proxmox nodes share root's
-   key file, so a refusal on either leaves both as they were. The command names any account it could not
+   key file, so a refusal on either leaves both as they were, and neither gets a key while one is off or
+   unverified: run the command again once both answer. The command names any account it could not
    confirm it put back;
 3. lets firstmate into the CI network beside the MacBook Pro (`unifi:ci-apply`), once `ci-verify` shows
    that the router admits the MacBook Pro's address it was given;
@@ -73,6 +74,10 @@ reach the machines today. In order, it:
 It signs a request before it first uses each 1Password SSH key, so the approval prompt shows at once. A
 machine that is off is skipped and named, a rerun does only what is left, and a run that ends with `DONE`
 had no failure. The firstmate VM gets no key.
+
+While Windows CI has a clean snapshot, the command skips it: a job's rollback would drop a key written now,
+and the snapshot cannot be read without rolling back. Run `yarn nx run resource-windows-ci:refresh` to put
+the key into the next snapshot.
 
 The Mac mini deploy and the Windows CI `deploy` and `refresh` keep their machine's line. A machine that is
 rebuilt gets it back from a rerun of the command. To replace a key, delete its item and rerun. To take one

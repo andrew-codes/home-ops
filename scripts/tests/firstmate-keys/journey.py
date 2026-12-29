@@ -148,7 +148,13 @@ grep -qx "prompt $key" /tmp/approvals 2>/dev/null || { echo "prompt $key" >> /tm
     sh('mac', 'SSH_ASKPASS=/stand-ins/askpass SSH_ASKPASS_REQUIRE=force DISPLAY=:0 ssh-agent -a /tmp/agent.sock >/dev/null; '
               'for name in unused second agent; do SSH_AUTH_SOCK=/tmp/agent.sock ssh-add -q -c /root/${name}_key; '
               'rm /root/${name}_key; done')
-    write('mac', '/root/.ssh/config', 'Host *\n    IdentityAgent /tmp/agent.sock')
+    # The Mac mini is reached through a jump host, which needs the User this file gives it. Every host is also
+    # offered a key the configuration names, which only the gaming PC takes.
+    write('mac', '/root/.ssh/config',
+          f"Host {address['truenas']}\n    User admin\n"
+          f"Host {address['mac-mini']}\n    ProxyJump {address['truenas']}\n"
+          'Host *\n    IdentityAgent /tmp/agent.sock\n'
+          '    IdentityFile /root/.ssh/id_ed25519\n    IdentityFile /root/second_key.pub')
 
     for host in [*LINUX, *WINDOWS]:
         start_sshd(host)
@@ -421,6 +427,16 @@ def rehearse():
            and read('mac', '/root/.gitconfig.local') == '[user]\n\tsigningkey = ssh-ed25519 AAAAown\n[gpg]\n\tformat = ssh\n',
            left + read('mac', '/root/.gitconfig.local'))
 
+    print('\n=== Windows CI has a clean snapshot, and its running guest has the key ===')
+    guests['pve-node-2']['30400']['snapshots'] = ['clean-20261101']
+    place_guests(guests)
+    code, output = set_up()
+    expect("the running guest's key is not taken for the snapshot's",
+           code == 0 and installed('windows-ci') and 'which was not read' in output
+           and 'resource-windows-ci:refresh' in output and 'ciadmin already has the key' not in output, output)
+    del guests['pve-node-2']['30400']['snapshots']
+    place_guests(guests)
+
     print('\n=== fourth run: nothing is left ===')
     stored, files = read('mac', '/tmp/vault.json'), key_files()
     sh('mac', 'rm /tmp/yarn.log')
@@ -430,6 +446,7 @@ def rehearse():
 
     wrong_router_address()
     no_crew_key()
+    node_off()
     options()
     pbs_deploy()
     job_checks()
@@ -462,6 +479,22 @@ def no_crew_key():
     code, output = set_up()
     expect('a rerun keeps that key and makes no other',
            code == 0 and [i for i in vault() if i['title'] == 'mac-mini-crew-signing'] == made, output)
+
+
+def node_off():
+    """The two nodes hold root's keys in one file, so neither is written while one does not answer."""
+    print('\n=== one Proxmox node is off ===')
+    for node in ('pve-next', 'pve-node-2'):
+        for _, path in ACCOUNTS[node]:
+            sh(node, f"sed -i '/home-ops-firstmate:proxmox$/d' '{path}'")
+    stop_sshd('pve-node-2')
+    code, output = set_up()
+    expect('with one node off, neither node gets a key',
+           code == 0 and not_installed('pve-next') and not_installed('pve-node-2') and 'neither was changed' in output, output)
+    sh('pve-node-2', '/usr/sbin/sshd')
+    code, output = set_up()
+    expect('the rerun with both nodes on installs both',
+           code == 0 and installed('pve-next') and installed('pve-node-2'), output)
 
 
 def pbs_deploy():
