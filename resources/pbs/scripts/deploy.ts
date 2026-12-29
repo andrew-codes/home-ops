@@ -62,10 +62,16 @@ const output = (
   env: NodeJS.ProcessEnv,
   input?: string,
 ): Promise<string | undefined> =>
-  new Promise((resolve) => {
+  new Promise((resolve, reject) => {
     const child = execFile(command, args, { env }, (error, stdout) =>
       resolve(error ? undefined : String(stdout)),
     )
+    // A command that exits before it reads its input breaks the pipe. Its exit status, above, is its answer.
+    child.stdin?.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") {
+        reject(error)
+      }
+    })
     child.stdin?.end(input)
   })
 
