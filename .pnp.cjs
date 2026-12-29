@@ -329,7 +329,7 @@ const RAW_RUNTIME_STATE =
           ["@swc/cli", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:0.3.14"],\
           ["@swc/core", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.5.29"],\
           ["@swc/helpers", "npm:0.5.17"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/shelljs", "npm:0.8.15"],\
           ["@typescript-eslint/parser", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:8.73.0"],\
@@ -337,7 +337,7 @@ const RAW_RUNTIME_STATE =
           ["eslint-config-prettier", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.2.0"],\
           ["istanbul", "npm:0.4.5"],\
           ["istanbul-merge", "npm:1.1.1"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-util", "npm:29.7.0"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["jsonc-eslint-parser", "npm:2.4.0"],\
@@ -383,7 +383,7 @@ const RAW_RUNTIME_STATE =
           ["@swc/cli", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:0.3.14"],\
           ["@swc/core", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:1.5.29"],\
           ["@swc/helpers", "npm:0.5.17"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/shelljs", "npm:0.8.15"],\
           ["@typescript-eslint/parser", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:8.73.0"],\
@@ -391,7 +391,7 @@ const RAW_RUNTIME_STATE =
           ["eslint-config-prettier", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:10.2.0"],\
           ["istanbul", "npm:0.4.5"],\
           ["istanbul-merge", "npm:1.1.1"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-util", "npm:29.7.0"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["jsonc-eslint-parser", "npm:2.4.0"],\
@@ -3793,9 +3793,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/alerting", "workspace:apps/alerting"],\
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -3840,12 +3840,12 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
           ["@jest/globals", "npm:29.7.0"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/shelljs", "npm:0.8.15"],\
           ["esbuild", "npm:0.25.0"],\
           ["esbuild-register", "virtual:67c2aad2b1bd47fe7a2a41d331ce53a09742994e6e4cf897b697836ad2af8b3577c1b4c3128f4d1437800d10106137809a85386ab3553d979a125a47045c5628#npm:3.6.0"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"],\
@@ -3864,10 +3864,10 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:49f38a7372be0ac8a1c5bcc44167bf748eeed16615268d9b06faec423ae875931c8ddec3dcdf5ed01fdf407b103da0e8a675d7b32146322fca7ea300ac61f368#workspace:packages/configure-jest"],\
           ["@ha/env-utils", "workspace:packages/env-utils"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["esbuild", "npm:0.25.0"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:49f38a7372be0ac8a1c5bcc44167bf748eeed16615268d9b06faec423ae875931c8ddec3dcdf5ed01fdf407b103da0e8a675d7b32146322fca7ea300ac61f368#npm:29.4.15"],\
@@ -3883,9 +3883,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/cli-utils", "workspace:packages/cli-utils"],\
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -3902,9 +3902,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/configuration-api", "workspace:packages/configuration-api"],\
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -3921,10 +3921,10 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/lodash", "npm:4.17.15"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -3955,10 +3955,10 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/lodash", "npm:4.17.15"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -3974,11 +3974,11 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/ts-jest", null],\
           ["@types/typescript", null],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-config", "virtual:f042ebd22de135b68fe574550e992d92a3f6ee427d938d32dd06f83c1e0c76277c1c8834115e47b1a96ec97c5e36b6482943aba72396bcb3463a4395f876748c#npm:29.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -4001,11 +4001,11 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@ha/configure-jest", "virtual:49f38a7372be0ac8a1c5bcc44167bf748eeed16615268d9b06faec423ae875931c8ddec3dcdf5ed01fdf407b103da0e8a675d7b32146322fca7ea300ac61f368#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/ts-jest", null],\
           ["@types/typescript", null],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-config", "virtual:f042ebd22de135b68fe574550e992d92a3f6ee427d938d32dd06f83c1e0c76277c1c8834115e47b1a96ec97c5e36b6482943aba72396bcb3463a4395f876748c#npm:29.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -4028,12 +4028,12 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@ha/configure-jest", "virtual:d21bccb02b7e49440646cb39e86063d50555dfddd57cfb6669a56b1d022c85d566e36d00e004aa7afe68f928b78fa592070a740ac1c9f995b12b2adf5fbb2751#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:22.19.21"],\
           ["@types/ts-jest", null],\
           ["@types/typescript", null],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
-          ["jest-config", "virtual:95136e3b1b91cceec79dd9d53c92241cd08e7844c90d4e8a8371e410efe0e42925d8fc30798b9235b83943364b652ebb01eac4bca77d3b6d34c1e12cb4814f8a#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
+          ["jest-config", "virtual:b2dd1b0e1c07c8d37262f6c803e44f0c14057f724fab9b666a8e79cfb67008a14644d26b7cfd0ff54af4a301c196438c42887d67d541713d2746c7be77973eca#npm:29.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4055,11 +4055,11 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@ha/configure-jest", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/ts-jest", null],\
           ["@types/typescript", null],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-config", "virtual:f042ebd22de135b68fe574550e992d92a3f6ee427d938d32dd06f83c1e0c76277c1c8834115e47b1a96ec97c5e36b6482943aba72396bcb3463a4395f876748c#npm:29.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -4082,9 +4082,9 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@ha/configure-jest", "workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-config", "virtual:f042ebd22de135b68fe574550e992d92a3f6ee427d938d32dd06f83c1e0c76277c1c8834115e47b1a96ec97c5e36b6482943aba72396bcb3463a4395f876748c#npm:29.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -4101,9 +4101,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/delay", "workspace:packages/delay"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4132,9 +4132,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/docker", "workspace:packages/docker"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"],\
@@ -4162,10 +4162,10 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/env-utils", "workspace:packages/env-utils"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["detect-node", "npm:2.1.0"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4187,9 +4187,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -4209,10 +4209,10 @@ const RAW_RUNTIME_STATE =
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/shelljs", "npm:0.8.15"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"],\
@@ -4235,9 +4235,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@octokit/core", "npm:4.2.4"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -4256,9 +4256,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
           ["@octokit/core", "npm:4.2.4"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["libsodium-wrappers", "npm:0.7.15"],\
           ["lodash", "npm:4.18.1"],\
@@ -4287,9 +4287,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/ha-entity-utils", "workspace:packages/ha-entity-utils"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -4307,9 +4307,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/http-heartbeat", "workspace:packages/http-heartbeat"],\
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -4326,9 +4326,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/jest-utils", "workspace:packages/jest-utils"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4346,9 +4346,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/jsonnet", "workspace:packages/jsonnet"],\
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"],\
@@ -4368,10 +4368,10 @@ const RAW_RUNTIME_STATE =
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/shelljs", "npm:0.8.15"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"],\
@@ -4388,9 +4388,9 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/license-db-backup", "workspace:apps/license-db-backup"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -4405,9 +4405,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4429,11 +4429,11 @@ const RAW_RUNTIME_STATE =
           ["@ha/mac-mini", "workspace:apps/mac-mini"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["esbuild", "npm:0.25.0"],\
           ["esbuild-register", "virtual:67c2aad2b1bd47fe7a2a41d331ce53a09742994e6e4cf897b697836ad2af8b3577c1b4c3128f4d1437800d10106137809a85386ab3553d979a125a47045c5628#npm:3.6.0"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:49f38a7372be0ac8a1c5bcc44167bf748eeed16615268d9b06faec423ae875931c8ddec3dcdf5ed01fdf407b103da0e8a675d7b32146322fca7ea300ac61f368#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -4451,9 +4451,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/manual-deployment", "workspace:apps/manual-deployment"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@octokit/core", "npm:4.2.4"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4470,10 +4470,10 @@ const RAW_RUNTIME_STATE =
           ["@ha/mqtt-client", "virtual:6f91e7b0bde71c6cb901ab70791e8fb603ca9d11b29a28717f53661d1ac75d552cf24389ad50b592d98ad4c71c07045310c0baa14b2e87b9ada5b45041f150b1#workspace:packages/mqtt-client"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@types/async-mqtt", null],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["async-mqtt", "npm:2.6.3"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4491,10 +4491,10 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/mqtt-client", "workspace:packages/mqtt-client"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["async-mqtt", "npm:2.6.3"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4517,11 +4517,11 @@ const RAW_RUNTIME_STATE =
           ["@redux-saga/core", "npm:1.3.0"],\
           ["@redux-saga/is", "npm:1.1.3"],\
           ["@redux-saga/symbols", "npm:1.2.1"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["async-mqtt", "npm:2.6.3"],\
           ["debug", "virtual:9d2806c3fbfdfb582a1a09da0aaba409dfbd01ca4382903bfa1dd0fe14f7bc5154e6627f682e746f97fd9f7164464ca8e131a7b6f9c508e4c83092e487bd5160#npm:4.4.3"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["redux", "npm:4.2.1"],\
@@ -4546,11 +4546,11 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
           ["@nx/devkit", "virtual:67c2aad2b1bd47fe7a2a41d331ce53a09742994e6e4cf897b697836ad2af8b3577c1b4c3128f4d1437800d10106137809a85386ab3553d979a125a47045c5628#npm:24.1.1"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["esbuild", "npm:0.25.0"],\
           ["esbuild-register", "virtual:67c2aad2b1bd47fe7a2a41d331ce53a09742994e6e4cf897b697836ad2af8b3577c1b4c3128f4d1437800d10106137809a85386ab3553d979a125a47045c5628#npm:3.6.0"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -4574,9 +4574,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/ops-runner", "workspace:resources/ops-runner"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:22.19.21"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -4596,9 +4596,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/pbs", "workspace:resources/pbs"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -4620,9 +4620,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"],\
@@ -4666,9 +4666,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/pve", "workspace:apps/pve"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/unifi-client", "workspace:packages/unifi-client"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -4707,10 +4707,10 @@ const RAW_RUNTIME_STATE =
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/shelljs", "npm:0.8.15"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"],\
@@ -4734,9 +4734,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/resource-k8s-ci", "workspace:resources/k8s-ci"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"],\
@@ -4758,9 +4758,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/resource-windows-ci", "workspace:resources/windows-ci"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"],\
@@ -4780,9 +4780,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/sealed-secrets", "workspace:resources/sealed-secrets"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -4797,9 +4797,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/secret-utils", "workspace:packages/secret-utils"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4817,9 +4817,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/secrets", "workspace:tools/nx-secrets-generators"],\
           ["@nx/devkit", "virtual:67c2aad2b1bd47fe7a2a41d331ce53a09742994e6e4cf897b697836ad2af8b3577c1b4c3128f4d1437800d10106137809a85386ab3553d979a125a47045c5628#npm:24.1.1"],\
           ["@nx/jest", "virtual:1be72f037a4446ce3fab15aeeedf5a251474db363b80dfdaeb32f088c867a44298931904ff4fb39a6b998a5310610b86f896809260c67fb3aa545845b05d9bbd#npm:24.1.1"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["jsonc-eslint-parser", "npm:2.4.0"],\
           ["lodash", "npm:4.18.1"],\
@@ -4841,9 +4841,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4859,9 +4859,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -4876,9 +4876,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/string-utils", "workspace:packages/string-utils"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["lodash", "npm:4.18.1"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
@@ -4904,9 +4904,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/tailscale", "workspace:apps/tailscale"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4926,10 +4926,10 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/shelljs", "npm:0.8.15"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["shelljs", "npm:0.8.5"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -4970,9 +4970,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/truenas", "workspace:apps/truenas"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"],\
@@ -4991,9 +4991,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/unifi", "workspace:apps/unifi"],\
           ["@ha/unifi-client", "workspace:packages/unifi-client"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -5008,9 +5008,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/configure-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#workspace:packages/configure-jest"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/unifi-client", "workspace:packages/unifi-client"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
@@ -5055,9 +5055,9 @@ const RAW_RUNTIME_STATE =
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
           ["@ha/terraform", "workspace:packages/terraform"],\
           ["@ha/windows-dev", "workspace:resources/windows-dev"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -5250,47 +5250,47 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@jest/core", [\
-      ["npm:29.7.0", {\
-        "packageLocation": "./.yarn/cache/@jest-core-npm-29.7.0-cef60d74c4-ab6ac2e562.zip/node_modules/@jest/core/",\
+      ["npm:30.5.2", {\
+        "packageLocation": "./.yarn/cache/@jest-core-npm-30.5.2-2b3617b4e1-2a7b176514.zip/node_modules/@jest/core/",\
         "packageDependencies": [\
-          ["@jest/core", "npm:29.7.0"]\
+          ["@jest/core", "npm:30.5.2"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:52d032853b2940c5ccf58659fc25b9248e330f4ca4b68d9bcf98d78f9346d677f7553d9bddcc5e16b2548b7c68e518eb014da3ff9c1bd173e4aa54c3539fc7e9#npm:29.7.0", {\
-        "packageLocation": "./.yarn/__virtual__/@jest-core-virtual-95136e3b1b/0/cache/@jest-core-npm-29.7.0-cef60d74c4-ab6ac2e562.zip/node_modules/@jest/core/",\
+      ["virtual:500dd70ca1e5affd56da44489a05e2759dfde041bfb51e97eb82ff2eb1c78b69f5a46c170774b4d2724962f0a231167981665a085972cf90be490b5f6b5b8258#npm:30.5.2", {\
+        "packageLocation": "./.yarn/__virtual__/@jest-core-virtual-ccb6d1a788/0/cache/@jest-core-npm-30.5.2-2b3617b4e1-2a7b176514.zip/node_modules/@jest/core/",\
         "packageDependencies": [\
-          ["@jest/console", "npm:29.7.0"],\
-          ["@jest/core", "virtual:52d032853b2940c5ccf58659fc25b9248e330f4ca4b68d9bcf98d78f9346d677f7553d9bddcc5e16b2548b7c68e518eb014da3ff9c1bd173e4aa54c3539fc7e9#npm:29.7.0"],\
-          ["@jest/reporters", "virtual:95136e3b1b91cceec79dd9d53c92241cd08e7844c90d4e8a8371e410efe0e42925d8fc30798b9235b83943364b652ebb01eac4bca77d3b6d34c1e12cb4814f8a#npm:29.7.0"],\
-          ["@jest/test-result", "npm:29.7.0"],\
-          ["@jest/transform", "npm:29.7.0"],\
-          ["@jest/types", "npm:29.6.3"],\
+          ["@jest/console", "npm:30.5.2"],\
+          ["@jest/core", "virtual:500dd70ca1e5affd56da44489a05e2759dfde041bfb51e97eb82ff2eb1c78b69f5a46c170774b4d2724962f0a231167981665a085972cf90be490b5f6b5b8258#npm:30.5.2"],\
+          ["@jest/pattern", "npm:30.5.0"],\
+          ["@jest/reporters", "virtual:ccb6d1a78879dbb67cebc25a76544528027ffcca03b6a799c10f588662397e31ff81dcd61627d4e607b5c2218152150f7547c81c4450b7b15b475be2b3f7b53d#npm:30.5.2"],\
+          ["@jest/test-result", "npm:30.5.2"],\
+          ["@jest/transform", "npm:30.5.2"],\
+          ["@jest/types", "npm:30.5.1"],\
           ["@types/node", "npm:22.19.21"],\
           ["@types/node-notifier", null],\
           ["ansi-escapes", "npm:4.3.2"],\
           ["chalk", "npm:4.1.2"],\
-          ["ci-info", "npm:3.9.0"],\
-          ["exit", "npm:0.1.2"],\
+          ["ci-info", "npm:4.5.0"],\
+          ["exit-x", "npm:0.2.2"],\
+          ["fast-json-stable-stringify", "npm:2.1.0"],\
           ["graceful-fs", "npm:4.2.12"],\
-          ["jest-changed-files", "npm:29.7.0"],\
-          ["jest-config", "virtual:95136e3b1b91cceec79dd9d53c92241cd08e7844c90d4e8a8371e410efe0e42925d8fc30798b9235b83943364b652ebb01eac4bca77d3b6d34c1e12cb4814f8a#npm:29.7.0"],\
-          ["jest-haste-map", "npm:29.7.0"],\
-          ["jest-message-util", "npm:29.7.0"],\
-          ["jest-regex-util", "npm:29.6.3"],\
-          ["jest-resolve", "npm:29.7.0"],\
-          ["jest-resolve-dependencies", "npm:29.7.0"],\
-          ["jest-runner", "npm:29.7.0"],\
-          ["jest-runtime", "npm:29.7.0"],\
-          ["jest-snapshot", "npm:29.7.0"],\
-          ["jest-util", "npm:29.7.0"],\
-          ["jest-validate", "npm:29.7.0"],\
-          ["jest-watcher", "npm:29.7.0"],\
-          ["micromatch", "npm:4.0.8"],\
+          ["jest-changed-files", "npm:30.5.1"],\
+          ["jest-config", "virtual:ccb6d1a78879dbb67cebc25a76544528027ffcca03b6a799c10f588662397e31ff81dcd61627d4e607b5c2218152150f7547c81c4450b7b15b475be2b3f7b53d#npm:30.5.2"],\
+          ["jest-haste-map", "npm:30.5.1"],\
+          ["jest-message-util", "npm:30.5.1"],\
+          ["jest-regex-util", "npm:30.5.0"],\
+          ["jest-resolve", "npm:30.5.1"],\
+          ["jest-resolve-dependencies", "npm:30.5.2"],\
+          ["jest-runner", "npm:30.5.2"],\
+          ["jest-runtime", "npm:30.5.2"],\
+          ["jest-snapshot", "npm:30.5.2"],\
+          ["jest-util", "npm:30.5.1"],\
+          ["jest-validate", "npm:30.5.1"],\
+          ["jest-watcher", "npm:30.5.2"],\
           ["node-notifier", null],\
-          ["pretty-format", "npm:29.7.0"],\
-          ["slash", "npm:3.0.0"],\
-          ["strip-ansi", "npm:6.0.1"]\
+          ["pretty-format", "npm:30.5.1"],\
+          ["slash", "npm:3.0.0"]\
         ],\
         "packagePeers": [\
           "@types/node-notifier",\
@@ -5450,42 +5450,41 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@jest/reporters", [\
-      ["npm:29.7.0", {\
-        "packageLocation": "./.yarn/cache/@jest-reporters-npm-29.7.0-2561cd7a09-a17d1644b2.zip/node_modules/@jest/reporters/",\
+      ["npm:30.5.2", {\
+        "packageLocation": "./.yarn/cache/@jest-reporters-npm-30.5.2-d3d9c2227f-b5221fb70a.zip/node_modules/@jest/reporters/",\
         "packageDependencies": [\
-          ["@jest/reporters", "npm:29.7.0"]\
+          ["@jest/reporters", "npm:30.5.2"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:95136e3b1b91cceec79dd9d53c92241cd08e7844c90d4e8a8371e410efe0e42925d8fc30798b9235b83943364b652ebb01eac4bca77d3b6d34c1e12cb4814f8a#npm:29.7.0", {\
-        "packageLocation": "./.yarn/__virtual__/@jest-reporters-virtual-28b0f9a533/0/cache/@jest-reporters-npm-29.7.0-2561cd7a09-a17d1644b2.zip/node_modules/@jest/reporters/",\
+      ["virtual:ccb6d1a78879dbb67cebc25a76544528027ffcca03b6a799c10f588662397e31ff81dcd61627d4e607b5c2218152150f7547c81c4450b7b15b475be2b3f7b53d#npm:30.5.2", {\
+        "packageLocation": "./.yarn/__virtual__/@jest-reporters-virtual-a7a6500496/0/cache/@jest-reporters-npm-30.5.2-d3d9c2227f-b5221fb70a.zip/node_modules/@jest/reporters/",\
         "packageDependencies": [\
           ["@bcoe/v8-coverage", "npm:0.2.3"],\
-          ["@jest/console", "npm:29.7.0"],\
-          ["@jest/reporters", "virtual:95136e3b1b91cceec79dd9d53c92241cd08e7844c90d4e8a8371e410efe0e42925d8fc30798b9235b83943364b652ebb01eac4bca77d3b6d34c1e12cb4814f8a#npm:29.7.0"],\
-          ["@jest/test-result", "npm:29.7.0"],\
-          ["@jest/transform", "npm:29.7.0"],\
-          ["@jest/types", "npm:29.6.3"],\
+          ["@jest/console", "npm:30.5.2"],\
+          ["@jest/reporters", "virtual:ccb6d1a78879dbb67cebc25a76544528027ffcca03b6a799c10f588662397e31ff81dcd61627d4e607b5c2218152150f7547c81c4450b7b15b475be2b3f7b53d#npm:30.5.2"],\
+          ["@jest/test-result", "npm:30.5.2"],\
+          ["@jest/transform", "npm:30.5.2"],\
+          ["@jest/types", "npm:30.5.1"],\
           ["@jridgewell/trace-mapping", "npm:0.3.31"],\
           ["@types/node", "npm:22.19.21"],\
           ["@types/node-notifier", null],\
           ["chalk", "npm:4.1.2"],\
           ["collect-v8-coverage", "npm:1.0.3"],\
-          ["exit", "npm:0.1.2"],\
-          ["glob", "npm:7.2.3"],\
+          ["exit-x", "npm:0.2.2"],\
+          ["glob", "npm:14.0.9"],\
           ["graceful-fs", "npm:4.2.12"],\
           ["istanbul-lib-coverage", "npm:3.2.2"],\
           ["istanbul-lib-instrument", "npm:6.0.3"],\
           ["istanbul-lib-report", "npm:3.0.1"],\
-          ["istanbul-lib-source-maps", "npm:4.0.1"],\
+          ["istanbul-lib-source-maps", "npm:5.0.6"],\
           ["istanbul-reports", "npm:3.1.7"],\
-          ["jest-message-util", "npm:29.7.0"],\
-          ["jest-util", "npm:29.7.0"],\
-          ["jest-worker", "npm:29.7.0"],\
+          ["jest-message-util", "npm:30.5.1"],\
+          ["jest-util", "npm:30.5.1"],\
+          ["jest-worker", "npm:30.5.1"],\
           ["node-notifier", null],\
           ["slash", "npm:3.0.0"],\
           ["string-length", "npm:4.0.2"],\
-          ["strip-ansi", "npm:6.0.1"],\
           ["v8-to-istanbul", "npm:9.3.0"]\
         ],\
         "packagePeers": [\
@@ -6652,12 +6651,12 @@ const RAW_RUNTIME_STATE =
           ["@nx/jest", "virtual:1be72f037a4446ce3fab15aeeedf5a251474db363b80dfdaeb32f088c867a44298931904ff4fb39a6b998a5310610b86f896809260c67fb3aa545845b05d9bbd#npm:24.1.1"],\
           ["@nx/js", "virtual:ca093c23fdff6e0005c7990a50845889a85a4af2c51f371f2d13e2dc2868ec620940906e9c3d268430821a2a0df6fba94b626d42101abccb65e6795a4581d77a#npm:24.1.1"],\
           ["@phenomnomnominal/tsquery", "virtual:ca093c23fdff6e0005c7990a50845889a85a4af2c51f371f2d13e2dc2868ec620940906e9c3d268430821a2a0df6fba94b626d42101abccb65e6795a4581d77a#npm:6.2.0"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/ts-jest", null],\
           ["@types/typescript", null],\
           ["identity-obj-proxy", "npm:3.0.0"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
-          ["jest-config", "virtual:3ecae31e56ea9f88de6c58a1b9e5870c5e0d8da09f15236f4125e7cc36d058842651f09387fcac5f76c1869aa0eaca4ba9d91e6f82f39a196eba089b00eeebc2#npm:30.5.2"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
+          ["jest-config", "virtual:ddb97e99f37111e976bbed4b488035a3bf67ce39f72cf35efce33016c0c2e93a4d63388b70623f1039deae17ecb6166718387b09b47853217d766c3db5da298a#npm:30.5.2"],\
           ["jest-resolve", "npm:30.5.1"],\
           ["jsonc-parser", "npm:3.3.1"],\
           ["minimatch", "npm:11.0.12"],\
@@ -6691,7 +6690,7 @@ const RAW_RUNTIME_STATE =
           ["@types/typescript", null],\
           ["identity-obj-proxy", "npm:3.0.0"],\
           ["jest", null],\
-          ["jest-config", "virtual:3ecae31e56ea9f88de6c58a1b9e5870c5e0d8da09f15236f4125e7cc36d058842651f09387fcac5f76c1869aa0eaca4ba9d91e6f82f39a196eba089b00eeebc2#npm:30.5.2"],\
+          ["jest-config", "virtual:ddb97e99f37111e976bbed4b488035a3bf67ce39f72cf35efce33016c0c2e93a4d63388b70623f1039deae17ecb6166718387b09b47853217d766c3db5da298a#npm:30.5.2"],\
           ["jest-resolve", "npm:30.5.1"],\
           ["jsonc-parser", "npm:3.3.1"],\
           ["minimatch", "npm:11.0.12"],\
@@ -6720,12 +6719,12 @@ const RAW_RUNTIME_STATE =
           ["@nx/jest", "virtual:f92f2cb92e4b7b1902d667ecd26b0ec614b52ebb08d8b1e0fc70b48bd040ca9f5d3a038c36cd6a50c67584f89c25704efeb98153a311c8cd1c30564ee24e414f#npm:24.1.1"],\
           ["@nx/js", "virtual:ca093c23fdff6e0005c7990a50845889a85a4af2c51f371f2d13e2dc2868ec620940906e9c3d268430821a2a0df6fba94b626d42101abccb65e6795a4581d77a#npm:24.1.1"],\
           ["@phenomnomnominal/tsquery", "virtual:ca093c23fdff6e0005c7990a50845889a85a4af2c51f371f2d13e2dc2868ec620940906e9c3d268430821a2a0df6fba94b626d42101abccb65e6795a4581d77a#npm:6.2.0"],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/ts-jest", null],\
           ["@types/typescript", null],\
           ["identity-obj-proxy", "npm:3.0.0"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
-          ["jest-config", "virtual:3ecae31e56ea9f88de6c58a1b9e5870c5e0d8da09f15236f4125e7cc36d058842651f09387fcac5f76c1869aa0eaca4ba9d91e6f82f39a196eba089b00eeebc2#npm:30.5.2"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
+          ["jest-config", "virtual:ddb97e99f37111e976bbed4b488035a3bf67ce39f72cf35efce33016c0c2e93a4d63388b70623f1039deae17ecb6166718387b09b47853217d766c3db5da298a#npm:30.5.2"],\
           ["jest-resolve", "npm:30.5.1"],\
           ["jsonc-parser", "npm:3.3.1"],\
           ["minimatch", "npm:11.0.12"],\
@@ -8388,12 +8387,12 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@types/jest", [\
-      ["npm:29.5.14", {\
-        "packageLocation": "./.yarn/cache/@types-jest-npm-29.5.14-506446c38e-59ec7a9c46.zip/node_modules/@types/jest/",\
+      ["npm:30.0.0", {\
+        "packageLocation": "./.yarn/cache/@types-jest-npm-30.0.0-7c3c407336-cdeaa924c6.zip/node_modules/@types/jest/",\
         "packageDependencies": [\
-          ["@types/jest", "npm:29.5.14"],\
-          ["expect", "npm:29.7.0"],\
-          ["pretty-format", "npm:29.7.0"]\
+          ["@types/jest", "npm:30.0.0"],\
+          ["expect", "npm:30.5.2"],\
+          ["pretty-format", "npm:30.5.1"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -9603,15 +9602,15 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:4bd753c20c609dfc6b291b0c0bc6a8887d3bb1d168aade29a5d4555548115c6a1b476f5c58e243c0285fb8ee53633e35bf1e30bce8bff61e8983031228413f24#npm:30.5.2", {\
-        "packageLocation": "./.yarn/__virtual__/babel-jest-virtual-949723e3cb/0/cache/babel-jest-npm-30.5.2-9516ebce26-52d08ac1a3.zip/node_modules/babel-jest/",\
+      ["virtual:56cda4b72235b000c9bbf98cdd4f974a86adcdcd546f329089d0017d2eb3baae495a5ee9a74d16ff82f9574a9799be34412368b8a1485d64f7d425ca07d19b57#npm:30.5.2", {\
+        "packageLocation": "./.yarn/__virtual__/babel-jest-virtual-4daa1b5bf1/0/cache/babel-jest-npm-30.5.2-9516ebce26-52d08ac1a3.zip/node_modules/babel-jest/",\
         "packageDependencies": [\
           ["@babel/core", "npm:7.29.13"],\
           ["@jest/transform", "npm:30.5.2"],\
           ["@types/babel__core", "npm:7.20.5"],\
-          ["babel-jest", "virtual:4bd753c20c609dfc6b291b0c0bc6a8887d3bb1d168aade29a5d4555548115c6a1b476f5c58e243c0285fb8ee53633e35bf1e30bce8bff61e8983031228413f24#npm:30.5.2"],\
+          ["babel-jest", "virtual:56cda4b72235b000c9bbf98cdd4f974a86adcdcd546f329089d0017d2eb3baae495a5ee9a74d16ff82f9574a9799be34412368b8a1485d64f7d425ca07d19b57#npm:30.5.2"],\
           ["babel-plugin-istanbul", "npm:8.0.2"],\
-          ["babel-preset-jest", "virtual:949723e3cbbc48298f1657158d5113bb2ed6e0adfb7654f6475cfee704456c94b71547602c692170a03cf4cdca3867a9cae1ce526b0b4f2c2cd5fe0cbc0ed94e#npm:30.5.0"],\
+          ["babel-preset-jest", "virtual:4daa1b5bf159af96f2936a5a2362f4f1da1ebbf141bb9644970e8b1920f56948cb4e0a9ce7ad6b7f9ef122ee255314f5082ddc80763bd28c585b9e31da1ddc25#npm:30.5.0"],\
           ["chalk", "npm:4.1.2"],\
           ["graceful-fs", "npm:4.2.12"],\
           ["slash", "npm:3.0.0"]\
@@ -9903,6 +9902,21 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
+      ["virtual:4daa1b5bf159af96f2936a5a2362f4f1da1ebbf141bb9644970e8b1920f56948cb4e0a9ce7ad6b7f9ef122ee255314f5082ddc80763bd28c585b9e31da1ddc25#npm:30.5.0", {\
+        "packageLocation": "./.yarn/__virtual__/babel-preset-jest-virtual-88c487b6b4/0/cache/babel-preset-jest-npm-30.5.0-ff812051ac-3bbac1f6ad.zip/node_modules/babel-preset-jest/",\
+        "packageDependencies": [\
+          ["@babel/core", "npm:7.29.13"],\
+          ["@types/babel__core", "npm:7.20.5"],\
+          ["babel-plugin-jest-hoist", "npm:30.5.0"],\
+          ["babel-preset-current-node-syntax", "virtual:d7a0c472a75553f89151312715a35e91f6efb5ba6b7787bfc89eea9197d63833cc2b68d716bec59b3bb44330cf75fde4029984bbbb2612ec2a54fcfa65ffd2c1#npm:1.2.0"],\
+          ["babel-preset-jest", "virtual:4daa1b5bf159af96f2936a5a2362f4f1da1ebbf141bb9644970e8b1920f56948cb4e0a9ce7ad6b7f9ef122ee255314f5082ddc80763bd28c585b9e31da1ddc25#npm:30.5.0"]\
+        ],\
+        "packagePeers": [\
+          "@babel/core",\
+          "@types/babel__core"\
+        ],\
+        "linkType": "HARD"\
+      }],\
       ["virtual:827e8f3edd8929f7417ba16e31b8a5ca6f15c09460c67027da5d6a5f93ea71c81d7e8f1e201b29669922a45d99c89fa036246ec5e0ede78fd2176a84eace2e61#npm:29.6.3", {\
         "packageLocation": "./.yarn/__virtual__/babel-preset-jest-virtual-d7a0c472a7/0/cache/babel-preset-jest-npm-29.6.3-44bf6eeda9-aa4ff2a8a7.zip/node_modules/babel-preset-jest/",\
         "packageDependencies": [\
@@ -9911,21 +9925,6 @@ const RAW_RUNTIME_STATE =
           ["babel-plugin-jest-hoist", "npm:29.6.3"],\
           ["babel-preset-current-node-syntax", "virtual:d7a0c472a75553f89151312715a35e91f6efb5ba6b7787bfc89eea9197d63833cc2b68d716bec59b3bb44330cf75fde4029984bbbb2612ec2a54fcfa65ffd2c1#npm:1.2.0"],\
           ["babel-preset-jest", "virtual:827e8f3edd8929f7417ba16e31b8a5ca6f15c09460c67027da5d6a5f93ea71c81d7e8f1e201b29669922a45d99c89fa036246ec5e0ede78fd2176a84eace2e61#npm:29.6.3"]\
-        ],\
-        "packagePeers": [\
-          "@babel/core",\
-          "@types/babel__core"\
-        ],\
-        "linkType": "HARD"\
-      }],\
-      ["virtual:949723e3cbbc48298f1657158d5113bb2ed6e0adfb7654f6475cfee704456c94b71547602c692170a03cf4cdca3867a9cae1ce526b0b4f2c2cd5fe0cbc0ed94e#npm:30.5.0", {\
-        "packageLocation": "./.yarn/__virtual__/babel-preset-jest-virtual-b3518428d8/0/cache/babel-preset-jest-npm-30.5.0-ff812051ac-3bbac1f6ad.zip/node_modules/babel-preset-jest/",\
-        "packageDependencies": [\
-          ["@babel/core", "npm:7.29.13"],\
-          ["@types/babel__core", "npm:7.20.5"],\
-          ["babel-plugin-jest-hoist", "npm:30.5.0"],\
-          ["babel-preset-current-node-syntax", "virtual:d7a0c472a75553f89151312715a35e91f6efb5ba6b7787bfc89eea9197d63833cc2b68d716bec59b3bb44330cf75fde4029984bbbb2612ec2a54fcfa65ffd2c1#npm:1.2.0"],\
-          ["babel-preset-jest", "virtual:949723e3cbbc48298f1657158d5113bb2ed6e0adfb7654f6475cfee704456c94b71547602c692170a03cf4cdca3867a9cae1ce526b0b4f2c2cd5fe0cbc0ed94e#npm:30.5.0"]\
         ],\
         "packagePeers": [\
           "@babel/core",\
@@ -10600,22 +10599,6 @@ const RAW_RUNTIME_STATE =
           ["parse-json", "npm:5.2.0"],\
           ["path-type", "npm:4.0.0"],\
           ["yaml", "npm:1.10.3"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["create-jest", [\
-      ["npm:29.7.0", {\
-        "packageLocation": "./.yarn/cache/create-jest-npm-29.7.0-3a6a7b993b-847b476445.zip/node_modules/create-jest/",\
-        "packageDependencies": [\
-          ["@jest/types", "npm:29.6.3"],\
-          ["chalk", "npm:4.1.2"],\
-          ["create-jest", "npm:29.7.0"],\
-          ["exit", "npm:0.1.2"],\
-          ["graceful-fs", "npm:4.2.12"],\
-          ["jest-config", "virtual:3a6a7b993b4c5b60edc037a265ed4617431cf4c75aee76d6fbd0f2ca65ea68cee61c092e9bd306baebd90cc377234b4a525791e6755ee4d2193076de2c2bdfed#npm:29.7.0"],\
-          ["jest-util", "npm:29.7.0"],\
-          ["prompts", "npm:2.4.2"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -11472,15 +11455,6 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["executable", "npm:4.1.1"],\
           ["pify", "npm:2.3.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["exit", [\
-      ["npm:0.1.2", {\
-        "packageLocation": "./.yarn/cache/exit-npm-0.1.2-ef3761a67d-387555050c.zip/node_modules/exit/",\
-        "packageDependencies": [\
-          ["exit", "npm:0.1.2"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -12729,13 +12703,13 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["istanbul-lib-source-maps", [\
-      ["npm:4.0.1", {\
-        "packageLocation": "./.yarn/cache/istanbul-lib-source-maps-npm-4.0.1-af0f859df7-5526983462.zip/node_modules/istanbul-lib-source-maps/",\
+      ["npm:5.0.6", {\
+        "packageLocation": "./.yarn/cache/istanbul-lib-source-maps-npm-5.0.6-e18ad1aaae-569dd0a392.zip/node_modules/istanbul-lib-source-maps/",\
         "packageDependencies": [\
+          ["@jridgewell/trace-mapping", "npm:0.3.31"],\
           ["debug", "virtual:9d2806c3fbfdfb582a1a09da0aaba409dfbd01ca4382903bfa1dd0fe14f7bc5154e6627f682e746f97fd9f7164464ca8e131a7b6f9c508e4c83092e487bd5160#npm:4.4.3"],\
           ["istanbul-lib-coverage", "npm:3.2.2"],\
-          ["istanbul-lib-source-maps", "npm:4.0.1"],\
-          ["source-map", "npm:0.6.1"]\
+          ["istanbul-lib-source-maps", "npm:5.0.6"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -12766,22 +12740,22 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["jest", [\
-      ["npm:29.7.0", {\
-        "packageLocation": "./.yarn/cache/jest-npm-29.7.0-d8dd095b81-97023d7844.zip/node_modules/jest/",\
+      ["npm:30.5.2", {\
+        "packageLocation": "./.yarn/cache/jest-npm-30.5.2-ef6a41eb41-687b2f290e.zip/node_modules/jest/",\
         "packageDependencies": [\
-          ["jest", "npm:29.7.0"]\
+          ["jest", "npm:30.5.2"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0", {\
-        "packageLocation": "./.yarn/__virtual__/jest-virtual-52d032853b/0/cache/jest-npm-29.7.0-d8dd095b81-97023d7844.zip/node_modules/jest/",\
+      ["virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2", {\
+        "packageLocation": "./.yarn/__virtual__/jest-virtual-500dd70ca1/0/cache/jest-npm-30.5.2-ef6a41eb41-687b2f290e.zip/node_modules/jest/",\
         "packageDependencies": [\
-          ["@jest/core", "virtual:52d032853b2940c5ccf58659fc25b9248e330f4ca4b68d9bcf98d78f9346d677f7553d9bddcc5e16b2548b7c68e518eb014da3ff9c1bd173e4aa54c3539fc7e9#npm:29.7.0"],\
-          ["@jest/types", "npm:29.6.3"],\
+          ["@jest/core", "virtual:500dd70ca1e5affd56da44489a05e2759dfde041bfb51e97eb82ff2eb1c78b69f5a46c170774b4d2724962f0a231167981665a085972cf90be490b5f6b5b8258#npm:30.5.2"],\
+          ["@jest/types", "npm:30.5.1"],\
           ["@types/node-notifier", null],\
           ["import-local", "npm:3.2.0"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
-          ["jest-cli", "virtual:52d032853b2940c5ccf58659fc25b9248e330f4ca4b68d9bcf98d78f9346d677f7553d9bddcc5e16b2548b7c68e518eb014da3ff9c1bd173e4aa54c3539fc7e9#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
+          ["jest-cli", "virtual:500dd70ca1e5affd56da44489a05e2759dfde041bfb51e97eb82ff2eb1c78b69f5a46c170774b4d2724962f0a231167981665a085972cf90be490b5f6b5b8258#npm:30.5.2"],\
           ["node-notifier", null]\
         ],\
         "packagePeers": [\
@@ -12792,12 +12766,12 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["jest-changed-files", [\
-      ["npm:29.7.0", {\
-        "packageLocation": "./.yarn/cache/jest-changed-files-npm-29.7.0-c2dcd10525-3d93742e56.zip/node_modules/jest-changed-files/",\
+      ["npm:30.5.1", {\
+        "packageLocation": "./.yarn/cache/jest-changed-files-npm-30.5.1-499eafa700-e39d03d698.zip/node_modules/jest-changed-files/",\
         "packageDependencies": [\
           ["execa", "npm:5.1.1"],\
-          ["jest-changed-files", "npm:29.7.0"],\
-          ["jest-util", "npm:29.7.0"],\
+          ["jest-changed-files", "npm:30.5.1"],\
+          ["jest-util", "npm:30.5.1"],\
           ["p-limit", "npm:3.1.0"]\
         ],\
         "linkType": "HARD"\
@@ -12860,30 +12834,29 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["jest-cli", [\
-      ["npm:29.7.0", {\
-        "packageLocation": "./.yarn/cache/jest-cli-npm-29.7.0-9adb356180-6cc62b34d0.zip/node_modules/jest-cli/",\
+      ["npm:30.5.2", {\
+        "packageLocation": "./.yarn/cache/jest-cli-npm-30.5.2-9103869d33-0ad4941a84.zip/node_modules/jest-cli/",\
         "packageDependencies": [\
-          ["jest-cli", "npm:29.7.0"]\
+          ["jest-cli", "npm:30.5.2"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:52d032853b2940c5ccf58659fc25b9248e330f4ca4b68d9bcf98d78f9346d677f7553d9bddcc5e16b2548b7c68e518eb014da3ff9c1bd173e4aa54c3539fc7e9#npm:29.7.0", {\
-        "packageLocation": "./.yarn/__virtual__/jest-cli-virtual-79b4421cbe/0/cache/jest-cli-npm-29.7.0-9adb356180-6cc62b34d0.zip/node_modules/jest-cli/",\
+      ["virtual:500dd70ca1e5affd56da44489a05e2759dfde041bfb51e97eb82ff2eb1c78b69f5a46c170774b4d2724962f0a231167981665a085972cf90be490b5f6b5b8258#npm:30.5.2", {\
+        "packageLocation": "./.yarn/__virtual__/jest-cli-virtual-ddb97e99f3/0/cache/jest-cli-npm-30.5.2-9103869d33-0ad4941a84.zip/node_modules/jest-cli/",\
         "packageDependencies": [\
-          ["@jest/core", "virtual:52d032853b2940c5ccf58659fc25b9248e330f4ca4b68d9bcf98d78f9346d677f7553d9bddcc5e16b2548b7c68e518eb014da3ff9c1bd173e4aa54c3539fc7e9#npm:29.7.0"],\
-          ["@jest/test-result", "npm:29.7.0"],\
-          ["@jest/types", "npm:29.6.3"],\
+          ["@jest/core", "virtual:500dd70ca1e5affd56da44489a05e2759dfde041bfb51e97eb82ff2eb1c78b69f5a46c170774b4d2724962f0a231167981665a085972cf90be490b5f6b5b8258#npm:30.5.2"],\
+          ["@jest/test-result", "npm:30.5.2"],\
+          ["@jest/types", "npm:30.5.1"],\
           ["@types/node-notifier", null],\
           ["chalk", "npm:4.1.2"],\
-          ["create-jest", "npm:29.7.0"],\
-          ["exit", "npm:0.1.2"],\
+          ["exit-x", "npm:0.2.2"],\
           ["import-local", "npm:3.2.0"],\
-          ["jest-cli", "virtual:52d032853b2940c5ccf58659fc25b9248e330f4ca4b68d9bcf98d78f9346d677f7553d9bddcc5e16b2548b7c68e518eb014da3ff9c1bd173e4aa54c3539fc7e9#npm:29.7.0"],\
-          ["jest-config", "virtual:3a6a7b993b4c5b60edc037a265ed4617431cf4c75aee76d6fbd0f2ca65ea68cee61c092e9bd306baebd90cc377234b4a525791e6755ee4d2193076de2c2bdfed#npm:29.7.0"],\
-          ["jest-util", "npm:29.7.0"],\
-          ["jest-validate", "npm:29.7.0"],\
+          ["jest-cli", "virtual:500dd70ca1e5affd56da44489a05e2759dfde041bfb51e97eb82ff2eb1c78b69f5a46c170774b4d2724962f0a231167981665a085972cf90be490b5f6b5b8258#npm:30.5.2"],\
+          ["jest-config", "virtual:ddb97e99f37111e976bbed4b488035a3bf67ce39f72cf35efce33016c0c2e93a4d63388b70623f1039deae17ecb6166718387b09b47853217d766c3db5da298a#npm:30.5.2"],\
+          ["jest-util", "npm:30.5.1"],\
+          ["jest-validate", "npm:30.5.1"],\
           ["node-notifier", null],\
-          ["yargs", "npm:17.7.2"]\
+          ["yargs", "npm:17.7.3"]\
         ],\
         "packagePeers": [\
           "@types/node-notifier",\
@@ -12907,13 +12880,13 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:3a6a7b993b4c5b60edc037a265ed4617431cf4c75aee76d6fbd0f2ca65ea68cee61c092e9bd306baebd90cc377234b4a525791e6755ee4d2193076de2c2bdfed#npm:29.7.0", {\
-        "packageLocation": "./.yarn/__virtual__/jest-config-virtual-50f60b8422/0/cache/jest-config-npm-29.7.0-97d8544d74-6bdf570e95.zip/node_modules/jest-config/",\
+      ["virtual:b2dd1b0e1c07c8d37262f6c803e44f0c14057f724fab9b666a8e79cfb67008a14644d26b7cfd0ff54af4a301c196438c42887d67d541713d2746c7be77973eca#npm:29.7.0", {\
+        "packageLocation": "./.yarn/__virtual__/jest-config-virtual-cb1b9c7dc3/0/cache/jest-config-npm-29.7.0-97d8544d74-6bdf570e95.zip/node_modules/jest-config/",\
         "packageDependencies": [\
           ["@babel/core", "npm:7.29.13"],\
           ["@jest/test-sequencer", "npm:29.7.0"],\
           ["@jest/types", "npm:29.6.3"],\
-          ["@types/node", null],\
+          ["@types/node", "npm:22.19.21"],\
           ["@types/ts-node", null],\
           ["babel-jest", "virtual:850be8810e2c4db25031877b01e37a515122dce5fe2fa684e1d47e9199167c6a0b560e65b5b93fd39a7354464701aa1dee46b1ef48fb2d4e766f278b5211a4b9#npm:29.7.0"],\
           ["chalk", "npm:4.1.2"],\
@@ -12922,7 +12895,7 @@ const RAW_RUNTIME_STATE =
           ["glob", "npm:7.2.3"],\
           ["graceful-fs", "npm:4.2.12"],\
           ["jest-circus", "npm:29.7.0"],\
-          ["jest-config", "virtual:3a6a7b993b4c5b60edc037a265ed4617431cf4c75aee76d6fbd0f2ca65ea68cee61c092e9bd306baebd90cc377234b4a525791e6755ee4d2193076de2c2bdfed#npm:29.7.0"],\
+          ["jest-config", "virtual:b2dd1b0e1c07c8d37262f6c803e44f0c14057f724fab9b666a8e79cfb67008a14644d26b7cfd0ff54af4a301c196438c42887d67d541713d2746c7be77973eca#npm:29.7.0"],\
           ["jest-environment-node", "npm:29.7.0"],\
           ["jest-get-type", "npm:29.6.3"],\
           ["jest-regex-util", "npm:29.6.3"],\
@@ -12944,8 +12917,8 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "HARD"\
       }],\
-      ["virtual:3ecae31e56ea9f88de6c58a1b9e5870c5e0d8da09f15236f4125e7cc36d058842651f09387fcac5f76c1869aa0eaca4ba9d91e6f82f39a196eba089b00eeebc2#npm:30.5.2", {\
-        "packageLocation": "./.yarn/__virtual__/jest-config-virtual-4bd753c20c/0/cache/jest-config-npm-30.5.2-75ea0e4cc2-3d8f20e6c8.zip/node_modules/jest-config/",\
+      ["virtual:ccb6d1a78879dbb67cebc25a76544528027ffcca03b6a799c10f588662397e31ff81dcd61627d4e607b5c2218152150f7547c81c4450b7b15b475be2b3f7b53d#npm:30.5.2", {\
+        "packageLocation": "./.yarn/__virtual__/jest-config-virtual-56cda4b722/0/cache/jest-config-npm-30.5.2-75ea0e4cc2-3d8f20e6c8.zip/node_modules/jest-config/",\
         "packageDependencies": [\
           ["@babel/core", "npm:7.29.13"],\
           ["@jest/get-type", "npm:30.5.0"],\
@@ -12953,9 +12926,9 @@ const RAW_RUNTIME_STATE =
           ["@jest/test-sequencer", "npm:30.5.2"],\
           ["@jest/types", "npm:30.5.1"],\
           ["@types/esbuild-register", null],\
-          ["@types/node", null],\
+          ["@types/node", "npm:22.19.21"],\
           ["@types/ts-node", null],\
-          ["babel-jest", "virtual:4bd753c20c609dfc6b291b0c0bc6a8887d3bb1d168aade29a5d4555548115c6a1b476f5c58e243c0285fb8ee53633e35bf1e30bce8bff61e8983031228413f24#npm:30.5.2"],\
+          ["babel-jest", "virtual:56cda4b72235b000c9bbf98cdd4f974a86adcdcd546f329089d0017d2eb3baae495a5ee9a74d16ff82f9574a9799be34412368b8a1485d64f7d425ca07d19b57#npm:30.5.2"],\
           ["chalk", "npm:4.1.2"],\
           ["ci-info", "npm:4.5.0"],\
           ["deepmerge", "npm:4.3.1"],\
@@ -12963,7 +12936,7 @@ const RAW_RUNTIME_STATE =
           ["glob", "npm:14.0.9"],\
           ["graceful-fs", "npm:4.2.12"],\
           ["jest-circus", "npm:30.5.2"],\
-          ["jest-config", "virtual:3ecae31e56ea9f88de6c58a1b9e5870c5e0d8da09f15236f4125e7cc36d058842651f09387fcac5f76c1869aa0eaca4ba9d91e6f82f39a196eba089b00eeebc2#npm:30.5.2"],\
+          ["jest-config", "virtual:ccb6d1a78879dbb67cebc25a76544528027ffcca03b6a799c10f588662397e31ff81dcd61627d4e607b5c2218152150f7547c81c4450b7b15b475be2b3f7b53d#npm:30.5.2"],\
           ["jest-docblock", "npm:30.5.0"],\
           ["jest-environment-node", "npm:30.5.2"],\
           ["jest-regex-util", "npm:30.5.0"],\
@@ -12986,39 +12959,44 @@ const RAW_RUNTIME_STATE =
         ],\
         "linkType": "HARD"\
       }],\
-      ["virtual:95136e3b1b91cceec79dd9d53c92241cd08e7844c90d4e8a8371e410efe0e42925d8fc30798b9235b83943364b652ebb01eac4bca77d3b6d34c1e12cb4814f8a#npm:29.7.0", {\
-        "packageLocation": "./.yarn/__virtual__/jest-config-virtual-0d5eba18d0/0/cache/jest-config-npm-29.7.0-97d8544d74-6bdf570e95.zip/node_modules/jest-config/",\
+      ["virtual:ddb97e99f37111e976bbed4b488035a3bf67ce39f72cf35efce33016c0c2e93a4d63388b70623f1039deae17ecb6166718387b09b47853217d766c3db5da298a#npm:30.5.2", {\
+        "packageLocation": "./.yarn/__virtual__/jest-config-virtual-bff90a2dab/0/cache/jest-config-npm-30.5.2-75ea0e4cc2-3d8f20e6c8.zip/node_modules/jest-config/",\
         "packageDependencies": [\
           ["@babel/core", "npm:7.29.13"],\
-          ["@jest/test-sequencer", "npm:29.7.0"],\
-          ["@jest/types", "npm:29.6.3"],\
-          ["@types/node", "npm:22.19.21"],\
+          ["@jest/get-type", "npm:30.5.0"],\
+          ["@jest/pattern", "npm:30.5.0"],\
+          ["@jest/test-sequencer", "npm:30.5.2"],\
+          ["@jest/types", "npm:30.5.1"],\
+          ["@types/esbuild-register", null],\
+          ["@types/node", null],\
           ["@types/ts-node", null],\
-          ["babel-jest", "virtual:850be8810e2c4db25031877b01e37a515122dce5fe2fa684e1d47e9199167c6a0b560e65b5b93fd39a7354464701aa1dee46b1ef48fb2d4e766f278b5211a4b9#npm:29.7.0"],\
+          ["babel-jest", "virtual:56cda4b72235b000c9bbf98cdd4f974a86adcdcd546f329089d0017d2eb3baae495a5ee9a74d16ff82f9574a9799be34412368b8a1485d64f7d425ca07d19b57#npm:30.5.2"],\
           ["chalk", "npm:4.1.2"],\
-          ["ci-info", "npm:3.9.0"],\
+          ["ci-info", "npm:4.5.0"],\
           ["deepmerge", "npm:4.3.1"],\
-          ["glob", "npm:7.2.3"],\
+          ["esbuild-register", null],\
+          ["glob", "npm:14.0.9"],\
           ["graceful-fs", "npm:4.2.12"],\
-          ["jest-circus", "npm:29.7.0"],\
-          ["jest-config", "virtual:95136e3b1b91cceec79dd9d53c92241cd08e7844c90d4e8a8371e410efe0e42925d8fc30798b9235b83943364b652ebb01eac4bca77d3b6d34c1e12cb4814f8a#npm:29.7.0"],\
-          ["jest-environment-node", "npm:29.7.0"],\
-          ["jest-get-type", "npm:29.6.3"],\
-          ["jest-regex-util", "npm:29.6.3"],\
-          ["jest-resolve", "npm:29.7.0"],\
-          ["jest-runner", "npm:29.7.0"],\
-          ["jest-util", "npm:29.7.0"],\
-          ["jest-validate", "npm:29.7.0"],\
-          ["micromatch", "npm:4.0.8"],\
+          ["jest-circus", "npm:30.5.2"],\
+          ["jest-config", "virtual:ddb97e99f37111e976bbed4b488035a3bf67ce39f72cf35efce33016c0c2e93a4d63388b70623f1039deae17ecb6166718387b09b47853217d766c3db5da298a#npm:30.5.2"],\
+          ["jest-docblock", "npm:30.5.0"],\
+          ["jest-environment-node", "npm:30.5.2"],\
+          ["jest-regex-util", "npm:30.5.0"],\
+          ["jest-resolve", "npm:30.5.1"],\
+          ["jest-runner", "npm:30.5.2"],\
+          ["jest-util", "npm:30.5.1"],\
+          ["jest-validate", "npm:30.5.1"],\
           ["parse-json", "npm:5.2.0"],\
-          ["pretty-format", "npm:29.7.0"],\
+          ["pretty-format", "npm:30.5.1"],\
           ["slash", "npm:3.0.0"],\
           ["strip-json-comments", "npm:3.1.1"],\
           ["ts-node", null]\
         ],\
         "packagePeers": [\
+          "@types/esbuild-register",\
           "@types/node",\
           "@types/ts-node",\
+          "esbuild-register",\
           "ts-node"\
         ],\
         "linkType": "HARD"\
@@ -13380,12 +13358,12 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["jest-resolve-dependencies", [\
-      ["npm:29.7.0", {\
-        "packageLocation": "./.yarn/cache/jest-resolve-dependencies-npm-29.7.0-06ec582f1e-1e206f94a6.zip/node_modules/jest-resolve-dependencies/",\
+      ["npm:30.5.2", {\
+        "packageLocation": "./.yarn/cache/jest-resolve-dependencies-npm-30.5.2-a8f330a04c-cc6fd7cc87.zip/node_modules/jest-resolve-dependencies/",\
         "packageDependencies": [\
-          ["jest-regex-util", "npm:29.6.3"],\
-          ["jest-resolve-dependencies", "npm:29.7.0"],\
-          ["jest-snapshot", "npm:29.7.0"]\
+          ["jest-regex-util", "npm:30.5.0"],\
+          ["jest-resolve-dependencies", "npm:30.5.2"],\
+          ["jest-snapshot", "npm:30.5.2"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -13666,8 +13644,8 @@ const RAW_RUNTIME_STATE =
       ["virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0", {\
         "packageLocation": "./.yarn/__virtual__/jest-when-virtual-01948c31e6/0/cache/jest-when-npm-3.7.0-af55e1bcc2-b5b88d077e.zip/node_modules/jest-when/",\
         "packageDependencies": [\
-          ["@types/jest", "npm:29.5.14"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["@types/jest", "npm:30.0.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"]\
         ],\
         "packagePeers": [\
@@ -13858,15 +13836,6 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["json-buffer", "npm:3.0.1"],\
           ["keyv", "npm:4.5.4"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
-    ["kleur", [\
-      ["npm:3.0.3", {\
-        "packageLocation": "./.yarn/cache/kleur-npm-3.0.3-f6f53649a4-0c0ecaf00a.zip/node_modules/kleur/",\
-        "packageDependencies": [\
-          ["kleur", "npm:3.0.3"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -15831,17 +15800,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["prompts", [\
-      ["npm:2.4.2", {\
-        "packageLocation": "./.yarn/cache/prompts-npm-2.4.2-f5d25d5eea-c52536521a.zip/node_modules/prompts/",\
-        "packageDependencies": [\
-          ["kleur", "npm:3.0.3"],\
-          ["prompts", "npm:2.4.2"],\
-          ["sisteransi", "npm:1.0.5"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["pump", [\
       ["npm:3.0.2", {\
         "packageLocation": "./.yarn/cache/pump-npm-3.0.2-a8afc6734f-e0c4216874.zip/node_modules/pump/",\
@@ -16971,7 +16929,7 @@ const RAW_RUNTIME_STATE =
           ["@types/babel-jest", null],\
           ["@types/babel__core", null],\
           ["@types/esbuild", null],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/jest-util", null],\
           ["@types/jest__transform", null],\
           ["@types/jest__types", null],\
@@ -16981,7 +16939,7 @@ const RAW_RUNTIME_STATE =
           ["esbuild", null],\
           ["fast-json-stable-stringify", "npm:2.1.0"],\
           ["handlebars", "npm:4.7.10"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-util", null],\
           ["json5", "npm:2.2.3"],\
           ["lodash.memoize", "npm:4.1.2"],\
@@ -17021,7 +16979,7 @@ const RAW_RUNTIME_STATE =
           ["@types/babel-jest", null],\
           ["@types/babel__core", null],\
           ["@types/esbuild", null],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/jest-util", null],\
           ["@types/jest__transform", null],\
           ["@types/jest__types", null],\
@@ -17031,7 +16989,7 @@ const RAW_RUNTIME_STATE =
           ["esbuild", "npm:0.25.0"],\
           ["fast-json-stable-stringify", "npm:2.1.0"],\
           ["handlebars", "npm:4.7.10"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-util", null],\
           ["json5", "npm:2.2.3"],\
           ["lodash.memoize", "npm:4.1.2"],\
@@ -17071,7 +17029,7 @@ const RAW_RUNTIME_STATE =
           ["@types/babel-jest", null],\
           ["@types/babel__core", null],\
           ["@types/esbuild", null],\
-          ["@types/jest", "npm:29.5.14"],\
+          ["@types/jest", "npm:30.0.0"],\
           ["@types/jest-util", null],\
           ["@types/jest__transform", null],\
           ["@types/jest__types", null],\
@@ -17081,7 +17039,7 @@ const RAW_RUNTIME_STATE =
           ["esbuild", null],\
           ["fast-json-stable-stringify", "npm:2.1.0"],\
           ["handlebars", "npm:4.7.10"],\
-          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.7.0"],\
+          ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-util", "npm:29.7.0"],\
           ["json5", "npm:2.2.3"],\
           ["lodash.memoize", "npm:4.1.2"],\
@@ -17864,6 +17822,20 @@ const RAW_RUNTIME_STATE =
           ["string-width", "npm:4.2.3"],\
           ["y18n", "npm:5.0.8"],\
           ["yargs", "npm:17.7.2"],\
+          ["yargs-parser", "npm:21.1.1"]\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["npm:17.7.3", {\
+        "packageLocation": "./.yarn/cache/yargs-npm-17.7.3-01dd9c59ec-a3826798c0.zip/node_modules/yargs/",\
+        "packageDependencies": [\
+          ["cliui", "npm:8.0.1"],\
+          ["escalade", "npm:3.2.0"],\
+          ["get-caller-file", "npm:2.0.5"],\
+          ["require-directory", "npm:2.1.1"],\
+          ["string-width", "npm:4.2.3"],\
+          ["y18n", "npm:5.0.8"],\
+          ["yargs", "npm:17.7.3"],\
           ["yargs-parser", "npm:21.1.1"]\
         ],\
         "linkType": "HARD"\

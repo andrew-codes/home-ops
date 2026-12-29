@@ -31,7 +31,7 @@ __metadata:
     "@swc/cli": "npm:~0.3.12"
     "@swc/core": "npm:~1.5.7"
     "@swc/helpers": "npm:~0.5.11"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     "@types/shelljs": "npm:^0.8.15"
     "@typescript-eslint/parser": "npm:8.73.0"
@@ -39,7 +39,7 @@ __metadata:
     eslint-config-prettier: "npm:^10.2.0"
     istanbul: "npm:^0.4.5"
     istanbul-merge: "npm:^1.1.1"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-util: "npm:^29.7.0"
     jest-when: "npm:^3.7.0"
     jsonc-eslint-parser: "npm:^2.4.0"
@@ -2045,9 +2045,9 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2086,12 +2086,12 @@ __metadata:
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/shell-utils": "workspace:^1.0.0"
     "@jest/globals": "npm:^29.5.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     "@types/shelljs": "npm:^0.8.15"
     esbuild: "npm:^0.25.0"
     esbuild-register: "npm:^3.6.0"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
@@ -2108,10 +2108,10 @@ __metadata:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/env-utils": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     esbuild: "npm:^0.25.0"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -2125,9 +2125,9 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -2142,9 +2142,9 @@ __metadata:
     "@ha/configuration-api": "workspace:^0.0.1"
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2159,10 +2159,10 @@ __metadata:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/lodash": "npm:^4.17.15"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
@@ -2189,10 +2189,10 @@ __metadata:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/lodash": "npm:^4.17.15"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
@@ -2206,9 +2206,9 @@ __metadata:
   resolution: "@ha/configure-jest@workspace:packages/configure-jest"
   dependencies:
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-config: "npm:^29.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
@@ -2229,9 +2229,9 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -2256,9 +2256,9 @@ __metadata:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/shell-utils": "workspace:^1.0.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
@@ -2282,10 +2282,10 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     detect-node: "npm:^2.1.0"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -2305,9 +2305,9 @@ __metadata:
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@ha/terraform": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2325,10 +2325,10 @@ __metadata:
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/shell-utils": "workspace:^1.0.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     "@types/shelljs": "npm:^0.8.15"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
@@ -2349,9 +2349,9 @@ __metadata:
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@octokit/core": "npm:^4.2.4"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2368,9 +2368,9 @@ __metadata:
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/shell-utils": "workspace:^1.0.0"
     "@octokit/core": "npm:^4.2.4"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     libsodium-wrappers: "npm:^0.7.15"
     lodash: "npm:^4.18.1"
@@ -2397,9 +2397,9 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
@@ -2415,9 +2415,9 @@ __metadata:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
@@ -2432,9 +2432,9 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -2450,9 +2450,9 @@ __metadata:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
@@ -2470,10 +2470,10 @@ __metadata:
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/shell-utils": "workspace:^1.0.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     "@types/shelljs": "npm:^0.8.15"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
@@ -2488,9 +2488,9 @@ __metadata:
   resolution: "@ha/license-db-backup@workspace:apps/license-db-backup"
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2503,9 +2503,9 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -2525,11 +2525,11 @@ __metadata:
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     esbuild: "npm:^0.25.0"
     esbuild-register: "npm:^3.6.0"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2545,9 +2545,9 @@ __metadata:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@octokit/core": "npm:^4.2.4"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -2561,10 +2561,10 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     async-mqtt: "npm:^2.6.3"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -2587,11 +2587,11 @@ __metadata:
     "@redux-saga/core": "npm:^1.3.0"
     "@redux-saga/is": "npm:^1.1.3"
     "@redux-saga/symbols": "npm:^1.2.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     async-mqtt: "npm:^2.6.3"
     debug: "npm:^4.4.0"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     redux: "npm:^4.2.1"
@@ -2614,11 +2614,11 @@ __metadata:
     "@ha/logger": "workspace:^0.0.1"
     "@ha/shell-utils": "workspace:^1.0.0"
     "@nx/devkit": "npm:^24.1.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     esbuild: "npm:^0.25.0"
     esbuild-register: "npm:^3.6.0"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
@@ -2640,9 +2640,9 @@ __metadata:
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@ha/terraform": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:22.19.21"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2660,9 +2660,9 @@ __metadata:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2699,9 +2699,9 @@ __metadata:
     "@ha/shell-utils": "workspace:^1.0.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@ha/terraform": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
@@ -2724,9 +2724,9 @@ __metadata:
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@ha/unifi-client": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2758,9 +2758,9 @@ __metadata:
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@ha/terraform": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2783,10 +2783,10 @@ __metadata:
     "@ha/shell-utils": "workspace:^1.0.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@ha/terraform": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     "@types/shelljs": "npm:^0.8.15"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
@@ -2808,9 +2808,9 @@ __metadata:
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@ha/terraform": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2828,9 +2828,9 @@ __metadata:
     "@ha/kubectl": "workspace:^1.0.0"
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2843,9 +2843,9 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -2861,9 +2861,9 @@ __metadata:
     "@ha/secret-utils": "workspace:^0.0.1"
     "@nx/devkit": "npm:24.1.1"
     "@nx/jest": "npm:^24.1.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     jsonc-eslint-parser: "npm:^2.4.0"
     lodash: "npm:^4.18.1"
@@ -2883,9 +2883,9 @@ __metadata:
     "@ha/env-utils": "workspace:^0.0.1"
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -2899,9 +2899,9 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -2914,9 +2914,9 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
@@ -2940,9 +2940,9 @@ __metadata:
     "@ha/shell-utils": "workspace:^1.0.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@ha/terraform": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
     ts-jest: "npm:^29.4.15"
@@ -2960,10 +2960,10 @@ __metadata:
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/shell-utils": "workspace:^1.0.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     "@types/shelljs": "npm:^0.8.15"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
     ts-jest: "npm:^29.4.15"
@@ -2998,9 +2998,9 @@ __metadata:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/logger": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -3014,9 +3014,9 @@ __metadata:
   dependencies:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
@@ -3033,9 +3033,9 @@ __metadata:
     "@ha/configure-jest": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/unifi-client": "workspace:^0.1.0"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -3075,9 +3075,9 @@ __metadata:
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
     "@ha/terraform": "workspace:^0.0.1"
-    "@types/jest": "npm:^29.5.14"
+    "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
-    jest: "npm:^29.7.0"
+    jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -3211,44 +3211,44 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jest/core@npm:^29.7.0":
-  version: 29.7.0
-  resolution: "@jest/core@npm:29.7.0"
+"@jest/core@npm:30.5.2":
+  version: 30.5.2
+  resolution: "@jest/core@npm:30.5.2"
   dependencies:
-    "@jest/console": "npm:^29.7.0"
-    "@jest/reporters": "npm:^29.7.0"
-    "@jest/test-result": "npm:^29.7.0"
-    "@jest/transform": "npm:^29.7.0"
-    "@jest/types": "npm:^29.6.3"
+    "@jest/console": "npm:30.5.2"
+    "@jest/pattern": "npm:30.5.0"
+    "@jest/reporters": "npm:30.5.2"
+    "@jest/test-result": "npm:30.5.2"
+    "@jest/transform": "npm:30.5.2"
+    "@jest/types": "npm:30.5.1"
     "@types/node": "npm:*"
-    ansi-escapes: "npm:^4.2.1"
-    chalk: "npm:^4.0.0"
-    ci-info: "npm:^3.2.0"
-    exit: "npm:^0.1.2"
-    graceful-fs: "npm:^4.2.9"
-    jest-changed-files: "npm:^29.7.0"
-    jest-config: "npm:^29.7.0"
-    jest-haste-map: "npm:^29.7.0"
-    jest-message-util: "npm:^29.7.0"
-    jest-regex-util: "npm:^29.6.3"
-    jest-resolve: "npm:^29.7.0"
-    jest-resolve-dependencies: "npm:^29.7.0"
-    jest-runner: "npm:^29.7.0"
-    jest-runtime: "npm:^29.7.0"
-    jest-snapshot: "npm:^29.7.0"
-    jest-util: "npm:^29.7.0"
-    jest-validate: "npm:^29.7.0"
-    jest-watcher: "npm:^29.7.0"
-    micromatch: "npm:^4.0.4"
-    pretty-format: "npm:^29.7.0"
+    ansi-escapes: "npm:^4.3.2"
+    chalk: "npm:^4.1.2"
+    ci-info: "npm:^4.2.0"
+    exit-x: "npm:^0.2.2"
+    fast-json-stable-stringify: "npm:^2.1.0"
+    graceful-fs: "npm:^4.2.11"
+    jest-changed-files: "npm:30.5.1"
+    jest-config: "npm:30.5.2"
+    jest-haste-map: "npm:30.5.1"
+    jest-message-util: "npm:30.5.1"
+    jest-regex-util: "npm:30.5.0"
+    jest-resolve: "npm:30.5.1"
+    jest-resolve-dependencies: "npm:30.5.2"
+    jest-runner: "npm:30.5.2"
+    jest-runtime: "npm:30.5.2"
+    jest-snapshot: "npm:30.5.2"
+    jest-util: "npm:30.5.1"
+    jest-validate: "npm:30.5.1"
+    jest-watcher: "npm:30.5.2"
+    pretty-format: "npm:30.5.1"
     slash: "npm:^3.0.0"
-    strip-ansi: "npm:^6.0.0"
   peerDependencies:
     node-notifier: ^8.0.1 || ^9.0.0 || ^10.0.0
   peerDependenciesMeta:
     node-notifier:
       optional: true
-  checksum: 10/ab6ac2e562d083faac7d8152ec1cc4eccc80f62e9579b69ed40aedf7211a6b2d57024a6cd53c4e35fd051c39a236e86257d1d99ebdb122291969a0a04563b51e
+  checksum: 10/2a7b17651410feae891ca7aa54b017de45dcaf52d02b93dc68b77c2cc56f97b9a2eedd878d5ed1d1ef6aebcdc9f13d272ec19705077ab531a9a17a8fbe353dfa
   languageName: node
   linkType: hard
 
@@ -3411,40 +3411,39 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jest/reporters@npm:^29.7.0":
-  version: 29.7.0
-  resolution: "@jest/reporters@npm:29.7.0"
+"@jest/reporters@npm:30.5.2":
+  version: 30.5.2
+  resolution: "@jest/reporters@npm:30.5.2"
   dependencies:
     "@bcoe/v8-coverage": "npm:^0.2.3"
-    "@jest/console": "npm:^29.7.0"
-    "@jest/test-result": "npm:^29.7.0"
-    "@jest/transform": "npm:^29.7.0"
-    "@jest/types": "npm:^29.6.3"
-    "@jridgewell/trace-mapping": "npm:^0.3.18"
+    "@jest/console": "npm:30.5.2"
+    "@jest/test-result": "npm:30.5.2"
+    "@jest/transform": "npm:30.5.2"
+    "@jest/types": "npm:30.5.1"
+    "@jridgewell/trace-mapping": "npm:^0.3.31"
     "@types/node": "npm:*"
-    chalk: "npm:^4.0.0"
-    collect-v8-coverage: "npm:^1.0.0"
-    exit: "npm:^0.1.2"
-    glob: "npm:^7.1.3"
-    graceful-fs: "npm:^4.2.9"
+    chalk: "npm:^4.1.2"
+    collect-v8-coverage: "npm:^1.0.2"
+    exit-x: "npm:^0.2.2"
+    glob: "npm:^13.0.6"
+    graceful-fs: "npm:^4.2.11"
     istanbul-lib-coverage: "npm:^3.0.0"
     istanbul-lib-instrument: "npm:^6.0.0"
     istanbul-lib-report: "npm:^3.0.0"
-    istanbul-lib-source-maps: "npm:^4.0.0"
+    istanbul-lib-source-maps: "npm:^5.0.0"
     istanbul-reports: "npm:^3.1.3"
-    jest-message-util: "npm:^29.7.0"
-    jest-util: "npm:^29.7.0"
-    jest-worker: "npm:^29.7.0"
+    jest-message-util: "npm:30.5.1"
+    jest-util: "npm:30.5.1"
+    jest-worker: "npm:30.5.1"
     slash: "npm:^3.0.0"
-    string-length: "npm:^4.0.1"
-    strip-ansi: "npm:^6.0.0"
+    string-length: "npm:^4.0.2"
     v8-to-istanbul: "npm:^9.0.1"
   peerDependencies:
     node-notifier: ^8.0.1 || ^9.0.0 || ^10.0.0
   peerDependenciesMeta:
     node-notifier:
       optional: true
-  checksum: 10/a17d1644b26dea14445cedd45567f4ba7834f980be2ef74447204e14238f121b50d8b858fde648083d2cd8f305f81ba434ba49e37a5f4237a6f2a61180cc73dc
+  checksum: 10/b5221fb70ae0a379fb8a4dcc593d38004655a5d5e6d20fccac5d717b143503af07c39a4f5007878270cde44373046b9857755151fa03efeb0d6859d3ad3dab81
   languageName: node
   linkType: hard
 
@@ -3667,7 +3666,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jridgewell/trace-mapping@npm:^0.3.12, @jridgewell/trace-mapping@npm:^0.3.18, @jridgewell/trace-mapping@npm:^0.3.24, @jridgewell/trace-mapping@npm:^0.3.28, @jridgewell/trace-mapping@npm:^0.3.31":
+"@jridgewell/trace-mapping@npm:^0.3.12, @jridgewell/trace-mapping@npm:^0.3.18, @jridgewell/trace-mapping@npm:^0.3.23, @jridgewell/trace-mapping@npm:^0.3.24, @jridgewell/trace-mapping@npm:^0.3.28, @jridgewell/trace-mapping@npm:^0.3.31":
   version: 0.3.31
   resolution: "@jridgewell/trace-mapping@npm:0.3.31"
   dependencies:
@@ -5589,13 +5588,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/jest@npm:^29.5.14":
-  version: 29.5.14
-  resolution: "@types/jest@npm:29.5.14"
+"@types/jest@npm:^30.0.0":
+  version: 30.0.0
+  resolution: "@types/jest@npm:30.0.0"
   dependencies:
-    expect: "npm:^29.0.0"
-    pretty-format: "npm:^29.0.0"
-  checksum: 10/59ec7a9c4688aae8ee529316c43853468b6034f453d08a2e1064b281af9c81234cec986be796288f1bbb29efe943bc950e70c8fa8faae1e460d50e3cf9760f9b
+    expect: "npm:^30.0.0"
+    pretty-format: "npm:^30.0.0"
+  checksum: 10/cdeaa924c68b5233d9ff92861a89e7042df2b0f197633729bcf3a31e65bd4e9426e751c5665b5ac2de0b222b33f100a5502da22aefce3d2c62931c715e88f209
   languageName: node
   linkType: hard
 
@@ -7246,23 +7245,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"create-jest@npm:^29.7.0":
-  version: 29.7.0
-  resolution: "create-jest@npm:29.7.0"
-  dependencies:
-    "@jest/types": "npm:^29.6.3"
-    chalk: "npm:^4.0.0"
-    exit: "npm:^0.1.2"
-    graceful-fs: "npm:^4.2.9"
-    jest-config: "npm:^29.7.0"
-    jest-util: "npm:^29.7.0"
-    prompts: "npm:^2.0.1"
-  bin:
-    create-jest: bin/create-jest.js
-  checksum: 10/847b4764451672b4174be4d5c6d7d63442ec3aa5f3de52af924e4d996d87d7801c18e125504f25232fc75840f6625b3ac85860fac6ce799b5efae7bdcaf4a2b7
-  languageName: node
-  linkType: hard
-
 "create-langgraph@npm:1.1.5":
   version: 1.1.5
   resolution: "create-langgraph@npm:1.1.5"
@@ -8069,7 +8051,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"execa@npm:^5.0.0":
+"execa@npm:^5.0.0, execa@npm:^5.1.1":
   version: 5.1.1
   resolution: "execa@npm:5.1.1"
   dependencies:
@@ -8129,14 +8111,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"exit@npm:^0.1.2":
-  version: 0.1.2
-  resolution: "exit@npm:0.1.2"
-  checksum: 10/387555050c5b3c10e7a9e8df5f43194e95d7737c74532c409910e585d5554eaff34960c166643f5e23d042196529daad059c292dcf1fb61b8ca878d3677f4b87
-  languageName: node
-  linkType: hard
-
-"expect@npm:30.5.2":
+"expect@npm:30.5.2, expect@npm:^30.0.0":
   version: 30.5.2
   resolution: "expect@npm:30.5.2"
   dependencies:
@@ -8150,7 +8125,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"expect@npm:^29.0.0, expect@npm:^29.7.0":
+"expect@npm:^29.7.0":
   version: 29.7.0
   resolution: "expect@npm:29.7.0"
   dependencies:
@@ -8917,7 +8892,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"import-local@npm:^3.0.2":
+"import-local@npm:^3.2.0":
   version: 3.2.0
   resolution: "import-local@npm:3.2.0"
   dependencies:
@@ -9207,14 +9182,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"istanbul-lib-source-maps@npm:^4.0.0":
-  version: 4.0.1
-  resolution: "istanbul-lib-source-maps@npm:4.0.1"
+"istanbul-lib-source-maps@npm:^5.0.0":
+  version: 5.0.6
+  resolution: "istanbul-lib-source-maps@npm:5.0.6"
   dependencies:
+    "@jridgewell/trace-mapping": "npm:^0.3.23"
     debug: "npm:^4.1.1"
     istanbul-lib-coverage: "npm:^3.0.0"
-    source-map: "npm:^0.6.1"
-  checksum: 10/5526983462799aced011d776af166e350191b816821ea7bcf71cab3e5272657b062c47dc30697a22a43656e3ced78893a42de677f9ccf276a28c913190953b82
+  checksum: 10/569dd0a392ee3464b1fe1accbaef5cc26de3479eacb5b91d8c67ebb7b425d39fd02247d85649c3a0e9c29b600809fa60b5af5a281a75a89c01f385b1e24823a2
   languageName: node
   linkType: hard
 
@@ -9267,14 +9242,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"jest-changed-files@npm:^29.7.0":
-  version: 29.7.0
-  resolution: "jest-changed-files@npm:29.7.0"
+"jest-changed-files@npm:30.5.1":
+  version: 30.5.1
+  resolution: "jest-changed-files@npm:30.5.1"
   dependencies:
-    execa: "npm:^5.0.0"
-    jest-util: "npm:^29.7.0"
+    execa: "npm:^5.1.1"
+    jest-util: "npm:30.5.1"
     p-limit: "npm:^3.1.0"
-  checksum: 10/3d93742e56b1a73a145d55b66e96711fbf87ef89b96c2fab7cfdfba8ec06612591a982111ca2b712bb853dbc16831ec8b43585a2a96b83862d6767de59cbf83d
+  checksum: 10/e39d03d698b8f062c50b1efa06c46ad274202ed8b3a01fa84c712ee70b1698301cb047176e6b5e9c38e07a15237b9af91874c8e30fcd0107c64bd35b7d4738a5
   languageName: node
   linkType: hard
 
@@ -9334,21 +9309,20 @@ __metadata:
   languageName: node
   linkType: hard
 
-"jest-cli@npm:^29.7.0":
-  version: 29.7.0
-  resolution: "jest-cli@npm:29.7.0"
+"jest-cli@npm:30.5.2":
+  version: 30.5.2
+  resolution: "jest-cli@npm:30.5.2"
   dependencies:
-    "@jest/core": "npm:^29.7.0"
-    "@jest/test-result": "npm:^29.7.0"
-    "@jest/types": "npm:^29.6.3"
-    chalk: "npm:^4.0.0"
-    create-jest: "npm:^29.7.0"
-    exit: "npm:^0.1.2"
-    import-local: "npm:^3.0.2"
-    jest-config: "npm:^29.7.0"
-    jest-util: "npm:^29.7.0"
-    jest-validate: "npm:^29.7.0"
-    yargs: "npm:^17.3.1"
+    "@jest/core": "npm:30.5.2"
+    "@jest/test-result": "npm:30.5.2"
+    "@jest/types": "npm:30.5.1"
+    chalk: "npm:^4.1.2"
+    exit-x: "npm:^0.2.2"
+    import-local: "npm:^3.2.0"
+    jest-config: "npm:30.5.2"
+    jest-util: "npm:30.5.1"
+    jest-validate: "npm:30.5.1"
+    yargs: "npm:^17.7.2"
   peerDependencies:
     node-notifier: ^8.0.1 || ^9.0.0 || ^10.0.0
   peerDependenciesMeta:
@@ -9356,49 +9330,11 @@ __metadata:
       optional: true
   bin:
     jest: bin/jest.js
-  checksum: 10/6cc62b34d002c034203065a31e5e9a19e7c76d9e8ef447a6f70f759c0714cb212c6245f75e270ba458620f9c7b26063cd8cf6cd1f7e3afd659a7cc08add17307
+  checksum: 10/0ad4941a840534caf0be7c13a1900270463b91c69de0ad25fa62e0f5a6b00dc76481bbcf7432d9219d37eff84a706f7dd86919f00d0e3cc3cfef7a086ba14972
   languageName: node
   linkType: hard
 
-"jest-config@npm:^29.7.0":
-  version: 29.7.0
-  resolution: "jest-config@npm:29.7.0"
-  dependencies:
-    "@babel/core": "npm:^7.11.6"
-    "@jest/test-sequencer": "npm:^29.7.0"
-    "@jest/types": "npm:^29.6.3"
-    babel-jest: "npm:^29.7.0"
-    chalk: "npm:^4.0.0"
-    ci-info: "npm:^3.2.0"
-    deepmerge: "npm:^4.2.2"
-    glob: "npm:^7.1.3"
-    graceful-fs: "npm:^4.2.9"
-    jest-circus: "npm:^29.7.0"
-    jest-environment-node: "npm:^29.7.0"
-    jest-get-type: "npm:^29.6.3"
-    jest-regex-util: "npm:^29.6.3"
-    jest-resolve: "npm:^29.7.0"
-    jest-runner: "npm:^29.7.0"
-    jest-util: "npm:^29.7.0"
-    jest-validate: "npm:^29.7.0"
-    micromatch: "npm:^4.0.4"
-    parse-json: "npm:^5.2.0"
-    pretty-format: "npm:^29.7.0"
-    slash: "npm:^3.0.0"
-    strip-json-comments: "npm:^3.1.1"
-  peerDependencies:
-    "@types/node": "*"
-    ts-node: ">=9.0.0"
-  peerDependenciesMeta:
-    "@types/node":
-      optional: true
-    ts-node:
-      optional: true
-  checksum: 10/6bdf570e9592e7d7dd5124fc0e21f5fe92bd15033513632431b211797e3ab57eaa312f83cc6481b3094b72324e369e876f163579d60016677c117ec4853cf02b
-  languageName: node
-  linkType: hard
-
-"jest-config@npm:^30.0.2":
+"jest-config@npm:30.5.2, jest-config@npm:^30.0.2":
   version: 30.5.2
   resolution: "jest-config@npm:30.5.2"
   dependencies:
@@ -9437,6 +9373,44 @@ __metadata:
     ts-node:
       optional: true
   checksum: 10/3d8f20e6c8d42be7e5ba6df720f34039c8c0d0687b5a96f01c59a618075d295f1da0f36a22c49cf080db1b26c12c8d4618dcb9a51fe7df03692fc6232bc1a22c
+  languageName: node
+  linkType: hard
+
+"jest-config@npm:^29.7.0":
+  version: 29.7.0
+  resolution: "jest-config@npm:29.7.0"
+  dependencies:
+    "@babel/core": "npm:^7.11.6"
+    "@jest/test-sequencer": "npm:^29.7.0"
+    "@jest/types": "npm:^29.6.3"
+    babel-jest: "npm:^29.7.0"
+    chalk: "npm:^4.0.0"
+    ci-info: "npm:^3.2.0"
+    deepmerge: "npm:^4.2.2"
+    glob: "npm:^7.1.3"
+    graceful-fs: "npm:^4.2.9"
+    jest-circus: "npm:^29.7.0"
+    jest-environment-node: "npm:^29.7.0"
+    jest-get-type: "npm:^29.6.3"
+    jest-regex-util: "npm:^29.6.3"
+    jest-resolve: "npm:^29.7.0"
+    jest-runner: "npm:^29.7.0"
+    jest-util: "npm:^29.7.0"
+    jest-validate: "npm:^29.7.0"
+    micromatch: "npm:^4.0.4"
+    parse-json: "npm:^5.2.0"
+    pretty-format: "npm:^29.7.0"
+    slash: "npm:^3.0.0"
+    strip-json-comments: "npm:^3.1.1"
+  peerDependencies:
+    "@types/node": "*"
+    ts-node: ">=9.0.0"
+  peerDependenciesMeta:
+    "@types/node":
+      optional: true
+    ts-node:
+      optional: true
+  checksum: 10/6bdf570e9592e7d7dd5124fc0e21f5fe92bd15033513632431b211797e3ab57eaa312f83cc6481b3094b72324e369e876f163579d60016677c117ec4853cf02b
   languageName: node
   linkType: hard
 
@@ -9715,13 +9689,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"jest-resolve-dependencies@npm:^29.7.0":
-  version: 29.7.0
-  resolution: "jest-resolve-dependencies@npm:29.7.0"
+"jest-resolve-dependencies@npm:30.5.2":
+  version: 30.5.2
+  resolution: "jest-resolve-dependencies@npm:30.5.2"
   dependencies:
-    jest-regex-util: "npm:^29.6.3"
-    jest-snapshot: "npm:^29.7.0"
-  checksum: 10/1e206f94a660d81e977bcfb1baae6450cb4a81c92e06fad376cc5ea16b8e8c6ea78c383f39e95591a9eb7f925b6a1021086c38941aa7c1b8a6a813c2f6e93675
+    jest-regex-util: "npm:30.5.0"
+    jest-snapshot: "npm:30.5.2"
+  checksum: 10/cc6fd7cc877bbcc38c4b3fa7ca0eaa07cc6d9356096cd1e9c23a5f2ec1b9b3ad6cdca9833c5f9316162d862fc30140d9ff9e8ffe594f76685bae1d1f105347f1
   languageName: node
   linkType: hard
 
@@ -10056,14 +10030,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"jest@npm:^29.7.0":
-  version: 29.7.0
-  resolution: "jest@npm:29.7.0"
+"jest@npm:^30.5.2":
+  version: 30.5.2
+  resolution: "jest@npm:30.5.2"
   dependencies:
-    "@jest/core": "npm:^29.7.0"
-    "@jest/types": "npm:^29.6.3"
-    import-local: "npm:^3.0.2"
-    jest-cli: "npm:^29.7.0"
+    "@jest/core": "npm:30.5.2"
+    "@jest/types": "npm:30.5.1"
+    import-local: "npm:^3.2.0"
+    jest-cli: "npm:30.5.2"
   peerDependencies:
     node-notifier: ^8.0.1 || ^9.0.0 || ^10.0.0
   peerDependenciesMeta:
@@ -10071,7 +10045,7 @@ __metadata:
       optional: true
   bin:
     jest: bin/jest.js
-  checksum: 10/97023d78446098c586faaa467fbf2c6b07ff06e2c85a19e3926adb5b0effe9ac60c4913ae03e2719f9c01ae8ffd8d92f6b262cedb9555ceeb5d19263d8c6362a
+  checksum: 10/687b2f290e25093c061878a1ca861ea8b6552dd3542c01b04764f84294bfd8697f716abe106a0f8ea3a6fb85c567f569e567e1cd1ca4d0a0f1e54b3291ce67c2
   languageName: node
   linkType: hard
 
@@ -10220,13 +10194,6 @@ __metadata:
   dependencies:
     json-buffer: "npm:3.0.1"
   checksum: 10/167eb6ef64cc84b6fa0780ee50c9de456b422a1e18802209234f7c2cf7eae648c7741f32e50d7e24ccb22b24c13154070b01563d642755b156c357431a191e75
-  languageName: node
-  linkType: hard
-
-"kleur@npm:^3.0.3":
-  version: 3.0.3
-  resolution: "kleur@npm:3.0.3"
-  checksum: 10/0c0ecaf00a5c6173d25059c7db2113850b5457016dfa1d0e3ef26da4704fbb186b4938d7611246d86f0ddf1bccf26828daa5877b1f232a65e7373d0122a83e7f
   languageName: node
   linkType: hard
 
@@ -11744,7 +11711,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"pretty-format@npm:30.5.1":
+"pretty-format@npm:30.5.1, pretty-format@npm:^30.0.0":
   version: 30.5.1
   resolution: "pretty-format@npm:30.5.1"
   dependencies:
@@ -11756,7 +11723,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"pretty-format@npm:^29.0.0, pretty-format@npm:^29.7.0":
+"pretty-format@npm:^29.7.0":
   version: 29.7.0
   resolution: "pretty-format@npm:29.7.0"
   dependencies:
@@ -11787,16 +11754,6 @@ __metadata:
   version: 2.0.1
   resolution: "process-nextick-args@npm:2.0.1"
   checksum: 10/1d38588e520dab7cea67cbbe2efdd86a10cc7a074c09657635e34f035277b59fbb57d09d8638346bf7090f8e8ebc070c96fa5fd183b777fff4f5edff5e9466cf
-  languageName: node
-  linkType: hard
-
-"prompts@npm:^2.0.1":
-  version: 2.4.2
-  resolution: "prompts@npm:2.4.2"
-  dependencies:
-    kleur: "npm:^3.0.3"
-    sisteransi: "npm:^1.0.5"
-  checksum: 10/c52536521a4d21eff4f2f2aa4572446cad227464066365a7167e52ccf8d9839c099f9afec1aba0eed3d5a2514b3e79e0b3e7a1dc326b9acde6b75d27ed74b1a9
   languageName: node
   linkType: hard
 
@@ -13535,7 +13492,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"yargs@npm:17.7.2, yargs@npm:^17.3.1":
+"yargs@npm:17.7.2":
   version: 17.7.2
   resolution: "yargs@npm:17.7.2"
   dependencies:
@@ -13547,6 +13504,21 @@ __metadata:
     y18n: "npm:^5.0.5"
     yargs-parser: "npm:^21.1.1"
   checksum: 10/abb3e37678d6e38ea85485ed86ebe0d1e3464c640d7d9069805ea0da12f69d5a32df8e5625e370f9c96dd1c2dc088ab2d0a4dd32af18222ef3c4224a19471576
+  languageName: node
+  linkType: hard
+
+"yargs@npm:^17.7.2":
+  version: 17.7.3
+  resolution: "yargs@npm:17.7.3"
+  dependencies:
+    cliui: "npm:^8.0.1"
+    escalade: "npm:^3.1.1"
+    get-caller-file: "npm:^2.0.5"
+    require-directory: "npm:^2.1.1"
+    string-width: "npm:^4.2.3"
+    y18n: "npm:^5.0.5"
+    yargs-parser: "npm:^21.1.1"
+  checksum: 10/a3826798c03b159e139d0580a3b2733953889a9a1bac8e4e1ca7a1a249b55315b213c323a6a1dbdb305f6e59496a9eaa810742c87e34abcf1a0584d8f59212a1
   languageName: node
   linkType: hard
 
