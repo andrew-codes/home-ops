@@ -157,7 +157,7 @@ The `provider` payload shape (`{"type": "B2", "account": ..., "key": ...}`) is t
 
 The bucket `smith-simms-family-truenas` holds every cloud sync task's folder. The cloud sync copies files, not ZFS snapshots: the bucket stores each file's versions, and its lifecycle rule decides how long old versions stay. Read on 28 December 2026 with a read-only key limited to the bucket, the one rule was `daysFromHidingToDeleting: 30`, `daysFromUploadingToHiding: null`, `fileNamePrefix: ""`. The rule has no prefix and no hide value, so it applies to every file.
 
-The planned rule is `daysFromHidingToDeleting: 3`, with `daysFromUploadingToHiding` left unset. Never set a days-from-uploading-to-hiding value: it would hide current files. The clock starts when a version is hidden, not when it was uploaded. A version is hidden when a newer upload replaces it, or when its source file is deleted, and it is deleted three days after that. So each file keeps its current version plus the versions hidden in the last 3 days.
+The planned rule is `daysFromHidingToDeleting: 3`, with `daysFromUploadingToHiding` left unset. Never set a days-from-uploading-to-hiding value: it would hide current files. The clock starts when a version is hidden, not when it was uploaded. A version is hidden when a newer upload replaces it, or when its source file is deleted. It becomes eligible for deletion three days after that, and Backblaze deletes eligible versions on its next daily run, not at the exact three-day mark. So a version can stay listed a little longer than three days, and each file keeps its current version plus the versions hidden in roughly the last 3 days.
 
 "Four nightly backups" is an approximation, not a guarantee. A file that changes every night and whose nightly upload succeeds ends up with its current version and three replaced ones, so four copies. A file that does not change keeps only its current version. A failed sync can upload some files and not others, so counts differ from file to file. Three failed nights in a row can leave only the newest copy of a file.
 
@@ -168,7 +168,7 @@ rclone --b2-version-at "2026-12-25T10:00:00Z" copy \
   "b2:smith-simms-family-truenas/tm-mba-13/<path-in-folder>" ./restore/
 ```
 
-The remote `b2` is an rclone B2 remote set up with a read-only key limited to this bucket; the key never goes on the command line. A version hidden more than 3 days ago under the planned rule is gone and cannot be restored.
+The remote `b2` is an rclone B2 remote set up with a read-only key limited to this bucket; the key never goes on the command line. A version past its limit is deleted on Backblaze's next daily run. Until that run it can still be listed and restored, so check for an older version before you give up on it.
 
 Folders in the bucket, as read on 28 December: `tm-mba-13`, `tm-mbp-14`, `gaming-pc`, `tank-replicas` and `backup-home-assistant`. The vars file leaves the folders of the last three tasks unset until they are confirmed against the live tasks.
 
