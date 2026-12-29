@@ -174,6 +174,42 @@ The remote `b2` is an rclone B2 remote set up with a read-only key limited to th
 
 Folders in the bucket, as read on 28 December: `tm-mba-13`, `tm-mbp-14`, `gaming-pc`, `tank-replicas` and `backup-home-assistant`. The vars file leaves the folders of the last three tasks unset until they are confirmed against the live tasks.
 
+### The sync key
+
+The NAS syncs with a Backblaze application key that cannot delete a stored version:
+
+| Setting          | Value                                                 |
+| ---------------- | ----------------------------------------------------- |
+| Name             | `smith-simms-family-truenas-sync`                     |
+| Bucket           | `smith-simms-family-truenas` only                     |
+| Rights           | `listBuckets`, `listFiles`, `readFiles`, `writeFiles` |
+| File name prefix | none                                                  |
+| Expiry           | none                                                  |
+
+A sync lists, uploads and hides. Hiding a removed file needs only `writeFiles`, and `readFiles` lets rclone copy a file in place when only its modification time changed. TrueNAS 27.0 does not tell rclone to delete for good on B2, so a sync needs no `deleteFiles`. The bucket's lifecycle rule removes hidden files.
+
+What this key can still do: `writeFiles` lets it hide or upload over any file in the bucket, including files another backup method keeps there. The hidden version stays only as long as the lifecycle rule keeps it. A backup that must be out of this key's reach needs a bucket of its own.
+
+Backblaze's website cannot make a key with these rights, so [`scripts/b2-key.ts`](scripts/b2-key.ts) makes it through the API. The captain runs it in Terminal on the MacBook Pro, never an agent session. It needs `rclone`, `op` signed in to the 1Password app and, to create the key, a key that may `writeKeys`, `deleteKeys`, `deleteFiles`, `listBuckets` and `listFiles` (the master application key is one), named by its two 1Password references:
+
+```bash
+env -u OP_SERVICE_ACCOUNT_TOKEN OP_VAULT=<vault-name> \
+  B2_ADMIN_KEY_ID_REF='op://<vault>/<item>/<field>' B2_ADMIN_KEY_REF='op://<vault>/<item>/<field>' \
+  nix shell nixpkgs#rclone -c yarn nx run truenas:b2-key-switch
+```
+
+In order, it:
+
+1. sends a signing request with `andrew-mbp/public-key`, so 1Password shows its prompt, and reads the key ID on the NAS;
+2. creates the key;
+3. proves it with rclone in a throwaway `_key-trial-*` folder: two syncs that change, remove and re-date files, the removed file hidden with its version kept, and a refused attempt to delete a version. It removes the folder's files with the admin key;
+4. saves the key to `truenas/b2-key-id` and `truenas/b2-key`;
+5. applies only the cloud credential ([`src/deploy/b2-credential.yml`](src/deploy/b2-credential.yml)) and checks the NAS holds the new key ID.
+
+A failure before step 4 deletes the new key and leaves the NAS as it was. A run that finds the key already in 1Password needs no admin key: it applies it. The command revokes no old key.
+
+**Which key each place uses.** The reviewed job `truenas:b2-key-ids` ([`home-ops-b2-key-ids.py`](../../scripts/bin/home-ops-b2-key-ids.py)) prints the last four characters of the key ID of every B2 credential on the NAS, of the backup server's S3 endpoints and of `truenas/b2-key-id`, `velero/key-id` and `terraform-state/key-id`, and which credential each NAS task uses. No key leaves the NAS or the backup server. Run it before revoking a key, and revoke only a key whose ending appears nowhere.
+
 ### TODO: values to confirm before the first deploy
 
 The author had no SSH access to the NAS. The task names, paths and daily start times came from the `truenas_task_*` health metrics, and the bucket (`smith-simms-family-truenas`) and the folder of the mba-13 task (`tm-mba-13`) from the failed task's error. Check the rest with one read-only call, then correct the vars file:
@@ -196,7 +232,7 @@ The captain runs the whole play with `OP_VAULT=<vault-name> yarn nx run truenas:
 
 ### Checking the backups without the NAS key
 
-The NAS's key stays with the NAS. To read the bucket, a second key is made on Backblaze's website, under Application Keys: access to `smith-simms-family-truenas` only, type of access `Read Only`, no file name prefix, duration `1209600` seconds (14 days). Its ID and the key itself are kept in Infinitary Secrets as `truenas-b2-read-key-id` and `truenas-b2-read-application-key`. The website shows the key once. After the 14 days, make a new one and replace both secrets.
+[The sync key](#the-sync-key) stays with the NAS. To read the bucket, a second key is made on Backblaze's website, under Application Keys: access to `smith-simms-family-truenas` only, type of access `Read Only`, no file name prefix, duration `1209600` seconds (14 days). Its ID and the key itself are kept in Infinitary Secrets as `truenas-b2-read-key-id` and `truenas-b2-read-application-key`. The website shows the key once. After the 14 days, make a new one and replace both secrets.
 
 The reviewed job `truenas:b2-read` ([`home-ops-b2-read.py`](../../scripts/bin/home-ops-b2-read.py)) reads the bucket with it ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)). A run maps the two secrets to `HOME_OPS_KEPT_B2_KEY_ID` and `HOME_OPS_KEPT_B2_KEY`, beside the service account token. It needs `listBuckets`, `listFiles` and `readFiles` (`listBuckets` also returns the lifecycle rules). It refuses a key with a right that a `Read Only` key on one bucket does not have, such as `listAllBucketNames`, and a key that does not end within 14 days. `--input` is one of:
 

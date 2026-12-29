@@ -26,7 +26,7 @@
 truenas_cloudsync_credential_name: Backblaze B2
 
 # The Backblaze B2 application key id and key, from the environment so they are
-# never on a command line. scripts/deploy.ts sets them from 1Password. Empty
+# never on a command line. scripts/deploy.ts and scripts/b2-key.ts set them. Empty
 # means that 1Password has no key, or none that a cloud sync can use, and
 # tasks/credentials.yml is skipped.
 truenas_b2_key_id: "{{ lookup('env', 'TRUENAS_B2_KEY_ID') }}"
