@@ -19,14 +19,16 @@
 
 # Name of the TrueNAS cloud credential (Credentials, Backup Credentials) that
 # the tasks use. It is looked up by name and only its id is read by the tasks.
-# When 1Password holds the Backblaze application key (truenas/b2-key-id and
-# truenas/b2-key), tasks/credentials.yml creates or updates this credential from
-# it; otherwise the credential must already exist, or the play fails.
+# When 1Password holds a Backblaze application key that a cloud sync can use
+# (truenas/b2-key-id and truenas/b2-key), tasks/credentials.yml creates or updates
+# this credential from it; otherwise the credential must already exist, or the
+# play fails.
 truenas_cloudsync_credential_name: Backblaze B2
 
 # The Backblaze B2 application key id and key, from the environment so they are
 # never on a command line. scripts/deploy.ts sets them from 1Password. Empty
-# means 1Password has no key and tasks/credentials.yml is skipped.
+# means that 1Password has no key, or none that a cloud sync can use, and
+# tasks/credentials.yml is skipped.
 truenas_b2_key_id: "{{ lookup('env', 'TRUENAS_B2_KEY_ID') }}"
 truenas_b2_key: "{{ lookup('env', 'TRUENAS_B2_KEY') }}"
 

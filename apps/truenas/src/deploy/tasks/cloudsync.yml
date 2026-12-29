@@ -7,7 +7,8 @@
 #     fields are updated, so a run on a correct host changes nothing;
 #   - a field whose desired value is null is not managed;
 #   - nothing is ever deleted; the credential itself is converged earlier, by
-#     tasks/credentials.yml, when 1Password holds the B2 key.
+#     tasks/credentials.yml, when 1Password holds a B2 key that passed the check
+#     before this play. Without a credential of that name the play fails.
 # The play fails, before writing anything, when two tasks in the vars claim a
 # path or a description, when two live tasks share a description, when the live
 # task with a description has another path, or when a live task with another
@@ -59,7 +60,8 @@
     that: truenas_cloudsync_credential_id != ''
     fail_msg: >-
       No cloud credential named "{{ truenas_cloudsync_credential_name }}" exists.
-      Add truenas/b2-key-id and truenas/b2-key to 1Password so the play creates it,
+      Put a Backblaze key that a cloud sync can use in truenas/b2-key-id and
+      truenas/b2-key in 1Password so the deploy creates it,
       or create it in the UI, or set truenas_cloudsync_credential_name in vars/cloudsync.yml.
 
 - name: Decide what each cloud sync task needs

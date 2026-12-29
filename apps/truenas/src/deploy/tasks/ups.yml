@@ -72,16 +72,17 @@
 
     # The changes can hold the monitor password. Pipelined, the module and its
     # arguments travel to the NAS inside ssh, so no temporary file holds the
-    # password on either computer, even after a deploy is killed. midclt takes
-    # JSON as an argument, so the password is in the NAS process list while
-    # midclt runs.
+    # password on either computer, even after a deploy is killed. midclt reads
+    # its standard input for the final "-" (TrueNAS 26 and later), so the
+    # password is in no process list either.
     - name: Update the UPS configuration
       ansible.builtin.command:
         argv:
           - midclt
           - call
           - ups.update
-          - "{{ truenas_ups_changes | trim }}"
+          - "-"
+        stdin: "{{ truenas_ups_changes | trim | from_json | to_json }}"
       when: (truenas_ups_changes | trim | from_json) | length > 0
       vars:
         ansible_pipelining: true
