@@ -117,9 +117,11 @@ def items():
     found["pihole2"]["ssh-host-key"] = machine_public
     found["k8s-ci-firstmate-ssh"]["address"] = "192.0.2.66"
     found["windows-ci-firstmate-ssh"]["address"] = "192.0.2.67"
-    # The guest signs in with a pair of its own, so a job's agent shows whether both were loaded.
-    guest_private, guest_public = key_pair("guest")
-    found["windows-ci-firstmate-ssh"].update({"public key": guest_public, "private key": guest_private})
+    # The second key of a two-key job is a pair of its own: an agent holds a repeated key once, and would not show
+    # whether both were loaded.
+    for second in ("windows-ci", "k8s-ci"):
+        second_private, second_public = key_pair(second)
+        found[second + "-firstmate-ssh"].update({"public key": second_public, "private key": second_private})
     found["arc-github-app"] = {"github_app_id": "400400", "github_app_installation_id": "50050050",
                                "github_app_private_key": APP_KEY_TEXT}
     found["windows-ci"] = {"probe-inventory": INVENTORY}
@@ -436,7 +438,7 @@ class Harness(unittest.TestCase):
         titles = {name: list(found) for name, found in vaults.items()}
         private = [vaults["home-ops"][item]["private key"].splitlines()[1]
                    for item in ("pihole-phone-ssh", "mac-mini-firstmate-ssh", "pbs-firstmate-ssh", "proxmox-firstmate-ssh",
-                                "windows-ci-firstmate-ssh")]
+                                "windows-ci-firstmate-ssh", "k8s-ci-firstmate-ssh")]
         data = {"token": TOKEN, "vaults": vaults, "titles": titles, "private": private,
                 "markers": [TOKEN, *private, APP_KEY_TEXT.splitlines()[1], "c3RhbmQtaW4ta3ViZWNvbmZpZy10b2tlbg", "Harbor $7", "correct horse"]}
         if change:
