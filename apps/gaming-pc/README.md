@@ -181,8 +181,7 @@ The list itself lives in [`src/software.ps1`](src/software.ps1), which is the
 file to edit when something is added or dropped. It is driven twice from the
 playbook, once elevated and once not, because elevation is a property of the
 process: machine-scope installers need it, and MSIX packages from the Store and
-the per-user MoonDeck Buddy installer must not have it or they land in the wrong
-hive.
+the per-user winget installers must not have it or they land in the wrong hive.
 
 winget is preferred over Chocolatey throughout. Other winget packages install only
 when missing. Tailscale also checks for an available upgrade on each machine-phase
@@ -202,7 +201,6 @@ interrupt the Tailscale connection.
 | Windows HDR Calibration                                          | Microsoft Store                   | `9N7F2SM5D1LR`                 |
 | Dolby Access                                                     | Microsoft Store                   | `9N0866FS04W8`                 |
 | Xbox Accessories                                                 | Microsoft Store                   | `9NBLGGH30XJ3`                 |
-| MoonDeck Buddy                                                   | GitHub release                    | `FrogTheFrog/moondeck-buddy`   |
 | NVIDIA App                                                       | Chocolatey                        | `nvidia-app`                   |
 | NVIDIA game-ready driver                                         | NVIDIA, via `src/run.ps1`         | -                              |
 | DXL (DLSS eXtended Loader)                                       | GitHub release, via `src/dxl.ps1` | `LCPD15/DXL`                   |
@@ -216,8 +214,8 @@ documented winget limitation provisioning certain packages machine-wide, not
 specific to this manifest or this machine.
 
 Kept absent: **Playnite**, **Discord**, **Visual Studio Code** (Zed is the
-installed editor, above), and **Epic Games Launcher**. Discord needs more than
-a package removal - its Squirrel installer drops a working copy in
+installed editor, above), **MoonDeck Buddy**, and **Epic Games Launcher**.
+Discord needs more than a package removal - its Squirrel installer drops a working copy in
 `%LOCALAPPDATA%` that no package manager can see - so `software.ps1` also runs
 that uninstaller and clears the leftover directories. Epic Games Launcher is
 removed via Chocolatey, in `scripts/deploy.yml`, rather than through
@@ -262,6 +260,28 @@ VS Code is closed first when there is something to remove. The owner's
 settings and extensions (`%APPDATA%\Code`, `~\.vscode`, and the Insiders
 equivalents) are deliberately left behind. The removal logic is tested against
 fakes by `tests/software-vscode.test.ps1`.
+
+MoonDeck Buddy was installed by this deploy until December 2026.
+`Remove-MoonDeckBuddy` in `software.ps1` removes it in the user phase, whether all
+of it is on the PC or only a part:
+
+1. It stops the app, and its setup if that still runs. It leaves a program with the
+   same name alone when that runs from another folder.
+2. It deletes what setup puts on the PC: the program folder, the Start menu folder,
+   the Startup shortcut, the downloaded setup and the Windows uninstall entry.
+
+It does not run MoonDeck Buddy's own uninstaller, and it tries at most five times,
+so it cannot hold the deploy. If something is still there after that, the step
+fails and names it. MoonDeck Buddy's settings and pairings are in the program
+folder, so they go too. The step changes nothing when MoonDeck Buddy is already
+absent.
+
+The deploy never installed MoonDeck Buddy in another folder or for all users. If
+Windows has an uninstall entry for such an install, the step fails and says where
+it is. Uninstall MoonDeck Buddy in Windows Settings, under **Apps > Installed
+apps**, then re-run the deploy. Do not delete the whole folder, because it can hold
+other files. The step does not look for a copy in another folder that has no
+uninstall entry. The removal is tested by `tests/software-moondeck.test.ps1`.
 
 Five of those rows are not plain winget, and each for its own reason:
 
@@ -343,14 +363,10 @@ Five of those rows are not plain winget, and each for its own reason:
   winget installs those installer types through a `CreateProcess`-based path
   that never needs `ShellExecute`. Running the installer directly - without
   `-Verb RunAs`, so it also goes through `CreateProcess` - sidesteps it the
-  same way Chocolatey and MoonDeck Buddy already do in this same session:
-  this process is already elevated, so no further elevation dance is needed.
+  same way Chocolatey already does in this same session: this process is
+  already elevated, so no further elevation dance is needed.
   Idempotency comes from checking the installer's `ProductCode` in the
   registry rather than winget's own presence check.
-- **MoonDeck Buddy** is published to neither winget nor Chocolatey. It is
-  fetched from its GitHub releases - the same way `gsync-toggle` already is, and
-  from the same author. Re-running downloads nothing: the installed Inno Setup
-  `DisplayVersion` is compared against the latest release tag first.
 - **The NVIDIA game-ready driver** is not a package at all.
   [`src/run.ps1`](src/run.ps1) asks NVIDIA for the latest version for this GPU,
   compares it against what `nvidia-smi` reports, and returns without downloading
@@ -364,8 +380,8 @@ Five of those rows are not plain winget, and each for its own reason:
   (`DXL-v<version>-win64.zip`) has a single version-named top-level folder,
   which extraction flattens away so `dxl/` holds the application files
   directly; idempotency compares the installed `PACKAGE_MANIFEST.json`
-  version against the latest release tag, the same shape as MoonDeck Buddy and
-  the NVIDIA driver above. DXL's own README documents no elevation
+  version against the latest release tag, the same shape as the NVIDIA driver
+  above. DXL's own README documents no elevation
   requirement, confirmed by running a real downloaded release, so unlike
   `Update-Gaming-PC` (SYSTEM, headless), the `Start-DXL` task that launches it
   runs at normal privilege in the logged-in user's own session (`install.ps1`)

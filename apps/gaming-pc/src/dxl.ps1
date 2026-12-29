@@ -9,8 +9,8 @@
 #
 # Idempotency compares the installed PACKAGE_MANIFEST.json's "Version" field
 # (which DXL's own release already ships) against the latest release tag, the
-# same version-compare-before-download shape as MoonDeck Buddy and the NVIDIA
-# driver in software.ps1/run.ps1 - no separate marker file needed.
+# same version-compare-before-download shape as the NVIDIA driver in run.ps1 -
+# no separate marker file needed.
 
 $script:DxlRepo = "LCPD15/DXL"
 $script:DxlProcessName = "DXL"
