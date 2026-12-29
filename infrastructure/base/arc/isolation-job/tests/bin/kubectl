@@ -8,6 +8,10 @@ import sys
 state = Path(os.environ['STATE'])
 args = sys.argv[1:]
 failure = os.environ.get('FAIL')
+# Reading the template contacts no server, so kubectl itself does it; the `get` below answers with what another
+# reader makes of the same file, and the job stops unless the two agree.
+if 'patch' in args:
+    os.execv('/usr/local/bin/kubectl-real', ['kubectl', *args])
 if '--kubeconfig' not in args or args[args.index('--kubeconfig') + 1] != '/work/resources/k8s/._secrets/ci/.kube/config' or not Path(args[args.index('--kubeconfig') + 1]).is_file():
     sys.exit(1)
 with (state / 'log').open('a') as log:

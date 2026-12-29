@@ -17,14 +17,14 @@ def capture(argv, data=None, timeout=20):
     except (OSError, subprocess.TimeoutExpired):
         raise Unproven('Runner pod operation failed') from None
 
-def template(root):
+def template(base, root):
     manifest = pathlib.Path(root) / 'infrastructure/base/arc/helm-release-runner-set.yaml'
-    code = 'require "yaml"; require "json"; print JSON.generate(YAML.safe_load(File.read(ARGV[0])).dig("spec", "values", "template", "spec"))'
-    result = capture(['/usr/bin/ruby', '-e', code, str(manifest)])
+    # An empty patch with --local is kubectl's own YAML to JSON reader: it contacts no server.
+    result = capture(base + ['patch', '--local', '-f', str(manifest), '--type=merge', '-p', '{}', '-o', 'json'])
     if result.returncode:
         raise Unproven('Runner template is unreadable')
     try:
-        data = json.loads(result.stdout)
+        data = json.loads(result.stdout)['spec']['values']['template']['spec']
         if not isinstance(data, dict) or len(data['containers']) != 1 or len(data['initContainers']) != 1 or (data['initContainers'][0]['name'] != 'egress'):
             raise ValueError()
         return data
@@ -35,7 +35,7 @@ def run(kubectl, config, root, agent, inventory, probe, evidence):
     if not os.path.isabs(kubectl) or not os.path.isabs(config):
         raise Unproven('Runner connection is incomplete')
     base = [kubectl, '--kubeconfig', config, '--namespace', 'arc-runners']
-    expected = template(root)
+    expected = template(base, root)
     fetched = capture(base + ['get', 'helmrelease', 'control4-drivers-linux', '-o', 'json'])
     try:
         if fetched.returncode or json.loads(fetched.stdout)['spec']['values']['template']['spec'] != expected:
@@ -53,7 +53,7 @@ def run(kubectl, config, root, agent, inventory, probe, evidence):
     evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
     handle = evidence / 'pod-cleanup.json'
     with handle.open('x') as file:
-        json.dump({'name': podname, 'namespace': 'arc-runners', 'kubeconfig': config}, file)
+        json.dump({'name': podname, 'namespace': 'arc-runners'}, file)
     made = False
     confirmed = False
     failure = None
