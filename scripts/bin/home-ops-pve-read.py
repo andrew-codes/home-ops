@@ -30,7 +30,7 @@ READS = {
     'date': r'\+%s',
     'findmnt': r'-n -o SOURCE --target /[A-Za-z0-9/_.-]+',
     # Without --tree, lsblk lists a partition beside its drive rather than under it.
-    'lsblk': r'-J --tree -o PATH,TYPE',
+    'lsblk': r'-J --tree -o PATH,TYPE,MAJ:MIN',
     # Without LVM_READ_ONLY's words, an LVM report writes on the node: a hint file, lock files, and, where it finds the
     # devices file out of date, a new one and a backup of the old. An empty --devicesfile turns that file off.
     'lvs': LVM_READ_ONLY + r' --noheadings (--units b --nosuffix -o lv_size,data_percent [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
@@ -216,7 +216,7 @@ def walk(devices, disk=None):
     """Every block device of `lsblk -J` with a drive it sits on. One made of several devices comes once for each."""
     for device in devices:
         drive = disk or (device['path'] if device['type'] == 'disk' else None)
-        yield device['path'], drive
+        yield device, drive
         yield from walk(device.get('children', []), drive)
 
 
@@ -271,12 +271,14 @@ def storage_devices(node, storage, volume_groups):
 
 
 def storage_map(node, names=None):
-    """The node's drives, the drives under each of its block devices, its storages, and the block devices under each
-    storage that is on: under those of `names` alone when given, so no other storage is asked for."""
-    tree = json.loads(answer(node, ['lsblk', '-J', '--tree', '-o', 'PATH,TYPE']))['blockdevices']
-    drives_of = {}
-    for path, drive_under in walk(tree):
-        drives_of.setdefault(path, set()).add(drive_under)
+    """The node's drives, the drives under each of its block devices and that device's number, its storages, and the
+    block devices under each storage that is on: under those of `names` alone when given, so no other storage is asked
+    for."""
+    tree = json.loads(answer(node, ['lsblk', '-J', '--tree', '-o', 'PATH,TYPE,MAJ:MIN']))['blockdevices']
+    drives_of, numbers = {}, {}
+    for device, drive_under in walk(tree):
+        drives_of.setdefault(device['path'], set()).add(drive_under)
+        numbers[device['path']] = device['maj:min']
     disks = [device['path'] for device in tree
              if device['type'] == 'disk' and not re.match(r'/dev/(zd|rbd|nbd|zram)', device['path'])]
     volume_groups = {}
@@ -286,13 +288,13 @@ def storage_map(node, names=None):
                 if not one.get('nodes') or node in one['nodes'].split(',')}
     devices = {name: storage_devices(node, one, volume_groups) for name, one in storages.items()
                if not one.get('disable') and (names is None or name in names)}
-    return disks, drives_of, storages, devices
+    return disks, drives_of, numbers, storages, devices
 
 
 def drive():
     """pve-node-2's drives, and which guests keep a disk on each."""
     node = 'pve-node-2'
-    disks, drives_of, _, devices = storage_map(node)
+    disks, drives_of, _, _, devices = storage_map(node)
     used = {name: drives(found, drives_of) for name, found in devices.items()}
     problems = [] if disks else ['no drive was found']
     users = {}

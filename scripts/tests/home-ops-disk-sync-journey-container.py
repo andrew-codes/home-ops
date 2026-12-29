@@ -43,8 +43,9 @@ class Journey(disk.SentToTheNode):
 
     def launch(self, drive=None, without=None):
         """The exit status and the receipt of a run through the launcher, without one field of the node's sign-in."""
-        disk.mount(disk.STORAGE)
-        (disk.nodes.FIXTURE / "state.json").write_text(json.dumps(disk.nodes.healthy()))
+        state = disk.nodes.healthy()
+        disk.keep_files_in(state, disk.STORAGE)
+        (disk.nodes.FIXTURE / "state.json").write_text(json.dumps(state))
         if drive:
             disk.ENVIRONMENT.write_text("".join("export %s=%s\n" % one for one in drive.items()))
         text = lambda name: (disk.nodes.FIXTURE / name).read_text()

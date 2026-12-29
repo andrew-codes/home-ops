@@ -26,10 +26,10 @@ KEPT = Path("/root/.local/state/home-ops/disk-sync")
 MIB = 1024 ** 2
 STORAGE = "/var/lib/vz"
 # What the stand-in node's findmnt answers for the file storage.
-DEVICE = Path("/dev/mapper/pve-root")
+DEVICE = Path(nodes.healthy()["findmnt"])
 # Every read the job may send, and all to pve-node-2: which drives there are, and what `local` and `local-lvm` are on.
 READS_SENT = [
-    ["lsblk", "-J", "--tree", "-o", "PATH,TYPE"],
+    ["lsblk", "-J", "--tree", "-o", "PATH,TYPE,MAJ:MIN"],
     ["pvs", "--nolocking", "--config", "devices/hints=none", "--devicesfile=", "--reportformat", "json", "-o",
      "pv_name,vg_name"],
     ["pvesh", "--noproxy", "get", "/storage", "--output-format", "json"],
@@ -51,7 +51,7 @@ SHORT = {"SECONDS": 1, "LIMIT": 30, "SLOW": 5000000, "STALLED": 10000000, "LEAST
 
 # SYNC_US is how long each fdatasync takes, and SLOW="from:to:us" how long those from one count to another take.
 # KILL_AT="function:count" kills the process as soon as that call of the function has been made. The writes are counted
-# by their size: HOLD="size:count" makes one take half a second, CUT="size:count" writes only half of one, and WRITES
+# by their size: HOLD="size:count" makes one take 512 ms, CUT="size:count" writes only half of one, and WRITES
 # names a file that gets the microsecond at which each write of 1 MiB began.
 SLOW_DRIVE_SOURCE = r"""
 #define _GNU_SOURCE
@@ -100,7 +100,7 @@ ssize_t pwrite64(int file, const void *from, size_t size, off64_t offset) {
     dprintf(log, "%lld\n", now.tv_sec * 1000000LL + now.tv_nsec / 1000);
     close(log);
   }
-  if (told("HOLD", what, count)) usleep(500000);
+  if (told("HOLD", what, count)) usleep(512000);
   ssize_t written = real(file, from, told("CUT", what, count) ? size / 2 : size, offset);
   made("pwrite", ++calls);
   return written;
@@ -132,11 +132,17 @@ def setUpModule():
     subprocess.run(["gcc", "-shared", "-fPIC", "-o", str(SLOW_DRIVE), str(source), "-ldl"], check=True)
 
 
-def mount(folder):
-    """Makes DEVICE the block device of the folder's file system, as it is on a node."""
-    DEVICE.parent.mkdir(exist_ok=True)
-    DEVICE.unlink(missing_ok=True)
-    os.mknod(DEVICE, 0o600 | stat.S_IFBLK, os.stat(folder).st_dev)
+def number(folder):
+    """The number of the block device under a folder, as lsblk writes it."""
+    device = os.stat(folder).st_dev
+    return "%d:%d" % (os.major(device), os.minor(device))
+
+
+def keep_files_in(state, folder):
+    """Makes this folder the node's file storage, and DEVICE the block device under it, as on a real node."""
+    state["storages"][0]["path"] = folder
+    [volume] = state["blockdevices"][1]["children"][0]["children"]
+    volume["maj:min"] = number(folder)
 
 
 def used(folder):
@@ -168,7 +174,7 @@ def wait_for(what, seconds=20):
 class SentToTheNode(nodes.OnNodes):
     def assertSentOnly(self, *settings):
         """The job's reads and the one program with these settings, to pve-node-2 alone."""
-        program = ["/usr/bin/python3", "-I", "-c", JOB.PROGRAM.read_text(), STORAGE, str(DEVICE), *settings]
+        program = ["/usr/bin/python3", "-I", "-c", JOB.PROGRAM.read_text(), STORAGE, number(STORAGE), *settings]
         self.assertEqual([(node, shlex.split(line)) for node, line in self.sent()],
                          [("pve-node-2", words) for words in [*READS_SENT, program]])
         self.assertNodesUntouched()
@@ -183,7 +189,7 @@ class DiskSync(SentToTheNode):
     def start(self, change=None, drive=None, **settings):
         """The job on its way. `drive` is what the slow-drive library is told, and without it the drive is real."""
         state = nodes.healthy()
-        mount(STORAGE)
+        keep_files_in(state, STORAGE)
         if change:
             change(state)
         (nodes.FIXTURE / "state.json").write_text(json.dumps(state))
@@ -204,12 +210,7 @@ class DiskSync(SentToTheNode):
         return status, kept.read_text()
 
     def in_counted(self, state):
-        state["storages"][0]["path"] = COUNTED
-        mount(COUNTED)
-
-    def in_small(self, state):
-        state["storages"][0]["path"] = SMALL
-        mount(SMALL)
+        keep_files_in(state, COUNTED)
 
     def assertNothingLeft(self, folder, before):
         # A process that was just killed gives its file back a moment after it is gone.
@@ -230,10 +231,13 @@ class DiskSync(SentToTheNode):
         cases = {
             "always over etcd's limit": (
                 {"SYNC_US": 15000}, {"SLOW": JOB.SLOW}, {"alone, 99 of 100", "beside the load, 99 of 100"}),
-            # The 50 syncs alone and the one after the load's area was filled come first. Two of a second each take the
-            # part and the second it waits for late syncs, so the other 48 are never made.
-            "only beside the load": ({"SLOW": "52:101:1000000"}, {"SLOW": 700000},
-                                     {"beside the load, 99 of 100", "beside the load, not every sync was made"}),
+            # The 50 syncs alone and the one after the load's area was filled come first. At 35 ms each, the 50 of the
+            # second part fall behind by 770 ms.
+            "only beside the load": ({"SLOW": "52:101:35000"}, {"SLOW": 400000}, {"beside the load, 99 of 100"}),
+            # Two of a second each take the part and the second it waits for late syncs, so the other 48 are never made.
+            "too slow to make every sync": (
+                {"SLOW": "52:101:1000000"}, {"STALLED": JOB.STALLED},
+                {"beside the load, a sync took", "beside the load, not every sync was made"}),
             "one sync over the warning's threshold": ({"SLOW": "10:10:600000"}, {"STALLED": JOB.STALLED}, {"alone, a sync took"}),
             # One sync of 100 is slow, and the 49 that were due meanwhile waited too.
             "a stall between two samples": (
@@ -255,7 +259,8 @@ class DiskSync(SentToTheNode):
         self.assertRegex(kept, r"(?m)^alone: 50 of 50 syncs made, .*, the longest [4-9]\d\d\.\d\d ms$")
         self.assertEqual(status, 0, kept)
 
-    # "with and without a bounded load": a write that takes long leaves room for the ones it held up to come in a burst.
+    # "with and without a bounded load": a write that takes long holds up others, and none of them may follow in a burst.
+    # It takes 32.8 intervals of 1/64 second here, so even one that is made up for comes right before the next one.
     def test_the_load_never_comes_faster_than_its_pace(self):
         writes = nodes.FIXTURE / "writes"
         for what, held in (("the first fill of its area", 10), ("the load", 74)):
@@ -265,11 +270,9 @@ class DiskSync(SentToTheNode):
                 status, kept = self.run_job(self.in_counted, {"HOLD": "%d:%d" % (MIB, held), "WRITES": writes}, LEAST_LOAD=90)
                 began = [int(line) for line in writes.read_text().splitlines()]
                 self.assertGreater(len(began), 64 + 16)
-                for part in (began[:64], began[64:]):
-                    # Of 16 writes in a row, the first can be late for its slot of 1/64 second and the second can follow
-                    # it at once. The other 14 each have a slot of their own, and the first of those can be partly over.
-                    fastest = min(later - earlier for earlier, later in zip(part, part[15:]))
-                    self.assertGreater(fastest, 13 * 1000000 / 64)
+                # All of them, so the last of the fill and the first of the load too. An interval is 15625 microseconds,
+                # and half of one leaves room for a write that this computer starts late.
+                self.assertGreater(min(later - earlier for earlier, later in zip(began, began[1:])), 7812)
                 # Half of the second part's load was held up and is not made up for.
                 if held == 74:
                     self.assertEqual(status, 1, kept)
@@ -353,7 +356,7 @@ class DiskSync(SentToTheNode):
 
     def test_too_little_free_space_or_another_drive_stops_the_job_before_it_writes(self):
         def on_sda(state):
-            state["blockdevices"][0]["children"] = [{"path": "/dev/sda1", "type": "part"}]
+            state["blockdevices"][0]["children"] = [{"path": "/dev/sda1", "type": "part", "maj:min": "8:1"}]
             state["findmnt"] = "/dev/sda1"
 
         def over_two_drives(state):
@@ -361,12 +364,17 @@ class DiskSync(SentToTheNode):
 
         # As lsblk shows one volume that is spread over two drives: once under each.
         def files_over_two_drives(state):
+            volumes = state["blockdevices"][1]["children"][0]["children"]
             state["blockdevices"][0]["children"] = [
-                {"path": "/dev/sda1", "type": "part", "children": [{"path": str(DEVICE), "type": "lvm"}]}]
+                {"path": "/dev/sda1", "type": "part", "maj:min": "8:1", "children": volumes}]
 
-        def mounted_since(state):
-            self.in_small(state)
-            mount(COUNTED)
+        # Since lsblk was read, another file system came in the folder's place, and its device took over the name.
+        def replaced_since(state):
+            keep_files_in(state, COUNTED)
+            state["storages"][0]["path"] = SMALL
+            DEVICE.parent.mkdir(exist_ok=True)
+            os.mknod(DEVICE, 0o600 | stat.S_IFBLK, os.stat(SMALL).st_dev)
+            self.addCleanup(DEVICE.unlink)
 
         another = "local and local-lvm are not on one and the same drive of pve-node-2"
         cases = {
@@ -378,8 +386,8 @@ class DiskSync(SentToTheNode):
             "the VM storage is gone": (lambda s: s["storages"].pop(1), another),
             "the file storage is gone": (lambda s: s["storages"].pop(0), another),
             "the folder is not on the device that was looked up": (
-                mounted_since, "the test stopped on the node: the folder is on another file system"),
-            "too little space": (self.in_small, "the test stopped on the node: under 5 GiB is free"),
+                replaced_since, "the test stopped on the node: the folder is on another file system"),
+            "too little space": (lambda s: keep_files_in(s, SMALL), "the test stopped on the node: under 5 GiB is free"),
         }
         for what, (change, said) in cases.items():
             with self.subTest(what):
@@ -439,6 +447,15 @@ class Verdict(unittest.TestCase):
                         _, stops = JOB.judge(self.answer(**{part: times}))
                         if (not stops) != passes:
                             self.fail("%s with %d slow, %d stalled, %d missing: %s" % (part, slow, stalled, missing, stops))
+
+    # The runbook tells a drive that is too slow from a test that is not complete by these lines.
+    def test_only_a_measured_time_is_called_too_slow(self):
+        for change, stops in ({"alone": self.fast[:50]}, ["alone, not every sync was made: 50 of 100"]), (
+                {"load_bytes": 0}, ["the drive took less than 90 percent of the load"]), (
+                {"alone": [10000] * 99}, ["alone, not every sync was made: 99 of 100",
+                                          "alone, 99 of 100 syncs must end in under 10.00 ms, etcd's own guidance"]):
+            with self.subTest(stops=stops):
+                self.assertEqual(JOB.judge(self.answer(**change))[1], stops)
 
     # At the length the job really has, one of 100 syncs is 30, and still none may be missing.
     def test_a_whole_minute_is_judged_by_the_same_limits(self):

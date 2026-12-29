@@ -166,12 +166,12 @@ The move stops on any of these results. The limits were set before the drive was
 | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | Fewer than 99 of 100 syncs ended in under 10 ms             | [etcd's guidance](https://etcd.io/docs/v3.6/faq/) for the syncs of its log                |
 | One sync took 500 ms or longer                              | The threshold of the [`EtcdSlowFsync`](../../deployments/base/alerting/README.md) warning |
-| A sync was not made within a second after its minute        | It was then later than those 500 ms                                                       |
+| A sync was not made within a second after its minute        | The test is then not complete                                                             |
 | The drive took less than nine tenths of the load            | The second minute then does not show how the drive syncs beside that load                 |
 | No complete answer, or one that the job cannot read or keep | Nothing then shows that the drive is fast enough                                          |
 
 A sync counts from the moment it was due, so a stall also counts against the syncs that waited behind it. The load keeps
-to its pace: what a slow write holds up is left out and never written in a burst.
+to its pace: no two of its writes of 1 MiB start less than 1/64 second apart, so what a slow write holds up is left out.
 
 This is a changing job, because it writes on the node. It writes one file of 78 MiB at most, and only when 5 GiB is
 free. The program on the node ends after three minutes at the latest. It ends at once when the job is killed or the
@@ -185,10 +185,13 @@ A changing job returns only its receipt. The figures and the verdict are on firs
 first:
 
 - `STAGE=OK`: the drive passed.
-- `STAGE=JOB`, and the file of this run has figures and `FAIL` lines: the drive was measured and is too slow. Do not
-  move.
-- `STAGE=JOB`, and the file of this run says `nothing shows that etcd can run`, is empty or is not there: the drive was
-  not measured, or not to the end. Do not move. Fix the reason, then run the job again.
+- `STAGE=JOB`, and a `FAIL` line of this run says `99 of 100 syncs must end in under 10.00 ms` or `a sync took`: the
+  drive was measured and is too slow. Do not move.
+- `STAGE=JOB`, and the `FAIL` lines of this run say only `not every sync was made` or `the drive took less than`: the
+  test is not complete, so it does not show whether the drive is fast enough. Do not move. Look for what else used the
+  node at that time, then run the job again.
+- `STAGE=JOB`, and the file of this run says `nothing shows that etcd can run`, is empty or is not there: there are no
+  figures. Do not move. Fix the reason, then run the job again.
 - Any other `STAGE`: the job did not start or did not end by itself, so there is no result. Do not move. An older file
   there is from an earlier run, so do not read it as this one's result.
 

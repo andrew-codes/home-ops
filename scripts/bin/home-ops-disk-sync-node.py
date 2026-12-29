@@ -2,7 +2,7 @@
 """What home-ops-disk-sync.py runs on the node: times small synced writes as etcd makes them, first alone, then beside
 a steady load, and prints the times as one line of JSON.
 
-    home-ops-disk-sync-node.py <folder> <block device of its file system> <seconds of each part>
+    home-ops-disk-sync-node.py <folder> <major:minor of its block device> <seconds of each part>
         <MiB of load a second> <seconds until it is ended> <seconds of silence on stdin until it is ended>
 
 Everything goes to one file that never has a name. The kernel frees it when this process is gone, a killed one too, and
@@ -58,14 +58,13 @@ def write_whole(file, data, offset):
         raise Stopped('a write was cut short')
 
 
-def slots(start, per_second):
-    """Yields when each slot of that length begins. The slots that pass during a slow write are left out, so the drive
-    never gets a burst of the writes it missed."""
-    number = 0
+def pace(per_second):
+    """Yields each time a write may begin, a full interval after the one before it began. So a slow write leaves out the
+    ones it held up, and no two writes ever come closer together."""
     while True:
-        wait_until(start + number / per_second)
-        yield start + number / per_second
-        number = max(number + 1, int((time.perf_counter() - start) * per_second))
+        began = time.perf_counter()
+        yield
+        wait_until(began + 1 / per_second)
 
 
 def sync_times(file, offset, start, seconds):
@@ -87,20 +86,20 @@ def sync_times(file, offset, start, seconds):
     return times
 
 
-def write_load(direct, block, start, seconds, mib_per_second):
-    """Writes the load at its pace until the time is over, and returns the bytes written."""
+def write_load(direct, block, end, turns):
+    """Writes the load, one block a turn, until the time is over, and returns the bytes written."""
     written = 0
-    for due in slots(start, mib_per_second):
-        if due >= start + seconds:
+    for _ in turns:
+        if time.perf_counter() >= end:
             return written
         write_whole(direct, block, written % LOAD_AREA)
         written += MIB
 
 
-def measure(folder, device, seconds, mib_per_second):
+def measure(folder, number, seconds, mib_per_second):
     # Everything below goes through this one opened folder, so a mount that changed since the job looked is noticed.
     opened = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-    if os.fstat(opened).st_dev != os.stat(device).st_rdev:
+    if os.fstat(opened).st_dev != os.makedev(*map(int, number.split(':'))):
         raise Stopped('the folder is on another file system')
     space = os.fstatvfs(opened)
     if space.f_bavail * space.f_frsize < FREE_NEEDED:
@@ -116,23 +115,24 @@ def measure(folder, device, seconds, mib_per_second):
     block.write(os.urandom(MIB))
     alone = sync_times(file, LOAD_AREA, time.perf_counter(), seconds)
     # The first write to a reserved block also changes the file system's own records, which a VM's writes to its disk
-    # do not. So the load's area is written once, at the load's pace, before the load is timed.
-    for offset, _ in zip(range(0, LOAD_AREA, MIB), slots(time.perf_counter(), mib_per_second)):
+    # do not. So the load's area is written once before the load is timed. Both take their turns from the one pace.
+    turns = pace(mib_per_second)
+    for offset, _ in zip(range(0, LOAD_AREA, MIB), turns):
         write_whole(direct, block, offset)
     os.fdatasync(file)
     with ThreadPoolExecutor(1) as pool:
         start = time.perf_counter()
-        load = pool.submit(write_load, direct, block, start, seconds, mib_per_second)
+        load = pool.submit(write_load, direct, block, start + seconds, turns)
         loaded = sync_times(file, LOAD_AREA + part, start, seconds)
         return {'alone': alone, 'loaded': loaded, 'load_bytes': load.result()}
 
 
-def main(folder, device, seconds, mib_per_second, limit, silent):
+def main(folder, number, seconds, mib_per_second, limit, silent):
     # The signal's default action ends the process, whatever its threads are doing outside the kernel.
     signal.alarm(int(limit))
     threading.Thread(target=leave_with_the_connection, args=(int(silent),), daemon=True).start()
     try:
-        answer = measure(folder, device, int(seconds), int(mib_per_second))
+        answer = measure(folder, number, int(seconds), int(mib_per_second))
     except Stopped as reason:
         answer = {'stopped': str(reason)}
     except OSError as error:

@@ -125,10 +125,10 @@ if name == "findmnt":
         sys.exit(1)
     out(state["findmnt"])
 if name == "lsblk":
-    # As util-linux prints `-o PATH,TYPE`: children only with --tree, else one flat list.
+    # As util-linux prints `-o PATH,TYPE,MAJ:MIN`: children only with --tree, else one flat list.
     def flat(devices):
         for device in devices:
-            yield {"path": device["path"], "type": device["type"]}
+            yield {name: device[name] for name in ("path", "type", "maj:min")}
             yield from flat(device.get("children", []))
     out({"blockdevices": state["blockdevices"] if "--tree" in args else list(flat(state["blockdevices"]))})
 if name == "smartctl":
@@ -176,10 +176,10 @@ def healthy():
         # Folders of a storage that do not exist, for which findmnt prints nothing.
         "gone": [],
         "blockdevices": [
-            {"path": "/dev/sda", "type": "disk"},
-            {"path": "/dev/nvme0n1", "type": "disk", "children": [
-                {"path": "/dev/nvme0n1p3", "type": "part", "children": [
-                    {"path": "/dev/mapper/pve-root", "type": "lvm"}]}]},
+            {"path": "/dev/sda", "type": "disk", "maj:min": "8:0"},
+            {"path": "/dev/nvme0n1", "type": "disk", "maj:min": "259:0", "children": [
+                {"path": "/dev/nvme0n1p3", "type": "part", "maj:min": "259:3", "children": [
+                    {"path": "/dev/mapper/pve-root", "type": "lvm", "maj:min": "252:1"}]}]},
         ],
         # The shapes `smartctl -j -i -H -A` of smartmontools 7 prints for an NVMe and a SATA drive.
         "smart": {
@@ -381,8 +381,10 @@ class ReadJobs(OnNodes):
     # lsblk shows a volume that is spread over two drives once under each.
     def test_drive_shows_what_is_spread_over_two_drives_on_both(self):
         def spread(state):
-            volumes = [{"path": "/dev/mapper/pve-root", "type": "lvm"}, {"path": "/dev/mapper/spread", "type": "lvm"}]
-            state["blockdevices"][0]["children"] = [{"path": "/dev/sda1", "type": "part", "children": volumes}]
+            volumes = [{"path": "/dev/mapper/pve-root", "type": "lvm", "maj:min": "252:1"},
+                       {"path": "/dev/mapper/spread", "type": "lvm", "maj:min": "252:2"}]
+            state["blockdevices"][0]["children"] = [
+                {"path": "/dev/sda1", "type": "part", "maj:min": "8:1", "children": volumes}]
             state["blockdevices"][1]["children"][0]["children"] = volumes
             state["configs"]["90001"].append("scsi1: /dev/mapper/spread,size=32G")
 
@@ -476,7 +478,7 @@ class OnlyReads(unittest.TestCase):
         programs = [*READS.READS, "vzdump", "lvremove", "rm", "sh", "ssh", "systemctl", "tee", "zfs", "apt-get"]
         arguments = ["get", "config", "list", "status", "/nodes/pve-next", "/cluster/resources", "120144", "+%s",
                      "--output-format", "json", "--vmid", "local-lvm", "--type", "vm", "-j", "-i", "-H", "-A",
-                     "-t", "-s", "-S", "long", "off", "/dev/nvme0n1", "-J", "-o", "PATH,TYPE", "--noheadings",
+                     "-t", "-s", "-S", "long", "off", "/dev/nvme0n1", "-J", "-o", "PATH,TYPE,MAJ:MIN", "--noheadings",
                      "--set", "--delete", "--noproxy", "--current", "1", "pbs-nas", "/storage",
                      "/nodes/pve-node-2/storage/local-lvm/status", "/nodes/pve-next/network", "--tree", "lv_name",
                      "/sys/class/net/eno1/carrier", "/etc/passwd", "/var/lib/vz/snippets/a.yaml",

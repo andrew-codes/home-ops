@@ -61,19 +61,20 @@ class Unproven(Exception):
 
 
 def folder_on_the_vm_drive():
-    """The folder of the file storage and the block device of its file system, once it is certain that one drive alone
-    is under it and under the VM disks."""
+    """The folder of the file storage and the number of its block device, once it is certain that one drive alone is
+    under it and under the VM disks. The number is from the same read as the drive, so a device that takes over the name
+    later is not taken for it."""
     vm_storage = READ.play_setting(READ.MOVE_PLAY, 'disk_storage')
-    _, drives_of, storages, devices = READ.storage_map(NODE, (FILE_STORAGE, vm_storage))
+    _, drives_of, numbers, storages, devices = READ.storage_map(NODE, (FILE_STORAGE, vm_storage))
     files, disks = (READ.drives(devices.get(name, [None]), drives_of) for name in (FILE_STORAGE, vm_storage))
     if None in files or len(files) != 1 or files != disks or storages[FILE_STORAGE]['type'] != 'dir':
         raise Unproven(f'{FILE_STORAGE} and {vm_storage} are not on one and the same drive of {NODE}')
-    return storages[FILE_STORAGE]['path'], devices[FILE_STORAGE][0]
+    return storages[FILE_STORAGE]['path'], numbers[devices[FILE_STORAGE][0]]
 
 
-def run_test(folder, device):
+def run_test(folder, number):
     """What the program on the node answered: its exit status and what it printed."""
-    words = ['/usr/bin/python3', '-I', '-c', PROGRAM.read_text(), folder, device,
+    words = ['/usr/bin/python3', '-I', '-c', PROGRAM.read_text(), folder, number,
              *map(str, (SECONDS, LOAD_MIB_PER_SECOND, LIMIT, SILENT))]
     # The program ends when its stdin closes or stays silent. This process alone holds the writing end, so that happens
     # when the job ends in any way, also when it is killed and ssh is not. It holds the reading end too, so that a write
@@ -132,7 +133,8 @@ def judge(answer):
                        f'99 of 100 within {shown(most)}, the longest {shown(longest)}')
         if len(times) < due:
             stops.append(f'{name}, not every sync was made: {len(times)} of {due}')
-        if most >= SLOW:
+        # When too many syncs are missing to tell, only the line above says so: this one is always a measured time.
+        if SLOW <= most < math.inf:
             stops.append(f'{name}, 99 of 100 syncs must end in under {shown(SLOW)}, etcd\'s own guidance')
         if longest >= STALLED:
             stops.append(f'{name}, a sync took {shown(longest)}, and EtcdSlowFsync warns at {shown(STALLED)}')
