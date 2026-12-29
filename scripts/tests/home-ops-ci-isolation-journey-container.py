@@ -43,7 +43,7 @@ users:
     client-certificate-data: %s
     client-key-data: %s
 """ % (AUTHORITY, CERTIFICATE, KEY)
-# All the job's kubectl may be given: nothing else the CI machine's file says.
+# All that a kubectl working the cluster may be given: nothing else the CI machine's file says.
 BUILT = {"apiVersion": "v1", "kind": "Config", "current-context": "ci",
          "clusters": [{"name": "ci", "cluster": {"server": "https://192.168.50.10:6443",
                                                  "certificate-authority-data": AUTHORITY}}],
@@ -60,10 +60,13 @@ if any(word.endswith("/with-home-ops-secrets") for word in sys.orig_argv):
 ROUTER = """
 import * as fs from "node:fs"
 import { readRouter } from "./router-session-real"
+// Only that the router was asked: the request holds its password.
+fs.appendFileSync("/fixture/state/calls", "router\\n")
 const request = JSON.parse(fs.readFileSync(0, "utf8"))
+const admitted = (list: string) => list.split(",").sort().join()
 const network = (name: string, ip_subnet: string) =>
   ({ name, purpose: "corporate", enabled: true, ip_subnet, ipv6_interface_type: "none" })
-if (!readRouter || request.password !== "%s" || request.macbook !== "%s" || request.pin !== Array(32).fill("AB").join(":")) {
+if (!readRouter || request.password !== "%s" || admitted(request.macbook) !== admitted("%s") || request.pin !== Array(32).fill("AB").join(":")) {
   process.exit(1)
 }
 process.stdout.write(JSON.stringify({
@@ -289,7 +292,7 @@ class Journey(unittest.TestCase):
         self.assertIn("Runner pod: passed", kept["evidence/isolation-result.txt"])
         self.assertNotIn("evidence/pod-cleanup.json", kept)
         self.assertEqual(CALLS.read_text().split("\n")[:-1], [
-            "ci-host kubeconfig", "kubectl config", "kubectl patch", "kubectl get", "kubectl create", "kubectl wait", "kubectl attach",
+            "ci-host kubeconfig", "kubectl config", "router", "kubectl patch", "kubectl get", "kubectl create", "kubectl wait", "kubectl attach",
             "kubectl delete", "main", "ci-host observe", "main"])
         for name in ("main", "ci"):
             self.assertEqual(self.accepted(name), {self.fingerprint(name)}, name)
@@ -320,7 +323,7 @@ class Journey(unittest.TestCase):
         (STATE / "delete-fails").unlink()
         code, receipt = self.run_job()
         self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
-        # Nothing was asked of the cluster or either machine.
+        # Nothing was asked of the router, the cluster or either machine.
         self.assertEqual((CALLS.read_text(), self.accepted("main"), self.accepted("ci")), ("", set(), set()))
         self.assertEqual(len(list(KEPT.iterdir())), 1)
 
@@ -351,9 +354,10 @@ class Journey(unittest.TestCase):
                 self.assert_no_pod_or_result(*self.run_job(without=without))
 
     # HOO-1198: "the source address without the Mac-only ipconfig call". The router's answer stands in for a plan that
-    # proposes a change when the addresses are not the ones it admits.
+    # proposes a change when the addresses are not the ones it admits, in any order.
     def test_requested_a_wrong_source_list_makes_no_pod(self):
-        self.assert_no_pod_or_result(*self.run_job(sources="10.9.0.5,10.9.0.20"))
+        self.assert_no_pod_or_result(*self.run_job(sources="10.9.0.20,10.9.0.99"))
+        self.assertIn("router", CALLS.read_text())
 
     # HOO-1198: "the approved CI kubeconfig".
     def test_requested_a_kubeconfig_without_the_clusters_own_credentials_makes_no_pod(self):
@@ -367,12 +371,12 @@ class Journey(unittest.TestCase):
                 self.setUp()
                 (STATE / "k3s.yaml").write_text(text)
                 self.assert_no_pod_or_result(*self.run_job())
-                # Refused where it is read, before kubectl is given it for anything.
+                # Refused once the offline reader has shown it, before any kubectl works the cluster.
                 self.assertNotIn("kubectl patch", CALLS.read_text())
 
     # HOO-1198: "the approved CI kubeconfig": approved for the CI cluster, not for what its machine's file asks of
-    # firstmate.
-    def test_requested_what_the_ci_machines_file_adds_never_reaches_kubectl(self):
+    # firstmate. Only the offline `config view` reads that file; a kubectl that works the cluster gets the rebuilt one.
+    def test_requested_what_the_ci_machines_file_adds_never_reaches_a_cluster_operation(self):
         (STATE / "k3s.yaml").write_text(K3S.replace(
             "    server:", "    proxy-url: http://10.0.0.1:80\n    server:").replace(
             "    client-key-data:", "    exec: {apiVersion: client.authentication.k8s.io/v1, command: /bin/false}\n"

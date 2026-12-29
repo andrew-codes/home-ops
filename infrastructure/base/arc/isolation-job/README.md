@@ -14,7 +14,7 @@ The job creates one temporary CI runner-template pod, transfers the private inve
 
 The control and host commands embed the checked-in probe in their fixed command text; their input cannot supply executable code. They use memory-backed files on their respective Linux hosts and leave no inventory or probe file on those hosts. The job keeps address-free observation records and a verification transcript in the run's evidence folder. It records a private pod cleanup handle before creation and removes it only after acknowledged creation and confirmed deletion. If creation or deletion is uncertain, it reports cleanup as unconfirmed and retains the handle for recovery. The launcher owns cleanup of the private SSH agent and its keys. The job's outer limit is 25 minutes; individual operations have shorter limits, and the verifier keeps the 15-minute control window.
 
-While any run's `evidence/pod-cleanup.json` remains, no new run starts: it ends with `STAGE=JOB` and makes no folder. The handle names the pod and its namespace. A failed create acknowledgement can leave a pod after an earlier delete returned not found, so keep the handle until the pod has been checked.
+While any run's `evidence/pod-cleanup.json` remains, no new run starts: it ends with `STAGE=JOB` and makes no folder. The handle names the pod and its namespace, and an agent on firstmate reads that name out for the operator. A failed create acknowledgement can leave a pod after an earlier delete returned not found, so keep the handle until the pod has been checked.
 
 To recover, the operator uses the CI cluster's kubeconfig that `resource-k8s-ci:deploy` [writes on the MacBook Pro](../../../../resources/k8s-ci/README.md#run-order), from the repository there; an agent does not run these:
 
@@ -23,7 +23,7 @@ kubectl --kubeconfig resources/k8s/._secrets/ci/.kube/config -n arc-runners get 
 kubectl --kubeconfig resources/k8s/._secrets/ci/.kube/config -n arc-runners delete pod <name> --ignore-not-found
 ```
 
-Once `get pod` answers not found, delete the handle on firstmate.
+Once `get pod` answers not found, the operator says so and approves removing the handle. An agent on firstmate then removes that run's `evidence/pod-cleanup.json`, the one that names this pod, and nothing else.
 
 The CI-host check captures its own TCP probes on their common interface. A target is blocked only when its probe is seen leaving, no response shows it was reached, the capture reports no drops, and a public control is seen in both directions before and after. An XDP attachment, missing capture or unreadable check leaves isolation unproven. Driver filtering and receive filtering before the packet socket remain unproven; the deployment does not configure either. Runner-pod observations are separate and are not covered by the host capture.
 
