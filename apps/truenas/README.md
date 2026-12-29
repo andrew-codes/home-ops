@@ -161,7 +161,7 @@ The planned rule is `daysFromHidingToDeleting: 3`, with `daysFromUploadingToHidi
 
 "Four nightly backups" is an approximation, not a guarantee. A file that changes every night and whose nightly upload succeeds ends up with its current version and three replaced ones, so four copies. A file that does not change keeps only its current version. A failed sync can upload some files and not others, so counts differ from file to file. Three failed nights in a row can leave only the newest copy of a file.
 
-Restore a file as it was on an earlier night with rclone's `--b2-version-at` (read only; it writes only the local folder you name). Pick a UTC time after the sync you want had finished and before the next upload replaced the version: the nightly syncs start 04:00 to 07:00 local, which is 09:00 to 12:00 UTC in winter (one hour earlier in summer, when US clocks are on daylight time). Quote the path, since it may contain spaces or shell characters:
+Restore a file as it was on an earlier night with rclone's `--b2-version-at` (read only; it writes only the local folder you name). These rclone steps have not been tried on this bucket yet; the retrieval of an older version by file id was checked on 29 December 2026 (see the plan of the change). Until a restore with these steps has run, treat them as untested. Pick a UTC time after the sync you want had finished and before the next upload replaced the version: the nightly syncs start 04:00 to 07:00 local, which is 09:00 to 12:00 UTC in winter (one hour earlier in summer, when US clocks are on daylight time). Quote the path, since it may contain spaces or shell characters:
 
 ```bash
 rclone --b2-version-at "2026-12-25T10:00:00Z" copy \
