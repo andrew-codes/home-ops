@@ -115,8 +115,6 @@ $env:USERNAME = 'player'
 # Global, because $script: in a function the script under test calls is that script's own scope.
 $global:FakeTasksFile = $Tasks
 $global:FakeTasks = Get-Content -LiteralPath $Tasks -Raw | ConvertFrom-Json -AsHashtable
-# ConvertFrom-Json makes a date of this text.
-foreach ($trigger in $global:FakeTasks.Values.Triggers) { if ($trigger.StartBoundary) { $trigger.StartBoundary = $trigger.StartBoundary.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'") } }
 
 # Each change to a file or a task, and the start of the driver update, is one numbered change. One that is made
 # while another process could take the update lock too is reported. The probe opens the file shared, because a lock
@@ -218,7 +216,14 @@ function Get-FakeTask([string]$TaskName) {
     # A task outside the root has its folder in the key. Like Windows, this gives a copy, so a change to an action is only
     # one to the task when the task is registered with it.
     $leaf = $TaskName.Split('\')[-1]
-    [pscustomobject]@{ TaskName = $leaf; TaskPath = "\$($TaskName.Substring(0, $TaskName.Length - $leaf.Length))"; State = $state; Actions = @($task.Actions | ForEach-Object { $_.PSObject.Copy() }); Triggers = $task.Triggers; Settings = $task.Settings; Principal = $task.Principal }
+    # As read on Windows Server 2025, also of a task that was registered a moment ago: a trigger's start is in the PC's own
+    # time, with the UTC offset of today and not the one of the start's own day.
+    $triggers = @($task.Triggers | Where-Object { $_ } | ForEach-Object {
+            $trigger = $_.PSObject.Copy()
+            if ($trigger.StartBoundary) { $trigger.StartBoundary = ([datetimeoffset]$trigger.StartBoundary).ToOffset([datetimeoffset]::Now.Offset).ToString("yyyy-MM-dd'T'HH:mm:sszzz") }
+            $trigger
+        })
+    [pscustomobject]@{ TaskName = $leaf; TaskPath = "\$($TaskName.Substring(0, $TaskName.Length - $leaf.Length))"; State = $state; Actions = @($task.Actions | ForEach-Object { $_.PSObject.Copy() }); Triggers = $triggers; Settings = $task.Settings; Principal = $task.Principal }
 }
 function Register-ScheduledTask {
     [CmdletBinding()] param($TaskName, $InputObject, [switch]$Force)
@@ -231,9 +236,10 @@ function Register-ScheduledTask {
     }
     catch { Write-Error $_; return }
     if ($global:FakeAlso -eq 'tasks stay as they are') { return }
-    # Windows keeps a local user without the computer's name.
-    $InputObject.Principal.UserId = $InputObject.Principal.UserId -replace '^GAMING-PC\\'
-    $global:FakeTasks[$TaskName] = $InputObject | Select-Object Actions, Triggers, Settings, Principal
+    # Windows keeps the user that a task runs as without the computer's name, and leaves the caller's object as it is.
+    $principal = $InputObject.Principal.PSObject.Copy()
+    $principal.UserId = $principal.UserId -replace '^GAMING-PC\\'
+    $global:FakeTasks[$TaskName] = [pscustomobject]@{ Actions = $InputObject.Actions; Triggers = $InputObject.Triggers; Settings = $InputObject.Settings; Principal = $principal }
     $global:FakeTasks | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $global:FakeTasksFile
     if ($TaskName -eq $global:FakeEarlierTask) { Step-FakeEarlier 2 }
     # Windows does not say whether it keeps a start that it holds back when its task is registered again. This one does not.

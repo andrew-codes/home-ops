@@ -28,17 +28,18 @@ function Get-TaskIfRegistered([string]$Name) {
     Get-ScheduledTask -TaskName "$Name*" -ErrorAction Stop | Where-Object { $_.TaskName -eq $Name -and $_.TaskPath -eq '\' }
 }
 
-# Everything install.ps1 sets in a task, as text. Two things differ between a new task and the same one read back:
-# Windows leaves out this computer's name of a local user, and a trigger starts on the day it was made, which counts
-# only while that day is still to come. The trigger's time is in UTC, so midnight is another time after the clocks
-# change, and the task is then registered again.
+# Everything install.ps1 sets in a task, as text. Three things differ between a new task and the same one read back:
+# Windows leaves out this computer's name of a local user, a trigger starts on the day it was made, which counts only
+# while that day is still to come, and Windows gives that start in the PC's own time, "00:00:00-08:00" for the
+# "08:00:00Z" of a new trigger. The time is compared in UTC, in which the task repeats, so midnight is another time after
+# the clocks change, and the task is then registered again.
 function Get-TaskContract($Task) {
     $user = { "$($_.UserId)" -replace "^$([regex]::Escape($env:COMPUTERNAME))\\" }
     @(
         $Task.Actions | ForEach-Object { $_.Execute, $_.Arguments, $_.WorkingDirectory }
         $Task.Triggers | Where-Object { $_ } | ForEach-Object {
             $_.Enabled, $_.DaysInterval, $_.EndBoundary, (& $user)
-            if ($_.StartBoundary) { ([datetime]$_.StartBoundary -le (Get-Date)), ("$($_.StartBoundary)" -replace '^.*T') }
+            if ($_.StartBoundary) { $start = [datetimeoffset]$_.StartBoundary; ($start -le (Get-Date)), $start.UtcDateTime.TimeOfDay }
         }
         $Task.Settings | ForEach-Object { $_.Enabled, $_.WakeToRun, $_.DisallowStartIfOnBatteries, $_.StopIfGoingOnBatteries, $_.StartWhenAvailable, $_.RunOnlyIfNetworkAvailable, $_.MultipleInstances }
         $Task.Principal | ForEach-Object { (& $user), $_.LogonType, $_.RunLevel }

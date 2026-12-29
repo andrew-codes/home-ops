@@ -11,6 +11,10 @@
 # already. Neither goes on when Windows does not say what runs or does not stop DXL, and only the DXL in
 # developer/tools is stopped.
 $ErrorActionPreference = 'Stop'
+# A runner is in UTC, where midnight never moves. This zone has an offset and summer time, as the PC's has, and each
+# pwsh that a test starts takes it from here.
+$env:TZ = 'America/Los_Angeles'
+[TimeZoneInfo]::ClearCachedData()
 
 $script:Failures = 0
 function Assert-Equal {
@@ -201,6 +205,25 @@ try {
         if ("$registered" -ne $task -or $now -ne (($using:tasks).$task | ConvertTo-Json -Depth 6 -Compress)) { "$($_.Part).$($_.Name): registered '$registered', $now" }
     }
     Assert-Equal '19 ' "$($settings.Count) $($wrong -join '; ')" 'each of them is put right, and no other task is registered'
+
+    # Each start as it was registered and as Windows Server 2025 then gave it back, read on 29 December 2026 in UTC, in
+    # India and twice in Los Angeles, the last one for midnight on 1 July. That one runs at 23:00 in winter.
+    Write-Host '== the start of the nightly task as Windows gives it back'
+    & {
+        . (Join-Path $src 'update-lock.ps1')
+        function Get-Nightly([string]$Start) {
+            $task = $nightly | ConvertTo-Json -Depth 6 | ConvertFrom-Json | Add-Member -PassThru -NotePropertyMembers @{ TaskName = 'Update-Gaming-PC'; TaskPath = '\' }
+            $task.Triggers[0].StartBoundary = $Start
+            $task
+        }
+        function Register-ScheduledTask { }
+        function Get-ScheduledTask { Get-Nightly $given }
+        function Get-Answer([string]$Registered, [string]$Given) { try { Register-Task 'Update-Gaming-PC' (Get-Nightly $Registered); 'is right' } catch { $_.Exception.Message -replace ', so .*' } }
+        $july = '2026-06-30T23:00:00-08:00'
+        $answers = foreach ($reading in @('2026-12-29T00:00:00Z', '2026-12-29T00:00:00+00:00'), @('2026-12-28T18:30:00Z', '2026-12-29T00:00:00+05:30'), @('2026-12-29T08:00:00Z', '2026-12-29T00:00:00-08:00'), @('2026-07-01T07:00:00Z', $july)) { Get-Answer @reading }
+        Assert-Equal 'is right, is right, is right, is right' ($answers -join ', ') 'a deploy goes on when Windows gives the start back in the PC''s own time'
+        Assert-Equal 'Windows gave no error, but Update-Gaming-PC is not set as it should be' (Get-Answer '2026-12-29T08:00:00Z' $july) 'and stops in December when the task still has the start from July'
+    }
 
     Write-Host '== the nightly task after that deploy'
     $night = Invoke-Job $pc 'Update-Gaming-PC'
