@@ -1,10 +1,12 @@
-"""The two rules of the set-up command about other people's lines, tried on generated files against the real scripts.
+"""The rules of the set-up command that must hold in every case, tried against the real code and scripts.
 
 The set-up command keeps old logins and Andrew's own signing: installing a key and removing the crew's
-block may touch nothing else.
+block may touch nothing else. A write sent again after a lost answer changes nothing more, and Pi-hole 2's
+host key is trusted only when its container's own files hold the one it presents.
 """
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -362,11 +364,122 @@ class BeforeAnyKeyIsWritten(unittest.TestCase):
                               f'"item get") echo \'{item}\';; *) echo "{{}}";; esac')
                 (folder / tool).write_text(f'#!/bin/sh\necho "{tool} $1 $2" >> \'{calls}\'\n{answer}\n')
                 (folder / tool).chmod(0o755)
+            # The computer running this test may run Infinitary, which the command would wait on.
+            (folder / 'ps').write_text('#!/bin/sh\n')
+            (folder / 'ps').chmod(0o755)
             done = subprocess.run([sys.executable, str(ROOT / 'scripts/bin/set-up-firstmate-keys')],
                                   env={'PATH': f'{folder}', 'HOME': str(folder)}, capture_output=True, text=True)
             self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
             self.assertIn('Nothing was changed', done.stdout)
             self.assertEqual(calls.read_text().splitlines(), ['op vault get', 'op item list', 'op item get'])
+
+
+class LostGuestAnswers(unittest.TestCase):
+    """Proxmox loses some answers of a guest agent after the script has run."""
+
+    OLD = f'{KEY}PlainOperator andrew@mbp\n'
+    STALE = f'restrict,from="10.0.0.4" {KEY}OldKey {MARKER}\n'
+
+    def send(self, folder, lost, mode=None):
+        """Machine.execute with the real script, the answers marked in `lost` gone: (result or error, times sent)."""
+        account = subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
+        script = set_up.assignments('unix', {'account': account, 'line': '' if mode else LINE, 'marker': MARKER,
+                                             **({'mode': mode} if mode else {})})
+        script += (ROOT / 'scripts/bin/firstmate-keys/authorize.sh').read_text()
+        answers, sent = iter(lost), []
+
+        def run(command, data=None, env=None, timeout=None):
+            done = subprocess.run(['sh', '-s'], input=data, capture_output=True, env={**os.environ, 'HOME': str(folder)})
+            sent.append(command)
+            if next(answers):
+                return subprocess.CompletedProcess(command, 1, b'', b"VM 30000 qga command 'guest-exec-status' "
+                                                   b'failed - got timeout\n')
+            answer = {'exited': 1, 'exitcode': done.returncode, 'out-data': done.stdout.decode()}
+            return subprocess.CompletedProcess(command, 0, json.dumps(answer).encode(), b'')
+
+        machine = SimpleNamespace(route='qm', system='unix', vmid='30000', node=lambda: ('pve-next', ([], None)))
+        with mock.patch.object(set_up, 'run', run), mock.patch.object(set_up.time, 'sleep'):
+            try:
+                return set_up.Machine.execute(machine, script), len(sent)
+            except set_up.Failed as error:
+                return error, len(sent)
+
+    # Intent: "when a guest agent answer is lost, wait a few seconds and send the same script again, a limited number
+    # of times. The read changes nothing and the write is safe to repeat".
+    def test_every_pattern_of_lost_answers(self):
+        tries = set_up.AGENT_TRIES
+        for lost in itertools.product((False, True), repeat=tries):
+            for text, mode in itertools.product((self.OLD, self.OLD + self.STALE, self.OLD + LINE + '\n'),
+                                                (None, 'read')):
+                with self.subTest(lost=lost, text=text, mode=mode), tempfile.TemporaryDirectory() as folder:
+                    folder = Path(folder)
+                    (folder / '.ssh').mkdir()
+                    file = folder / '.ssh/authorized_keys'
+                    file.write_text(text)
+                    result, sent = self.send(folder, lost, mode)
+                    self.assertEqual(file.read_text(), text if mode else self.OLD + LINE + '\n')
+                    if all(lost):
+                        self.assertIsInstance(result, set_up.Failed)
+                        self.assertIn('got timeout', str(result))
+                        self.assertEqual(sent, tries)
+                    else:
+                        self.assertEqual(result[0], 0, result)
+                        self.assertEqual(sent, lost.index(False) + 1)
+
+
+class TrustingTheContainersKey(unittest.TestCase):
+    """Pi-hole 2's host key is saved only when its container's own files hold the one it presents."""
+
+    OWN, STALE, OTHER = f'{KEY}ContainersOwn', f'{KEY}BeforeTheRebuild', f'{KEY}SomeoneElses'
+
+    # Intent: "Never trust Pi-hole 2's new host key only because its address presents it: compare it with the key read
+    # from the container's own files over the TrueNAS sign-in, and change nothing when they differ."
+    def test_every_saved_presented_and_readable_state(self):
+        for saved, presented, nas, revoked in itertools.product(
+                (None, self.STALE, self.OWN, self.OTHER), (None, self.OWN, self.STALE, self.OTHER),
+                ('answers', 'off', 'unreadable'), (False, True)):
+            with self.subTest(saved=saved, presented=presented, nas=nas, revoked=revoked):
+                writes, setup = self.save(saved, presented, nas, revoked)
+                trusted = nas == 'answers' and presented == self.OWN and not revoked
+                self.assertEqual(writes, [('pihole2-firstmate-ssh', 'host-key', self.OWN)]
+                                 if trusted and saved != self.OWN else [])
+                self.assertEqual('pihole2' in setup.distrusted, not trusted)
+
+    def save(self, saved, presented, nas, revoked):
+        """Setup.save_keys for Pi-hole 2 with this state: the vault writes, and the setup."""
+        items = {'truenas-firstmate-ssh': {'host-key': f'{KEY}TheNas'},
+                 'pihole2-firstmate-ssh': {'public key': f'{KEY}Machine', **({'host-key': saved} if saved else {})}}
+        writes = []
+        vault = SimpleNamespace(fields=items.get, get={'truenas/ip': '10.0.0.2', 'truenas/username': 'admin'}.get,
+                                set_text=lambda *words: writes.append(words))
+
+        def connect(*_):
+            if nas == 'off':
+                raise set_up.Skip('it is off or unreachable')
+            return [], None
+
+        def reach(_, options, __):
+            """OpenSSH's strict check of the key presented against the pinned one, which the rehearsal runs."""
+            if presented is None:
+                raise set_up.Skip('it is off or unreachable')
+            if options[0] != f'{set_up.PINNED} {presented}\n':
+                raise set_up.Failed('did not present the host key saved for it')
+
+        ssh = SimpleNamespace(connect=connect, reach=reach, temporary=lambda text: text, base=lambda pin: [pin],
+                              routed=lambda _: 'config',
+                              known_host_keys=lambda *_: (set(), {self.OWN} if revoked else set()))
+
+        def remote(*_):
+            return subprocess.CompletedProcess([], 1 if nas == 'unreadable' else 0, f'{self.OWN}\n'.encode(),
+                                               b'sudo: a password is required\n')
+
+        machine = SimpleNamespace(name='pihole2', label='Pi-hole 2', item='pihole2-firstmate-ssh', route='ssh',
+                                  login='root', entry={'container': 'pihole2'},
+                                  targets=[{'field': 'host-key', 'address': '10.0.0.3'}])
+        setup = set_up.Setup(vault, ssh)
+        with mock.patch.object(set_up, 'remote', remote), mock.patch('builtins.print'):
+            setup.step(machine.label, lambda: setup.save_keys(machine))
+        return writes, setup
 
 
 class RemovingTheCrewKey(unittest.TestCase):

@@ -4,7 +4,8 @@
 # to put back what was there; empty takes the marked lines out. With mode=read, nothing is written and each
 # marked line is printed after WAS. Exit 3 means the machine has no such account.
 set -eu
-if [ "$(id -un)" = "$account" ]; then
+# A guest agent runs as a service with no HOME, so the account database answers there.
+if [ "$(id -un)" = "$account" ] && [ -n "${HOME:-}" ]; then
   home=$HOME
 else
   home=$(getent passwd "$account" | cut -d: -f6)

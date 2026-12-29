@@ -6,10 +6,11 @@ Andrew runs this once, in Terminal on his MacBook Pro, from a fresh clone, with 
     d=$(mktemp -d) && git clone -q --depth 1 https://github.com/andrew-codes/home-ops "$d" && \\
         "$d/scripts/bin/set-up-firstmate-keys"
 
-In this order it saves the keys in the vault, installs each one restricted to firstmate's address, lets
-firstmate into the CI network beside this computer, and removes the crew's commit signing key from this
-computer. A machine that is off is skipped and named. A rerun does only what is left: every step reads what
-is there first. Old logins stay.
+In this order it saves the keys in the vault, with firstmate's own host key, installs each one restricted to
+firstmate's address, lets firstmate into the CI network beside this computer, and removes the crew's commit
+signing key from this computer. A machine that is off is skipped and named. A rerun does only what is left:
+every step reads what is there first. Old logins stay. While Infinitary runs here it says so and waits, since
+the last step removes nothing until Infinitary is quit.
 
 Runs under macOS's own Python 3.9.
 """
@@ -41,6 +42,11 @@ SIGNING_SCOPE = 'Infinitary Mac mini crew signing v1'
 CREW_KEY = '.ssh/infinitary_crew_signing_ed25519'
 CREW_BEGIN = '# home-ops begin: Infinitary crew commit signing'
 CREW_END = '# home-ops end: Infinitary crew commit signing'
+# Proxmox loses some answers of a Windows guest agent, about 1 in 23 new connections
+# (resources/windows-dev/README.md), after the agent did the work.
+AGENT_TRIES = 5
+AGENT_WAIT = 3
+LOST_ANSWER = re.compile(r"qga command '[\w-]+' failed - got timeout")
 # Git signs with the crew key in repositories under these folders, so a crew works from one of them.
 SIGNING_ROOTS = ('Library/Application Support/infinitary', '.config/infinitary')
 
@@ -66,13 +72,19 @@ MACHINES = (
     {'name': 'truenas', 'label': 'TrueNAS', 'route': 'ssh', 'system': 'truenas',
      'accounts': ['{truenas/username}'], 'address': '{truenas/ip}'},
     {'name': 'pihole2', 'label': 'Pi-hole 2', 'route': 'ssh', 'system': 'unix', 'accounts': ['root'],
-     'address': '{pihole2/ip}'},
+     # Its rebuilds make new host keys, so the one trusted is the one in the container's files on TrueNAS.
+     'address': '{pihole2/ip}', 'container': 'pihole2'},
     {'name': 'gaming-pc', 'label': 'gaming PC', 'route': 'ssh', 'system': 'windows',
      'login': '{gaming-pc/username}', 'accounts': ['{gaming-pc/user}'], 'address': '{gaming-pc/ip}'},
     # The backup server's deploy signs in with this computer's key once it no longer uses the password.
     {'name': 'pbs', 'label': 'PBS', 'route': 'ssh', 'system': 'unix', 'accounts': ['{pbs/username}'],
      'address': '{pbs/ip}', 'password': 'pbs/password', 'also': 'andrew-mbp/public-key'},
 )
+
+
+# Its guest number is the one resources/firstmate-vm/scripts/vm.ts gives it. It gets no key of its own.
+FIRSTMATE = {'name': 'firstmate-vm', 'label': 'firstmate', 'route': 'qm', 'system': 'unix', 'accounts': ['root'],
+             'vmid': '30100', 'address': '{firstmate-vm/ip}'}
 
 
 class Skip(Exception):
@@ -109,6 +121,11 @@ def checked(command, data=None, env=None, timeout=120, what=None):
     if done.returncode:
         raise Failed(f'{what or os.path.basename(command[0])} failed: {last_words(done.stderr)}')
     return done.stdout
+
+
+def guest_words(data):
+    """What a failed script said, whole: PowerShell ends on the lines after its message."""
+    return ' '.join(data.decode(errors='replace').split())[:300] or 'no message'
 
 
 def key_data(line):
@@ -408,8 +425,9 @@ def remote(route, command, data=None, timeout=180):
 
 
 # Read from standard input, which keeps the command line short enough for cmd.exe and the script out of it.
-POWERSHELL = ['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand', base64.b64encode(
-    '$s=[Console]::In.ReadToEnd(); & ([scriptblock]::Create($s))'.encode('utf-16le')).decode()]
+# Text output, so that an error comes back as words rather than PowerShell's XML.
+POWERSHELL = ['powershell', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand',
+              base64.b64encode('$s=[Console]::In.ReadToEnd(); & ([scriptblock]::Create($s))'.encode('utf-16le')).decode()]
 INTERPRETER = {'unix': ['sh', '-s'], 'windows': POWERSHELL, 'truenas': ['python3', '-']}
 SCRIPT = {'unix': 'authorize.sh', 'windows': 'authorize.ps1', 'truenas': 'authorize-truenas.py'}
 
@@ -444,11 +462,13 @@ class Write:
         self.line = line
         self.marker = marker
         self.prior = None
+        self.said = ''
 
     def run(self, line, **mode):
         values = {'account': self.account, 'line': line, 'marker': self.marker, **mode}
         script = assignments(self.system, values) + (HERE / 'firstmate-keys' / SCRIPT[self.system]).read_text()
         status, output = self.run_script(self.system, script)
+        self.said = guest_words(output.encode())
         return status, output.split()[-1] if output.split() else '', output
 
     def read(self):
@@ -524,22 +544,34 @@ class Machine:
         raise Skip('no Proxmox node has it')
 
     def execute(self, script, timeout=180):
-        """Run one script on the machine, as (exit status, output)."""
+        """Run one script on the machine, as (exit status, output), with the errors first where it failed."""
         if self.route == 'ssh':
             raise Failed('a direct machine is run through its own route')
         _, route = self.node()
         command = shlex.join(INTERPRETER[self.system])
         if self.route == 'pct':
             done = remote(route, f'pct exec {self.vmid} -- {command}', script.encode(), timeout)
-            return done.returncode, done.stdout
-        done = remote(route, f'qm guest exec {self.vmid} --pass-stdin 1 --timeout 90 -- {command}',
-                      script.encode(), timeout)
-        if done.returncode:
-            raise Skip(f'its guest agent does not answer: {last_words(done.stderr)}')
+            return done.returncode, done.stderr + done.stdout if done.returncode else done.stdout
+        # qm ends with 255 as ssh does, so its own failure is made a 1 and remote() still reads 255 as ssh's.
+        sent = f'qm guest exec {self.vmid} --pass-stdin 1 --timeout 90 -- {command} || exit 1'
+        for attempt in range(1, AGENT_TRIES + 1):
+            done = remote(route, sent, script.encode(), timeout)
+            if not done.returncode:
+                break
+            said = last_words(done.stderr)
+            if not LOST_ANSWER.search(said):
+                raise Failed(f'its guest agent does not answer: {said}')
+            if attempt == AGENT_TRIES:
+                raise Failed(f'its guest agent lost its answer {AGENT_TRIES} times: {said}')
+            # The same script is safe to run again: a read writes nothing, and a write that landed answers PRESENT.
+            time.sleep(AGENT_WAIT)
         result = json.loads(done.stdout)
         if not result.get('exited'):
             raise Failed('its guest agent did not finish the script')
-        return result.get('exitcode'), (result.get('out-data') or '').encode()
+        output = result.get('out-data') or ''
+        if result.get('exitcode'):
+            output = (result.get('err-data') or '') + output
+        return result.get('exitcode'), output.encode()
 
     def read_host_key(self):
         """The host key the guest itself reports, over the signed-in node."""
@@ -548,7 +580,7 @@ class Machine:
         status, output = self.execute(script)
         found = key_data(output.decode(errors='replace'))
         if status or not found:
-            raise Skip('it has no SSH host key yet')
+            raise Failed(f'its SSH host key could not be read (status {status}): {guest_words(output)}')
         return found
 
     def snapshot(self):
@@ -572,8 +604,8 @@ class Setup:
         self.left = []
         self.deferred = []
         self.failed = []
-        # Machines whose host key could not be trusted while saving: nothing is installed on them.
-        self.distrusted = set()
+        # Machines whose host key could not be trusted while saving, with why: nothing is installed on them.
+        self.distrusted = {}
 
     def say(self, kind, label, message):
         print(f'{kind:<5} {label}: {message}', flush=True)
@@ -629,6 +661,52 @@ class Setup:
             raise Skip(f'{problem}, then run this again')
         return keys.pop()
 
+    def save_firstmate_host_key(self):
+        """firstmate's own host key, from its guest agent: never from what its address presents."""
+        found = Machine(FIRSTMATE, self).read_host_key()
+        saved = self.vault.get('firstmate-vm/ssh-host-key')
+        if not saved:
+            self.vault.set_text('firstmate-vm', 'ssh-host-key', found)
+            self.say('OK', 'firstmate-vm/ssh-host-key', 'saved')
+        elif key_data(saved) == found:
+            self.say('OK', 'firstmate-vm/ssh-host-key', 'already saved')
+        else:
+            raise Failed('firstmate-vm/ssh-host-key holds another key than firstmate has now, so nothing was changed; '
+                         'if firstmate was rebuilt, delete that field and run again')
+
+    def read_container_key(self, name):
+        """The host key in a TrueNAS container's own files, over the sign-in to TrueNAS and its own saved key."""
+        login, address = self.vault.get('truenas/username'), self.vault.get('truenas/ip')
+        if not login or not address:
+            raise Failed('the vault has no truenas/username or truenas/ip')
+        address = str(ipaddress.ip_address(address))
+        saved = key_data((self.vault.fields('truenas-firstmate-ssh') or {}).get('host-key'))
+        try:
+            route = self.ssh.connect(login, address, saved or self.only_known_key(address, login, 'unix'))
+        except Skip as error:
+            raise Skip(f'its host key could not be read from TrueNAS: {error}') from None
+        script = assignments('truenas', {'name': name}) + (HERE / 'firstmate-keys/container-host-key.py').read_text()
+        done = remote(route, 'python3 -', script.encode())
+        found = key_data(done.stdout.decode(errors='replace'))
+        if done.returncode or not found:
+            raise Failed(f'the host key of the container {name} could not be read on TrueNAS: {last_words(done.stderr)}')
+        return found
+
+    def container_host_key(self, machine, target):
+        """The key in the container's own files, once the machine at its address presents the same one."""
+        name, address = machine.entry['container'], target['address']
+        own = self.read_container_key(name)
+        if own in self.ssh.known_host_keys(address, machine.login)[1]:
+            raise Failed(f'the key the container {name} holds is revoked here, so nothing was changed')
+        login = f'{machine.login}@{address}'
+        options = self.ssh.base(self.ssh.temporary(f'{PINNED} {own}\n')) + ['-F', self.ssh.routed(login)]
+        try:
+            self.ssh.reach(login, options, 'it')
+        except Failed:
+            raise Failed(f'{address} does not present the key the container {name} on TrueNAS holds, so nothing '
+                         'was changed') from None
+        return own
+
     # Vault writes.
 
     def save_keys(self, machine):
@@ -637,25 +715,34 @@ class Setup:
         if fields is not None and not (fields.get('public_key') or fields.get('public key', '')).startswith(
                 'ssh-ed25519 '):
             raise Failed(f'the vault item {machine.item} is not an ed25519 SSH key; rename it and run again')
-        problems = []
+        problems, failures = [], []
+        contained = 'container' in machine.entry
         for target in machine.targets:
             saved = key_data((fields or {}).get(target['field']))
             try:
                 if 'node' in target:
                     found = self.host_key_of(target['node'], target['address'])
+                elif contained:
+                    found = self.container_host_key(machine, target)
                 elif machine.route != 'ssh':
                     found = machine.read_host_key()
                 else:
                     found = saved or self.only_known_key(target['address'], machine.login, machine.system)
             except (Skip, Failed) as error:
-                if not saved:
+                # A container's saved key is used only once its own files agree with it.
+                if contained:
+                    self.distrusted[machine.name] = (str(error) if isinstance(error, Skip)
+                                                     else 'its host key check failed above')
+                if isinstance(error, Failed) and (contained or not saved):
+                    failures.append(str(error))
+                elif contained or not saved:
                     problems.append(str(error))
                 continue
-            if saved and saved != found:
-                self.distrusted.add(machine.name)
+            if saved and saved != found and not contained:
+                self.distrusted[machine.name] = 'its host key check failed above'
                 raise Failed(f'{machine.item} holds another host key than {target["address"]} has now; '
                              'if the machine was rebuilt, delete that field and run again')
-            if not saved:
+            if saved != found:
                 texts[target['field']] = found
         # A guest's address is in no other vault item, and a check of the machine needs it.
         if not (fields or {}).get('address') and machine.route != 'ssh':
@@ -667,9 +754,11 @@ class Setup:
             for name, value in texts.items():
                 self.vault.set_text(machine.item, name, value)
             self.say('OK', machine.label, f'{machine.item} is already saved' if not texts else
-                     f'added {", ".join(texts)} to {machine.item}')
+                     f'saved {", ".join(texts)} in {machine.item}')
         if problems:
-            self.say('NOTE', machine.label, 'host key not saved yet: ' + '; '.join(problems))
+            self.say('NOTE', machine.label, 'host key not saved or checked: ' + '; '.join(problems))
+        if failures:
+            raise Failed('; '.join(failures))
 
     def save_pbs_values(self, pbs):
         saved = self.vault.get('pbs/ssh-host-key')
@@ -752,7 +841,7 @@ class Setup:
         if not public or not public.startswith('ssh-ed25519 ') or not self.ssh.readable(public):
             raise Failed(f'the vault item {machine.item} holds no readable ed25519 public key')
         if machine.name in self.distrusted:
-            raise Skip('its host key check failed above, so no key was installed')
+            raise Skip(f'{self.distrusted[machine.name]}, so no key was installed')
         marker = MARKER + machine.name
         line = f'restrict,from="{source}" {public} {marker}'
         places = []
@@ -789,7 +878,8 @@ class Setup:
         def direct(system, script):
             # Joined without quoting: cmd.exe would keep the quotes, and no word here holds a space.
             done = remote(route, ' '.join(INTERPRETER[system]), script.encode())
-            return done.returncode, done.stdout.decode(errors='replace')
+            output = done.stderr + done.stdout if done.returncode else done.stdout
+            return done.returncode, output.decode(errors='replace')
         return direct
 
     def install_on(self, machine, places, line, marker):
@@ -831,7 +921,7 @@ class Setup:
                 return False
             raise Failed(f'it has no account {write.account}')
         if write.prior is None:
-            raise Refused(f'reading the keys of {write.account} on {write.where} ended with status {status}')
+            raise Failed(f'reading the keys of {write.account} on {write.where} ended with status {status}: {write.said}')
         try:
             assignments(write.system, {'line': '\n'.join(write.prior)})
         except Failed:
@@ -856,7 +946,8 @@ class Setup:
                 if status or outcome not in ('ADDED', 'PRESENT'):
                     if not write.marker.startswith(MARKER):
                         raise Failed(f'the key of this computer could not be added for {write.account}')
-                    raise Refused(f'installing for {write.account} on {write.where} ended with status {status}')
+                    raise Refused(f'installing for {write.account} on {write.where} ended with status {status}: '
+                                  f'{write.said}')
                 done.append((write.where, write.account, write.marker, outcome == 'PRESENT'))
         except BaseException as error:
             unsure = [f'{write.account} on {write.where}' for write in reversed(tried) if not write.put_back()]
@@ -888,8 +979,8 @@ def router(setup, source):
             probe.connect((host, 443))
             own = [probe.getsockname()[0]]
         if ipaddress.ip_address(own[0]) in ipaddress.ip_network('100.64.0.0/10'):
-            raise Skip('this computer reaches the router over Tailscale; run this again with '
-                       'CI_MACBOOK_IPS set to its reserved address on the home network')
+            raise Failed('this computer reaches the router over Tailscale; run this again with '
+                         'CI_MACBOOK_IPS set to its reserved address on the home network')
     macbook = [address for address in own if address != source]
     if not macbook:
         raise Failed('CI_MACBOOK_IPS names no address of this computer, only firstmate\'s')
@@ -914,8 +1005,8 @@ def router(setup, source):
     before = nx('ci-verify', macbook)
     if before.returncode:
         sys.stdout.write(before.stdout.decode(errors='replace'))
-        raise Skip(f'the CI rules do not match {", ".join(macbook)}; run this again with CI_MACBOOK_IPS set to '
-                   'the address this computer has reserved on the router')
+        raise Failed(f'the CI rules do not match {", ".join(macbook)}; run this again with CI_MACBOOK_IPS set to '
+                     'the address this computer has reserved on the router')
     for target, extra in (('ci-apply', {'UNIFI_CI': 'apply'}), ('ci-verify', {})):
         done = nx(target, both, **extra)
         sys.stdout.write(done.stdout.decode(errors='replace'))
@@ -1031,6 +1122,13 @@ def main():
         vault = Vault(program)
         setup = Setup(vault, Ssh(folder, vault))
         try:
+            if infinitary_runs():
+                print('Infinitary is running on this computer. Quit it now, which leaves this window open, then press '
+                      'Return:\nthe last step removes the crew signing key only once Infinitary is quit.', flush=True)
+                try:
+                    input()
+                except EOFError:
+                    print('There is no terminal to wait at, so this goes on.')
             vault.op('vault', 'get', VAULT, '--format=json')
             # The restricted line, the deploys and the CI rules all take IPv4 alone.
             source = str(ipaddress.IPv4Address(vault.get('firstmate-vm/ip') or ''))
@@ -1048,6 +1146,7 @@ def main():
         if 'pbs' in named:
             setup.step('pbs/ssh-host-key', lambda: setup.save_pbs_values(named['pbs']))
         setup.step('andrew-mbp/public-key', setup.save_own_public_key)
+        setup.step('firstmate-vm/ssh-host-key', setup.save_firstmate_host_key)
         if 'mac-mini' in named:
             setup.step(SIGNING_ITEM, lambda: setup.save_signing_key(named['mac-mini']))
 

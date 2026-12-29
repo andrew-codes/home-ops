@@ -54,11 +54,15 @@ d=$(mktemp -d) && git clone -q --depth 1 https://github.com/andrew-codes/home-op
 ```
 
 It needs `op` signed in to the 1Password app, Node with Yarn for the router rule, and the SSH keys that
-reach the machines today. In order, it:
+reach the machines today. While Infinitary runs on the MacBook Pro, it says so first and waits for Return,
+so that Infinitary can be quit before the long part. In order, it:
 
 1. saves each key, with the machine's host key, in an item `<machine>-firstmate-ssh` in `home-ops`. Both
    Proxmox nodes share `proxmox-firstmate-ssh`. It also saves `mac-mini-crew-signing` (the key the Mac
-   mini already has), `pbs/ssh-host-key` and `andrew-mbp/public-key`;
+   mini already has), `pbs/ssh-host-key`, `andrew-mbp/public-key` and `firstmate-vm/ssh-host-key`, firstmate's
+   own host key. It reads a Proxmox guest's host key through the guest agent or the node, not from the
+   guest's address. It never replaces a saved `firstmate-vm/ssh-host-key`: after a rebuild of firstmate,
+   delete that field and run the command again;
 2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
    terminal and no forwarding. It reaches the Proxmox guests through their node. Old logins stay. A
    machine that refuses the line is left without a key, with what it had. The two Proxmox nodes share root's
@@ -71,11 +75,23 @@ reach the machines today. In order, it:
    `~/.gitconfig.local`. It leaves them while Infinitary runs there, or a process still works in a folder
    that signs with that key, so quit Infinitary on the MacBook Pro first.
 
+Pi-hole 2 is a container on the NAS. The command reads its host key from the container's own files over the
+TrueNAS sign-in, and saves it only when Pi-hole 2's address presents that same key, which also replaces the
+key saved before a rebuild. When the two differ, it changes nothing for Pi-hole 2.
+
+The Windows guest agent sometimes loses an answer. The command sends the same script again, up to 5 times,
+and then fails that machine.
+
 It signs a request before it first uses each 1Password SSH key, so the approval prompt shows at once. It runs
 no `ProxyCommand`, which could sign in unannounced: name a jump host with `ProxyJump`. Where this computer
 has no single saved host key for a machine, the command says how to record the one read at its console. A
-machine that is off is skipped and named, a rerun does only what is left, and a run that ends with `DONE`
-had no failure. The firstmate VM gets no key.
+machine that is off is skipped and named, and a rerun does only what is left. A key it cannot read and a
+router rule that does not admit the given address are failures, shown with what the machine or the check
+said, so a run that ends with `DONE` had none. The firstmate VM gets no key.
+
+The router rule admits the address this computer reaches the router from. When the rules hold another of the
+MacBook Pro's addresses, such as its wired one while it is on Wi-Fi, put `CI_MACBOOK_IPS=<that address>` in
+front of the command.
 
 While Windows CI has a clean snapshot, the command skips it: a job's rollback would drop a key written now,
 and the snapshot cannot be read without rolling back. Run `yarn nx run resource-windows-ci:refresh` to put

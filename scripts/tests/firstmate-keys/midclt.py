@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Stand-in TrueNAS middleware: user.query and user.update, which alone writes authorized_keys."""
+"""Stand-in TrueNAS middleware: user.query and user.update, which alone writes authorized_keys, and container.query."""
 import json
 import os
 import sys
@@ -9,7 +9,10 @@ STATE = f'{FOLDER}/midclt.json'
 with open(STATE) as handle:
     state = json.load(handle)
 method = sys.argv[2]
-if method == 'user.query':
+if method == 'container.query':
+    name = json.loads(sys.argv[3])[0][2]
+    print(json.dumps([found for found in state.get('containers', []) if found['name'] == name]))
+elif method == 'user.query':
     name = json.loads(sys.argv[3])[0][2]
     print(json.dumps([user for user in state['users'] if user['username'] == name]))
 elif method == 'user.update':

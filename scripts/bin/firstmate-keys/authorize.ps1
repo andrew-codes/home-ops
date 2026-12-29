@@ -37,7 +37,8 @@ if ($mode -ceq 'read') {
 } else {
     # The new file takes the old one's place whole, so that a write that fails leaves every login as it was.
     # Replace keeps the old file's permissions.
-    $new = "$file.firstmate"
+    # One per process: a write sent again after a lost answer can run beside the first.
+    $new = "$file.firstmate-$PID"
     try {
         if ($mine.Count -gt 0) {
             $kept = @($lines | Where-Object { -not (Test-Marked $_) }) + $wanted
