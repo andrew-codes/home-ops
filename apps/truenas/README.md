@@ -153,22 +153,22 @@ The `provider` payload shape (`{"type": "B2", "account": ..., "key": ...}`) is t
 
 **Schedule.** The Home Assistant task runs at 07:00 local, after the 04:00 to 05:15 uploads. It used to run at 06:00.
 
-### Bucket lifecycle: how many backups are kept
+### Bucket lifecycle: how many versions are kept
 
-The bucket `smith-simms-family-truenas` holds every cloud sync task's folder. Its lifecycle rule decides how long old versions stay. Read on 28 December 2026 with the bucket's read-only key, the one rule was `daysFromHidingToDeleting: 30`, `daysFromUploadingToHiding: null`, `fileNamePrefix: ""`. The rule has no prefix and no hide value, so it applies to every file.
+The bucket `smith-simms-family-truenas` holds every cloud sync task's folder. The cloud sync copies files, not ZFS snapshots: the bucket stores each file's versions, and its lifecycle rule decides how long old versions stay. Read on 28 December 2026 with a read-only key limited to the bucket, the one rule was `daysFromHidingToDeleting: 30`, `daysFromUploadingToHiding: null`, `fileNamePrefix: ""`. The rule has no prefix and no hide value, so it applies to every file.
 
-The planned rule is `daysFromHidingToDeleting: 3`, with `daysFromUploadingToHiding` left unset. Never set a days-from-uploading-to-hiding value: it would hide current files. A version is hidden when a newer upload replaces it, and it is deleted three days after that. So each file keeps its current version plus the versions replaced in the last 3 days. A file that changes every night then keeps the last four nightly backups.
+The planned rule is `daysFromHidingToDeleting: 3`, with `daysFromUploadingToHiding` left unset. Never set a days-from-uploading-to-hiding value: it would hide current files. The clock starts when a version is hidden, not when it was uploaded. A version is hidden when a newer upload replaces it, or when its source file is deleted, and it is deleted three days after that. So each file keeps its current version plus the versions hidden in the last 3 days.
 
-After failed nights the count falls. A failed night uploads nothing, so it replaces nothing, and the versions replaced in the 3 days before it age out on schedule. Three failed nights in a row can leave only the newest copy. The rule keeps the versions replaced in the last 3 days, not a fixed count of 4 backups.
+"Four nightly backups" is an approximation, not a guarantee. A file that changes every night and whose nightly upload succeeds ends up with its current version and three replaced ones, so four copies. A file that does not change keeps only its current version. A failed sync can upload some files and not others, so counts differ from file to file. Three failed nights in a row can leave only the newest copy of a file.
 
-Restore a file as it was on an earlier night with rclone's `--b2-version-at` (read only, it writes only the local folder you name):
+Restore a file as it was on an earlier night with rclone's `--b2-version-at` (read only; it writes only the local folder you name). Pick a UTC time after the sync you want had finished and before the next upload replaced the version: the nightly syncs start 04:00 to 07:00 local, which is 09:00 to 12:00 UTC in winter (one hour earlier in summer, when US clocks are on daylight time). Quote the path, since it may contain spaces or shell characters:
 
 ```bash
-rclone --b2-version-at 2026-12-25T04:00:00Z copy \
-  b2:smith-simms-family-truenas/tm-mba-13/<path-in-folder> ./restore/
+rclone --b2-version-at "2026-12-25T10:00:00Z" copy \
+  "b2:smith-simms-family-truenas/tm-mba-13/<path-in-folder>" ./restore/
 ```
 
-The time is UTC. The remote `b2` is an rclone B2 remote set up with a read-only key limited to this bucket; the key never goes on the command line. A version older than the rule's limit is gone and cannot be restored.
+The remote `b2` is an rclone B2 remote set up with a read-only key limited to this bucket; the key never goes on the command line. A version hidden more than 3 days ago under the planned rule is gone and cannot be restored.
 
 Folders in the bucket, as read on 28 December: `tm-mba-13`, `tm-mbp-14`, `gaming-pc`, `tank-replicas` and `backup-home-assistant`. The vars file leaves the folders of the last three tasks unset until they are confirmed against the live tasks.
 
