@@ -1316,9 +1316,11 @@ When the deploy stops, it says to run it again when that has finished. If it sto
 earlier `start-dxl.ps1`. DXL then starts at a sign-in as it did before the deploy, without the
 lock, until you run the deploy again or until the next nightly run of this version.
 
-A nightly run of this version deletes each of the two scripts that no task runs any more. It
-looks for them too, and skips that night if one runs. If `Start-DXL` still has the earlier
-script, the nightly run then finishes that change, before it downloads the release:
+A nightly run of this version deletes each of the two scripts once Windows says that its task no
+longer needs it, because the task runs the new script. If Windows does not answer, the script
+stays. The nightly run also looks for a start of either one, and skips that night if one runs.
+If `Start-DXL` still has the earlier script, the nightly run then finishes that change, before
+it downloads the release:
 
 1. It makes the action of `Start-DXL` that runs `start-dxl.ps1` run `launch-dxl.ps1`, and leaves
    everything else in that task as it is, also another action that only names `start-dxl.ps1`.
@@ -1334,11 +1336,9 @@ If someone changed how that action runs `start-dxl.ps1`, the nightly run cannot 
 change. It then leaves the task as it is, logs that, and stops in the same way every night until
 you run the deploy, which registers the task again.
 
-Windows runs the actions of a task one after another, however each of them ends. So if someone
-added `update-self.ps1` to `Update-Gaming-PC` again, after the nightly run, that run deletes the
-script before it does anything else, even before it takes the lock. The added action then ends
-without doing anything. If something keeps the file open, the nightly run cannot delete it, and
-that action still updates without the lock.
+The nightly run repairs no other change to these tasks. If someone added `update-self.ps1` to
+`Update-Gaming-PC` again, run the deploy, which registers the task with its own action only.
+Until then, the added action updates without the lock for as long as `update-self.ps1` is there.
 
 A release from before the lock still has the two scripts. The nightly run installs them as
 `update-self.ps1.retired` and `start-dxl.ps1.retired`, so an earlier start never finds them

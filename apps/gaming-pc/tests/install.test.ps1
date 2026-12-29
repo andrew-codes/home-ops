@@ -425,53 +425,38 @@ try {
     $said = "$([regex]::Match($night.Output, 'Checking for updates|Starting NVIDIA|Checking for DXL'))$(if (-not $night.Output.Contains('Run the deploy, which sets the task again')) { 'it does not say what to do' })"
     Assert-Equal '1 True True ' "$($night.ExitCode) $($own -eq (Get-Content -LiteralPath $file -Raw)) $(Test-Path -LiteralPath $path) $said" 'a night that cannot tell what to change in Start-DXL leaves that task and its script as they are, says what to do and stops before the release, the driver and DXL'
 
-    # Someone added the old updater to the nightly task, after the new one. Windows runs a task's actions one after another,
-    # however each of them ends, so this runs both. PowerShell ends with 64 when there is no such script.
-    $updated = 'run.ps1 of the latest-release runs'
+    # The nightly task is the only thing that starts the updater, so the script it had stays until Windows says that it runs
+    # the new one. After each of these nights, the last action of that task runs. PowerShell ends with 64 without its script.
+    Write-Host '== the updater of an earlier version, before and after Windows says that the nightly task runs the new one'
     $nights = @(
-        @{ Name = 'goes on to its end'; Says = $updated; Expected = 'exit 0 True, gone, next: 64 False' }
-        @{ Name = 'cannot read Task Scheduler'; Options = @('-Also', '"tasks unreadable"'); Says = 'Task Scheduler does not answer.'; Expected = 'exit 1 True, gone, next: 64 False' }
-        @{ Name = 'is killed while it waits for the lock'; KillAt = 'Waiting up to 720 minutes'; Says = 'Waiting up to 720 minutes'; Expected = 'killed True, gone, next: 64 False' }
-        # The control: this task needs its script, so the updater does run.
-        @{ Name = 'is started by hand while the task runs only the old updater'; ByHand = $true; Says = $updated; Expected = 'exit 0 True, as it was, next: 0 True' }
+        # A deploy has copied the new updater but not registered the task again, and someone starts that updater by hand.
+        @{ Stop = 'Register-ScheduledTask Update-Gaming-PC'; Also = 'tasks unreadable'; Says = 'Task Scheduler does not answer.'; Expected = '1 True, as it was, next: 0 True'; Because = 'a night that cannot read the task leaves its updater, which the task still runs' }
+        @{ Stop = 'Register-ScheduledTask Update-Gaming-PC'; Says = 'run.ps1 of the latest-release runs'; Expected = '0 True, as it was, next: 0 True'; Because = 'so does a night that reads that the task runs only that one' }
+        # Someone has added the old updater to the task after the new one.
+        @{ Stop = 'Remove-Item update-self.ps1'; Added = $true; Says = 'run.ps1 of the latest-release runs'; Expected = '0 True, gone, next: 64 False'; Because = 'a night that reads that the task runs the new one deletes the old one, also when the task has both, and goes on' }
     )
     foreach ($night in $nights) {
-        $pc = Copy-Pc $stopped "both-$($nights.IndexOf($night))"
-        $tools = Join-Path $pc 'tools'
-        $harmless = Join-Path $before 'update-self.ps1'
-        $updater = Join-Path $tools 'update-self.ps1'
-        Copy-Item -LiteralPath $harmless -Destination $updater
-        $job = @(Get-Job $pc 'Update-Gaming-PC') + @($night.Options | Where-Object { $_ })
-        $file = Join-Path $pc 'tasks.json'
-        $own = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
-        $old = $own['Update-Gaming-PC'].Actions[0].Clone()
-        $old.Arguments = $old.Arguments.Replace('nightly-update.ps1', 'update-self.ps1')
-        $own['Update-Gaming-PC'].Actions = @(if (-not $night.ByHand) { $own['Update-Gaming-PC'].Actions[0] }) + $old
-        $own | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file
-
-        $lock = if ($night.KillAt) { [IO.File]::Open((Join-Path $tools 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
-        try {
-            $output = Join-Path $pc 'output.txt'
-            $run = Start-Process $pwsh -PassThru -RedirectStandardOutput $output -ArgumentList $job
-            $ends = ''
-            $clock = [Diagnostics.Stopwatch]::StartNew()
-            while (-not $run.WaitForExit(20)) {
-                $ends = if ($night.KillAt -and (Select-String -LiteralPath $output -SimpleMatch $night.KillAt -Quiet)) { 'killed' } elseif ($clock.Elapsed.TotalMinutes -ge 2) { 'still ran after 2 minutes' }
-                if ($ends) { $run.Kill(); $run.WaitForExit() }
-            }
-            # A run that ended by itself just before it was killed has one of its own exit codes.
-            if (-not $ends -or $run.ExitCode -in 0, 1) { $ends = "exit $($run.ExitCode)" }
-            $left = if (-not (Test-Path -LiteralPath $updater)) { 'gone' } elseif ((Get-FileHash -LiteralPath $updater).Hash -eq (Get-FileHash -LiteralPath $harmless).Hash) { 'as it was' } else { 'changed' }
-            # This runs without the stand-ins, so on Windows anything but that one line could update the PC that tests.
-            $action = (Get-Task $pc).'Update-Gaming-PC'.Actions[-1]
-            $next = 'not run, because it is another action or script'
-            if ("$($action.Execute) $($action.Arguments)" -eq "$($old.Execute) $($old.Arguments)" -and $left -ne 'changed') {
-                $said = & $pwsh -NoProfile -ExecutionPolicy Bypass -File $updater 2>&1 | Out-String
-                $next = "$LASTEXITCODE $($said.Contains('update-self.ps1 of the latest-release runs'))"
-            }
+        $pc = New-Pc "updater-$($nights.IndexOf($night))"
+        Invoke-Job $pc 'deploy' $night.Stop | Out-Null
+        $updater = Join-Path $pc 'tools' 'update-self.ps1'
+        $line = "-NoProfile -ExecutionPolicy Bypass -File `"$updater`""
+        if ($night.Added) {
+            $file = Join-Path $pc 'tasks.json'
+            $own = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+            $own['Update-Gaming-PC'].Actions += @{ Execute = 'pwsh.exe'; Arguments = $line; WorkingDirectory = Join-Path $pc 'tools' }
+            $own | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file
         }
-        finally { if ($lock) { $lock.Dispose() } }
-        Assert-Equal $night.Expected "$ends $((Get-Content -LiteralPath $output -Raw).Contains($night.Says)), $left, next: $next" "when the night $($night.Name), the task's old updater after it $(if ($night.ByHand) { 'runs' } else { 'finds no script' })"
+        $output = & $pwsh @((Get-Job $pc 'Update-Gaming-PC').Replace('update-self.ps1', 'nightly-update.ps1')) -Also "$($night.Also)" 2>&1 | Out-String
+        $ends = "$LASTEXITCODE $($output.Contains($night.Says))"
+        $left = if (-not (Test-Path -LiteralPath $updater)) { 'gone' } elseif ((Get-FileHash -LiteralPath $updater).Hash -eq (Get-FileHash -LiteralPath (Join-Path $before 'update-self.ps1')).Hash) { 'as it was' } else { 'changed' }
+        # This runs without the stand-ins, so on Windows anything but that one line could update the PC that tests.
+        $action = (Get-Task $pc).'Update-Gaming-PC'.Actions[-1]
+        $next = 'not run, because it is another action or script'
+        if ("$($action.Execute) $($action.Arguments)" -eq "pwsh.exe $line" -and $left -ne 'changed') {
+            $said = & $pwsh -NoProfile -ExecutionPolicy Bypass -File $updater 2>&1 | Out-String
+            $next = "$LASTEXITCODE $($said.Contains('update-self.ps1 of the latest-release runs'))"
+        }
+        Assert-Equal $night.Expected "$ends, $left, next: $next" $night.Because
     }
 
     # The next deploy has replaced its own copy of src/ by then. The night installs a release from before the lock.

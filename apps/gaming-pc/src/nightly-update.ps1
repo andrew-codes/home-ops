@@ -1,6 +1,5 @@
 # What the Update-Gaming-PC scheduled task runs: it installs the latest release over the scripts beside it, then runs
-# that release's run.ps1, which updates the NVIDIA driver and DXL. It holds the update lock from before the first of these
-# changes to its end.
+# that release's run.ps1, which updates the NVIDIA driver and DXL. It holds the update lock from start to end.
 #
 # The lock and the way a release is installed are here and in update-lock.ps1, because the latest release can be older
 # than these two files. That release then replaces every script it has and leaves these two in place, and launch-dxl.ps1,
@@ -8,17 +7,6 @@
 
 . (Join-Path $PSScriptRoot 'logging.ps1')
 . (Join-Path $PSScriptRoot 'update-lock.ps1')
-
-# Windows runs the next action of this task however this one ends, also when someone ends it while it waits for the lock. So
-# before anything else, the updater of an earlier version loses its script, because it takes no lock. That needs no lock
-# itself: nothing of this version runs that script. It stays only when Windows says that the task still runs that updater
-# and not this script, which someone then started by hand.
-$updater = Join-Path $PSScriptRoot $EarlierScripts['Update-Gaming-PC']
-$needed = try { Get-EarlierTask $PSScriptRoot 'Update-Gaming-PC' } catch { }
-if (-not $needed -and (Test-Path -LiteralPath $updater)) {
-    Write-Log "Deleting $updater, which takes no lock, so that this task cannot run it next"
-    Remove-Item -LiteralPath $updater -Force -ErrorAction Ignore
-}
 
 # Far longer than a deploy waits: this is the only start of the night, and a deploy that installs a driver can be slow.
 try {

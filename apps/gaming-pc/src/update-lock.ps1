@@ -41,9 +41,9 @@ function Get-ScriptAction($Actions, [string]$Script) {
 
 # Gives the task while it still needs its script of an earlier version: while an action names that script and none runs the
 # script of this version, because that action can then be the one that does the task's work. Start-DXL also needs it while
-# an action runs it beside the new script, until the night has changed that action. Update-Gaming-PC does not: Windows runs
-# its actions one after another, so the earlier one would update without the lock after each night, and without its script
-# it ends at once.
+# an action runs it beside the new script, until the night has changed that action. Update-Gaming-PC does not: it runs
+# the new script by then, and an old action that someone added beside it updates without the lock for as long as it finds
+# its script.
 function Get-EarlierTask([string]$Tools, [string]$Name) {
     $task = Get-TaskIfRegistered $Name
     $earlier = Join-Path $Tools $EarlierScripts[$Name]
@@ -66,11 +66,11 @@ function Assert-NoEarlierUpdate([string]$Tools) {
     if ($running) { throw 'The nightly update or a start of DXL of an earlier version is running and takes no lock, so the scripts in use, the driver and DXL were left alone. Run the deploy again when it has finished.' }
 }
 
-# Deletes each of those scripts once its task does not run it any more. Task Scheduler can still begin a start that it
-# took before, such as a nightly run that the PC missed, which it holds back for 10 minutes. Without its script it ends at
-# once, and one that has read the script is a process by now, which the look finds. A deploy can stop between the two
-# tasks, and Start-DXL then keeps the script that it has until the next night. It gives the name of each script that it
-# deletes.
+# Deletes each of those scripts once Windows says that its task does not need it any more. Without an answer it throws and
+# leaves the script, which can be the only one that the task has. Task Scheduler can still begin a start that it took
+# before, such as a nightly run that the PC missed, which it holds back for 10 minutes. Without its script it ends at once,
+# and one that has read the script is a process by now, which the look finds. A deploy can stop between the two tasks, and
+# Start-DXL then keeps the script that it has until the next night. It gives the name of each script that it deletes.
 function Remove-EarlierUpdate([string]$Tools) {
     foreach ($earlier in $EarlierScripts.GetEnumerator()) {
         $script = Join-Path $Tools $earlier.Value
