@@ -200,6 +200,14 @@ class Ssh:
             words.setdefault(name, []).append(value)
         return words
 
+    def record_name(self, config):
+        """The name ssh looks a host key up by, which is not the address where the configuration renames it."""
+        name = (config.get('hostkeyalias') or [''])[0]
+        if name:
+            return name
+        name, port = config['hostname'][0], config['port'][0]
+        return name if port == '22' else f'[{name}]:{port}'
+
     def known_host_keys(self, address, login):
         """The ed25519 keys this computer has already accepted for signing in to an address as login."""
         home = Path.home()
@@ -207,11 +215,7 @@ class Ssh:
         deploy = home / f'.ssh/mac-mini-{address}.known_hosts'
         files = [home / '.ssh/known_hosts', deploy]
         config = self.config(f'{login}@{address}')
-        # The name ssh looks a host key up by, which is not the address where the configuration renames it.
-        name = (config.get('hostkeyalias') or [''])[0]
-        if not name:
-            name, port = config['hostname'][0], config['port'][0]
-            name = name if port == '22' else f'[{name}]:{port}'
+        name = self.record_name(config)
         for value in config.get('userknownhostsfile', []):
             files += [Path(os.path.expanduser(part)) for part in value.split()]
         keys, revoked = set(), set()
@@ -277,14 +281,11 @@ class Ssh:
         jumps = jumps or (config.get('proxyjump') or [''])[0]
         if jumps:
             lines.append(f'    ProxyCommand {self.hop(jumps)}')
-        else:
-            for value in config.get('proxycommand', []):
-                # An ssh started there signs with whatever the configuration gives it, before any signing request.
-                if re.search(r'(?<![\w.-])ssh(?![\w.-])', value):
-                    raise Failed(f'the ssh configuration reaches {address} through a ProxyCommand that runs ssh, '
-                                 'which could ask 1Password before a signing request; name that jump host with '
-                                 'ProxyJump instead, then run this again')
-                lines.append(f'    ProxyCommand {value}')
+        elif any(value != 'none' for value in config.get('proxycommand', [])):
+            # Whatever it names may run an ssh of its own, which signs before any signing request.
+            raise Failed(f'the ssh configuration reaches {address} through a ProxyCommand, which this command does '
+                         'not run, since it could ask 1Password before a signing request; name a jump host with '
+                         'ProxyJump instead, then run this again')
         return str(self.temporary('\n'.join(lines) + '\n'))
 
     def hop(self, jumps):
@@ -601,13 +602,21 @@ class Setup:
         saved = key_data(self.vault.get(f'{node}/ssh-host-key'))
         if saved:
             return saved
-        return self.only_known_key(address, 'root')
+        return self.only_known_key(address, 'root', 'unix')
 
-    def only_known_key(self, address, login):
+    def only_known_key(self, address, login, system):
         keys = self.ssh.known_host_keys(address, login)
         if len(keys) != 1:
+            # A sign-in to record the key could ask 1Password unannounced, so the key is read at the machine.
+            read = (r'type %ProgramData%\ssh\ssh_host_ed25519_key.pub' if system == 'windows'
+                    else 'cat /etc/ssh/ssh_host_ed25519_key.pub')
+            name = self.ssh.record_name(self.ssh.config(f'{login}@{address}'))
+            # The Mac mini deploy's own store counts too.
+            deploy = Path.home() / f'.ssh/mac-mini-{address}.known_hosts'
+            also = f' (and remove {deploy} if it holds another)' if deploy.is_file() else ''
             raise Skip(f'this computer knows {"no" if not keys else "more than one"} host key for {address}; '
-                       f'run "ssh {login}@{address}" once, check the fingerprint, then run this again')
+                       f'run "{read}" at its console, make "{name}" followed by that line the only entry for '
+                       f'it in ~/.ssh/known_hosts here{also}, then run this again')
         return keys.pop()
 
     # Vault writes.
@@ -627,7 +636,7 @@ class Setup:
                 elif machine.route != 'ssh':
                     found = machine.read_host_key()
                 else:
-                    found = saved or self.only_known_key(target['address'], machine.login)
+                    found = saved or self.only_known_key(target['address'], machine.login, machine.system)
             except (Skip, Failed) as error:
                 if not saved:
                     problems.append(str(error))

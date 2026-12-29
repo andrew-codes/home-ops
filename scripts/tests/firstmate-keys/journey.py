@@ -469,6 +469,7 @@ def rehearse():
            and key_files() == files and 'ci-apply' not in read('mac', '/tmp/yarn.log'), output)
 
     proxy_command()
+    revoked_under_the_other_name()
     wrong_router_address()
     no_crew_key()
     node_off()
@@ -480,15 +481,41 @@ def rehearse():
 
 
 def proxy_command():
-    print('\n=== a ProxyCommand that runs ssh ===')
+    print('\n=== a ProxyCommand ===')
     config = read('mac', '/root/.ssh/config')
-    write('mac', '/root/.ssh/config', f"Host {address['pihole2']}\n    ProxyCommand sh -c 'echo ran >> /tmp/proxied; "
-          f"exec ssh -W %h:%p relay@{address['truenas']}'\n" + config)
+    # The helper's name does not say that it signs in with ssh.
+    write('mac', '/usr/local/bin/relay-helper', f"#!/bin/sh\necho ran >> /tmp/proxied\nexec ssh -W \"$1:$2\" "
+          f"relay@{address['truenas']}\n", '755')
+    write('mac', '/root/.ssh/config', f"Host {address['pihole2']}\n    ProxyCommand relay-helper %h %p\n" + config)
     code, output = set_up()
-    expect('it is refused by name, and never run',
-           code == 1 and 'through a ProxyCommand that runs ssh' in output and 'NOT DONE' in output
+    expect('a ProxyCommand is refused by name, and never run',
+           code == 1 and 'through a ProxyCommand, which this command does not run' in output and 'NOT DONE' in output
            and read('mac', '/tmp/proxied') == '', output)
     write('mac', '/root/.ssh/config', config)
+
+
+def revoked_under_the_other_name():
+    """The Mac mini's deploy trusts its key under the address. A revocation under the configured name wins."""
+    print('\n=== the key is revoked under the other name ===')
+    path = dict(ACCOUNTS['mac-mini'])['andrew']
+    stored, known, held = (read('mac', '/tmp/vault.json'), read('mac', '/root/.ssh/known_hosts'), read('mac-mini', path))
+    unsaved = json.loads(stored)
+    for item in unsaved['home-ops']:
+        if item['title'] == ITEMS['mac-mini']:
+            item['fields'] = [f for f in item['fields'] if f['label'] != 'host-key']
+    write('mac', '/tmp/vault.json', json.dumps(unsaved))
+    sh('mac-mini', f"sed -i '/home-ops-firstmate:mac-mini$/d' '{path}'")
+    key = public_key('mac-mini', '/etc/ssh/ssh_host_ed25519_key.pub')
+    # ssh looks this host up as [address]:2222, and the revocation names the address alone.
+    write('mac', '/root/.ssh/known_hosts', f"{known.rstrip()}\n@revoked {address['mac-mini']} {key}")
+    code, output = set_up()
+    expect('a revoked key is not taken from the other store, and no key is written',
+           code == 0 and not_installed('mac-mini') and field(ITEMS['mac-mini'], 'host-key') is None, output)
+    expect('the way to record a key signs in to nothing',
+           f'"[{address["mac-mini"]}]:2222" followed by that line' in output and 'run "ssh ' not in output, output)
+    write('mac', '/tmp/vault.json', stored)
+    write('mac', '/root/.ssh/known_hosts', known)
+    write('mac-mini', path, held)
 
 
 def wrong_router_address():

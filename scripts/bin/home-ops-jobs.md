@@ -71,7 +71,9 @@ reach the machines today. In order, it:
    `~/.gitconfig.local`. It leaves them while Infinitary runs there, or a process still works in a folder
    that signs with that key, so quit Infinitary on the MacBook Pro first.
 
-It signs a request before it first uses each 1Password SSH key, so the approval prompt shows at once. A
+It signs a request before it first uses each 1Password SSH key, so the approval prompt shows at once. It runs
+no `ProxyCommand`, which could sign in unannounced: name a jump host with `ProxyJump`. Where this computer
+has no single saved host key for a machine, the command says how to record the one read at its console. A
 machine that is off is skipped and named, a rerun does only what is left, and a run that ends with `DONE`
 had no failure. The firstmate VM gets no key.
 
