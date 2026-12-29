@@ -300,12 +300,19 @@ TECHNICAL = {"class", "colspan", "data-access-level", "data-annotation-id", "dat
              "datetime", "height", "id", "rowspan", "start", "style", "type", "width"}
 
 
+# What a `children` macro can be set to and still show only links. A `page` parameter points it anywhere, another space
+# included, and an excerpt type other than none previews the text and pictures of each page.
+LINKS_ONLY = {"all", "depth", "first", "reverse", "sort", "style"}
+
+
 def lists_its_own(parameters):
-    """Whether a `children` macro lists the pages under its own page, which are checked when they are published. A
-    `page` parameter points it anywhere, another space included."""
+    """Whether a `children` macro only links the pages under its own page, whose titles are checked when they are
+    published."""
     try:
-        return "page" not in json.loads(parameters or "{}").get("macroParams", {})
-    except (ValueError, AttributeError, TypeError):
+        settings = json.loads(parameters or "{}").get("macroParams", {})
+        return all(name in LINKS_ONLY or name == "excerptType" and value["value"] == "none"
+                   for name, value in settings.items())
+    except (ValueError, AttributeError, TypeError, KeyError):
         return False
 
 

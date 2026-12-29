@@ -364,14 +364,17 @@ class Finds(Site):
         for body in ('<div data-type="sync-block" data-resource-id="r1"></div>',
                      f'<div data-type="extension" data-extension-key="include" {core}></div>',
                      f'<div data-type="extension" data-extension-key="excerpt-include" {core}></div>',
-                     f'<div data-type="extension" data-extension-key="children" {core} data-parameters="'
-                     f'{html_text(json.dumps({"macroParams": {"page": {"value": "OTHER:Notes"}}}))}"></div>',
+                     *(f'<div data-type="extension" data-extension-key="children" {core} data-parameters="'
+                       f'{html_text(json.dumps({"macroParams": {name: {"value": value}}}))}"></div>'
+                       for name, value in (("page", "OTHER:Notes"), ("excerptType", "simple"),
+                                           ("excerptType", "rich content"), ("excerpt", "true"), ("unknown", "x"))),
                      '<div data-type="extension" data-extension-key="toc" data-extension-type="com.example.app"></div>'):
             with self.subTest(body=body):
                 self.page["body"] = body
                 self.assert_finds("embedded content is not read", "body", "excerpt-include:")
         # An index page as the editor writes it. The live check blocked such pages, so it must pass.
-        own = html_text(json.dumps({"macroParams": {"all": {"value": "true"}, "depth": {"value": "0"}}}))
+        own = html_text(json.dumps({"macroParams": {"all": {"value": "true"}, "depth": {"value": "0"},
+                                                    "excerptType": {"value": "none"}}}))
         self.page["body"] = (f'<div data-type="extension" data-extension-key="toc" {core}></div>'
                              f'<div data-type="extension" data-extension-key="children" {core} data-parameters="{own}"></div>'
                              '<div data-type="bodied-sync-block" data-resource-id="r2"><p>kept here</p></div>')
