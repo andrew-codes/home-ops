@@ -1,4 +1,5 @@
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
+import { holdPort } from "@ha/configure-jest/src/hold-port"
 import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -42,14 +43,12 @@ type Result = {
   rootfs: string
 }
 
-const freePort = (): number => {
-  const out = spawnSync("python3", [
-    "-I",
-    "-c",
-    "import socket;s=socket.socket();s.bind(('127.0.0.1',0));print(s.getsockname()[1])",
-  ])
-  return Number(String(out.stdout).trim())
-}
+// Nothing listens there until the stand-in container.start opens it. A port for each test, because
+// that listener outlives its test.
+let guestPort: number
+beforeEach(async () => {
+  guestPort = await holdPort()
+})
 
 // What container.image.query_registry returns on TrueNAS 27.0: the name is
 // "release:arch:variant" and the versions are build timestamps.
@@ -121,8 +120,7 @@ const runPlay = (options: Options = {}): Result => {
     for (const file of ["usr/sbin/sshd", "usr/bin/python3", "usr/bin/sudo"])
       fs.writeFileSync(path.join(rootfs, file), "")
   }
-  // a port nothing listens on until the stand-in container.start opens it
-  const port = options.busyPort ?? freePort()
+  const port = options.busyPort ?? guestPort
   const created = path.join(dir, "created")
   const started = path.join(dir, "started")
   const nicMade = path.join(dir, "nic")

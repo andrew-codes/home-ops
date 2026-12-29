@@ -25,6 +25,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import fake_proxmox
+from hold_port import hold_port
 import leftovers
 from needs_ansible import needs_ansible
 
@@ -210,9 +211,7 @@ class EnableSshReachabilityTests(PlayCase):
         self.assertNotIn("Get-NetFirewallRule", json.dumps(self.calls()[-1]["call"]))
 
     def test_it_names_the_firewall_profile_and_network_category_when_the_port_does_not_answer(self):
-        with socket.socket() as closed:
-            closed.bind(("127.0.0.1", 0))
-            port = closed.getsockname()[1]
+        port = hold_port(self.addCleanup)
         # Intent: HOO-154. The answer to a single agent call can get lost, here the first two.
         self.plan(diagnosis=2)
         result = self.run_play(guest_ip="127.0.0.1", guest_ssh_port=port, guest_reach_timeout=2)
@@ -224,9 +223,7 @@ class EnableSshReachabilityTests(PlayCase):
         self.assertIn("Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Profile Any", output)
 
     def test_it_still_names_the_problem_when_the_guest_gives_no_diagnosis(self):
-        with socket.socket() as closed:
-            closed.bind(("127.0.0.1", 0))
-            port = closed.getsockname()[1]
+        port = hold_port(self.addCleanup)
         self.plan(diagnosis=99)
         result = self.run_play(guest_ip="127.0.0.1", guest_ssh_port=port, guest_reach_timeout=2)
         output = result.stdout + result.stderr

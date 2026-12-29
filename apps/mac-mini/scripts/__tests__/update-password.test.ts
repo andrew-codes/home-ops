@@ -1,4 +1,5 @@
 import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
+import { holdPort } from "@ha/configure-jest/src/hold-port"
 import {
   ChildProcess,
   execFileSync,
@@ -1082,15 +1083,6 @@ const hasSshd =
   spawnSync(sshd, ["-V"]).error === undefined &&
   spawnSync("ssh-keygen", ["-?"]).error === undefined
 
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = net.createServer()
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as net.AddressInfo
-      server.close(() => resolve(port))
-    })
-  })
-
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const holdingTheInstaller = async () => {
@@ -1103,7 +1095,7 @@ const holdingTheInstaller = async () => {
     writeFileSync(path.join(directory, "auth"), readFileSync(`${key}.pub`))
     const hostKey = path.join(directory, "host")
     execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", hostKey])
-    const port = await freePort()
+    const port = await holdPort()
     const config = path.join(directory, "sshd_config")
     writeFileSync(
       config,
@@ -1129,6 +1121,8 @@ const holdingTheInstaller = async () => {
       if (open) break
       await wait(50)
     }
+    // Without ControlPath=none, Ansible keeps its connection for 60 seconds under a name without the
+    // port, so the next run of this test would log in through this run's sshd instead of its own.
     const ansible = spawn(
       "ansible-playbook",
       [
@@ -1141,7 +1135,7 @@ const holdingTheInstaller = async () => {
         "--private-key",
         key,
         "--ssh-common-args",
-        `-o Port=${port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes`,
+        `-o Port=${port} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o ControlPath=none`,
         "--extra-vars",
         `@${vars}`,
         path.join(copy, "play.yml"),

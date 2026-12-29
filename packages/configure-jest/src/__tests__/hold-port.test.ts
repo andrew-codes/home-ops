@@ -1,14 +1,51 @@
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import net from "node:net"
+import os from "node:os"
+import path from "node:path"
+import { createInterface } from "node:readline"
 import { holdPort } from "../hold-port"
 
+const holders: Array<ReturnType<typeof spawn>> = []
+afterAll(() => holders.forEach((holder) => holder.stdin?.end()))
+
+// Holds the port until its input ends, as a unittest holds it until its cleanups run.
+const holdPortInPython = async (): Promise<number> => {
+  const holder = spawn(
+    "python3",
+    [
+      "-c",
+      `import sys
+sys.path.insert(0, sys.argv[1])
+from hold_port import hold_port
+cleanups = []
+print(hold_port(cleanups.append), flush=True)
+sys.stdin.read()`,
+      path.join(__dirname, ".."),
+      // The run's own folder, by which the next run finds a holder that a killed run left.
+      os.tmpdir(),
+    ],
+    { stdio: ["pipe", "pipe", "inherit"] },
+  )
+  holders.push(holder)
+  const [port] = await Promise.race([
+    once(holder, "close").then(([code]) => {
+      throw new Error(`python3 ended with ${code} before it named its port`)
+    }),
+    once(createInterface({ input: holder.stdout }), "line"),
+  ])
+  return Number(port)
+}
+
 // The ask: a test's port stays the test's, so that another program on a busy computer cannot take it.
-describe("a port that a test holds", () => {
+describe.each([
+  ["hold-port.ts", holdPort],
+  ["hold_port.py", holdPortInPython],
+])("a port that a test holds with %s", (_, hold) => {
   let port: number
 
   beforeAll(async () => {
-    port = await holdPort()
+    port = await hold()
   })
 
   const dial = async () => {

@@ -21,6 +21,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from fake_proxmox import ANSIBLE, DEPLOY, FIRST, KEYS, NEW, OPENSSL, World, locked_state, Machine  # noqa: E402
+from hold_port import hold_port  # noqa: E402
 import leftovers  # noqa: E402
 from needs_ansible import needs_ansible  # noqa: E402
 from reach_order_spec import order_violations  # noqa: E402
@@ -37,9 +38,7 @@ class ClusterPlaybookTests(unittest.TestCase):
         self.root = self.world.root
         self.tcp_ports = self.world.tcp_ports
         self.udp_port = self.world.state["udp_port"]
-        closed = socket.create_server(("127.0.0.1", 0))
-        self.closed_port = closed.getsockname()[1]
-        closed.close()
+        self.closed_port = hold_port(self.addCleanup)
 
     def run_play(self, **extra):
         return self.world.run("check", **extra)
