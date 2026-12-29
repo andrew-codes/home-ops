@@ -299,19 +299,22 @@ class Pushes(Repository):
         self.git("push", "-q", "--no-verify", "origin", "main")
         for word in (folder, label):
             with self.subTest(word):
-                self.branch()
+                # A branch each, so that one push that gets through does not fail the next for another reason.
+                branch = f"topic-{len(word)}"
+                self.branch(branch)
                 self.write("notes.md", f"the {word}\n")
                 self.commit("docs: add notes")
-                self.assert_refused("private word", r"notes\.md:1 ", word)
+                self.assert_refused("private word", r"notes\.md:1 ", word, ref=branch)
 
-    def test_an_old_block_of_repeated_lines_under_a_changed_line_is_not_new(self):
+    def test_an_old_block_of_repeated_lines_between_changed_lines_is_not_new(self):
         self.git("checkout", "-q", "main")
         block = f"same\nnear {STREET}\n" * 150
-        self.write("long.md", "title\n" + block)
+        self.write("long.md", "title\n" + block + "end\n")
         self.commit("docs: a long list")
         self.git("push", "-q", "--no-verify", "origin", "main")
         self.branch()
-        self.write("long.md", "new title\n" + block)
+        # Changed at both ends, so that no line that is in the file only once borders the block.
+        self.write("long.md", "new title\n" + block + "new end\n")
         self.commit("docs: retitle")
         self.assert_passes()
 
