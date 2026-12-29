@@ -61,41 +61,57 @@ tests:
               summary: "Home Ops docs page 123456 version 7 failed the docs check"
               description: "Page 123456, version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
 
-  - name: runs that succeed, one of them after 9 minutes, fire nothing
+  - name: runs that succeed fire nothing
     interval: 1m
     input_series:
-      - series: 'kube_cronjob_status_last_schedule_time{namespace="default",cronjob="docs-watch"}'
-        values: "946684800x4 946685100x4 946685400x4 946685700x4 946686000x4 946686300x4 946686600x4 946686900x4 946687200x4 946687500x4 946687800x4 946688100x4 946688400x4 946688700x4 946689000x4 946689300x4 946689600x4 946689900x4 946690200x4 946690500x4 946690800x4 946691100x4 946691400x4 946691700x4"
       - series: 'kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"}'
-        values: "946684800 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946684860 946685640 946685640 946685760 946685760 946685760 946685760 946685760 946686060 946686060 946686060 946686060 946686060 946686360 946686360 946686360 946686360 946686360 946686660 946686660 946686660 946686660 946686660 946686960 946686960 946686960 946686960 946686960 946687260 946687260 946687260 946687260 946687260 946687560 946687560 946687560 946687560 946687560 946687860 946687860 946687860 946687860 946687860 946688160 946688160 946688160 946688160 946688160 946688460 946688460 946688460 946688460 946688460 946688760 946688760 946688760 946688760 946688760 946689060 946689060 946689060 946689060 946689060 946689360 946689360 946689360 946689360 946689360 946689660 946689660 946689660 946689660 946689660 946689960 946689960 946689960 946689960 946689960 946690260 946690260 946690260 946690260 946690260 946690560 946690560 946690560 946690560 946690560 946690860 946690860 946690860 946690860 946690860 946691160 946691160 946691160 946691160 946691160 946691460 946691460 946691460 946691460 946691460 946691760 946691760 946691760 946691760"
+        values: "946684800+60x90"
+      - series: 'kube_job_failed{namespace="default",job_name="docs-watch-1",condition="true"}'
+        values: "0x90"
+      - series: 'kube_job_status_start_time{namespace="default",job_name="docs-watch-1"}'
+        values: "946684800x90"
     alert_rule_test:
-      - { eval_time: 23m, alertname: DocsWatchRunFailed, exp_alerts: [] }
-      - { eval_time: 23m, alertname: DocsWatchStale, exp_alerts: [] }
-      - { eval_time: 23m, alertname: DocsWatchMissing, exp_alerts: [] }
-      - { eval_time: 30m, alertname: DocsWatchRunFailed, exp_alerts: [] }
-      - { eval_time: 30m, alertname: DocsWatchStale, exp_alerts: [] }
-      - { eval_time: 30m, alertname: DocsWatchMissing, exp_alerts: [] }
+      - { eval_time: 5m, alertname: DocsWatchRunFailed, exp_alerts: [] }
       - { eval_time: 1h30m, alertname: DocsWatchRunFailed, exp_alerts: [] }
       - { eval_time: 1h30m, alertname: DocsWatchStale, exp_alerts: [] }
       - { eval_time: 1h30m, alertname: DocsWatchMissing, exp_alerts: [] }
 
-  - name: a failed run alerts 11 minutes after it was scheduled, and a success an hour old alerts
+  - name: one failed run alerts though the next one succeeds, for an hour
     interval: 1m
     input_series:
-      - series: 'kube_cronjob_status_last_schedule_time{namespace="default",cronjob="docs-watch"}'
-        values: "946684800x4 946685100x4 946685400x4 946685700x4 946686000x4 946686300x4 946686600x4 946686900x4 946687200x4 946687500x4 946687800x4 946688100x4 946688400x4 946688700x4 946689000x4 946689300x4 946689600x4 946689900x4 946690200x4 946690500x4 946690800x4 946691100x4 946691400x4 946691700x4"
+      - series: 'kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"}'
+        values: "946684800 946684800 946684800 946684800 946684980+120x40"
+      - series: 'kube_job_failed{namespace="default",job_name="docs-watch-1",condition="true"}'
+        values: "0 0 1+0x88"
+      - series: 'kube_job_status_start_time{namespace="default",job_name="docs-watch-1"}'
+        values: "946684800x90"
+      - series: 'kube_job_failed{namespace="default",job_name="docs-watch-2",condition="true"}'
+        values: "0x88"
+      - series: 'kube_job_status_start_time{namespace="default",job_name="docs-watch-2"}'
+        values: "_ _ 946684920x88"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: DocsWatchRunFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: default }
+            exp_annotations:
+              summary: "A Home Ops docs check run failed"
+              description: "A run of the CronJob docs-watch in the last hour failed: it could not read the space or the private word list, could not change a page's viewing settings, lost sight of something it had read, or ran past its deadline. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."
+      - eval_time: 59m
+        alertname: DocsWatchRunFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: default }
+            exp_annotations:
+              summary: "A Home Ops docs check run failed"
+              description: "A run of the CronJob docs-watch in the last hour failed: it could not read the space or the private word list, could not change a page's viewing settings, lost sight of something it had read, or ran past its deadline. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."
+      - { eval_time: 1h1m, alertname: DocsWatchRunFailed, exp_alerts: [] }
+
+  - name: a success an hour old alerts
+    interval: 1m
+    input_series:
       - series: 'kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"}'
         values: "946684800x119"
     alert_rule_test:
-      - { eval_time: 15m, alertname: DocsWatchRunFailed, exp_alerts: [] }
-      - eval_time: 16m
-        alertname: DocsWatchRunFailed
-        exp_alerts:
-          - exp_labels:
-              { severity: warning, namespace: default, cronjob: docs-watch }
-            exp_annotations:
-              summary: "The Home Ops docs check run failed"
-              description: "The last scheduled run of the CronJob docs-watch did not succeed: it failed, could not read the space or the private word list, could not change a page's viewing settings, or is stuck. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."
       - { eval_time: 1h, alertname: DocsWatchStale, exp_alerts: [] }
       - eval_time: 1h5m
         alertname: DocsWatchStale
@@ -122,18 +138,18 @@ tests:
               summary: "The Home Ops docs check has never succeeded, or its CronJob is gone"
               description: "For an hour kube-state-metrics has reported no successful run of the CronJob docs-watch. Check that the Flux Kustomization docs-watch is ready and read the log of its pods in VictoriaLogs with gcx."
 
-  - name: a first run that fails alerts 11 minutes after it was scheduled, long before an hour passes
+  - name: a first run that fails alerts at once, long before an hour passes
     interval: 1m
     input_series:
-      - series: 'kube_cronjob_status_last_schedule_time{namespace="default",cronjob="docs-watch"}'
-        values: "946684800x4 946685100x4 946685400x4 946685700x4 946686000x4 946686300x4 946686600x4 946686900x4 946687200x4 946687500x4 946687800x4 946688100x4 946688400x4 946688700x4 946689000x4 946689300x4 946689600x4 946689900x4 946690200x4 946690500x4 946690800x4 946691100x4 946691400x4 946691700x4"
+      - series: 'kube_job_failed{namespace="default",job_name="docs-watch-1",condition="true"}'
+        values: "0 1+0x20"
+      - series: 'kube_job_status_start_time{namespace="default",job_name="docs-watch-1"}'
+        values: "946684800x21"
     alert_rule_test:
-      - { eval_time: 10m, alertname: DocsWatchRunFailed, exp_alerts: [] }
-      - eval_time: 11m
+      - eval_time: 2m
         alertname: DocsWatchRunFailed
         exp_alerts:
-          - exp_labels:
-              { severity: warning, namespace: default, cronjob: docs-watch }
+          - exp_labels: { severity: warning, namespace: default }
             exp_annotations:
-              summary: "The Home Ops docs check run failed"
-              description: "The last scheduled run of the CronJob docs-watch did not succeed: it failed, could not read the space or the private word list, could not change a page's viewing settings, or is stuck. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."
+              summary: "A Home Ops docs check run failed"
+              description: "A run of the CronJob docs-watch in the last hour failed: it could not read the space or the private word list, could not change a page's viewing settings, lost sight of something it had read, or ran past its deadline. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."

@@ -28,7 +28,7 @@ Jira (status In Progress) -> incident-ack-sync (every minute) -> Alertmanager si
 - Alertmanager config is in `vmalertmanager.yaml`. It contains no secrets: the receiver URLs, the Jira user
   and the Jira API token are read from the `alertmanager-receivers` secret (`url_file`, `username_file`,
   `password_file`).
-- Alerts are grouped by severity. A new group can go out before the rest of the outage's alerts join it, for example when its first alert is already older than `group_wait` (30s) when Alertmanager receives it. Alerts that join later can then follow in one combined push about one `group_interval` (5m) later. The exception is `StorageLinkDown`, which has its own push (see [Storage link](#storage-link)). A
+- Alerts are grouped by severity. A new group can go out before the rest of the outage's alerts join it, for example when its first alert is already older than `group_wait` (30s) when Alertmanager receives it. Alerts that join later can then follow in one combined push about one `group_interval` (5m) later. The exceptions are `StorageLinkDown` (see [Storage link](#storage-link)) and `DocsPageFailing` (see [Home Ops docs check](#home-ops-docs-check)), which have their own pushes. A
   `critical` push is an iOS critical alert (bypasses silent mode and Do Not Disturb). A resolved push is
   sent when the alerts clear. Incident alerts also open a Jira work item, see [Incidents in Jira](#incidents-in-jira).
 - Per-machine and per-service checks are vmalert rules. They do not use Healthchecks.io checks. Only the
@@ -402,11 +402,12 @@ The `docs-watch` VMRule (`deployments/production/alerting/docs-watch-vmrules.yam
 | Alert                | Fires when                                                                        |
 | -------------------- | --------------------------------------------------------------------------------- |
 | `DocsPageFailing`    | the job reported a page version that fails the check, in the last hour            |
-| `DocsWatchRunFailed` | runs have not succeeded for 11 minutes, the first run included                    |
+| `DocsWatchRunFailed` | a run of the last hour failed, also one a later run made up for                   |
 | `DocsWatchStale`     | the last successful run finished over an hour ago                                 |
 | `DocsWatchMissing`   | no successful run has been reported for an hour, so it never ran or it is deleted |
 
 - **The finding.** The job pushes `docs_check_failing` with the labels `page`, `version` and `kind`: 1 while the version fails, then one 0, which resolves the alert. No label or annotation holds page text.
+- **Its own push.** `DocsPageFailing` has its own route, one group per alert with no `group_wait`, so it does not wait out the warning group's `group_interval`.
 - **The push only.** `DocsPageFailing` carries no `incident` label, so it opens no Jira work item: nothing about the page is written anywhere else.
 - **Unit tests.** `apps/alerting/tests/docs-watch-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
 

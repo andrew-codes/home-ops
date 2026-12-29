@@ -9,6 +9,7 @@ outside readers from a failing page, and never repeat a found value.
 import base64
 import contextlib
 import copy
+import hashlib
 import http.server
 import io
 import itertools
@@ -65,6 +66,8 @@ class Site:
         self.accepted = []
         self.unlisted, self.deleted_versions, self.after = set(), set(), {}
         self.ignores_writes = False
+        # The groups the job's account is in, which decide what it can see besides what names it.
+        self.job_groups = (GROUP,)
 
     def add(self, content_id, document, title="Running the backups", kind="page", settings=None):
         self.pages[content_id] = {"kind": kind, "versions": [(title, document)], "comments": [], "files": [],
@@ -78,9 +81,13 @@ class Site:
                                    "state": "OPEN", "grants": [], **copy.deepcopy(settings or {})}
         return self.others[content_id]
 
-    def once_after(self, path, change):
-        """Runs `change` once, after the next answer to `path`: an edit that lands in the middle of a run."""
-        self.after[path] = change
+    def once_after(self, path, change, method="GET"):
+        """Runs `change` once, after the next answer to that call: an edit that lands in the middle of a run."""
+        self.after[method, path] = change
+
+    def sees(self, content_id):
+        page = self.pages.get(content_id) or self.others[content_id]
+        return page.get("status", "current") == "current" and self.can_view(content_id, ME, self.job_groups)
 
     def can_view(self, content_id, user, groups=(GROUP,)):
         page = self.pages.get(content_id) or self.others[content_id]
@@ -108,8 +115,8 @@ class Site:
         page = self.pages[content_id]
         number = version or len(page["versions"])
         title, document = page["versions"][number - 1]
-        return {"id": content_id, "title": title, "status": "current", "version": {"number": number},
-                "body": body(document)}
+        return {"id": content_id, "title": title, "status": page.get("status", "current"),
+                "spaceId": page.get("space", "100"), "version": {"number": number}, "body": body(document)}
 
     def answer(self, method, path, query, data):
         """(status, answer)"""
@@ -125,33 +132,48 @@ class Site:
         if path == "/wiki/rest/api/search":
             results = [{"content": {"id": i, "type": o["kind"], "title": o["title"],
                                     "version": {"number": o["version"]}}, "lastModified": o["modified"]}
-                       for i, o in self.others.items() if i not in self.unlisted]
+                       for i, o in self.others.items() if i not in self.unlisted and self.sees(i)]
             return 200, {"results": results, "_links": {}}
         parts = path.split("/")
         if path.startswith("/wiki/api/v2/spaces/100/"):
             kind = {"pages": "page", "blogposts": "blogpost"}[parts[-1]]
-            ids = [i for i, p in self.pages.items() if p["kind"] == kind and i not in self.unlisted]
+            ids = [i for i, p in self.pages.items()
+                   if p["kind"] == kind and i not in self.unlisted and self.sees(i)]
             # One a page, so that following the next link is part of every run.
             start = int(query.get("cursor", 0))
             following = {"next": f"{path}?cursor={start + 1}"} if start + 1 < len(ids) else {}
             found = [{k: v for k, v in self.page_data(i).items() if k != "body"} for i in ids[start:start + 1]]
             return 200, {"results": found, "_links": following}
         if path.startswith("/wiki/rest/api/content/") and parts[-1] == "download":
-            content = next(f for f in self.pages[parts[5]]["files"] if f["id"] == parts[-2]
-                           and f["version"]["number"] == int(query["version"]))["content"]
-            return 200, content
+            return 200, self.file_version(self.pages[parts[5]], parts[-2], int(query["version"]))["content"]
+        if parts[4] == "attachments":
+            found = next(f for p in self.pages.values() for f in p["files"] if f["id"] == parts[5])
+            if parts[-1] == "versions":
+                return 200, self.numbers(found)
+            old = found["history"][int(query["version"])]
+            return 200, {"id": parts[5], "title": old.get("title", found["title"]), "comment": old.get("comment", "")}
         collection, content_id, rest = parts[4], parts[5], "/".join(parts[6:])
         if content_id in self.broken:
             return 500, {"message": self.error}
         if collection in ("footer-comments", "inline-comments"):
-            replies = [c for p in self.pages.values() for c in p["comments"] if c["parent"] == content_id]
-            return 200, {"results": [self.comment(c) for c in replies], "_links": {}}
+            comments = [c for p in self.pages.values() for c in p["comments"]]
+            if rest == "children":
+                return 200, {"results": [self.comment(c) for c in comments if c["parent"] == content_id], "_links": {}}
+            found = next(c for c in comments if c["id"] == content_id)
+            if rest == "versions":
+                return 200, self.numbers(found)
+            return 200, self.comment({**found, "document": found["history"][int(query["version"])]})
         item = self.pages.get(content_id) or self.others[content_id]
-        if collection == "embeds":
+        if method == "GET" and not self.sees(content_id) and item.get("status", "current") == "current":
+            return 404, {}
+        if collection == "embeds" and rest:
             return 404, {}
         # Confluence refuses a write that takes away the caller's own edit access unless told that it may.
         may_lock_out = query.get("allow-self-lockout") == "true"
         edits = lambda grants: any(g["operation"] == "update" and g["id"] == ME for g in grants)
+        if rest == "" and content_id in self.others:
+            return 200, {"id": content_id, "title": item["title"], "version": {"number": item["version"]},
+                         "status": "current", "spaceId": "100"}
         if rest == "":
             number = int(query["version"]) if "version" in query else None
             if (content_id, number) in self.deleted_versions:
@@ -165,7 +187,7 @@ class Site:
             found = [c for c in item["comments"] if c["surface"] == rest and c["parent"] is None]
             return 200, {"results": [self.comment(c) for c in found], "_links": {}}
         if rest == "attachments":
-            return 200, {"results": [{k: v for k, v in f.items() if k != "content"} for f in item["files"]],
+            return 200, {"results": [{k: v for k, v in f.items() if k not in ("content", "history")} for f in item["files"]],
                          "_links": {}}
         if self.ignores_writes and method != "GET":
             return 200, {}
@@ -192,6 +214,19 @@ class Site:
             item["grants"] = grants
             return (204, None) if method == "DELETE" else (200, {"results": [], "_links": {}})
         return 404, {}
+
+    def numbers(self, one):
+        """The versions of a comment or attachment, newest first."""
+        current = one.get("version", 1)
+        current = current["number"] if isinstance(current, dict) else current
+        return {"results": [{"number": n} for n in sorted({current, *one.get("history", {})}, reverse=True)],
+                "_links": {}}
+
+    def file_version(self, page, attachment, number):
+        found = next(f for f in page["files"] if f["id"] == attachment)
+        if found["version"]["number"] == number:
+            return found
+        return {**found, **found["history"][number]}
 
     def comment(self, one):
         return {"id": one["id"], "version": {"number": one.get("version", 1)}, "body": body(one["document"]),
@@ -226,8 +261,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.reply(status, answer)
-        if url.path in site.after:
-            site.after.pop(url.path)()
+        if (self.command, url.path) in site.after:
+            site.after.pop((self.command, url.path))()
 
     def reply(self, status, answer):
         content = b"" if answer is None else answer if isinstance(answer, bytes) else json.dumps(answer).encode()
@@ -483,6 +518,109 @@ class Watching(Case):
         self.site.edit("1", doc(paragraph("Backups.")))
         self.run_job()
         self.assertEqual(self.site.settings("1"), before)
+
+    def test_a_restore_that_locks_the_job_out_keeps_the_saved_copy(self):
+        self.site.add("1", doc(paragraph(ADDRESS)), settings={
+            "state": "VIEW_RESTRICTED", "grants": [{"operation": "read", "type": "group", "id": GROUP},
+                                                   {"operation": "update", "type": "user", "id": OWNER}]})
+        before = self.site.settings("1")
+        self.run_job()
+        self.site.job_groups = ()
+        self.site.edit("1", doc(paragraph("Backups.")))
+        self.run_job(status=1)
+        self.assertEqual(self.site.settings("1"), before)
+        self.run_job(status=1)
+        self.assertIn("could not be confirmed", self.output)
+        self.assertEqual(self.site.failing(), [])
+        self.assertIn("1", json.loads(self.state.read_text())["hidden"])
+
+        self.site.accepted = ["gone@1"]
+        self.run_job()
+        self.assertEqual(json.loads(self.state.read_text())["hidden"], {})
+
+    def test_an_edit_that_lands_while_viewing_is_widened_hides_the_page_again(self):
+        for method, path in (("PUT", "restriction-state"), ("DELETE", "permissions")):
+            with self.subTest(after=path):
+                self.site.add("1", doc(paragraph(ADDRESS)))
+                self.run_job()
+                self.site.edit("1", doc(paragraph("Backups.")))
+                self.site.once_after(f"/wiki/api/v2/pages/1/{path}",
+                                     lambda: self.site.edit("1", doc(paragraph(ADDRESS))), method)
+                self.run_job()
+                self.assertFalse(self.site.can_view("1", FRIEND))
+                self.site.edit("1", doc(paragraph("Backups.")))
+                self.run_job()
+                self.assertEqual(self.site.settings("1"), ("OPEN", []))
+
+    def test_a_whiteboard_edited_as_it_is_shown_is_hidden_again(self):
+        board = self.site.add_other("3", "whiteboard")
+        self.run_job()
+        self.site.accepted = [self.review_key("3")]
+        self.site.once_after("/wiki/api/v2/whiteboards/3/permissions", lambda: board.update(version=2), "DELETE")
+        self.run_job()
+        self.assertFalse(self.site.can_view("3", FRIEND))
+
+    def test_a_large_file_is_still_checked_by_its_description_once_accepted(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.pages["1"]["files"] = [{"id": "att5", "title": "video.mov", "fileId": "f-5", "version": {"number": 1},
+                                          "content": b"0" * 2000}]
+        self.site.accepted = ["large@att5-1"]
+        with mock.patch.object(docs_watch, "MAX_FILE_BYTES", 1000):
+            self.run_job()
+            # A description can change without a new version of the file.
+            self.site.pages["1"]["files"][0]["comment"] = f"from {ADDRESS}"
+            self.run_job()
+        self.assertFalse(self.site.can_view("1", FRIEND))
+        self.assertEqual(self.site.failing(), [key("1", 1, "internal address in attachment att5")])
+
+    def test_a_comment_or_attachment_version_replaced_between_runs_is_reported(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.run_job()
+        page = self.site.pages["1"]
+        page["comments"] = [{"id": "7", "parent": None, "surface": "footer-comments", "version": 3,
+                             "document": doc(paragraph("Done.")),
+                             "history": {1: doc(paragraph("Asked.")), 2: doc(paragraph(f"Ask {WORD}."))}}]
+        content = b"nothing here"
+        self.site.accepted = [f"file@{hashlib.sha256(content).hexdigest()[:16]}"]
+        page["files"] = [{"id": "att5", "title": "notes.txt", "fileId": "f-5", "version": {"number": 2},
+                          "content": content, "history": {1: {"content": f"see {ADDRESS}".encode()}}}]
+        self.run_job()
+        self.assertTrue(self.site.can_view("1", FRIEND))
+        found = self.site.failing()
+        self.assertEqual(len(found), 2, found)
+        self.assertIn(key("1", 2, "private word in comment 7"), found)
+        self.assertIn('version="1",kind="', "".join(one for one in found if "att5" in one))
+
+    def test_a_page_that_leaves_the_jobs_sight_fails_the_run_until_it_is_accounted_for(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.add("2", doc(paragraph("Backups.")))
+        self.run_job()
+        # Restricted to people other than the job, who may include a reader from outside.
+        self.site.pages["1"].update(state="VIEW_RESTRICTED",
+                                    grants=[{"operation": "read", "type": "user", "id": FRIEND}])
+        self.run_job(status=1)
+        self.assertIn("page 1 was read before and is no longer listed", self.output)
+        self.run_job(status=1)
+
+        self.site.pages["1"].update(state="OPEN", grants=[])
+        self.site.pages["2"]["status"] = "trashed"
+        self.run_job()
+        self.assertEqual(sorted(json.loads(self.state.read_text())["items"]), ["1"])
+
+    def test_a_run_stopped_at_its_deadline_keeps_what_it_read(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.add("2", doc(paragraph("Backups.")))
+        real = docs_watch.Confluence.call
+
+        def call(api, what, method, path, body=None, raw=False):
+            if path.startswith("/wiki/api/v2/pages/2"):
+                raise Stopped()
+            return real(api, what, method, path, body, raw)
+
+        with mock.patch.object(docs_watch.Confluence, "call", call), self.assertRaises(Stopped):
+            with contextlib.redirect_stdout(io.StringIO()):
+                docs_watch.main(self.environment())
+        self.assertEqual(list(json.loads(self.state.read_text())["items"]), ["1"])
 
     def test_confirmed_removed_content_is_forgotten(self):
         self.site.add("1", doc(paragraph(ADDRESS)))

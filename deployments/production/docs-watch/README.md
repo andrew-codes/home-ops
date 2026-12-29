@@ -4,18 +4,18 @@ The CronJob `docs-watch` runs the [docs check](../../../scripts/bin/docs-check.p
 
 ## What a run does
 
-- Reads the title, body, comments and attachments of every page and blog post that changed since it last passed. A change to the patterns, the private word list or the accepted files reads everything again.
-- Reads the versions that were published and replaced between two runs, among those Confluence still lists. Such a version is alerted for an hour, and the page is left as it is.
+- Reads the title, body, comments and attachments of every page and blog post that changed since it last passed. An attachment's name or description counts. A change to the patterns, the private word list or the accepted files reads everything again.
+- Reads the versions of pages, comments and attachments that were published and replaced between two runs, among those Confluence still lists. Such a version is alerted for an hour, and the page is left as it is.
 - Checks the titles of folders, whiteboards, databases and embeds. The API gives no text of the last three, so each version of one fails until someone has read it.
 - Sends a `docs_check_failing` series for each failing version to VictoriaMetrics as soon as it is found.
 
 It prints, stores and sends only IDs, version numbers, kinds, places and keys, never page text.
 
-It runs every 5 minutes, so that an edit reaches a phone within 15: up to 5 minutes waiting for a run and 5 for Alertmanager to group the push leave 5 for the run and the rule.
+It runs every 2 minutes and is stopped after 5 and a half, so that an edit reaches a phone within 15 even when it lands just after a run read its page: the rest of that run, the wait for the next, that run, and the rule. The push does not wait in an alert group. A stopped run keeps what it read and fails.
 
 ## Something fails
 
-The job saves the viewing settings, then limits viewing and editing to the owner and the job's own account. When the content passes, it gets the saved settings back, so a change made to them while it was hidden is undone. Showing it by hand does not pass it: the next run hides it again.
+The job saves the viewing settings, then limits viewing and editing to the owner and the job's own account. When the content passes, it gets the saved settings back, and is hidden again if it was edited while that happened, so a change made to them while it was hidden is undone. Showing it by hand does not pass it: the next run hides it again.
 
 1. Read the alert, which names the content's ID, version and kind.
 2. Run `scripts/bin/docs-check.py` on the page to see each place, then fix it.
@@ -28,7 +28,9 @@ The job saves the viewing settings, then limits viewing and editing to the owner
 
 **An attachment too large to read** (over 32 MiB, or an office file that unpacks to more). Open it, then accept its key the same way.
 
-**Hidden content that is no longer listed.** A parent's restriction, a move or a deletion can take it out of the job's sight. The job keeps its saved settings and the run fails. Give the job sight of it again, or, once you know it is deleted for good, add `gone@<ID>` to the same code block.
+**Content that is no longer listed.** A restriction can take it out of the job's sight while readers still have it, so the run fails for anything the job read or hid that it no longer finds. It forgets a page on its own only when Confluence says the page was deleted or moved. Give the job sight of it again, or, once you know it is gone, add `gone@<ID>` to the same code block.
+
+**Settings given back that could not be confirmed.** Earlier settings can leave the job's account unable to see the content, for example when it could only through a group it has left. The job keeps its saved copy and the run fails. Check the viewing settings by hand, then add `gone@<ID>`.
 
 ## The run fails
 
@@ -36,7 +38,7 @@ The alerts are in [Home Ops docs check](../../base/alerting/README.md#home-ops-d
 
 ## The job's account
 
-A service account that can open only the space it watches and the private space with the word list. It needs to view both, and to administer the watched space: without that it cannot change the viewing settings of a page whose editing is limited to others. It cannot see a page whose viewing is limited to others, so it does not check one.
+A service account that can open only the space it watches and the private space with the word list. It needs to view both, and to administer the watched space: without that it cannot change the viewing settings of a page whose editing is limited to others. It cannot see a page whose viewing is limited to others. One it read before fails the run, but it never learns of one that was limited that way from the start, so add the job's account whenever you limit who can view a page.
 
 ## Configuration
 
