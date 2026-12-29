@@ -42,8 +42,6 @@ import urllib.parse
 import base64
 import hashlib
 
-from hold_port import free_udp_ports
-
 APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = APP / "src" / "deploy"
 ANSIBLE = shutil.which("ansible-playbook")
@@ -463,6 +461,9 @@ class World:
         self.deploy = deploy
         (self.root / "ssh_config.d").mkdir()
         listeners = [socket.create_server(("127.0.0.1", 0)) for _ in range(3)]
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            udp.bind(("127.0.0.1", 0))
+            udp_port = udp.getsockname()[1]
         self.listeners = listeners
         self.tcp_ports = [listener.getsockname()[1] for listener in listeners[:2]]
         self.vote_port = listeners[2].getsockname()[1]
@@ -482,7 +483,7 @@ class World:
         node = lambda role, storages, has_thin: {"address": ADDRESSES[role], "thin": has_thin, "storages": storages, "client": False, "daemon": False}
         self.save({
             "nodes": {"first": node("first", self.shared, True), "new": node("new", self.own, thin)},
-            "cluster": None, "settling": 0, "connected_at": 0, "udp_port": free_udp_ports(), "vote_port": self.vote_port, "run": 0, "fault": None,
+            "cluster": None, "settling": 0, "connected_at": 0, "udp_port": udp_port, "vote_port": self.vote_port, "run": 0, "fault": None,
             "trace": [], "calls": [], "answers": {}, "lock_held": False, "qnetd": "active", "pbs_root_login": "without-password", "backup_key": True,
         })
         for number, role in enumerate(("first", "new", "pbs"), 1):

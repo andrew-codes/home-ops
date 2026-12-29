@@ -21,7 +21,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from fake_proxmox import ANSIBLE, DEPLOY, FIRST, KEYS, NEW, OPENSSL, World, locked_state, Machine  # noqa: E402
-from hold_port import free_udp_ports, hold_port  # noqa: E402
+from hold_port import hold_port  # noqa: E402
 import leftovers  # noqa: E402
 from needs_ansible import needs_ansible  # noqa: E402
 from reach_order_spec import order_violations  # noqa: E402
@@ -293,12 +293,29 @@ class ClusterPlaybookTests(unittest.TestCase):
         "        return answer\n"
     )
 
+    def free_port_pair(self):
+        """Two neighbouring UDP ports on 127.0.0.1 that nothing holds: the first is then taken by the test, the second stays free."""
+        while True:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.bind(("127.0.0.1", 0))
+            first = probe.getsockname()[1]
+            probe.close()
+            if first >= 65535:
+                continue
+            neighbour = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                neighbour.bind(("127.0.0.1", first + 1))
+            except OSError:
+                continue
+            finally:
+                neighbour.close()
+            return first
+
     @property
     def busy_port(self):
-        """A UDP port that the test holds. Nothing holds the next one."""
         if not hasattr(self, "taken"):
             self.taken = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.taken.bind(("127.0.0.1", free_udp_ports(2)))
+            self.taken.bind(("127.0.0.1", self.free_port_pair()))
             self.addCleanup(self.taken.close)
         return self.taken.getsockname()[1]
 

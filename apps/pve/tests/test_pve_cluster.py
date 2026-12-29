@@ -19,7 +19,6 @@ import sys
 import tempfile
 import unittest
 
-from hold_port import free_udp_ports
 import leftovers
 
 leftovers.begin()
@@ -779,18 +778,26 @@ class UdpProbeTests(unittest.TestCase):
         busy.bind(("127.0.0.1", 0))
         busy_port = busy.getsockname()[1]
         self.addCleanup(busy.close)
-        port = free_udp_ports()
+        free = []
+        for _ in range(2):
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.bind(("127.0.0.1", 0))
+            free.append(probe)
+        ports = sorted(sock.getsockname()[1] for sock in free)
+        for sock in free:
+            sock.close()
         script = str(DEPLOY / "files" / "pve-udp-probe.py")
+        spec = [",".join(map(str, ports))]
         listen = subprocess.Popen(
-            [sys.executable, "-I", script, "listen", "--ports", str(port), "--token", "t", "--seconds", "5", "--bind", "127.0.0.1"],
+            [sys.executable, "-I", script, "listen", "--ports", f"{ports[0]}", "--token", "t", "--seconds", "5", "--bind", "127.0.0.1"],
             stdout=subprocess.PIPE, text=True,
         )
         import time
 
         time.sleep(0.5)
-        subprocess.run([sys.executable, "-I", script, "send", "--host", "127.0.0.1", "--ports", str(port), "--token", "t", "--repeat", "2", "--pause", "0.1"], check=True)
+        subprocess.run([sys.executable, "-I", script, "send", "--host", "127.0.0.1", "--ports", f"{ports[0]}", "--token", "t", "--repeat", "2", "--pause", "0.1"], check=True)
         out, _ = listen.communicate(timeout=10)
-        self.assertEqual(json.loads(out), {"received": [port], "busy": [], "errors": [], "bound": [port]})
+        self.assertEqual(json.loads(out), {"received": [ports[0]], "busy": [], "errors": [], "bound": [ports[0]]})
         taken = subprocess.run(
             [sys.executable, "-I", script, "listen", "--ports", str(busy_port), "--token", "t", "--seconds", "1", "--bind", "127.0.0.1"],
             capture_output=True, text=True,

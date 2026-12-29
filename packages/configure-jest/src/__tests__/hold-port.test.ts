@@ -1,11 +1,10 @@
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { readFileSync } from "node:fs"
 import net from "node:net"
+import os from "node:os"
 import path from "node:path"
+import { createInterface } from "node:readline"
 import { holdPort } from "../hold-port"
-
-const python = (script: string) => ["-c", script, path.join(__dirname, "..")]
 
 const holders: Array<ReturnType<typeof spawn>> = []
 afterAll(() => holders.forEach((holder) => holder.stdin?.end()))
@@ -14,16 +13,27 @@ afterAll(() => holders.forEach((holder) => holder.stdin?.end()))
 const holdPortInPython = async (): Promise<number> => {
   const holder = spawn(
     "python3",
-    python(`import sys
+    [
+      "-c",
+      `import sys
 sys.path.insert(0, sys.argv[1])
 from hold_port import hold_port
 cleanups = []
 print(hold_port(cleanups.append), flush=True)
-sys.stdin.read()`),
+sys.stdin.read()`,
+      path.join(__dirname, ".."),
+      // The run's own folder, by which the next run finds a holder that a killed run left.
+      os.tmpdir(),
+    ],
     { stdio: ["pipe", "pipe", "inherit"] },
   )
   holders.push(holder)
-  const [port] = await once(holder.stdout, "data")
+  const [port] = await Promise.race([
+    once(holder, "close").then(([code]) => {
+      throw new Error(`python3 ended with ${code} before it named its port`)
+    }),
+    once(createInterface({ input: holder.stdout }), "line"),
+  ])
   return Number(port)
 }
 
@@ -81,33 +91,4 @@ describe.each([
       expect([start, await dial()]).toEqual([start, "ECONNREFUSED"])
     }
   })
-})
-
-// The same ask, for a UDP port that nothing can hold for the program under test.
-test("the free UDP ports are none that the system gives to a program that asks for any", () => {
-  const range =
-    process.platform === "darwin"
-      ? spawnSync(
-          "sysctl",
-          ["-n", "net.inet.ip.portrange.first", "net.inet.ip.portrange.last"],
-          { encoding: "utf8" },
-        ).stdout
-      : readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8")
-  const [first, last] = range.trim().split(/\s+/).map(Number)
-
-  const chosen = spawnSync(
-    "python3",
-    python(`import json, sys
-sys.path.insert(0, sys.argv[1])
-from hold_port import free_udp_ports
-print(json.dumps([free_udp_ports(2) for _ in range(200)]))`),
-    { encoding: "utf8" },
-  )
-
-  expect(first).toBeLessThan(last)
-  const ports = (JSON.parse(chosen.stdout) as number[]).flatMap((port) => [
-    port,
-    port + 1,
-  ])
-  expect(ports.filter((port) => port >= first && port <= last)).toEqual([])
 })
