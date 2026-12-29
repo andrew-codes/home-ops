@@ -36,6 +36,13 @@ loader.exec_module(set_up)
 SEED = 1148
 CASES = 40
 KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI'
+
+
+def whole_key(word):
+    """One as long as a real one, which a saved host key has to be."""
+    return f'{KEY}{word:A<43}'
+
+
 MARKER = 'home-ops-firstmate:mac-mini'
 LINE = f'restrict,from="10.0.0.5" {KEY}TheNewKey {MARKER}'
 # The shapes an authorized_keys file holds, none of them this machine's own line.
@@ -269,7 +276,7 @@ class UndoingAnInstall(unittest.TestCase):
 class BeforeAnyKeyIsWritten(unittest.TestCase):
     """What stops an install before it can change who signs in."""
 
-    PIN = f'{KEY}SavedHostKey'
+    PIN = whole_key('SavedHostKey')
 
     def install(self, machine, fields, setup=None):
         """Setup.install with these vault fields: the machines written to, and what was said."""
@@ -484,7 +491,7 @@ def vault_over(items, writes, fault=lambda *_: None):
 class TrustingTheContainersKey(unittest.TestCase):
     """Pi-hole 2's host key is saved only when its container's own files hold the one it presents."""
 
-    OWN, STALE, OTHER = f'{KEY}ContainersOwn', f'{KEY}BeforeTheRebuild', f'{KEY}SomeoneElses'
+    OWN, STALE, OTHER = whole_key('ContainersOwn'), whole_key('BeforeTheRebuild'), whole_key('SomeoneElses')
 
     # Intent: "Never trust Pi-hole 2's new host key only because its address presents it: compare it with the key read
     # from the container's own files over the TrueNAS sign-in, and change nothing when they differ."
@@ -516,7 +523,7 @@ class TrustingTheContainersKey(unittest.TestCase):
 
     def save_and_install(self, saved, presented, nas, revoked, vault_state, key_item):
         """Pi-hole 2 saved and installed in one run: the vault writes, the pins signed in with, and the setup."""
-        items = {'truenas-firstmate-ssh': {'host-key': f'{KEY}TheNas'},
+        items = {'truenas-firstmate-ssh': {'host-key': whole_key('TheNas')},
                  'truenas': {'ip': '10.0.0.2', 'username': 'admin'},
                  'pihole2': {'ip': '10.0.0.3', **({'ssh-host-key': saved} if saved else {})}}
         if key_item:
@@ -578,7 +585,7 @@ class TrustingTheContainersKey(unittest.TestCase):
 class KeepingAnSshKeyItemWhole(unittest.TestCase):
     """No run asks 1Password to edit an SSH Key item, and a rerun finishes a machine the first could not read."""
 
-    HOST = f'{KEY}TheMachine'
+    HOST = whole_key('TheMachine')
 
     def run_twice(self, names, first_reads, second_reads):
         """Two saves of one machine, whose targets' host keys can be read or not on each."""
@@ -623,22 +630,23 @@ class KeepingAnSshKeyItemWhole(unittest.TestCase):
     # run that finds no host key saved, or another one, leaves it. Bounded over every guest and every state of its two
     # fields: the one the deploys and the jobs read says what is right, and the older one only where that is missing.
     def test_every_state_of_a_guests_two_host_key_fields(self):
-        stale = f'{KEY}BeforeTheRebuild'
+        stale = whole_key('BeforeTheRebuild')
         guests = [entry['name'] for entry in set_up.MACHINES if entry['route'] in ('qm', 'pct')]
-        for name, own, older in itertools.product(guests, (None, stale, self.HOST), (None, stale, self.HOST)):
+        for name, own, older in itertools.product(guests, (None, stale, self.HOST, 'to be filled in'),
+                                                  (None, stale, self.HOST)):
             place = set_up.PLACES.get(name)
             if own and not place:
                 continue
             with self.subTest(name=name, own=own, older=older):
                 item = f'{name}-firstmate-ssh'
-                items = {item: {'public key': f'{KEY}Machine', 'address': '10.0.0.9',
+                items = {item: {'public key': f'{KEY}Machine', 'address': '192.0.2.9',
                                 **({'host-key': older} if older else {})}}
                 if own:
                     title, field = place['hostKey'].split('/')
                     items[title] = {field: own}
                 writes = []
                 machine = SimpleNamespace(name=name, label=name, item=item, route='qm', entry={},
-                                          targets=[{'field': 'host-key', 'address': '10.0.0.9'}],
+                                          targets=[{'field': 'host-key', 'address': '192.0.2.9'}],
                                           read_host_key=lambda: self.HOST)
                 setup = set_up.Setup(vault_over(items, writes), None)
                 with mock.patch('builtins.print'):

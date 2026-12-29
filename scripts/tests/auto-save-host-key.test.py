@@ -24,9 +24,15 @@ loader.exec_module(command)
 set_up = command.set_up
 
 PLACES = json.loads((ROOT / 'packages/ssh-public-keys/machines.json').read_text())
-OLD, NEW = (f'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{word:A<43}' for word in ('Old', 'New'))
-VALUES = {'pihole/ip': '10.0.0.11', 'pihole2/ip': '10.0.0.12', 'k8s/ip': '10.0.0.13', 'tailscale/ip': '10.0.0.14',
-          'windows-dev/ip': '10.0.0.15', 'windows-dev/username': 'dev', 'firstmate-vm/ip': '10.0.0.16',
+def key(word):
+    return f'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{word:A<43}'
+
+
+OLD, NEW = key('Old'), key('New')
+# What a deploy refuses to take for a key: words, two keys, and one cut short in a copy.
+NO_KEYS = ('to be filled in', f'{NEW}\n{OLD}', NEW[:-4])
+VALUES = {'pihole/ip': '192.0.2.11', 'pihole2/ip': '192.0.2.12', 'k8s/ip': '192.0.2.13', 'tailscale/ip': '192.0.2.14',
+          'windows-dev/ip': '192.0.2.15', 'windows-dev/username': 'dev', 'firstmate-vm/ip': '192.0.2.16',
           'truenas/username': 'admin', 'gaming-pc/username': 'gamer', 'gaming-pc/user': 'Gamer', 'pbs/username': 'root'}
 GUESTS = {'pihole', 'pihole2', 'k8s-main', 'tailscale', 'windows-dev', 'firstmate-vm'}
 
@@ -73,7 +79,7 @@ class Saving(unittest.TestCase):
     def run_command(self, name, own, copy, answers=NEW, typed=None, holder=None):
         """One run as (writes, output, whether it ended well). `answers` is the key read, or None for no answer."""
         place = PLACES[name]
-        values = {**VALUES, **{split_place['address']: VALUES.get(split_place['address'], '10.0.0.9')
+        values = {**VALUES, **{split_place['address']: VALUES.get(split_place['address'], '192.0.2.9')
                                for split_place in PLACES.values()}}
         values.update({place['hostKey']: own} if own else {})
         values.update({place['olderHostKey']: copy} if copy else {})
@@ -105,12 +111,12 @@ class Saving(unittest.TestCase):
         return writes, output.getvalue(), ended, bool(asked)
 
     # HOO-1363: "The rebuild saves it, and the next deploy goes on" for a machine another host vouches for, and the
-    # other machines' keys compared on their own screens. Bounded over every machine, no, an old and the new key in
-    # each of its two places, a key read or no answer, and every answer of the person.
+    # other machines' keys compared on their own screens. Bounded over every machine, no, an old, the new and no usable
+    # key in each of its two places, a key read or no answer, and every answer of the person.
     def test_every_machine_and_every_state_of_the_vault(self):
         self.assertEqual({name for name in PLACES if command.vouched_for(name)}, GUESTS)
         for name, own, copy, answers, typed in itertools.product(
-                PLACES, (None, OLD, NEW), (None, OLD, NEW), (None, NEW), (None, 'yes', 'no', '')):
+                PLACES, (None, OLD, NEW, *NO_KEYS), (None, OLD, NEW, *NO_KEYS), (None, NEW), (None, 'yes', 'no', '')):
             place = PLACES[name]
             if copy and 'olderHostKey' not in place:
                 continue
@@ -122,6 +128,19 @@ class Saving(unittest.TestCase):
                 self.assertEqual(ended, bool(answers and (saved or trusted)))
                 self.assertEqual(asked, bool(answers and not saved and name not in GUESTS))
 
+    # The Proxmox host fields may hold a host name. What ssh could take for an option or a pattern is asked nothing.
+    def test_a_machine_is_asked_at_its_address_or_host_name_and_nothing_else(self):
+        for address, taken in (('192.0.2.7', True), ('pbs.example', True), ('-oProxyCommand=x', False),
+                               ('192.0.2.*', False), ('192.0.2.7 192.0.2.8', False)):
+            with self.subTest(address=address):
+                asked = []
+                vault, writes = vault_with({'pbs/ip': address})
+                with mock.patch.object(command, 'presented', lambda _, at: asked.append(at) or NEW), \
+                        mock.patch('builtins.input', lambda _: 'yes'), contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.suppress(set_up.Failed):
+                    command.update(set_up.Setup(vault, None, saved_only=True), 'pbs', 0)
+                self.assertEqual((asked, bool(writes)), ([address] if taken else [], taken))
+
     # The rebuild's own key, so the host that made the machine is the only one that can say what it is.
     def test_only_a_host_that_can_hold_the_machine_is_asked(self):
         for name, holder in itertools.product(PLACES, PLACES):
@@ -132,7 +151,7 @@ class Saving(unittest.TestCase):
                 self.assertEqual((bool(writes), ended, asked), (can, can, False))
 
     def test_a_vault_that_does_not_give_the_key_back_is_a_failure(self):
-        vault, _ = vault_with({'k8s/ip': '10.0.0.13'})
+        vault, _ = vault_with({'k8s/ip': '192.0.2.13'})
         vault.set_text = lambda *_: None
         with self.assertRaisesRegex(set_up.Failed, 'does not give it back'):
             command.save(vault, 'k8s/ssh-host-key', NEW)
@@ -142,12 +161,13 @@ class AskingTheHolder(unittest.TestCase):
     """Which host is asked for a guest's key, and under which key of its own."""
 
     # HOO-1363's plan: a rebuilt guest's key is read "over the checked host that holds it". Bounded over every guest,
-    # every holder a run can name and none, and every state of the holders' two saved keys, with the same guest number
-    # on every node, so that a search would find another guest first.
+    # every holder a run can name and none, and every state of the holders' two saved keys, known by an address or a host
+    # name, with the same guest number on every node, so that a search would find another guest first.
     def test_every_guest_is_read_through_the_named_holder_under_its_saved_key(self):
         holders = ('pve-next', 'pve-node-2', 'proxmox', 'truenas')
-        for name, holder, own, older in itertools.product(sorted(GUESTS), (None, *holders), (None, 'own'),
-                                                          (None, 'older')):
+        for name, holder, own, older, named in itertools.product(sorted(GUESTS), (None, *holders),
+                                                                 (None, 'own', 'unusable'), (None, 'older'),
+                                                                 (False, True)):
             wanted = ('truenas',) if name == 'pihole2' else holders[:3]
             if holder and holder not in wanted:
                 continue
@@ -155,11 +175,12 @@ class AskingTheHolder(unittest.TestCase):
             keys = {}
             for number, host in enumerate(holders):
                 place = PLACES[host]
-                values[place['address']] = f'10.0.0.{20 + number}'
+                values[place['address']] = f'{host}.example' if named else f'192.0.2.{20 + number}'
                 held = {'hostKey': own, 'olderHostKey': older if 'olderHostKey' in place else None}
-                values.update({place[part]: f'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{host.replace("-", "")}{word}'
-                               for part, word in held.items() if word})
-                keys[values[place['address']]] = next(
+                values.update({place[part]: 'to be filled in' if word == 'unusable' else
+                               key(host.replace('-', '') + word) for part, word in held.items() if word})
+                # One that no deploy can use stops the run, whatever the older copy says.
+                keys[values[place['address']]] = None if own == 'unusable' else next(
                     (values[place[part]] for part, word in held.items() if word), None)
             asked = []
 
@@ -177,12 +198,12 @@ class AskingTheHolder(unittest.TestCase):
             vault, _ = vault_with(values)
             # A key this computer has learned is no key a deploy would trust.
             ssh = mock.Mock(connect=connect, known_host_keys=lambda *_: ({OLD}, set()))
-            with self.subTest(name=name, holder=holder, own=own, older=older), \
+            with self.subTest(name=name, holder=holder, own=own, older=older, named=named), \
                     mock.patch.object(set_up, 'remote', remote), \
                     mock.patch.object(set_up.Machine, 'execute', execute), \
                     mock.patch.object(set_up.Setup, 'container_host_key',
                                       lambda setup, machine, _: setup.read_container_key('pihole2')):
-                saved = [address for address, key in keys.items() if key]
+                saved = [address for address, pin in keys.items() if pin]
                 asks = [values[PLACES[host]['address']]
                         for host in ([holder] if holder else ['truenas'] if name == 'pihole2' else holders[:2])]
                 try:
@@ -193,7 +214,7 @@ class AskingTheHolder(unittest.TestCase):
                     self.assertIn('scripts/bin/save-host-key', str(error))
                 self.assertEqual(read, any(address in saved for address in asks))
                 self.assertTrue({address for address, _ in asked} <= set(asks))
-                self.assertTrue(all(key == keys[address] for address, key in asked))
+                self.assertTrue(all(pin == keys[address] for address, pin in asked))
 
 
 class WaitingForAGuest(unittest.TestCase):

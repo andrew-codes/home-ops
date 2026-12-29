@@ -25,7 +25,6 @@ import functools
 import hashlib
 import importlib.machinery
 import importlib.util
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -141,13 +140,18 @@ def save(vault, name, key):
         vault.set_text(title, field, key)
     else:
         vault.create_note(title, [(field, 'STRING', key)])
-    if key_data(vault.get(name)) != key:
+    if set_up.saved_key(vault.get(name) or '') != key:
         raise Failed(f'1Password took the key and does not give it back from {name}; look at the item {title}')
 
 
 def update(setup, name, wait, holder=None):
     vault, place = setup.vault, set_up.PLACES[name]
-    saved = setup.deployed_host_key(name)
+    try:
+        saved = setup.deployed_host_key(name)
+    except Failed as error:
+        # No key at all as far as this machine goes, so the new one is read or compared like a first one.
+        print(f'{name}: {error}', flush=True)
+        saved = None
     if vouched_for(name):
         key, where = read_from_holder(setup, name, wait, holder)
     elif holder:
@@ -156,7 +160,7 @@ def update(setup, name, wait, holder=None):
         address = vault.get(place['address'])
         if not address:
             raise Failed(f'the vault has no {place["address"]}')
-        key, where = presented(setup.ssh, str(ipaddress.ip_address(address))), 'compared on its own screen'
+        key, where = presented(setup.ssh, set_up.one_address(address)), 'compared on its own screen'
         if key != saved and not compared_by_person(name, address, key, saved):
             raise Failed('the keys were not confirmed to be the same')
     if key == saved:

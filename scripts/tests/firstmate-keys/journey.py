@@ -1105,11 +1105,11 @@ def rebuilt_exit_node(guests):
     write('tailscale', '/etc/agent-channel.pub', read('pve-node-2', '/etc/stand-in/channel.pub'))
     old = public_key('tailscale', HOST_KEY)
     agent = read('mac', '/root/agent_key.pub').strip()
-    add_fields('tailscale', ip=address['tailscale'], ssh_host_key=old, auth_key='stand-in-key', subnet_routes='10.0.0.0/8')
+    add_fields('tailscale', ip=address['tailscale'], ssh_host_key=old, auth_key='stand-in-key', subnet_routes='192.0.2.0/24')
     add_fields('proxmox', ip=address['pve-node-2'], username='root@pam', password='stand-in-password',
                ssh_host_key=public_key('pve-node-2', HOST_KEY))
     for title, fields in (('proxmox-host', {'pve': address['pve-node-2']}), ('proxmox-ssh-key', {'public': agent}),
-                          ('dev-ssh-key', {'public': agent}), ('pihole', {'ip': '10.2.0.3'}),
+                          ('dev-ssh-key', {'public': agent}), ('pihole', {'ip': '192.0.2.3'}),
                           ('terraform-state', {'bucket': 'stand-in-states', 'key-id': 'stand-in-id', 'application-key': 'stand-in-key',
                                                's3-url': 'https://s3.us-west-004.backblazeb2.com'})):
         add_fields(title, **fields)

@@ -31,7 +31,7 @@ const values: Record<string, string> = {
   "tailscale/ip": "192.0.2.17",
   "tailscale/ssh-host-key": standInHostKey("tailscale"),
   "tailscale/auth-key": "tskey-auth-kTestNotReal-abcdef",
-  "tailscale/subnet-routes": "10.0.0.0/8",
+  "tailscale/subnet-routes": "192.0.2.0/24",
   "pihole/ip": "192.0.2.3",
   "pihole2/ip": "192.0.2.4",
   "unifi/ip": "192.0.2.1",
