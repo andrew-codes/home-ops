@@ -11,6 +11,11 @@ ansible_ssh_args: -C -o ControlMaster=auto -o ControlPersist=60s -o ServerAliveI
 # Pipelining sends most module code over the connection rather than copying it to the host, so
 # fewer secrets reach its disk. Copy and template tasks still write files, and no_log still hides values.
 ansible_pipelining: true
+# A job on the reviewed list (scripts/bin/home-ops-jobs.json) names its own known_hosts and the
+# public key to sign in with: the node's, or the Windows guest's for a PowerShell connection.
+job_identity: >-
+  {{ lookup('env', 'HOME_OPS_GUEST_IDENTITY' if ansible_shell_type | default('sh') == 'powershell'
+     else 'HOME_OPS_IDENTITY') }}
 # "yes", so an unknown host fails instead of asking. Only ED25519 keys, the type that
 # gets compared: an entry of another type may have been recorded without a check.
 # The path is quoted twice, for Ansible, which splits these options at blanks, and for ssh,
@@ -18,5 +23,6 @@ ansible_pipelining: true
 ansible_ssh_common_args: >-
   -o StrictHostKeyChecking=yes -o {{ ('UserKnownHostsFile="' ~ known_hosts_file ~ '"') | quote }}
   -o HostKeyAlgorithms=ssh-ed25519
+  {{ ('-o IdentitiesOnly=yes -o ' ~ (('IdentityFile="' ~ job_identity ~ '"') | quote)) if job_identity else '' }}
 # Overridable so the tests can use a file of their own.
-known_hosts_file: ~/.ssh/known_hosts
+known_hosts_file: "{{ lookup('env', 'HOME_OPS_KNOWN_HOSTS') or '~/.ssh/known_hosts' }}"

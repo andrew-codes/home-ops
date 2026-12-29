@@ -4,7 +4,9 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
 import { requireConfig } from "../../k8s-ci/scripts/config"
+import { note } from "./note"
 import { resetDir } from "./paths"
+import { routerMacOption } from "./router-mac"
 import { loadNode } from "./settings"
 import {
   ciNetwork,
@@ -25,12 +27,7 @@ const run = async (
   _context?: unknown,
   options?: Record<string, unknown>,
 ): Promise<void> => {
-  const routerMac = String(options?.routerMac ?? "").toLowerCase()
-  if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(routerMac)) {
-    throw new Error(
-      "Pass --routerMac=<the router's MAC address on the CI network>. The README of resources/windows-ci says how to read it.",
-    )
-  }
+  const routerMac = routerMacOption(options)
   const { nodeName, nodeHost } = await loadNode(configurationApi)
   const secrets = {
     github_app_id: await requireConfig(
@@ -68,8 +65,9 @@ const run = async (
     undefined,
     secrets,
   )
+  note("The reset service is installed")
   logger.info(
-    "The reset service is installed. On a first install, run the isolation probe to release the service before sending jobs.",
+    "On a first install, run the isolation probe to release the service before sending jobs.",
   )
 }
 

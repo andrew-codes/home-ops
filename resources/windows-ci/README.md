@@ -127,7 +127,8 @@ connection, made under the host key check, and together open at most three new o
 minutes, also after a lost connection or a reboot
 ([`scripts/connection_limit.py`](scripts/connection_limit.py)). A fourth waits until it is allowed, and the target says so,
 so a target can stand still for two minutes, and fails if other runs leave it no turn in three.
-The count is kept in `~/.ssh/windows-ci-connections`.
+The count is kept in `~/.ssh/windows-ci-connections`, and for a job from a phone in
+`~/.local/state/home-ops/windows-ci-connections` on firstmate.
 `provision` and your own `ssh` are not counted: wait two minutes after them. A command that a lost
 connection interrupted is not run again, so run the target again.
 
@@ -194,15 +195,23 @@ also reads `k8s/ip` and the three `arc-github-app` fields. The install
 needs the Windows 11 and virtio-win ISOs on `nas-iso`, as
 [`windows-dev`](../windows-dev/README.md#the-unattended-install) does.
 
+## Run from a phone
+
+The same steps, except `provision`, run as jobs on firstmate:
+[Windows CI jobs](../../scripts/bin/home-ops-jobs.md#windows-ci) gives their order, their commands and
+when to stop.
+
 ## Targets
 
 | Target         | What it does                                                                                                                        |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `provision`    | Makes the VM and installs Windows with nobody there                                                                                 |
-| `deploy`       | Sets up a new VM and saves its first clean snapshot                                                                                 |
+| `deploy`       | Sets up a new VM and saves its first clean snapshot. `--watchdog=true` cancels it when the VM stays down                            |
 | `refresh`      | Rolls back to the clean snapshot, updates Windows, Git, Go and the runner, and replaces the snapshot                                |
 | `deploy-reset` | Installs or updates the reset service and the node filter. Run it again after a change to them                                      |
+| `filter-check` | PASS or FAIL for the node filter and `--routerMac`, also while the service is held. Changes nothing                                 |
 | `probe`        | Proves from inside Windows that it reaches GitHub and no listed target                                                              |
+| `reset-timing` | Seconds of each stage of one reset, from its start to a runner online. Waits up to 25 minutes for one. Changes nothing              |
 | `verify`       | PASS or FAIL for the VM's settings and snapshot, the reset service, the filter, and Windows if the VM runs. Changes nothing         |
 | `destroy`      | Removes the reset service, the filter, the VM with its snapshots, a leftover answer disc and the VM's SSH host key on your computer |
 

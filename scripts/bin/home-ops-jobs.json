@@ -914,5 +914,253 @@
       "pattern": "rule|list:(backup-home-assistant|gaming-pc|tank-replicas|tm-mba-13|tm-mbp-14)(:[0-9A-Za-z_-]{1,3000})?|download:[0-9A-Za-z_]{20,300}",
       "env": "HOME_OPS_B2_REQUEST"
     }
+  },
+  "windows-ci:router-mac": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 300,
+    "command": ["/usr/bin/python3", "-I", "scripts/bin/home-ops-router-mac.py"],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/k8s-ci-firstmate-ssh/address}",
+      "HOME_OPS_CHECK_USER": "root",
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/k8s-ci-firstmate-ssh/address",
+        "hostKey": "op://home-ops/k8s-ci-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/k8s-ci-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/k8s-ci-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "windows-ci:deploy": {
+    "changes": true,
+    "firstmate": true,
+    "timeoutSeconds": 1800,
+    "target": "resource-windows-ci:deploy",
+    "tools": ["ansible-galaxy", "ansible-playbook"],
+    "notes": true,
+    "reads": [
+      "op://home-ops/pve-node-2/hostname",
+      "op://home-ops/pve-node-2/host",
+      "op://home-ops/windows-ci-firstmate-ssh/public key",
+      "op://home-ops/firstmate-vm/ip"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}",
+      "HOME_OPS_GUEST_IDENTITY": "{file:guest_identity}",
+      "HOME_OPS_CONNECTION_LOG": "{state:windows-ci-connections}"
+    },
+    "files": {
+      "known_hosts": [
+        {
+          "host": "op://home-ops/pve-node-2/host",
+          "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        },
+        {
+          "host": "op://home-ops/windows-ci-firstmate-ssh/address",
+          "hostKey": "op://home-ops/windows-ci-firstmate-ssh/host-key"
+        }
+      ],
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      },
+      "guest_identity": {
+        "publicKey": "op://home-ops/windows-ci-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh",
+      "op://home-ops/windows-ci-firstmate-ssh/private key?ssh-format=openssh"
+    ],
+    "args": ["--watchdog=true"]
+  },
+  "windows-ci:deploy-reset": {
+    "changes": true,
+    "firstmate": true,
+    "timeoutSeconds": 1800,
+    "target": "resource-windows-ci:deploy-reset",
+    "tools": ["ansible-playbook"],
+    "notes": true,
+    "reads": [
+      "op://home-ops/pve-node-2/hostname",
+      "op://home-ops/pve-node-2/host",
+      "op://home-ops/k8s/ip",
+      "op://home-ops/arc-github-app/github_app_id",
+      "op://home-ops/arc-github-app/github_app_installation_id",
+      "op://home-ops/arc-github-app/github_app_private_key"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/pve-node-2/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ],
+    "input": {
+      "pattern": "[0-9a-f][02468ace](:[0-9a-f]{2}){5}",
+      "option": "routerMac"
+    }
+  },
+  "windows-ci:filter-check": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 300,
+    "target": "resource-windows-ci:filter-check",
+    "tools": ["ansible-playbook"],
+    "reads": [
+      "op://home-ops/pve-node-2/hostname",
+      "op://home-ops/pve-node-2/host"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/pve-node-2/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ],
+    "input": {
+      "pattern": "[0-9a-f][02468ace](:[0-9a-f]{2}){5}",
+      "option": "routerMac"
+    },
+    "output": true
+  },
+  "windows-ci:probe": {
+    "changes": true,
+    "firstmate": true,
+    "timeoutSeconds": 1800,
+    "target": "resource-windows-ci:probe",
+    "tools": ["ansible-galaxy", "ansible-playbook"],
+    "notes": true,
+    "reads": [
+      "op://home-ops/pve-node-2/hostname",
+      "op://home-ops/pve-node-2/host"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}",
+      "HOME_OPS_GUEST_IDENTITY": "{file:guest_identity}",
+      "HOME_OPS_CONNECTION_LOG": "{state:windows-ci-connections}"
+    },
+    "files": {
+      "known_hosts": [
+        {
+          "host": "op://home-ops/pve-node-2/host",
+          "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        },
+        {
+          "host": "op://home-ops/windows-ci-firstmate-ssh/address",
+          "hostKey": "op://home-ops/windows-ci-firstmate-ssh/host-key"
+        }
+      ],
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      },
+      "guest_identity": {
+        "publicKey": "op://home-ops/windows-ci-firstmate-ssh/public key"
+      },
+      "inventory": {
+        "private": "op://home-ops/windows-ci/probe-inventory"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh",
+      "op://home-ops/windows-ci-firstmate-ssh/private key?ssh-format=openssh"
+    ],
+    "args": ["--inventory={file:inventory}"]
+  },
+  "windows-ci:verify": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 900,
+    "target": "resource-windows-ci:verify",
+    "tools": ["ansible-galaxy", "ansible-playbook"],
+    "reads": [
+      "op://home-ops/pve-node-2/hostname",
+      "op://home-ops/pve-node-2/host"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}",
+      "HOME_OPS_GUEST_IDENTITY": "{file:guest_identity}",
+      "HOME_OPS_CONNECTION_LOG": "{state:windows-ci-connections}"
+    },
+    "files": {
+      "known_hosts": [
+        {
+          "host": "op://home-ops/pve-node-2/host",
+          "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        },
+        {
+          "host": "op://home-ops/windows-ci-firstmate-ssh/address",
+          "hostKey": "op://home-ops/windows-ci-firstmate-ssh/host-key"
+        }
+      ],
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      },
+      "guest_identity": {
+        "publicKey": "op://home-ops/windows-ci-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh",
+      "op://home-ops/windows-ci-firstmate-ssh/private key?ssh-format=openssh"
+    ],
+    "output": true
+  },
+  "windows-ci:reset-timing": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 1800,
+    "target": "resource-windows-ci:reset-timing",
+    "tools": ["ansible-playbook"],
+    "reads": [
+      "op://home-ops/pve-node-2/hostname",
+      "op://home-ops/pve-node-2/host"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/pve-node-2/host",
+        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
+    ],
+    "output": true
   }
 }

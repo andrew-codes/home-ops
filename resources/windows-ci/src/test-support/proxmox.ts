@@ -46,6 +46,8 @@ elif tool == "qm":
             sys.stderr.write("No QEMU guest agent configured")
             sys.exit(255)
         print(json.dumps({"exitcode": 0, "out-data": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGuest windows-ci\\r\\n"}))
+elif args[:2] == ["list", "table"]:
+    sys.stdout.write(state.get("table", ""))
 elif tool == "xorriso":
     open(args[args.index("-o") + 1], "w").write("iso")
 with open(os.environ["STANDIN_STATE"], "w") as f:
@@ -64,6 +66,8 @@ type State = {
   snapshotLost?: boolean
   /** When every snapshot was taken, in seconds since 1970. */
   snaptime?: number
+  /** What `nft list table` prints. */
+  table?: string
 }
 
 const directories: string[] = []

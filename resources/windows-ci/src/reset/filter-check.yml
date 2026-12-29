@@ -1,0 +1,75 @@
+---
+# PASS or FAIL for the node filter alone, so it also answers while the reset service is held, as it
+# is before the first probe. reset/verify.yml fails on a held service. Changes nothing.
+- name: Check the node filter
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+
+  tasks:
+    - name: Read whether the units run
+      ansible.builtin.command: systemctl is-active {{ item }}
+      loop:
+        - windows-ci-filter.service
+        - windows-ci-reset.service
+      register: units
+      changed_when: false
+      failed_when: false
+
+    - name: Read the filter's table
+      ansible.builtin.command: nft list table bridge windows_ci
+      register: table_read
+      changed_when: false
+      failed_when: false
+
+    - name: Read the VM's configuration
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/config --output-format json
+      register: config_read
+      changed_when: false
+
+    - name: Name each check
+      ansible.builtin.set_fact:
+        checks:
+          - name: "windows-ci-filter.service is active"
+            ok: "{{ units.results[0].rc == 0 }}"
+          - name: "the filter covers the VM's port"
+            ok: >-
+              {{ ('iifname "' ~ port ~ '" jump from_vm') in table and ('oifname "' ~ port ~ '" jump to_vm') in table
+                 and ('iifname "' ~ port ~ '" drop') in table }}
+          - name: "the filter holds the VM to its own hardware address"
+            ok: "{{ vm_mac | length == 17 and ('ether saddr != ' ~ vm_mac ~ ' drop') in table }}"
+          - name: "the filter lets the VM send to the router's hardware address alone"
+            ok: >-
+              {{ ('ether daddr ' ~ router_mac ~ ' ') in table and ('ether saddr != ' ~ router_mac ~ ' drop') in table
+                 and 'anything not for the router' in table }}
+      vars:
+        port: "tap{{ vm_id }}i0"
+        table: "{{ table_read.stdout }}"
+        vm_mac: >-
+          {{ (config_read.stdout | from_json).net0 | default('')
+             | regex_search('(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}') | default('', true) | lower }}
+
+    - name: Say whether the service gives jobs
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'The reset service is active.' if units.results[1].rc == 0
+             else 'The reset service is not active, so it gives no job.' }}
+
+    - name: Report each check
+      ansible.builtin.debug:
+        msg: "{{ 'PASS' if item.ok else 'FAIL' }} - {{ item.name }}"
+      loop: "{{ checks }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Fail when a check fails
+      ansible.builtin.assert:
+        that: checks | rejectattr('ok') | list | length == 0
+        fail_msg: "{{ checks | rejectattr('ok') | map(attribute='name') | list }} failed."
+        quiet: true

@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+import pwd
 import unittest
 
 FIXTURE = Path("/fixture")
@@ -116,8 +117,20 @@ def items():
     found["pihole2"]["ssh-host-key"] = machine_public
     found["k8s-ci-firstmate-ssh"]["address"] = "192.0.2.66"
     found["windows-ci-firstmate-ssh"]["address"] = "192.0.2.67"
+    # The guest signs in with a pair of its own, so a job's agent shows whether both were loaded.
+    guest_private, guest_public = key_pair("guest")
+    found["windows-ci-firstmate-ssh"].update({"public key": guest_public, "private key": guest_private})
+    found["arc-github-app"] = {"github_app_id": "400400", "github_app_installation_id": "50050050",
+                               "github_app_private_key": APP_KEY_TEXT}
+    found["windows-ci"] = {"probe-inventory": INVENTORY}
     return vaults
 
+
+APP_KEY_TEXT = "-----BEGIN RSA PRIVATE KEY-----\nU3RhbmQtaW4gQXBwIGtleSB0aGF0IG9wZW5zIG5vdGhpbmc\n-----END RSA PRIVATE KEY-----\n"
+INVENTORY = json.dumps({"home_ranges": ["192.0.2.0/24"], "router_addresses": ["192.0.2.1"], "forwards": [],
+                        "targets": [{"kind": "home", "address": "192.0.2.77", "port": 22},
+                                    {"kind": "router", "address": "192.0.2.1", "port": 443}],
+                        "public": {"address": "198.51.100.7", "port": 443}}, separators=(",", ":"))
 
 OP = r'''#!/usr/bin/python3 -I
 import json, os, sys, time
@@ -224,6 +237,11 @@ if behaviour.get("escape"):
                             stdout=subprocess.PIPE, start_new_session=True)
     left.stdout.readline()
     left = left.pid
+if behaviour.get("notes"):
+    notes = os.environ.get("HOME_OPS_NOTES")
+    if notes:
+        with open(notes, "a") as out:
+            out.write("".join(line + "\n" for line in behaviour["notes"]))
 found = {name: shutil.which(name) for name in ("ansible-galaxy", "ansible-playbook", "go", "kubectl", "terraform", "sshpass")}
 # What is still alive of the jobs that started before this one.
 earlier = []
@@ -287,7 +305,10 @@ record(files={name: open(value).read() for name, value in os.environ.items()
 SSH = r'''#!/usr/bin/python3 -I
 exec(open("/fixture/bin/record.py").read())
 record()
-print("stand-in-host")
+if "ip neigh show" in sys.argv[-1]:
+    print("192.168.50.1 dev eth0 lladdr 02:11:22:33:44:55 REACHABLE")
+else:
+    print("stand-in-host")
 '''
 
 
@@ -344,6 +365,9 @@ def start_user_manager():
     raise RuntimeError("the systemd user manager did not start")
 
 
+ROUTER_MAC = "02:11:22:33:44:55"
+
+
 class Harness(unittest.TestCase):
     # Entries a test file adds to the committed list.
     stand_ins = {}
@@ -355,7 +379,8 @@ class Harness(unittest.TestCase):
                        SSHPASS.parent, NODE_PROGRAM.parent):
             folder.mkdir(parents=True, exist_ok=True)
         for name in ("with-home-ops-secrets", "home-ops-jobs.json", "home-ops-cluster-status.sh",
-                     "with-stream-token.sh", "home-ops-ansible.cfg", "home-ops-machine-check.py"):
+                     "with-stream-token.sh", "home-ops-ansible.cfg", "home-ops-machine-check.py",
+                     "home-ops-router-mac.py"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
         (REPO / "scripts/bin/home-ops-b2-read.py").write_text(B2_READ)
         for name in ("home-ops-pve-read.py", "home-ops-disk-sync.py"):
@@ -410,9 +435,10 @@ class Harness(unittest.TestCase):
         vaults = json.loads(json.dumps(self.items))
         titles = {name: list(found) for name, found in vaults.items()}
         private = [vaults["home-ops"][item]["private key"].splitlines()[1]
-                   for item in ("pihole-phone-ssh", "mac-mini-firstmate-ssh", "pbs-firstmate-ssh", "proxmox-firstmate-ssh")]
+                   for item in ("pihole-phone-ssh", "mac-mini-firstmate-ssh", "pbs-firstmate-ssh", "proxmox-firstmate-ssh",
+                                "windows-ci-firstmate-ssh")]
         data = {"token": TOKEN, "vaults": vaults, "titles": titles, "private": private,
-                "markers": [TOKEN, *private, "c3RhbmQtaW4ta3ViZWNvbmZpZy10b2tlbg", "Harbor $7", "correct horse"]}
+                "markers": [TOKEN, *private, APP_KEY_TEXT.splitlines()[1], "c3RhbmQtaW4ta3ViZWNvbmZpZy10b2tlbg", "Harbor $7", "correct horse"]}
         if change:
             change(data)
         (VAULT / "items.json").write_text(json.dumps(data))
@@ -437,8 +463,9 @@ class Harness(unittest.TestCase):
         extra = []
         wanted = self.jobs[job].get("input")
         if wanted:
-            extra += ["--input", {"pbs:deploy": "1", "truenas:b2-read": "rule",
-                                  "k8s-main:iscsi-verify": "confirmed"}.get(job, "192.0.2.10,192.0.2.11")]
+            extra += ["--input", {"pbs:deploy": "1", "truenas:b2-read": "rule", "k8s-main:iscsi-verify": "confirmed",
+                                  "windows-ci:deploy-reset": ROUTER_MAC,
+                                  "windows-ci:filter-check": ROUTER_MAC}.get(job, "192.0.2.10,192.0.2.11")]
         if self.jobs[job].get("output"):
             extra += ["--output", str(FIXTURE / "out/output")]
         for name, spec in self.jobs[job].get("files", {}).items():
@@ -502,7 +529,101 @@ HANDED = {"machine_key": b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6U
           "host_keys": HOST_KEY + b"#".ljust(65536 - len(HOST_KEY) - 2, b" ") + b"\r\n"}
 
 
-class Jobs(Harness):
+class WindowsCiJobs:
+    """Cases of Jobs: a second Harness class would set up the same container again."""
+
+    NODE_JOBS = ("windows-ci:deploy-reset", "windows-ci:filter-check", "windows-ci:reset-timing")
+    GUEST_JOBS = ("windows-ci:deploy", "windows-ci:probe", "windows-ci:verify")
+
+    def run_windows(self, job):
+        code, receipt = self.run_job(job, *self.inputs(job), platform="linux")
+        self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+        [child] = self.seen()
+        return receipt, child
+
+    def line(self, host, item, field="host-key"):
+        return "%s %s" % (host, self.items["home-ops"][item][field].rsplit(" ", 1)[0])
+
+    def test_requested_each_windows_ci_job_gets_the_pinned_hosts_and_the_keys_it_signs_in_with(self):
+        node = self.line("192.0.2.42", "proxmox-firstmate-ssh", "host-key-pve-node-2")
+        guest = self.line("192.0.2.67", "windows-ci-firstmate-ssh")
+        public = {name: self.items["home-ops"][name]["public key"].rsplit(" ", 1)[0]
+                  for name in ("proxmox-firstmate-ssh", "windows-ci-firstmate-ssh")}
+        for job in self.NODE_JOBS + self.GUEST_JOBS:
+            with self.subTest(job=job):
+                self.reset()
+                _, child = self.run_windows(job)
+                guest_job = job in self.GUEST_JOBS
+                self.assertEqual(child["files"]["HOME_OPS_KNOWN_HOSTS"],
+                                 node + "\n" + (guest + "\n" if guest_job else ""))
+                self.assertEqual(child["files"]["HOME_OPS_IDENTITY"], public["proxmox-firstmate-ssh"] + "\n")
+                self.assertEqual(child["files"].get("HOME_OPS_GUEST_IDENTITY"),
+                                 public["windows-ci-firstmate-ssh"] + "\n" if guest_job else None)
+                loaded = sorted(line.rsplit(" ", 1)[0] for line in child["agent"].splitlines())
+                self.assertEqual(loaded, sorted(public.values()) if guest_job else [public["proxmox-firstmate-ssh"]])
+                self.assertEqual(child["held"], [])
+
+    def test_requested_only_deploy_reset_is_handed_the_app_key(self):
+        reference = "op://home-ops/arc-github-app/github_app_private_key"
+        for job in self.NODE_JOBS + self.GUEST_JOBS:
+            with self.subTest(job=job):
+                # The job asks for the key whether or not its entry names it.
+                self.reset(also_read=[reference])
+                _, child = self.run_windows(job)
+                self.assertEqual(child["reads"][reference],
+                                 APP_KEY_TEXT if job == "windows-ci:deploy-reset" else None)
+                fetched = any(words[0] == "read" and "github_app_private_key" in words[-1] for words in self.calls())
+                self.assertEqual(fetched, job == "windows-ci:deploy-reset")
+
+    def test_requested_the_probe_gets_the_inventory_as_a_private_file_and_leaves_no_copy(self):
+        receipt, child = self.run_windows("windows-ci:probe")
+        [argument] = [word for word in child["argv"] if word.startswith("--inventory=")]
+        path = argument.split("=", 1)[1]
+        self.assertEqual(child["handed"]["--inventory"], INVENTORY + "\n")
+        self.assertFalse(os.path.exists(path))
+        self.assertNotIn("192.0.2.77", json.dumps(receipt) + json.dumps(child["argv"]) + json.dumps(child["env"]))
+
+    def test_requested_the_guest_connection_count_outlasts_the_run(self):
+        paths = []
+        for job in ("windows-ci:deploy", "windows-ci:probe"):
+            self.reset()
+            _, child = self.run_windows(job)
+            paths.append(child["env"]["HOME_OPS_CONNECTION_LOG"])
+        home = pwd.getpwuid(os.getuid()).pw_dir
+        self.assertEqual(paths, [home + "/.local/state/home-ops/windows-ci-connections"] * 2)
+        self.assertTrue(Path(paths[0]).parent.is_dir())
+
+    # "A job that changes something returns only its receipt", so what HOO-795 has to know goes there.
+    def test_requested_a_changing_job_reports_its_notes_without_values_or_addresses(self):
+        kept = ["The VM is started", "Target 2 - refused"]
+        written = [kept[0], "The node is 192.0.2.42", "The router is " + ROUTER_MAC, "Hello node-two", kept[1]]
+        for exit_code, expected in ((0, (0, "OK")), (1, (1, "JOB"))):
+            with self.subTest(exit=exit_code):
+                self.reset(notes=written, exit=exit_code)
+                code, receipt = self.run_job("windows-ci:probe", platform="linux")
+                self.assertEqual((code, receipt["STAGE"]), expected, receipt)
+                text = (FIXTURE / "out/receipt").read_text()
+                self.assertEqual([line for line in text.splitlines() if line.startswith("NOTE=")],
+                                 ["NOTE=" + line for line in kept])
+
+    def test_requested_the_router_mac_job_prints_the_address_and_no_other(self):
+        code, receipt = self.run_job("windows-ci:router-mac", "--output", str(FIXTURE / "out/output"),
+                                     platform="linux")
+        self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+        self.assertEqual((FIXTURE / "out/output").read_text(), "ROUTER_MAC=%s\n" % ROUTER_MAC)
+        [child] = self.seen()
+        self.assertEqual(child["argv"][-4:-1], ["-l", "root", "192.0.2.66"])
+
+    def test_requested_a_router_mac_that_is_not_one_address_stops_before_the_vault(self):
+        for given in ("ff:ff:ff:ff:ff:ff", "01:11:22:33:44:55", "02:11:22:33:44:55 x", "02-11-22-33-44-55"):
+            with self.subTest(given=given):
+                self.reset()
+                code, receipt = self.run_job("windows-ci:deploy-reset", "--input", given, platform="linux")
+                self.assertEqual((code, receipt["STAGE"]), (1, "INPUT"), receipt)
+                self.assertEqual(self.calls(), [])
+
+
+class Jobs(WindowsCiJobs, Harness):
     stand_ins = {"stand-in:handed": {
         "changes": False, "firstmate": True, "timeoutSeconds": 60, "target": "stand-in:handed", "tools": ["go"],
         "reads": ["op://home-ops/mac-mini/ip"], "args": ["--key={file:machine_key}", "--host-keys={file:host_keys}"],
@@ -535,9 +656,9 @@ class Jobs(Harness):
                         # The check asks its machine for its name over one sign-in, and nothing else.
                         self.assertEqual([child["argv"][-1] for child in self.seen()], ["hostname"])
                     if entry.get("sshKeys"):
-                        item = entry["sshKeys"][0].split("/")[3]
-                        keys = data["vaults"]["home-ops"][item]["public key"].split()[1]
-                        self.assertEqual([line.split()[1] for line in child["agent"].splitlines()], [keys])
+                        keys = [data["vaults"]["home-ops"][reference.split("/")[3]]["public key"].split()[1]
+                                for reference in entry["sshKeys"]]
+                        self.assertEqual(sorted(line.split()[1] for line in child["agent"].splitlines()), sorted(keys))
                     else:
                         self.assertIsNone(child["agent"])
                 self.assertNoAgent()
@@ -1108,6 +1229,11 @@ class Jobs(Harness):
             self.reset()
             code, receipt = self.run_job("pbs:deploy", "--input", "0", platform="darwin")
             self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+
+
+# HOO-1144: the seven Windows CI jobs of HOO-795, "approved from the phone", with "both the node and guest keys"
+# loaded "safely, both host keys pinned, the App key given only to deploy-reset, the probe inventory's source and
+# private handoff". Each runs by the committed entry on firstmate's platform.
 
 
 if __name__ == "__main__":

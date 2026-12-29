@@ -7,6 +7,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { withGuestSession } from "./guest-session"
+import { note } from "./note"
 import { deploymentDir, probeScript, resetDir } from "./paths"
 import { keepReset, releaseReset, whileResetIsHeld } from "./reset"
 import { loadNode } from "./settings"
@@ -48,7 +49,7 @@ const run = async (
     // `guest-targets` answers with addresses, which stay out of the log.
     if (mode !== "guest-targets") {
       for (const line of `${done.stdout}${done.stderr}`.split("\n")) {
-        if (line) logger.info(line)
+        if (line) note(line)
       }
     }
     if (!expected.includes(done.status as number)) {
@@ -132,13 +133,14 @@ const run = async (
     await releaseReset(nodeHost)
   } finally {
     if (reachedATarget) {
-      logger.info(
-        "Windows reached a target it should not, so the reset service stays held and gives no job. Close that hole, then run the probe again.",
-      )
+      note("Windows reached a target it should not")
+      note("The reset service stays held and gives no job")
+      logger.info("Close that hole, then run the probe again.")
     }
     fs.rmSync(work, { recursive: true, force: true })
   }
-  logger.info("The probe passed: the VM reaches GitHub and no listed target.")
+  note("The probe passed: the VM reaches GitHub and no listed target.")
+  note("The reset service is released")
 }
 
 export default run

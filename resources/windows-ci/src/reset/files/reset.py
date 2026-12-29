@@ -11,6 +11,7 @@ deploys it, with a config file, the GitHub App's private key and the node filter
     reset.py resume          let the service run again, unless held for isolation
     reset.py release         record the release and let the service run
     reset.py report <url>    POST the readings to VictoriaMetrics
+    reset.py timing          the stages of the service's last whole reset; 1 while there is none, 3 when held
 
 The rule every change here keeps: Windows gets a runner configuration only when
 the last thing done to its disk was the rollback to the clean snapshot. So no
@@ -361,6 +362,8 @@ class Service:
         self.sleep = sleep
         self.now = now
         self.stopping = False
+        # When each stage of this cycle ended, for `reset.py timing`.
+        self.times: dict[str, float] = {}
 
     # --- state kept for the readings, which decides nothing about the VM ---
 
@@ -414,8 +417,10 @@ class Service:
 
     def cycle(self) -> None:
         # Loaded again each time, so the VM never starts beside a flushed ruleset.
+        self.times = {"started": self.now()}
         self.node.load_filter()
         self.reset()
+        self.times["rolled_back"] = self.now()
         self.node.start()
         process = self.node.process()
         if process is None:
@@ -427,6 +432,7 @@ class Service:
             if self.clock() > deadline:
                 raise StepFailed("agent", "the guest agent did not answer in time")
             self.pause(self.limits["poll"])
+        self.times["booted"] = self.now()
         if self.held():
             return
 
@@ -448,6 +454,7 @@ class Service:
         if self.node.process() != process:
             raise StepFailed("start", "something else stopped or started the VM after the rollback")
         self.node.hand_over(configuration)
+        self.times["handed"] = self.now()
         log(f"Runner {name} is starting in Windows.")
         self.watch(runner_id, name)
 
@@ -485,6 +492,8 @@ class Service:
                     self.succeeded()
                     return
                 if runner["status"] == "online":
+                    if not online:
+                        self.write_state(last_reset={**self.times, "online": self.now()})
                     online, offline_since = True, None
                     self.succeeded()
                 elif offline_since is None:
@@ -511,6 +520,7 @@ class Service:
                     return
 
     def run(self) -> None:
+        self.write_state(service_started=self.now())
         while not self.stopping:
             try:
                 if self.held():
@@ -623,6 +633,28 @@ def release(config: dict) -> int:
     return resume(config)
 
 
+STAGES = {"rollback": "rolled_back", "boot": "booted", "handover": "handed", "online": "online"}
+
+
+def timing(config: dict, run=subprocess.run) -> int:
+    """Prints the seconds of each stage of one whole reset, made by the service that runs now."""
+    if held(config["state_dir"]):
+        log("The service is held, so it makes no reset.")
+        return 3
+    state = Service(config, None, None).read_state()
+    last = state.get("last_reset")
+    active = run(["systemctl", "is-active", "--quiet", UNIT]).returncode == 0
+    if not active or not last or last["started"] < state.get("service_started", 0):
+        log("No reset has gone from its start to a runner online since the service started.")
+        return 1
+    before = last["started"]
+    for stage, end in STAGES.items():
+        log(f"{stage} {last[end] - before:.0f} s")
+        before = last[end]
+    log(f"total {last['online'] - last['started']:.0f} s")
+    return 0
+
+
 def readings(config: dict, node: Node, host: str, now: float, run=subprocess.run) -> str:
     """The node's own report, in Prometheus text form. It runs apart from the service."""
     state = Service(config, node, None).read_state()
@@ -651,12 +683,14 @@ def readings(config: dict, node: Node, host: str, now: float, run=subprocess.run
 
 def main(argv: list[str]) -> int:
     command = argv[0] if argv else ""
-    if command not in ("run", "hold", "keep", "resume", "release", "report") or len(argv) != (2 if command == "report" else 1):
+    if command not in ("run", "hold", "keep", "resume", "release", "report", "timing") or len(argv) != (2 if command == "report" else 1):
         print(__doc__, file=sys.stderr)
         return 2
     config = load_config()
     if command == "hold":
         return hold(config)
+    if command == "timing":
+        return timing(config)
     if command in ("keep", "resume", "release"):
         return {"keep": keep, "resume": resume, "release": release}[command](config)
     node = Node(config)

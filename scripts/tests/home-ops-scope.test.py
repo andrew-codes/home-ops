@@ -8,6 +8,7 @@ import stat
 import string
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 import re
@@ -195,7 +196,14 @@ class ScopeTest(unittest.TestCase):
                       {"files": {"key": {"sha256": ""}}},
                       {"files": {"key": {"sha256": "0" * 63}}},
                       {"files": {"key": {"sha256": "0" * 64, "publicKey": "op://home-ops/machine/public key"}}},
-                      {"token": True}):
+                      {"token": True},
+                      # HOO-1144: two pinned hosts and a private file, and nothing else in either.
+                      {"files": {"known_hosts": []}},
+                      {"files": {"known_hosts": [{"publicKey": "op://home-ops/machine/public key"}]}},
+                      {"files": {"list": {"private": key}}, "sshKeys": [key]},
+                      {"args": ["--count={state:count}"]},
+                      {"env": {"COUNT": "{state:../count}"}},
+                      {"notes": "yes"}):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 module.check_job(dict(entry, **wrong))
 
@@ -252,6 +260,47 @@ class ScopeTest(unittest.TestCase):
             with self.subTest("every second around the update", day=day.date().isoformat()):
                 start = int((day + timedelta(hours=hour - 1)).replace(tzinfo=zone).timestamp())
                 self.assertEqual(list(itertools.islice(wrong(range(start, start + 2 * 3600), lengths), 5)), [])
+
+    # HOO-1144: "the App key given only to deploy-reset". Rule: of all entries the list could hold under the names
+    # it has, only the one for deploy-reset may name the key, however it names it.
+    def test_requested_only_deploy_reset_may_name_the_app_key(self):
+        listed = json.loads((ROOT / "scripts/bin/home-ops-jobs.json").read_text())
+        key = "op://home-ops/arc-github-app/github_app_private_key"
+        holds = [name for name, job in listed.items() if "github_app_private_key" in json.dumps(job)]
+        self.assertEqual(holds, ["windows-ci:deploy-reset"])
+        for name, job in listed.items():
+            ways = {"a read": {"reads": job.get("reads", []) + [key]},
+                    "a variable": {"env": dict(job.get("env", {}), KEY="{field:%s}" % key)},
+                    "a file": {"files": dict(job.get("files", {}), app_key={"private": key})},
+                    "a read for one input": {"inputReads": {"1": [key]}, "input": {"pattern": "1", "env": "ON"}}}
+            for way, more in ways.items():
+                if name != "windows-ci:deploy-reset":
+                    with self.subTest(job=name, way=way), self.assertRaises(ValueError):
+                        module.check_job(dict(job, **more), name)
+
+    # HOO-1144: "no secret reaches output or files", for the notes a job adds to its receipt. Rule: no note that
+    # is kept holds a supplied value or an address. Inputs: 500 files of notes, built with seed 1144 from values of
+    # the shapes the vault holds, alone and inside other words.
+    def test_requested_no_receipt_note_holds_a_value_or_an_address(self):
+        randomizer = random.Random(1144)
+        alphabet = string.ascii_letters + string.digits
+        for case in range(500):
+            values = ["192.0.2.%d" % randomizer.randrange(255), "node-" + "".join(randomizer.choices(alphabet, k=6)),
+                      "".join(randomizer.choices(alphabet, k=randomizer.randrange(8, 40))),
+                      "-----BEGIN KEY-----\n%s\n-----END KEY-----\n" % "".join(randomizer.choices(alphabet, k=64))]
+            secrets = [values[0], values[1], values[2], values[3].splitlines()[1]]
+            addresses = ["10.%d.0.1" % randomizer.randrange(255), "02:11:22:33:44:%02x" % randomizer.randrange(256),
+                         "fd00::%x" % randomizer.randrange(1, 65535)]
+            unsafe = [randomizer.choice(["", "The node is ", "Saved "]) + word for word in secrets + addresses]
+            safe = ["The VM is started", "Saved the snapshot clean-%d" % case]
+            lines = unsafe + safe
+            randomizer.shuffle(lines)
+            with tempfile.NamedTemporaryFile("w") as file:
+                file.write("\n".join(lines) + "\n")
+                file.flush()
+                notes = module.job_notes(file.name, values)
+            with self.subTest(case=case):
+                self.assertEqual(notes, [line for line in lines if line in safe])
 
 
 if __name__ == "__main__":
