@@ -416,6 +416,105 @@ function Remove-VSCodeLeftovers {
 # MoonDeck Buddy
 # ---------------------------------------------------------------------------
 
+# Its setup asks for no elevation, so it registers itself in the hive of the
+# user who ran it, also when that user is an administrator.
+$script:MoonDeckBuddyUninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MoonDeckBuddy_is1'
+
+function Remove-MoonDeckBuddy {
+    <#
+    .SYNOPSIS
+        Removes MoonDeck Buddy, whether all of it is on the PC or only a part.
+    .DESCRIPTION
+        Its own uninstaller runs first, but its exit code decides nothing. When
+        its data file is missing it removes nothing, and when the program is
+        missing it leaves the Startup shortcut. So everything setup puts on a PC
+        is deleted afterwards if it is still there.
+
+        The wait for the uninstaller has a limit. Start-Process -Wait has none,
+        and it also waits for every program the started one leaves running.
+    .OUTPUTS
+        'Removed' if there was anything to stop or delete, otherwise 'Absent'.
+    #>
+    param([int]$UninstallerSeconds = 120)
+
+    $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+    $leftovers = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\MoonDeckBuddy'),
+        (Join-Path $startMenu 'MoonDeckBuddy'),
+        (Join-Path $startMenu 'Startup\MoonDeckBuddy.lnk'),
+        (Join-Path $env:TEMP 'gaming-pc-software\MoonDeckBuddy-*.exe')
+    )
+    # Setup is MoonDeckBuddy-<version>-win64 and can outlive a stopped deploy.
+    $processes = 'MoonDeckBuddy*', 'MoonDeckStream*'
+
+    # The registry key is tested on its own: after a path with a wildcard in the
+    # same call, Test-Path throws that the registry does not support filters.
+    $running = @(Get-Process -Name $processes -ErrorAction SilentlyContinue)
+    if ($running.Count -eq 0 -and (Test-Path -Path $leftovers) -notcontains $true -and -not (Test-Path -LiteralPath $script:MoonDeckBuddyUninstallKey)) {
+        Write-Log '  MoonDeck Buddy: already absent'
+        return 'Absent'
+    }
+    $running | Stop-Process -Force
+
+    $entry = Get-ItemProperty -Path $script:MoonDeckBuddyUninstallKey -ErrorAction SilentlyContinue
+    if ($entry.UninstallString) {
+        Write-Log '  MoonDeck Buddy: running its uninstaller...'
+        try {
+            $command = ConvertTo-SilentUninstallCommand -Command $entry.UninstallString
+            $process = Start-Process -FilePath $command.File -ArgumentList $command.Arguments -PassThru
+            if (-not $process.WaitForExit($UninstallerSeconds * 1000)) {
+                Write-Log "  MoonDeck Buddy: its uninstaller did not end within $UninstallerSeconds seconds; stopping it"
+                $process.Kill($true)
+            }
+        }
+        catch {
+            Write-Log "  MoonDeck Buddy: its uninstaller failed ($($_.Exception.Message)); deleting what is left"
+        }
+    }
+
+    # The uninstaller can still be deleting when it returns, and a stopped
+    # program can hold its files a little longer, so a failure is retried.
+    for ($attempt = 1; (Test-Path -Path $leftovers) -contains $true; $attempt++) {
+        try {
+            Get-Process -Name $processes -ErrorAction SilentlyContinue | Stop-Process -Force
+            Get-Item -Path $leftovers -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+        }
+        catch {
+            if ($attempt -ge 5) { throw }
+            Start-Sleep -Seconds 2
+        }
+    }
+
+    # Only an install someone made by hand can be in another folder. Its entry
+    # stays until that folder is gone, so that every deploy names it.
+    if ($entry.InstallLocation -and (Test-Path -LiteralPath (Join-Path $entry.InstallLocation 'bin\MoonDeckBuddy.exe'))) {
+        throw "its uninstaller left it in $($entry.InstallLocation); delete that folder and deploy again"
+    }
+    if (Test-Path -LiteralPath $script:MoonDeckBuddyUninstallKey) {
+        Remove-Item -LiteralPath $script:MoonDeckBuddyUninstallKey -Recurse -Force
+    }
+
+    Write-Log '  MoonDeck Buddy: removed'
+    return 'Removed'
+}
+
+# ---------------------------------------------------------------------------
+# Rubylight (game-streaming host, replaces Apollo)
+# ---------------------------------------------------------------------------
+
+# Not on winget or Chocolatey, so the release installer is run directly. The
+# version is pinned, and the installer is checked against the SHA256SUMS the
+# same release publishes. Bump it deliberately.
+# Rubylight also updates itself from its console, so an installed version at or
+# above the pin keeps its version (its installer refuses downgrades anyway).
+$script:RubylightVersion = '7.8.5'
+$script:RubylightReleasesUrl = 'https://github.com/RamazanKara/Rubylight/releases/download'
+
+# The installer registers itself under this HKLM uninstall key. The product was
+# called Butterpollo until October 2026 and the key, butterpollo.exe and the
+# profile folder keep that name.
+$script:RubylightUninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Butterpollo'
+
 function ConvertTo-ComparableVersion {
     <#
     .SYNOPSIS
@@ -430,101 +529,6 @@ function ConvertTo-ComparableVersion {
     while ($parts.Count -lt 4) { $parts += '0' }
     try { return [version]($parts[0..3] -join '.') } catch { return $null }
 }
-
-function Get-MoonDeckBuddyInstalledVersion {
-    # PrivilegesRequired=lowest means the Inno uninstall key lands in HKCU for a
-    # per-user install and HKLM if it was ever run elevated. Check both.
-    $keys = @(
-        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MoonDeckBuddy_is1',
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MoonDeckBuddy_is1'
-    )
-    foreach ($key in $keys) {
-        $entry = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
-        if ($entry -and $entry.DisplayVersion) {
-            return $entry.DisplayVersion
-        }
-    }
-    return $null
-}
-
-function Install-MoonDeckBuddy {
-    <#
-    .SYNOPSIS
-        Installs or updates MoonDeck Buddy from its GitHub release.
-    .DESCRIPTION
-        Not published to winget or Chocolatey, so it is fetched the same way
-        gsync-toggle already is in scripts/deploy.yml - from the same author's
-        GitHub releases. Idempotency comes from comparing the installed Inno
-        DisplayVersion against the latest release tag, so a second deploy
-        downloads nothing.
-    .OUTPUTS
-        'Present' when already on the latest version, 'Installed' otherwise.
-    #>
-    $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/FrogTheFrog/moondeck-buddy/releases/latest' `
-        -Headers @{ 'User-Agent' = 'home-ops-gaming-pc'; 'Accept' = 'application/vnd.github+json' }
-
-    $asset = $release.assets | Where-Object { $_.name -match '^MoonDeckBuddy-.*-win64\.exe$' } | Select-Object -First 1
-    if (-not $asset) {
-        throw "the latest release ($($release.tag_name)) has no MoonDeckBuddy-*-win64.exe asset"
-    }
-
-    $latest = ConvertTo-ComparableVersion $release.tag_name
-    $installedRaw = Get-MoonDeckBuddyInstalledVersion
-    $installed = ConvertTo-ComparableVersion $installedRaw
-
-    if ($installed -and $latest -and $installed -ge $latest) {
-        Write-Log "  MoonDeck Buddy: already on $installedRaw (latest is $($release.tag_name))"
-        return 'Present'
-    }
-
-    if ($installedRaw) {
-        Write-Log "  MoonDeck Buddy: $installedRaw installed, $($release.tag_name) available; updating..."
-    }
-    else {
-        Write-Log "  MoonDeck Buddy: not installed; installing $($release.tag_name)..."
-    }
-
-    $downloadDir = Join-Path $env:TEMP 'gaming-pc-software'
-    New-Item -ItemType Directory -Path $downloadDir -Force | Out-Null
-    $installer = Join-Path $downloadDir $asset.name
-
-    try {
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $installer `
-            -Headers @{ 'User-Agent' = 'home-ops-gaming-pc' }
-
-        # Inno Setup silent switches. /SP- suppresses the "This will install..."
-        # prompt that /VERYSILENT alone still shows on some builds.
-        $process = Start-Process -FilePath $installer `
-            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' `
-            -Wait -PassThru
-        if ($process.ExitCode -ne 0) {
-            throw "the installer exited with code $($process.ExitCode)"
-        }
-    }
-    finally {
-        Remove-Item $installer -Force -ErrorAction SilentlyContinue
-    }
-
-    Write-Log "  MoonDeck Buddy: installed $($release.tag_name)"
-    return 'Installed'
-}
-
-# ---------------------------------------------------------------------------
-# Rubylight (game-streaming host, replaces Apollo)
-# ---------------------------------------------------------------------------
-
-# Not on winget or Chocolatey, so the release installer is run directly, as
-# for MoonDeck Buddy. The version is pinned, and the installer is checked
-# against the SHA256SUMS the same release publishes. Bump it deliberately.
-# Rubylight also updates itself from its console, so an installed version at or
-# above the pin keeps its version (its installer refuses downgrades anyway).
-$script:RubylightVersion = '7.8.5'
-$script:RubylightReleasesUrl = 'https://github.com/RamazanKara/Rubylight/releases/download'
-
-# The installer registers itself under this HKLM uninstall key. The product was
-# called Butterpollo until October 2026 and the key, butterpollo.exe and the
-# profile folder keep that name.
-$script:RubylightUninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Butterpollo'
 
 function Get-RubylightInstalledVersion {
     $entry = Get-ItemProperty -Path $script:RubylightUninstallKey -ErrorAction SilentlyContinue
@@ -839,8 +843,8 @@ function Remove-Apollo {
 # types through a CreateProcess-based path that never needs ShellExecute.
 # Bypassing winget and invoking the installer directly (no `-Verb RunAs`, so
 # this also goes through CreateProcess) sidesteps it the same way Chocolatey
-# and MoonDeck Buddy already do in this same session - this process is already
-# elevated, so no further elevation dance is needed.
+# already does in this same session - this process is already elevated, so no
+# further elevation dance is needed.
 $script:LogiOptionsPlusProductCode = '{850cdc16-85df-4052-b06e-4e3e9e83c5c6}'
 $script:LogiOptionsPlusInstallerUrl = 'https://download01.logi.com/web/ftp/pub/techsupport/optionsplus/logioptionsplus_installer.exe'
 
@@ -939,8 +943,8 @@ function Invoke-UserPhase {
         }.GetNewClosure()
     }
 
-    Write-Log 'Installing per-user packages...'
-    Invoke-Step -Name 'MoonDeck Buddy' -Action { Install-MoonDeckBuddy }
+    Write-Log 'Removing MoonDeck Buddy...'
+    Invoke-Step -Name 'MoonDeck Buddy' -Action { Remove-MoonDeckBuddy }
 
     Write-Log 'Removing per-user Discord leftovers...'
     Invoke-Step -Name 'Discord leftovers' -Action { Remove-DiscordLeftovers }

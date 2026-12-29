@@ -1036,7 +1036,7 @@
 
     # HO-239's software list. Split in two because elevation is a property of
     # the process: machine-scope winget installers need it, and the Microsoft
-    # Store's MSIX packages plus the per-user MoonDeck Buddy installer must not
+    # Store's MSIX packages plus the per-user winget installers must not
     # have it or they land in the wrong place. Both phases are idempotent and
     # report what they changed on their last line, which is what changed_when
     # reads; see src/software.ps1.
