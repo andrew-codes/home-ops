@@ -69,8 +69,9 @@ job stops before it plans, and says why, in three cases:
 - The certificate lists a name that is not pve-next's own, such as a wildcard name, a second address or another service.
   Terraform uses the same trust for every server, so the certificate could then stand for that service too. The message
   gives the name. Give pve-next a certificate with only its own names, or run `vm-plan` on a computer that already trusts
-  the certificate. Its own names are its address, `pve-next` with or without a domain, and `localhost`. The certificate
-  that Proxmox makes for a node by default lists only those.
+  the certificate. Its own names are its address, `localhost`, `pve-next`, and `pve-next` with the domain that
+  `hostname -d` prints on it. The same short name in another domain is another server. The certificate that Proxmox makes
+  for a node by default lists only its own names.
 
 The MacBook Pro needs no step for such a certificate when a public authority signed it and it lists the `pve-next/host`
 value. If another CA signed it, trust that CA the same way as the cluster's.

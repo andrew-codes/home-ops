@@ -12,6 +12,9 @@ import path from "path"
 const PRESENTED_CERTIFICATE =
   "timeout 20 openssl s_client -connect 127.0.0.1:8006 </dev/null | openssl x509"
 
+/** The domain the node is in, on the first line, and then the certificate. */
+const DOMAIN_AND_CERTIFICATE = `echo "$(hostname -d)"; ${PRESENTED_CERTIFICATE}`
+
 const readFromNode = (host: string, knownHostsFile: string): Promise<string> =>
   new Promise((resolve, reject) => {
     execFile(
@@ -23,7 +26,7 @@ const readFromNode = (host: string, knownHostsFile: string): Promise<string> =>
         "ConnectTimeout=20",
         ...existingHostKeyArgs(host, knownHostsFile),
         `root@${host}`,
-        PRESENTED_CERTIFICATE,
+        DOMAIN_AND_CERTIFICATE,
       ],
       // Named so that the job's ssh and agent are the ones used.
       { env: process.env },
@@ -43,22 +46,25 @@ const API_NODE = "pve-next"
 
 /**
  * The first name on the certificate that is not the node's own, as Node writes it. Node quotes a
- * name that holds a comma, so one name cannot pass for two.
+ * name that holds a comma, so one name cannot pass for two. The node's full name is compared
+ * whole: the same short name in another domain is another server.
  */
 const otherName = (
   certificate: X509Certificate,
   host: string,
+  fullName: string,
 ): string | undefined => {
   const own = [
     `IP Address:${host}`,
     "IP Address:127.0.0.1",
     "IP Address:0:0:0:0:0:0:0:1",
     "DNS:localhost",
-  ]
-  const nodeName = new RegExp(`^DNS:${API_NODE}(\\.[a-z0-9-]+)*$`, "i")
+    `DNS:${API_NODE}`,
+    `DNS:${fullName}`,
+  ].map((name) => name.toLowerCase())
   return certificate.subjectAltName
     ?.split(", ")
-    .find((name) => !own.includes(name) && !nodeName.test(name))
+    .find((name) => !own.includes(name.toLowerCase()))
 }
 
 /** The one certificate in what the node printed, when trusting it trusts that server alone. */
@@ -67,9 +73,10 @@ const serverCertificate = (printed: string, host: string): string => {
     new Error(
       `Cannot trust the certificate of the Proxmox API at ${host}: ${why}. Nothing was changed.`,
     )
+  const [domain, ...presented] = printed.split("\n")
   let certificate: X509Certificate
   try {
-    certificate = new X509Certificate(printed)
+    certificate = new X509Certificate(presented.join("\n"))
   } catch {
     throw refuse("the node printed no certificate")
   }
@@ -81,10 +88,11 @@ const serverCertificate = (printed: string, host: string): string => {
   if (!certificate.checkIP(host)) {
     throw refuse("it does not list that address")
   }
-  const other = otherName(certificate, host)
+  const fullName = domain ? `${API_NODE}.${domain}` : API_NODE
+  const other = otherName(certificate, host, fullName)
   if (other) {
     throw refuse(
-      `it lists ${other}, which is not a name of ${API_NODE}, so trusting it would trust another server too. Give ${API_NODE} a certificate with its own names alone, or run resource-k8s:vm-plan on a computer that already trusts this one`,
+      `it lists ${other}, which is not a name of ${fullName}, so trusting it would trust another server too. Give ${API_NODE} a certificate with its own names alone, or run resource-k8s:vm-plan on a computer that already trusts this one`,
     )
   }
   return certificate.toString()

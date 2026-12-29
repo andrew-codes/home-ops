@@ -85,6 +85,7 @@ export TF_VAR_vmId=120144 TF_VAR_hostname=k8s-main TF_VAR_ip=192.0.2.10/24 TF_VA
 export TF_VAR_nameserver=192.0.2.1 TF_VAR_targetNode=node-b TF_VAR_sourceTemplateId=9001
 export TF_VAR_sshKey="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto operator"
 
+scheme=https
 # $1 names the stand-in, $2 the one whose certificate the computer trusts, or nothing. The rest is
 # the Terraform command.
 run() {
@@ -92,7 +93,7 @@ run() {
   shift 3
   : >"$work/$server.requests"
   env ${trusted:+SSL_CERT_FILE="$work/$trusted.crt"} \
-    TF_VAR_pmApiUrl="${scheme:-https}://127.0.0.1:$(cat "$work/$server.port")/api2/json" \
+    TF_VAR_pmApiUrl="$scheme://127.0.0.1:$(cat "$work/$server.port")/api2/json" \
     terraform -chdir="$work/src/provision" "$command" -input=false -no-color "$@" >"$work/run.log" 2>&1
 }
 fail() {

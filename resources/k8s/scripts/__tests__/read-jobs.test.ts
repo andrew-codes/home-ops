@@ -49,8 +49,12 @@ const plans: Record<string, TerraformPlan> = JSON.parse(
   readFileSync(path.join(__dirname, "fixtures/terraform-plans.json"), "utf8"),
 )
 
+// Whether a test acts as a job is what it sets, never what the shell that runs it has.
+const settings = ["API_PORT", "HOME_OPS_IDENTITY", "HOME_OPS_KNOWN_HOSTS"]
+
 beforeEach(() => {
   jest.clearAllMocks()
+  for (const name of settings) delete process.env[name]
   // The state holds the VM, as `terraform state pull` prints it.
   ;(terraform.statePull as jest.Mock).mockResolvedValue(
     JSON.stringify({
@@ -207,6 +211,7 @@ printf '%s\\n' "$@" >"${asked}"
 [ -n "$API_PORT" ] || exec cat "${answer}"
 for command; do :; done
 timeout() { shift; "$@"; }
+hostname() { [ "$1" = -d ] && echo example.com; }
 eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
 `,
   )
@@ -228,13 +233,16 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
   } as any
 
   // Made once with openssl, in the forms Proxmox VE 9 gives its own: `authority` signed `node`,
-  // `own` and `elsewhere`. `elsewhere` lists another address, and `signing` and `versionOne` are
-  // self-signed.
+  // `own` and `elsewhere`. `elsewhere` lists another address, `otherDomain` the same short name in
+  // another domain. `otherDomain`, `signing` and `versionOne` are self-signed.
   const certificates: Record<string, string> = JSON.parse(
     readFileSync(path.join(__dirname, "fixtures/certificates.json"), "utf8"),
   )
-  const nodePrints = (...names: string[]) =>
-    writeFileSync(answer, names.map((name) => certificates[name]).join(""))
+  const nodePrints = (names: string[], domain = "example.com") =>
+    writeFileSync(
+      answer,
+      [`${domain}\n`, ...names.map((name) => certificates[name])].join(""),
+    )
   // The name of the certificate Terraform would trust, or why it would not run.
   const trusted = async (): Promise<string> => {
     delete process.env.SSL_CERT_FILE
@@ -254,7 +262,7 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
 
   // Rule: a job trusts only the certificate pve-next's API presents, never one that can sign
   // others, and only when every name on it is pve-next's own. Every case: up to two certificates of
-  // the nine kinds in the fixture, in either order, as what the node prints. The API presents the
+  // the ten kinds in the fixture, in either order, as what the node prints. The API presents the
   // first.
   const names = Object.keys(certificates)
   const printed: string[][] = [
@@ -266,9 +274,9 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
     `Cannot trust the certificate of the Proxmox API at ${address}: ${why}. Nothing was changed.`
   const signs =
     "it can sign other certificates, so trusting it would trust every server it signs"
-  const alsoLists = (name: string) =>
+  const alsoLists = (name: string, node = "pve-next.example.com") =>
     refusal(
-      `it lists ${name}, which is not a name of pve-next, so trusting it would trust another server too. Give pve-next a certificate with its own names alone, or run resource-k8s:vm-plan on a computer that already trusts this one`,
+      `it lists ${name}, which is not a name of ${node}, so trusting it would trust another server too. Give pve-next a certificate with its own names alone, or run resource-k8s:vm-plan on a computer that already trusts this one`,
     )
   const outcomes: Record<string, string> = {
     node: "node",
@@ -280,10 +288,11 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
     wildcard: alsoLists("DNS:*.example.com"),
     secondAddress: alsoLists("IP Address:192.0.2.11"),
     shared: alsoLists("DNS:state.example.com"),
+    otherDomain: alsoLists("DNS:pve-next.example.net"),
   }
   it("trusts only the server's own certificate, whatever the node prints", async () => {
     for (const prints of printed) {
-      nodePrints(...prints)
+      nodePrints(prints)
       expect({ prints, outcome: await trusted() }).toEqual({
         prints,
         outcome:
@@ -291,6 +300,22 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
       })
     }
   })
+
+  it.each([
+    ["example.net", "otherDomain", "otherDomain"],
+    [
+      "example.net",
+      "node",
+      alsoLists("DNS:pve-next.example.com", "pve-next.example.net"),
+    ],
+    ["", "node", alsoLists("DNS:pve-next.example.com", "pve-next")],
+  ])(
+    "takes the domain from the node: in '%s', %s",
+    async (domain, certificate, outcome) => {
+      nodePrints([certificate], domain)
+      expect(await trusted()).toBe(outcome)
+    },
+  )
 
   it("reads what the running API presents, without the authority it sends along", async () => {
     // The API's own key is needed to serve, so this pair is made for the test and goes with it.
@@ -321,7 +346,7 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
   })
 
   it("reads it over the job's login, from the node with the saved host key", async () => {
-    nodePrints("node")
+    nodePrints(["node"])
     await trustApiCertificate(address, folder)
     expect(readFileSync(asked, "utf8").split("\n")).toEqual(
       expect.arrayContaining([

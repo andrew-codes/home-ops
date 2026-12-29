@@ -5,4 +5,4 @@ x509_extensions = server
 [server]
 basicConstraints = CA:FALSE
 extendedKeyUsage = serverAuth
-subjectAltName = IP:192.0.2.10
+subjectAltName = IP:192.0.2.10,DNS:pve-next.example.com
