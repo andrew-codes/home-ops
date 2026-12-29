@@ -459,19 +459,22 @@ class TrustingTheContainersKey(unittest.TestCase):
     def test_every_saved_presented_readable_and_vault_state(self):
         for saved, presented, nas, revoked, vault in itertools.product(
                 ('no item', None, self.STALE, self.OWN, self.OTHER), (None, self.OWN, self.STALE, self.OTHER),
-                ('answers', 'off', 'unreadable'), (False, True), ('works', 'lookup fails once', 'write fails')):
+                ('answers', 'off', 'unreadable'), (False, True),
+                ('works', 'lookup fails once', 'write fails', 'pin changes before install', 'pin gone before install')):
             with self.subTest(saved=saved, presented=presented, nas=nas, revoked=revoked, vault=vault):
                 writes, pinned, setup = self.save_and_install(saved, presented, nas, revoked, vault)
                 trusted = nas == 'answers' and presented == self.OWN and not revoked
                 written = {'no item': [('pihole2-firstmate-ssh', {'host-key': self.OWN})],
                            self.OWN: []}.get(saved, [('pihole2-firstmate-ssh', 'host-key', self.OWN)])
                 refused = vault == 'lookup fails once' or (vault == 'write fails' and trusted and bool(written))
-                self.assertEqual(writes, written if trusted and vault == 'works' else [])
+                self.assertEqual(writes, written if trusted and vault not in ('lookup fails once', 'write fails') else [])
+                # Another pin in the vault than the compared one, or none, is never used.
+                changed = vault.endswith('before install') and trusted
                 # The machine is signed in to only with the pin this run compared and the vault holds.
-                self.assertEqual(pinned, [self.OWN] if trusted and not refused else [])
+                self.assertEqual(pinned, [self.OWN] if trusted and not refused and not changed else [])
                 # Only Pi-hole 2 being off is a skip: a comparison that could not be made or did not hold is a failure.
                 self.assertEqual(bool(setup.failed),
-                                 refused or nas != 'answers' or revoked or presented not in (None, self.OWN),
+                                 refused or changed or nas != 'answers' or revoked or presented not in (None, self.OWN),
                                  setup.failed)
 
     def save_and_install(self, saved, presented, nas, revoked, vault_state):
@@ -530,6 +533,11 @@ class TrustingTheContainersKey(unittest.TestCase):
         setup.install_on = lambda *_: None
         with mock.patch.object(set_up, 'remote', remote), mock.patch('builtins.print'):
             setup.step(machine.label, lambda: setup.save_keys(machine))
+            held = items.get('pihole2-firstmate-ssh')
+            if held and vault_state == 'pin changes before install':
+                held['host-key'] = self.OTHER
+            elif held and vault_state == 'pin gone before install':
+                held.pop('host-key', None)
             setup.step(machine.label, lambda: setup.install(machine, '10.0.0.5'))
         return writes, pinned, setup
 
