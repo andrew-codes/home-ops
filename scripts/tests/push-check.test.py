@@ -136,7 +136,7 @@ class Repository(unittest.TestCase):
 class Pushes(Repository):
     def test_a_clean_push_passes_with_the_names_today_s_files_already_hold(self):
         self.branch()
-        self.write("notes.md", f"{KEPT} at 10.1.2.3, documented at 203.0.113.7, all of 2000::/3.\n"
+        self.write("notes.md", f"{KEPT} at 10.1.2.3, documented at 203.0.113.7, all of 2000::/3, call (202) 555-0199.\n"
                                "Co-Authored-By: a <noreply" + "@" + "anthropic.com>\nthimbleberry-jam\n")
         self.commit(f"docs: note about {KEPT}")
         self.assert_passes()
@@ -174,7 +174,7 @@ class Pushes(Repository):
         self.assert_refused("private word", r"side\.md:1 ", STREET)
 
     def test_each_private_value_the_ask_names_is_refused(self):
-        values = {"phone number": "(202) 555" + "-0199", "street address": "742 Evergreen" + " Terrace",
+        values = {"phone number": "(202) 555" + "-4199", "street address": "742 Evergreen" + " Terrace",
                   "email": "sam.rivers" + "@" + "mailbox.org", "internet address": PUBLIC_ADDRESS}
         # Today's files holding these two lets neither stand.
         values |= {"private word": LISTED_EMAIL}

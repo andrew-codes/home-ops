@@ -45,6 +45,8 @@ BASELINE = "692ed1a3335dc41e014e0e7c584f232e928b7a6c"
 NO_COMMIT = re.compile("0+")
 
 _IPV4 = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w]|\.\d)")
+# The numbers set aside for examples, 555-0100 to 555-0199.
+_EXAMPLE_PHONE = re.compile(r"555[ .-]?01\d\d$")
 # Only global unicast can be the home's address from outside. Followed by /3 it names that whole allocation.
 _IPV6 = re.compile(r"(?<![\w:.])[23][0-9a-f]{3}(?::[0-9a-f]{0,4}){2,7}(?![\w:]|/3(?!\d))", re.I)
 
@@ -127,9 +129,10 @@ class Words:
             found.append("private word")
         if any(True for _ in self._public_addresses(text)):
             found.append("internet address")
-        for kind, expressions in (("phone number", (docs.PHONE,)), ("street address", docs.STREETS)):
-            if any(re.search(e, text) for e in expressions):
-                found.append(kind)
+        if any(not _EXAMPLE_PHONE.search(match.group(0)) for match in re.finditer(docs.PHONE, text)):
+            found.append("phone number")
+        if any(re.search(street, text) for street in docs.STREETS):
+            found.append("street address")
         if any("noreply" not in email.lower() for email in docs.personal_emails(text)):
             found.append("email")
         return found

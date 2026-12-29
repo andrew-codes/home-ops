@@ -28,7 +28,7 @@ edit it.
 
 # This repository is public
 
-Files, commit messages, branch and tag names and pull request text are read by anyone. Never put in the street, home address, names of the area or shops near it, a phone number, a personal email or the home's internet address. Home network addresses that the files already hold may stay. A new machine's address goes in 1Password, never here; made-up addresses in tests and examples use the documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`).
+Files, commit messages, branch and tag names and pull request text are read by anyone. Never put in the street, home address, names of the area or shops near it, a phone number, a personal email or the home's internet address. Home network addresses that the files already hold may stay. A new machine's address goes in 1Password, never here; made-up addresses in tests and examples use the documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), and made-up phone numbers 555-0100 to 555-0199.
 
 [`scripts/bin/push-check.py`](scripts/bin/push-check.py) refuses a push that holds a private word; its `--help` says what it reads and what may stay.
 
