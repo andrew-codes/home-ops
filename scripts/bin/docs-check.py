@@ -1,16 +1,26 @@
 #!/usr/bin/env python3
 """Fails when a Home Ops (HA) page holds something that must not be published. See AGENTS.md, "Documentation".
 
-    docs-check.py PAGE...                              published text, unpublished draft, comments and attachments
-    docs-check.py [PAGE] --body-file F [--title T]     text not saved yet (.html is read as HTML, else as plain text),
-                                                       with PAGE also everything already on that page
-    docs-check.py PAGE --save-files DIR                also saves the files and pictures nobody has accepted
-    docs-check.py --accept KEY...                      records that a file or picture was opened and is fit to publish
+    docs-check.py PAGE...              published text, unpublished draft, comments and attachments
+    docs-check.py [PAGE] --title T     a title about to be published
+    docs-check.py [PAGE] --body-file F a body about to be published, which replaces the page's
+    docs-check.py [PAGE] --comment-file F
+                                       a comment about to be added
+    docs-check.py [PAGE] --file F...   a file about to be attached, checked before its first upload
+    docs-check.py PAGE --save-files DIR
+                                       also saves the attachments nobody has accepted, to open them
+    docs-check.py --accept KEY...      records that a file was opened and is fit to publish; takes nothing else
 
-PAGE is a page or whiteboard ID or URL. Exit status: 0 nothing found, 1 something found, 2 not checked.
+With PAGE, new text is checked together with everything on the page that stays visible beside it. A body or comment
+file ending in .html is read as HTML, any other as plain text. PAGE is a page or whiteboard ID or URL.
+Exit status: 0 nothing found, 1 something found, 2 not checked. A whiteboard is never more than "not checked",
+because twg cannot read its comments.
 
-A finding names the page, the kind and the place, never the text that matched: the output goes into transcripts
-and pull requests. The same holds for every error, so no message carries twg's output or an exception's text.
+A picture or embed from outside Confluence always fails, since what its address shows can change: attach a copy.
+
+A finding names the page ID, the kind and the place, never the title or the text that matched: the output goes into
+transcripts and pull requests. The same holds for every error, so no message carries twg's output or an
+exception's text.
 
 This repository is public, so only general patterns are here. Own domains, names, the street, phone numbers and
 emails are lines of a page in a private Confluence space, one word or phrase each; `allow: <text>` there lets a
@@ -18,13 +28,16 @@ string through that holds one of them.
 """
 
 import argparse
+import collections
 import hashlib
 import html
 import io
 import ipaddress
 import json
+import os
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -71,26 +84,47 @@ def _addresses(text):
     return False
 
 
-_PLACEHOLDER = re.compile(r"^(?:op://|\$|<|\{|\*|\[|\(|\.\.\.|1password|https?:|/|~/|\./)|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"
-                          r"|^[\w-]+\.(?:ya?ml|json|env|sh|py|ts|js|md|txt|conf|toml)$", re.I)
-
-
-def _looks_secret(value):
-    value = value.strip("\"'`.,;:)]}")
-    if len(value) < 6 or _PLACEHOLDER.search(value):
-        return False
-    # Letters alone are a word or a product name far more often than a password.
-    return bool(re.search(r"\d|[!@#%^&*+=?]", value))
+_PLACEHOLDER = re.compile(r"^(?:op://|\$|<|\{|\*|\[|\(|\.\.\.|1password|https?:|/|~/|\./|!(?:secret|env_var|vault)$)"
+                          r"|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|^[\w-]+\.(?:ya?ml|json|env|sh|py|ts|js|md|txt|conf|toml)$", re.I)
+# Words that say something about a credential where its value would stand.
+_STATES = set("above below changed correct different empty encrypted expired false generated kept missing needed no none "
+              "null optional required rotated saved sealed secret set shared stored there true unchanged wrong yes".split())
+# A variable, a member or a call in a line of code, and not a value.
+_CODE_NAME = re.compile(r"^[A-Za-z_][\w.]*[\[(]|^[a-z_]+(?:\.[a-z_]+)+$")
 
 
 # `--secret=` names a sealed Secret to a generator, so it assigns none.
 _ASSIGNED = re.compile(
-    r"(?:password|passwd|passphrase|pwd|(?<!--)secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|psk)"
-    r"[\"'`]?\s*(?::|=|\bis\b)\s*[\"'`]?(\S+)", re.I)
+    r"(?P<key>password|passwd|passphrase|pwd|(?<!--)secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|psk)"
+    r"[\"'`]?(?P<how>\s*[:=]\s*|\s+is\s+)(?P<quote>[\"'`]?)(?P<value>\S+)(?=(?P<rest>[^\n]*))", re.I)
+
+
+def _assigns_a_secret(match):
+    value = match["value"].strip("\"'`.,;:)]}")
+    if len(value) < 3 or value.lower() in _STATES or _PLACEHOLDER.search(value):
+        return False
+    mixed = bool(re.search(r"\d|[!@#%^&*+=?]", value))
+    if mixed and len(value) >= 6:
+        return True
+    if _CODE_NAME.search(value):
+        return False
+    if "=" in match["how"] or match["quote"] or mixed and ":" in match["how"]:
+        return True
+    # A letters-only value counts where the statement ends at it; "password: see the vault" goes on.
+    tail = match["value"][len(match["value"].rstrip("\"'`.,;:)]}")):] + match["rest"]
+    if not re.match(r"[\"'`]*\s*(?:$|[,;.:()\[\]{}|<-])", tail):
+        return False
+    if mixed:
+        return True
+    # "token: PlayStation" is a sentence, since a token is never a word; "secret: grafana-admin" names a resource.
+    key = match["key"].lower()
+    if "token" in key or "key" in key:
+        return False
+    return not (key.endswith("secret") and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", value))
 
 
 def _assigned_secret(text):
-    return any(_looks_secret(match.group(1)) for match in _ASSIGNED.finditer(text))
+    return any(_assigns_a_secret(match) for match in _ASSIGNED.finditer(text))
 
 
 _RANDOM = re.compile(r"(?<![\w+/=.-])[A-Za-z0-9+_-]{32,}={0,2}(?![\w+/=-])")
@@ -138,7 +172,7 @@ DETECTORS = [
     ("internal address", _pattern(r"(?<![\w:-])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![\w:-])", re.I)),
     ("internal domain", _pattern(
         r"(?<![\w.-])(?:[a-z0-9][a-z0-9-]*\.)+(?:local|lan|internal|intranet|localdomain|home\.arpa|home|corp|ts\.net)"
-        r"(?![\w-]|\.\w)")),
+        r"(?![\w-]|\.\w)", re.I)),
     ("storage path", _pattern(r"(?<![\w.])(?:/mnt/[\w-]{2,}|/volume\d+(?![\w-])|/export/[\w-]+)")),
     ("storage path", _pattern(r"(?<![\w\\])\\\\[\w.-]+\\[\w$.-]+|\b(?:smb|nfs|afp|cifs|iscsi)://(?![^\s\"']*[<{$])\S|\biqn\.\d{4}-\d{2}\.", re.I)),
     # A header with no key under it is a script or a sentence about keys.
@@ -160,7 +194,7 @@ DETECTORS = [
     ("email", _emails),
     ("phone number", _pattern(
         r"(?<![\w./-])(?:\+?1[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}(?![\w-]|\.\d)"
-        r"|(?<![\w./-])\+[2-9]\d{0,2}(?:[ .-]?\d{2,5}){2,4}(?![\w-]|\.\d)|(?<![\w./+-])\+1\d{10}(?!\d)")),
+        r"|(?<![\w.-])\+[2-9]\d{0,2}(?:[ .-]?\d{2,5}){2,4}(?![\w-]|\.\d)|(?<![\w.+-])\+1\d{10}(?!\d)")),
     ("street address", _pattern(
         r"(?<![\w.-])\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?(?:(?!Google\b|Hard\b|Flash\b)[A-Z][A-Za-z'.-]+[ \t]+){1,3}"
         r"(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Lane|Ln|Court|Ct|Boulevard|Blvd|Place|Pl|Circle|Cir|Terrace|Trail"
@@ -234,7 +268,8 @@ class Page(HTMLParser):
 
     def __init__(self, source, label):
         super().__init__(convert_charrefs=True)
-        self.label, self.segments, self.media, self.urls = label, [], [], []
+        self.label, self.segments, self.media, self.outside, self.embeds = label, [], [], [], []
+        self.data_row = False
         self.block, self.section, self.text, self.row, self.cell = 0, 0, [], [], []
         self.feed(source)
         self.close()
@@ -264,7 +299,9 @@ class Page(HTMLParser):
         if re.fullmatch("h[1-6]", tag):
             self.section += 1
         if tag == "tr":
-            self.row, self.cell = [], []
+            self.row, self.cell, self.data_row = [], [], False
+        if tag == "td":
+            self.data_row = True
         attributes = dict(attrs)
         for name, value in attrs:
             if value and name not in TECHNICAL:
@@ -275,8 +312,12 @@ class Page(HTMLParser):
         source = attributes.get("src") if tag in ("img", "iframe") else None
         if tag == "image":
             source = attributes.get("href") or attributes.get("xlink:href")
+        if tag == "a" and attributes.get("data-card-appearance") == "embed":
+            source = attributes.get("href")
         if source:
-            self.urls.append((self._place(), source))
+            self.outside.append(self._place())
+        if re.match(r"native-embed:|maui", attributes.get("data-extension-key") or ""):
+            self.embeds.append(self._place())
 
     def handle_endtag(self, tag):
         if tag in BLOCKS:
@@ -284,8 +325,8 @@ class Page(HTMLParser):
         if tag in ("td", "th"):
             self.row.append(" ".join(self.cell).strip())
             self.cell = []
-        if tag == "tr":
-            # A label in one cell and its value in the next is one statement.
+        if tag == "tr" and self.data_row:
+            # A label in one cell and its value in the next is one statement. A row of headings is not.
             self._add(": ".join(self.row))
 
     def handle_data(self, data):
@@ -338,12 +379,20 @@ def paged(what, key, *args):
         seen.add(cursor)
 
 
+def whole(what, data):
+    """The body of an answer, only when twg says nothing about it was left out."""
+    body = data.get("body")
+    if (not isinstance(body, dict) or not isinstance(body.get("value"), str)
+            or any(body.get(sign) for sign in ("lossyConversion", "lostFeatures", "outputFile", "truncated"))):
+        raise Unchecked(f"{what} could not be read whole")
+    return body["value"]
+
+
 def body(what, content_id, *args):
     data = twg(what, "confluence", "content", "get", content_id, "--detail", "full", "--format", "html", *args)
-    title, value = data.get("title"), (data.get("body") or {}).get("value")
-    if not isinstance(title, str) or not isinstance(value, str):
+    if not isinstance(data.get("title"), str):
         raise Unchecked(f"{what} could not be read")
-    return data, title, value
+    return data, data["title"], whole(what, data)
 
 
 def private_page(space, title):
@@ -375,7 +424,7 @@ def load_accepted(space):
 
 
 def accept(space, keys):
-    if not all(re.fullmatch(r"[\w:-]+@[0-9a-f]{16}", key) for key in keys):
+    if not all(re.fullmatch(r"file@[0-9a-f]{16}", key) for key in keys):
         raise Unchecked("a key is not one this check printed")
     page = private_page(space, ACCEPTED)
     if page is None:
@@ -384,7 +433,7 @@ def accept(space, keys):
     lines = list(dict.fromkeys([l.strip() for l in code_lines(value) if l.strip()] + keys))
     with tempfile.TemporaryDirectory() as folder:
         file = pathlib.Path(folder, "accepted.html")
-        file.write_text("<p>Files and pictures that were opened and may be published, written by docs-check.py.</p>\n"
+        file.write_text("<p>Files that were opened and may be published, written by docs-check.py.</p>\n"
                         f"<pre><code>{html.escape(chr(10).join(lines))}</code></pre>\n")
         twg("the accepted files", "confluence", "content", "update", page, "--body-file", str(file), "--format", "html",
             "--ack-body-formats", "--snapshot-token", data.get("snapshotToken", ""), "-y")
@@ -409,6 +458,34 @@ def file_texts(content):
         yield content.decode("utf-8", "replace")
 
 
+def save_private(folder, name, content):
+    """Writes a copy that only this user can read, and never into a repository, which could publish it."""
+    folder = folder.resolve() if not folder.is_symlink() else folder.absolute()
+    if any((parent / ".git").exists() for parent in [folder, *folder.parents]):
+        raise Unchecked("--save-files must not be inside a git repository")
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = folder.lstat()
+        # Windows keeps access in ACLs, which these bits do not show.
+        if not stat.S_ISDIR(info.st_mode) or os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise Unchecked("--save-files needs a new folder, or one only you can open")
+        target = folder / name
+        target.unlink(missing_ok=True)
+        with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+            file.write(content)
+    except OSError:
+        raise Unchecked("a copy could not be saved") from None
+
+
+def direct_replies_are_there(comment):
+    """Whether every reply a comment or one of its replies counts is in the list. replyCount counts direct replies
+    only, while `replies` holds every descendant."""
+    replies = comment.get("replies") or []
+    parents = collections.Counter(str(reply.get("parentCommentId")) for reply in replies)
+    return (isinstance(comment.get("replyCount"), int)
+            and all((one.get("replyCount") or 0) <= parents[str(one.get("id"))] for one in [comment, *replies]))
+
+
 class Check:
     def __init__(self, rules, accepted, save_to):
         self.rules, self.accepted, self.save_to = rules, accepted, save_to
@@ -418,15 +495,45 @@ class Check:
         for kind in self.rules.kinds(text):
             self.findings.append((kind, place))
 
+    def outside(self, place):
+        self.findings.append(("picture or embed from outside Confluence, attach a copy instead", place))
+
     def html(self, source, label):
         page = Page(source, label)
         for place, text in page.segments:
             self.text(place, text)
-        for place, url in page.urls:
-            key = "url@" + hashlib.sha256(url.encode()).hexdigest()[:16]
-            if key not in self.accepted:
-                self.findings.append((f"picture not accepted (key {key})", place))
+        for place in page.outside:
+            self.outside(place)
+        for place in page.embeds:
+            self.findings.append(("embedded content is not read", place))
         return page
+
+    def new_text(self, path, label):
+        """Checks a body or comment that is about to be published, and returns it parsed when it is HTML."""
+        try:
+            source = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            raise Unchecked("the new text could not be read") from None
+        if path.suffix.lower() in (".html", ".htm"):
+            return self.html(source, label)
+        for number, line in enumerate(source.splitlines(), 1):
+            self.text(f"{label}, line {number}", line)
+            if re.search(r"!\[|<(?:img|iframe|image)\b", line, re.I):
+                self.outside(f"{label}, line {number}")
+        self.text(label, source)
+        return None
+
+    def file(self, place, name, description, content):
+        """Checks one file and says whether these exact bytes have been accepted."""
+        self.text(place + ", name", name)
+        self.text(place + ", description", description)
+        for text in file_texts(content):
+            self.text(place + ", content", text)
+        key = "file@" + hashlib.sha256(content).hexdigest()[:16]
+        if key in self.accepted:
+            return True
+        self.findings.append((f"file not accepted (key {key})", place))
+        return False
 
     def files(self, content_id):
         """Checks the page's attachments and returns the file IDs that have been accepted."""
@@ -445,20 +552,12 @@ class Check:
                     content = target.read_bytes()
                 except OSError:
                     raise Unchecked(f"attachment {attachment} could not be read") from None
-                place = f"attachment {attachment}"
-                self.text(place + ", name", str(item.get("title", "")))
-                self.text(place + ", description", str(item.get("comment") or ""))
-                for text in file_texts(content):
-                    self.text(place + ", content", text)
-                key = f"{attachment}@{hashlib.sha256(content).hexdigest()[:16]}"
-                if key in self.accepted:
+                title = str(item.get("title", ""))
+                if self.file(f"attachment {attachment}", title, str(item.get("comment") or ""), content):
                     accepted_files.add(item.get("fileId"))
-                    continue
-                self.findings.append((f"file not accepted (key {key})", place))
-                if self.save_to:
-                    suffix = re.sub(r"[^\w.]", "", pathlib.Path(str(item.get("title", ""))).suffix)[:10]
-                    self.save_to.mkdir(parents=True, exist_ok=True)
-                    (self.save_to / (target.name + suffix)).write_bytes(content)
+                elif self.save_to:
+                    suffix = re.sub(r"[^\w.]", "", pathlib.Path(title).suffix)[:10]
+                    save_private(self.save_to, target.name + suffix, content)
         return accepted_files
 
     def comments(self, content_id):
@@ -467,15 +566,13 @@ class Check:
             for comment in paged(what, "comments", "confluence", "content", "comments", "list", "--id", content_id,
                                  "--comment-type", surface, "--include-replies", "true", "--body-format", "html",
                                  "--limit", "100"):
-                if comment.get("replyCount", 0) > len(comment.get("replies") or []):
-                    comment = twg(what, "confluence", "content", "comments", "get", "--comment-id", comment["id"],
+                if not direct_replies_are_there(comment):
+                    comment = twg(what, "confluence", "content", "comments", "get", "--comment-id", str(comment["id"]),
                                   "--include-replies", "true", "--body-format", "html").get("comment") or {}
-                    if comment.get("replyCount", 0) > len(comment.get("replies") or []):
+                    if not direct_replies_are_there(comment):
                         raise Unchecked(f"not every reply in {what} could be read")
                 for one in [comment, *(comment.get("replies") or [])]:
-                    value = (one.get("body") or {}).get("value")
-                    if not isinstance(value, str):
-                        raise Unchecked(f"{what} could not be read")
+                    value = whole(what, one)
                     self.read["comments"] += 1
                     label = f"comment {re.sub(r'[^0-9]', '', str(one.get('id')))}"
                     yield self.html(value, label)
@@ -489,32 +586,32 @@ class Check:
                     self.findings.append(("picture or file not accepted on this page", place))
 
 
-def check_content(check, content_id, new_text):
-    """Reads everything on one page or whiteboard. Returns its title."""
+def check_content(check, content_id, new_title, new_body, new_pages):
+    """Reads everything on one page that stays visible: what a new title or body replaces is not read."""
     kind = twg(f"page {content_id}", "confluence", "content", "get", content_id).get("type")
-    pages = []
-    if kind in DOCUMENTS:
-        _, title, value = body(f"page {content_id}", content_id)
-        pages.append(check.html(value, "body"))
-        _, draft_title, draft = body(f"the draft of page {content_id}", content_id, "--draft")
-        if draft_title != title:
-            check.text("draft title", draft_title)
-        if draft != value:
-            pages.append(check.html(draft, "draft"))
-        pages.extend(check.comments(content_id))
-    elif kind == "whiteboard":
+    if kind == "whiteboard":
         data = twg(f"whiteboard {content_id}", "confluence", "content", "get", content_id, "--format", "svg")
-        title, value = data.get("title"), (data.get("body") or {}).get("value")
-        if not isinstance(title, str) or not isinstance(value, str):
-            raise Unchecked(f"whiteboard {content_id} could not be read")
-        pages.append(check.html(value, "whiteboard"))
-    else:
+        if not new_title:
+            check.text("title", str(data.get("title") or ""))
+        if not new_body:
+            check.html(whole(f"whiteboard {content_id}", data), "whiteboard")
+        raise Unchecked(f"the comments of whiteboard {content_id} cannot be read")
+    if kind not in DOCUMENTS:
         raise Unchecked(f"{content_id} is not a page or a whiteboard")
-    check.text("title", title)
-    if new_text is not None:
-        pages.append(new_text)
+    pages = list(new_pages)
+    if not (new_title and new_body):
+        _, title, value = body(f"page {content_id}", content_id)
+        _, draft_title, draft = body(f"the draft of page {content_id}", content_id, "--draft")
+        if not new_title:
+            check.text("title", title)
+            if draft_title != title:
+                check.text("draft title", draft_title)
+        if not new_body:
+            pages.append(check.html(value, "body"))
+            if draft != value:
+                pages.append(check.html(draft, "draft"))
+    pages.extend(check.comments(content_id))
     check.media(pages, check.files(content_id))
-    return title
 
 
 def report(check, name, read):
@@ -538,41 +635,36 @@ def content_id(argument):
 def run(arguments):
     rules = load_rules(arguments.word_list_space)
     accepted = load_accepted(arguments.word_list_space)
-    new_text = arguments.title is not None or arguments.body_file is not None
+    new = bool(arguments.title is not None or arguments.body_file or arguments.comment_file or arguments.file)
     ids = [content_id(page) for page in arguments.pages]
-    if new_text and len(ids) > 1:
-        raise Unchecked("new text belongs to at most one page")
-    if not ids and not new_text:
-        raise Unchecked("name a page or give new text")
+    if new and len(ids) > 1:
+        raise Unchecked("new text and files belong to at most one page")
+    if not ids and not new:
+        raise Unchecked("name a page, or give new text or a file")
     status = 0
     for page in ids or [None]:
         check = Check(rules, accepted, arguments.save_files)
-        new_page = None
-        if new_text:
+        try:
+            new_pages = []
             if arguments.title is not None:
                 check.text("new title", arguments.title)
-            if arguments.body_file is not None:
+            for path, label in ((arguments.body_file, "new body"), (arguments.comment_file, "new comment")):
+                if path:
+                    parsed = check.new_text(path, label)
+                    new_pages.extend([parsed] if parsed else [])
+            for number, path in enumerate(arguments.file or [], 1):
                 try:
-                    source = arguments.body_file.read_text(encoding="utf-8")
-                except (OSError, UnicodeError):
-                    raise Unchecked("the new text could not be read") from None
-                if arguments.body_file.suffix.lower() in (".html", ".htm"):
-                    new_page = check.html(source, "new text")
-                else:
-                    for number, line in enumerate(source.splitlines(), 1):
-                        check.text(f"new text, line {number}", line)
-                    check.text("new text", source)
-        try:
+                    content = path.read_bytes()
+                except OSError:
+                    raise Unchecked("a new file could not be read") from None
+                check.file(f"new file {number}", path.name, "", content)
             if page is None:
-                if new_page:
-                    check.media([new_page], set())
-                status = max(status, report(check, "new text", "the text given"))
+                check.media(new_pages, set())
+                status = max(status, report(check, "new content", "what was given"))
                 continue
-            title = check_content(check, page, new_page)
-            # The title is printed only when nothing in it matched.
-            name = f"page {page}" if rules.kinds(title) else f"page {page} ({title})"
+            check_content(check, page, arguments.title is not None, bool(arguments.body_file), new_pages)
             read = f"title, body, {check.read['comments']} comments and {check.read['files']} attachments"
-            status = max(status, report(check, name, read + (" and the new text" if new_text else "")))
+            status = max(status, report(check, f"page {page}", read + (" as they will be" if new else "")))
         except Unchecked as error:
             report_unchecked(error, check)
             status = 2
@@ -596,13 +688,19 @@ def main(argv=None):
     parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("pages", nargs="*", metavar="PAGE")
     parser.add_argument("--title", help="the title about to be published")
-    parser.add_argument("--body-file", type=pathlib.Path, help="the body or comment about to be published")
+    parser.add_argument("--body-file", type=pathlib.Path, help="the body about to replace the page's")
+    parser.add_argument("--comment-file", type=pathlib.Path, help="a comment about to be added")
+    parser.add_argument("--file", type=pathlib.Path, action="append", help="a file about to be attached")
     parser.add_argument("--save-files", type=pathlib.Path, metavar="DIR", help="save unaccepted files here to open them")
-    parser.add_argument("--accept", nargs="+", metavar="KEY", help="record files and pictures that were opened")
+    parser.add_argument("--accept", nargs="+", metavar="KEY", help="record files that were opened")
     parser.add_argument("--word-list-space", default=PRIVATE_SPACE, help="space key of the private word list")
     arguments = parser.parse_args(argv)
     try:
         if arguments.accept:
+            # Accepting reads nothing, so a success must not look like a check of something given with it.
+            if (arguments.pages or arguments.title is not None or arguments.body_file or arguments.comment_file
+                    or arguments.file or arguments.save_files):
+                raise Unchecked("--accept takes only keys, so run the check on its own")
             accept(arguments.word_list_space, arguments.accept)
             print(f"Accepted {len(arguments.accept)}.")
             return 0

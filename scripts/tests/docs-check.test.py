@@ -77,7 +77,8 @@ if args[1:3] == ["content", "get"]:
     draft = "--draft" in args
     answer({"id": args[3], "type": kind, "title": page.get("draftTitle", page["title"]) if draft else page["title"],
             "status": "draft" if draft else "current", "snapshotToken": "v1",
-            "body": {"format": option("--format"), "value": page.get("draft", page["body"]) if draft else page["body"]}})
+            "body": {"format": option("--format"), "value": page.get("draft", page["body"]) if draft else page["body"],
+                     **page.get("draftFlags" if draft else "flags", {})}})
 if args[1:4] == ["content", "comments", "list"]:
     comments = [c for c in pages[option("--id")].get("comments", []) if c["commentType"] == option("--comment-type")]
     start = int(option("--cursor") or 0)
@@ -85,6 +86,11 @@ if args[1:4] == ["content", "comments", "list"]:
     if start + 1 < len(comments):
         data["nextCursor"] = str(start + 1)
     answer(data)
+if args[1:4] == ["content", "comments", "get"]:
+    for page in pages.values():
+        for c in page.get("comments", []):
+            if c["id"] == option("--comment-id"):
+                answer({"ok": True, "comment": c})
 if args[1:4] == ["content", "attachments", "list"]:
     start = int(option("--cursor") or 0)
     files = pages[option("--id")].get("attachments", [])
@@ -117,9 +123,13 @@ def paragraph(text):
     return f'<p data-local-id="43e6078b-52ba-376a-af08-02ec1425d917">{text}</p>'
 
 
+def reply(number, text, parent="339247161", surface="footer", count=0):
+    return {"id": f"33875567{number}", "parentCommentId": parent, "commentType": surface, "replyCount": count,
+            "body": {"format": "html", "value": paragraph(text)}}
+
+
 def comment(text, surface="footer", replies=(), **extra):
-    replies = [{"id": f"33875567{n}", "commentType": surface, "body": {"format": "html", "value": paragraph(r)}}
-               for n, r in enumerate(replies)]
+    replies = [reply(n, r, surface=surface) for n, r in enumerate(replies)]
     return {"id": "339247161", "commentType": surface, "status": "current", "replyCount": len(replies),
             "repliesIncluded": True, "body": {"format": "html", "value": paragraph(text)}, "replies": replies, **extra}
 
@@ -147,7 +157,8 @@ CLEAN = "".join([
           "image: ghcr.io/someone/app:1.2.3@sha256:" + "0123456789abcdef" * 4,
           "yarn nx g @ha/secrets:seal production --secret=control4-licenses", "guest CT 10023, ID 10042",
           "echo '-----BEGIN PRIVATE KEY-----'", "ProArt-X870E-CREATOR-WIFI-ASUS-1804.ZIP",
-          "renew its token: PlayStation", "smb://&lt;NAS_USERNAME&gt;@&lt;NAS_HOST&gt;/&lt;NAS_SHARE&gt;", "nameserver 1.1.1.1", "listen 127.0.0.1:8080 and 0.0.0.0", "source ~/.env.local"]),
+          "renew its token: PlayStation", "secret: grafana-admin", "password: !secret wifi_password",
+          "password = self.password", "password: required", "The password is stored in 1Password.", "smb://&lt;NAS_USERNAME&gt;@&lt;NAS_HOST&gt;/&lt;NAS_SHARE&gt;", "nameserver 1.1.1.1", "listen 127.0.0.1:8080 and 0.0.0.0", "source ~/.env.local"]),
     paragraph('See <a href="https://github.com/fluxcd/flux2/releases/tag/v2.4.0">the release</a> of 2026-12-29, '
               "commit 2b177fdcf, build 1.29.3.4051, port 8123 on firstmate."),
 ])
@@ -159,6 +170,7 @@ SENSITIVE = [
     ("internal address", "3c:22:fb:9a:01:7e"),
     ("internal domain", "printer.example-net.local"),
     ("internal domain", "firstmate.tail0000.ts.net"),
+    ("internal domain", "Printer.Example-Net.LOCAL"),
     ("storage path", "/mnt/tank/media"),
     ("storage path", "/volume1/backups"),
     ("storage path", r"\\attic\photos"),
@@ -167,6 +179,10 @@ SENSITIVE = [
     ("key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMadeUpMadeUpMadeUp"),
     ("token", "ghp_" + "Ab3" * 12),
     ("token", "password: Tr0ub4dor&3"),
+    ("token", "pwd=abc"),
+    ("token", 'passphrase is "open sesame"'),
+    ("token", "token=abcdefgh"),
+    ("token", "api key: a1b2"),
     ("token", "Xk29LmQp84ZtRv61NsBy37HdWc50FgJa"),
     ("link with a password", "https://admin:hunter2hunter@cam.example.org/live"),
     ("link with a password", "https://files.example.org/s?token=9f8e7d6c5b4a"),
@@ -175,6 +191,7 @@ SENSITIVE = [
     ("email", "sam.rivers@mailbox.org"),
     ("phone number", "(202) 555-0199"),
     ("phone number", "+44 20 7946 0958"),
+    ("phone number", "+442079460958"),
     ("street address", "742 Evergreen Terrace"),
     ("street address", "Springfield, OR 97477"),
 ]
@@ -223,7 +240,7 @@ class Finds(Site):
     def test_a_clean_page_passes(self):
         status, output = self.run_check("100")
         self.assertEqual(status, 0, output)
-        self.assertEqual(output, "PASS page 100 (Backups): nothing found in title, body, 0 comments and 0 attachments\n")
+        self.assertEqual(output, "PASS page 100: nothing found in title, body, 0 comments and 0 attachments\n")
 
     def test_each_kind_of_value_fails_without_being_printed(self):
         for kind, value in SENSITIVE:
@@ -231,9 +248,13 @@ class Finds(Site):
                 self.page["body"] = CLEAN + paragraph(f"Note {value.replace('&', '&amp;')} here.")
                 self.assert_finds(kind, "body, section 1", value)
 
-    def test_the_title_and_its_value_are_withheld(self):
-        self.page["title"] = "Quillfeather laptop"
-        self.assert_finds("private word", "title", "Quillfeather")
+    def test_a_title_is_never_printed_even_when_nothing_in_it_matches(self):
+        for title in ("Quillfeather laptop", "Grandma's hip surgery"):
+            with self.subTest(title=title):
+                self.page["title"] = title
+                output = self.run_check("100")[1]
+                self.assertIn("page 100", output)
+                self.assertNotIn(title.split()[0], output)
 
     def test_an_unpublished_draft_is_read(self):
         self.page["draft"] = CLEAN + paragraph("10.20.30.40")
@@ -248,9 +269,60 @@ class Finds(Site):
                 self.assert_finds("internal address", "comment", "10.20.30.40")
 
     def test_a_reply_that_was_not_returned_stops_the_check(self):
-        self.page["comments"] = [{**comment("ok"), "replyCount": 3}]
+        nested = reply(1, "nested", parent="338755670")
+        cases = {
+            "none": {**comment("ok"), "replyCount": 3},
+            # Two entries for a count of two, but one of them answers a reply, not the comment.
+            "a nested one in its place": {**comment("ok"), "replyCount": 2,
+                                          "replies": [reply(0, "direct", count=1), nested]},
+            "below a reply": {**comment("ok"), "replyCount": 1, "replies": [reply(0, "direct", count=1)]},
+        }
+        for name, thread in cases.items():
+            with self.subTest(name):
+                self.page["comments"] = [thread]
+                status, output = self.run_check("100")
+                self.assertEqual(status, 2, output)
+        self.page["comments"] = [{**comment("ok"), "replyCount": 1,
+                                  "replies": [reply(0, "direct", count=1), nested]}]
         status, output = self.run_check("100")
-        self.assertEqual(status, 2, output)
+        self.assertEqual(status, 0, output)
+
+    def test_a_body_that_was_converted_with_loss_is_not_checked(self):
+        flags = {"lossyConversion": True, "lostFeatures": ["extension"]}
+        whole = copy.deepcopy(self.site)
+        cases = {
+            "page": lambda pages: pages["100"].update(flags=flags),
+            "draft": lambda pages: pages["100"].update(draftFlags=flags),
+            "word list": lambda pages: pages["2"].update(flags=flags),
+            "accepted files": lambda pages: pages["3"].update(flags=flags),
+            "body kept in a file": lambda pages: pages["100"].update(flags={"outputFile": "/nowhere/body.html"}),
+            "comment": lambda pages: pages["100"].update(
+                comments=[{**comment("ok"), "body": {"format": "html", "value": "<p>ok</p>", **flags}}]),
+            "whiteboard": lambda pages: pages["100"].update(type="whiteboard", body="<svg></svg>", flags=flags),
+        }
+        for name, breaking in cases.items():
+            with self.subTest(name):
+                self.site = copy.deepcopy(whole)
+                breaking(self.site["pages"])
+                status, output = self.run_check("100")
+                self.assertEqual(status, 2, output)
+                self.assertIn("could not be read whole", output)
+
+    def test_an_embedded_whiteboard_is_not_taken_as_read(self):
+        self.page["body"] = '<div data-type="extension" data-extension-key="native-embed:whiteboard"></div>'
+        self.assert_finds("embedded content is not read", "body", "whiteboard:")
+
+    def test_a_letters_only_password_counts_where_the_statement_ends_at_it(self):
+        for body in (paragraph("password: swordfish"), paragraph("Password: swordfish (guests)"),
+                     paragraph("secret: swordfish, then restart"), code(["psk: swordfish", "ssid: guests"]),
+                     "<table><tr><td>Password</td><td>swordfish</td></tr></table>"):
+            with self.subTest(body=body):
+                self.page["body"] = body
+                self.assert_finds("token", "body", "swordfish")
+
+    def test_a_row_of_headings_is_not_a_label_and_its_value(self):
+        self.page["body"] = "<table><tr><th>Secret</th><th>Purpose</th></tr></table>"
+        self.assertEqual(self.run_check("100")[0], 0)
 
     def test_attachment_names_and_the_text_inside_files_are_read(self):
         for files, place in (([attachment("Quillfeather.pdf", b"%PDF\0")], "attachment att1, name"),
@@ -275,27 +347,87 @@ class Finds(Site):
 
     def test_a_whiteboard_is_read(self):
         self.page.update(type="whiteboard", body='<svg><text>nas 10.20.30.40</text></svg>')
-        self.assert_finds("internal address", "whiteboard", "10.20.30.40")
+        status, output = self.run_check("100")
+        self.assertIn("internal address: whiteboard", output)
+        self.assertNotIn("10.20.30.40", output)
+        # Its comments cannot be read, so even a clean one is not passed.
+        self.page["body"] = "<svg><text>nas</text></svg>"
+        status, output = self.run_check("100")
+        self.assertEqual(status, 2, output)
 
 
 class BeforePublishing(Site):
+    def write(self, name, content):
+        path = self.folder / name
+        path.write_bytes(content if isinstance(content, bytes) else content.encode())
+        return str(path)
+
     def test_new_text_is_read_before_it_is_saved(self):
-        draft = self.folder / "new.html"
-        draft.write_text(CLEAN)
-        self.assertEqual(self.run_check("--title", "Backups", "--body-file", str(draft))[0], 0)
-        draft.write_text(CLEAN + paragraph("10.20.30.40"))
-        self.assert_finds("internal address", "new text", "10.20.30.40", ("--body-file", str(draft)))
+        draft = self.write("new.html", CLEAN)
+        self.assertEqual(self.run_check("--title", "Backups", "--body-file", draft)[0], 0)
+        self.write("new.html", CLEAN + paragraph("10.20.30.40"))
+        self.assert_finds("internal address", "new body", "10.20.30.40", ("--body-file", draft))
         self.assert_finds("private word", "new title", "Quillfeather", ("100", "--title", "Quillfeather's"))
 
+    def test_a_replacement_is_checked_in_place_of_what_it_removes(self):
+        dirty = paragraph("10.20.30.40")
+        self.page.update(title="Quillfeather", body=dirty, draft=dirty)
+        clean = self.write("new.html", CLEAN)
+        replace = ("100", "--title", "Backups", "--body-file", clean)
+        status, output = self.run_check(*replace)
+        self.assertEqual(status, 0, output)
+        # A new body leaves the title, and a new title or comment leaves the body.
+        self.assert_finds("private word", "title", "Quillfeather", ("100", "--body-file", clean))
+        self.assert_finds("internal address", "body", "10.20.30.40", ("100", "--title", "Backups"))
+        self.assert_finds("internal address", "body", "10.20.30.40",
+                          ("100", "--title", "Backups", "--comment-file", clean))
+        self.page["comments"] = [comment("see 10.20.30.40")]
+        self.assert_finds("internal address", "comment", "10.20.30.40", replace)
+        self.page["comments"] = []
+        self.page["attachments"] = [attachment("a.txt", b"10.20.30.40")]
+        self.assert_finds("internal address", "attachment att1, content", "10.20.30.40", replace)
+
     def test_a_comment_in_plain_text_keeps_what_looks_like_markup(self):
-        note = self.folder / "comment.md"
-        note.write_text("see <http://10.20.30.40/>\n")
-        self.assert_finds("internal address", "new text, line 1", "10.20.30.40", ("--body-file", str(note)))
+        note = self.write("comment.md", "see <http://10.20.30.40/>\n")
+        self.assert_finds("internal address", "new comment, line 1", "10.20.30.40", ("--comment-file", note))
+
+    def test_a_picture_from_outside_in_plain_text_fails(self):
+        note = self.write("comment.md", "![cat](https://example.com/cat.png)\n")
+        self.assert_finds("picture or embed from outside Confluence", "new comment, line 1", "cat.png",
+                          ("--comment-file", note))
 
     def test_a_new_picture_in_new_text_fails(self):
-        draft = self.folder / "new.html"
-        draft.write_text('<div data-type="media" data-media-type="file" data-id="file-9"></div>')
-        self.assertEqual(self.run_check("--body-file", str(draft))[0], 1)
+        draft = self.write("new.html", '<div data-type="media" data-media-type="file" data-id="file-9"></div>')
+        self.assertEqual(self.run_check("--body-file", draft)[0], 1)
+
+    def test_a_file_is_accepted_before_its_first_upload(self):
+        photo = self.write("photo.png", b"\x89PNG\0one")
+        status, output = self.run_check("100", "--file", photo)
+        self.assertEqual(status, 1, output)
+        key = re.search(r"not accepted \(key (\S+)\)", output).group(1)
+        self.assertEqual(self.run_check("--accept", key)[0], 0)
+        status, output = self.run_check("100", "--file", photo)
+        self.assertEqual(status, 0, output)
+        # The same bytes pass once uploaded, and other bytes under the same name do not.
+        self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0one")]
+        self.assertEqual(self.run_check("100")[0], 0)
+        self.write("photo.png", b"\x89PNG\0two")
+        self.assertEqual(self.run_check("--file", photo)[0], 1)
+
+    def test_the_name_and_text_of_a_new_file_are_read(self):
+        notes = self.write("Quillfeather.txt", "host 10.20.30.40")
+        self.assert_finds("private word", "new file 1, name", "Quillfeather", ("--file", notes))
+        self.assert_finds("internal address", "new file 1, content", "10.20.30.40", ("--file", notes))
+
+    def test_accepting_cannot_stand_in_for_a_check(self):
+        key = "file@0123456789abcdef"
+        note = self.write("new.html", paragraph("10.20.30.40"))
+        for given in (["100"], ["--body-file", note], ["--comment-file", note], ["--title", "x"], ["--file", note],
+                      ["--save-files", str(self.folder / "saved")]):
+            with self.subTest(given=given[0]):
+                status, output = self.run_check(*given, "--accept", key)
+                self.assertEqual(status, 2, output)
+                self.assertEqual(self.calls, [])
 
 
 class FilesAndPictures(Site):
@@ -309,18 +441,42 @@ class FilesAndPictures(Site):
         status, output = self.run_check("100", "--save-files", str(saved))
         self.assertEqual(status, 1, output)
         self.assertEqual((saved / "att1.png").read_bytes(), b"\x89PNG\0one")
+        if os.name == "posix":
+            self.assertEqual(saved.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((saved / "att1.png").stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.run_check("--accept", self.key(output))[0], 0)
         status, output = self.run_check("100")
         self.assertEqual(status, 0, output)
         self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0two")]
         self.assertEqual(self.run_check("100")[0], 1)
 
-    def test_a_picture_from_elsewhere_fails_until_accepted(self):
-        self.page["body"] = '<figure><img src="https://example.com/cat.png" alt="cat"></figure>'
-        status, output = self.run_check("100")
-        self.assertEqual(status, 1, output)
-        self.assertEqual(self.run_check("--accept", self.key(output))[0], 0)
-        self.assertEqual(self.run_check("100")[0], 0)
+    def test_copies_are_not_saved_where_others_could_read_them(self):
+        self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0one")]
+        repository = self.folder / "repository"
+        (repository / ".git").mkdir(parents=True)
+        unsafe = [repository / "saved"]
+        if os.name == "posix":
+            shared = self.folder / "shared"
+            shared.mkdir()
+            shared.chmod(0o755)
+            link = self.folder / "link"
+            link.symlink_to(shared)
+            unsafe += [shared, link]
+        for folder in unsafe:
+            with self.subTest(folder=folder.name):
+                status, output = self.run_check("100", "--save-files", str(folder))
+                self.assertEqual(status, 2, output)
+                self.assertEqual(list(folder.glob("att*")), [])
+
+    def test_a_picture_or_embed_from_outside_never_passes(self):
+        address = "https://example.com/cat.png"
+        for body in (f'<figure><img src="{address}" alt="cat"></figure>',
+                     f'<div data-type="embed-card"><iframe src="{address}"></iframe></div>',
+                     f'<a href="{address}" data-card-appearance="embed"></a>',
+                     f'<svg><image href="{address}"></image></svg>'):
+            with self.subTest(body=body):
+                self.page["body"] = body
+                self.assert_finds("picture or embed from outside Confluence", "body", address)
 
     def test_a_file_shown_from_another_page_fails(self):
         self.page["body"] = '<span data-type="media-inline" data-media-id="file-of-another-page"></span>'
@@ -360,10 +516,8 @@ class EveryReadMustSucceed(Site):
             for way in ("status", "garbage", "refused", "shape"):
                 with self.subTest(call=number, way=way):
                     self.site = {**copy.deepcopy(whole), "fail": [number, way], "leak": "10.20.30.40"}
+                    # A download answered with the wrong shape writes no file, which is a failed read too.
                     status, output = self.run_check("100")
-                    # A successful download answer has no shape to get wrong: its file is what is read.
-                    if way == "shape" and self.calls[number][1:4] == ["content", "attachments", "download"]:
-                        continue
                     self.assertEqual(status, 2, f"{self.calls[number]}\n{output}")
                     self.assertNotIn("PASS", output)
                     self.assertNotIn("10.20.30.40", output)
