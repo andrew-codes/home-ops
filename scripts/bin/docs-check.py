@@ -85,11 +85,19 @@ def _addresses(text):
     return False
 
 
-# Stands for a value kept elsewhere, however it is written.
-_REFERENCE = re.compile(r"^(?:op://|\$(?:\{|\(|env:|[A-Za-z_]+$|[A-Z_][A-Z0-9_]*$)|<[A-Za-z_]|\{[{%A-Za-z_]|\*{2,}|\.\.\."
-                        r"|!(?:secret|env_var|vault)$)")
+# Stands for a value kept elsewhere. It has to be the whole value: a mask or a variable with more typed after it, or
+# a variable with a default, still holds a value.
+_ONE_REFERENCE = (
+    r"\$\{\{[^{}]*\}\}|\$\{[A-Za-z_][\w.]*(?::?\?[^{}]*)?\}|\$\((?:[^()]|\([^()]*\))*\)"
+    r"|\$env:[A-Za-z_]\w*|\$(?:[A-Za-z_]+|[A-Z_][A-Z0-9_]*)(?!\w)|\$[\d@*#?]|<[A-Za-z_][^<>]*>|\{\{.*?\}\}|\{%.*?%\}|\{[A-Za-z_]\w*\}"
+    r"|\*{2,}|\.{3}|!(?:secret|env_var|vault)(?!\w)")
+_REFERENCE = rf"(?:op://[^\s\"'`]+|(?:{_ONE_REFERENCE})+)"
+# Between quotes an item path may hold spaces.
+_QUOTED_REFERENCE = re.compile(rf"op://.+|{_REFERENCE}")
+# Without quotes only punctuation may follow, up to where the word ends. A bracketed note is a placeholder too.
+_BARE_REFERENCE = re.compile(rf"(?:{_REFERENCE}|\[[^\[\]]*\]|\([^()]*\))(?=(?:[\"'`.,;:)\]}}]|\\+[\"'nr])*(?:$|[\s<|&]))")
 # Reads as prose or a name when bare, and as the value itself between quotes.
-_PLACEHOLDER = re.compile(r"^(?i:\[|\(|1password$|https?:|/|~/|\./)|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"
+_PLACEHOLDER = re.compile(r"^(?i:1password$|https?:|/|~/|\./)|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"
                           r"|^(?i:[\w-]+\.(?:ya?ml|json|env|sh|py|ts|js|md|txt|conf|toml))$")
 # Words that say something about a credential where its value would stand.
 _STATES = set("above below changed correct different empty encrypted expired false generated kept missing needed no none "
@@ -101,22 +109,28 @@ _CODE_NAME = re.compile(r"^[A-Za-z_][\w.]*[\[(]|^[a-z_]+(?:\.[a-z_]+)+$")
 # `--secret=` names a sealed Secret to a generator, so it assigns none.
 _ASSIGNED = re.compile(
     r"(?P<key>password|passwd|passphrase|pwd|(?<!--)secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|psk)"
-    r"[\"'`]?(?P<how>\s*[:=]\s*|\s+is\s+)(?P<quote>\\?[\"'`]?)(?P<value>\S+)(?=(?P<rest>[^\n]*))", re.I)
+    r"[\"'`]?(?P<how>\s*(?:={1,3}|:=|=>|:)\s*|\s+is\s+)(?P<quote>\\?[\"'`]?)(?P<value>\S+)(?=(?P<rest>[^\n]*))", re.I)
 
 
 def _assigns_a_secret(match):
-    value = match["value"].strip("\\\"'`.,;:)]}")
     # A backslash before the quote is a macro's parameters, which are JSON.
-    quoted = match["quote"].lstrip("\\") in ('"', "'")
-    literal = quoted or "=" in match["how"]
-    if len(value) < 3 or _REFERENCE.search(value) or not quoted and _PLACEHOLDER.search(value):
+    quote = match["quote"].lstrip("\\")
+    raw = match["value"] + match["rest"]
+    if quote in ('"', "'"):
+        # What is typed between quotes is the value itself, however short, unless it only says where one is.
+        end = raw.find(quote)
+        content = (raw[:end] if end >= 0 else match["value"]).rstrip("\\")
+        return bool(content) and not _QUOTED_REFERENCE.fullmatch(content)
+    literal = "=" in match["how"]
+    value = match["value"].strip("\\\"'`.,;:)]}")
+    if not value or _BARE_REFERENCE.match(raw) or _PLACEHOLDER.search(value):
         return False
-    if not literal and value.lower() in _STATES:
+    if not literal and (len(value) < 3 or value.lower() in _STATES):
         return False
     mixed = bool(re.search(r"\d|[!@#%^&*+=?]", value))
     if mixed and len(value) >= 6:
         return True
-    if not quoted and _CODE_NAME.search(value):
+    if _CODE_NAME.search(value):
         return False
     if literal or mixed and ":" in match["how"]:
         return True
@@ -482,8 +496,8 @@ def file_texts(content):
 
 def save_private(folder, name, content):
     """Writes a copy that only this user can read, and never into a repository, which could publish it."""
-    # Windows keeps access in ACLs, which mode bits neither set nor show.
-    if os.name != "posix":
+    # Windows and macOS keep access in ACLs that mode bits neither set nor show. On Linux the group bits mask them.
+    if not sys.platform.startswith("linux"):
         raise Unchecked("--save-files cannot keep a copy private on this system, so open the attachment in Confluence")
     folder = folder.resolve() if not folder.is_symlink() else folder.absolute()
     if any((parent / ".git").exists() for parent in [folder, *folder.parents]):
@@ -494,9 +508,10 @@ def save_private(folder, name, content):
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise Unchecked("--save-files needs a new folder, or one only you can open")
         target = folder / name
-        target.unlink(missing_ok=True)
         with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
             file.write(content)
+    except FileExistsError:
+        raise Unchecked("a file is already where a copy would go, so --save-files needs another folder") from None
     except OSError:
         raise Unchecked("a copy could not be saved") from None
 
@@ -721,7 +736,7 @@ def main(argv=None):
     parser.add_argument("--body-file", type=pathlib.Path, help="the body about to replace the page's")
     parser.add_argument("--comment-file", type=pathlib.Path, help="a comment about to be added")
     parser.add_argument("--file", type=pathlib.Path, action="append", help="a file about to be attached")
-    parser.add_argument("--save-files", type=pathlib.Path, metavar="DIR", help="save unaccepted files here to open them (not on Windows)")
+    parser.add_argument("--save-files", type=pathlib.Path, metavar="DIR", help="save unaccepted files here to open them (Linux only)")
     parser.add_argument("--accept", nargs="+", metavar="KEY", help="record files that were opened")
     parser.add_argument("--word-list-space", default=PRIVATE_SPACE, help="space key of the private word list")
     arguments = parser.parse_args(argv)

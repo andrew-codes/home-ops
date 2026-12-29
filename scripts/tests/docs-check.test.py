@@ -329,6 +329,25 @@ class Finds(Site):
                 self.page["body"] = body
                 self.assert_finds("token", "body", "swordfish")
 
+    def test_a_value_typed_as_a_credential_fails_however_short_or_masked_it_looks(self):
+        for line in ('password: "ab"', "password=q7", 'password: "***swordfish"', 'password: "...swordfish"',
+                     "password: ...swordfish", 'token: "<id>swordfish"', 'password: "${PASS:-swordfish}"',
+                     "password=$PASS-swordfish", 'if password == "swordfish"'):
+            with self.subTest(line=line):
+                self.page["body"] = code([html_text(line)])
+                self.assert_finds("token", "body", "swordfish")
+
+    def test_a_complete_reference_in_a_credential_s_place_passes(self):
+        lines = ['password: "op://home-ops/Some item/password"', "password=op://home-ops/item/password",
+                 'password: "${PASS}"', "token: $TOKEN;", "password=$1", 'password: "{{ vault_password }}"',
+                 "password: {{ lookup('env', 'PASS') }}", "token: ${{ secrets.TOKEN }}",
+                 'password="$(op read op://home-ops/item/password)"', "password: <your password>",
+                 "password: ***", 'token: "..."', "password: !secret wifi", 'password: ""',
+                 "password: (kept in 1Password)", "password: [see the vault]"]
+        self.page["body"] = code([html_text(line) for line in lines])
+        status, output = self.run_check("100")
+        self.assertEqual(status, 0, output)
+
     def test_content_shown_from_elsewhere_is_not_taken_as_read(self):
         core = 'data-extension-type="com.atlassian.confluence.macro.core"'
         for body in ('<div data-type="sync-block" data-resource-id="r1"></div>',
@@ -483,6 +502,16 @@ class FilesAndPictures(Site):
         self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0two")]
         self.assertEqual(self.run_check("100")[0], 1)
 
+    def test_a_file_already_where_a_copy_would_go_is_kept(self):
+        self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0one")]
+        saved = self.folder / "saved"
+        self.run_check("100", "--save-files", str(saved))
+        [copy_] = saved.iterdir()
+        copy_.write_bytes(b"someone else's")
+        status, output = self.run_check("100", "--save-files", str(saved))
+        self.assertEqual(status, 2, output)
+        self.assertEqual(copy_.read_bytes(), b"someone else's")
+
     def test_copies_are_not_saved_where_others_could_read_them(self):
         self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0one")]
         repository = self.folder / "repository"
@@ -505,10 +534,11 @@ class FilesAndPictures(Site):
         spec = importlib.util.spec_from_file_location("docs_check", SCRIPT)
         check = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(check)
-        check.os = types.SimpleNamespace(name="nt")
-        with self.assertRaises(check.Unchecked):
-            check.save_private(self.folder / "saved", "att1.png", b"made up")
-        self.assertFalse((self.folder / "saved").exists())
+        for platform in ("win32", "darwin"):
+            check.sys = types.SimpleNamespace(platform=platform)
+            with self.subTest(platform=platform), self.assertRaises(check.Unchecked):
+                check.save_private(self.folder / "saved", "att1.png", b"made up")
+            self.assertFalse((self.folder / "saved").exists())
 
     def test_a_picture_or_embed_from_outside_never_passes(self):
         address = "https://example.com/cat.png"
