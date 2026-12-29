@@ -22,6 +22,7 @@
     "provision": "nx run-many --target=provision --projects",
     "start": "nx run-many --target=serve --parallel --verbose --projects",
     "start/dev": "nx run-many --target=start/dev --parallel --projects",
+    "postinstall": "node scripts/bin/install-push-check.mjs",
     "prestop": "./scripts/bin/stop.sh",
     "stop": "nx run-many --target=stop --parallel --all",
     "image/local": "./scripts/bin/build-local-images.sh",

@@ -26,6 +26,18 @@ edit it.
   `twg confluence content get|create|update`); see the `twg-confluence` skill. Never use an
   Atlassian MCP server for this.
 
+# This repository is public
+
+Files, commit messages, branch and tag names and pull request text are read by anyone. Never put in the street, home address, names of the area or shops near it, a phone number, a personal email or the home's internet address. Home network addresses that the files already hold may stay. A new machine's address goes in 1Password, never here; made-up addresses in tests and examples use the documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`).
+
+[`scripts/bin/push-check.py`](scripts/bin/push-check.py) refuses a push that holds a private word; its `--help` says what it reads and what may stay.
+
+- `yarn install` installs it as the clone's pre-push hook. In a clone without it, run `node scripts/bin/install-push-check.mjs`.
+- It reads the docs check's private word list, so `twg` must be signed in. When the list cannot be read, the push is refused.
+- Push with `git push` from a shell, which runs the hook. Never pass `--no-verify`.
+- Before you open or edit a pull request, check its title, body and squash message: `scripts/bin/push-check.py --pr-title "<title>" --pr-body-file <file>`.
+- For a false positive, add an `allow: <text>` line to the private word list.
+
 # Issues
 
 Found in Jira `HO` project.
