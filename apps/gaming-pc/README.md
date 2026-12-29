@@ -1214,7 +1214,8 @@ A deploy runs the scripts from the checkout you start it from, so a merged fix i
    A task that already has the right settings is left alone. One that differs is replaced and
    never removed first, so a registration that fails leaves the earlier task in place. Windows
    can also give no error and still not register a task. So the script reads each one back, and
-   stops here when the task is missing or still runs something else.
+   stops here when the task is missing or one of its settings is not right, such as a midnight
+   task that is disabled.
 2. It saves the earlier scripts, then makes `developer\tools` hold exactly the scripts of the
    checkout. Each script is renamed into place, so a task that starts meanwhile never reads
    half of one. It keeps `dxl` and `gsync.exe`, which are not from `src/`, and deletes the

@@ -392,7 +392,7 @@ try {
             if ("$($case.Runs.ExitCode)" -ne $(if ($stops) { '1 0' } else { '0' })) { "exit $($case.Runs.ExitCode)" }
             if ($stops) {
                 if ($first.Output -match 'Checking for updates|Starting NVIDIA|Checking for DXL') { 'it goes on' }
-                if ($first.Output -notmatch "(?m)^\d\d:\d\d:\d\d: .*$(if ($case.FailAt) { 'failed on purpose' } elseif ($case.Also) { 'Windows gave no error, but Start-DXL still runs something else' } else { 'takes no lock' })") { 'it does not log why it stops' }
+                if ($first.Output -notmatch "(?m)^\d\d:\d\d:\d\d: .*$(if ($case.FailAt) { 'failed on purpose' } elseif ($case.Also) { 'Windows gave no error, but Start-DXL is not set as it should be' } else { 'takes no lock' })") { 'it does not log why it stops' }
                 if ($case.SignIn -notmatch 'start-dxl.ps1 of the latest-release runs|starts .* DXL 1\.0') { 'a sign-in after it starts nothing' }
             }
             if ($last.Output.Contains('the earlier start: begun')) { 'both run' }
@@ -469,9 +469,19 @@ try {
         # An earlier deploy has registered the tasks that come before this one.
         Invoke-Job $pc 'deploy' "Register-ScheduledTask $name" | Out-Null
         $deploy = Invoke-Job $pc 'deploy' -Also 'tasks stay as they are'
-        $says = "FAILED step=register the tasks Windows gave no error, but $(if ($rebuilt) { "there is no task $name," } else { "$name still runs something else," })"
+        $says = "FAILED step=register the tasks Windows gave no error, but $(if ($rebuilt) { "there is no task $name," } else { "$name is not set as it should be," })"
         Assert-Equal '1 True False' "$($deploy.ExitCode) $($deploy.Output.Contains($says)) $($deploy.Output.Contains('Starting NVIDIA driver update'))" "it names $($name -replace '(Deploy)-.*', '$1') and stops before the driver and DXL $(if ($rebuilt) { 'on a rebuilt PC, which then has no such task' } else { 'when that task is as it was' })"
     }
+    # Only a setting of this one is wrong, so its action does not show it.
+    $pc = New-Pc 'unregistered-setting'
+    Invoke-Job $pc 'deploy' | Out-Null
+    $file = Join-Path $pc 'tasks.json'
+    $own = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+    $own['Update-Gaming-PC'].Settings.Enabled = $false
+    $own | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file
+    $deploy = Invoke-Job $pc 'deploy' -Also 'tasks stay as they are'
+    $says = 'FAILED step=register the tasks Windows gave no error, but Update-Gaming-PC is not set as it should be,'
+    Assert-Equal '1 True False' "$($deploy.ExitCode) $($deploy.Output.Contains($says)) $($deploy.Output.Contains('Starting NVIDIA driver update'))" 'it stops in the same way when the midnight task stays disabled'
 
     # The next deploy has replaced its own copy of src/ by then. The night installs a release from before the lock.
     Write-Host '== a start of DXL that begins only while the next update runs'

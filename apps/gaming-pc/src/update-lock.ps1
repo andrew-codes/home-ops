@@ -28,15 +28,33 @@ function Get-TaskIfRegistered([string]$Name) {
     Get-ScheduledTask -TaskName "$Name*" -ErrorAction Stop | Where-Object { $_.TaskName -eq $Name -and $_.TaskPath -eq '\' }
 }
 
-# Registers the task, and throws unless Windows then has it with these actions. The caller goes on to delete the script that
-# the task had before, and to the driver and DXL. When Windows gives no error but has no such task, or still the one from
-# before, the PC would be left without its midnight update or its start of DXL, or with one that takes no lock.
+# Everything install.ps1 sets in a task, as text. Two things differ between a new task and the same one read back:
+# Windows leaves out this computer's name of a local user, and a trigger starts on the day it was made, which counts
+# only while that day is still to come. The trigger's time is in UTC, so midnight is another time after the clocks
+# change, and the task is then registered again.
+function Get-TaskContract($Task) {
+    $user = { "$($_.UserId)" -replace "^$([regex]::Escape($env:COMPUTERNAME))\\" }
+    @(
+        $Task.Actions | ForEach-Object { $_.Execute, $_.Arguments, $_.WorkingDirectory }
+        $Task.Triggers | Where-Object { $_ } | ForEach-Object {
+            $_.Enabled, $_.DaysInterval, $_.EndBoundary, (& $user)
+            if ($_.StartBoundary) { ([datetime]$_.StartBoundary -le (Get-Date)), ("$($_.StartBoundary)" -replace '^.*T') }
+        }
+        $Task.Settings | ForEach-Object { $_.Enabled, $_.WakeToRun, $_.DisallowStartIfOnBatteries, $_.StopIfGoingOnBatteries, $_.StartWhenAvailable, $_.RunOnlyIfNetworkAvailable, $_.MultipleInstances }
+        $Task.Principal | ForEach-Object { (& $user), $_.LogonType, $_.RunLevel }
+    ) -join "`n"
+}
+
+# Registers the task, and throws unless Windows then has it with the same contract. The caller goes on to delete the script
+# that the task had before, and to the driver and DXL. When Windows gives no error but has no such task, or still the one
+# from before, the PC would be left without its midnight update or its start of DXL, or with one that takes no lock.
 function Register-Task([string]$Name, $Task) {
     # -Force replaces an existing task without removing it first, so a registration that fails leaves the earlier task.
     Register-ScheduledTask -TaskName $Name -InputObject $Task -Force -ErrorAction Stop | Out-Null
     $registered = Get-TaskIfRegistered $Name
-    $asked, $has = $Task, $registered | ForEach-Object { ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join "`n" }
-    if ($has -ne $asked) { throw "Windows gave no error, but $(if ($registered) { "$Name still runs something else" } else { "there is no task $Name" }), so the driver and DXL were left alone. Run the deploy again." }
+    if (-not $registered -or (Get-TaskContract $registered) -ne (Get-TaskContract $Task)) {
+        throw "Windows gave no error, but $(if ($registered) { "$Name is not set as it should be" } else { "there is no task $Name" }), so the driver and DXL were left alone. Run the deploy again."
+    }
 }
 
 # What these two tasks run in an earlier version. Those scripts take no lock, and nothing of this version runs them.
