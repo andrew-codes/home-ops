@@ -519,35 +519,37 @@ const trial = async (
 const fieldValue = (field: any): string =>
   JSON.stringify([field.label, field.value])
 
-/**
- * What op wrote when the item did not save, which alone says why. It can quote
- * the item, so every value of it goes, and every other run long enough to be
- * part of a key.
- */
-const saidWithout = (stderr: string, values: unknown[]): string =>
-  values
-    .map((value) => String(value ?? ""))
-    .filter((value) => value.length >= 4)
-    .reduce((text, value) => text.split(value).join("[hidden]"), stderr)
-    .replace(/[A-Za-z0-9+/=_-]{20,}/g, "[hidden]")
-    .trim()
+// What op says can quote the item it was sent, escaped or cut where no search for
+// its values finds them, so only which of these it says is repeated.
+const opReasons: [RegExp, string][] = [
+  [
+    /authorization (prompt|timeout)|prompt dismissed/i,
+    "its approval prompt was dismissed or timed out",
+  ],
+  [/not signed in|no accounts? (configured|found)/i, "it is not signed in"],
+  [/permission|forbidden|not allowed/i, "the edit is not permitted"],
+  [/doesn't work with Connect/i, "it is set to use 1Password Connect"],
+  [/isn't an? (item|vault)/i, "it found no such item or vault"],
+  [/conflict/i, "the item changed at the same time"],
+  [/dial tcp|no such host|network/i, "it could not reach 1Password"],
+]
+
+const opReason = (stderr: string): string => {
+  if (!stderr.trim()) return ""
+  const known = opReasons.find(([pattern]) => pattern.test(stderr))
+  return known
+    ? ` op's reason: ${known[1]}.`
+    : " op gave another reason, which is not shown because it can quote the item."
+}
+
+type Field = [label: string, value: string, type: string]
 
 /**
- * Writes a key that passed the trial into the truenas item. The item goes to
- * `op` and back on standard input and output, so no value is in an argument or a
- * file. From the edit on, 1Password may hold the key: an edit can be committed
- * after op gave up on it, so neither its failure nor an old value read back shows
- * that it never will be. Only the item read back as written confirms it, and
- * anything else is reported as Kept, to be held until reconciled: a key deleted
- * on one read could still arrive in 1Password.
+ * Sets fields of the truenas item and reads it back. The item goes to `op` and
+ * back on standard input and output, so no value is in an argument or a file.
+ * `confirmed` only when the item reads back as written.
  */
-const save = (
-  ports: Ports,
-  vault: string,
-  key: Key,
-  // Known for a key this run made, not for one 1Password already held.
-  keyName?: string,
-): void => {
+const writeItem = (ports: Ports, vault: string, fields: Field[]) => {
   const read = () =>
     parsed(
       "1Password",
@@ -562,46 +564,71 @@ const save = (
       ]),
     )
   const item = read()
-  // The values the edit replaces as well as the ones it writes.
-  const held: unknown[] = item.fields.map((f: any) => f.value)
-  const set = (label: string, value: string, type: string) => {
-    const fields = item.fields.filter((f: any) => f.label === label)
-    if (fields.length > 1) {
+  for (const [label, value, type] of fields) {
+    const found = item.fields.filter((f: any) => f.label === label)
+    if (found.length > 1) {
       throw new Error(`The truenas item has more than one field ${label}`)
     }
-    if (fields.length === 1) fields[0].value = value
+    if (found.length === 1) found[0].value = value
     else item.fields.push({ id: label, label, type, value })
   }
-  set("b2-key-id", key.id, "STRING")
-  set("b2-key", key.key, "CONCEALED")
-  set("b2-key-trial-id", key.id, "STRING")
 
   // Through cat, because op reads the item from a pipe only, and the standard
-  // input Node gives a child is a socket, which op ignores without a word. Its
-  // status decides nothing: the read back does.
+  // input Node gives a child is a socket, which op ignores without a word.
   const edit = ports.run(
     "sh",
     ["-c", 'cat | op item edit truenas --vault "$1"', "sh", vault],
     { input: JSON.stringify(item) },
   )
-  const unconfirmed = () => {
-    const said = saidWithout(edit.stderr, [
-      ...held,
-      ...item.fields.map((f: any) => f.value),
-    ])
-    return new Kept(
-      `1Password did not confirm the write of the key ${ending(key.id)}, ${keyName ? `named ${keyName}, ` : ""}and may still make it. Keep that key on Backblaze, even while the truenas item does not name it, and do not run this again until the write has been reconciled: report this message. The item's history has the earlier values.${said && ` op said: ${said}`}`,
+  let confirmed = false
+  try {
+    const saved = new Set(read().fields.map(fieldValue))
+    confirmed = item.fields.every((f: any) => saved.has(fieldValue(f)))
+  } catch {
+    // Unread is unconfirmed.
+  }
+  return { confirmed, status: edit.status, reason: opReason(edit.stderr) }
+}
+
+/**
+ * Shows, before there is a key to lose, that the item takes a write as this run
+ * makes it. It writes the new key's name, a value the item does not hold yet: an
+ * item sent back unchanged reads back the same when op writes nothing.
+ */
+const proveWrite = (ports: Ports, vault: string, keyName: string): void => {
+  const test = writeItem(ports, vault, [["b2-key-new-name", keyName, "STRING"]])
+  if (test.status !== 0 || !test.confirmed) {
+    throw new Error(
+      `No key was created and the NAS is unchanged: 1Password did not confirm a test write to the truenas item (op exited ${test.status}), and may still make it. Do not run this again until this has been reconciled: report this message.${test.reason}`,
     )
   }
-  let saved: Set<string>
-  try {
-    saved = new Set(read().fields.map(fieldValue))
-  } catch {
-    throw unconfirmed()
-  }
-  if (item.fields.some((f: any) => !saved.has(fieldValue(f)))) {
-    throw unconfirmed()
-  }
+}
+
+/**
+ * Writes a key that passed the trial into the truenas item. From the edit on,
+ * 1Password may hold the key: an edit can be committed after op gave up on it, so
+ * neither its failure nor an old value read back shows that it never will be.
+ * Only the item read back as written confirms it, whatever op's status, and
+ * anything else is reported as Kept, to be held until reconciled: a key deleted
+ * on one read could still arrive in 1Password.
+ */
+const save = (
+  ports: Ports,
+  vault: string,
+  key: Key,
+  // Known for a key this run made, not for one 1Password already held.
+  keyName?: string,
+): void => {
+  const unconfirmed = (reason: string) =>
+    new Kept(
+      `1Password did not confirm the write of the key ${ending(key.id)}, ${keyName ? `named ${keyName}, ` : ""}and may still make it. Keep that key on Backblaze, even while the truenas item does not name it, and do not run this again until the write has been reconciled: report this message. The item's history has the earlier values.${reason}`,
+    )
+  const written = writeItem(ports, vault, [
+    ["b2-key-id", key.id, "STRING"],
+    ["b2-key", key.key, "CONCEALED"],
+    ["b2-key-trial-id", key.id, "STRING"],
+  ])
+  if (!written.confirmed) throw unconfirmed(written.reason)
 }
 
 /** After a request to create a key that got no usable answer. */
@@ -646,6 +673,7 @@ const createKey = async (
   })
   if (buckets.length !== 1) throw new Error(`No bucket ${bucket}`)
   const keyName = `${keyNamePrefix}-${randomBytes(4).toString("hex")}`
+  proveWrite(ports, vault, keyName)
   let key: Key
   // Before the request: a run interrupted while it is in flight has already said
   // which name to look for.

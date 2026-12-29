@@ -151,6 +151,8 @@ const world = () => ({
   signingRefused: false,
   editFails: false,
   editSays: "",
+  // What op does with the test write that goes before any key.
+  testWrite: undefined as "refused" | "ignored" | "failed-after" | undefined,
   deletesAnyway: false,
   syncHardDeletes: false,
   keepsOldTimes: false,
@@ -433,16 +435,30 @@ const fakeRun =
       return ok(JSON.stringify(w.item))
     }
     if (line.includes("op item edit truenas")) {
-      if (w.editFails) return { ...fail(), stderr: w.editSays }
-      const written = editItem(command, args, options!.input!)
+      // The test write comes while the item does not yet name a new key.
+      const saving = isSave(options!.input!)
+      if (!saving && w.testWrite === "refused") {
+        return { ...fail(), stderr: w.editSays }
+      }
+      if (!saving && w.testWrite === "ignored") return ok()
+      if (saving && w.editFails) return { ...fail(), stderr: w.editSays }
+      // Without a shell, as in the order matrix, the write stays in memory: the
+      // tests with one show that it reaches op.
+      const written = shell
+        ? editItem(command, args, options!.input!)
+        : options!.input!
       if (written) w.item = JSON.parse(written)
-      return ok()
+      return !saving && w.testWrite === "failed-after" ? fail() : ok()
     }
     throw new Error(`unexpected command ${line}`)
   }
 
 const isEdit = (args: string[]): boolean =>
   args.some((arg) => arg.includes("op item edit"))
+
+// The write of a key, as against the test write before it.
+const isSave = (input: string): boolean =>
+  Object.values(secrets).some((secret) => input.includes(secret))
 
 const applied: Record<string, string | undefined>[] = []
 const command = (w: World, over: Partial<Ports> = {}) =>
@@ -542,6 +558,7 @@ test("moves the NAS to a bucket key that syncs and cannot delete", async () => {
     ["b2-key-id", newId],
     ["b2-key", secrets[newId]],
     ["csi-api-key", "csi-1"],
+    ["b2-key-new-name", w.keys.get(newId)!.name],
     ["b2-key-trial-id", newId],
   ])
   expect(applied).toEqual([
@@ -646,18 +663,50 @@ test("when 1Password does not take the key, the key stays and is named", async (
   expectNoSecretShown(w, failure)
 })
 
-test("what op says about a refused write is shown without any of the item", async () => {
+// Source: the first mate's ask, after a run made a key that 1Password never
+// got: a write that is refused, or that op leaves out, must cost no key.
+test.each([
+  ["refuses the test write", "refused", "(op exited 1)"],
+  ["writes nothing and reports success", "ignored", "(op exited 0)"],
+  ["writes and reports a failure", "failed-after", "(op exited 1)"],
+] as const)("when op %s, no key is created", async (_, testWrite, status) => {
+  const w = Object.assign(world(), {
+    testWrite,
+    editSays: "[ERROR] You do not have permission\n",
+  })
+  const asked: string[] = []
+  const backblaze = fakeFetch(w)
+  const failure = await failureOf(w, {
+    fetch: async (input, init) => {
+      asked.push(String(input))
+      return backblaze(input, init)
+    },
+  })
+
+  expect(failure).toContain("No key was created and the NAS is unchanged")
+  expect(failure).toContain(status)
+  if (testWrite === "refused") {
+    expect(failure).toContain("op's reason: the edit is not permitted.")
+  }
+  expect(asked.filter((url) => url.endsWith("b2_create_key"))).toEqual([])
+  expectUnchanged(w)
+  expectNoSecretShown(w, failure)
+})
+
+// Source: the ask never to print a key. op's words can hold one escaped or in
+// part, so none of them is repeated.
+test("what op says about a refused write is never repeated", async () => {
+  const fragment = secrets[newId].slice(0, 12)
   const w = Object.assign(world(), {
     editFails: true,
-    editSays: `[ERROR] item edit refused near "K000refused" and ${secrets[newId]}\n`,
+    editSays: `[ERROR] invalid JSON near "${fragment}\\u0022 K000refused"\n`,
   })
   const failure = await failureOf(w)
 
-  expect(failure).toContain(
-    'op said: [ERROR] item edit refused near "[hidden]" and [hidden]',
-  )
-  expectNoSecretShown(w, failure)
+  expect(failure).toContain("op gave another reason, which is not shown")
+  expect(failure).not.toContain(fragment)
   expect(failure).not.toContain("K000refused")
+  expectNoSecretShown(w, failure)
 })
 
 test("an item read back without its fields deletes no key", async () => {
@@ -667,7 +716,7 @@ test("an item read back without its fields deletes no key", async () => {
   const failure = await failureOf(w, {
     run: (name, args, options) => {
       const result = commands(name, args, options)
-      if (isEdit(args)) edited = true
+      if (isEdit(args) && isSave(options!.input!)) edited = true
       else if (name === "op" && edited) return { ...result, stdout: "{}" }
       return result
     },
@@ -719,7 +768,9 @@ test("a late write that lands after a second run leaves both keys working", asyn
   let land: () => unknown = () => {}
   const failure = await failureOf(w, {
     run: (name, args, options) => {
-      if (!isEdit(args)) return commands(name, args, options)
+      if (!isEdit(args) || !isSave(options!.input!)) {
+        return commands(name, args, options)
+      }
       land = () => commands(name, args, options)
       return { status: 1, stdout: "", stderr: "" }
     },
@@ -1097,7 +1148,8 @@ test("no failure of one or two steps leaves a stray key, or an unproven one on t
   const clean = await check([])
   expect(clean.problems).toEqual([])
   expect(clean.steps).toBeGreaterThan(20)
-  expect(clean.canBeLate).toHaveLength(2)
+  // The test write, the request for a key and the save.
+  expect(clean.canBeLate).toHaveLength(3)
   const kinds = (at: number, canBeLate: number[]): Fault[] =>
     (["refused", "lost", "late"] as const)
       .filter((kind) => kind !== "late" || canBeLate.includes(at))
