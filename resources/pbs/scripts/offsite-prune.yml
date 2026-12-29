@@ -23,8 +23,20 @@
     # the job picked from it.
     pbs_prune_text: "{{ pbs_prune_file.content | b64decode }}"
     pbs_prune_keys:
-      [comment, disable, keep-last, keep-hourly, keep-daily, keep-weekly, keep-monthly, keep-yearly,
-       max-depth, ns, schedule, store]
+      [
+        comment,
+        disable,
+        keep-last,
+        keep-hourly,
+        keep-daily,
+        keep-weekly,
+        keep-monthly,
+        keep-yearly,
+        max-depth,
+        ns,
+        schedule,
+        store,
+      ]
     # The spellings PBS reads as false. It leaves such a "disable" out when it writes the file, so here
     # it is absent too, or the job read after an update would differ from the one wanted.
     pbs_false_spellings: ["0", "off", "no", "false"]
