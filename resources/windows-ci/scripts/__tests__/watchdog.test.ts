@@ -7,50 +7,98 @@ import { createJudge, withWatchdog } from "../watchdog"
 
 jest.mock("@ha/logger", () => ({ logger: { info: jest.fn() } }))
 
-type Sample = { text: "ok" | "down" | "?"; after: number }
+type Event = { text: "ok" | "down" | "?" | "tick"; after: number }
+type Timed = Event & { at: number }
 
-// Rule: the watch cancels at the first answer that comes 60 s or more after the one before, or 4
-// minutes or more after the first of the down answers that no ok has ended, whatever it says, or that
-// is neither ok nor down; else never.
-const expectedStop = (samples: Sample[]): number => {
-  let at = 0
-  let downSince: number | undefined
-  for (const [index, sample] of samples.entries()) {
-    at += sample.after
-    if (sample.after >= 60_000) return index
-    if (downSince !== undefined && at - downSince >= 240_000) return index
-    if (sample.text === "?") return index
-    downSince = sample.text === "ok" ? undefined : (downSince ?? at)
-  }
-  return -1
+// Rule, over the times alone: the watch cancels at the first moment that is 60 s or more after the
+// last answer, or 4 minutes or more after a down answer that no ok has followed, even when an answer
+// comes at that very moment, or at an answer that is neither ok nor down; else never. A tick is a
+// moment with no answer.
+const cancelsAt = (events: Timed[], index: number): boolean => {
+  const now = events[index]
+  const before = events.slice(0, index)
+  const lastAnswer = before.filter((event) => event.text !== "tick").at(-1)
+  const lastOk = before.map((event) => event.text).lastIndexOf("ok")
+  return (
+    now.at - (lastAnswer?.at ?? 0) >= 60_000 ||
+    before
+      .slice(lastOk + 1)
+      .some((event) => event.text === "down" && now.at - event.at >= 240_000) ||
+    now.text === "?"
+  )
+}
+
+/** The judge's answer to each event, at its time. */
+const judged = (events: Timed[]) => {
+  const judge = createJudge(0)
+  return events.map(({ text, at }) =>
+    text === "tick" ? judge.check(at) : judge.line(text, at),
+  )
 }
 
 it("cancels exactly when the VM stayed down for 4 minutes or the node stopped answering", () => {
-  const kinds: Sample[] = [
+  const kinds: Event[] = [
     { text: "ok", after: 50_000 },
     // Five of these are 4 minutes to the millisecond.
     { text: "down", after: 48_000 },
     { text: "down", after: 59_999 },
     { text: "ok", after: 60_000 },
     { text: "?", after: 50_000 },
+    { text: "tick", after: 30_000 },
   ]
   const wrong: string[] = []
-  // Every order of up to 8 of these answers.
-  const walk = (samples: Sample[]) => {
-    const judge = createJudge(0)
-    let at = 0
-    const stopped = samples.findIndex((sample) => {
-      at += sample.after
-      return judge.line(sample.text, at) !== undefined
-    })
-    if (stopped !== expectedStop(samples)) wrong.push(JSON.stringify(samples))
-    if (samples.length < 8 && stopped === -1) {
-      kinds.forEach((kind) => walk([...samples, kind]))
+  // Every order of up to 8 of these.
+  const walk = (events: Timed[]) => {
+    const expected = events.findIndex((_, index) => cancelsAt(events, index))
+    const stopped = judged(events).findIndex((reason) => reason !== undefined)
+    if (stopped !== expected) wrong.push(JSON.stringify(events))
+    if (events.length < 8 && expected === -1) {
+      const at = events.at(-1)?.at ?? 0
+      kinds.forEach((kind) =>
+        walk([...events, { ...kind, at: at + kind.after }]),
+      )
     }
   }
   walk([])
 
   expect(wrong.slice(0, 3)).toEqual([])
+})
+
+const down = "the VM or its guest agent stayed down for 4 minutes"
+/** A VM down from 10 s, answered every 50 s until 210 s. */
+const outage: Timed[] = [10, 60, 110, 160, 210].map((seconds) => ({
+  text: "down",
+  after: 0,
+  at: seconds * 1000,
+}))
+const then = (...rest: [Event["text"], number][]): Timed[] => [
+  ...outage,
+  ...rest.map(([text, at]) => ({ text, after: 0, at })),
+]
+
+it.each([
+  ["at 4 minutes, with no answer yet", then(["tick", 250_000]), [5, down]],
+  ["at an ok that comes at 4 minutes", then(["ok", 250_000]), [5, down]],
+  [
+    "not after an ok in time, until another 4 minutes of down",
+    then(
+      ["ok", 249_999],
+      ["tick", 250_000],
+      ["down", 290_000],
+      ["down", 340_000],
+      ["down", 390_000],
+      ["down", 440_000],
+      ["down", 490_000],
+      ["tick", 529_999],
+      ["tick", 530_000],
+    ),
+    [13, down],
+  ],
+])("cancels %s", (_name, events, [index, reason]) => {
+  const reasons = judged(events)
+  const stopped = reasons.findIndex((given) => given !== undefined)
+
+  expect([stopped, reasons[stopped]]).toEqual([index, reason])
 })
 
 it("cancels when nothing has come for 60 s, also before the first answer", () => {

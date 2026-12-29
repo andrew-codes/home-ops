@@ -197,9 +197,10 @@ needs the Windows 11 and virtio-win ISOs on `nas-iso`, as
 
 ## Run from a phone
 
-The same steps, except `provision`, run as jobs on firstmate:
-[Windows CI jobs](../../scripts/bin/home-ops-jobs.md#windows-ci) gives their order, their commands and
-when to stop.
+Steps 1 to 4 of the [run order](#run-order) stay in the operator's Terminal, `pve:deploy` and `provision`
+among them. The steps after them run as jobs on firstmate:
+[Windows CI jobs](../../scripts/bin/home-ops-jobs.md#windows-ci) gives their order, their commands, what else
+to do first and when to stop.
 
 ## Targets
 

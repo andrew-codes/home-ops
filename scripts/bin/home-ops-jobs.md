@@ -367,8 +367,10 @@ stated that the account was created read-only; write access was not tested.
 ## Windows CI
 
 These jobs take [`resources/windows-ci`](../../resources/windows-ci/README.md) from a provisioned VM to a
-proven one. `provision` changes things through `pve-next`, so it stays in Andrew's Terminal. So do two steps
-after it:
+proven one. No job does what comes before them. In Andrew's Terminal, first do steps 1 to 3 of the
+[run order](../../resources/windows-ci/README.md#run-order): the CI network, then `pve:deploy` and its
+read-back that the nightly backup leaves VM `30400` out, then the product key. `provision` changes things
+through `pve-next`, so it stays there too, as do two steps after it:
 
 1. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`.
 2. [`set-up-firstmate-keys`](#firstmates-own-keys), so that `windows-ci-firstmate-ssh` holds the VM's key.
@@ -395,7 +397,10 @@ The session that runs the jobs reads the address from step 4's output and passes
 
 Send no job to the runner until `probe` and `verify` pass. Anything short of the row above stops the run, a job
 that ended before it printed a `FAIL` too: do not run the job again, report it. That goes for a port 22 block on
-the VM too. A probe that failed, reached a target or proved nothing leaves the service held: fix the cause first.
+the VM too. A probe that reached a target leaves the service held until a probe passes. After any other failed or
+unproven probe the service is held only if it was before, as at the first bring-up: on a released service that
+probe ends its own hold and jobs go on. Read which with `filter-check`, never from the failed receipt, and fix the
+cause before the next probe.
 
 A job that changes something and was stopped, cancelled or timed out may have gone further on the node or the
 VM than its receipt says. Read the state back before anything else runs: `filter-check` says whether the service

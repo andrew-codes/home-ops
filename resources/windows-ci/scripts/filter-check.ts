@@ -5,10 +5,10 @@ import path from "path"
 import { resetDir } from "./paths"
 import { routerMacOption } from "./router-mac"
 import { loadNode } from "./settings"
-import { vmId } from "./vm"
+import { filterSettings, vmId } from "./vm"
 
 /**
- * Checks on the node that its filter is loaded for the VM and for `--routerMac`, whether or not the
+ * Checks on the node that the reviewed filter is loaded for the VM and for `--routerMac`, whether or not the
  * reset service is held. Run it before the probe starts Windows. `--requireHold=true` also fails it
  * unless the service is held. Read-only.
  */
@@ -23,6 +23,7 @@ const run = async (
     pve_node: nodeName,
     vm_id: vmId,
     router_mac: routerMac,
+    ...filterSettings,
     require_hold: String(options?.requireHold) === "true",
   })
 }

@@ -45,6 +45,18 @@ elif words[:2] == ["item", "get"]:
 ''' % (sys.executable, NODE_ADDRESS)
 
 
+# Runs the script as python would, and logs every command it starts, the probe's too.
+RECORD = """import json, runpy, sys
+log, sys.argv = sys.argv[1], sys.argv[2:]
+def record(event, args):
+    if event == "subprocess.Popen":
+        with open(log, "a") as file:
+            file.write(json.dumps([str(word) for word in args[1]]) + "\\n")
+sys.addaudithook(record)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
 class SaveTest(unittest.TestCase):
     def setUp(self):
         leftovers.begin()
@@ -61,15 +73,20 @@ class SaveTest(unittest.TestCase):
         path.write_text(json.dumps(inventory, indent=2))
         env = dict(os.environ, PATH="%s:%s" % (self.root, os.environ["PATH"]), OP_STAND_IN=str(self.root),
                    OP_SERVICE_ACCOUNT_TOKEN="ops_stand-in")
-        done = subprocess.run([sys.executable, "-I", str(SCRIPT), str(path)], env=env, capture_output=True, text=True,
-                              timeout=60)
+        done = subprocess.run([sys.executable, "-I", "-c", RECORD, str(self.root / "commands"), str(SCRIPT), str(path)],
+                              env=env, capture_output=True, text=True, timeout=60)
         calls = (self.root / "calls").read_text().splitlines() if (self.root / "calls").exists() else []
         return done, [json.loads(line) for line in calls]
 
+    def commands(self):
+        return [json.loads(line) for line in (self.root / "commands").read_text().splitlines()]
+
     def assert_private(self, done, calls):
+        # The probe's own command among them.
+        self.assertTrue([words for words in self.commands() if "guest-targets" in words])
         for address in ("192.0.2.77", "9.9.9.9", NODE_ADDRESS, CI_ADDRESS):
             self.assertNotIn(address, done.stdout + done.stderr)
-            self.assertNotIn(address, json.dumps([call["words"] for call in calls]))
+            self.assertNotIn(address, json.dumps(self.commands()))
         # Andrew's own session is used, never the service token of a job.
         self.assertLessEqual({call["token"] for call in calls}, {None})
 

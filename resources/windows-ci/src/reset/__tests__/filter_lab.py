@@ -362,15 +362,23 @@ def main() -> int:
             print(f"{bridge}, without [{rule}]: {'; '.join(changed) or 'NOTHING CHANGED'}")
             if not changed:
                 failures.append(f"{bridge}: no probe sees that [{rule}] is gone")
-        # filter-check.yml holds the node's table to what its definition loads in an empty namespace.
+        # filter-check.yml holds the node's table to what the reviewed definition, given on stdin,
+        # loads in an empty namespace.
         build(vlan_aware)
         load(None)
-        listed = [subprocess.run(command, check=True, capture_output=True, text=True).stdout for command in (
-            ["ip", "netns", "exec", "node", "nft", "list", "table", "bridge", "windows_ci"],
-            ["unshare", "--net", "sh", "-c", 'nft -f "$1" && nft list table bridge windows_ci', "sh", "/tmp/filter.conf"],
-        )]
-        if listed[0] != listed[1]:
+        reviewed = pathlib.Path("/tmp/filter.conf").read_text()
+
+        def loaded_alone(definition: str) -> str:
+            return subprocess.run(
+                ["unshare", "--net", "sh", "-c", "nft -f - && nft list table bridge windows_ci"],
+                input=definition, check=True, capture_output=True, text=True).stdout
+
+        live = subprocess.run(["ip", "netns", "exec", "node", "nft", "list", "table", "bridge", "windows_ci"],
+                              check=True, capture_output=True, text=True).stdout
+        if loaded_alone(reviewed) != live:
             failures.append(f"{bridge}: the definition lists differently in a namespace of its own")
+        if loaded_alone(reviewed.replace("192.168.50.0/24", "192.168.60.0/24")) == live:
+            failures.append(f"{bridge}: a definition with another CI network lists the same")
     for failure in failures:
         print(f"FAILED {failure}")
     print(f"{len(probes(True))} probes, {len(RULES) + 1} rules removed one at a time, {sys.argv[1]} bridge: "

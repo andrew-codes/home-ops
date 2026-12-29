@@ -664,10 +664,10 @@ describe("probe", () => {
     expect(start?.[2]).toMatchObject({ from_clean: true, wait_for_ssh: false })
     expectLimited("reset/probe.yml")
     // HOO-795: the list must "include the CI and node targets", at every step that reads it.
-    for (const [, args] of jest.mocked(spawnSync).mock.calls) {
-      expect((args as string[]).join(" ")).toContain(
-        "--require 192.168.50.10:22 --require 192.0.2.12:22",
-      )
+    // Through the environment: the node's address stays out of every command line.
+    for (const [, args, options] of jest.mocked(spawnSync).mock.calls) {
+      expect((args as string[]).join(" ")).not.toContain("192.0.2.12")
+      expect(options?.env?.PROBE_REQUIRE).toBe("192.168.50.10:22 192.0.2.12:22")
     }
   })
 

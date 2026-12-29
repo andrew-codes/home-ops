@@ -40,8 +40,8 @@ const run = async (
   ensureCollection("ansible.windows")
   // The list is the user's own, so each call holds it to the two paths a job must never have.
   const required = [ciMachine.address, (await lookup(nodeHost, 4)).address]
-    .map((address) => ["--require", `${address}:22`])
-    .flat()
+    .map((address) => `${address}:22`)
+    .join(" ")
 
   // Only this run reads it, and it goes when the run ends: the guest's targets are addresses.
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "windows-ci-probe-"))
@@ -49,8 +49,8 @@ const run = async (
   const probe = (mode: string, args: string[], expected = [0]) => {
     const done = spawnSync(
       "python3",
-      [probeScript, mode, "--inventory", inventory, ...required, ...args],
-      { encoding: "utf8" },
+      [probeScript, mode, "--inventory", inventory, ...args],
+      { encoding: "utf8", env: { ...process.env, PROBE_REQUIRE: required } },
     )
     // `guest-targets` answers with addresses, which stay out of the log.
     if (mode !== "guest-targets") {

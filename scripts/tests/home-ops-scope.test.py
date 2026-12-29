@@ -234,9 +234,11 @@ class ScopeTest(unittest.TestCase):
                 self.assertEqual(wrong[:5], [])
 
     # HOO-1197: "no changing job starts if its time limit passes the 11:00 PM Infinitary update". Rule: a job may start
-    # exactly when no second from its start to the end of its unit is in the hour the update begins. No unit lasts an
-    # hour, so its first and its last second tell. Checked at every minute of a year, and at every second of the two
-    # hours around the update on an ordinary day of either season and on the two days the clocks change.
+    # exactly when no second from its start to the end of its unit is in the hour the update begins. No unit lasts 23
+    # hours, so it meets that hour when its first or last second is in it, or when it crossed midnight and ended at an
+    # earlier hour than it began. Checked for the shortest and longest runs at every minute of a year, and for every
+    # limit at every second of the five hours around the update on an ordinary day of either season and on the two days
+    # the clocks change.
     def test_requested_a_job_that_may_run_into_the_update_is_in_its_way(self):
         timer = (ROOT / "resources/firstmate-vm/src/deployment/files/infinitary-update.timer").read_text()
         [(hour, zone)] = re.findall(r"^OnCalendar=\*-\*-\* (\d\d):00:00 (\S+)$", timer, re.MULTILINE)

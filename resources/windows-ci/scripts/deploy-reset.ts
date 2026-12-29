@@ -9,8 +9,7 @@ import { resetDir } from "./paths"
 import { routerMacOption } from "./router-mac"
 import { loadNode } from "./settings"
 import {
-  ciNetwork,
-  network,
+  filterSettings,
   repository,
   runnerLabel,
   snapshotPrefix,
@@ -53,10 +52,7 @@ const run = async (
       pve_node: nodeName,
       vm_id: vmId,
       snapshot_prefix: snapshotPrefix,
-      vm_address: network.address,
-      ci_network: ciNetwork,
-      gateway: network.gateway,
-      vlan_tag: network.vlanTag,
+      ...filterSettings,
       router_mac: routerMac,
       repository,
       runner_label: runnerLabel,

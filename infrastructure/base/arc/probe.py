@@ -11,6 +11,7 @@ import errno
 import hashlib
 import ipaddress
 import json
+import os
 import socket
 import sys
 import time
@@ -81,6 +82,11 @@ def inventory(path, test_private_public=False):
     # Bind every observation to the complete inventory without printing its addresses.
     fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return targets, (str(public_ip), public_port), fingerprint
+
+
+# address:port, one for each target the list must hold, spaces between. An argument would show the
+# node's address to any program that lists processes.
+REQUIRED = "PROBE_REQUIRE"
 
 
 def require_targets(targets, required):
@@ -156,8 +162,6 @@ def main():
     parser.add_argument("--observed")
     parser.add_argument("--local-subnet")
     parser.add_argument("--inventory", required=True)
-    # address:port, once for each target the list must hold.
-    parser.add_argument("--require", action="append", default=[])
     parser.add_argument("--before")
     parser.add_argument("--host-result")
     parser.add_argument("--pod-result")
@@ -171,7 +175,7 @@ def main():
         if not 0 < args.timeout <= 30:
             raise ValueError("The timeout is invalid")
         targets, public, fingerprint = inventory(args.inventory, args.test_private_public)
-        require_targets(targets, args.require)
+        require_targets(targets, os.environ.get(REQUIRED, "").split())
         if args.mode == "guest-targets":
             # What the guest is to connect to. It holds addresses, so keep it private.
             print(json.dumps({

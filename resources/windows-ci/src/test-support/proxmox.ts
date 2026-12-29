@@ -49,6 +49,7 @@ elif tool == "qm":
 elif args[:1] == ["show"]:
     sys.stdout.write(state.get("shown", ""))
 elif tool == "unshare":
+    state["loaded"] = sys.stdin.read()
     sys.stdout.write(state.get("definition", state.get("table", "")))
 elif args[:2] == ["list", "table"]:
     sys.stdout.write(state.get("table", ""))
@@ -152,12 +153,14 @@ const runOnStandIn = (
       },
     },
   )
+  const after = JSON.parse(fs.readFileSync(stateFile, "utf8"))
   return {
     status: result.status,
     output: `${result.stdout}${result.stderr}`,
     writes: fs.readFileSync(log, "utf8").split("\n").filter(Boolean),
-    snapshots: JSON.parse(fs.readFileSync(stateFile, "utf8"))
-      .snapshots as string[],
+    snapshots: after.snapshots as string[],
+    /** What `unshare` was given on stdin. */
+    loaded: after.loaded as string | undefined,
   }
 }
 

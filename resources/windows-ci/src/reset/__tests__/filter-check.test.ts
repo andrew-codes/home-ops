@@ -20,6 +20,19 @@ const vmMac = "BC:24:11:AA:BB:CC"
 const routerMac = "02:11:22:33:44:55"
 const reset = "systemctl is-active windows-ci-reset.service"
 
+/** What deploy-reset writes for this VM, router and network on a node whose bridge has eno1. */
+const reviewed = (node: string, ciNetwork = "192.168.50.0/24") =>
+  `# Managed by resources/windows-ci (deploy-reset). Edits are overwritten.
+define vm_tap = "tap30400i0"
+define uplinks = { "eno1", "eno1.50" }
+define vm_mac = bc:24:11:aa:bb:cc
+define vm_address = 192.168.50.20
+define ci_network = ${ciNetwork}
+define gateway = 192.168.50.1
+define router_mac = ${routerMac}
+include "${node}/windows-ci.nft"
+`
+
 const definitionFile = fs.readFileSync(
   path.join(__dirname, "..", "files", "windows-ci.nft"),
   "utf8",
@@ -33,6 +46,8 @@ type Node = {
   /** The files of the reset service's state folder. */
   holds?: string[]
   requireHold?: boolean
+  /** The CI network the node's filter.conf names. */
+  ciNetwork?: string
 }
 
 const check = (
@@ -43,12 +58,19 @@ const check = (
     installed = definitionFile,
     holds = [],
     requireHold = true,
+    ciNetwork,
   }: Node = {},
 ) => {
   const node = temporaryDirectory()
   fs.writeFileSync(path.join(node, "windows-ci.nft"), installed)
   holds.forEach((name) => fs.writeFileSync(path.join(node, name), ""))
-  return runOnStandIn(
+  fs.writeFileSync(path.join(node, "filter.conf"), reviewed(node, ciNetwork))
+  const interfaces = path.join(node, "interfaces")
+  fs.writeFileSync(
+    interfaces,
+    "auto vmbr0\niface vmbr0 inet static\n\tbridge-ports eno1\n",
+  )
+  const result = runOnStandIn(
     path.join(__dirname, "..", "filter-check.yml"),
     {
       table,
@@ -63,11 +85,17 @@ const check = (
       pve_node: "node-b",
       vm_id: "30400",
       router_mac: router,
+      vm_address: "192.168.50.20",
+      ci_network: "192.168.50.0/24",
+      gateway: "192.168.50.1",
+      vlan_tag: 50,
       require_hold: requireHold,
       config_dir: node,
       state_dir: node,
+      interfaces_file: interfaces,
     },
   )
+  return { ...result, node }
 }
 
 // Each still holds every line the other checks look for.
@@ -87,11 +115,13 @@ needsAnsible(describe)("filter-check.yml", () => {
     expect(result.output).not.toContain("FAIL -")
     expect(result.output).toContain("so it gives no job")
     expect(result.status).toBe(0)
+    // The table is held to the reviewed definition, not to the node's file.
+    expect(result.loaded).toBe(reviewed(result.node))
     expect(
       result.writes.filter((line) => !line.startsWith("systemctl is-active")),
     ).toEqual([
       "nft list table bridge windows_ci",
-      expect.stringMatching(/^unshare --net sh -c /),
+      expect.stringMatching(/^unshare --net sh -c nft -f - && /),
     ])
   }, 60_000)
 
@@ -123,6 +153,22 @@ needsAnsible(describe)("filter-check.yml", () => {
       {},
       { installed: definitionFile.replace("drop", "accept") },
       "installed",
+    ],
+    // The review of HOO-1144: the node's definition and its table agree, on the wrong network.
+    [
+      "a node that loaded its own wrong CI network",
+      {
+        table: table.replaceAll("192.168.50.0/24", "192.168.60.0/24"),
+        definition: table,
+      },
+      { ciNetwork: "192.168.60.0/24" },
+      "loaded table",
+    ],
+    [
+      "a node whose definition would load another CI network next",
+      {},
+      { ciNetwork: "192.168.60.0/24" },
+      "node's definition",
     ],
     [
       "a stopped filter unit",
