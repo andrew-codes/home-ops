@@ -83,11 +83,10 @@ elif args[:2] == ["prune-job", "update"]:
             del job[value]
         elif flag != "--digest":
             job[flag[2:]] = value
-    for written in jobs:
-        # PBS leaves a false "disable" out of what it writes.
-        if written.get("disable") in ("0", "off", "no", "false"):
-            del written["disable"]
-    config.write_text(prune_cfg(jobs))
+    # PBS leaves a false "disable" out of the job it updates.
+    if job.get("disable") in ("0", "off", "no", "false"):
+        del job["disable"]
+    config.write_text(os.environ.get("PBM_CONFIG_AFTER_UPDATE") or prune_cfg(jobs))
 else:
     sys.exit(2)
 """
@@ -106,7 +105,7 @@ class OffsitePruneTests(unittest.TestCase):
         self.config_file = self.root / "prune.cfg"
         self.calls_file = self.root / "calls.jsonl"
 
-    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None, config=None):
+    def run_play(self, jobs, check=False, folder=None, listed=None, changed_before_update=None, config=None, written=None):
         folder = folder or self.root
         config_file, calls_file = folder / "prune.cfg", folder / "calls.jsonl"
         config_file.write_bytes((prune_cfg(jobs) if config is None else config).encode())
@@ -115,6 +114,8 @@ class OffsitePruneTests(unittest.TestCase):
         changed = {} if listed is None else {"PBM_LIST": json.dumps(listed)}
         if changed_before_update is not None:
             changed["PBM_CONFIG_BEFORE_UPDATE"] = prune_cfg(changed_before_update)
+        if written is not None:
+            changed["PBM_CONFIG_AFTER_UPDATE"] = written
         return subprocess.run(
             [ANSIBLE_PLAYBOOK, "--inventory", "localhost,", "--extra-vars", json.dumps(variables), str(PLAYBOOK)],
             env={**os.environ, **changed, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "PBM_CALLS": str(calls_file), "PBM_CONFIG": str(config_file), "ANSIBLE_HOME": str(folder / "home"), "ANSIBLE_LOCAL_TEMP": str(folder / "tmp"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "False"},
@@ -240,15 +241,27 @@ class OffsitePruneTests(unittest.TestCase):
     # read may limit the job or keep more, and an id used twice could send the write to main's job.
     def test_a_line_that_cannot_be_read_without_doubt_is_named_and_stops_the_run_unchanged(self):
         offsite, main = prune_cfg([OFFSITE]), prune_cfg([MAIN])
-        # The line number is that of the first line to refuse, after the offsite job's six lines.
+        # The line number is that of the first line to refuse, after the offsite job's six lines. Only
+        # the syntax of a refused line is printed.
         cases = {
             "a key with no space after it": (offsite + "\tns\n\n" + main, 7, '"\\tns"'),
-            "a section of another type": (offsite + "\nsync: copy\n\tstore main\n\n" + main, 8, '"sync: copy"'),
-            "a setting after the blank line": (offsite + "\n\tns lab\n\n" + main, 8, '"\\tns lab"'),
-            "a comment line": (offsite + "# note\n\n" + main, 7, '"# note"'),
-            "a key PBS does not have": (offsite + "\tkeep-foo 1\n\n" + main, 7, '"\\tkeep-foo 1"'),
-            "a key set twice": (offsite + "\tkeep-daily 1\n\n" + main, 7, '"\\tkeep-daily 1"'),
-            "a job id used twice": (offsite + "\n" + main.replace("prune-main", "offsite-prune"), 8, '"prune: offsite-prune"'),
+            "a section of another type": (offsite + "\nsync: copy\n\tstore main\n\n" + main, 8, '"<hidden>: <hidden>"'),
+            "a setting after the blank line": (offsite + "\n\tns lab\n\n" + main, 8, '"\\tns <hidden>"'),
+            "a comment line": (offsite + "# note\n\n" + main, 7, '"<hidden> <hidden>"'),
+            "a key PBS does not have": (offsite + "\tkeep-foo 1\n\n" + main, 7, '"\\t<hidden> <hidden>"'),
+            "a key set twice": (offsite + "\tkeep-daily 1\n\n" + main, 7, '"\\tkeep-daily <hidden>"'),
+            "a job id used twice": (offsite + "\n" + main.replace("prune-main", "offsite-prune"), 8, '"prune: <hidden>"'),
+            # A line ends with "\n" or "\r\n" alone, and U+001C is no white space to PBS.
+            "a CRLF line with a key and no space": ((offsite + "\tns\n\n" + main).replace("\n", "\r\n"), 7, '"\\tns"'),
+            "a separator PBS does not take for white space": (offsite + "\tns\x1c\n\n" + main, 7, '"\\tns\\u001c"'),
+            "an empty schedule": (offsite.replace("schedule sun 05:00", "schedule ") + "\n" + main, 5, '"\\tschedule "'),
+            "a keep value that is no number": (offsite.replace("keep-daily 7", "keep-daily x") + "\n" + main, 2, '"\\tkeep-daily <hidden>"'),
+            "a keep value of zero": (offsite.replace("keep-daily 7", "keep-daily 0") + "\n" + main, 2, '"\\tkeep-daily <hidden>"'),
+            "a depth past the last": (offsite + "\tmax-depth 8\n\n" + main, 7, '"\\tmax-depth <hidden>"'),
+            "a namespace PBS cannot have": (offsite + "\tns a//b\n\n" + main, 7, '"\\tns <hidden>"'),
+            "a disable that is no boolean": (offsite + "\tdisable maybe\n\n" + main, 7, '"\\tdisable <hidden>"'),
+            "a job with no store": (offsite + "\n" + main.replace("\tstore main\n", ""), 8, '"prune: <hidden>" has no store'),
+            "a job with no schedule": (offsite + "\n" + main.replace("\tschedule daily\n", ""), 8, '"prune: <hidden>" has no schedule'),
         }
         for name, (config, number, line) in cases.items():
             with self.subTest(name):
@@ -261,10 +274,89 @@ class OffsitePruneTests(unittest.TestCase):
                 self.assertEqual(self.updates(), [])
                 self.assertEqual(self.config_file.read_bytes(), config.encode())
 
+    # The goal: a job that holds the wanted rule is left alone, however PBS reads its number.
+    def test_a_keep_last_spelled_with_a_leading_zero_is_not_written(self):
+        config = prune_cfg([{**KEPT, "keep-last": "04"}, MAIN])
+
+        result = self.run_play([], config=config)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.updates(), [])
+
+    # The goal: the offending line is named, also when it shows up only after the change.
+    def test_settings_that_cannot_be_read_after_the_change_are_named(self):
+        cases = {
+            "a refused line": (prune_cfg([KEPT, MAIN]) + "# note\n", 'line 12: "<hidden> <hidden>"'),
+            "the job gone": (prune_cfg([MAIN]), "Prune job offsite-prune is no longer in"),
+        }
+        for name, (written, said) in cases.items():
+            with self.subTest(name):
+                result = self.run_play([OFFSITE, MAIN], written=written)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(json.dumps(said)[1:-1], result.stdout)
+
+    # The goal: the output of a refused run holds no text a line may carry, such as a pasted password.
+    def test_the_text_of_a_refused_line_is_not_printed(self):
+        secret = "hunter2-Sesame"
+        cases = {
+            "a stray line": prune_cfg([OFFSITE, MAIN]) + f"{secret}\n",
+            "a second comment": prune_cfg([{**OFFSITE, "comment": "x"}]) + f"\tcomment {secret}\n",
+            "a key": prune_cfg([OFFSITE]) + f"\t{secret} 1\n",
+            "under a refused header": prune_cfg([OFFSITE]) + f"\nbad {secret}\n\tcomment {secret}\n",
+        }
+        for name, config in cases.items():
+            with self.subTest(name):
+                result = self.run_play([], config=config)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("<hidden>", result.stdout)
+                self.assertNotIn(secret, result.stdout + result.stderr)
+
+    # The user's choice: PBS writes the whole file again, so stop if that would change another job's lines.
+    def test_a_change_that_would_rewrite_another_job_stops_the_run_unchanged(self):
+        offsite, main = prune_cfg([OFFSITE]), prune_cfg([MAIN])
+        cases = {
+            "space indent": offsite + "\n" + main.replace("\tstore", "    store"),
+            "CRLF line ends": offsite + "\n" + main.replace("\n", "\r\n"),
+            "keys out of order": offsite + "\nprune: prune-main\n\tstore main\n\tschedule daily\n",
+            "a number with a leading zero": offsite + "\n" + main.replace("keep-daily 7", "keep-daily 07"),
+            "a disable spelled as PBS does not write it": offsite + "\n" + main.replace("\tkeep-daily", "\tdisable no\n\tkeep-daily"),
+            "no line end at the end of the file": offsite + "\n" + main.removesuffix("\n"),
+        }
+        for name, config in cases.items():
+            for check in (False, True):
+                with self.subTest(name, check=check):
+                    result = self.run_play([], check=check, config=config)
+
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("lines of prune job prune-main are not", result.stdout)
+                    self.assertEqual(self.updates(), [])
+                    self.assertEqual(self.config_file.read_bytes(), config.encode())
+
+    # PBS keeps "disable false" on a job it did not change, so such a job is as PBS writes it.
+    def test_another_job_saved_as_not_disabled_does_not_stop_the_change(self):
+        main = {"id": "prune-main", "disable": "false", "keep-daily": "7", "schedule": "daily", "store": "main"}
+
+        result = self.run_play([OFFSITE, main])
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.jobs(), [KEPT, main])
+
+    # The goal: with nothing to write, another job's spelling is no reason to stop.
+    def test_a_job_that_already_keeps_the_last_4_passes_beside_a_job_spelled_otherwise(self):
+        config = prune_cfg([KEPT]) + "\n" + prune_cfg([MAIN]).replace("\tstore", "    store")
+
+        result = self.run_play([], config=config)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.updates(), [])
+
     # The goal: read the real server's file, and nothing written unless it is read without doubt.
-    # For jobs in any spelling PBS accepts, the command reads the jobs they hold; with one line PBS
-    # would not read added anywhere, it names that line and writes nothing.
-    def test_any_spelling_pbs_accepts_is_read_and_any_added_bad_line_is_named(self):
+    # For jobs in any spelling PBS accepts, the command reads the jobs they hold; with one thing PBS
+    # would not load, it names that line and writes nothing. A job of main spelled otherwise than PBS
+    # writes it stops the change.
+    def test_any_spelling_pbs_accepts_is_read_and_anything_it_would_not_load_is_named(self):
         rng = random.Random(1360)
 
         def spelled(job):
@@ -279,51 +371,83 @@ class OffsitePruneTests(unittest.TestCase):
             return lines
 
         def case():
-            offsite = {"id": rng.choice(["offsite-prune", "s-af3aa1f5-bc98"]), "schedule": rng.choice(["daily", "sun 05:00"]), "store": "backblaze-offsite"}
+            offsite = {"id": rng.choice(["offsite-prune", "s-af3aa1f5-bc98"]), "schedule": rng.choice(["daily", "sun 05:00"]), "store": "backblaze-offsite", "keep-daily": str(rng.randint(1, 30))}
             main = {"id": "prune-main", "schedule": "hourly", "store": "main"}
             for job in (offsite, main):
-                for key in rng.sample(["keep-hourly", "keep-daily", "keep-weekly", "keep-monthly", "keep-yearly", "keep-last"], rng.randint(0, 3)):
+                for key in rng.sample(["keep-hourly", "keep-weekly", "keep-monthly", "keep-yearly", "keep-last"], rng.randint(0, 3)):
                     job[key] = str(rng.randint(1, 30))
                 if rng.random() < 0.5:
                     job["ns"] = ""
                 if rng.random() < 0.3:
                     job["comment"] = rng.choice(["", "made by hand", "a  b: c # d", "G\u00fcnther"])
-            lines = []
-            for job in rng.sample([offsite, main], 2):
-                lines += spelled(job) + [rng.choice(["", " ", "\t"])] * rng.randint(1, 2)
-            bad = None
-            if rng.random() < 0.5:
-                text = rng.choice(["# note", "keep-daily 1", "\tns", "\tkeep-foo 1", "\tKeep-Daily 1", "sync: copy"])
-                at = rng.randint(0, len(lines))
-                lines.insert(at, text)
-                bad = (at + 1, text)
+            jobs = rng.sample([offsite, main], 2)
+            fault = rng.choice([None, None, None, "a stray line", "a bad value", "a missing field"])
+            missing = rng.choice(["store", "schedule"])
+            # Half the time main is spelled as PBS writes it.
+            as_written = rng.random() < 0.5
+            written = prune_cfg([{key: main[key] for key in sorted(main)}]).splitlines()
+            lines, headers = [], []
+            for number, job in enumerate(jobs):
+                headers.append(len(lines))
+                if fault == "a missing field" and number == 1:
+                    job = {key: value for key, value in job.items() if key != missing}
+                block = written if as_written and job is main else spelled(job)
+                if job["id"] == main["id"]:
+                    main_lines = block
+                lines += block + [rng.choice(["", " ", "\t"])] * rng.randint(1, 2)
             newline = rng.choice(["\n", "\r\n"])
             last = rng.choice(["", newline])
-            # A CRLF file leaves "\r" on every line but a last one with no line end.
-            bad = bad and (bad[0], bad[1] + (newline[:-1] if bad[0] < len(lines) or last else ""))
-            return offsite, newline.join(lines) + last, bad
+            bad = None
+            if fault == "a stray line":
+                # Each line, and what of it may be printed.
+                text, shown = rng.choice([
+                    ("# note", "<hidden> <hidden>"), ("keep-daily 1", "keep-daily <hidden>"), ("\tns", "\tns"),
+                    ("\tns\x1c", "\tns\x1c"), ("\tkeep-foo 1", "\t<hidden> <hidden>"),
+                    ("\tKeep-Daily 1", "\t<hidden> <hidden>"), ("sync: copy", "<hidden>: <hidden>"),
+                ])
+                at = rng.randint(0, len(lines))
+                lines.insert(at, text)
+                bad = (at, shown, "")
+            elif fault == "a bad value":
+                at = rng.choice(headers) + 1
+                text, shown = rng.choice([("\tmax-depth 8", "\tmax-depth <hidden>"), ("\tdisable maybe", "\tdisable <hidden>")])
+                lines.insert(at, text)
+                bad = (at, shown, "")
+            elif fault == "a missing field":
+                at = headers[1]
+                bad = (at, lines[at].replace(jobs[1]["id"], "<hidden>"), f" has no {missing}")
+            if bad:
+                at, shown, why = bad
+                # The "\r" of a CRLF file is part of the line end, so it is not printed.
+                bad = f"line {at + 1}: {json.dumps(shown)}{why}"
+            respelled = newline != "\n" or main_lines != written
+            return offsite, newline.join(lines) + last, bad, respelled
 
         cases = [case() for _ in range(80)]
-        self.assertTrue({bad is None for _, _, bad in cases} == {True, False})
+        self.assertEqual({(bad is None, respelled) for _, _, bad, respelled in cases}, {(True, True), (True, False), (False, True), (False, False)})
 
         def run_case(number):
             folder = self.root / str(number)
             folder.mkdir()
-            result = self.run_play([], check=True, folder=folder, config=cases[number][1])
+            # A refused file runs as a real run does, on jobs a run would change.
+            result = self.run_play([], check=cases[number][2] is None, folder=folder, config=cases[number][1])
             return result, (folder / "prune.cfg").read_bytes(), (folder / "calls.jsonl").read_text()
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            for (offsite, config, bad), (result, after, calls) in zip(cases, pool.map(run_case, range(len(cases)))):
+            for (offsite, config, bad, respelled), (result, after, calls) in zip(cases, pool.map(run_case, range(len(cases)))):
                 with self.subTest(config=config):
                     self.assertEqual(calls, "")
                     self.assertEqual(after, config.encode())
                     if bad is None:
-                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         self.assertEqual(self.printed(result, "Setting before"), offsite)
+                        if respelled:
+                            self.assertNotEqual(result.returncode, 0, result.stdout)
+                            self.assertIn("lines of prune job prune-main are not", result.stdout)
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     else:
                         self.assertNotEqual(result.returncode, 0, result.stdout)
-                        named = f"line {bad[0]}: {json.dumps(bad[1])}"
-                        self.assertIn(json.dumps(named)[1:-1], result.stdout)
+                        self.assertIn(json.dumps(bad)[1:-1], result.stdout)
 
 
 if __name__ == "__main__":

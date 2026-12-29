@@ -22,50 +22,96 @@
     # see an edit that is gone again by the time of the write, so the digest PBS checks would not cover
     # the job picked from it.
     pbs_prune_text: "{{ pbs_prune_file.content | b64decode }}"
-    pbs_prune_keys:
-      [
-        comment,
-        disable,
-        keep-last,
-        keep-hourly,
-        keep-daily,
-        keep-weekly,
-        keep-monthly,
-        keep-yearly,
-        max-depth,
-        ns,
-        schedule,
-        store,
-      ]
-    # The spellings PBS reads as false. It leaves such a "disable" out when it writes the file, so here
-    # it is absent too, or the job read after an update would differ from the one wanted.
-    pbs_false_spellings: ["0", "off", "no", "false"]
+    # The keys of a prune job and the values PBS loads for each. PBS refuses the whole file over any
+    # other. A schedule is only checked for being there: its calendar syntax is left to PBS, which the
+    # update then makes load the file.
+    pbs_safe_id: "[A-Za-z0-9_][A-Za-z0-9._-]*"
+    pbs_prune_values:
+      comment: ".*"
+      disable: "(?i:0|1|off|on|no|yes|false|true)"
+      keep-last: '\+?0*[1-9][0-9]*'
+      keep-hourly: '\+?0*[1-9][0-9]*'
+      keep-daily: '\+?0*[1-9][0-9]*'
+      keep-weekly: '\+?0*[1-9][0-9]*'
+      keep-monthly: '\+?0*[1-9][0-9]*'
+      keep-yearly: '\+?0*[1-9][0-9]*'
+      max-depth: '\+?0*[0-7]'
+      ns: "({{ pbs_safe_id }}(/{{ pbs_safe_id }}){0,6})?"
+      schedule: ".+"
+      store: "(?=.{3,32}\\Z){{ pbs_safe_id }}"
+    # The white space PBS knows (Unicode White_Space). Python's \s also takes U+001C to U+001F.
+    pbs_space: '[^\S\x1c-\x1f]'
+    # A refused line can hold anything, a pasted password included, so the log gets only its syntax:
+    # white space, control characters, ":" and the words of the format. Any other run of characters
+    # is replaced.
+    pbs_prune_words: "{{ ['prune'] + (pbs_prune_values.keys() | list) }}"
+    pbs_prune_tokens: '[^\S\x1c-\x1f]|[\x00-\x1f]|:|[^\s\x00-\x1f:]+'
     # Reads the lines as PBS does (proxmox-section-config): a job line, then indented "key value" lines
-    # with white space around each part dropped, and a blank line ends the job. Any other line is
-    # refused, since it could be a namespace limit or a keep rule. So is a job id used twice, which
-    # would let an update by id reach the other job. The added blank line ends the last job.
+    # with white space around each part dropped, and a blank line ends the job. A line ends with "\n"
+    # or "\r\n", and no other "\r" is dropped. Anything PBS would not load is refused with its line
+    # number, and so is a job id used twice, which would let an update by id reach the other job. The
+    # added blank line ends the last job.
+    #
+    # "respelled" names each job whose lines are not the ones PBS would write for it: "prune: <id>", then
+    # "<tab><key> <value>" with the keys sorted, each ended by "\n". PBS rewrites the whole file on a
+    # change, so such a job would change on disk.
+    #
+    # Numbers are kept without sign or leading zeros and booleans as true or false, as PBS writes them.
+    # A false "disable" is left out of the job read, as PBS leaves it out of the job it updates:
+    # otherwise that job would differ from the one wanted.
     pbs_prune_read: >-
-      {%- set f = namespace(jobs=[], job={}, open=false, refused=[], n=0) -%}
-      {%- for line in pbs_prune_text.split('\n') + [''] -%}
+      {%- set f = namespace(jobs=[], job={}, open=false, header='', refused=[], respelled=[], lines=[],
+      shown='', n=0) -%}
+      {%- set parts = pbs_prune_text.split('\n') -%}
+      {%- for raw in parts + [''] -%}
       {%- set f.n = f.n + 1 -%}
-      {%- set head = line | regex_findall('^prune\s*:\s*(\S+)\s*$') -%}
-      {%- set setting = line | regex_findall('^\s+([a-z-]+)\s(.*)$') -%}
-      {%- if not line.strip() -%}
+      {%- set line = raw[:-1] if raw.endswith('\r') and f.n < parts | length else raw -%}
+      {%- set shown = [] -%}
+      {%- for token in line | regex_findall(pbs_prune_tokens) -%}
+      {%- set _ = shown.append(token if token in pbs_prune_words or token is regex('\A(?:' ~ pbs_space ~
+      '|[\x00-\x1f]|:)\Z') else '<hidden>') -%}
+      {%- endfor -%}
+      {%- set f.shown = 'line ' ~ f.n ~ ': ' ~ (shown | join('') | to_json) -%}
+      {%- set head = line | regex_findall('\Aprune' ~ pbs_space ~ '*:' ~ pbs_space ~ '*(' ~ pbs_safe_id ~
+      ')' ~ pbs_space ~ '*\Z') -%}
+      {%- set setting = line | regex_findall('\A' ~ pbs_space ~ '+([a-z-]+)' ~ pbs_space ~ '(.*)\Z') -%}
+      {%- set key = setting[0][0] if setting else '' -%}
+      {%- set value = setting[0][1] | regex_replace('\A' ~ pbs_space ~ '+|' ~ pbs_space ~ '+\Z', '')
+      if setting else '' -%}
+      {%- if line is regex('\A' ~ pbs_space ~ '*\Z') -%}
       {%- if f.open -%}
-      {%- set enabled = f.job.disable is defined and f.job.disable | lower in pbs_false_spellings -%}
-      {%- set f.jobs = f.jobs + [f.job | dict2items |
-      rejectattr('key', 'in', ['disable'] if enabled else []) | items2dict] -%}
+      {%- for needed in ['store', 'schedule'] if needed not in f.job -%}
+      {%- set f.refused = f.refused + [f.header ~ ' has no ' ~ needed] -%}
+      {%- endfor -%}
+      {%- set f.jobs = f.jobs + [f.job | dict2items | rejectattr('key', 'equalto', 'disable') | list |
+      items2dict if f.job.disable | default('') == 'false' else f.job] -%}
+      {%- set written = ['prune: ' ~ f.job.id] -%}
+      {%- for k in f.job | sort if k != 'id' -%}
+      {%- set _ = written.append('\t' ~ k ~ ' ' ~ f.job[k]) -%}
+      {%- endfor -%}
+      {#- The line added after the last one closes a job only where the file ends without "\n". -#}
+      {%- if f.lines != written or f.n > parts | length -%}
+      {%- set f.respelled = f.respelled + [f.job.id] -%}
+      {%- endif -%}
       {%- endif -%}
       {%- set f.open = false -%}
-      {%- elif head and not f.open and head[0] not in f.jobs | map(attribute='id') -%}
-      {%- set f.job = {'id': head[0]} -%}{%- set f.open = true -%}
-      {%- elif setting and f.open and setting[0][0] in pbs_prune_keys and setting[0][0] not in f.job -%}
-      {%- set f.job = f.job | combine({setting[0][0]: setting[0][1].strip()}) -%}
+      {%- elif head and not f.open and head[0] | length in range(3, 33)
+      and head[0] not in f.jobs | map(attribute='id') -%}
+      {%- set f.job = {'id': head[0]} -%}{%- set f.open = true -%}{%- set f.lines = [raw] -%}
+      {%- set f.header = f.shown -%}
+      {%- elif f.open and key in pbs_prune_values and key not in f.job
+      and value is regex('\A(?:' ~ pbs_prune_values[key] ~ ')\Z') -%}
+      {%- if key == 'disable' -%}
+      {%- set value = 'false' if value | lower in ['0', 'off', 'no', 'false'] else 'true' -%}
+      {%- elif key.startswith('keep-') or key == 'max-depth' -%}
+      {%- set value = value | int | string -%}
+      {%- endif -%}
+      {%- set f.job = f.job | combine({key: value}) -%}{%- set f.lines = f.lines + [raw] -%}
       {%- else -%}
-      {%- set f.refused = f.refused + ['line ' ~ f.n ~ ': ' ~ (line | to_json)] -%}
+      {%- set f.refused = f.refused + [f.shown] -%}
       {%- endif -%}
       {%- endfor -%}
-      {{ {'jobs': f.jobs, 'refused': f.refused} }}
+      {{ {'jobs': f.jobs, 'refused': f.refused, 'respelled': f.respelled} }}
     pbs_prune_text_understood: "{{ pbs_prune_read.refused | length == 0 }}"
     pbs_prune_jobs: "{{ pbs_prune_read.jobs }}"
 
@@ -122,6 +168,23 @@
           {{ pbs_offsite_jobs[0] | dict2items | rejectattr('key', 'in', pbs_other_keep_rules) |
           items2dict | combine({'keep-last': pbs_offsite_keep_last | string}) }}
 
+    - name: Setting a run without PBS_CHECK would leave (nothing was changed)
+      ansible.builtin.debug:
+        msg: "{{ pbs_offsite_wanted }}"
+      when: pbs_offsite_prune_check | bool
+
+    - name: Stop if the change would rewrite the lines of another job
+      ansible.builtin.assert:
+        that: pbs_prune_respelled | length == 0
+        quiet: yes
+        fail_msg: >-
+          Nothing was changed. PBS writes the whole {{ pbs_prune_config }} again on a change, and the
+          lines of prune job {{ pbs_prune_respelled | join(', ') }} are not the ones it would write, so
+          they would change too.
+      vars:
+        pbs_prune_respelled: "{{ pbs_prune_read.respelled | reject('equalto', pbs_offsite_jobs[0].id) | list }}"
+      when: pbs_offsite_wanted != pbs_offsite_jobs[0]
+
     - name: Keep the last backups only
       ansible.builtin.command:
         argv: >-
@@ -139,23 +202,34 @@
       register: pbs_prune_file
       when: not (pbs_offsite_prune_check | bool)
 
+    - name: Stop unless every line of the settings read again is understood
+      ansible.builtin.assert:
+        that: pbs_prune_text_understood
+        quiet: yes
+        fail_msg: >-
+          Reading {{ pbs_prune_config }} again, after the change, found lines this command does not
+          understand: {{ pbs_prune_read.refused | join('; ') }}. Read the offsite prune job in the web UI.
+      when: not (pbs_offsite_prune_check | bool)
+
+    - name: Stop unless the job is still there
+      ansible.builtin.assert:
+        that: pbs_prune_jobs | selectattr('id', 'equalto', pbs_offsite_jobs[0].id) | list | length == 1
+        quiet: yes
+        fail_msg: >-
+          Prune job {{ pbs_offsite_jobs[0].id }} is no longer in {{ pbs_prune_config }}. Read the offsite
+          datastore's Prune & GC Jobs in the web UI.
+      when: not (pbs_offsite_prune_check | bool)
+
     - name: Setting after
       ansible.builtin.debug:
         msg: "{{ pbs_prune_jobs | selectattr('id', 'equalto', pbs_offsite_jobs[0].id) | first }}"
       when: not (pbs_offsite_prune_check | bool)
 
-    - name: Setting a run without PBS_CHECK would leave (nothing was changed)
-      ansible.builtin.debug:
-        msg: "{{ pbs_offsite_wanted }}"
-      when: pbs_offsite_prune_check | bool
-
     - name: Stop unless the job now holds that setting
       ansible.builtin.assert:
-        that:
-          - pbs_prune_text_understood
-          - >-
-            pbs_prune_jobs | selectattr('id', 'equalto', pbs_offsite_jobs[0].id) | first ==
-            pbs_offsite_wanted
+        that: >-
+          pbs_prune_jobs | selectattr('id', 'equalto', pbs_offsite_jobs[0].id) | first ==
+          pbs_offsite_wanted
         quiet: yes
         fail_msg: The offsite prune job does not hold the wanted setting. Read it in the web UI.
       when: not (pbs_offsite_prune_check | bool)
