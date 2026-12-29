@@ -6,6 +6,7 @@ import * as terraform from "@ha/terraform"
 import path from "path"
 import {
   ansibleKeyList,
+  checkHostKeys,
   parseSshPublicKeys,
   savedHost,
   saveRebuiltHostKey,
@@ -137,6 +138,8 @@ const run = async (
       "The Terraform state in the shared state bucket (key windows-dev/terraform.tfstate) does not hold the windows-dev VM, and finish-install only runs on a VM that exists. Nothing was changed. Check that the bucket named by the terraform-state item in 1Password holds that key, and see the recovery steps in packages/terraform/README.md.",
     )
   }
+  // Its play checks the key as well, but only after Terraform has changed the VM.
+  await checkHostKeys([pveHost])
   await applyVm()
   await prepare()
   logger.info(

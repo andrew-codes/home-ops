@@ -102,7 +102,7 @@ for a in "$@"; do
         echo "debug1: Server host key: ssh-ed25519 SHA256:another" >&2
         echo "Host key verification failed." >&2
       else
-        echo "debug1: Host '10.2.0.181' is known and matches the ED25519 host key." >&2
+        echo "debug1: Host is known and matches the ED25519 host key." >&2
       fi
       exit 255 ;;
     ControlPath=*) socket="\${a#ControlPath=}" ;;
@@ -347,6 +347,17 @@ describe("provision", () => {
     expect((runPlaybook as jest.Mock).mock.calls[0][2].install_media).toBe(
       false,
     )
+  })
+
+  it("finish-install changes nothing when pve-next presents another host key", async () => {
+    ;(terraform.statePull as jest.Mock).mockResolvedValue(vmState)
+    fs.writeFileSync(path.join(standInSshDirectory, "refuse"), "")
+
+    await expect(
+      provision(configurationApi(), undefined, { installMedia: "false" }),
+    ).rejects.toThrow("pve-next (pve-next.local)")
+
+    expect(calls).toEqual([])
   })
 
   // The autounattend ISO holds the Windows password, so finish-install has to
