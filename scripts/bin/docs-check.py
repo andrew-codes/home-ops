@@ -17,6 +17,7 @@ Exit status: 0 nothing found, 1 something found, 2 not checked. A whiteboard is 
 because twg cannot read its comments.
 
 A picture or embed from outside Confluence always fails, since what its address shows can change: attach a copy.
+So does a synced block without its content, and a macro or app that shows content from somewhere else.
 
 A finding names the page ID, the kind and the place, never the title or the text that matched: the output goes into
 transcripts and pull requests. The same holds for every error, so no message carries twg's output or an
@@ -84,8 +85,12 @@ def _addresses(text):
     return False
 
 
-_PLACEHOLDER = re.compile(r"^(?:op://|\$|<|\{|\*|\[|\(|\.\.\.|1password|https?:|/|~/|\./|!(?:secret|env_var|vault)$)"
-                          r"|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$|^[\w-]+\.(?:ya?ml|json|env|sh|py|ts|js|md|txt|conf|toml)$", re.I)
+# Stands for a value kept elsewhere, however it is written.
+_REFERENCE = re.compile(r"^(?:op://|\$(?:\{|\(|env:|[A-Za-z_]+$|[A-Z_][A-Z0-9_]*$)|<[A-Za-z_]|\{[{%A-Za-z_]|\*{2,}|\.\.\."
+                        r"|!(?:secret|env_var|vault)$)")
+# Reads as prose or a name when bare, and as the value itself between quotes.
+_PLACEHOLDER = re.compile(r"^(?i:\[|\(|1password$|https?:|/|~/|\./)|^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"
+                          r"|^(?i:[\w-]+\.(?:ya?ml|json|env|sh|py|ts|js|md|txt|conf|toml))$")
 # Words that say something about a credential where its value would stand.
 _STATES = set("above below changed correct different empty encrypted expired false generated kept missing needed no none "
               "null optional required rotated saved sealed secret set shared stored there true unchanged wrong yes".split())
@@ -96,19 +101,24 @@ _CODE_NAME = re.compile(r"^[A-Za-z_][\w.]*[\[(]|^[a-z_]+(?:\.[a-z_]+)+$")
 # `--secret=` names a sealed Secret to a generator, so it assigns none.
 _ASSIGNED = re.compile(
     r"(?P<key>password|passwd|passphrase|pwd|(?<!--)secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|psk)"
-    r"[\"'`]?(?P<how>\s*[:=]\s*|\s+is\s+)(?P<quote>[\"'`]?)(?P<value>\S+)(?=(?P<rest>[^\n]*))", re.I)
+    r"[\"'`]?(?P<how>\s*[:=]\s*|\s+is\s+)(?P<quote>\\?[\"'`]?)(?P<value>\S+)(?=(?P<rest>[^\n]*))", re.I)
 
 
 def _assigns_a_secret(match):
-    value = match["value"].strip("\"'`.,;:)]}")
-    if len(value) < 3 or value.lower() in _STATES or _PLACEHOLDER.search(value):
+    value = match["value"].strip("\\\"'`.,;:)]}")
+    # A backslash before the quote is a macro's parameters, which are JSON.
+    quoted = match["quote"].lstrip("\\") in ('"', "'")
+    literal = quoted or "=" in match["how"]
+    if len(value) < 3 or _REFERENCE.search(value) or not quoted and _PLACEHOLDER.search(value):
+        return False
+    if not literal and value.lower() in _STATES:
         return False
     mixed = bool(re.search(r"\d|[!@#%^&*+=?]", value))
     if mixed and len(value) >= 6:
         return True
-    if _CODE_NAME.search(value):
+    if not quoted and _CODE_NAME.search(value):
         return False
-    if "=" in match["how"] or match["quote"] or mixed and ":" in match["how"]:
+    if literal or mixed and ":" in match["how"]:
         return True
     # A letters-only value counts where the statement ends at it; "password: see the vault" goes on.
     tail = match["value"][len(match["value"].rstrip("\"'`.,;:)]}")):] + match["rest"]
@@ -255,6 +265,11 @@ class Rules:
 BLOCKS = {"address", "article", "aside", "blockquote", "br", "caption", "details", "div", "dd", "dl", "dt",
           "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "ol", "p", "pre", "section",
           "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul", "svg", "text", "foreignobject"}
+# The Confluence macros that show only what is in their own body or on their own page. Any other macro, app or synced
+# block without a body shows text this check has not read.
+CORE_MACRO = "com.atlassian.confluence.macro.core"
+OWN_CONTENT = {"anchor", "code", "details", "excerpt", "expand", "info", "noformat", "note", "panel", "status", "tip",
+               "toc", "toc-zone", "warning"}
 # Attributes the editor writes itself. Every attribute not named here is read.
 TECHNICAL = {"class", "colspan", "data-access-level", "data-annotation-id", "data-annotation-type", "data-breakout",
              "data-breakout-width", "data-collection", "data-color", "data-colwidth", "data-extension-type", "data-id",
@@ -316,7 +331,9 @@ class Page(HTMLParser):
             source = attributes.get("href")
         if source:
             self.outside.append(self._place())
-        if re.match(r"native-embed:|maui", attributes.get("data-extension-key") or ""):
+        key = attributes.get("data-extension-key")
+        own = attributes.get("data-extension-type") == CORE_MACRO and key in OWN_CONTENT
+        if attributes.get("data-type") == "sync-block" or key and not own:
             self.embeds.append(self._place())
 
     def handle_endtag(self, tag):
@@ -388,10 +405,15 @@ def whole(what, data):
     return body["value"]
 
 
-def body(what, content_id, *args):
+def titled(what, content_id, *args):
     data = twg(what, "confluence", "content", "get", content_id, "--detail", "full", "--format", "html", *args)
     if not isinstance(data.get("title"), str):
         raise Unchecked(f"{what} could not be read")
+    return data
+
+
+def body(what, content_id, *args):
+    data = titled(what, content_id, *args)
     return data, data["title"], whole(what, data)
 
 
@@ -460,14 +482,16 @@ def file_texts(content):
 
 def save_private(folder, name, content):
     """Writes a copy that only this user can read, and never into a repository, which could publish it."""
+    # Windows keeps access in ACLs, which mode bits neither set nor show.
+    if os.name != "posix":
+        raise Unchecked("--save-files cannot keep a copy private on this system, so open the attachment in Confluence")
     folder = folder.resolve() if not folder.is_symlink() else folder.absolute()
     if any((parent / ".git").exists() for parent in [folder, *folder.parents]):
         raise Unchecked("--save-files must not be inside a git repository")
     try:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         info = folder.lstat()
-        # Windows keeps access in ACLs, which these bits do not show.
-        if not stat.S_ISDIR(info.st_mode) or os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise Unchecked("--save-files needs a new folder, or one only you can open")
         target = folder / name
         target.unlink(missing_ok=True)
@@ -477,12 +501,15 @@ def save_private(folder, name, content):
         raise Unchecked("a copy could not be saved") from None
 
 
-def direct_replies_are_there(comment):
-    """Whether every reply a comment or one of its replies counts is in the list. replyCount counts direct replies
-    only, while `replies` holds every descendant."""
+def every_reply_is_there(comment):
+    """Whether a top-level comment's list holds all its replies. Only the top-level comment says so: it carries
+    `repliesIncluded` and the count of its direct replies, while a reply carries neither and `replies` holds every
+    descendant."""
     replies = comment.get("replies") or []
+    ids = [str(reply.get("id")) for reply in replies]
     parents = collections.Counter(str(reply.get("parentCommentId")) for reply in replies)
-    return (isinstance(comment.get("replyCount"), int)
+    return (comment.get("repliesIncluded") is True and isinstance(comment.get("replyCount"), int)
+            and len(set(ids)) == len(ids) and set(parents) <= {str(comment.get("id")), *ids}
             and all((one.get("replyCount") or 0) <= parents[str(one.get("id"))] for one in [comment, *replies]))
 
 
@@ -566,10 +593,10 @@ class Check:
             for comment in paged(what, "comments", "confluence", "content", "comments", "list", "--id", content_id,
                                  "--comment-type", surface, "--include-replies", "true", "--body-format", "html",
                                  "--limit", "100"):
-                if not direct_replies_are_there(comment):
+                if not every_reply_is_there(comment):
                     comment = twg(what, "confluence", "content", "comments", "get", "--comment-id", str(comment["id"]),
                                   "--include-replies", "true", "--body-format", "html").get("comment") or {}
-                    if not direct_replies_are_there(comment):
+                    if not every_reply_is_there(comment):
                         raise Unchecked(f"not every reply in {what} could be read")
                 for one in [comment, *(comment.get("replies") or [])]:
                     value = whole(what, one)
@@ -600,16 +627,19 @@ def check_content(check, content_id, new_title, new_body, new_pages):
         raise Unchecked(f"{content_id} is not a page or a whiteboard")
     pages = list(new_pages)
     if not (new_title and new_body):
-        _, title, value = body(f"page {content_id}", content_id)
-        _, draft_title, draft = body(f"the draft of page {content_id}", content_id, "--draft")
+        # Under a new body only the titles stay, so what the old body cannot be read whole for does not matter.
+        published = titled(f"page {content_id}", content_id)
+        draft = titled(f"the draft of page {content_id}", content_id, "--draft")
         if not new_title:
-            check.text("title", title)
-            if draft_title != title:
-                check.text("draft title", draft_title)
+            check.text("title", published["title"])
+            if draft["title"] != published["title"]:
+                check.text("draft title", draft["title"])
         if not new_body:
+            value = whole(f"page {content_id}", published)
+            draft_value = whole(f"the draft of page {content_id}", draft)
             pages.append(check.html(value, "body"))
-            if draft != value:
-                pages.append(check.html(draft, "draft"))
+            if draft_value != value:
+                pages.append(check.html(draft_value, "draft"))
     pages.extend(check.comments(content_id))
     check.media(pages, check.files(content_id))
 
@@ -691,7 +721,7 @@ def main(argv=None):
     parser.add_argument("--body-file", type=pathlib.Path, help="the body about to replace the page's")
     parser.add_argument("--comment-file", type=pathlib.Path, help="a comment about to be added")
     parser.add_argument("--file", type=pathlib.Path, action="append", help="a file about to be attached")
-    parser.add_argument("--save-files", type=pathlib.Path, metavar="DIR", help="save unaccepted files here to open them")
+    parser.add_argument("--save-files", type=pathlib.Path, metavar="DIR", help="save unaccepted files here to open them (not on Windows)")
     parser.add_argument("--accept", nargs="+", metavar="KEY", help="record files that were opened")
     parser.add_argument("--word-list-space", default=PRIVATE_SPACE, help="space key of the private word list")
     arguments = parser.parse_args(argv)

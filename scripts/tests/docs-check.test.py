@@ -6,6 +6,7 @@ The intent is the owner's ask: no sensitive information is ever added to the Hom
 
 import base64
 import copy
+import importlib.util
 import io
 import json
 import os
@@ -15,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import urllib.parse
 import zipfile
@@ -123,8 +125,8 @@ def paragraph(text):
     return f'<p data-local-id="43e6078b-52ba-376a-af08-02ec1425d917">{text}</p>'
 
 
-def reply(number, text, parent="339247161", surface="footer", count=0):
-    return {"id": f"33875567{number}", "parentCommentId": parent, "commentType": surface, "replyCount": count,
+def reply(number, text, parent="339247161", surface="footer"):
+    return {"id": f"33875567{number}", "parentCommentId": parent, "commentType": surface,
             "body": {"format": "html", "value": paragraph(text)}}
 
 
@@ -158,7 +160,8 @@ CLEAN = "".join([
           "yarn nx g @ha/secrets:seal production --secret=control4-licenses", "guest CT 10023, ID 10042",
           "echo '-----BEGIN PRIVATE KEY-----'", "ProArt-X870E-CREATOR-WIFI-ASUS-1804.ZIP",
           "renew its token: PlayStation", "secret: grafana-admin", "password: !secret wifi_password",
-          "password = self.password", "password: required", "The password is stored in 1Password.", "smb://&lt;NAS_USERNAME&gt;@&lt;NAS_HOST&gt;/&lt;NAS_SHARE&gt;", "nameserver 1.1.1.1", "listen 127.0.0.1:8080 and 0.0.0.0", "source ~/.env.local"]),
+          "password = self.password", "password: required",
+          "psk: changed", 'password: "${WIFI_PASSWORD}"', "password: WIFI_PASSWORD", "The password is stored in 1Password.", "smb://&lt;NAS_USERNAME&gt;@&lt;NAS_HOST&gt;/&lt;NAS_SHARE&gt;", "nameserver 1.1.1.1", "listen 127.0.0.1:8080 and 0.0.0.0", "source ~/.env.local"]),
     paragraph('See <a href="https://github.com/fluxcd/flux2/releases/tag/v2.4.0">the release</a> of 2026-12-29, '
               "commit 2b177fdcf, build 1.29.3.4051, port 8123 on firstmate."),
 ])
@@ -182,6 +185,12 @@ SENSITIVE = [
     ("token", "pwd=abc"),
     ("token", 'passphrase is "open sesame"'),
     ("token", "token=abcdefgh"),
+    ("token", "psk=secret"),
+    ("token", 'password: "required"'),
+    ("token", 'password="CHANGE_ME"'),
+    ("token", "password: 1Password1"),
+    ("token", "password: my_pass_word1"),
+    ("token", 'token: "$ecret1x"'),
     ("token", "api key: a1b2"),
     ("token", "Xk29LmQp84ZtRv61NsBy37HdWc50FgJa"),
     ("link with a password", "https://admin:hunter2hunter@cam.example.org/live"),
@@ -269,21 +278,21 @@ class Finds(Site):
                 self.assert_finds("internal address", "comment", "10.20.30.40")
 
     def test_a_reply_that_was_not_returned_stops_the_check(self):
-        nested = reply(1, "nested", parent="338755670")
+        direct, nested = reply(0, "direct"), reply(1, "nested", parent="338755670")
         cases = {
             "none": {**comment("ok"), "replyCount": 3},
-            # Two entries for a count of two, but one of them answers a reply, not the comment.
-            "a nested one in its place": {**comment("ok"), "replyCount": 2,
-                                          "replies": [reply(0, "direct", count=1), nested]},
-            "below a reply": {**comment("ok"), "replyCount": 1, "replies": [reply(0, "direct", count=1)]},
+            # Two entries for a count of two, but one of them answers a reply, or is the same one again.
+            "a nested one in its place": {**comment("ok"), "replyCount": 2, "replies": [direct, nested]},
+            "one listed twice": {**comment("ok"), "replyCount": 2, "replies": [direct, direct]},
+            "one whose parent is missing": {**comment("ok"), "replyCount": 1, "replies": [direct, reply(1, "x", "77")]},
+            "not said to be included": {**comment("ok"), "repliesIncluded": False},
         }
         for name, thread in cases.items():
             with self.subTest(name):
                 self.page["comments"] = [thread]
                 status, output = self.run_check("100")
                 self.assertEqual(status, 2, output)
-        self.page["comments"] = [{**comment("ok"), "replyCount": 1,
-                                  "replies": [reply(0, "direct", count=1), nested]}]
+        self.page["comments"] = [{**comment("ok"), "replyCount": 1, "replies": [direct, nested]}]
         status, output = self.run_check("100")
         self.assertEqual(status, 0, output)
 
@@ -319,6 +328,21 @@ class Finds(Site):
             with self.subTest(body=body):
                 self.page["body"] = body
                 self.assert_finds("token", "body", "swordfish")
+
+    def test_content_shown_from_elsewhere_is_not_taken_as_read(self):
+        core = 'data-extension-type="com.atlassian.confluence.macro.core"'
+        for body in ('<div data-type="sync-block" data-resource-id="r1"></div>',
+                     f'<div data-type="extension" data-extension-key="include" {core}></div>',
+                     f'<div data-type="extension" data-extension-key="excerpt-include" {core}></div>',
+                     f'<div data-type="extension" data-extension-key="children" {core}></div>',
+                     '<div data-type="extension" data-extension-key="toc" data-extension-type="com.example.app"></div>'):
+            with self.subTest(body=body):
+                self.page["body"] = body
+                self.assert_finds("embedded content is not read", "body", "excerpt-include:")
+        self.page["body"] = (f'<div data-type="extension" data-extension-key="toc" {core}></div>'
+                             '<div data-type="bodied-sync-block" data-resource-id="r2"><p>kept here</p></div>')
+        status, output = self.run_check("100")
+        self.assertEqual(status, 0, output)
 
     def test_a_row_of_headings_is_not_a_label_and_its_value(self):
         self.page["body"] = "<table><tr><th>Secret</th><th>Purpose</th></tr></table>"
@@ -386,6 +410,15 @@ class BeforePublishing(Site):
         self.page["comments"] = []
         self.page["attachments"] = [attachment("a.txt", b"10.20.30.40")]
         self.assert_finds("internal address", "attachment att1, content", "10.20.30.40", replace)
+
+    def test_a_new_body_needs_only_the_titles_of_what_it_replaces(self):
+        lossy = {"lossyConversion": True, "lostFeatures": ["extension"]}
+        self.page.update(flags=lossy, draftFlags=lossy)
+        clean = self.write("new.html", CLEAN)
+        status, output = self.run_check("100", "--body-file", clean)
+        self.assertEqual(status, 0, output)
+        self.page["title"] = "Quillfeather"
+        self.assert_finds("private word", "title", "Quillfeather", ("100", "--body-file", clean))
 
     def test_a_comment_in_plain_text_keeps_what_looks_like_markup(self):
         note = self.write("comment.md", "see <http://10.20.30.40/>\n")
@@ -467,6 +500,15 @@ class FilesAndPictures(Site):
                 status, output = self.run_check("100", "--save-files", str(folder))
                 self.assertEqual(status, 2, output)
                 self.assertEqual(list(folder.glob("att*")), [])
+
+    def test_no_copy_is_saved_where_access_cannot_be_checked(self):
+        spec = importlib.util.spec_from_file_location("docs_check", SCRIPT)
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        check.os = types.SimpleNamespace(name="nt")
+        with self.assertRaises(check.Unchecked):
+            check.save_private(self.folder / "saved", "att1.png", b"made up")
+        self.assertFalse((self.folder / "saved").exists())
 
     def test_a_picture_or_embed_from_outside_never_passes(self):
         address = "https://example.com/cat.png"
