@@ -32,10 +32,10 @@ Files, commit messages, branch and tag names and pull request text are read by a
 
 [`scripts/bin/push-check.py`](scripts/bin/push-check.py) refuses a push that holds a private word; its `--help` says what it reads and what may stay.
 
-- `yarn install` installs it as the clone's pre-push hook. In a clone without it, run `node scripts/bin/install-push-check.mjs`.
+- `yarn install` installs it as the clone's pre-push hook, which runs the check as the fetched `origin/main` has it. In a clone without it, run `node scripts/bin/install-push-check.mjs`.
 - It reads the docs check's private word list, so `twg` must be signed in. When the list cannot be read, the push is refused.
 - Push with `git push` from a shell, which runs the hook. Never pass `--no-verify`.
-- Before you open or edit a pull request, check its title, body and squash message: `scripts/bin/push-check.py --pr-title "<title>" --pr-body-file <file>`.
+- Before you open or edit a pull request, check its title, body and squash message: `python3 scripts/bin/push-check.py --pr-title "<title>" --pr-body-file <body> --pr-body-file <squash message>`.
 - For a false positive, add an `allow: <text>` line to the private word list.
 
 # Issues

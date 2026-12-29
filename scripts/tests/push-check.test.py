@@ -27,10 +27,10 @@ _SPEC.loader.exec_module(docs_test)
 SCRIPTS = ("push-check.py", "docs-check.py", "install-push-check.mjs")
 # The listed words: a family name today's files hold, a street and a place they do not, and a phone number.
 KEPT, STREET, AREA = "Quillfeather", "Thimbleberry", "Marigold Hollow"
-WORDS = [KEPT, STREET, AREA, "+1 (202) 555-0142"]
+WORDS = [KEPT, STREET, AREA, "+1 (202) 555-0142", "pat@quillfeather.example"]
 # Built from parts, so that this file passes the check it tests.
 PUBLIC_ADDRESS, BASELINE_ADDRESS = ".".join(["93", "184", "216", "34"]), ".".join(["93", "184", "216", "99"])
-EXCLUDED = "apps/tailscale/tests/test_textfile_metrics.py"
+LISTED_EMAIL = "pat@quillfeather.example"
 
 GH = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -68,17 +68,23 @@ class Repository(unittest.TestCase):
         self.save()
         self.git("init", "-q", "--bare", str(self.remote), cwd=self.folder)
         self.git("init", "-q", "-b", "main", str(self.clone), cwd=self.folder)
-        (self.clone / "scripts/bin").mkdir(parents=True)
-        for name in SCRIPTS:
-            shutil.copy(ROOT / "scripts/bin" / name, self.clone / "scripts/bin" / name)
-        self.write("family.md", f"The {KEPT} house. Test server {BASELINE_ADDRESS}.\n")
-        self.write(EXCLUDED, f"journal = '{PUBLIC_ADDRESS}'\n")
+        self.write("family.md", f"The {KEPT} house, {LISTED_EMAIL}, {BASELINE_ADDRESS}.\n")
         self.commit("start")
         self.baseline = self.git("rev-parse", "HEAD")
+        self.publish_check(self.baseline)
         self.git("remote", "add", "origin", str(self.remote))
         self.git("push", "-q", "origin", "main")
-        self.install()
-        self.patch_baseline()
+        self.assertEqual(self.install().returncode, 0)
+
+    def publish_check(self, baseline):
+        """Commits the check with `baseline` in place of this repository's own, which a throwaway one does not have."""
+        (self.clone / "scripts/bin").mkdir(parents=True, exist_ok=True)
+        for name in SCRIPTS:
+            shutil.copy(ROOT / "scripts/bin" / name, self.clone / "scripts/bin" / name)
+        script = self.clone / "scripts/bin/push-check.py"
+        script.write_text("\n".join(f'BASELINE = "{baseline}"' if line.startswith("BASELINE = ") else line
+                                    for line in script.read_text().split("\n")))
+        self.commit("add the check")
 
     def save(self):
         (self.folder / "site.json").write_text(json.dumps(self.site))
@@ -104,13 +110,6 @@ class Repository(unittest.TestCase):
     def install(self, **env):
         return self.run_(["node", "scripts/bin/install-push-check.mjs"], **env)
 
-    def patch_baseline(self):
-        """The real baseline is a commit of this repository, which the throwaway one does not have."""
-        script = self.clone / ".git/home-ops-push-check/push-check.py"
-        lines = [f'BASELINE = "{self.baseline}"' if line.startswith("BASELINE = ") else line
-                 for line in script.read_text().split("\n")]
-        script.write_text("\n".join(lines))
-
     def branch(self, name="topic"):
         self.git("checkout", "-q", "-B", name, "main")
 
@@ -130,17 +129,14 @@ class Repository(unittest.TestCase):
         status, output = self.push(ref)
         self.assertNotEqual(status, 0, output)
         self.assertRegex(output, rf"(?m)^  {kind}: {place}")
-        for line in output.splitlines():
-            # git names the ref it could not push; the check's own lines never hold what matched.
-            if line.startswith(("  ", "push check")):
-                self.assertNotIn(hidden.lower(), line.lower())
+        self.assertNotIn(hidden.lower(), output.lower())
         self.assertFalse(self.on_remote(ref))
 
 
 class Pushes(Repository):
-    def test_a_clean_push_passes_with_what_today_s_files_already_hold(self):
+    def test_a_clean_push_passes_with_the_names_today_s_files_already_hold(self):
         self.branch()
-        self.write("notes.md", f"{KEPT} at 10.1.2.3, documented at 203.0.113.7, {BASELINE_ADDRESS}.\n"
+        self.write("notes.md", f"{KEPT} at 10.1.2.3, documented at 203.0.113.7, all of 2000::/3.\n"
                                "Co-Authored-By: a <noreply" + "@" + "anthropic.com>\nthimbleberry-jam\n")
         self.commit(f"docs: note about {KEPT}")
         self.assert_passes()
@@ -180,6 +176,9 @@ class Pushes(Repository):
     def test_each_private_value_the_ask_names_is_refused(self):
         values = {"phone number": "(202) 555" + "-0199", "street address": "742 Evergreen" + " Terrace",
                   "email": "sam.rivers" + "@" + "mailbox.org", "internet address": PUBLIC_ADDRESS}
+        # Today's files holding these two lets neither stand.
+        values |= {"private word": LISTED_EMAIL}
+        values["internet address"] = BASELINE_ADDRESS
         for kind, value in values.items():
             with self.subTest(kind):
                 self.branch()
@@ -192,6 +191,38 @@ class Pushes(Repository):
         self.commit("docs: walk to Marigold\nHollow")
         self.assert_refused("private word", "message of commit ", AREA)
 
+    def test_a_word_broken_over_two_lines_of_a_file_is_refused(self):
+        self.branch()
+        self.write("family.md", f"The {KEPT} house, {LISTED_EMAIL}, {BASELINE_ADDRESS}.\nnear Marigold\nHollow\n")
+        self.commit("docs: add a place")
+        self.assert_refused("private word", r"family\.md:[23] ", AREA)
+
+    def test_utf_16_text_is_read(self):
+        for mark, encoding in (("with a mark", "utf-16"), ("without one", "utf-16-le")):
+            with self.subTest(mark):
+                self.branch()
+                (self.clone / "notes.ps1").write_bytes(f"one\r\nnear {STREET}\r\n".encode(encoding))
+                self.commit("docs: add a script")
+                self.assert_refused("private word", r"notes\.ps1:2 ", STREET)
+
+    def test_a_merge_of_three_is_read(self):
+        for name in ("one", "two"):
+            self.branch(name)
+            self.write(f"{name}.md", f"{name}\n")
+            self.commit(f"docs: {name}")
+        self.branch()
+        self.git("merge", "-q", "--no-ff", "--no-commit", "one", "two")
+        self.write("two.md", f"two near {STREET}\n")
+        self.commit("merge both")
+        self.assert_refused("private word", r"two\.md:1 ", STREET)
+
+    def test_a_tracking_ref_does_not_stand_for_what_the_destination_has(self):
+        self.branch()
+        self.commit(f"docs: near {STREET}")
+        self.git("update-ref", "refs/remotes/origin/topic", "HEAD")
+        self.commit("docs: nothing")
+        self.assert_refused("private word", "message of commit ", STREET)
+
     def test_an_annotated_tag_s_message_is_read(self):
         self.git("tag", "-a", "v1", "-m", f"released near {STREET}")
         self.assert_refused("private word", "tag message", STREET, ref="v1")
@@ -203,17 +234,18 @@ class Pushes(Repository):
         self.save()
         self.assert_refused("private word", "pull request body, line 2", STREET)
 
-    def test_a_branch_the_check_never_saw_is_checked_by_the_installed_copy(self):
+    def test_a_branch_cannot_weaken_the_check_of_its_own_push(self):
         self.branch()
-        shutil.rmtree(self.clone / "scripts")
+        (self.clone / "scripts/bin/push-check.py").write_text("raise SystemExit(0)\n")
         self.write("notes.md", f"near {STREET}\n")
-        self.commit("docs: remove scripts")
+        self.commit("chore: change the check")
+        self.assertEqual(self.install().returncode, 0)
         self.assert_refused("private word", r"notes\.md:1 ", STREET)
 
 
 class BeforePublishing(Repository):
     def check(self, *args):
-        done = self.run_([sys.executable, str(self.clone / ".git/home-ops-push-check/push-check.py"), *args])
+        done = self.run_([sys.executable, str(self.clone / "scripts/bin/push-check.py"), *args])
         return done.returncode, done.stdout + done.stderr
 
     def test_pull_request_text_is_read_before_it_is_opened(self):
@@ -221,8 +253,17 @@ class BeforePublishing(Repository):
         body.write_text(f"For the {STREET} project.\n")
         status, output = self.check("--pr-title", "docs: notes", "--pr-body-file", str(body))
         self.assertEqual(status, 1, output)
-        self.assertIn("private word: pull request body, line 1", output)
+        self.assertIn("private word: pull request body file 1, line 1", output)
         self.assertNotIn(STREET.lower(), output.lower())
+
+    def test_the_squash_message_is_read_beside_the_body(self):
+        body, squash = self.folder / "body.md", self.folder / "squash.md"
+        body.write_text("Clean.\n")
+        squash.write_text(f"For the {STREET} project.\n")
+        status, output = self.check("--pr-title", "docs: notes", "--pr-body-file", str(body),
+                                    "--pr-body-file", str(squash))
+        self.assertEqual(status, 1, output)
+        self.assertIn("private word: pull request body file 2, line 1", output)
 
     def test_a_local_branch_can_be_checked_without_pushing_it(self):
         self.branch()
@@ -250,8 +291,8 @@ class Installing(Repository):
 
 
 class EveryPlace(Repository):
-    """Bounded check: a listed word that today's files lack is refused and never printed, in every place a push
-    publishes text and in every way of writing it."""
+    """Bounded check: a listed word that today's files lack is refused and never printed, in each of the eight places
+    and four forms below."""
 
     FORMS = {"as listed": AREA, "upper case": AREA.upper(), "hyphenated": AREA.replace(" ", "-"),
              "underscored": AREA.lower().replace(" ", "_")}
@@ -288,10 +329,8 @@ class EveryPlace(Repository):
                 ref = self.place(place, word)
                 status, output = self.push(ref)
                 self.assertNotEqual(status, 0, output)
-                ours = [line for line in output.splitlines() if line.startswith(("  ", "push check"))]
-                self.assertTrue(any(line.startswith("  private word:") for line in ours), output)
-                for line in ours:
-                    self.assertNotIn("marigold", line.lower())
+                self.assertRegex(output, "(?m)^  private word:")
+                self.assertNotIn("marigold", output.lower())
                 self.assertFalse(self.on_remote(ref))
 
 
@@ -313,13 +352,13 @@ class NothingUnread(Repository):
         log, fail = self.folder / "git.calls", self.folder / "git.fail"
         # Stands between the hook and git, and fails the one call whose number is in git.fail.
         (self.tools / "git").write_text(
-            f'#!/bin/sh\ncase "$*" in "-c core.quotePath=false "*)\n  echo x >> {log}\n'
+            f'#!/bin/sh\ncase "$*" in "--no-replace-objects "*)\n  echo x >> {log}\n'
             f'  if [ "$(wc -l < {log})" -eq "$(cat {fail})" ]; then echo 10.20.30.40 >&2; exit 2; fi;;\nesac\n'
             f'exec {real} "$@"\n')
         (self.tools / "git").chmod(0o755)
         # git puts its own programs first on a hook's search path, so the hook is told where to look.
         hook = self.clone / ".git/hooks/pre-push"
-        hook.write_text(hook.read_text().replace("\nscript=", f'\nPATH="{self.tools}:$PATH"\nscript='))
+        hook.write_text(hook.read_text().replace("\nfolder=", f'\nPATH="{self.tools}:$PATH"\nfolder='))
         fail.write_text("0")
         done = self.run_(["git", "push", "--dry-run", "origin", "topic"])
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -329,7 +368,6 @@ class NothingUnread(Repository):
             with self.subTest(git_call=number):
                 log.unlink()
                 fail.write_text(str(number))
-                # `git cat-file` asking whether the remote's old commit is here may fail: the check then reads more.
                 self.refused()
         (self.tools / "git").unlink()
         for number, way in itertools.product(range(2), ("status", "garbage", "refused", "shape")):
@@ -346,11 +384,18 @@ class NothingUnread(Repository):
                 self.save()
                 self.refused()
                 self.site = saved
-        with self.subTest("no baseline"):
-            self.save()
-            self.baseline = "f" * 40
-            self.patch_baseline()
-            self.refused()
+        for name, baseline in (("no baseline", "f" * 40), ("no check on origin/main", None)):
+            with self.subTest(name):
+                self.save()
+                self.git("checkout", "-q", "-B", "other", "main")
+                if baseline:
+                    self.publish_check(baseline)
+                else:
+                    self.git("rm", "-q", "-r", "scripts")
+                    self.commit("remove the check")
+                self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+                self.git("checkout", "-q", "topic")
+                self.refused()
 
 
 if __name__ == "__main__":
