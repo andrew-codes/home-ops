@@ -1,7 +1,7 @@
 // Source: the ask for a temporary key that only reads the TrueNAS bucket, with no
 // write or delete right, that ends by itself after 14 days, is kept in 1Password
 // where a reviewed job reads it, and is never shown.
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -88,6 +88,8 @@ type World = {
   refuseSigning?: boolean
   unsavedPublicKey?: boolean
   sshFails?: string
+  signingSays?: string
+  savedPublicKey?: string
   ssh?: { signed: string; effective: string[] }
 }
 
@@ -198,7 +200,16 @@ const fakeRun =
         publicKey: fs.readFileSync(args.at(-1)!, "utf8"),
         socket: options!.env!.SSH_AUTH_SOCK,
       })
-      return { status: w.refuseSigning ? 255 : 0, stdout: "", stderr: "" }
+      if (!w.refuseSigning) return { status: 0, stdout: "", stderr: "" }
+      if (w.signingSays) {
+        return { status: 255, stdout: "", stderr: w.signingSays }
+      }
+      // The real ssh-keygen, with no agent to reach, for what it says.
+      return spawnSync(command, args, {
+        input: options!.input,
+        env: { ...process.env, SSH_AUTH_SOCK: "/nonexistent" },
+        encoding: "utf8",
+      })
     }
     const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" })
     if (command === "ssh") {
@@ -248,7 +259,7 @@ const config = (w: World) =>
         "truenas/username": "admin",
         "truenas/b2-key-id": w.stored.id,
         "truenas/b2-key": w.stored.key,
-        "andrew-mbp/public-key": publicKey,
+        "andrew-mbp/public-key": w.savedPublicKey ?? publicKey,
       }
       if (name === "andrew-mbp/public-key" && w.unsavedPublicKey) {
         throw new Error("not saved")
@@ -315,6 +326,9 @@ test("uses the NAS's key when 1Password's may not create one", async () => {
   expect(w.commands.find((c) => c.startsWith("ssh "))).toContain(
     `cloudsync.credentials.query '[["name","=","Backblaze B2"]]'`,
   )
+  expect(info).toHaveBeenCalledWith(
+    "1Password's key ...0011 may not create keys, so the NAS's key is read over SSH.",
+  )
   expectNoSecretShown(w)
 })
 
@@ -375,6 +389,45 @@ test.each<[string, Partial<World>]>([
   await expect(command(w)).rejects.toThrow("Nothing changed")
   expect(w.commands.filter((c) => c.startsWith("ssh "))).toEqual([])
   expect(w.keys.size).toBe(2)
+})
+
+// Intent: a failed signing request names its cause; a run stopped here without one.
+test.each<[string, Partial<World>, string]>([
+  [
+    "no agent holds the key",
+    {},
+    "It found no such key in 1Password's SSH agent",
+  ],
+  [
+    "the saved field is no public key",
+    { savedPublicKey: "not a key" },
+    "The saved field is not a public key.",
+  ],
+  [
+    "the agent refuses",
+    // As ssh-keygen 9.6 printed it for an agent whose confirmation was denied.
+    {
+      signingSays:
+        "Signing data on standard input\nCouldn't sign message (signer): agent refused operation\nSigning (stdin) failed: agent refused operation\n",
+    },
+    "The agent refused to sign",
+  ],
+  [
+    "something else fails",
+    { signingSays: `unexpected: ${secrets[0]}` },
+    "For a reason this command does not know.",
+  ],
+])("says why signing failed when %s", async (_case, failure, why) => {
+  const w = Object.assign(world(otherId, wideId), failure, {
+    refuseSigning: true,
+  })
+
+  const error: Error = await command(w).then(
+    () => new Error("signed"),
+    (e) => e,
+  )
+  expect(error.message).toContain(`ssh-keygen exited 255. ${why}`)
+  expect(error.message).not.toContain(secrets[0])
 })
 
 test("repeats nothing an SSH failure says", async () => {

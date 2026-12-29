@@ -91,6 +91,19 @@ const parsed = (what: string, text: string): any => {
 const mayCreate = (account: Account | undefined): account is Account =>
   parentNeeds.every((c) => account?.capabilities.includes(c))
 
+// What ssh-keygen 9.6 says, and what to tell the person at the terminal.
+const signingFailures = [
+  [
+    "No private key found",
+    "It found no such key in 1Password's SSH agent: check that the agent is on and offers that key.",
+  ],
+  [
+    "agent refused operation",
+    "The agent refused to sign: approve 1Password's prompt.",
+  ],
+  ["Couldn't load public key", "The saved field is not a public key."],
+] as const
+
 /**
  * Logs in over SSH with Andrew's key alone, after a signing request made
  * 1Password show its approval prompt. Without a signed request ssh never starts.
@@ -114,13 +127,19 @@ const approvedSsh = async (
   try {
     const file = join(directory, "login.pub")
     writeFileSync(file, `${publicKey.trim()}\n`)
-    must(
-      ports.run,
-      "Nothing changed: the signing request with andrew-mbp/public-key",
+    const signed = ports.run(
       "ssh-keygen",
       ["-Y", "sign", "-n", "home-ops", "-f", file],
       { input: "truenas:b2-read-key: log in to the NAS\n", env },
     )
+    if (signed.status !== 0) {
+      const why =
+        signingFailures.find(([said]) => signed.stderr.includes(said))?.[1] ??
+        "For a reason this command does not know."
+      throw new Error(
+        `Nothing changed: the signing request with andrew-mbp/public-key failed: ssh-keygen exited ${signed.status}. ${why}`,
+      )
+    }
     // IdentitiesOnly still offers every IdentityFile a configuration names, so
     // none is read. Without one, host keys are checked against known_hosts.
     return must(
@@ -167,10 +186,13 @@ const parentKey = async (
   }
   const id = await optional("truenas/b2-key-id")
   const key = await optional("truenas/b2-key")
+  let why = "truenas key cannot be read"
   if (id && key) {
     const stored = await authorize(ports.fetch, { id, key })
     if (mayCreate(stored)) return stored
+    why = `key ${ending(id)} ${stored ? "may not create keys" : "is refused by Backblaze"}`
   }
+  logger.info(`1Password's ${why}, so the NAS's key is read over SSH.`)
 
   const ip = await configurationApi.get("truenas/ip")
   const username = await configurationApi.get("truenas/username")
