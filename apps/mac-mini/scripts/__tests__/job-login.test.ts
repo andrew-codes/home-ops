@@ -20,8 +20,15 @@ const values: Record<string, string> = {
   "mac-mini/username": "operator",
   "firstmate-vm/public": `${operator}\n`,
 }
+// A missing item fails with op's words.
 const configurationApi = {
-  get: async (name: string) => values[name],
+  get: async (name: string) => {
+    if (values[name] === undefined)
+      throw new Error(
+        `[ERROR] "${name.split("/")[0]}" isn't an item in the "home-ops" vault.`,
+      )
+    return values[name]
+  },
 } as any
 
 // An ssh that logs in nowhere. It records each connection's arguments and the public key it offers.

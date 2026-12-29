@@ -48,7 +48,15 @@ const values: Record<string, string> = {
   "pve-next/host": "192.0.2.11",
 }
 const configurationApi = {
-  get: async (name: string) => values[name],
+  get: async (name: string) => {
+    // As 1Password answers for the key nobody has saved yet.
+    if (name === "windows-ci-firstmate-ssh/public key") {
+      throw new Error(
+        `[ERROR] "windows-ci-firstmate-ssh" isn't an item in the "home-ops" vault.`,
+      )
+    }
+    return values[name]
+  },
 } as unknown as ConfigurationApi<Configuration>
 
 type Vars = Record<string, unknown>

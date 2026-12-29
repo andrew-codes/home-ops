@@ -2518,6 +2518,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@ha/mac-mini@workspace:apps/mac-mini"
   dependencies:
+    "@ha/configuration-1password": "workspace:^0.0.1"
     "@ha/configuration-api": "workspace:^0.0.1"
     "@ha/configuration-workspace": "workspace:^0.0.1"
     "@ha/configure-jest": "workspace:^0.0.1"

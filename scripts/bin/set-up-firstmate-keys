@@ -1,0 +1,1084 @@
+#!/usr/bin/python3 -I
+"""Give firstmate its own SSH key to each machine it maintains.
+
+Andrew runs this once, in Terminal on his MacBook Pro, from a fresh clone, with his own 1Password session:
+
+    d=$(mktemp -d) && git clone -q --depth 1 https://github.com/andrew-codes/home-ops "$d" && \\
+        "$d/scripts/bin/set-up-firstmate-keys"
+
+In this order it saves the keys in the vault, installs each one restricted to firstmate's address, lets
+firstmate into the CI network beside this computer, and removes the crew's commit signing key from this
+computer. A machine that is off is skipped and named. A rerun does only what is left: every step reads what
+is there first. Old logins stay.
+
+Runs under macOS's own Python 3.9.
+"""
+import argparse
+import base64
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+REPOSITORY = HERE.parent.parent
+VAULT = 'home-ops'
+MARKER = 'home-ops-firstmate:'
+SIGNING_ITEM = 'mac-mini-crew-signing'
+PINNED = 'firstmate-pin'
+# No shared connection and no forwarding, and no long wait on a host that does not answer.
+ALONE = ('-o', 'UpdateHostKeys=no', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ForwardAgent=no',
+         '-o', 'ConnectTimeout=10')
+SIGNING_SCOPE = 'Infinitary Mac mini crew signing v1'
+CREW_KEY = '.ssh/infinitary_crew_signing_ed25519'
+CREW_BEGIN = '# home-ops begin: Infinitary crew commit signing'
+CREW_END = '# home-ops end: Infinitary crew commit signing'
+# Git signs with the crew key in repositories under these folders, so a crew works from one of them.
+SIGNING_ROOTS = ('Library/Application Support/infinitary', '.config/infinitary')
+
+# Each entry: where the address and accounts come from, and how the machine is reached.
+#   route     ssh: straight to it. qm / pct: through the guest agent or container of a Proxmox node.
+#   system    which of the three install scripts the machine takes.
+#   accounts  who may sign in with the key. The later ones are added only where they exist.
+MACHINES = (
+    {'name': 'proxmox', 'label': 'Proxmox nodes', 'route': 'ssh', 'system': 'unix', 'accounts': ['root', 'andrew'],
+     'nodes': ['pve-next', 'pve-node-2']},
+    {'name': 'k8s-ci', 'label': 'CI cluster', 'route': 'qm', 'system': 'unix', 'accounts': ['root'],
+     'vmid': '30200', 'address': '192.168.50.10'},
+    {'name': 'windows-ci', 'label': 'Windows CI', 'route': 'qm', 'system': 'windows', 'accounts': ['ciadmin'],
+     'vmid': '30400', 'address': '192.168.50.20', 'snapshots': 'clean-'},
+    {'name': 'windows-dev', 'label': 'windows-dev', 'route': 'qm', 'system': 'windows',
+     'accounts': ['{windows-dev/username}'], 'vmid': '30000', 'address': '{windows-dev/ip}'},
+    {'name': 'mac-mini', 'label': 'Mac mini', 'route': 'ssh', 'system': 'unix',
+     'accounts': ['{mac-mini/username}'], 'address': '{mac-mini/ip}'},
+    {'name': 'k8s-main', 'label': 'k8s-main', 'route': 'qm', 'system': 'unix', 'accounts': ['root', 'ubuntu'],
+     'vmid': 'from-address', 'prefix': '1', 'address': '{k8s/ip}'},
+    {'name': 'tailscale', 'label': 'Tailscale exit node', 'route': 'pct', 'system': 'unix', 'accounts': ['root'],
+     'vmid': 'from-address', 'address': '{tailscale/ip}'},
+    {'name': 'truenas', 'label': 'TrueNAS', 'route': 'ssh', 'system': 'truenas',
+     'accounts': ['{truenas/username}'], 'address': '{truenas/ip}'},
+    {'name': 'pihole2', 'label': 'Pi-hole 2', 'route': 'ssh', 'system': 'unix', 'accounts': ['root'],
+     'address': '{pihole2/ip}'},
+    {'name': 'gaming-pc', 'label': 'gaming PC', 'route': 'ssh', 'system': 'windows',
+     'login': '{gaming-pc/username}', 'accounts': ['{gaming-pc/user}'], 'address': '{gaming-pc/ip}'},
+    # The backup server's deploy signs in with this computer's key once it no longer uses the password.
+    {'name': 'pbs', 'label': 'PBS', 'route': 'ssh', 'system': 'unix', 'accounts': ['{pbs/username}'],
+     'address': '{pbs/ip}', 'password': 'pbs/password', 'also': 'andrew-mbp/public-key'},
+)
+
+
+class Skip(Exception):
+    """Nothing is wrong: the machine is off, or waits for something a later run will find."""
+
+
+class Deferred(Skip):
+    """The machine gets its key from its own deploy, which running this command again does not do."""
+
+
+class Refused(Exception):
+    """The system would not take the restricted key, so it is left without one."""
+
+
+class Failed(Exception):
+    """A step that should have worked did not."""
+
+
+def last_words(data):
+    lines = [line.strip() for line in data.decode(errors='replace').splitlines() if line.strip()]
+    return lines[-1][:200] if lines else 'no message'
+
+
+def run(command, data=None, env=None, timeout=120):
+    try:
+        return subprocess.run(command, input=data, stdin=subprocess.DEVNULL if data is None else None,
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Failed(f'{os.path.basename(command[0])} did not finish within {timeout} seconds') from None
+
+
+def checked(command, data=None, env=None, timeout=120, what=None):
+    done = run(command, data, env, timeout)
+    if done.returncode:
+        raise Failed(f'{what or os.path.basename(command[0])} failed: {last_words(done.stderr)}')
+    return done.stdout
+
+
+def key_data(line):
+    """The type and data of the public key on a line, or None."""
+    match = re.search(r'(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+)\s+([A-Za-z0-9+/]+={0,3})', line or '')
+    return f'{match.group(1)} {match.group(2)}' if match else None
+
+
+class Vault:
+    """Andrew's own 1Password session. A field's value stays in this process."""
+
+    def __init__(self, program):
+        self.program = program
+        self.items = {}
+        self.listing = None
+
+    def op(self, *words, data=None):
+        done = run([self.program, *words], data, timeout=300)
+        if done.returncode:
+            raise Failed(f'1Password ({" ".join(words[:2])}) failed: {last_words(done.stderr)}')
+        return done.stdout
+
+    def find(self, title):
+        if self.listing is None:
+            self.listing = json.loads(self.op('item', 'list', '--vault', VAULT, '--format=json'))
+        found = [item for item in self.listing if item.get('title') == title]
+        if len(found) > 1:
+            raise Failed(f'the vault holds {len(found)} items titled {title}; keep one')
+        return found[0] if found else None
+
+    def fields(self, title):
+        """Every field of an item by its name, or None when there is no such item."""
+        if title not in self.items:
+            found = self.find(title)
+            if not found:
+                return None
+            item = json.loads(self.op('item', 'get', found['id'], '--vault', VAULT, '--format=json'))
+            fields = {}
+            for field in item.get('fields', []):
+                for name in (field.get('id'), field.get('label')):
+                    if name and field.get('value'):
+                        fields[name] = field['value']
+            self.items[title] = fields
+        return self.items[title]
+
+    def get(self, name):
+        """A configuration value by the name the repository uses, such as windows-dev/ip."""
+        parts = name.split('/')
+        fields = self.fields('-'.join(parts[:-1])) or {}
+        return (fields.get(parts[-1]) or '').strip() or None
+
+    def changed(self, title):
+        self.items.pop(title, None)
+        self.listing = None
+
+    def set_text(self, title, name, value):
+        self.op('item', 'edit', self.find(title)['id'], '--vault', VAULT, f'{name}[text]={value}', '--format=json')
+        self.changed(title)
+
+    def create_note(self, title, fields):
+        template = {'title': title, 'category': 'SECURE_NOTE', 'fields': [
+            {'label': label, 'type': kind, 'value': value} for label, kind, value in fields]}
+        # On standard input, so no value is ever an argument.
+        self.op('item', 'create', '--vault', VAULT, '-', data=json.dumps(template).encode())
+        self.changed(title)
+
+    def create_key(self, title, texts):
+        self.op('item', 'create', '--vault', VAULT, '--category', 'SSH Key', '--title', title,
+                '--ssh-generate-key', 'ed25519', *[f'{name}[text]={value}' for name, value in texts.items()],
+                '--format=json')
+        self.changed(title)
+
+
+class Ssh:
+    """Sign-ins with the keys this computer already uses, to hosts whose key is known."""
+
+    def __init__(self, folder, vault):
+        self.folder = Path(folder)
+        self.vault = vault
+        self.routes = {}
+        self.signed = []
+        self.count = 0
+
+    def config(self, target, port=None):
+        words = {}
+        command = ['ssh', '-G', *(['-p', port] if port else []), target]
+        for line in checked(command, what='ssh -G').decode().splitlines():
+            name, _, value = line.partition(' ')
+            words.setdefault(name, []).append(value)
+        return words
+
+    def record_name(self, config):
+        """The name ssh looks a host key up by, which is not the address where the configuration renames it."""
+        name = (config.get('hostkeyalias') or [''])[0]
+        if name:
+            return name
+        name, port = config['hostname'][0], config['port'][0]
+        return name if port == '22' else f'[{name}]:{port}'
+
+    def known_host_keys(self, address, login):
+        """The ed25519 keys accepted here for signing in to an address as login, and those revoked."""
+        home = Path.home()
+        # The Mac mini deploy's own store, which records under the address whatever the configuration says.
+        deploy = home / f'.ssh/mac-mini-{address}.known_hosts'
+        files = [home / '.ssh/known_hosts', deploy]
+        config = self.config(f'{login}@{address}')
+        name = self.record_name(config)
+        for value in config.get('userknownhostsfile', []):
+            files += [Path(os.path.expanduser(part)) for part in value.split()]
+        keys, revoked = set(), set()
+        for path in dict.fromkeys(files):
+            if not path.is_file():
+                continue
+            record = address if path == deploy else name
+            # A revocation under either name counts, and a key is trusted only under the store's own.
+            for looked_up in dict.fromkeys((name, address)):
+                done = run(['ssh-keygen', '-F', looked_up, '-f', str(path)])
+                for line in done.stdout.decode(errors='replace').splitlines():
+                    words = line.split()
+                    if len(words) >= 4 and words[0] == '@revoked':
+                        revoked.add(key_data(line))
+                    elif looked_up == record and len(words) >= 3 and words[1] == 'ssh-ed25519':
+                        keys.add(key_data(line))
+        return keys - revoked, revoked
+
+    def readable(self, line):
+        """Whether OpenSSH reads the line as a public key."""
+        return run(['ssh-keygen', '-l', '-f', str(self.temporary(f'{line}\n'))]).returncode == 0
+
+    def temporary(self, text):
+        self.count += 1
+        path = self.folder / f'file-{self.count}'
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as out:
+            out.write(text)
+        return path
+
+    def identities(self, target):
+        """Candidate keys as (public line, private file or None, agent socket or None)."""
+        config = self.config(target)
+        agent = (config.get('identityagent') or [os.environ.get('SSH_AUTH_SOCK', '')])[0]
+        if agent == 'SSH_AUTH_SOCK':
+            agent = os.environ.get('SSH_AUTH_SOCK', '')
+        elif agent.startswith('$'):
+            agent = os.environ.get(agent[1:], '')
+        agent = os.path.expanduser(agent) if agent != 'none' else ''
+        found = []
+        for value in config.get('identityfile', []):
+            path = Path(os.path.expanduser(value))
+            public = Path(f'{path}.pub')
+            if path.is_file() and path.suffix != '.pub' and public.is_file():
+                found.append((key_data(public.read_text()), str(path), None))
+        if agent:
+            done = run(['ssh-add', '-L'], env={**os.environ, 'SSH_AUTH_SOCK': agent}, timeout=300)
+            if done.returncode == 0:
+                found += [(key_data(line), None, agent) for line in done.stdout.decode().splitlines()]
+        # A file key needs no approval, so it comes first; then a key already approved in this run.
+        found.sort(key=lambda one: 0 if one[1] else 1 if one[0] in self.signed else 2)
+        seen = set()
+        return [one for one in found if one[0] and not (one[0] in seen or seen.add(one[0]))]
+
+    def routed(self, target, port=None, jumps=None):
+        """A configuration that reaches target as Andrew's does and offers none of the keys his names for it.
+
+        Each jump host is signed in to on the way here, signing first, so that none asks 1Password unannounced.
+        """
+        address = target.rpartition('@')[2]
+        config = self.config(target, port)
+        names = ('hostname', 'port', 'user', 'hostkeyalias', 'userknownhostsfile', 'globalknownhostsfile')
+        lines = [f'Host {address}'] + [f'    {name} {value}' for name in names for value in config.get(name, [])]
+        jumps = jumps or (config.get('proxyjump') or [''])[0]
+        # Apple's ssh reports a jump the configuration turns off as "none".
+        if jumps and jumps.lower() != 'none':
+            lines.append(f'    ProxyCommand {self.hop(jumps)}')
+        elif any(value.lower() != 'none' for value in config.get('proxycommand', [])):
+            # Whatever it names may run an ssh of its own, which signs before any signing request.
+            raise Failed(f'the ssh configuration reaches {address} through a ProxyCommand, which this command does '
+                         'not run, since it could ask 1Password before a signing request; name a jump host with '
+                         'ProxyJump instead, then run this again')
+        return str(self.temporary('\n'.join(lines) + '\n'))
+
+    def hop(self, jumps):
+        """A ProxyCommand through the last of these jump hosts, which is reached through the ones before it."""
+        before, _, last = jumps.rpartition(',')
+        found = re.fullmatch(r'(?:ssh://)?(?:([^@]+)@)?\[?([^\[\]]+?)\]?(?::(\d+))?/?', last)
+        if not found:
+            raise Failed(f'the jump host {last} in the ssh configuration could not be read')
+        user, host, port = found.groups()
+        target = f'{user}@{host}' if user else host
+        # One login is reached by more than one way where the port or the hosts before it differ.
+        hop = (target, port, before)
+        if hop not in self.routes:
+            options = ['ssh', '-F', self.routed(target, port, before), '-o', 'StrictHostKeyChecking=yes', *ALONE,
+                       *(['-p', port] if port else [])]
+            self.reach(target, options, f'its jump host {target}')
+            route = self.key_route(target, options, session=False)
+            if not route:
+                raise Failed(f'no SSH key of this computer signs in to the jump host {target}')
+            self.routes[hop] = route
+        # ssh expands % in a ProxyCommand, so those of the sign-in itself are doubled.
+        command = shlex.join(self.routes[hop][0][:-1]).replace('%', '%%')
+        return f'{command} -W [%h]:%p {shlex.quote(target)}'
+
+    def base(self, pin):
+        return ['ssh', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
+                # ssh reads an -o value as a config line, which splits at spaces unless quoted.
+                '-o', f'UserKnownHostsFile="{pin}"', '-o', 'HostKeyAlgorithms=ssh-ed25519',
+                # The pin is looked up by this name, whatever host name and port the route ends at.
+                '-o', f'HostKeyAlias={PINNED}',
+                # Either of these would trust a host key beside the pinned one.
+                '-o', 'KnownHostsCommand=none', '-o', 'VerifyHostKeyDNS=no', *ALONE]
+
+    def reach(self, target, options, what):
+        """Ask the host for its key over the route, offering it none, so that nothing is signed."""
+        done = run(options + ['-o', 'BatchMode=yes', '-o', 'PubkeyAuthentication=no',
+                              '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no',
+                              target, 'exit'])
+        if b'Host key verification failed' in done.stderr:
+            raise Failed(f'{target} did not present the host key saved for it')
+        if done.returncode and b'Permission denied (' not in done.stderr:
+            raise Skip(f'{what} is off or unreachable')
+
+    def signs_in(self, route, environment, session):
+        """Run the sign-in of a route, as (whether it got in, the finished command)."""
+        if session:
+            done = run(route + ['exit'], env=environment, timeout=300)
+            return done.returncode == 0, done
+        # A jump host only forwards and may refuse every session, so what counts is that the key was taken.
+        done = run(route[:-1] + ['-v', route[-1], 'exit'], env=environment, timeout=300)
+        return b'Authenticated to ' in done.stderr, done
+
+    def key_route(self, target, options, session=True):
+        """A way in with one of this computer's keys, as (argv ending in target, environment), or None."""
+        # An -i adds to the keys a configuration names, and the server's answer to the probe could be about one
+        # of those. The routed configuration names none, so what is signed for is what signs in.
+        for public, private, agent in self.identities(target):
+            public_file = private or str(self.temporary(public + '\n'))
+            only = options + ['-o', 'IdentitiesOnly=yes', '-i', public_file, '-o', 'BatchMode=yes']
+            if private:
+                route = only + ['-o', 'IdentityAgent=none', target]
+                if not self.signs_in(route, None, session)[0]:
+                    continue
+                return route, None
+            # Offering a public key without its private half asks the server whether it takes it, and signs
+            # nothing, so 1Password prompts only for a key that will be used.
+            probe = run(only + ['-v', '-o', 'IdentityAgent=none', target, 'exit'])
+            if b'Server accepts key' not in probe.stderr:
+                continue
+            environment = {**os.environ, 'SSH_AUTH_SOCK': agent}
+            if public not in self.signed:
+                # 1Password shows its prompt at once for a signing request.
+                checked(['ssh-keygen', '-Y', 'sign', '-f', public_file, '-n', 'home-ops'],
+                        b'home-ops firstmate keys\n', environment, 300, 'the 1Password signing request')
+                self.signed.append(public)
+            route = only + ['-o', f'IdentityAgent="{agent}"', target]
+            got_in, done = self.signs_in(route, environment, session)
+            if not got_in:
+                raise Failed(f'ssh {target} failed: {last_words(done.stderr)}')
+            return route, environment
+        return None
+
+    def connect(self, login, address, host_key, password=None):
+        """A way in as login, as (argv, environment). Raises Skip when the machine does not answer."""
+        target = f'{login}@{address}'
+        if (target, host_key) not in self.routes:
+            options = self.base(self.temporary(f'{PINNED} {host_key}\n')) + ['-F', self.routed(target)]
+            self.reach(target, options, 'it')
+            route = self.key_route(target, options)
+            if not route and password:
+                route = self.by_password(target, options, password)
+            if not route:
+                raise Failed(f'no SSH key of this computer signs in to {target}')
+            self.routes[(target, host_key)] = route
+        return self.routes[(target, host_key)]
+
+    def by_password(self, target, options, name):
+        # ssh asks this program, which asks 1Password: the password passes through no file or argument here.
+        parts = name.split('/')
+        reference = f'op://{VAULT}/{"-".join(parts[:-1])}/{parts[-1]}'
+        askpass = self.temporary(f'#!/bin/sh\nexec {shlex.quote(self.vault.program)} read {shlex.quote(reference)}\n')
+        askpass.chmod(0o700)
+        environment = {**os.environ, 'SSH_ASKPASS': str(askpass), 'SSH_ASKPASS_REQUIRE': 'force',
+                       'DISPLAY': os.environ.get('DISPLAY', ':0')}
+        route = (options + ['-o', 'PreferredAuthentications=password,keyboard-interactive',
+                                   '-o', 'PubkeyAuthentication=no', '-o', 'NumberOfPasswordPrompts=1', target],
+                 environment)
+        checked(route[0] + ['exit'], env=environment, what=f'the password sign-in to {target}')
+        return route
+
+
+def remote(route, command, data=None, timeout=180):
+    argv, environment = route
+    done = run(argv + [command], data, environment, timeout)
+    # ssh keeps 255 for its own failures.
+    if done.returncode == 255:
+        raise Failed(f'ssh failed: {last_words(done.stderr)}')
+    return done
+
+
+# Read from standard input, which keeps the command line short enough for cmd.exe and the script out of it.
+POWERSHELL = ['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand', base64.b64encode(
+    '$s=[Console]::In.ReadToEnd(); & ([scriptblock]::Create($s))'.encode('utf-16le')).decode()]
+INTERPRETER = {'unix': ['sh', '-s'], 'windows': POWERSHELL, 'truenas': ['python3', '-']}
+SCRIPT = {'unix': 'authorize.sh', 'windows': 'authorize.ps1', 'truenas': 'authorize-truenas.py'}
+
+
+OTHER_HOST_KEY = 5
+HOST_KEY_GUARD = {
+    'unix': f'[ "$(cut -d" " -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" = "$pinned" ] || exit {OTHER_HOST_KEY}\n',
+    'windows': "$own = (Get-Content (Join-Path $env:ProgramData 'ssh/ssh_host_ed25519_key.pub')) -split '\\s+'\n"
+               f"if (($own[0..1] -join ' ') -cne $pinned) {{ exit {OTHER_HOST_KEY} }}\n",
+}
+
+
+def assignments(system, values):
+    for value in values.values():
+        if not re.fullmatch(r'[A-Za-z0-9 ._+/=:,"@\n-]*', value):
+            raise Failed('an account name or key holds a character no script is given')
+    # A shell or PowerShell string in single quotes may span lines; a Python one may not.
+    if system == 'truenas':
+        return ''.join(f'{name} = {value!r}\n' for name, value in values.items())
+    shape = "${} = '{}'\n" if system == 'windows' else "{}='{}'\n"
+    return ''.join(shape.format(name, value) for name, value in values.items())
+
+
+class Write:
+    """One account's marked lines on one machine, as they are before the command writes them."""
+
+    def __init__(self, run_script, system, where, account, line, marker):
+        self.run_script = run_script
+        self.system = system
+        self.where = where
+        self.account = account
+        self.line = line
+        self.marker = marker
+        self.prior = None
+
+    def run(self, line, **mode):
+        values = {'account': self.account, 'line': line, 'marker': self.marker, **mode}
+        script = assignments(self.system, values) + (HERE / 'firstmate-keys' / SCRIPT[self.system]).read_text()
+        status, output = self.run_script(self.system, script)
+        return status, output.split()[-1] if output.split() else '', output
+
+    def read(self):
+        """The marked lines, as (exit status, lines or None when the machine did not give them)."""
+        status, outcome, output = self.run('', mode='read')
+        if status or outcome != 'READ':
+            return status, None
+        return status, [text[4:] for text in output.splitlines() if text.startswith('WAS ')]
+
+    def put_back(self):
+        """Whether the account is seen to hold what it held before."""
+        try:
+            if self.read()[1] == self.prior:
+                return True
+            return self.run('\n'.join(self.prior))[0] == 0 and self.read()[1] == self.prior
+        except Exception:
+            return False
+
+
+class Machine:
+    """One machine of the table with its values filled in from the vault."""
+
+    def __init__(self, entry, setup):
+        self.setup = setup
+        self.name = entry['name']
+        self.label = entry['label']
+        self.route = entry['route']
+        self.system = entry['system']
+        self.entry = entry
+        self.item = f'{self.name}-firstmate-ssh'
+
+        def fill(value):
+            if not value.startswith('{'):
+                return value
+            found = setup.vault.get(value[1:-1])
+            if not found:
+                raise Failed(f'the vault has no {value[1:-1]}')
+            return found
+
+        if 'nodes' in entry:
+            self.targets = [{'field': f'host-key-{node}', 'address': fill('{%s/host}' % node), 'node': node}
+                            for node in entry['nodes']]
+        else:
+            self.targets = [{'field': 'host-key', 'address': fill(entry['address'])}]
+        for target in self.targets:
+            target['address'] = str(ipaddress.ip_address(target['address']))
+        self.accounts = [fill(account) for account in entry['accounts']]
+        self.login = fill(entry['login']) if 'login' in entry else self.accounts[0]
+        self.vmid = entry.get('vmid')
+        if self.vmid == 'from-address':
+            # As each guest's own provisioning numbers it (resources/k8s, apps/tailscale).
+            self.vmid = entry.get('prefix', '') + ''.join(self.targets[0]['address'].split('.')[1:])
+
+    # Reaching a guest through its node.
+
+    def node(self):
+        """The signed-in node that holds this guest."""
+        tool = self.route
+        reasons = []
+        for node in ('pve-next', 'pve-node-2'):
+            try:
+                route = self.setup.node_route(node)
+            except (Skip, Failed) as error:
+                reasons.append(f'{node}: {error}')
+                continue
+            done = remote(route, f'{tool} status {self.vmid}')
+            if done.returncode == 0:
+                if b'running' not in done.stdout:
+                    raise Skip('it is off')
+                return node, route
+        if reasons:
+            raise Skip('its Proxmox node could not be reached (' + '; '.join(reasons) + ')')
+        raise Skip('no Proxmox node has it')
+
+    def execute(self, script, timeout=180):
+        """Run one script on the machine, as (exit status, output)."""
+        if self.route == 'ssh':
+            raise Failed('a direct machine is run through its own route')
+        _, route = self.node()
+        command = shlex.join(INTERPRETER[self.system])
+        if self.route == 'pct':
+            done = remote(route, f'pct exec {self.vmid} -- {command}', script.encode(), timeout)
+            return done.returncode, done.stdout
+        done = remote(route, f'qm guest exec {self.vmid} --pass-stdin 1 --timeout 90 -- {command}',
+                      script.encode(), timeout)
+        if done.returncode:
+            raise Skip(f'its guest agent does not answer: {last_words(done.stderr)}')
+        result = json.loads(done.stdout)
+        if not result.get('exited'):
+            raise Failed('its guest agent did not finish the script')
+        return result.get('exitcode'), (result.get('out-data') or '').encode()
+
+    def read_host_key(self):
+        """The host key the guest itself reports, over the signed-in node."""
+        script = ('Get-Content (Join-Path $env:ProgramData "ssh/ssh_host_ed25519_key.pub")\n'
+                  if self.system == 'windows' else 'cat /etc/ssh/ssh_host_ed25519_key.pub\n')
+        status, output = self.execute(script)
+        found = key_data(output.decode(errors='replace'))
+        if status or not found:
+            raise Skip('it has no SSH host key yet')
+        return found
+
+    def snapshot(self):
+        """The name of a snapshot this machine rolls back to, or None."""
+        prefix = self.entry.get('snapshots')
+        if not prefix:
+            return None
+        _, route = self.node()
+        done = remote(route, f'qm listsnapshot {self.vmid}')
+        if done.returncode:
+            raise Failed(f'its snapshots could not be listed: {last_words(done.stderr)}')
+        found = re.search(rf'\b{re.escape(prefix)}[A-Za-z0-9_-]+', done.stdout.decode(errors='replace'))
+        return found.group(0) if found else None
+
+
+class Setup:
+    def __init__(self, vault, ssh):
+        self.vault = vault
+        self.ssh = ssh
+        self.done = []
+        self.left = []
+        self.deferred = []
+        self.failed = []
+        # Machines whose host key could not be trusted while saving: nothing is installed on them.
+        self.distrusted = set()
+
+    def say(self, kind, label, message):
+        print(f'{kind:<5} {label}: {message}', flush=True)
+        if kind == 'SKIP':
+            self.left.append(f'{label}: {message}')
+        elif kind == 'FAIL':
+            self.failed.append(f'{label}: {message}')
+
+    def step(self, label, action):
+        try:
+            action()
+        except Deferred as error:
+            print(f'SKIP  {label}: {error}', flush=True)
+            self.deferred.append(f'{label}: {error}')
+        except Skip as error:
+            self.say('SKIP', label, str(error))
+        except Refused as error:
+            self.say('SKIP', label, f'refused the restricted key and is left as it was: {error}')
+        except (Failed, OSError, ValueError, KeyError) as error:
+            self.say('FAIL', label, str(error) or type(error).__name__)
+
+    def node_route(self, node):
+        address = str(ipaddress.ip_address(self.vault.get(f'{node}/host') or ''))
+        return self.ssh.connect('root', address, self.host_key_of(node, address))
+
+    def host_key_of(self, node, address):
+        saved = key_data(self.vault.get(f'{node}/ssh-host-key'))
+        if saved:
+            return saved
+        return self.only_known_key(address, 'root', 'unix')
+
+    def only_known_key(self, address, login, system):
+        keys, revoked = self.ssh.known_host_keys(address, login)
+        if len(keys) != 1:
+            # A sign-in to record the key could ask 1Password unannounced, so the key is read at the machine.
+            read = (r'type %ProgramData%\ssh\ssh_host_ed25519_key.pub' if system == 'windows'
+                    else 'cat /etc/ssh/ssh_host_ed25519_key.pub')
+            name = self.ssh.record_name(self.ssh.config(f'{login}@{address}'))
+            # The Mac mini deploy's own store counts too.
+            deploy = Path.home() / f'.ssh/mac-mini-{address}.known_hosts'
+            where = f'~/.ssh/known_hosts{f" and {deploy}" if deploy.is_file() else ""} here'
+            record = f'run "{read}" at its console and add "{name}" followed by that line to ~/.ssh/known_hosts here'
+            if keys:
+                problem = (f'this computer knows more than one host key for {address}; run "{read}" at its console '
+                           f'and remove the records of any other key from {where}, keeping every @revoked line')
+            elif revoked:
+                # Recording the same key again would mean removing its revocation.
+                problem = (f'the host key saved for {address} is revoked here, so it is not trusted; keep the '
+                           f'@revoked line, give the machine a new host key if it still presents that one, then '
+                           f'{record}')
+            else:
+                problem = f'this computer knows no host key for {address}; {record}'
+            raise Skip(f'{problem}, then run this again')
+        return keys.pop()
+
+    # Vault writes.
+
+    def save_keys(self, machine):
+        texts = {}
+        fields = self.vault.fields(machine.item)
+        if fields is not None and not (fields.get('public_key') or fields.get('public key', '')).startswith(
+                'ssh-ed25519 '):
+            raise Failed(f'the vault item {machine.item} is not an ed25519 SSH key; rename it and run again')
+        problems = []
+        for target in machine.targets:
+            saved = key_data((fields or {}).get(target['field']))
+            try:
+                if 'node' in target:
+                    found = self.host_key_of(target['node'], target['address'])
+                elif machine.route != 'ssh':
+                    found = machine.read_host_key()
+                else:
+                    found = saved or self.only_known_key(target['address'], machine.login, machine.system)
+            except (Skip, Failed) as error:
+                if not saved:
+                    problems.append(str(error))
+                continue
+            if saved and saved != found:
+                self.distrusted.add(machine.name)
+                raise Failed(f'{machine.item} holds another host key than {target["address"]} has now; '
+                             'if the machine was rebuilt, delete that field and run again')
+            if not saved:
+                texts[target['field']] = found
+        # A guest's address is in no other vault item, and a check of the machine needs it.
+        if not (fields or {}).get('address') and machine.route != 'ssh':
+            texts['address'] = machine.targets[0]['address']
+        if fields is None:
+            self.vault.create_key(machine.item, texts)
+            self.say('OK', machine.label, f'saved a new key as {machine.item}')
+        else:
+            for name, value in texts.items():
+                self.vault.set_text(machine.item, name, value)
+            self.say('OK', machine.label, f'{machine.item} is already saved' if not texts else
+                     f'added {", ".join(texts)} to {machine.item}')
+        if problems:
+            self.say('NOTE', machine.label, 'host key not saved yet: ' + '; '.join(problems))
+
+    def save_pbs_values(self, pbs):
+        saved = self.vault.get('pbs/ssh-host-key')
+        if saved:
+            self.say('OK', 'pbs/ssh-host-key', 'already saved')
+        else:
+            found = key_data((self.vault.fields(pbs.item) or {}).get('host-key'))
+            if not found:
+                raise Skip('saved on a later run, with the PBS host key')
+            self.vault.set_text('pbs', 'ssh-host-key', found)
+            self.say('OK', 'pbs/ssh-host-key', 'saved')
+
+    def save_own_public_key(self):
+        if self.vault.get('andrew-mbp/public-key'):
+            self.say('OK', 'andrew-mbp/public-key', 'already saved')
+            return
+        # The one field, so that the private half of Andrew's own key is never read.
+        found = key_data(self.vault.op('read', 'op://Private/andrew-mbp/public key').decode())
+        if not found:
+            raise Failed('the Private item andrew-mbp has no public key to copy')
+        if self.vault.find('andrew-mbp'):
+            self.vault.set_text('andrew-mbp', 'public-key', found)
+        else:
+            self.vault.create_note('andrew-mbp', [('public-key', 'STRING', found)])
+        self.say('OK', 'andrew-mbp/public-key', 'saved')
+
+    def save_signing_key(self, mac_mini):
+        fields = self.vault.fields(SIGNING_ITEM)
+        if fields is not None:
+            if (fields.get('scope') != SIGNING_SCOPE or not key_data(fields.get('public-key'))
+                    or 'PRIVATE KEY' not in fields.get('private-key', '')):
+                raise Failed(f'the vault item {SIGNING_ITEM} is not a complete crew signing key; left as it is')
+        target = mac_mini.targets[0]
+        host_key = key_data((self.vault.fields(mac_mini.item) or {}).get('host-key'))
+        try:
+            if not host_key:
+                raise Skip('the Mac mini has no saved host key yet')
+            route = self.ssh.connect(mac_mini.login, target['address'], host_key)
+        except Skip as error:
+            if fields is not None:
+                self.say('OK', SIGNING_ITEM, 'already saved')
+                return
+            raise Skip(f'the Mac mini could not be read ({error})') from None
+        done = remote(route, f'if [ -e "$HOME/{CREW_KEY}" ]; then cat "$HOME/{CREW_KEY}"; else exit 3; fi')
+        if done.returncode not in (0, 3):
+            raise Failed('the crew key on the Mac mini could not be read')
+        private = done.stdout.decode() if done.returncode == 0 else None
+        made = private is None
+        with tempfile.TemporaryDirectory(dir=self.ssh.folder) as folder:
+            path = Path(folder) / 'key'
+            if made:
+                if fields is not None:
+                    self.say('OK', SIGNING_ITEM, 'already saved; the Mac mini holds no copy')
+                    return
+                checked(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', SIGNING_ITEM, '-f', str(path)])
+                private = path.read_text()
+            else:
+                with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as out:
+                    out.write(private)
+            public = key_data(checked(['ssh-keygen', '-y', '-P', '', '-f', str(path)],
+                                      what='reading the crew key').decode())
+        if fields is not None:
+            if key_data(fields['public-key']) != public:
+                raise Failed(f'{SIGNING_ITEM} holds another key than the Mac mini; left both as they are')
+            self.say('OK', SIGNING_ITEM, 'already saved')
+            return
+        self.vault.create_note(SIGNING_ITEM, [
+            ('private-key', 'CONCEALED', private), ('public-key', 'STRING', public),
+            ('scope', 'STRING', SIGNING_SCOPE)])
+        self.say('OK', SIGNING_ITEM, 'saved a new key: the Mac mini had none, so it still needs installing and '
+                 'registering on GitHub' if made else 'saved the key the Mac mini already has')
+
+    # Installs.
+
+    def install(self, machine, source):
+        fields = self.vault.fields(machine.item)
+        if fields is None:
+            raise Skip('it has no key in the vault yet')
+        public = key_data(fields.get('public_key') or fields.get('public key'))
+        if not public or not public.startswith('ssh-ed25519 ') or not self.ssh.readable(public):
+            raise Failed(f'the vault item {machine.item} holds no readable ed25519 public key')
+        if machine.name in self.distrusted:
+            raise Skip('its host key check failed above, so no key was installed')
+        marker = MARKER + machine.name
+        line = f'restrict,from="{source}" {public} {marker}'
+        places = []
+        for target in machine.targets:
+            label = target.get('node', machine.label)
+            host_key = key_data(fields.get(target['field']))
+            if not host_key:
+                self.say('SKIP', label, 'no host key is saved for it, so no key was installed')
+                continue
+            self.step(label, lambda: places.append((label, self.runner(machine, target, host_key))))
+        if 'nodes' in machine.entry and len(places) < len(machine.targets):
+            # Root's key file is the cluster's, so writing through one node would grant access to the other.
+            raise Skip('the nodes share root\'s key file, so neither was changed; run this again when both answer '
+                       'and are verified')
+        if places:
+            # The Proxmox nodes share root's key file, so what either refuses is taken back from both.
+            self.step(machine.label, lambda: self.install_on(machine, places, line, marker))
+
+    def runner(self, machine, target, host_key):
+        """A call that runs a script of one system on the machine, as (exit status, output)."""
+        if machine.route != 'ssh':
+            # The guest agent checks no host key, and a number can come to name another guest between two calls,
+            # so every script reads the guest's own key before it does anything else.
+            guard = assignments(machine.system, {'pinned': host_key}) + HOST_KEY_GUARD[machine.system]
+
+            def through_node(_, script):
+                status, output = machine.execute(guard + script)
+                if status == OTHER_HOST_KEY:
+                    raise Failed(f'{machine.label} has another host key than the one saved for it')
+                return status, output.decode(errors='replace')
+            return through_node
+        route = self.ssh.connect(machine.login, target['address'], host_key, password=machine.entry.get('password'))
+
+        def direct(system, script):
+            # Joined without quoting: cmd.exe would keep the quotes, and no word here holds a space.
+            done = remote(route, ' '.join(INTERPRETER[system]), script.encode())
+            return done.returncode, done.stdout.decode(errors='replace')
+        return direct
+
+    def install_on(self, machine, places, line, marker):
+        snapshot = machine.snapshot()
+        if snapshot:
+            # A rollback drops anything written now, and what the snapshot holds cannot be read without one.
+            raise Deferred(f'it rolls back to its snapshot {snapshot}, which was not read, so whether it has the key is '
+                       'not confirmed; yarn nx run resource-windows-ci:refresh puts it in the next one')
+        own = None
+        extra = machine.entry.get('also')
+        if machine.route == 'ssh' and extra:
+            # This computer's own key, unrestricted as its deploy expects it.
+            own = key_data(self.vault.get(extra))
+            if own and not self.ssh.readable(own):
+                raise Failed(f'{extra} holds no readable public key')
+        # Everything that will be written is read first, so that any later failure can restore it.
+        writes = []
+        for where, run_script in places:
+            for position, account in enumerate(machine.accounts):
+                write = Write(run_script, machine.system, where, account, line, marker)
+                if self.look(write, optional=position > 0):
+                    writes.append(write)
+            if own:
+                write = Write(run_script, 'unix', where, machine.accounts[0], own, own.split()[1])
+                if self.look(write):
+                    writes.append(write)
+        added = self.write_all(writes)
+        for where, _ in places:
+            accounts = [account + (' (already there)' if present else '')
+                        for place, account, marked, present in added if place == where and marked == marker]
+            if accounts:
+                self.say('OK', where, 'key installed for ' + ', '.join(accounts))
+
+    def look(self, write, optional=False):
+        """Read what the account holds now. False when it is an optional account the machine lacks."""
+        status, write.prior = write.read()
+        if status == 3:
+            if optional:
+                return False
+            raise Failed(f'it has no account {write.account}')
+        if write.prior is None:
+            raise Refused(f'reading the keys of {write.account} on {write.where} ended with status {status}')
+        try:
+            assignments(write.system, {'line': '\n'.join(write.prior)})
+        except Failed:
+            raise Failed(f'{write.account} on {write.where} has a marked line that could not be put back; '
+                         'nothing was written') from None
+        return True
+
+    def write_all(self, writes):
+        """Write every account, or give each one written back what it had."""
+        tried, unanswered, done = [], None, []
+        try:
+            for write in writes:
+                tried.append(write)
+                try:
+                    status, outcome, _ = write.run(write.line)
+                except BaseException:
+                    unanswered = write
+                    raise
+                if status == 4:
+                    raise Failed(f'installing for {write.account} failed and its old keys could not be put back; '
+                                 'check them')
+                if status or outcome not in ('ADDED', 'PRESENT'):
+                    if not write.marker.startswith(MARKER):
+                        raise Failed(f'the key of this computer could not be added for {write.account}')
+                    raise Refused(f'installing for {write.account} on {write.where} ended with status {status}')
+                done.append((write.where, write.account, write.marker, outcome == 'PRESENT'))
+        except BaseException as error:
+            unsure = [f'{write.account} on {write.where}' for write in reversed(tried) if not write.put_back()]
+            if unanswered:
+                # With no answer, its write may still be running, whatever a reading shows now.
+                name = f'{unanswered.account} on {unanswered.where}'
+                unsure = [name] + [other for other in unsure if other != name]
+            if unsure:
+                message = f'{error}; check the keys of {", ".join(unsure)}, which could not be confirmed as they were'
+                if isinstance(error, Exception):
+                    raise Failed(message) from error
+                print(message, flush=True)
+            raise
+        return done
+
+
+def router(setup, source):
+    """unifi:ci-apply with this computer's address and firstmate's, once the first is known to be right."""
+    host = setup.vault.get('unifi/ip')
+    fingerprint = setup.vault.get('unifi/tls-fingerprint')
+    if not host or not fingerprint:
+        raise Failed('the vault has no unifi/ip or unifi/tls-fingerprint')
+    given = os.environ.get('CI_MACBOOK_IPS', '')
+    if given:
+        own = [str(ipaddress.ip_address(part.strip())) for part in given.split(',') if part.strip()]
+    else:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            # Connecting a datagram socket sends nothing; it only picks the source address.
+            probe.connect((host, 443))
+            own = [probe.getsockname()[0]]
+        if ipaddress.ip_address(own[0]) in ipaddress.ip_network('100.64.0.0/10'):
+            raise Skip('this computer reaches the router over Tailscale; run this again with '
+                       'CI_MACBOOK_IPS set to its reserved address on the home network')
+    macbook = [address for address in own if address != source]
+    if not macbook:
+        raise Failed('CI_MACBOOK_IPS names no address of this computer, only firstmate\'s')
+    both = macbook + [source]
+    environment = {**os.environ, 'OP_VAULT': VAULT, 'UNIFI_TLS_FINGERPRINT': fingerprint, 'NX_DAEMON': 'false',
+                   'NX_TUI': 'false'}
+
+    def nx(target, addresses, **extra):
+        return subprocess.run(['yarn', 'nx', 'run', f'unifi:{target}', '--output-style=stream'],
+                              cwd=REPOSITORY, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=900,
+                              env={**environment, 'CI_MACBOOK_IPS': ','.join(addresses), **extra})
+
+    installed = subprocess.run(['yarn', 'install', '--immutable'], cwd=REPOSITORY, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+    if installed.returncode:
+        raise Failed(f'yarn install failed: {last_words(installed.stdout)}')
+    if nx('ci-verify', both).returncode == 0:
+        setup.say('OK', 'router', 'the CI network already admits both addresses')
+        return
+    # Rules that pass with these addresses alone show they are the ones the router already admits.
+    before = nx('ci-verify', macbook)
+    if before.returncode:
+        sys.stdout.write(before.stdout.decode(errors='replace'))
+        raise Skip(f'the CI rules do not match {", ".join(macbook)}; run this again with CI_MACBOOK_IPS set to '
+                   'the address this computer has reserved on the router')
+    for target, extra in (('ci-apply', {'UNIFI_CI': 'apply'}), ('ci-verify', {})):
+        done = nx(target, both, **extra)
+        sys.stdout.write(done.stdout.decode(errors='replace'))
+        if done.returncode:
+            raise Failed(f'unifi:{target} did not pass')
+    setup.say('OK', 'router', 'the CI network admits firstmate beside this computer')
+
+
+def working_crew():
+    """Processes whose working folder is under a folder where git signs with the crew key."""
+    roots = tuple(str((Path.home() / root).resolve()) + os.sep for root in SIGNING_ROOTS)
+    lsof = shutil.which('lsof') or '/usr/sbin/lsof'
+    done = run([lsof, '-a', '-u', str(os.getuid()), '-d', 'cwd', '-Fpn'], timeout=120)
+    folders, process = {}, None
+    for line in done.stdout.decode(errors='replace').splitlines():
+        if line.startswith('p'):
+            process = line[1:]
+        elif line.startswith('n'):
+            folders[process] = line[1:] + os.sep
+    # lsof exits 1 when some process could not be read, with the rest still listed. This process in the list
+    # shows that the list could be read at all.
+    own = str(os.getpid())
+    if done.returncode not in (0, 1) or own not in folders:
+        raise Failed('the running processes could not be listed, so nothing was removed')
+    return [process for process, folder in folders.items() if process != own and folder.startswith(roots)]
+
+
+def infinitary_runs():
+    """Whether Infinitary is running here. A task it holds idle has no process, and would resume unable to sign."""
+    ps = shutil.which('ps') or '/bin/ps'
+    names = checked([ps, '-axo', 'comm='], what='listing the running programs').decode(errors='replace').splitlines()
+    # macOS gives the program's path, Linux its name.
+    return any(re.search(r'(^|/)infinitary$|/Infinitary[^/]*\.app/', name.strip(), re.IGNORECASE) for name in names)
+
+
+def without_crew_block(text):
+    """The text without the marked block, or None when it has no whole block."""
+    lines = text.splitlines(keepends=True)
+    kept, inside, found = [], False, False
+    for line in lines:
+        bare = line.rstrip('\r\n')
+        if bare == CREW_BEGIN and not inside:
+            inside, held = True, [line]
+        elif inside:
+            held.append(line)
+            if bare == CREW_END:
+                inside, found = False, True
+        else:
+            kept.append(line)
+    if inside:
+        raise Failed('~/.gitconfig.local has the start of the crew block and no end; left as it is')
+    return ''.join(kept) if found else None
+
+
+def remove_crew_key(setup):
+    home = Path.home()
+    config = home / '.gitconfig.local'
+    files = [home / CREW_KEY, home / f'{CREW_KEY}.pub', home / '.ssh/.infinitary_crew_signing_ed25519.pending',
+             home / '.ssh/.infinitary_crew_signing_ed25519.pending.pub',
+             # What the installer's atomic writes leave when it is killed.
+             *[path for folder in ('.ssh', '.config/infinitary') for path in (home / folder).glob('.crew-signing-*')],
+             *[home / '.config/infinitary' / name
+               for name in ('crew-signing.gitconfig', 'crew-allowed-signers', 'crew-ssh-keygen')]]
+    staging = home / '.ssh/.infinitary-crew-signing'
+    present = [path for path in files if os.path.lexists(path)]
+    block = config.is_file() and without_crew_block(config.read_bytes().decode()) is not None
+    if not present and not staging.exists() and not block:
+        setup.say('OK', 'crew signing key', 'none on this computer')
+        return
+    busy = working_crew()
+    if busy:
+        raise Skip(f'a crew task still works on this computer (process {", ".join(busy[:5])}), so nothing was '
+                   'removed; run this again when it has finished and with Infinitary quit here')
+    if infinitary_runs():
+        raise Skip('Infinitary is running on this computer, and a task it holds idle would lose its signing key, so '
+                   'nothing was removed; quit Infinitary here and run this again')
+    if block:
+        target = config.resolve()
+        lock = Path(f'{target}.lock')
+        try:
+            descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, target.stat().st_mode & 0o777)
+        except FileExistsError:
+            raise Failed(f'{lock} exists, so git or another program is writing the file') from None
+        try:
+            with os.fdopen(descriptor, 'wb') as out:
+                out.write(without_crew_block(target.read_bytes().decode()).encode())
+            # The rename releases the lock: a file at that path afterwards is another writer's.
+            os.replace(lock, target)
+        except BaseException:
+            lock.unlink()
+            raise
+    for path in present:
+        path.unlink()
+    if staging.is_dir():
+        shutil.rmtree(staging)
+    setup.say('OK', 'crew signing key', 'removed from this computer; your own commit signing is untouched')
+
+
+def main():
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
+    started = time.monotonic()
+    # Andrew's own session is used, never the service token of a job.
+    for name in [name for name in os.environ if name.startswith(('OP_SERVICE_ACCOUNT', 'OP_CONNECT'))]:
+        del os.environ[name]
+    program = shutil.which('op') or '/opt/homebrew/bin/op'
+    missing = [name for name in ('ssh', 'ssh-keygen', 'ssh-add', 'node', 'yarn') if not shutil.which(name)]
+    if not os.access(program, os.X_OK):
+        missing.append('op')
+    if missing:
+        print(f'This computer lacks {", ".join(missing)}. Nothing was changed.')
+        return 1
+    with tempfile.TemporaryDirectory(prefix='firstmate-keys-', dir='/tmp') as folder:
+        vault = Vault(program)
+        setup = Setup(vault, Ssh(folder, vault))
+        try:
+            vault.op('vault', 'get', VAULT, '--format=json')
+            # The restricted line, the deploys and the CI rules all take IPv4 alone.
+            source = str(ipaddress.IPv4Address(vault.get('firstmate-vm/ip') or ''))
+        except (Failed, ValueError) as error:
+            print(f'Nothing was changed: {error or "the vault has no firstmate-vm/ip"}')
+            return 1
+        machines = []
+        for entry in MACHINES:
+            setup.step(entry['label'], lambda: machines.append(Machine(entry, setup)))
+        named = {machine.name: machine for machine in machines}
+
+        print('\n1. Keys in the vault', flush=True)
+        for machine in machines:
+            setup.step(machine.label, lambda: setup.save_keys(machine))
+        if 'pbs' in named:
+            setup.step('pbs/ssh-host-key', lambda: setup.save_pbs_values(named['pbs']))
+        setup.step('andrew-mbp/public-key', setup.save_own_public_key)
+        if 'mac-mini' in named:
+            setup.step(SIGNING_ITEM, lambda: setup.save_signing_key(named['mac-mini']))
+
+        print('\n2. Keys on the machines', flush=True)
+        for machine in machines:
+            setup.step(machine.label, lambda: setup.install(machine, source))
+
+        print('\n3. CI network', flush=True)
+        setup.step('router', lambda: router(setup, source))
+
+        print('\n4. The crew signing key on this computer', flush=True)
+        setup.step('crew signing key', lambda: remove_crew_key(setup))
+
+        signatures = len(setup.ssh.signed)
+        print(f'\n{(time.monotonic() - started) / 60:.1f} minutes, {signatures} SSH key '
+              f'{"approval" if signatures == 1 else "approvals"} requested besides 1Password\'s own sign-in.')
+    if setup.failed:
+        print('\nThese steps failed:')
+        print(''.join(f'  {line}\n' for line in setup.failed), end='')
+    if setup.left:
+        print('\nLeft for a later run of the same command:')
+        print(''.join(f'  {line}\n' for line in setup.left), end='')
+    if setup.deferred:
+        print('\nLeft for the machine\'s own deploy, which running this again does not do:')
+        print(''.join(f'  {line}\n' for line in setup.deferred), end='')
+    if setup.failed:
+        print('\nNOT DONE. Fix the failures and run the same command again.')
+        return 1
+    print('\nDONE')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

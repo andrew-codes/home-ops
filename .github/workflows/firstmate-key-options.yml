@@ -1,0 +1,41 @@
+# What the key line of scripts/bin/set-up-firstmate-keys allows and refuses, on the real macOS and Windows
+# sshd. The Linux rehearsal of that command cannot show either.
+name: Firstmate key options
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/firstmate-key-options.yml
+      - scripts/bin/set-up-firstmate-keys
+      - scripts/bin/firstmate-keys/**
+      - scripts/tests/firstmate-key-options.py
+
+permissions:
+  contents: read
+
+jobs:
+  options:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+            packages/test-leftovers
+
+      - name: Start Windows' OpenSSH server
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+              Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+          }
+          Start-Service sshd
+
+      - name: Check what the key line allows and refuses
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/tests/firstmate-key-options.py

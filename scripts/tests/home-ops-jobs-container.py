@@ -66,7 +66,8 @@ def key_pair(comment):
 def items():
     private, public = key_pair("phone")
     mac_private, mac_public = key_pair("mac")
-    return {
+    machine_private, machine_public = key_pair("machine")
+    vaults = {
         "home-ops": {
             "pihole": {"ip": "192.0.2.10"},
             "pihole-phone-ssh": {"host-key": public, "public key": public, "private key": private},
@@ -83,11 +84,29 @@ def items():
             "k8s-firstmate-readonly": {"kubeconfig": KUBECONFIG},
             "mac-mini": {"ip": "192.0.2.60", "username": "operator"},
             "mac-mini-firstmate-ssh": {"host-key": mac_public, "public key": mac_public, "private key": mac_private},
-            "firstmate-vm": {"public": public},
+            "firstmate-vm": {"public": public, "ip": "192.0.2.5"},
         },
         # The second vault the account sees; no job reads it.
         "agents": {},
     }
+    # What the set-up command saves, and the addresses and names each machine's check reads beside it. One key
+    # pair stands for all of them; the Mac mini keeps the pair its deploy jobs sign in with.
+    found = vaults["home-ops"]
+    for title, fields in (("pve-next", {"host": "192.0.2.41"}), ("windows-dev", {"ip": "192.0.2.61", "username": "dev"}),
+                          ("tailscale", {"ip": "192.0.2.63"}), ("truenas", {"username": "truenas-admin"}),
+                          ("pihole2", {"ip": "192.0.2.64"}), ("gaming-pc", {"ip": "192.0.2.65", "username": "gamer"}),
+                          ("pbs", {})):
+        found.setdefault(title, {}).update(fields)
+    for machine in ("proxmox", "k8s-ci", "windows-ci", "windows-dev", "k8s-main", "tailscale", "truenas",
+                    "pihole2", "gaming-pc", "pbs"):
+        found[machine + "-firstmate-ssh"] = {"public key": machine_public, "private key": machine_private,
+                                             "host-key": machine_public}
+    del found["proxmox-firstmate-ssh"]["host-key"]
+    found["proxmox-firstmate-ssh"].update({"host-key-pve-next": machine_public,
+                                           "host-key-pve-node-2": machine_public})
+    found["k8s-ci-firstmate-ssh"]["address"] = "192.0.2.66"
+    found["windows-ci-firstmate-ssh"]["address"] = "192.0.2.67"
+    return vaults
 
 
 OP = r'''#!/usr/bin/python3 -I
@@ -230,6 +249,14 @@ OBSERVE = r'''op() {
 '''
 
 
+# Where the machine checks call ssh. The network is off, and the launcher's own ssh-agent and ssh-add stay real.
+SSH = r'''#!/usr/bin/python3 -I
+exec(open("/fixture/bin/record.py").read())
+record()
+print("stand-in-host")
+'''
+
+
 KEYGEN = r'''#!/usr/bin/python3 -I
 import json, os, sys
 with open("/fixture/vault/keygen.log", "a") as log:
@@ -294,12 +321,13 @@ class Harness(unittest.TestCase):
                        SSHPASS.parent, NODE_PROGRAM.parent):
             folder.mkdir(parents=True, exist_ok=True)
         for name in ("with-home-ops-secrets", "home-ops-jobs.json", "home-ops-cluster-status.sh",
-                     "with-stream-token.sh", "home-ops-ansible.cfg"):
+                     "with-stream-token.sh", "home-ops-ansible.cfg", "home-ops-machine-check.py"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
         unused = "#!/bin/sh\nexit 1\n"
         for path, text in ((STORE / "op", OP), (Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused), (STORE / "go", unused),
-                           (SSHPASS, unused), (BIN / "record.py", RECORD), (BIN / "observe.sh", OBSERVE)):
+                           (SSHPASS, unused), (Path("/usr/bin/ssh"), SSH), (BIN / "record.py", RECORD),
+                           (BIN / "observe.sh", OBSERVE)):
             path.write_text(text)
             path.chmod(0o755)
         for name in TOOLS[:4]:
@@ -316,6 +344,9 @@ class Harness(unittest.TestCase):
         cls.jobs.update(cls.stand_ins)
         add_routes(REPO / "scripts/bin/with-home-ops-secrets",
                    {name: cls.jobs[name] for name in ("cluster:status", "stream-token:check", *cls.stand_ins)})
+        # No listed job names sshpass now; the deploy's entry takes it here, so that the launcher's handling of
+        # a Homebrew tool stays covered.
+        cls.jobs["pbs:deploy"]["tools"].append("sshpass")
         listing.write_text(json.dumps(cls.jobs, indent=2))
         (FIXTURE / "listed.json").write_text(listing.read_text())
         cls.items = items()
@@ -340,7 +371,7 @@ class Harness(unittest.TestCase):
         vaults = json.loads(json.dumps(self.items))
         titles = {name: list(found) for name, found in vaults.items()}
         private = [vaults["home-ops"][item]["private key"].splitlines()[1]
-                   for item in ("pihole-phone-ssh", "mac-mini-firstmate-ssh")]
+                   for item in ("pihole-phone-ssh", "mac-mini-firstmate-ssh", "pbs-firstmate-ssh")]
         data = {"token": TOKEN, "vaults": vaults, "titles": titles, "private": private,
                 "markers": [TOKEN, *private, "c3RhbmQtaW4ta3ViZWNvbmZpZy10b2tlbg", "Harbor $7", "correct horse"]}
         if change:
@@ -460,6 +491,9 @@ class Jobs(Harness):
                     self.assertNotIn(TOKEN, handed)
                     self.assertEqual([key for key in private if key in handed], [])
                     self.assertEqual([hit for hit in child["held"] if hit[1] in (TOKEN, *private)], [])
+                    if job.endswith(":ssh-check"):
+                        # The check asks its machine for its name over one sign-in, and nothing else.
+                        self.assertEqual([child["argv"][-1] for child in self.seen()], ["hostname"])
                     if entry.get("sshKeys"):
                         item = entry["sshKeys"][0].split("/")[3]
                         keys = data["vaults"]["home-ops"][item]["public key"].split()[1]
@@ -480,7 +514,9 @@ class Jobs(Harness):
         self.assertEqual(child["argv"][2:5], ["nx", "run", "pbs:deploy"])
         self.assertEqual(child["env"]["PBS_ENABLE_NUT"], "1")
         home = self.items["home-ops"]
-        self.assertEqual(child["reads"]["op://home-ops/pbs/password"], home["pbs"]["password"])
+        self.assertEqual(child["reads"]["op://home-ops/pbs/backup-password"], home["pbs"]["backup-password"])
+        # It signs in with a key, so the server's password is not handed over.
+        self.assertIsNone(child["reads"].get("op://home-ops/pbs/password"))
         self.assertEqual(child["reads"]["op://home-ops/andrew-mbp/public-key"], home["andrew-mbp"]["public-key"])
         self.assertEqual(child["reads"]["op://home-ops/nut/monitor-password"], home["nut"]["monitor-password"])
         self.assertIsNone(child["reads"]["op://home-ops/unifi/password"])
@@ -489,7 +525,7 @@ class Jobs(Harness):
         # "Read by vault and item ID": one request each, none by name, none twice.
         reads = [call[-1] for call in self.calls() if call[0] == "read"]
         self.assertEqual(len(reads), len(set(reads)))
-        self.assertEqual(len(reads), 11)
+        self.assertEqual(len(reads), 12)
         for reference in reads:
             self.assertRegex(reference, r"^op://id-home-ops/id-home-ops-\d+/")
 
@@ -545,7 +581,7 @@ class Jobs(Harness):
         for reference in ("op://home-ops/truenas/ip", "op://home-ops/nut/monitor-username",
                           "op://home-ops/nut/monitor-password"):
             self.assertIsNone(child["reads"][reference])
-        self.assertEqual(len([call for call in self.calls() if call[0] == "read"]), 8)
+        self.assertEqual(len([call for call in self.calls() if call[0] == "read"]), 9)
 
     # Reviews of 55c7ec002 and 265d850c2, mutable-secret-recipient and mutable-job-executor: the values go only to
     # the launcher, the list and the job scripts of the named revision, whatever the checkout turns into meanwhile.
@@ -734,7 +770,7 @@ class Jobs(Harness):
             ("pbs:deploy", ["--input", "0", "--output", output], None, "INPUT"),
             ("pbs:deploy", ["--input", "0"], duplicate, "ITEM_LOOKUP"),
             ("pbs:deploy", ["--input", "0"], without("andrew-mbp"), "ITEM_LOOKUP"),
-            ("pbs:deploy", ["--input", "0"], lambda data: data["vaults"]["home-ops"]["pbs"].pop("password"),
+            ("pbs:deploy", ["--input", "0"], lambda data: data["vaults"]["home-ops"]["pbs"].pop("backup-password"),
              "VAULT_READ"),
             ("pbs:deploy", ["--input", "0"], lambda data: data["vaults"].update(Private={}), "VAULT_SCOPE"),
             ("pbs:deploy", ["--input", "0"], lambda data: data.update(fail_at=2, error="[ERROR] (500)\n"),
@@ -763,7 +799,7 @@ class Jobs(Harness):
              "andrew-mbp/public-key"),
             ("0", field("andrew-mbp", "public-key", public + " " + public), "FIELD_FORMAT", "andrew-mbp/public-key"),
             ("0", field("pbs", "ssh-host-key", "not a key"), "FIELD_FORMAT", "pbs/ssh-host-key"),
-            ("0", field("pbs", "password", "abc"), "FIELD_FORMAT", "pbs/password"),
+            ("0", field("pbs", "backup-password", "abc"), "FIELD_FORMAT", "pbs/backup-password"),
             ("1", field("nut", "monitor-password", "ab"), "FIELD_FORMAT", "nut/monitor-password"),
             ("0", lambda data: data["vaults"]["home-ops"]["pbs"].pop("ssh-host-key"), "VAULT_READ",
              "pbs/ssh-host-key"),

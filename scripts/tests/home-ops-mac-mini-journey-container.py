@@ -72,6 +72,9 @@ class Journey(unittest.TestCase):
         cls.host_private, cls.host_public = harness.key_pair("mac")
         cls.job_private, cls.job_public = harness.key_pair("job")
         cls.other_public = harness.key_pair("another machine")[1]
+        cls.operator_public = harness.key_pair("operator")[1].strip()
+        # The line set-up-firstmate-keys installs for the job's key: no terminal, and only from firstmate's address.
+        cls.job_line = 'restrict,from="127.0.0.1" %s home-ops-firstmate:mac-mini' % " ".join(cls.job_public.split()[:2])
         start_mac(cls.host_private)
         # A key of the account's own, where ssh looks by itself and where the account's configuration names it.
         account_private, cls.account_public = harness.key_pair("account")
@@ -87,13 +90,13 @@ class Journey(unittest.TestCase):
         cls.revision = run(*git, "rev-parse", "HEAD").strip()
 
     def setUp(self):
-        let_in(self.job_public, self.account_public)
+        let_in(self.job_line, self.account_public)
 
     def run_job(self, job, *extra, host_key):
         vault = {"mac-mini": {"ip": "127.0.0.1", "username": "operator"},
                  "mac-mini-firstmate-ssh": {"host-key": host_key, "public key": self.job_public,
                                             "private key": self.job_private},
-                 "firstmate-vm": {"public": self.job_public}}
+                 "firstmate-vm": {"public": self.operator_public, "ip": "127.0.0.1"}}
         vaults = {"home-ops": vault, "agents": {}}
         (harness.VAULT / "items.json").write_text(json.dumps(
             {"token": harness.TOKEN, "vaults": vaults, "titles": {name: list(found) for name, found in vaults.items()}}))
@@ -149,6 +152,15 @@ class Journey(unittest.TestCase):
                 self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
                 self.assertIn("Connection", SSHD_LOG.read_text())
                 self.assertEqual((self.accepted(), CALLS.read_text()), (set(), ""))
+
+    # HOO-1148: "keep the new keys through Mac mini deploys". The line is one of the keys verify expects.
+    def test_requested_verify_passes_the_keys_with_firstmates_restricted_line(self):
+        mac_only = (harness.REPO / "apps/mac-mini/authorized-keys/firstmate.pub").read_text().splitlines()
+        let_in(self.operator_public, *[line for line in mac_only if line and not line.startswith("#")], self.job_line)
+        output = harness.FIXTURE / "out/output"
+        self.run_job("mac-mini:verify", "--output", str(output), host_key=self.host_public)
+        # The account is called operator, and the launcher redacts its name.
+        self.assertRegex(output.read_text(), r"PASS - authorized_keys holds the \S+ keys, and no other")
 
     # HOO-1180 runs the deploy "then its verify". The stand-in has none of the Mac's settings, so verify fails, and
     # its output names what it found.

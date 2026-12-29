@@ -1,12 +1,24 @@
 import { runPlaybook } from "@ha/ansible"
-import { toOnePasswordReference } from "@ha/configuration-1password"
+import {
+  onePasswordConfiguration,
+  toOnePasswordReference,
+} from "@ha/configuration-1password"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { withSshPublicKeyIdentities } from "@ha/ssh-public-keys"
+import { execFileSync } from "child_process"
 import fs from "fs"
+import os from "os"
 import path from "path"
 import deploy from "../deploy"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
+// The sign-in itself, against a real sshd, is tested in @ha/ssh-public-keys. Here the stand-in records what
+// the deploy asks it for, and answers that a key was accepted.
+jest.mock("@ha/ssh-public-keys", () => ({
+  ...jest.requireActual("@ha/ssh-public-keys"),
+  withSshPublicKeyIdentities: jest.fn(),
+}))
 
 const PASSWORD = `login pa$$word 'q"$(touch x){{ 7*7 }}`
 const BACKUP_PASSWORD = `backup pa$$word 'q"{{ 7*7 }}`
@@ -17,6 +29,9 @@ const ANDREW_KEY =
 // A second disposable key made with ssh-keygen; the private half was discarded.
 const HOST_KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEmQlTo2aMr8BjiMuJfbIkQj6AT4cPdFHHmSDpnMFHcU"
+// A third disposable key; the private half was discarded.
+const FIRSTMATE_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGrA+WZ67ijH3zGgJZTlZuezOqGvT6qn4plZP0pbY+Fb"
 const SECRETS = [PASSWORD, BACKUP_PASSWORD, NUT_PASSWORD, ANDREW_KEY]
 
 const values: Record<string, string> = {
@@ -31,12 +46,15 @@ const values: Record<string, string> = {
   "nut/monitor-username": "monitor",
   "nut/monitor-password": NUT_PASSWORD,
   "pbs/ssh-host-key": `${HOST_KEY} root@pbs`,
+  "pbs-firstmate-ssh/public key": FIRSTMATE_KEY,
 }
 
 const configurationApi = () =>
   ({
     get: jest.fn(async (name: string) => {
-      const value = values[name]
+      // The real provider serves only the names on its list.
+      const listed: ReadonlyArray<string> = onePasswordConfiguration.getNames()
+      const value = listed.includes(name) ? values[name] : undefined
       if (value === undefined) {
         throw new Error(`item ${name} not found`)
       }
@@ -45,6 +63,13 @@ const configurationApi = () =>
   }) as unknown as ConfigurationApi<Configuration>
 
 beforeEach(() => {
+  ;(withSshPublicKeyIdentities as jest.Mock).mockImplementation(
+    async (_keys, _methods, use) =>
+      use(async () => ({
+        found: true,
+        ansibleVars: { ansible_ssh_common_args: "-o StandIn=accepted" },
+      })),
+  )
   delete process.env.PBS_ENABLE_NUT
   delete process.env.PBS_REQUIRE_HOST_KEY
 })
@@ -62,10 +87,17 @@ const projectFiles = (directory = path.join(__dirname, "..", "..")): string[] =>
   })
 
 describe("deploy", () => {
-  it("runs the playbook on the PBS host, logging in with its password through sshpass", async () => {
-    await deploy(configurationApi())
+  // Intent: "move pbs:deploy from password to key".
+  it("runs the playbook on the PBS host over a key sign-in, with Andrew's key or firstmate's", async () => {
+    const api = configurationApi()
 
-    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    await deploy(api)
+
+    const [keys, methods, , where] = (withSshPublicKeyIdentities as jest.Mock)
+      .mock.calls[0]
+    expect(keys).toEqual([ANDREW_KEY, FIRSTMATE_KEY])
+    expect(methods).toBe("publickey")
+    expect(where).toEqual({ destination: "root@10.2.0.50" })
     const [playbook, hosts, vars, privateKey] = (runPlaybook as jest.Mock).mock
       .calls[0]
     expect(playbook).toBe(path.join(__dirname, "..", "deploy.yml"))
@@ -73,27 +105,130 @@ describe("deploy", () => {
     expect(privateKey).toBeUndefined()
     expect(vars).toEqual({
       ansible_user: "root",
-      ansible_ssh_common_args:
-        "-o PreferredAuthentications=password -o PubkeyAuthentication=no",
-      ansible_ssh_password_mechanism: "sshpass",
+      ansible_ssh_common_args: "-o StandIn=accepted",
       pbs_backup_username: "backup",
       observability_host: "10.2.0.10",
       pbs_nut_enabled: false,
     })
+    const read = (api.get as jest.Mock).mock.calls.map(([name]) => name)
+    expect(read).not.toContain("pbs/password")
   })
 
-  it("hands the passwords and Andrew's key to the play only as secret variables", async () => {
+  it("deploys with Andrew's key alone before firstmate's is saved", async () => {
+    const api = configurationApi()
+    ;(api.get as jest.Mock).mockImplementation(async (name: string) => {
+      if (name === "pbs-firstmate-ssh/public key") {
+        throw new Error(`item ${name} not found`)
+      }
+      return values[name]
+    })
+
+    await deploy(api)
+
+    expect((withSshPublicKeyIdentities as jest.Mock).mock.calls[0][0]).toEqual([
+      ANDREW_KEY,
+    ])
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+  })
+
+  it("hands the backup password and Andrew's key to the play only as secret variables", async () => {
     await deploy(configurationApi())
 
     const [, , vars, , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
     expect(secretVars).toEqual({
-      ansible_password: PASSWORD,
       pbs_backup_password: BACKUP_PASSWORD,
       andrew_ssh_public_key: ANDREW_KEY,
     })
     for (const secret of SECRETS) {
       expect(JSON.stringify(vars)).not.toContain(secret)
     }
+  })
+
+  // Intent: standing direction d-bazooo, "it sends a signing request first (ssh-keygen -Y sign with that
+  // key's public half), so 1Password shows its approval prompt at once".
+  const withSigningAgent = async (
+    answer: number,
+    run: (key: string, log: string) => Promise<void>,
+  ) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "pbs-agent-"))
+    const socket = path.join(folder, "agent")
+    const before = { ...process.env }
+    const agent = execFileSync("ssh-agent", ["-s", "-a", socket], {
+      encoding: "utf8",
+    })
+    // A child of this test sees jest's copy of the environment only when it is handed over.
+    const child = () => ({ env: process.env })
+    const pid = /SSH_AGENT_PID=(\d+)/.exec(agent)![1]!
+    try {
+      const file = path.join(folder, "andrew")
+      execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", file])
+      process.env.SSH_AUTH_SOCK = socket
+      execFileSync("ssh-add", ["-q", file], child())
+      const key = fs.readFileSync(`${file}.pub`, "utf8").trim()
+      const log = path.join(folder, "signed")
+      const real = execFileSync("sh", ["-c", "command -v ssh-keygen"], {
+        encoding: "utf8",
+      }).trim()
+      // As 1Password answers a request that nobody approves, when `answer` is not 0.
+      fs.writeFileSync(
+        path.join(folder, "ssh-keygen"),
+        `#!/bin/sh\necho "$*" >> '${log}'\n[ ${answer} -eq 0 ] || exit ${answer}\nexec ${real} "$@"\n`,
+        { mode: 0o755 },
+      )
+      process.env.PATH = `${folder}${path.delimiter}${process.env.PATH}`
+      await run(key, log)
+    } finally {
+      process.env = before
+      process.kill(Number(pid))
+      fs.rmSync(folder, { recursive: true, force: true })
+    }
+  }
+
+  it("asks the agent for a signature by Andrew's key before the sign-in", async () => {
+    await withSigningAgent(0, async (key, log) => {
+      let signedBeforeSignIn = ""
+      ;(withSshPublicKeyIdentities as jest.Mock).mockImplementationOnce(
+        async (_keys, _methods, use) =>
+          use(async () => {
+            signedBeforeSignIn = fs.readFileSync(log, "utf8")
+            return { found: true, ansibleVars: {} }
+          }),
+      )
+
+      await deploy(withField("andrew-mbp/public-key", key))
+
+      expect(signedBeforeSignIn).toMatch(/^-Y sign -f \S+ -n home-ops$/m)
+    })
+  })
+
+  // Intent: the same direction; a sign-in that nobody approved would only time out.
+  it("stops before any sign-in when the signing request is not approved", async () => {
+    await withSigningAgent(1, async (key) => {
+      const signIn = jest.fn(async () => ({ found: true, ansibleVars: {} }))
+      ;(withSshPublicKeyIdentities as jest.Mock).mockImplementationOnce(
+        async (_keys, _methods, use) => use(signIn),
+      )
+
+      await expect(
+        deploy(withField("andrew-mbp/public-key", key)),
+      ).rejects.toThrow("signing request was not approved")
+
+      expect(signIn).not.toHaveBeenCalled()
+      expect(runPlaybook).not.toHaveBeenCalled()
+    })
+  })
+
+  it("stops before the play when no key is accepted", async () => {
+    ;(withSshPublicKeyIdentities as jest.Mock).mockImplementationOnce(
+      async (_keys, _methods, use) =>
+        use(async () => ({ found: false, ansibleVars: {} })),
+    )
+
+    await expect(deploy(configurationApi())).rejects.toThrow(
+      "accepted none of the keys",
+    )
+
+    expect(runPlaybook).not.toHaveBeenCalled()
   })
 
   const withField = (field: string, value: string) => {
@@ -141,34 +276,25 @@ describe("deploy", () => {
     },
   )
 
-  // Intent: the phone route has nobody at a terminal, so the password goes only to the machine holding
-  // the saved host key (review of 55c7ec002, pbs-unverified-host). The refusal itself, against a real
-  // sshd, is tested with withPinnedPasswordLogin in @ha/ssh-public-keys.
-  it("logs in only to the saved host key when PBS_REQUIRE_HOST_KEY=1", async () => {
+  // Intent: a job has nobody at a terminal, so it signs in only to the machine holding the saved host key
+  // (review of 55c7ec002, pbs-unverified-host). The refusal itself, against a real sshd, is tested with
+  // withSshPublicKeyIdentities in @ha/ssh-public-keys.
+  it("signs in only to the saved host key when PBS_REQUIRE_HOST_KEY=1", async () => {
     process.env.PBS_REQUIRE_HOST_KEY = "1"
-    let knownHosts = ""
-    ;(runPlaybook as jest.Mock).mockImplementationOnce(
-      async (_playbook, _hosts, vars) => {
-        const file = /UserKnownHostsFile=(\S+)/.exec(
-          vars.ansible_ssh_common_args,
-        )![1]!
-        knownHosts = fs.readFileSync(file, "utf8")
-      },
-    )
 
     await deploy(configurationApi())
 
-    const [, , vars] = (runPlaybook as jest.Mock).mock.calls[0]
-    expect(knownHosts).toBe(`10.2.0.50 ${HOST_KEY}\n`)
-    expect(vars.ansible_ssh_common_args).toContain("StrictHostKeyChecking=yes")
-    expect(vars).toMatchObject({
-      ansible_host_key_checking: "true",
-      ansible_ssh_password_mechanism: "sshpass",
-      ansible_user: "root",
-      // Nothing the phone job starts may outlive it (review of 265d850c2, pbs-control-master-lifetime).
-      ansible_ssh_args:
-        "-F /dev/null -C -o ControlMaster=no -o ControlPath=none",
+    const [, , , where] = (withSshPublicKeyIdentities as jest.Mock).mock
+      .calls[0]
+    expect(where).toEqual({
+      destination: "root@10.2.0.50",
+      hostKey: `${HOST_KEY} root@pbs`,
     })
+    const [, , vars] = (runPlaybook as jest.Mock).mock.calls[0]
+    // Nothing the job starts may outlive it (review of 265d850c2, pbs-control-master-lifetime).
+    expect(vars.ansible_ssh_args).toBe(
+      "-F /dev/null -C -o ControlMaster=no -o ControlPath=none",
+    )
   })
 
   it.each([

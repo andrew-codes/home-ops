@@ -7,7 +7,7 @@ Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox
 1. **The PBS install itself.** Follow the [official Proxmox Backup Server installation docs](https://pbs.proxmox.com/docs/installation.html) to get a host booted into a fresh PBS install, reachable over SSH. Nothing here can do this step; it needs the installer console.
 2. **The datastore.** Create the datastore named `main` by hand, on a local disk that the host mounts itself (`/etc/fstab`). The host is a VM on TrueNAS, so the NAS provides the disk underneath and PBS sees a local file system. This app never creates a datastore. If `main` does not exist, the play stops with a message.
 3. **Populate the 1Password items this app reads from**, before the first deploy - see [Configuration](#configuration).
-4. **Install `sshpass`** on the computer that runs the deploy. Ansible needs it to log in with the password - see [Deploying](#deploying).
+4. **A key that signs in to the host.** `deploy` signs in with Andrew's key or firstmate's, never the password - see [Deploying](#deploying). On a fresh install, add Andrew's public key at the VM's console or with `ssh-copy-id`.
 
 **Hostname assumption.** This app sets the hostname to `pbs`. Confirm before running that `pbs` does not collide with anything already on the network.
 
@@ -45,11 +45,9 @@ OP_VAULT=<vault-name> yarn nx run pbs:deploy
 
 Andrew runs this himself in Terminal on the MacBook Pro. No crew runs it, and it is not run from a phone: the backup server holds firstmate's backups. The [reviewed job list](../../scripts/bin/home-ops-jobs.md) has a `pbs:deploy` entry that is not marked for firstmate. Leaving `PBS_ENABLE_NUT` unset or `0` deploys without NUT, which removes the UPS monitoring a deploy with it set up.
 
-[`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/password`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password) and runs `ansible-playbook` with them through `runPlaybook` ([`packages/ansible`](../../packages/ansible)). The passwords, and Andrew's public key, go to `ansible-playbook` in its environment, never on its command line or in a file; the other values go as extra vars. The backup user's password goes to the host in a pipelined task, and the NUT monitor password in `upsmon.conf`, which the `secret_file` module ([`packages/ansible/library`](../../packages/ansible/library)) writes, also pipelined. Ansible writes no temporary copy of either on the deploying computer, which a killed deploy would leave behind.
+[`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password) and runs `ansible-playbook` with them through `runPlaybook` ([`packages/ansible`](../../packages/ansible)). The backup passwords, and Andrew's public key, go to `ansible-playbook` in its environment, never on its command line or in a file; the other values go as extra vars. The backup user's password goes to the host in a pipelined task, and the NUT monitor password in `upsmon.conf`, which the `secret_file` module ([`packages/ansible/library`](../../packages/ansible/library)) writes, also pipelined. Ansible writes no temporary copy of either on the deploying computer, which a killed deploy would leave behind.
 
-`deploy.ts` sets `ansible_ssh_common_args` to `-o PreferredAuthentications=password -o PubkeyAuthentication=no`, so SSH logs in with the password only. Without it, SSH offers every key in the SSH agent first (for example the 1Password agent), and a fresh host disconnects with "Too many authentication failures" before the password is tried. The agent in `SSH_AUTH_SOCK` no longer matters.
-
-`deploy.ts` also sets `ansible_ssh_password_mechanism: sshpass`, so Ansible hands the login password to `ssh` through `sshpass` and a pipe. Its default since ansible-core 2.19, ssh's askpass helper, keeps the password in a `/dev/shm` segment for each `ssh` command, and a deploy ended by `kill -9` leaves that segment until the computer restarts.
+`deploy.ts` signs in with a key: Andrew's (`andrew-mbp/public-key`, from the 1Password app's agent) or, once [`set-up-firstmate-keys`](../../scripts/bin/home-ops-jobs.md#firstmates-own-keys) has saved it, firstmate's (`pbs-firstmate-ssh/public key`), whichever the host accepts. It uses the matching key alone, so an agent with many keys does not run into "Too many authentication failures". When the agent holds Andrew's key, the deploy sends a signing request first, so the 1Password approval prompt shows at once. firstmate's line is limited to firstmate's address.
 
 ### Andrew's SSH key
 
@@ -61,7 +59,7 @@ The deploy installs Andrew's public key as an `authorized_key` for the account t
 | ---------------------------------- | ------------------------ | ---------------------------------------- |
 | `pbs/ip`                           | infra vault (`OP_VAULT`) | always                                   |
 | `pbs/username`                     | infra vault (`OP_VAULT`) | always                                   |
-| `pbs/password`                     | infra vault (`OP_VAULT`) | always                                   |
+| `pbs/password`                     | infra vault (`OP_VAULT`) | `deploy-qdevice`, `deploy-offsite-prune` |
 | `pbs/backup-username`              | infra vault (`OP_VAULT`) | always                                   |
 | `pbs/backup-password`              | infra vault (`OP_VAULT`) | always                                   |
 | `k8s/ip`                           | infra vault (`OP_VAULT`) | always (the observability node)          |
@@ -72,7 +70,7 @@ The deploy installs Andrew's public key as an `authorized_key` for the account t
 | `nut/monitor-username`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`             |
 | `nut/monitor-password`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`             |
 
-A default deploy needs `andrew-mbp/public-key` saved in `OP_VAULT` (see above). Save `pbs/ssh-host-key` before the first `deploy-qdevice`: run `cat /etc/ssh/ssh_host_ed25519_key.pub` at the VM's console and save that line.
+A default deploy needs `andrew-mbp/public-key` saved in `OP_VAULT` (see above). Save `pbs/ssh-host-key` before the first `deploy-qdevice` or `deploy-offsite-prune`: run `cat /etc/ssh/ssh_host_ed25519_key.pub` at the VM's console and save that line.
 
 `pbs/backup-username` and `pbs/backup-password` are the credentials the PBS-side backup user is created with and the ones any client (`pve`, or a manual `proxmox-backup-client`) authenticates as against the `main` datastore. The play creates the user only when it is missing, and never changes the password of an existing one.
 
@@ -113,7 +111,7 @@ The join lets the root key of `pve-next` in to this VM while it sets the vote up
 While this VM is away, the cluster runs on the votes of its two nodes. To replace the VM with a new one at the same address:
 
 1. Run `pvecm qdevice remove` on `pve-next`. Both nodes must be running.
-2. Install the new VM with its datastore `main` ([Prerequisites](#prerequisites---not-automated)). On the computer that deploys, run `ssh-keygen -R <address>` with the address in `pbs/ip`, because `ssh` refuses a password login while the old VM's host key is saved there. Then run [`pbs:deploy`](#deploying). If the old VM ran the [UPS monitor](#nut-ups-monitoring), set `PBS_ENABLE_NUT=1` for it: without it the new VM has none.
+2. Install the new VM with its datastore `main` ([Prerequisites](#prerequisites---not-automated)). On the computer that deploys, run `ssh-keygen -R <address>` with the address in `pbs/ip`, because `ssh` refuses a sign-in while the old VM's host key is saved there, and add Andrew's public key on the new VM (`ssh-copy-id`). Then run [`pbs:deploy`](#deploying). If the old VM ran the [UPS monitor](#nut-ups-monitoring), set `PBS_ENABLE_NUT=1` for it: without it the new VM has none.
 3. Save what is new about the VM in the `pbs` 1Password item, read at its console: the line of `cat /etc/ssh/ssh_host_ed25519_key.pub` in `ssh-host-key`, and the fingerprint of `proxmox-backup-manager cert info` in `fingerprint`.
 4. Run [`pve:deploy`](../../apps/pve/README.md#deploying), which gives the new fingerprint to the storage `pbs-nas`. On `pve-next`, `pvesm status --storage pbs-nas` must then say `active`: the join stops while the nodes cannot use that storage.
 5. Run `pbs:deploy-qdevice`, then [`pve:cluster-join`](../../apps/pve/README.md#joining-the-cluster), which sets the vote up on the new VM.
@@ -246,7 +244,7 @@ PBS_CHECK=1 OP_VAULT=home-ops yarn nx run pbs:deploy-offsite-prune --output-styl
 OP_VAULT=home-ops yarn nx run pbs:deploy-offsite-prune --output-style=stream
 ```
 
-[`scripts/offsite-prune.yml`](scripts/offsite-prune.yml) prints the job's setting before and after. With `PBS_CHECK=1` it prints the setting a run would leave and changes nothing. A run sets `keep-last 4` and removes every other keep rule, since PBS keeps whatever any one rule selects. PBS refuses the write if the prune job settings changed after the run read them. `PBS_CHECK` takes `1` or `0`, and any other value, an empty one too, stops the run. The job's id, schedule and comment stay. It changes nothing else on the server: not the datastore, its garbage collection or sync, and nothing of datastore `main`, which keeps its longer history. It reads the jobs from `/etc/proxmox-backup/prune.cfg` itself and stops without a change on any line it does not understand. It also stops without a change unless the datastore has exactly one prune job that is enabled and covers every namespace and depth. It logs in only to the machine that has the host key saved as `pbs/ssh-host-key`, and needs `sshpass` like `deploy`.
+[`scripts/offsite-prune.yml`](scripts/offsite-prune.yml) prints the job's setting before and after. With `PBS_CHECK=1` it prints the setting a run would leave and changes nothing. A run sets `keep-last 4` and removes every other keep rule, since PBS keeps whatever any one rule selects. PBS refuses the write if the prune job settings changed after the run read them. `PBS_CHECK` takes `1` or `0`, and any other value, an empty one too, stops the run. The job's id, schedule and comment stay. It changes nothing else on the server: not the datastore, its garbage collection or sync, and nothing of datastore `main`, which keeps its longer history. It reads the jobs from `/etc/proxmox-backup/prune.cfg` itself and stops without a change on any line it does not understand. It also stops without a change unless the datastore has exactly one prune job that is enabled and covers every namespace and depth. It logs in only to the machine that has the host key saved as `pbs/ssh-host-key`, with `pbs/password`, so it needs `sshpass` like `deploy-qdevice`.
 
 What to expect afterwards:
 

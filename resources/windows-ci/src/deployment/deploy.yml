@@ -87,6 +87,23 @@
         users: "{{ runner_user }}"
         action: add
 
+    # Before the snapshot, so that every job's rollback keeps the key.
+    - name: Let firstmate's own key sign in, from its address alone
+      ansible.windows.win_powershell:
+        script: |
+          param($account, $line, $marker)
+          $said = & {
+          {{ lookup('ansible.builtin.file', '../../../../scripts/bin/firstmate-keys/authorize.ps1') | indent(10) }}
+          }
+          if ($said -notcontains 'ADDED' -and $said -notcontains 'PRESENT') { throw 'firstmate''s key was not added.' }
+          $Ansible.Changed = $said -contains 'ADDED'
+        parameters:
+          account: "{{ ansible_user }}"
+          line: "{{ firstmate_key_line }}"
+          marker: home-ops-firstmate:windows-ci
+        error_action: stop
+      when: firstmate_key_line | default('') | length > 0
+
     # The last two tasks are the clean snapshot's conditions: an activated Windows with
     # nothing wrong, then shut down.
     - name: Require an activated Windows that is fit to run jobs
