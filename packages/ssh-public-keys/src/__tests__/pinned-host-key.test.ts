@@ -1,3 +1,4 @@
+import { holdPort } from "@ha/configure-jest/src/hold-port"
 import {
   probeSshLogin,
   withPinnedPasswordLogin,
@@ -13,7 +14,6 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import net from "node:net"
 import os, { userInfo } from "node:os"
 import { join } from "node:path"
 
@@ -28,15 +28,6 @@ const SSHD = "/usr/sbin/sshd"
 const available =
   spawnSync(SSHD, ["-V"]).error === undefined &&
   spawnSync("ssh-keygen", ["-?"]).error === undefined
-
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = net.createServer()
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as net.AddressInfo
-      server.close(() => resolve(port))
-    })
-  })
 
 ;(available ? test : test.skip).each(["temp", "Application Support"])(
   "a pinned host key is the only one the deploy's connection accepts, with the temp folder named %s",
@@ -64,7 +55,7 @@ const freePort = (): Promise<number> =>
       const hostKey = keygen("host")
       const otherHostKey = keygen("other")
       const user = userInfo().username
-      const port = await freePort()
+      const port = await holdPort()
       writeFileSync(join(dir, "auth"), `${operator}\n`)
       writeFileSync(
         join(dir, "sshd"),

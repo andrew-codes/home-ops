@@ -2,10 +2,12 @@
 // in any two minutes, and a fourth waits for its slot, within a deadline. Replays the
 // orders the spec check of that rule walked against connection_limit.py, with its clock
 // and sleep in the test's hands.
-import { spawnSync } from "node:child_process"
+import { type ChildProcess, spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { createInterface } from "node:readline"
 
 const scripts = path.join(__dirname, "..")
 
@@ -13,6 +15,8 @@ const directories: string[] = []
 afterAll(() => {
   directories.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
 })
+const guests: ChildProcess[] = []
+afterAll(() => guests.forEach((guest) => guest.kill()))
 const temporaryLog = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "connection-limit-"))
   directories.push(dir)
@@ -271,32 +275,53 @@ print(json.dumps([status, dialed]))
   expect(result).toEqual([69, [120.1, 135.1]])
 })
 
-test("a check asks again while the guest starts, each try counted", () => {
+test("a check asks again while the guest starts, each try counted", async () => {
   const log = temporaryLog()
 
-  const result = python(
-    `
+  const guest = spawn(
+    "python3",
+    [
+      "-c",
+      `
 import json, subprocess, sys, time, socket
+from connection_limit import PENDING, read
 script, log = sys.argv[1], sys.argv[2]
 def check(port):
     return subprocess.Popen([sys.executable, script, log, "127.0.0.1", str(port), log + ".notices", "--check"],
                             stderr=subprocess.DEVNULL)
-free = socket.create_server(("127.0.0.1", 0))
-port = free.getsockname()[1]
-free.close()
+# Bound from the start, so that no other program can take the guest's port, and listening
+# once the first try has failed: Linux refuses that try, macOS lets it time out.
+server = socket.socket()
+server.bind(("127.0.0.1", 0))
+port = server.getsockname()[1]
 began = time.monotonic()
 starting = check(port)
-time.sleep(3)
-server = socket.create_server(("127.0.0.1", port))
+while starting.poll() is None and read(log) in ([], [PENDING]):
+    time.sleep(0.05)
+server.listen()
 answered = starting.wait()
 took = time.monotonic() - began
-print(json.dumps([answered, took >= 14, len(open(log).read().split())]))
+print(json.dumps([answered, took >= 14, len(open(log).read().split())]), flush=True)
+# Keeps the port until the test file ends.
+sys.stdin.read()
 `,
-    path.join(scripts, "connection_limit.py"),
-    log,
+      path.join(scripts, "connection_limit.py"),
+      log,
+    ],
+    {
+      stdio: ["pipe", "pipe", "inherit"],
+      env: { ...process.env, PYTHONPATH: scripts },
+    },
   )
+  guests.push(guest)
+  const [result] = await Promise.race([
+    once(guest, "close").then(([code]) => {
+      throw new Error(`python3 ended with ${code} before its result`)
+    }),
+    once(createInterface({ input: guest.stdout }), "line"),
+  ])
 
-  expect(result).toEqual([0, true, 2])
+  expect(JSON.parse(result)).toEqual([0, true, 2])
 }, 60_000)
 
 test("lets three of eight simultaneous connections through at once", () => {

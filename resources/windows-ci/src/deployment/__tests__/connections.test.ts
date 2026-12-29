@@ -8,6 +8,7 @@ import { runPlaybook } from "@ha/ansible"
 import { isInstalled, needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { holdPort } from "@ha/configure-jest/src/hold-port"
 import { logger } from "@ha/logger"
 import {
   ChildProcess,
@@ -49,15 +50,6 @@ const values: Record<string, string> = {
 const configurationApi = {
   get: async (name: string) => values[name],
 } as unknown as ConfigurationApi<Configuration>
-
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = net.createServer()
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as net.AddressInfo
-      server.close(() => resolve(port))
-    })
-  })
 
 type Vars = Record<string, unknown>
 
@@ -130,7 +122,7 @@ const lab = async () => {
   keygen("host")
   keygen("operator")
   keygen("another_host")
-  const port = await freePort()
+  const port = await holdPort()
   const bin = file("bin")
   fs.mkdirSync(bin)
   const environment = { ...guest.env, PATH: process.env.PATH }

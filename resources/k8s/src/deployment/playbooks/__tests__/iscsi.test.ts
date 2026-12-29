@@ -1,8 +1,10 @@
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { ChildProcess, spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { createInterface } from "node:readline"
 import { parse, parseAllDocuments } from "yaml"
 
 const playbooks = path.join(__dirname, "..")
@@ -406,32 +408,38 @@ describe("iscsi-initiator.yml", () => {
   })
 })
 
+// Runs until the test file ends, and keeps both of its ports until then.
+let server: ChildProcess | undefined
+afterAll(() => {
+  server?.kill()
+})
+
 needsAnsible(describe)("verify-iscsi.yml", () => {
-  let server: ChildProcess
   let port: number
   let closedPort = 0
 
   beforeAll(async () => {
-    // One listening port stands in for both TrueNAS ports; a bound-then-closed
-    // port stands in for an unreachable one.
-    server = spawn("python3", [
+    // One listening port stands in for both TrueNAS ports. A port that stays bound
+    // but never listens stands in for an unreachable one: once closed, it could go
+    // to another program, which may listen on it.
+    const holder = spawn("python3", [
       "-c",
       [
         "import socket,sys",
         "a=socket.socket();a.bind(('127.0.0.1',0));a.listen()",
-        "b=socket.socket();b.bind(('127.0.0.1',0));closed=b.getsockname()[1];b.close()",
+        "b=socket.socket();b.bind(('127.0.0.1',0));closed=b.getsockname()[1]",
         "print(a.getsockname()[1],closed,flush=True)",
         "sys.stdin.read()",
       ].join(";"),
     ])
-    const line: string = await new Promise((resolve) =>
-      server.stdout!.once("data", (d) => resolve(String(d))),
-    )
-    ;[port, closedPort] = line.trim().split(" ").map(Number)
-  })
-
-  afterAll(() => {
-    server.kill()
+    server = holder
+    const [ports] = await Promise.race([
+      once(holder, "close").then(([code]) => {
+        throw new Error(`python3 ended with ${code} before it named its ports`)
+      }),
+      once(createInterface({ input: holder.stdout }), "line"),
+    ])
+    ;[port, closedPort] = ports.split(" ").map(Number)
   })
 
   type Options = {

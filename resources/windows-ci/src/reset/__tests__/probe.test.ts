@@ -1,4 +1,5 @@
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
+import { once } from "node:events"
 import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
@@ -8,23 +9,28 @@ import { hasPwsh, runOnWindows, windowsGuest } from "../../test-support/windows"
 // The plan the user approved: "The probe from HOO-711 runs inside Windows as c4-runner".
 // infrastructure/base/arc's test owns what the observations then prove.
 
+const holding: Array<() => void> = []
+afterAll(() => holding.forEach((release) => release()))
 afterAll(cleanUp)
 
 const listen = () =>
   new Promise<net.Server>((resolve) => {
     const server = net.createServer()
+    holding.push(() => server.close())
     server.listen(0, "127.0.0.1", () => resolve(server))
   })
-const portOf = (server: net.Server) =>
-  (server.address() as net.AddressInfo).port
+const portOf = (socket: net.Server | net.Socket) =>
+  (socket.address() as net.AddressInfo).port
 
 ;(hasPwsh ? needsAnsible(test) : test.skip)(
   "probe.yml connects to each target as the jobs' user and keeps states, not addresses",
   async () => {
     const open = await listen()
-    const gone = await listen()
-    const closed = portOf(gone)
-    await new Promise((resolve) => gone.close(resolve))
+    // The near end of a connection: its port refuses connections, and the system gives it
+    // to no other program while the connection is open.
+    const held = net.connect(portOf(open), "127.0.0.1")
+    holding.push(() => held.destroy())
+    await once(held, "connect")
     const guest = windowsGuest({ users: ["ciadmin", "c4-runner"] })
     fs.mkdirSync(guest.runnerRoot, { recursive: true })
     const observed = path.join(temporaryDirectory(), "observed.json")
@@ -36,13 +42,12 @@ const portOf = (server: net.Server) =>
       {
         observed_file: observed,
         probe_request: JSON.stringify({
-          targets: [target(portOf(open)), target(closed)],
+          targets: [target(portOf(open)), target(portOf(held))],
           public: target(portOf(open)),
           github: target(portOf(open)),
         }),
       },
     )
-    open.close()
 
     expect(result.output).toContain("failed=0")
     expect(JSON.parse(fs.readFileSync(observed, "utf8"))).toEqual({
