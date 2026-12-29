@@ -1,0 +1,209 @@
+#!/usr/bin/python3 -I
+"""Reads the TrueNAS Backblaze bucket with the read-only key of the 1Password item truenas-b2-verify, to check the
+backups. Run by the job `truenas:b2-read` of scripts/bin/with-home-ops-secrets, so it has no mode that writes or
+deletes and prints no key. HOME_OPS_B2_REQUEST is one of
+
+  rule                     the bucket's lifecycle rules
+  list:<folder>            every version in one folder, first part
+  list:<folder>:<file id>  the part that starts at this version
+  download:<file id>       downloads this version, keeps none of it, and compares its SHA-1 with the listed one
+"""
+
+import base64
+import gzip
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+BUCKET = 'smith-simms-family-truenas'
+# `nx run truenas:b2-read-key` writes the item.
+KEY_ID = 'op://home-ops/truenas-b2-verify/key-id'
+KEY = 'op://home-ops/truenas-b2-verify/application-key'
+# The folders of the five cloud sync tasks.
+FOLDERS = ('backup-home-assistant', 'gaming-pc', 'tank-replicas', 'tm-mba-13', 'tm-mbp-14')
+# A key with any other right is not used, whatever put it in the item.
+READ_ONLY = {'listBuckets', 'listAllBucketNames', 'listFiles', 'readFiles', 'readBucketLifecycleRules'}
+AUTHORIZE = 'https://api.backblazeb2.com/b2api/v4/b2_authorize_account'
+# A job's saved output is cut to its last 4 MiB, and base64 adds a third.
+PART_BYTES = 2 * 1024 * 1024
+PAGE = 5000
+# A file to compare, not a restore.
+DOWNLOAD_LIMIT = 500 * 1000 * 1000
+
+
+class Refused(Exception):
+    """Why nothing more is read. It holds no key or token."""
+
+
+def op_read(reference):
+    result = subprocess.run(['op', 'read', '--no-newline', reference], capture_output=True, text=True)
+    if result.returncode:
+        raise Refused('op read %s failed' % reference)
+    return result.stdout
+
+
+def open_url(url, authorization, body=None):
+    request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
+                                     headers={'Authorization': authorization})
+    try:
+        return urllib.request.urlopen(request, timeout=60)
+    except urllib.error.HTTPError as error:
+        try:
+            code = json.load(error).get('code')
+        except ValueError:
+            code = None
+        raise Refused('Backblaze refused %s: %s %s'
+                      % (urllib.parse.urlsplit(url).path.rsplit('/', 1)[-1], error.code, code)) from None
+
+
+class Bucket:
+    """The bucket, signed in with a key that was found to only read it."""
+
+    def __init__(self, key_id, key):
+        basic = base64.b64encode(('%s:%s' % (key_id, key)).encode()).decode()
+        with open_url(AUTHORIZE, 'Basic ' + basic) as response:
+            account = json.load(response)
+        storage = account['apiInfo']['storageApi']
+        allowed = storage['allowed']
+        buckets = allowed['buckets'] or []
+        if (set(allowed['capabilities']) - READ_ONLY or allowed['namePrefix'] is not None
+                or [one['name'] for one in buckets] != [BUCKET]):
+            raise Refused('Nothing was read: the key of truenas-b2-verify is not read-only for %s alone' % BUCKET)
+        self.account_id, self.token = account['accountId'], account['authorizationToken']
+        self.api_url, self.download_url = storage['apiUrl'], storage['downloadUrl']
+        self.id = buckets[0]['id']
+
+    def call(self, name, **body):
+        with open_url('%s/b2api/v4/%s' % (self.api_url, name), self.token, body) as response:
+            return json.load(response)
+
+    def download(self, file_id):
+        query = urllib.parse.urlencode({'fileId': file_id})
+        return open_url('%s/b2api/v4/b2_download_file_by_id?%s' % (self.download_url, query), self.token)
+
+
+def listed_sha1(version):
+    """A large file has its SHA-1 only where the uploader put it."""
+    listed = version.get('contentSha1')
+    if not listed or listed == 'none':
+        listed = (version.get('fileInfo') or {}).get('large_file_sha1')
+    return listed.removeprefix('unverified:') if listed else None
+
+
+def time_of(version):
+    moment = datetime.fromtimestamp(version['uploadTimestamp'] / 1000, timezone.utc)
+    return moment.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def folder_of(name):
+    for folder in FOLDERS:
+        if name.startswith(folder + '/'):
+            return folder
+    raise Refused('%s is in none of the sync folders' % name)
+
+
+def print_rule(bucket):
+    [found] = bucket.call('b2_list_buckets', accountId=bucket.account_id, bucketName=BUCKET)['buckets']
+    print('bucket: %s' % BUCKET)
+    print('lifecycleRules: %s' % json.dumps(found['lifecycleRules']))
+
+
+def print_list(bucket, folder, first):
+    """The versions of one folder, as gzipped tab-separated lines in base64. A name's versions come newest first, so
+    its first line says whether it is current (upload) or hidden (hide)."""
+    start = {}
+    if first:
+        version = bucket.call('b2_get_file_info', fileId=first)
+        if folder_of(version['fileName']) != folder:
+            raise Refused('The version to start at is not in %s' % folder)
+        start = {'startFileName': version['fileName'], 'startFileId': first}
+    packed, count = b'', 0
+    while True:
+        page = bucket.call('b2_list_file_versions', bucketId=bucket.id, prefix=folder + '/', maxFileCount=PAGE,
+                           **start)
+        rows = ''.join('\t'.join((v['fileName'], v['action'], str(v['contentLength']), time_of(v),
+                                  listed_sha1(v) or '-', v['fileId'])) + '\n' for v in page['files'])
+        # Each page is its own gzip member; gunzip reads them as one.
+        packed += gzip.compress(rows.encode())
+        count += len(page['files'])
+        start = {'startFileName': page['nextFileName'], 'startFileId': page['nextFileId']}
+        if not page['nextFileName'] or len(packed) >= PART_BYTES:
+            break
+    print('folder: %s' % folder)
+    print('versions in this part: %d' % count)
+    print('more: list:%s:%s' % (folder, start['startFileId']) if start['startFileName'] else 'complete: the last part')
+    print('columns: name, action, bytes, uploaded, sha1, file id')
+    encoded = base64.b64encode(packed).decode()
+    for at in range(0, len(encoded), 200):
+        print('gz:' + encoded[at:at + 200])
+
+
+def print_download(bucket, file_id):
+    version = bucket.call('b2_get_file_info', fileId=file_id)
+    name = version['fileName']
+    folder_of(name)
+    listed = listed_sha1(version)
+    if version['action'] != 'upload' or not listed:
+        raise Refused('This version is no file with a listed SHA-1')
+    if version['contentLength'] > DOWNLOAD_LIMIT:
+        raise Refused('This version is over %d bytes; choose a smaller one' % DOWNLOAD_LIMIT)
+    # The newest version of a name comes first; other names can start with it.
+    files = bucket.call('b2_list_file_versions', bucketId=bucket.id, prefix=name, startFileName=name,
+                        maxFileCount=1000)['files']
+    newest = next((v for v in files if v['fileName'] == name), None)
+
+    digest = hashlib.sha1()
+    with bucket.download(file_id) as response:
+        for chunk in iter(lambda: response.read(1024 * 1024), b''):
+            digest.update(chunk)
+    downloaded = digest.hexdigest()
+
+    print('file: %s' % name)
+    print('version: %s, %d bytes, %s' % (time_of(version), version['contentLength'], file_id))
+    print('listed SHA-1:     %s' % listed)
+    print('downloaded SHA-1: %s' % downloaded)
+    print('match: %s' % ('yes' if downloaded == listed else 'NO'))
+    if newest and newest['fileId'] == file_id:
+        print('this version is the current one')
+    elif newest and newest['action'] == 'upload':
+        current = listed_sha1(newest)
+        print('older version; current SHA-1: %s (%s)'
+              % (current or 'not listed', 'same content' if current == downloaded else 'differs'))
+    else:
+        print('older version; the file is now hidden, so none is current')
+    if downloaded != listed:
+        raise Refused('The downloaded SHA-1 is not the listed one')
+
+
+def run(request):
+    mode, *rest = request.split(':')
+    if not (mode == 'rule' and not rest
+            or mode == 'list' and len(rest) in (1, 2) and rest[0] in FOLDERS
+            or mode == 'download' and len(rest) == 1 and rest[0]):
+        raise Refused('HOME_OPS_B2_REQUEST is rule, list:<folder>[:<file id>] or download:<file id>; the folders are '
+                      + ', '.join(FOLDERS))
+    bucket = Bucket(op_read(KEY_ID), op_read(KEY))
+    if mode == 'rule':
+        print_rule(bucket)
+    elif mode == 'list':
+        print_list(bucket, rest[0], rest[1] if len(rest) == 2 else None)
+    else:
+        print_download(bucket, rest[0])
+
+
+def main():
+    try:
+        run(os.environ.get('HOME_OPS_B2_REQUEST', ''))
+    except Refused as refused:
+        sys.stdout.flush()
+        sys.exit(str(refused))
+
+
+if __name__ == '__main__':
+    main()

@@ -130,6 +130,7 @@ as the system records it, not `HOME`.
 | `unifi:ci-plan`, `unifi:ci-verify`           | no               | yes          | `CI_MACBOOK_IPS`, such as `192.0.2.10,192.0.2.5`: the MacBook Pro's, then firstmate's | yes        |
 | `stream-token:check`                         | no               | yes          |                                                                                       | yes        |
 | `cluster:status`                             | no               | yes          |                                                                                       | yes        |
+| `truenas:b2-read`                            | no               | yes          | a request, such as `rule` (required)                                                  | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
 | `<machine>:ssh-check`                        | no               | yes          |                                                                                       | yes        |

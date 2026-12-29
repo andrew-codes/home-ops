@@ -605,5 +605,20 @@
       "pattern": "[01]",
       "env": "PBS_ENABLE_NUT"
     }
+  },
+  "truenas:b2-read": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 900,
+    "command": ["python3", "-I", "scripts/bin/home-ops-b2-read.py"],
+    "output": true,
+    "reads": [
+      "op://home-ops/truenas-b2-verify/key-id",
+      "op://home-ops/truenas-b2-verify/application-key"
+    ],
+    "input": {
+      "pattern": "rule|list:(backup-home-assistant|gaming-pc|tank-replicas|tm-mba-13|tm-mbp-14)(:[0-9A-Za-z_]{20,300})?|download:[0-9A-Za-z_]{20,300}",
+      "env": "HOME_OPS_B2_REQUEST"
+    }
   }
 }

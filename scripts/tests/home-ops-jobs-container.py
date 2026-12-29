@@ -74,6 +74,7 @@ def items():
             "unifi": {"ip": "192.0.2.1", "username": "home-ops-reader", "password": 'Harbor $7 "quoted" lamp',
                       "tls-fingerprint": ":".join(["AB"] * 32)},
             "k8s": {"ip": "192.0.2.30"},
+            "truenas-b2-verify": {"key-id": "0000standinkeyid000000012", "application-key": "K000standInApplicationKey0012"},
             "pve-node-2": {"host": "192.0.2.42", "hostname": "node-two"},
             "cloudflare": {"stream-api-token": "cfut_St4ndInStreamToken0123456789", "account-id": "0f" * 16},
             "pbs": {"ip": "192.0.2.50", "username": "root", "password": "correct horse {{ 7*7 }} battery",
@@ -241,6 +242,14 @@ print("NAME READY STATUS")
 print(given)
 '''
 
+# In place of the bucket read, which would call Backblaze: reads what its entry names.
+B2_READ = r'''import subprocess, sys
+exec(open("/fixture/bin/record.py").read())
+listed = json.load(open("/fixture/listed.json"))["truenas:b2-read"]["reads"]
+record(reads={one: subprocess.run(["op", "read", "--no-newline", one], capture_output=True, text=True).stdout
+              for one in listed})
+'''
+
 
 # Sourced by the stream check's own bash: records what the script's `op` child is handed.
 OBSERVE = r'''op() {
@@ -323,6 +332,7 @@ class Harness(unittest.TestCase):
         for name in ("with-home-ops-secrets", "home-ops-jobs.json", "home-ops-cluster-status.sh",
                      "with-stream-token.sh", "home-ops-ansible.cfg", "home-ops-machine-check.py"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
+        (REPO / "scripts/bin/home-ops-b2-read.py").write_text(B2_READ)
         unused = "#!/bin/sh\nexit 1\n"
         for path, text in ((STORE / "op", OP), (Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused), (STORE / "go", unused),
@@ -398,7 +408,7 @@ class Harness(unittest.TestCase):
         extra = []
         wanted = self.jobs[job].get("input")
         if wanted:
-            extra += ["--input", "1" if job == "pbs:deploy" else "192.0.2.10,192.0.2.11"]
+            extra += ["--input", {"pbs:deploy": "1", "truenas:b2-read": "rule"}.get(job, "192.0.2.10,192.0.2.11")]
         if self.jobs[job].get("output"):
             extra += ["--output", str(FIXTURE / "out/output")]
         for name, spec in self.jobs[job].get("files", {}).items():
