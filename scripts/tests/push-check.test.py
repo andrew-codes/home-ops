@@ -28,8 +28,9 @@ SCRIPTS = ("push-check.py", "docs-check.py", "install-push-check.mjs")
 # The listed words: a family name, its domain and a machine today's files hold, a street and a place they do not, and
 # a phone number and an email.
 KEPT, MACHINE, STREET, AREA = "Quillfeather", "Gizmoforge", "Thimbleberry", "Marigold Hollow"
-DOMAIN = "quillfeather.example"
-WORDS = [KEPT, DOMAIN, MACHINE, STREET, AREA, "+1 (202) 555-0142", "pat@quillfeather.example"]
+DOMAIN, POOL = "quillfeather.example", "tank/gizmo"
+WORDS = [KEPT, DOMAIN, MACHINE, STREET, AREA, "+1 (202) 555-0142", "pat@quillfeather.example",
+         POOL]
 # Built from parts, so that this file passes the check it tests.
 PUBLIC_ADDRESS, BASELINE_ADDRESS = ".".join(["93", "184", "216", "34"]), ".".join(["93", "184", "216", "99"])
 LISTED_EMAIL = "pat@quillfeather.example"
@@ -71,7 +72,7 @@ class Repository(unittest.TestCase):
         self.git("init", "-q", "--bare", str(self.remote), cwd=self.folder)
         self.git("init", "-q", "-b", "main", str(self.clone), cwd=self.folder)
         self.write("family.md", f"The {KEPT} house, {LISTED_EMAIL}, {BASELINE_ADDRESS}.\n")
-        self.write("apps/gizmoforge/README.md", f"{MACHINE}\n")
+        self.write("apps/gizmoforge/README.md", f"{MACHINE} keeps its files in {POOL}\n")
         self.commit("start")
         self.baseline = self.git("rev-parse", "HEAD")
         self.publish_check(self.baseline)
@@ -85,7 +86,9 @@ class Repository(unittest.TestCase):
         for name in SCRIPTS:
             shutil.copy(ROOT / "scripts/bin" / name, self.clone / "scripts/bin" / name)
         script = self.clone / "scripts/bin/push-check.py"
-        script.write_text("\n".join(f'BASELINE = "{baseline}"' if line.startswith("BASELINE = ") else line
+        # The approved words are this repository's own, so the made-up family and machine stand in for them.
+        ours = {"BASELINE": f'"{baseline}"', "APPROVED": repr({KEPT.lower(), DOMAIN, MACHINE.lower()})}
+        script.write_text("\n".join(f"{name} = {ours[name]}" if (name := line.split(" = ")[0]) in ours else line
                                     for line in script.read_text().split("\n")))
         self.commit("add the check")
 
@@ -224,6 +227,76 @@ class Pushes(Repository):
                 self.commit("docs: change the places")
                 self.assert_refused("private word", r"places\.md:\d ", AREA)
 
+    def test_each_half_of_a_merge_can_bring_one_word_of_a_phrase(self):
+        self.branch()
+        self.write("places.md", "one\ntwo\nthree\n")
+        self.commit("docs: places")
+        self.git("push", "-q", "--no-verify", "origin", "topic")
+        self.git("checkout", "-q", "-b", "side")
+        self.write("places.md", "one\nHollow\nthree\n")
+        self.commit("docs: one half")
+        self.git("checkout", "-q", "topic")
+        self.write("places.md", "Marigold\ntwo\nthree\n")
+        self.commit("docs: the other half")
+        self.git("push", "-q", "--no-verify", "origin", "side", "topic")
+        self.run_(["git", "merge", "-q", "--no-commit", "side"])
+        self.write("places.md", "Marigold\nHollow\nthree\n")
+        self.commit("merge side")
+        status, output = self.push()
+        self.assertNotEqual(status, 0, output)
+        self.assertRegex(output, r"(?m)^  private word: places\.md:\d ")
+
+    def test_a_line_number_survives_utf_16_and_url_escapes(self):
+        for name, encoding, content in (
+            # U+0A05 holds the byte that ends a line.
+            ("wide.txt", "utf-16", f"\u0a05\u0a05\nnear {STREET}\n"),
+            ("escaped.txt", "utf-8", f"a%0Ab%0Ac\nnear {STREET}\n"),
+        ):
+            with self.subTest(name):
+                self.branch()
+                (self.clone / name).write_text(content, encoding=encoding)
+                self.commit("docs: add a file")
+                self.assert_refused("private word", rf"{name}:2 ", STREET)
+
+    def test_a_file_with_the_same_content_as_another_is_judged_by_its_own_change(self):
+        self.git("checkout", "-q", "main")
+        self.write("old.md", f"{STREET}\n")
+        self.write("new.md", "nothing\n")
+        self.commit("docs: before the check saw them", )
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        self.branch()
+        self.write("old.md", f"{STREET}\nmore\n")
+        self.write("new.md", f"{STREET}\nmore\n")
+        self.commit("docs: change both")
+        status, output = self.push()
+        self.assertNotEqual(status, 0, output)
+        self.assertRegex(output, r"(?m)^  private word: new\.md:1 ")
+        self.assertNotIn("old.md", output)
+
+    def test_a_listed_path_may_stay_in_files_and_nowhere_else(self):
+        self.branch()
+        self.write("notes.md", f"copy to {POOL}\n")
+        self.commit("docs: add notes")
+        self.assert_passes()
+        self.commit(f"docs: move to {POOL}")
+        status, output = self.push()
+        self.assertNotEqual(status, 0, output)
+        self.assertRegex(output, r"(?m)^  private word: message of commit ")
+        done = self.run_(["python3", "scripts/bin/push-check.py", "--pr-title", f"docs: {POOL}"])
+        self.assertEqual(done.returncode, 1, done.stderr)
+
+    def test_a_word_that_is_only_part_of_a_folder_s_or_a_domain_s_name_is_refused(self):
+        self.site["pages"]["2"]["body"] = docs_test.code([*WORDS, "quill", "forge", "apps"])
+        self.save()
+        for word in ("forge", "apps"):
+            with self.subTest(word):
+                self.branch()
+                self.write("notes.md", f"the {word}\n")
+                self.commit("docs: add notes")
+                status, output = self.push()
+                self.assertNotEqual(status, 0, output)
+                self.assertRegex(output, r"(?m)^  private word: notes\.md:1 ")
+
     def test_a_symbolic_link_s_target_is_read(self):
         self.branch()
         (self.clone / "link").symlink_to(f"notes/{STREET}")
@@ -339,16 +412,18 @@ class Installing(Repository):
     def test_a_clone_without_the_check_on_origin_main_is_told_it_is_not_protected(self):
         hook = self.clone / ".git/hooks/pre-push"
         hook.unlink()
-        published = self.git("rev-parse", "refs/remotes/origin/main")
+        # A tracking ref from before the check reached main, which only the documented fetch brings up to date.
         self.git("update-ref", "refs/remotes/origin/main", self.baseline)
         done = self.install()
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("git fetch origin main", done.stderr)
         self.assertFalse(hook.exists())
-        self.git("update-ref", "refs/remotes/origin/main", published)
         self.git("fetch", "-q", "origin", "main")
         self.assertEqual(self.install().returncode, 0)
-        self.assertTrue(hook.exists())
+        self.branch()
+        self.write("notes.md", f"near {STREET}\n")
+        self.commit("docs: add notes")
+        self.assert_refused("private word", r"notes\.md:1 ", STREET)
 
     def test_a_ci_job_gets_no_hook(self):
         hook = self.clone / ".git/hooks/pre-push"
