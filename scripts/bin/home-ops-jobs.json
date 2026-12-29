@@ -654,5 +654,17 @@
       "pattern": "[01]",
       "env": "PBS_ENABLE_NUT"
     }
+  },
+  "truenas:b2-read": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 900,
+    "command": ["/usr/bin/python3", "-I", "scripts/bin/home-ops-b2-read.py"],
+    "output": true,
+    "kept": ["HOME_OPS_KEPT_B2_KEY_ID", "HOME_OPS_KEPT_B2_KEY"],
+    "input": {
+      "pattern": "rule|list:(backup-home-assistant|gaming-pc|tank-replicas|tm-mba-13|tm-mbp-14)(:[0-9A-Za-z_-]{1,3000})?|download:[0-9A-Za-z_]{20,300}",
+      "env": "HOME_OPS_B2_REQUEST"
+    }
   }
 }

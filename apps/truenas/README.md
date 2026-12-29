@@ -173,6 +173,23 @@ midclt call cloudsync.credentials.query '[]' '{"select": ["id","name"]}'
 
 The captain runs the whole play with `OP_VAULT=<vault-name> yarn nx run truenas:deploy`. To see what the cloud sync part would do first, run the playbook directly with `--check --tags cloudsync` (the play's inventory and `-e ansible_user=...` as in [`scripts/deploy.ts`](scripts/deploy.ts)): it reads the host, writes nothing, and prints `created`, `updated (<fields>)` or `unchanged` for each task. Override a variable with `-e`, for example `-e truenas_cloudsync_bucket=<bucket>`.
 
+### Checking the backups without the NAS key
+
+The NAS's key stays with the NAS. To read the bucket, a second key is made on Backblaze's website, under Application Keys: access to `smith-simms-family-truenas` only, type of access `Read Only`, no file name prefix, duration `1209600` seconds (14 days). Its ID and the key itself are kept in Infinitary Secrets as `truenas-b2-read-key-id` and `truenas-b2-read-application-key`. The website shows the key once. After the 14 days, make a new one and replace both secrets.
+
+The reviewed job `truenas:b2-read` ([`home-ops-b2-read.py`](../../scripts/bin/home-ops-b2-read.py)) reads the bucket with it ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)). A run maps the two secrets to `HOME_OPS_KEPT_B2_KEY_ID` and `HOME_OPS_KEPT_B2_KEY`, beside the service account token. It needs `listBuckets`, `listFiles` and `readFiles` (`listBuckets` also returns the lifecycle rules). It refuses a key with a right that a `Read Only` key on one bucket does not have, such as `listAllBucketNames`, and a key that does not end within 14 days. `--input` is one of:
+
+| `--input`                | What `--output` holds                                                                                          |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `rule`                   | The bucket's lifecycle rules                                                                                   |
+| `list:<folder>`          | Every version in the folder: name, action, bytes, upload time, SHA-1 and file id, gzipped and in base64        |
+| `list:<folder>:<cursor>` | The next part of that list. A long folder is split, and each part's `more:` line gives this input              |
+| `download:<file id>`     | That version downloaded and thrown away, its SHA-1 compared with the listed one and with the current version's |
+
+The folders are `backup-home-assistant`, `gaming-pc`, `tank-replicas`, `tm-mba-13` and `tm-mbp-14`. `sed -n 's/^gz://p' <output> | base64 -d | gunzip` turns a part back into tab-separated lines. A name's versions come newest first. An unfinished upload (`start`) is not a version of the file; the first line of another kind says whether the file is current (`upload`) or hidden (`hide`). A download is at most 1 GB.
+
+Before changing how long old versions are kept, take from the job: `rule`; `list:<folder>` for all five folders, following each `more:` line to `complete: the last part`; a `download:` of one current file in each folder; and a `download:` of one older version. Keep the receipts, and see `match: yes` on every download.
+
 ## Kubernetes volumes
 
 The cluster is moving its volumes from the Synology to TrueNAS through the official CSI driver: iSCSI (block) volumes under `fast/k8s` and NFS (file) volumes under `fast/nfs`. The runbook is in [`infrastructure/base/truenas-csi`](../../infrastructure/base/truenas-csi/README.md). The play does the parts of the TrueNAS side that can be written down, with the tags `k8s-volumes`, `nfs`, `replication` and `home-assistant-config`:

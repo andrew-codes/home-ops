@@ -98,6 +98,10 @@ Windows in its own workflow.
 Start it through Infinitary Secrets with `home-ops-1password-token` mapped to
 `OP_SERVICE_ACCOUNT_TOKEN`. Approve with `Allow for this task`, never `Always allowed`.
 
+A job whose entry has `kept` also takes values that 1Password does not hold. Map each named variable, such as
+`HOME_OPS_KEPT_B2_KEY_ID`, to its Infinitary secret in the same request. The run stops with `KEPT` when one is
+missing. Only that job's process gets them, and its saved output is redacted of them.
+
 ```sh
 scripts/bin/with-home-ops-secrets --revision <full-commit-id> \
   --receipt <absolute-new-receipt-path> [--job <job>] [--input <value>] [--output <absolute-new-output-path>] \
@@ -130,6 +134,7 @@ as the system records it, not `HOME`.
 | `unifi:ci-plan`, `unifi:ci-verify`           | no               | yes          | `CI_MACBOOK_IPS`, such as `192.0.2.10,192.0.2.5`: the MacBook Pro's, then firstmate's | yes        |
 | `stream-token:check`                         | no               | yes          |                                                                                       | yes        |
 | `cluster:status`                             | no               | yes          |                                                                                       | yes        |
+| `truenas:b2-read`                            | no               | yes          | a request, such as `rule` (required)                                                  | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
@@ -158,7 +163,7 @@ missing, differs or is not in the entry stops the run with `HANDED_FILE`. Keep t
 Infinitary Secrets hands the launcher a read-only copy of a file only when an argument is exactly its path.
 
 The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage,
-the `FIELD` (`item/field`), `TOOL` or `FILE` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
+the `FIELD` (`item/field`, or a kept value's variable), `TOOL` or `FILE` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
 Infinitary records the approval and use separately.
 
 | `STAGE`                                         | What stopped the run                                                                          |
@@ -167,6 +172,7 @@ Infinitary records the approval and use separately.
 | `START`, `WORKTREE`, `ROOT_ENV`, `NODE_VERSION` | The token is missing, or the worktree or Node is not as above                                 |
 | `JOB_LIST`, `INPUT`, `OUTPUT`                   | An unknown job, a refused `--input` or `--output`                                             |
 | `HANDED_FILE`                                   | The `FILE` line's file is missing or is not the reviewed one, or the entry names no such file |
+| `KEPT`                                          | The kept value the `FIELD` line names was not handed to the run                               |
 | `NOT_ON_FIRSTMATE`                              | On firstmate, the entry is not marked for it or runs another route than the reviewed one      |
 | `BUSY`                                          | On firstmate, another changing job is running or still ending                                 |
 | `UPDATE_WINDOW`                                 | On firstmate, the changing job could still be running at 11:00 PM                             |
