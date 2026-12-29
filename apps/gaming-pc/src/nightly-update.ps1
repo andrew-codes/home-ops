@@ -11,7 +11,7 @@
 # Far longer than a deploy waits: this is the only start of the night, and a deploy that installs a driver can be slow.
 try {
     $lock = Enter-UpdateLock $PSScriptRoot -WaitMinutes 720
-    Remove-EarlierUpdate $PSScriptRoot | Out-Null
+    Remove-EarlierUpdate $PSScriptRoot -Changed 'Update-Gaming-PC' | Out-Null
     # A deploy that stopped between the two tasks leaves Start-DXL with the script that takes no lock. A sign-in could then
     # start DXL while run.ps1 replaces it. The rest of the task stays, because SYSTEM does not know who signs in here. The
     # next deploy sets it.
@@ -25,8 +25,7 @@ try {
         $task.Actions = $actions
         Register-ScheduledTask -TaskName 'Start-DXL' -InputObject $task -Force -ErrorAction Stop | Out-Null
         # It reads the task again, and keeps a script that the task still runs.
-        Remove-EarlierUpdate $PSScriptRoot | Out-Null
-        if (Test-Path -LiteralPath $earlier) { throw "Start-DXL still runs $earlier, which takes no lock, so the driver and DXL were left alone." }
+        Remove-EarlierUpdate $PSScriptRoot -Changed 'Start-DXL' | Out-Null
         Write-Log 'Start-DXL runs launch-dxl.ps1 from now on, which the last deploy did not get to'
     }
 }

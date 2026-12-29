@@ -430,10 +430,11 @@ try {
     Write-Host '== the updater of an earlier version, before and after Windows says that the nightly task runs the new one'
     $nights = @(
         # A deploy has copied the new updater but not registered the task again, and someone starts that updater by hand.
-        @{ Stop = 'Register-ScheduledTask Update-Gaming-PC'; Also = 'tasks unreadable'; Says = 'Task Scheduler does not answer.'; Expected = '1 True, as it was, next: 0 True'; Because = 'a night that cannot read the task leaves its updater, which the task still runs' }
-        @{ Stop = 'Register-ScheduledTask Update-Gaming-PC'; Says = 'run.ps1 of the latest-release runs'; Expected = '0 True, as it was, next: 0 True'; Because = 'so does a night that reads that the task runs only that one' }
+        @{ Stop = 'Register-ScheduledTask Update-Gaming-PC'; Also = 'tasks unreadable'; Says = 'Task Scheduler does not answer.'; Expected = '1 True changes nothing, as it was, next: 0 True'; Because = 'a night that cannot read the task leaves its updater, which the task still runs' }
+        # That task can start at any moment and takes no lock.
+        @{ Stop = 'Register-ScheduledTask Update-Gaming-PC'; Says = 'Update-Gaming-PC still runs update-self.ps1'; Expected = '1 True changes nothing, as it was, next: 0 True'; Because = 'a night that reads that the task runs only that one stops too, and leaves the update to it' }
         # Someone has added the old updater to the task after the new one.
-        @{ Stop = 'Remove-Item update-self.ps1'; Added = $true; Says = 'run.ps1 of the latest-release runs'; Expected = '0 True, gone, next: 64 False'; Because = 'a night that reads that the task runs the new one deletes the old one, also when the task has both, and goes on' }
+        @{ Stop = 'Remove-Item update-self.ps1'; Added = $true; Says = 'Update complete.'; Expected = '0 True updates, gone, next: 64 False'; Because = 'a night that reads that the task runs the new one deletes the old one, also when the task has both, and goes on' }
     )
     foreach ($night in $nights) {
         $pc = New-Pc "updater-$($nights.IndexOf($night))"
@@ -447,7 +448,8 @@ try {
             $own | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $file
         }
         $output = & $pwsh @((Get-Job $pc 'Update-Gaming-PC').Replace('update-self.ps1', 'nightly-update.ps1')) -Also "$($night.Also)" 2>&1 | Out-String
-        $ends = "$LASTEXITCODE $($output.Contains($night.Says))"
+        $did = if ($output.Contains('run.ps1 of the latest-release runs')) { 'updates' } elseif ($output.Contains('change 1:')) { 'changes something' } else { 'changes nothing' }
+        $ends = "$LASTEXITCODE $($output.Contains($night.Says)) $did"
         $left = if (-not (Test-Path -LiteralPath $updater)) { 'gone' } elseif ((Get-FileHash -LiteralPath $updater).Hash -eq (Get-FileHash -LiteralPath (Join-Path $before 'update-self.ps1')).Hash) { 'as it was' } else { 'changed' }
         # This runs without the stand-ins, so on Windows anything but that one line could update the PC that tests.
         $action = (Get-Task $pc).'Update-Gaming-PC'.Actions[-1]
@@ -457,6 +459,12 @@ try {
             $next = "$LASTEXITCODE $($said.Contains('update-self.ps1 of the latest-release runs'))"
         }
         Assert-Equal $night.Expected "$ends, $left, next: $next" $night.Because
+    }
+    foreach ($name in 'Update-Gaming-PC', 'Start-DXL') {
+        $pc = New-Pc "kept-$name"
+        if ($name -eq 'Start-DXL') { Invoke-Job $pc 'deploy' "Register-ScheduledTask $name" | Out-Null }
+        $deploy = Invoke-Job $pc 'deploy' -Also 'tasks stay as they are'
+        Assert-Equal '1 True False' "$($deploy.ExitCode) $($deploy.Output.Contains("FAILED step=register the tasks $name still runs")) $($deploy.Output.Contains('Starting NVIDIA driver update'))" "a deploy stops before the driver and DXL when Windows leaves $name as it was and gives no error"
     }
 
     # The next deploy has replaced its own copy of src/ by then. The night installs a release from before the lock.

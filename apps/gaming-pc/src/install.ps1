@@ -80,7 +80,7 @@ Set-Task "Update-Gaming-PC" (New-ScheduledTask -Action $Action -Trigger $Trigger
 
 # A nightly update of an earlier version that still runs does not hold the lock, for which the start of DXL below
 # waits. So this stops here before Start-DXL is changed, and again when an earlier start of DXL runs.
-Remove-EarlierUpdate $Tools
+Remove-EarlierUpdate $Tools -Changed 'Update-Gaming-PC'
 
 # DXL is a visible GUI app, unlike Update-Gaming-PC's headless maintenance -
 # it needs to run in the logged-in user's own desktop session, not as SYSTEM,
@@ -108,7 +108,7 @@ $DxlPrincipal = New-ScheduledTaskPrincipal `
 
 $DxlAction = New-ScriptAction "`"$(Join-Path $Tools 'launch-dxl.ps1')`""
 Set-Task "Start-DXL" (New-ScheduledTask -Action $DxlAction -Trigger $DxlTrigger -Settings $DxlSettings -Principal $DxlPrincipal)
-Remove-EarlierUpdate $Tools
+Remove-EarlierUpdate $Tools -Changed 'Start-DXL'
 
 # The deploy restarts DXL with this one: see Start-DxlAfterUpdate in dxl.ps1. Nothing else starts it, so it has no trigger.
 # Windows can begin that start long after the deploy has ended. So it runs a copy that no deploy changes or deletes.

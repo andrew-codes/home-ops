@@ -71,12 +71,17 @@ function Assert-NoEarlierUpdate([string]$Tools) {
 # before, such as a nightly run that the PC missed, which it holds back for 10 minutes. Without its script it ends at once,
 # and one that has read the script is a process by now, which the look finds. A deploy can stop between the two tasks, and
 # Start-DXL then keeps the script that it has until the next night. It gives the name of each script that it deletes.
-function Remove-EarlierUpdate([string]$Tools) {
+#
+# -Changed is the task that must run its new script before the caller goes on. While it still needs the old one, this
+# throws, because that task can start at any later moment and takes no lock. That is so when a deploy could not register
+# it and someone starts nightly-update.ps1 by hand, and when Windows leaves the task as it was and gives no error.
+function Remove-EarlierUpdate([string]$Tools, [Parameter(Mandatory = $true)][string]$Changed) {
     foreach ($earlier in $EarlierScripts.GetEnumerator()) {
         $script = Join-Path $Tools $earlier.Value
         if (-not (Get-EarlierTask $Tools $earlier.Key) -and (Test-Path -LiteralPath $script)) { Remove-Item -LiteralPath $script -Force -ErrorAction Stop; $earlier.Value }
     }
     Assert-NoEarlierUpdate $Tools
+    if (Get-EarlierTask $Tools $Changed) { throw "$Changed still runs $($EarlierScripts[$Changed]), which takes no lock, so the driver and DXL were left alone. Run the deploy, which sets the task again." }
 }
 
 # Puts a whole file in place at once, or throws and leaves what is there. The nightly task reads its scripts before it

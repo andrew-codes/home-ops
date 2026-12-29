@@ -1311,10 +1311,16 @@ In an earlier version, `Update-Gaming-PC` runs `update-self.ps1` and `Start-DXL`
 - **Windows starts it later still.** Windows holds a nightly run that the PC missed back for
   about 10 minutes. By then its script is gone, so it ends without doing anything.
 
-When the deploy stops, it says to run it again when that has finished. If it stopped because of
-`update-self.ps1`, or because it could not register a task, `Start-DXL` can still run the
-earlier `start-dxl.ps1`. DXL then starts at a sign-in as it did before the deploy, without the
-lock, until you run the deploy again or until the next nightly run of this version.
+When the deploy stops, it says to run it again when that has finished. It also stops when Windows
+leaves one of the two tasks as it was.
+
+If it stopped because of `update-self.ps1`, or because a task did not change, `Start-DXL` can
+still run the earlier `start-dxl.ps1`. DXL then starts at a sign-in as it did before the deploy,
+without the lock, until you run the deploy again or until the next nightly run of this version.
+
+`Update-Gaming-PC` can still run `update-self.ps1` too, and midnight then starts that as before.
+If you start `nightly-update.ps1` by hand while that is so, it stops before it changes anything,
+because the two could run at the same time. Run the deploy again instead.
 
 A nightly run of this version deletes each of the two scripts once Windows says that its task no
 longer needs it, because the task runs the new script. If Windows does not answer, the script
