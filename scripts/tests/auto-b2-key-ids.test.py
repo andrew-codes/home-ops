@@ -48,7 +48,7 @@ ENDPOINTS = [{'id': 'backblaze-offsite', 'access-key': '00089ce10183189000000000
 
 
 class KeyIdsTest(unittest.TestCase):
-    def run_job(self, answers=ANSWERS, endpoints=ENDPOINTS, down=()):
+    def run_job(self, answers=ANSWERS, endpoints=ENDPOINTS, down=(), saved={}):
         """The job's output and exit status. Each machine's script really runs, against stand-ins for its programs."""
         with tempfile.TemporaryDirectory() as folder:
             programs = Path(folder)
@@ -65,7 +65,8 @@ class KeyIdsTest(unittest.TestCase):
                 commands.append(argv)
                 host = argv[-2]
                 if host in down:
-                    return subprocess.CompletedProcess(argv, 255, b'', b'ssh: connect to host %s' % host.encode())
+                    said = 'ssh: connect to host %s\nFAIL %s' % (host, SECRET)
+                    return subprocess.CompletedProcess(argv, 255, b'', said.encode())
                 return real(['/usr/bin/python3', '-I', '-'], input=input, env={'PATH': '%s:/usr/bin:/bin' % programs},
                             **options)
 
@@ -76,6 +77,7 @@ class KeyIdsTest(unittest.TestCase):
                        HOME_OPS_PBS_USER='root@pam', HOME_OPS_B2_TRUENAS_KEY_ID='00089ce101831890000000011\n',
                        HOME_OPS_B2_VELERO_KEY_ID='00089ce10183189000000000e',
                        HOME_OPS_B2_TERRAFORM_KEY_ID='00089ce10183189000000000f')
+            env.update(saved)
             printed = io.StringIO()
             with mock.patch.dict(os.environ, env), mock.patch.object(module.subprocess, 'run', ssh), \
                     contextlib.redirect_stdout(printed):
@@ -104,6 +106,7 @@ class KeyIdsTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn('FAIL  the backup server was not read: ssh ended with status 255', output)
         self.assertNotIn('192.0.2.6', output)
+        self.assertNotIn(SECRET, output)
         self.assertIn('NAS credential "Backblaze B2": key ...000c', output)
 
     def test_a_machine_whose_answer_cannot_be_read_quotes_none_of_it(self):
@@ -112,6 +115,21 @@ class KeyIdsTest(unittest.TestCase):
         output, status = self.run_job(answers=answers)
         self.assertEqual(status, 1)
         self.assertIn('FAIL  the NAS was not read: FAIL TypeError', output)
+        self.assertNotIn(SECRET, output)
+
+    def test_a_field_that_holds_a_key_where_its_id_belongs_shows_none_of_it(self):
+        answers = {**ANSWERS, 'cloudsync.credentials.query': [credential('Backblaze B2', 'B2', SECRET)]}
+        output, status = self.run_job(answers=answers, saved={'HOME_OPS_B2_VELERO_KEY_ID': SECRET})
+        self.assertEqual(status, 0)
+        self.assertIn('NAS credential "Backblaze B2": not a Backblaze key ID', output)
+        self.assertIn('1Password velero/key-id: not a Backblaze key ID', output)
+        self.assertNotIn(SECRET[-4:], output)
+
+    def test_an_answer_with_a_name_that_is_not_a_plain_name_is_not_printed(self):
+        answers = {**ANSWERS, 'cloud_backup.query': [task('x\nkey=' + SECRET, ON_NAS)]}
+        output, status = self.run_job(answers=answers)
+        self.assertEqual(status, 1)
+        self.assertIn('FAIL  the NAS was not read: its answer is not in the expected shape', output)
         self.assertNotIn(SECRET, output)
 
 

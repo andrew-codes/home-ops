@@ -180,7 +180,7 @@ The NAS syncs with a Backblaze application key that cannot delete a stored versi
 
 | Setting          | Value                                                 |
 | ---------------- | ----------------------------------------------------- |
-| Name             | `smith-simms-family-truenas-sync`                     |
+| Name             | `smith-simms-family-truenas-sync-<random ending>`     |
 | Bucket           | `smith-simms-family-truenas` only                     |
 | Rights           | `listBuckets`, `listFiles`, `readFiles`, `writeFiles` |
 | File name prefix | none                                                  |
@@ -190,7 +190,7 @@ A sync lists, uploads and hides. Hiding a removed file needs only `writeFiles`, 
 
 What this key can still do: `writeFiles` lets it hide or upload over any file in the bucket, including files another backup method keeps there. The hidden version stays only as long as the lifecycle rule keeps it. A backup that must be out of this key's reach needs a bucket of its own.
 
-Backblaze's website cannot make a key with these rights, so [`scripts/b2-key.ts`](scripts/b2-key.ts) makes it through the API. The captain runs it in Terminal on the MacBook Pro, never an agent session. It needs `rclone`, `op` signed in to the 1Password app and, to create the key, a key that may `writeKeys`, `deleteKeys`, `deleteFiles`, `listBuckets` and `listFiles` (the master application key is one), named by its two 1Password references:
+Backblaze's website cannot make a key with these rights, so [`scripts/b2-key.ts`](scripts/b2-key.ts) makes it through the API. The captain runs it in Terminal on the MacBook Pro, never an agent session. It needs `rclone`, `op` signed in to the 1Password app and, to create the key, a key that may `writeKeys`, `deleteKeys`, `listKeys`, `deleteFiles`, `listBuckets` and `listFiles` (the master application key is one), named by its two 1Password references. A value in place of a reference is refused:
 
 ```bash
 env -u OP_SERVICE_ACCOUNT_TOKEN OP_VAULT=<vault-name> \
@@ -200,15 +200,26 @@ env -u OP_SERVICE_ACCOUNT_TOKEN OP_VAULT=<vault-name> \
 
 In order, it:
 
-1. sends a signing request with `andrew-mbp/public-key`, so 1Password shows its prompt, and reads the key ID on the NAS;
-2. creates the key;
-3. proves it with rclone in a throwaway `_key-trial-*` folder: two syncs that change, remove and re-date files, the removed file hidden with its version kept, and a refused attempt to delete a version. It removes the folder's files with the admin key;
-4. saves the key to `truenas/b2-key-id` and `truenas/b2-key`;
-5. applies only the cloud credential ([`src/deploy/b2-credential.yml`](src/deploy/b2-credential.yml)) and checks the NAS holds the new key ID.
+1. stops if `truenas/b2-bucket` names another bucket than `vars/cloudsync.yml`;
+2. sends a signing request with `andrew-mbp/public-key`, so 1Password shows its prompt, then reads the NAS over SSH with that key alone and a host that `known_hosts` already names. It stops unless every cloud sync task in the vars uses the credential on the NAS, and everything that uses the credential uploads to the bucket;
+3. creates the key, with a name that ends in random characters;
+4. proves it with rclone, with none of your `RCLONE_*` settings, in a throwaway `_key-trial-*` folder: two syncs that change, remove and re-date files, the folder's contents and modification time checked, the removed file hidden with its version kept, and an attempt to delete a version refused for the key's rights. It removes the folder's files with the admin key;
+5. saves the key to `truenas/b2-key-id` and `truenas/b2-key`, and its ID to `truenas/b2-key-trial-id` as the record that it passed;
+6. applies only the cloud credential ([`src/deploy/b2-credential.yml`](src/deploy/b2-credential.yml)) over the same SSH settings, and checks the NAS holds the new key ID.
 
-A failure before step 4 deletes the new key and leaves the NAS as it was. A run that finds the key already in 1Password needs no admin key: it applies it. The command revokes no old key.
+When a step before the save fails, the new key is deleted and the NAS is left as it was. An answer can be lost after Backblaze or 1Password has done the work, so the command looks: a key whose creation got no answer is found by its name and deleted, and the truenas item is read back after a save. A key that 1Password holds, or may hold, is never deleted. Whatever the command could not confirm it removed, a key or a trial folder, is named in the error for you to remove on Backblaze.
 
-**Which key each place uses.** The reviewed job `truenas:b2-key-ids` ([`home-ops-b2-key-ids.py`](../../scripts/bin/home-ops-b2-key-ids.py)) prints the last four characters of the key ID of every B2 credential on the NAS, of the backup server's S3 endpoints and of `truenas/b2-key-id`, `velero/key-id` and `terraform-state/key-id`, and which credential each NAS task uses. No key leaves the NAS or the backup server. Run it before revoking a key, and revoke only a key whose ending appears nowhere.
+Running it again is safe. With a key in 1Password that is limited as above and matches `truenas/b2-key-trial-id`, it needs no admin key and only applies it. With one that has no such record it runs the trial first, which needs the admin key. The command revokes no old key.
+
+**Revoking the old keys.** Revoke `smith-simms-family-truenas` and `SmithSimmsBucket` only when all of these are true:
+
+- the job below shows the new key's ending on the NAS's `Backblaze B2` credential, and every cloud sync task, the license database's included, using that credential;
+- each of those tasks has run and succeeded since the switch (`truenas_task_last_run_timestamp_seconds` is after it, and `truenas_task_failed` is 0);
+- the old key's ending appears nowhere in the job's output, and nothing the job does not read uses it. It reads the NAS, the backup server and three 1Password fields, not the whole account.
+
+`smith-simms-family-truenas-next`, the key the switch replaces, is revoked only after its own yes from the captain. Leaving it is fine.
+
+**Which key each place uses.** The reviewed job `truenas:b2-key-ids` ([`home-ops-b2-key-ids.py`](../../scripts/bin/home-ops-b2-key-ids.py)) prints the last four characters of the key ID of every B2 credential on the NAS, of the backup server's S3 endpoints and of `truenas/b2-key-id`, `velero/key-id` and `terraform-state/key-id`, and which credential each NAS task uses. Anything in those places that is not a key ID is shown as `not a Backblaze key ID`, and no key leaves the NAS or the backup server.
 
 ### TODO: values to confirm before the first deploy
 

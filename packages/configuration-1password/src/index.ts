@@ -186,6 +186,9 @@ const secretNames = [
   "truenas/b2-key-id",
   "truenas/b2-key",
   "truenas/b2-bucket",
+  // The ID of the B2 key that passed the trial of `nx run truenas:b2-key-switch`,
+  // which writes it. Not a secret.
+  "truenas/b2-key-trial-id",
   // The TrueNAS account firstmate mounts the Home Assistant config share with
   // (resources/firstmate-vm). apps/truenas lets it edit that dataset beside
   // the SSH user. Optional: absent until the account is created.

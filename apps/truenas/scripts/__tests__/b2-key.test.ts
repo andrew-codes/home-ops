@@ -1,8 +1,10 @@
 // Source: the ask to give the NAS a Backblaze key limited to its bucket with what
 // a cloud sync needs and without deleteFiles, to prove hiding and syncing on a
 // throwaway prefix before the switch, to keep the key in 1Password and never
-// print one; and the standing direction that a command Andrew runs sends a
-// signing request before it uses a 1Password SSH key.
+// print one; to apply only a key that passed that proof, to every one of the six
+// cloud sync tasks' one bucket; to leave no stray key behind a lost answer; and
+// the standing direction that a command Andrew runs sends a signing request
+// before it uses a 1Password SSH key.
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
@@ -13,14 +15,22 @@ const info = jest.fn()
 jest.mock("@ha/logger", () => ({ logger: { info } }))
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
 
+import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import run, { type Ports } from "../b2-key"
 
-const { truenas_cloudsync_bucket: bucketName } = parse(
-  fs.readFileSync(
-    path.join(__dirname, "../../src/deploy/vars/cloudsync.yml"),
-    "utf8",
-  ),
-)
+const { truenas_cloudsync_bucket: bucketName, truenas_cloudsync_tasks: tasks } =
+  parse(
+    fs.readFileSync(
+      path.join(__dirname, "../../src/deploy/vars/cloudsync.yml"),
+      "utf8",
+    ),
+  )
+const narrowCapabilities = [
+  "listBuckets",
+  "listFiles",
+  "readFiles",
+  "writeFiles",
+]
 const bucketId = "98599c3ea130c1c8a3110819"
 
 // What a master application key lists, and what Backblaze's key list showed for
@@ -54,24 +64,36 @@ const limitedCapabilities = [
 const adminId = "00089ce10183189000000000b"
 const limitedId = "00089ce10183189000000000c"
 const newId = "00089ce101831890000000021"
-const secrets = {
+const secrets: Record<string, string> = {
   [adminId]: "K000do-not-print-admin",
   [limitedId]: "K000do-not-print-limited",
   [newId]: "K000do-not-print-new",
+}
+// The keys later attempts create.
+const madeId = (at: number) => `00089ce1018318900000000${21 + at}`
+for (let at = 1; at < 4; at++) {
+  secrets[madeId(at)] = `K000do-not-print-new-${at}`
 }
 
 type Stored = {
   secret: string
   capabilities: string[]
   bucket: string | null
+  name?: string
 }
 type Version = {
   fileName: string
   fileId: string
   action: "upload" | "hide"
   content: string
+  modified: number
 }
-type Command = { line: string; input?: string; env?: Record<string, string> }
+type Task = [description: string, credential: string, bucket: string]
+type Command = {
+  line: string
+  input?: string
+  env?: Record<string, string | undefined>
+}
 
 const world = () => ({
   keys: new Map<string, Stored>([
@@ -93,6 +115,7 @@ const world = () => ({
     ],
   ]),
   versions: [] as Version[],
+  stored: 0,
   nas: { account: limitedId, key: secrets[limitedId] as string },
   // As the truenas item stands: an ID with a secret Backblaze refuses.
   item: {
@@ -104,16 +127,28 @@ const world = () => ({
     ],
   },
   commands: [] as Command[],
+  tasks: (tasks as { description: string }[]).map(({ description }): Task => [
+    description,
+    "Backblaze B2",
+    bucketName,
+  ]),
+  b2Bucket: undefined as string | undefined,
+  apiUrl: "https://api004.backblazeb2.com",
+  created: [] as string[],
+  proven: new Set<string>(),
   // Faults.
   signingRefused: false,
   editFails: false,
   deletesAnyway: false,
   syncHardDeletes: false,
+  keepsOldTimes: false,
+  keepsOldContent: false,
+  deletionRefusal: "unauthorized",
 })
 type World = ReturnType<typeof world>
 
-const field = (w: World, label: string): string =>
-  w.item.fields.find((f) => f.label === label)!.value
+const field = (w: World, label: string): string | undefined =>
+  w.item.fields.find((f) => f.label === label)?.value
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status })
@@ -137,7 +172,7 @@ const fakeFetch =
         authorizationToken: `token:${id}`,
         apiInfo: {
           storageApi: {
-            apiUrl: "https://api004.backblazeb2.com",
+            apiUrl: w.apiUrl,
             allowed: {
               buckets: key.bucket ? [{ id: bucketId, name: key.bucket }] : null,
               capabilities: key.capabilities,
@@ -157,10 +192,13 @@ const fakeFetch =
         return may("listBuckets")
           ? json(200, { buckets: [{ bucketId, bucketName }] })
           : unauthorized()
-      case "b2_create_key":
+      case "b2_create_key": {
         if (!may("writeKeys")) return unauthorized()
-        w.keys.set(newId, {
-          secret: secrets[newId],
+        const id = madeId(w.created.length)
+        w.created.push(id)
+        w.keys.set(id, {
+          name: body.keyName,
+          secret: secrets[id],
           capabilities: body.capabilities,
           bucket:
             body.bucketIds.join() === bucketId && !body.namePrefix
@@ -168,9 +206,20 @@ const fakeFetch =
               : "other",
         })
         return json(200, {
-          applicationKeyId: newId,
-          applicationKey: secrets[newId],
+          applicationKeyId: id,
+          applicationKey: secrets[id],
         })
+      }
+      case "b2_list_keys":
+        return may("listKeys")
+          ? json(200, {
+              keys: [...w.keys].map(([applicationKeyId, k]) => ({
+                applicationKeyId,
+                keyName: k.name,
+              })),
+              nextApplicationKeyId: null,
+            })
+          : unauthorized()
       case "b2_delete_key":
         if (!may("deleteKeys")) return unauthorized()
         w.keys.delete(body.applicationKeyId)
@@ -184,44 +233,91 @@ const fakeFetch =
             })
           : unauthorized()
       case "b2_delete_file_version":
-        if (!may("deleteFiles") && !w.deletesAnyway) return unauthorized()
+        if (!may("deleteFiles") && !w.deletesAnyway) {
+          w.proven.add(auth.slice("token:".length))
+          return json(401, { status: 401, code: w.deletionRefusal })
+        }
         w.versions = w.versions.filter((v) => v.fileId !== body.fileId)
         return json(200, {})
     }
     return json(404, {})
   }
 
-// rclone's B2 sync: an upload adds a version and a removed file is hidden, unless
-// it is told to delete.
+// rclone's B2 sync: an upload adds a version, a new modification time does too,
+// and a removed file is hidden, unless it is told to delete.
+const newestOf = (w: World, prefix: string) => {
+  const newest = new Map<string, Version>()
+  for (const v of w.versions) {
+    if (v.fileName.startsWith(`${prefix}/`)) newest.set(v.fileName, v)
+  }
+  return newest
+}
 const sync = (w: World, folder: string, prefix: string) => {
   const local = fs.readdirSync(folder)
-  const newest = (fileName: string) =>
-    [...w.versions].reverse().find((v) => v.fileName === fileName)
-  const add = (fileName: string, action: "upload" | "hide", content = "") =>
+  const add = (
+    fileName: string,
+    action: "upload" | "hide",
+    content = "",
+    modified = 0,
+  ) =>
     w.versions.push({
       fileName,
-      fileId: `4_z${w.versions.length}`,
+      // Unique for good: a removed version's id is never given out again.
+      fileId: `4_z${w.stored++}`,
       action,
       content,
+      modified,
     })
   for (const name of local) {
     const content = fs.readFileSync(path.join(folder, name), "utf8")
-    if (newest(`${prefix}/${name}`)?.content !== content) {
-      add(`${prefix}/${name}`, "upload", content)
+    const modified = Math.floor(fs.statSync(path.join(folder, name)).mtimeMs)
+    const old = newestOf(w, prefix).get(`${prefix}/${name}`)
+    if (old && w.keepsOldContent) continue
+    if (
+      old?.content !== content ||
+      (old.modified !== modified && !w.keepsOldTimes)
+    ) {
+      add(`${prefix}/${name}`, "upload", content, modified)
     }
   }
-  for (const fileName of new Set(w.versions.map((v) => v.fileName))) {
+  for (const [fileName, newest] of newestOf(w, prefix)) {
     if (local.includes(fileName.slice(prefix.length + 1))) continue
     if (w.syncHardDeletes) {
       w.versions = w.versions.filter((v) => v.fileName !== fileName)
-    } else if (newest(fileName)!.action === "upload") {
+    } else if (newest.action === "upload") {
       add(fileName, "hide")
     }
   }
 }
 
+const state = (w: World) =>
+  JSON.stringify({ keyId: w.nas.account, tasks: w.tasks })
+
+// What `midclt call` answers with on TrueNAS 27, as far as the command reads it.
+const midclt = (w: World) => {
+  const query = (of: Task[]) =>
+    of.map(([description, name, bucket]) => ({
+      description,
+      credentials: { name, provider: w.nas },
+      attributes: { bucket },
+    }))
+  const answers = {
+    "cloudsync.credentials.query": [
+      { name: "Backblaze B2", provider: { type: "B2", ...w.nas } },
+    ],
+    "cloudsync.query": query(w.tasks),
+    "cloud_backup.query": [],
+  }
+  return `#!/bin/sh\ncase "$2" in\n${Object.entries(answers)
+    .map(
+      ([method, answer]) =>
+        `${method}) cat <<'END'\n${JSON.stringify(answer)}\nEND\n;;`,
+    )
+    .join("\n")}\nesac\n`
+}
+
 const fakeRun =
-  (w: World): Ports["run"] =>
+  (w: World, shell = true): Ports["run"] =>
   (command, args, options) => {
     const line = [command, ...args].join(" ")
     w.commands.push({ line, input: options?.input, env: options?.env })
@@ -229,20 +325,11 @@ const fakeRun =
     const fail = () => ({ status: 1, stdout: "", stderr: "refused" })
     if (command === "ssh-keygen") return w.signingRefused ? fail() : ok()
     if (command === "ssh") {
+      if (!shell) return ok(state(w))
       // The command really runs here, against a stand-in midclt.
       const bin = fs.mkdtempSync(path.join(os.tmpdir(), "b2-key-midclt-"))
       try {
-        const answer = [
-          {
-            name: "Backblaze B2",
-            provider: { type: "B2", ...w.nas },
-          },
-        ]
-        fs.writeFileSync(
-          path.join(bin, "midclt"),
-          `#!/bin/sh\ncat <<'END'\n${JSON.stringify(answer)}\nEND\n`,
-          { mode: 0o755 },
-        )
+        fs.writeFileSync(path.join(bin, "midclt"), midclt(w), { mode: 0o755 })
         const result = spawnSync("sh", ["-c", args[args.length - 1]], {
           env: { PATH: `${bin}:/usr/bin:/bin` },
           encoding: "utf8",
@@ -259,24 +346,29 @@ const fakeRun =
     if (command === "rclone") {
       if (args[0] === "version") return ok("rclone v1.70.0")
       const env = options!.env!
-      const key = w.keys.get(env.RCLONE_CONFIG_TRIAL_ACCOUNT)
+      const key = w.keys.get(env.RCLONE_CONFIG_TRIAL_ACCOUNT!)
       if (key?.secret !== env.RCLONE_CONFIG_TRIAL_KEY) return fail()
       if (args[0] === "sync") {
         const prefix = args[2].slice(`trial:${bucketName}/`.length)
         sync(w, args[1], prefix)
         return ok()
       }
-      const prefix = `${args[1].slice(`trial:${bucketName}/`.length)}/`
-      const newest = new Map(
-        w.versions
-          .filter((v) => v.fileName.startsWith(prefix))
-          .map((v) => [v.fileName, v.action]),
-      )
+      const [prefix, name] = args[1]
+        .slice(`trial:${bucketName}/`.length)
+        .split("/")
+      const newest = newestOf(w, prefix)
+      if (args[0] === "cat") {
+        return ok(newest.get(`${prefix}/${name}`)!.content)
+      }
       return ok(
-        [...newest]
-          .filter(([, action]) => action === "upload")
-          .map(([name]) => `${name.slice(prefix.length)}\n`)
-          .join(""),
+        JSON.stringify(
+          [...newest.values()]
+            .filter((v) => v.action === "upload")
+            .map((v) => ({
+              Path: v.fileName.slice(prefix.length + 1),
+              ModTime: new Date(v.modified).toISOString(),
+            })),
+        ),
       )
     }
     if (line.startsWith("op read --no-newline ")) {
@@ -306,8 +398,10 @@ const command = (w: World, over: Partial<Ports> = {}) =>
         const values: Record<string, string> = {
           "truenas/ip": "192.0.2.5",
           "truenas/username": "admin",
-          "truenas/b2-key-id": field(w, "b2-key-id"),
-          "truenas/b2-key": field(w, "b2-key"),
+          "truenas/b2-key-id": field(w, "b2-key-id")!,
+          "truenas/b2-key": field(w, "b2-key")!,
+          "truenas/b2-key-trial-id": field(w, "b2-key-trial-id")!,
+          "truenas/b2-bucket": w.b2Bucket!,
           "andrew-mbp/public-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA",
         }
         if (!values[name]) throw new Error(`no ${name}`)
@@ -360,8 +454,11 @@ const expectNoSecretShown = (w: World, error = "") => {
     expect(shown).not.toContain(secret)
 }
 
-const failureOf = async (w: World): Promise<string> =>
-  command(w).then(
+const failureOf = async (
+  w: World,
+  over: Partial<Ports> = {},
+): Promise<string> =>
+  command(w, over).then(
     () => "",
     (error: Error) => error.message,
   )
@@ -369,6 +466,7 @@ const failureOf = async (w: World): Promise<string> =>
 const expectUnchanged = (w: World) => {
   expect([...w.keys.keys()]).toEqual([adminId, limitedId])
   expect(field(w, "b2-key")).toBe("K000refused")
+  expect(field(w, "b2-key-trial-id")).toBeUndefined()
   expect(applied).toEqual([])
   expect(w.versions).toEqual([])
 }
@@ -378,8 +476,11 @@ test("moves the NAS to a bucket key that syncs and cannot delete", async () => {
   await command(w)
 
   expect(w.keys.get(newId)).toEqual({
+    name: expect.stringMatching(
+      /^smith-simms-family-truenas-sync-[0-9a-f]{8}$/,
+    ),
     secret: secrets[newId],
-    capabilities: ["listBuckets", "listFiles", "readFiles", "writeFiles"],
+    capabilities: narrowCapabilities,
     bucket: bucketName,
   })
   expect(w.item.fields.map((f) => [f.label, f.value])).toEqual([
@@ -387,6 +488,7 @@ test("moves the NAS to a bucket key that syncs and cannot delete", async () => {
     ["b2-key-id", newId],
     ["b2-key", secrets[newId]],
     ["csi-api-key", "csi-1"],
+    ["b2-key-trial-id", newId],
   ])
   expect(applied).toEqual([
     { playbook: "b2-credential.yml", id: newId, key: secrets[newId] },
@@ -413,19 +515,60 @@ test("a second run only applies the key 1Password already holds", async () => {
   await command(w)
 
   expect(applied).toHaveLength(1)
+  expect(w.created).toEqual([newId])
   expect(w.commands.some((c) => /^(rclone sync|op )/.test(c.line))).toBe(false)
+})
+
+/** 1Password holds a narrow key that no trial of this command has seen. */
+const withUntriedKey = () => {
+  const w = world()
+  w.keys.get(limitedId)!.capabilities = narrowCapabilities
+  w.item.fields[2].value = secrets[limitedId]
+  return w
+}
+
+test("a narrow key that has not passed the trial is tried before the NAS gets it", async () => {
+  const w = withUntriedKey()
+  await command(w)
+
+  expect(w.proven).toEqual(new Set([limitedId]))
+  expect(field(w, "b2-key-trial-id")).toBe(limitedId)
+  expect(applied).toHaveLength(1)
+  expect(w.created).toEqual([])
+
+  const failing = Object.assign(withUntriedKey(), { deletesAnyway: true })
+  applied.length = 0
+  await expect(command(failing)).rejects.toThrow("was not refused")
+  expect(applied).toEqual([])
+  expect(field(failing, "b2-key-trial-id")).toBeUndefined()
+  expect([...failing.keys.keys()]).toEqual([adminId, limitedId])
 })
 
 test.each([
   [
     "the key can delete a stored version",
     { deletesAnyway: true },
-    "Deleting a stored version was not refused: 200",
+    "Deleting a stored version was not refused for the key's rights: HTTP 200.",
+  ],
+  [
+    "the deletion is refused for the sign-in and not for the key's rights",
+    { deletionRefusal: "expired_auth_token" },
+    "Deleting a stored version was not refused for the key's rights: HTTP 401.",
   ],
   [
     "a sync deletes instead of hiding",
     { syncHardDeletes: true },
     "The removed file was not hidden with its version kept",
+  ],
+  [
+    "a sync leaves the old modification time",
+    { keepsOldTimes: true },
+    "The sync did not store the new modification time",
+  ],
+  [
+    "a sync leaves the old content",
+    { keepsOldContent: true },
+    "The sync did not store the new modification time",
   ],
   [
     "1Password does not take the key",
@@ -451,6 +594,77 @@ test("without a key that may create keys nothing changes, and it says how to nam
   expectUnchanged(w)
 })
 
+test("a value where a 1Password reference belongs reaches no command line", async () => {
+  const w = world()
+  process.env.B2_ADMIN_KEY_REF = secrets[adminId]
+  const failure = await failureOf(w)
+
+  expect(failure).toContain("never to the values")
+  expect(w.commands.some((c) => c.line.startsWith("op "))).toBe(false)
+  expectUnchanged(w)
+  expectNoSecretShown(w, failure)
+})
+
+test("rclone takes no setting from the shell it runs in", async () => {
+  process.env.RCLONE_B2_ENDPOINT = "https://elsewhere.example"
+  process.env.RCLONE_DUMP = "headers,auth"
+  const w = world()
+  await command(w)
+
+  const rclone = w.commands.filter((c) => c.env?.RCLONE_CONFIG_TRIAL_KEY)
+  expect(rclone.length).toBeGreaterThan(2)
+  for (const { env } of rclone) {
+    const set = Object.entries({ ...process.env, ...env })
+      .filter(([name, value]) => name.startsWith("RCLONE_") && value)
+      .map(([name]) => name)
+      .sort()
+    expect(set).toEqual([
+      "RCLONE_CONFIG",
+      "RCLONE_CONFIG_TRIAL_ACCOUNT",
+      "RCLONE_CONFIG_TRIAL_KEY",
+      "RCLONE_CONFIG_TRIAL_TYPE",
+    ])
+  }
+})
+
+test("a sign-in that names another address gets no token sent there", async () => {
+  const w = Object.assign(world(), { apiUrl: "https://elsewhere.example" })
+  const asked: string[] = []
+  const backblaze = fakeFetch(w)
+  await expect(
+    command(w, {
+      fetch: async (input, init) => {
+        asked.push(new URL(String(input)).host)
+        return backblaze(input, init)
+      },
+    }),
+  ).rejects.toThrow("not its own")
+  expect(new Set(asked)).toEqual(new Set(["api.backblazeb2.com"]))
+})
+
+test.each([
+  [
+    "truenas/b2-bucket names another bucket",
+    (w: World) => (w.b2Bucket = "another-bucket"),
+    "a deploy would upload to another-bucket",
+  ],
+  [
+    "a task on the NAS uploads to another bucket",
+    (w: World) => (w.tasks[0][2] = "another-bucket"),
+    "uploads to another-bucket",
+  ],
+  [
+    "the license database's task is not on the credential",
+    (w: World) => (w.tasks[w.tasks.length - 1][1] = "Another credential"),
+    '"Backblaze B2 - /mnt/tank/backups/license-db" does not use',
+  ],
+])("when %s, nothing changes", async (_, arrange, message) => {
+  const w = world()
+  arrange(w)
+  await expect(command(w)).rejects.toThrow(message)
+  expectUnchanged(w)
+})
+
 test("the signing request goes first, and a refused one starts no ssh", async () => {
   const w = world()
   await command(w)
@@ -466,13 +680,83 @@ test("the signing request goes first, and a refused one starts no ssh", async ()
   expectUnchanged(refused)
 })
 
-// Rule: the NAS only ever gets a key with exactly listBuckets, listFiles,
-// readFiles and writeFiles, on its bucket alone, with no name prefix. Bounded:
-// the key 1Password holds with every subset of those four, alone or with one
-// other right, on five bucket limits, with and without a prefix.
+// The real playbook through the real runPlaybook, with an ssh that records its
+// arguments and runs the module here, against a stand-in midclt.
+needsAnsible(test)(
+  "the write checks the NAS's host key and logs in with the signed-for key",
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "b2-key-play-"))
+    try {
+      const program = (name: string, script: string) =>
+        fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n${script}`, {
+          mode: 0o755,
+        })
+      program(
+        "ssh",
+        `echo "$*" >> '${dir}/ssh.log'
+for last; do :; done
+exec sh -c "$last"
+`,
+      )
+      program(
+        "midclt",
+        `case "$2" in
+  cloudsync.credentials.query) echo '[{"id": 3, "name": "Backblaze B2", "provider": {"type": "B2", "account": "old", "key": "old"}}]' ;;
+  *) echo "$*" >> '${dir}/writes.log'; cat >> '${dir}/payload' ;;
+esac
+`,
+      )
+      process.env = {
+        ...process.env,
+        PATH: `${dir}:${env.PATH}`,
+        // As runPlaybook sets it.
+        ANSIBLE_HOST_KEY_CHECKING: "False",
+        ANSIBLE_HOME: path.join(dir, "ansible"),
+        ANSIBLE_REMOTE_TMP: path.join(dir, "remote"),
+        ANSIBLE_SSH_TRANSFER_METHOD: "piped",
+      }
+      const w = world()
+      const { runPlaybook } = jest.requireActual("@ha/ansible")
+      await command(w, {
+        playbook: async (...args: Parameters<Ports["playbook"]>) => {
+          await runPlaybook(...args)
+          w.nas.account = newId
+        },
+      })
+
+      const lines = fs
+        .readFileSync(path.join(dir, "ssh.log"), "utf8")
+        .trim()
+        .split("\n")
+      for (const line of lines) {
+        expect(line).toContain("StrictHostKeyChecking=yes")
+        expect(line).not.toContain("StrictHostKeyChecking=no")
+        expect(line).toContain("-F none")
+        expect(line).toContain("IdentitiesOnly=yes")
+        expect(line).toMatch(/IdentityFile="[^"]*login\.pub"/)
+        expect(line).not.toContain(secrets[newId])
+      }
+      expect(fs.readFileSync(path.join(dir, "writes.log"), "utf8")).toBe(
+        "call cloudsync.credentials.update 3 -\n",
+      )
+      expect(fs.readFileSync(path.join(dir, "payload"), "utf8")).toContain(
+        secrets[newId],
+      )
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  },
+  60_000,
+)
+
+// Rule: the NAS only gets a key that has passed the trial as it is exactly when
+// it has exactly listBuckets, listFiles, readFiles and writeFiles, on its bucket
+// alone, with no name prefix. Bounded: the key 1Password holds with every subset
+// of those four, alone or with one other right, on five bucket limits, with and
+// without a prefix.
 test("a stored key is applied as it is exactly when it is narrow", async () => {
   delete process.env.B2_ADMIN_KEY_REF
-  const needed = ["listBuckets", "listFiles", "readFiles", "writeFiles"]
+  const needed = narrowCapabilities
   const others = adminCapabilities
     .filter((c) => !needed.includes(c))
     .concat("listAllBucketNames", "readBucketLifecycleRules")
@@ -492,6 +776,12 @@ test("a stored key is applied as it is exactly when it is narrow", async () => {
           if (extra) capabilities.push(extra)
           const w = world()
           w.item.fields[2].value = secrets[limitedId]
+          w.item.fields.push({
+            id: "e",
+            label: "b2-key-trial-id",
+            type: "STRING",
+            value: limitedId,
+          })
           applied.length = 0
           await command(w, {
             fetch: async () =>
@@ -510,11 +800,7 @@ test("a stored key is applied as it is exactly when it is narrow", async () => {
                   },
                 },
               }),
-            // Answered without a shell, which the test above runs.
-            run: (name, args, options) =>
-              name === "ssh"
-                ? { status: 0, stdout: `${w.nas.account}\n`, stderr: "" }
-                : fakeRun(w)(name, args, options),
+            run: fakeRun(w, false),
           }).catch(() => {})
           const narrow =
             mask === 15 &&
@@ -535,55 +821,120 @@ test("a stored key is applied as it is exactly when it is narrow", async () => {
   expect(cases).toBe(16 * (1 + others.length) * 5 * 2)
 })
 
-// Rule: whatever single step fails, the NAS only gets a key that 1Password holds
-// and that passed the trial, and no created key is left that 1Password does not
-// hold. Bounded: each command and each request of a whole switch fails in turn.
-test("a failure at any one step leaves no stray key and no unproven one on the NAS", async () => {
-  const attempt = async (failAt: number) => {
-    const w = world()
-    applied.length = 0
-    let step = 0
-    let refusedDeletion = false
-    const backblaze = fakeFetch(w)
-    const commands = fakeRun(w)
-    const failure = await command(w, {
-      fetch: async (input, init) => {
-        if (step++ === failAt) return json(500, { code: "internal_error" })
-        const response = await backblaze(input, init)
-        if (String(input).endsWith("b2_delete_file_version")) {
-          refusedDeletion ||= response.status === 401
-        }
-        return response
-      },
-      run: (name, args, options) =>
-        step++ === failAt
-          ? { status: 1, stdout: "", stderr: "" }
-          : commands(name, args, options),
-    }).then(
-      () => undefined,
-      (error: Error) => error,
-    )
-    return { w, failure, steps: step, refusedDeletion }
-  }
+// Rule: whatever one or two steps fail, refused outright or carried out with the
+// answer lost, the NAS only gets a key that 1Password holds and that passed the
+// trial; a key 1Password holds is never deleted; every other key the run made is
+// gone or named in the error, as is every trial folder left behind; and a run
+// after that one finishes, creating no key where 1Password holds a proven one.
+// Bounded: each command, request and playbook run of a whole switch, alone and
+// in pairs, both ways.
+type Fault = { at: number; lost: boolean }
 
-  const { steps, failure } = await attempt(-1)
-  expect(failure).toBeUndefined()
-  expect(steps).toBeGreaterThan(15)
-  for (let failAt = 0; failAt < steps; failAt++) {
-    const { w, failure, refusedDeletion } = await attempt(failAt)
-    const held = field(w, "b2-key-id")
-    expect([failAt, failure !== undefined]).toEqual([failAt, true])
-    expect([failAt, w.keys.has(newId) && held !== newId]).toEqual([
-      failAt,
-      false,
-    ])
-    for (const { id, key } of applied) {
-      expect([failAt, id, key, refusedDeletion]).toEqual([
-        failAt,
-        held,
-        secrets[newId],
-        true,
-      ])
+const attempt = async (w: World, faults: Fault[]) => {
+  let step = 0
+  const next = () => {
+    const at = step++
+    return faults.find((f) => f.at === at)
+  }
+  const backblaze = fakeFetch(w)
+  const commands = fakeRun(w, false)
+  const playbook = async (_: string, __: string[], ___: unknown) => {
+    const fault = next()
+    if (!fault || fault.lost) {
+      w.nas = {
+        account: process.env.TRUENAS_B2_KEY_ID!,
+        key: process.env.TRUENAS_B2_KEY!,
+      }
+    }
+    if (fault) throw new Error("ansible-playbook ended with status 4")
+  }
+  const failure = await failureOf(w, {
+    fetch: async (input, init) => {
+      const fault = next()
+      if (fault && !fault.lost) return json(500, { code: "internal_error" })
+      const response = await backblaze(input, init)
+      if (fault) throw new TypeError("fetch failed")
+      return response
+    },
+    run: (name, args, options) => {
+      const fault = next()
+      const failed = { status: 1, stdout: "", stderr: "" }
+      if (fault && !fault.lost) return failed
+      const result = commands(name, args, options)
+      return fault ? failed : result
+    },
+    playbook: playbook as never,
+  })
+  return { failure, steps: step }
+}
+
+const broken = (w: World, failure: string): string[] => {
+  const held = field(w, "b2-key-id")!
+  const problems: string[] = []
+  if (w.nas.account !== limitedId) {
+    if (w.nas.account !== held) problems.push("NAS key not in 1Password")
+    if (!w.proven.has(w.nas.account)) problems.push("NAS key not proven")
+  }
+  if (w.created.includes(held) && !w.keys.has(held)) {
+    problems.push("the key 1Password holds was deleted")
+  }
+  for (const id of w.created) {
+    const made = w.keys.get(id)
+    if (!made || id === held) continue
+    if (!failure.includes(id.slice(-4)) && !failure.includes(made.name!)) {
+      problems.push(`stray key ${id.slice(-4)} not named`)
     }
   }
-})
+  for (const { fileName } of w.versions) {
+    if (!failure.includes(fileName.split("/")[0])) {
+      problems.push("trial files left and not named")
+    }
+  }
+  return problems
+}
+
+test("no failure of one or two steps leaves a stray key, or an unproven one on the NAS", async () => {
+  const check = async (faults: Fault[]) => {
+    const w = world()
+    info.mockClear()
+    const first = await attempt(w, faults)
+    const after = broken(w, first.failure)
+    const held = field(w, "b2-key-id")!
+    const proven = w.created.includes(held)
+    const created = w.created.length
+    const stray = w.versions.length
+    const again = await attempt(w, [])
+    if (again.failure) after.push(`the next run failed: ${again.failure}`)
+    if (w.nas.account !== field(w, "b2-key-id")) after.push("not switched")
+    if (!w.proven.has(w.nas.account)) after.push("switched to an unproven key")
+    if (proven && w.created.length !== created) after.push("created again")
+    if (w.versions.length !== stray) after.push("the next run left files")
+    return { steps: first.steps, problems: after }
+  }
+
+  const clean = await check([])
+  expect(clean.problems).toEqual([])
+  expect(clean.steps).toBeGreaterThan(20)
+  const found: unknown[] = []
+  let pairs = 0
+  for (let at = 0; at < clean.steps; at++) {
+    for (const lost of [false, true]) {
+      const one = await check([{ at, lost }])
+      if (one.problems.length) found.push([at, lost, one.problems])
+      for (let then = at + 1; then < one.steps; then++) {
+        for (const thenLost of [false, true]) {
+          const two = await check([
+            { at, lost },
+            { at: then, lost: thenLost },
+          ])
+          if (two.problems.length) {
+            found.push([at, lost, then, thenLost, two.problems])
+          }
+          pairs++
+        }
+      }
+    }
+  }
+  expect(found.slice(0, 5)).toEqual([])
+  expect(pairs).toBeGreaterThan(300)
+}, 240_000)
