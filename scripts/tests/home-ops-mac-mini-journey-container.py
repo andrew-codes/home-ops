@@ -198,6 +198,10 @@ class Journey(unittest.TestCase):
         code, receipt = self.run_job("mac-mini:verify-repository", "--output", str(output), host_key=self.host_public)
         self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (0, "OK", "no"), receipt)
         self.assertEqual(self.accepted(), {fingerprint})
+        readings = output.read_text()
+        self.assertRegex(readings, r"MAC_REPO_KEY=SHA256:[A-Za-z0-9+/]+")
+        for name in ("SSH_CONFIG", "SSH_LOCAL", "GIT_CONFIG"):
+            self.assertRegex(readings, name + r"_UNMANAGED_SHA256=[0-9a-f]{64}")
 
     # HOO-1180 runs the deploy "then its verify". The stand-in has none of the Mac's settings, so verify fails, and
     # its output names what it found.

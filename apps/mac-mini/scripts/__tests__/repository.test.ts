@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import {
   chmodSync,
   existsSync,
@@ -41,6 +42,10 @@ suite("Mac mini repository setup", () => {
       writeFileSync(
         path.join(home, ".ssh", "config.local"),
         "ServerAliveInterval 45\nHost another-host\n  User existing\n",
+      )
+      writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = Repository Test\n")
+      const unchanged = [".ssh/config", ".ssh/config.local", ".gitconfig"].map((file) =>
+        createHash("sha256").update(readFileSync(path.join(home, file))).digest("hex"),
       )
       const otherSsh = () => spawnSync("ssh", ["-G", "-F", path.join(home, ".ssh", "config"), "another-host"], { encoding: "utf8" })
       const otherBefore = otherSsh()
@@ -213,7 +218,7 @@ suite("Mac mini repository setup", () => {
       const before = play("verify-repository")
       expect(before.status).not.toBe(0)
       expect(before.output).toContain("MAC_REPO_KEY=ABSENT")
-      const unchanged = readings(before.output)
+      expect(readings(before.output)).toEqual(unchanged)
       const setup = play("repository")
       expect(setup.output).toEqual(expect.stringContaining("failed=0"))
       expect(setup.status).toBe(0)
