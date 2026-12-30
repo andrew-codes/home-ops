@@ -299,14 +299,23 @@ const askHostKey = async (
   if (
     /Host key verification failed|no matching host key type found/i.test(log)
   ) {
-    const presented = /Server host key: \S+ (SHA256:\S+)/.exec(log)?.[1]
+    const presented = /^debug1: Server host key: \S+ (SHA256:\S+)/m.exec(
+      log,
+    )?.[1]
     return {
       result: "refused",
       ...(presented && { presented }),
       behindAnother,
     }
   }
-  if (/is known and matches the .* host key/.test(log)) {
+  // ssh says that the key matches before it has checked that the machine holds that key. The machine's
+  // first answer over the connection the key secures shows that it does. Both have to be whole lines,
+  // because ssh also logs the name and version the machine gives itself, which can say anything.
+  if (
+    /^debug1: Host .*is known and matches the .* host key\.$[^]*^debug1: SSH2_MSG_SERVICE_ACCEPT received$/m.test(
+      log,
+    )
+  ) {
     return { result: "right", behindAnother }
   }
   const said = [stderr, log].map(lastWords).filter(Boolean).join("; ")

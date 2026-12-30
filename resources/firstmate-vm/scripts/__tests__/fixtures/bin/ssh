@@ -17,6 +17,7 @@ done
 if [ -n "$question" ]; then
   [ -z "$STAND_IN_ROOT" ] || echo question >>"$STAND_IN_ROOT/log"
   echo "debug1: Host 'host' is known and matches the ED25519 host key." >"$log"
+  echo "debug1: SSH2_MSG_SERVICE_ACCEPT received" >>"$log"
   exit 255
 fi
 fingerprint=$(ssh-keygen -lf "$key" | cut -d" " -f2)

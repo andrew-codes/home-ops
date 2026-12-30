@@ -18,6 +18,15 @@ afterEach(() => jest.restoreAllMocks())
 /** Whether the run says that it waits for a silent machine. */
 const waiting = () => said.mock.calls.length > 0
 
+/** The wait begins, and all but its last 3 seconds are over. */
+const lastSecondsOfTheWait = () => {
+  const now = performance.now.bind(performance)
+  jest
+    .spyOn(performance, "now")
+    .mockImplementation(() => now() + 57_000)
+    .mockImplementationOnce(now)
+}
+
 /** What the check of these machines failed with, and how many seconds it took. */
 const failureOf = async (...asked: Parameters<typeof checkHostKeys>) => {
   const started = Date.now()
@@ -148,12 +157,7 @@ const failureOf = async (...asked: Parameters<typeof checkHostKeys>) => {
       withSshServers(async (servers) => {
         const node = await servers.serve("pve-next", "192.0.2.1")
         node.hang()
-        // The wait begins, and all but its last 3 seconds are over.
-        const now = performance.now.bind(performance)
-        jest
-          .spyOn(performance, "now")
-          .mockImplementation(() => now() + 57_000)
-          .mockImplementationOnce(now)
+        lastSecondsOfTheWait()
 
         const { failure, seconds } = await failureOf([node.host])
 
@@ -163,6 +167,36 @@ const failureOf = async (...asked: Parameters<typeof checkHostKeys>) => {
         expect(seconds).toBeLessThan(8)
       }),
     30_000,
+  )
+
+  test.each([
+    ["a signature that is not that key's", "forged"],
+    ["nothing after its signature", "missing"],
+  ] as const)(
+    "does not count a machine that shows its saved key with %s",
+    (_what, end) =>
+      withSshServers(async (servers) => {
+        const node = await servers.serve("pve-next", "192.0.2.1")
+        const nas = await servers.serve("truenas", "192.0.2.2")
+        const saved = [node.host, nas.host]
+        await servers.cutShort(node.address, end)
+        const use = jest.fn(async () => {})
+
+        // The only machine of a run is left to that run's own ssh, as a silent one is.
+        await withHostKeyPin(saved.slice(0, 1), use)
+        expect(use).toHaveBeenCalledTimes(1)
+        lastSecondsOfTheWait()
+        const failure = await withHostKeyPin(saved, use).catch(
+          (error: Error) => error,
+        )
+
+        expect(String(failure)).toContain("ssh got no answer within 60 seconds")
+        expect(String(failure)).toContain("pve-next (192.0.2.1)")
+        expect(String(failure)).not.toContain("truenas")
+        expect(use).toHaveBeenCalledTimes(1)
+        expect([node.signIns(), nas.signIns()]).toEqual([0, 0])
+      }),
+    60_000,
   )
 
   test(

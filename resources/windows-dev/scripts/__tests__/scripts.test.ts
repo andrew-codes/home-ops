@@ -107,6 +107,7 @@ for a in "$@"; do
         echo "Host key verification failed." >>"$log"
       else
         echo "debug1: Host is known and matches the ED25519 host key." >"$log"
+        echo "debug1: SSH2_MSG_SERVICE_ACCEPT received" >>"$log"
       fi
       exit 255 ;;
     ControlPath=*) socket="\${a#ControlPath=}" ;;

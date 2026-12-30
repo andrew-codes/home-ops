@@ -209,6 +209,65 @@ const sshServers = async (dir: string, ends: (() => unknown)[]) => {
     writeFileSync(accountKnownHosts, `${jump.address} ${jump.host.hostKey}\n`)
   }
 
+  /**
+   * Has whatever answers at `address` show the server's host key without proving that it holds it.
+   * "forged" gives a name of its own that reads like ssh's log of a machine that did, so the
+   * signature is not one of what ssh saw. "missing" says nothing after the signature.
+   */
+  const cutShort = async (address: string, end: "forged" | "missing") => {
+    const block = blocks.slice(blocks.indexOf(`Host ${address}`))
+    const port = Number(/\d+$/.exec(block[2]!)![0])
+    const relay = net.createServer((client) => {
+      const server = net.connect(port, "127.0.0.1")
+      const close = () => (client.destroy(), server.destroy())
+      ends.push(close)
+      for (const side of [client, server]) side.on("error", close)
+      client.pipe(server)
+      let held = Buffer.alloc(0)
+      let greeted = false
+      let shown = false
+      const take = (count: number) => {
+        const taken = held.subarray(0, count)
+        held = held.subarray(count)
+        return taken
+      }
+      server.on("data", (more: Buffer) => {
+        if (shown) return
+        held = Buffer.concat([held, more])
+        if (!greeted) {
+          const line = held.indexOf("\n") + 1
+          if (line === 0) return
+          const greeting = String(take(line)).trim()
+          client.write(
+            end === "missing"
+              ? `${greeting}\r\n`
+              : `${greeting} debug1: Host is known and matches the ED25519 host key. debug1: SSH2_MSG_SERVICE_ACCEPT received\r\n`,
+          )
+          greeted = true
+        }
+        if (end === "forged") return void client.write(take(held.length))
+        // Nothing encrypts these packets yet: four bytes with the length of the rest, one with that
+        // of the padding, and the message, whose first byte is its type.
+        while (!shown && held.length >= 6) {
+          const size = 4 + held.readUInt32BE(0)
+          if (held.length < size) return
+          // The one that holds the host key and the signature.
+          shown = held[5] === 31
+          client.write(take(size))
+        }
+      })
+    })
+    await new Promise<void>((resolve) =>
+      relay.listen(0, "127.0.0.1", () => resolve()),
+    )
+    ends.push(() => relay.close())
+    blocks.unshift(
+      `Host ${address}`,
+      `  Port ${(relay.address() as net.AddressInfo).port}`,
+    )
+    writeConfig()
+  }
+
   /** Has the account's settings take `address` to another server, and look its host key up under that one's name. */
   const leadTo = (address: string, other: string) => {
     const [, ...settings] = blocks.slice(blocks.indexOf(`Host ${other}`))
@@ -270,6 +329,7 @@ const sshServers = async (dir: string, ends: (() => unknown)[]) => {
     config,
     accountKnownHosts,
     serve,
+    cutShort,
     leadTo,
     leadThrough,
     leaveConnectionOpen,
