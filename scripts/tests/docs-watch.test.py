@@ -969,6 +969,44 @@ class Watching(Case):
         self.assertIn(key("1", 2, "private word in comment 7", "comment 7"), found)
         self.assertEqual(len([one for one in found if 'item="attachment att5",version="1"' in one]), 1, found)
 
+    def test_both_findings_of_one_replaced_attachment_version_are_reported(self):
+        # An alert names the kind of finding: a file too large to read must not stand in for its description.
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.run_job()
+        content = b"ok"
+        self.site.accepted = [f"file@{hashlib.sha256(content).hexdigest()[:16]}"]
+        self.site.pages["1"]["files"] = [{"id": "att5", "title": "video.mov", "fileId": "f-5", "version": {"number": 2},
+                                          "content": content,
+                                          "history": {1: {"comment": f"from {ADDRESS}", "content": b"0" * 2000}}}]
+        with mock.patch.object(docs_watch, "MAX_FILE_BYTES", 1000):
+            self.run_job()
+        self.assertEqual(self.site.failing(), [
+            key("1", 1, "file too large to read (key large@att5-1) in attachment att5", "attachment att5"),
+            key("1", 1, "internal address in attachment att5", "attachment att5")])
+
+    def test_a_title_replaced_after_it_was_listed_closes_nothing(self):
+        # The chosen rule reopens a page on what it holds now, so a superseded title must not close it.
+        self.site.add("1", doc(paragraph("Backups.")), title=f"At {ADDRESS}")
+        self.site.add_other("2", "folder", title=f"At {ADDRESS}")
+        self.site.once_after("/wiki/api/v2/spaces/100/pages",
+                             lambda: self.site.edit("1", doc(paragraph("Backups."))))
+        self.site.once_after("/wiki/rest/api/search", lambda: self.site.others["2"].update(title="Network"))
+        self.run_job()
+        self.assertEqual([r for r in self.site.requests if r[0] in ("PUT", "DELETE")], [])
+        self.assertEqual(self.site.failing(), [])
+
+    def test_a_listed_title_that_cannot_be_read_again_still_closes(self):
+        # Fail closed: an outside reader must not see a title only because reading it again failed.
+        self.site.add("1", doc(paragraph("Backups.")), title=f"At {ADDRESS}")
+        self.site.add_other("2", "folder", title=f"At {ADDRESS}")
+        self.site.unreadable = {"1", "2"}
+        # Only that one read of each fails, so the job can still see where it is writing.
+        for content_id, path in (("1", "pages/1"), ("2", "folders/2")):
+            self.site.once_after(f"/wiki/api/v2/{path}", lambda one=content_id: self.site.unreadable.discard(one))
+        self.run_job(status=1)
+        self.assertFalse(self.site.can_view("1", FRIEND))
+        self.assertFalse(self.site.can_view("2", FRIEND))
+
     def test_a_page_that_leaves_the_jobs_sight_fails_the_run_until_it_is_accounted_for(self):
         self.site.add("1", doc(paragraph("Backups.")))
         self.site.add("2", doc(paragraph("Backups.")))
