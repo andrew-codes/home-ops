@@ -33,7 +33,7 @@ OP_VAULT=<vault> UNIFI_STORAGE=apply yarn nx run unifi:storage-apply
 OP_VAULT=<vault> yarn nx run unifi:storage-verify # read-only PASS/FAIL
 ```
 
-Without `UNIFI_STORAGE=apply`, `storage-apply` only prints the plan and says `HELD`. A port step also needs `UNIFI_UNDO_FILE`, a file that must not exist yet: the apply saves each switch's overrides there before it writes, and the apply refuses to assign a port without it. `UNIFI_STORAGE=undo-port16` takes pve-node-2's port back off (see [Rollback](#rollback)), and `UNIFI_STORAGE=remove` takes the whole setup out; these two write ports and save no undo file.
+Without `UNIFI_STORAGE=apply`, `storage-apply` only prints the plan and says `HELD`. A port step also needs `UNIFI_UNDO_FILE`, a file that must not exist yet: the apply saves each switch's overrides there before it writes, and the apply refuses to assign a port without it. `UNIFI_STORAGE=undo-port16` takes pve-node-2's port back off and `UNIFI_STORAGE=remove` is for removing the whole setup; read [Rollback](#rollback) before either. Neither saves an undo file.
 
 Credentials come from the 1Password item `unifi` (`ip`, `username`, `password`), the same fields the other projects read. Use a local UniFi OS account with write rights on Network. `UNIFI_TLS_FINGERPRINT` is required, and `UNIFI_PORT` is optional (default 443).
 
