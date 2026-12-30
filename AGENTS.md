@@ -41,7 +41,8 @@ python3 scripts/bin/docs-check.py "$page" --destination "$space" "$title" && twg
 
 1. Run the first before you prepare the write or ask for its approval. Put the page id, title, space key and version it
    prints in the request, and nothing else of the page.
-2. Send the write chained to the second, so that a refusal stops it. For a write to `HA`, give this check the new text too.
+2. Send the write chained to the second, so that a refusal stops it. For a write to `HA`, give this check exactly the
+   title, body, comment or file that the write sends: it does not read an old title or body it is told is replaced.
 
 - The write names the same `"$page"`, as a number and without `--site` or `--profile`, so that it reaches the page and
   site that were compared.

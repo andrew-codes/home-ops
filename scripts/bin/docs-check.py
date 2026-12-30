@@ -538,6 +538,9 @@ def accept(space, page, destination, keys):
         raise Unchecked("--accept writes only to the accepted files page of the private space")
     if not at_destination(page, *destination):
         return False
+    # A blog post may have the same title in the same space, and only the page is ever read for keys.
+    if private_page(space, ACCEPTED) != page:
+        raise Unchecked("--accept writes only to the accepted files page of the private space")
     data, title, value = body("the accepted files", page, "--draft")
     lines = list(dict.fromkeys([l.strip() for l in code_lines(value) if l.strip()] + keys))
     with tempfile.TemporaryDirectory() as folder:

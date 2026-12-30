@@ -74,7 +74,9 @@ if args[1:3] == ["space", "get"]:
     answer({k: v for k, v in space.items() if k not in site.get("spaceLacks", [])})
 if args[1:3] == ["content", "list"]:
     start = int(option("--cursor") or 0)
-    found = [{"id": i, "title": p["title"], "type": "page"} for i, p in pages.items() if p["space"] == option("--space")]
+    # Without --content-type the listing holds pages only.
+    found = [{"id": i, "title": p["title"], "type": "page"} for i, p in pages.items()
+             if p["space"] == option("--space") and p.get("type", "page") == "page"]
     answer({"type": "page", "results": found[start:start + 1], "total": len(found),
             "nextCursor": str(start + 1) if start + 1 < len(found) else None})
 if args[1:3] == ["content", "get"]:
@@ -645,6 +647,14 @@ class Destination(Site):
                 else:
                     self.assertNotIn(["content", "update"], calls)
                     self.assertEqual(any("--draft" in call for call in self.calls), not first)
+
+    def test_accepting_leaves_a_blog_post_with_the_same_title_alone(self):
+        post = {**self.site["pages"]["3"], "type": "blogpost", "body": paragraph("A post.")}
+        self.site["pages"]["4"] = post
+        status, output = self.run_check("4", *ACCEPTED_FILES[1:], "--accept", "file@0123456789abcdef")
+        self.assertEqual(status, 2, output)
+        self.assertEqual(self.site["pages"]["4"], post)
+        self.assertFalse(any("--draft" in call or call[2] == "update" for call in self.calls))
 
     def test_a_destination_that_was_not_read_whole_never_matches(self):
         for lacks in ("id", "title", "spaceId", "metadata"):
