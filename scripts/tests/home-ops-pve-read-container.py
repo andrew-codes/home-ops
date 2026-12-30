@@ -757,6 +757,8 @@ class MoveHop(OnNodes):
     SETTINGS = Path("/etc/ssh/ssh_config.d/any-key.conf")
     RECORDED = Path("/etc/pve/nodes") / TARGET / "ssh_known_hosts"
     LOGIN = Path("/root/.ssh/id_ed25519")
+    # Run by a node's sshd before each command it is sent.
+    AT_SIGN_IN = FIXTURE / "node-environment"
 
     def setUp(self):
         super().setUp()
@@ -765,13 +767,15 @@ class MoveHop(OnNodes):
                                  "ControlMaster auto\nControlPath /root/.ssh/shared-%C\nControlPersist 5\n")
         shutil.copy(FIXTURE / "job", self.LOGIN)
         self.RECORDED.parent.mkdir(parents=True, exist_ok=True)
-        for left in (self.SETTINGS, self.LOGIN):
-            self.addCleanup(left.unlink)
+        for left in (self.SETTINGS, self.LOGIN, self.AT_SIGN_IN):
+            self.addCleanup(left.unlink, missing_ok=True)
 
-    def play(self, mode, cluster_has, given, key):
+    def play(self, mode, cluster_has, given, key, snippet=SNIPPET):
         """The play's exit status and output, and the changes it asked pve-next for. `cluster_has` is the address the cluster
-        has for the target, `given` the one the play is told, and `key` the host key the cluster keeps for it."""
+        has for the target, `given` the one the play is told, `key` the host key the cluster keeps for it, and `snippet`
+        the hash of the target's snippet."""
         state = healthy()
+        state["snippet"]["pve-node-2"] = snippet
         state["members"][1]["ip"] = cluster_has
         state["backups"] = [{"volid": "pbs-nas:backup/vm/120144/fresh", "ctime": int(time.time())}]
         (FIXTURE / "state.json").write_text(json.dumps(state))
@@ -789,12 +793,14 @@ class MoveHop(OnNodes):
         return (done.returncode, done.stdout + done.stderr,
                 [line.removeprefix("pve-next: changes: ") for line in effects if ": changes: " in line])
 
-    def assertStopsEveryMode(self, said, **at):
+    def assertStopsEveryMode(self, said, last_read=None, **at):
+        """Every mode stops before its first change, with `last_read` the last program that ran on the target."""
         for mode in self.FIRST_CHANGE:
             with self.subTest(mode):
                 status, output, changes = self.play(mode, **at)
                 self.assertNotEqual(status, 0, output)
-                self.assertEqual((changes, self.sent()), ([], []), output)
+                self.assertEqual(changes, [], output)
+                self.assertEqual([line.split()[0] for _, line in self.sent()][-1:], [last_read] if last_read else [], output)
                 self.assertIn(said, output)
 
     def test_every_mode_gets_past_the_hop_to_the_right_node(self):
@@ -809,6 +815,23 @@ class MoveHop(OnNodes):
     def test_a_wrong_key_stops_every_mode_before_a_change(self):
         second = HOSTS["pve-node-2"]
         self.assertStopsEveryMode("Host key verification failed", cluster_has=second, given=second, key=public_key("job"))
+
+    # HOO-1501's second review: "If the pool read succeeds but SSH refuses the key on the final snippet read, backup and
+    # restart discard that refusal and continue toward a write".
+    def test_a_key_that_is_wrong_from_the_last_read_on_stops_every_mode_before_a_change(self):
+        second = HOSTS["pve-node-2"]
+        self.AT_SIGN_IN.write_text('case "$SSH_ORIGINAL_COMMAND" in lvs*) echo "%s %s" >%s ;; esac\n' % (
+            TARGET, public_key("job"), self.RECORDED))
+        self.assertStopsEveryMode("Host key verification failed", last_read="lvs", cluster_has=second, given=second,
+                                  key=public_key("host-pve-node-2"))
+
+    # The same review: "keeping a missing snippet nonblocking in those modes".
+    def test_a_missing_snippet_stops_neither_a_backup_nor_the_restart(self):
+        second = HOSTS["pve-node-2"]
+        for mode in ("backup", "restart"):
+            with self.subTest(mode):
+                _, output, changes = self.play(mode, second, second, public_key("host-pve-node-2"), snippet=None)
+                self.assertEqual(changes, self.FIRST_CHANGE[mode], output)
 
     def test_another_machine_at_the_address_stops_every_mode_before_a_change(self):
         other = HOSTS["pve-next"]

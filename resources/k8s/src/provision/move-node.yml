@@ -343,7 +343,8 @@
     - name: Read the snippet on the target node
       ansible.builtin.command: "{{ target_ssh }} sha256sum {{ snippet_path }}"
       register: snippet_target
-      failed_when: false
+      # 255 is ssh's own, as above. Any other failure is a missing snippet, which stops only the modes that check it.
+      failed_when: snippet_target.rc == 255
       changed_when: false
 
     - name: Work out whether the snippet on the target node is the same as on the source
