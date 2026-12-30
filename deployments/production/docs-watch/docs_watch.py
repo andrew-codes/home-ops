@@ -48,6 +48,9 @@ MAX_COMMENTS = 300
 # How long a version that failed and was replaced before any run saw it keeps alerting.
 REPLACED_ALERT_SECONDS = 3600
 METRIC = "docs_check_failing"
+# What a run can leave unfinished, and the words its alert then gives. The state holds, by content ID, how often a run
+# has started it, its type and the version to name. History has no version: which one failed, if any, is not known.
+PENDING = (("unfinished", "not read"), ("unfinished_history", "history not read"))
 
 
 class NoRedirectAuth(urllib.request.HTTPRedirectHandler):
@@ -714,19 +717,15 @@ class Watch:
         self.state["void_gone"] = sorted((set(self.state["void_gone"]) | listed) & gone)
         self._save()
         self.read_all = True
-        # What a killed run did not finish is alerted before anything is read, as this run may be killed too.
-        for name, what in (("unfinished", "not read"), ("unfinished_history", "history not read")):
-            for kind, item in items:
-                content_id = str(item.get("id"))
-                if content_id.isdigit() and self.state[name].get(content_id):
-                    number = (item.get("version") or {}).get("number") or 1
-                    late = self.late[name, content_id] = (content_id, str(kind), str(number),
-                                                          f"{what} before a run's deadline")
-                    self.alert(late)
+        # What a run did not finish is alerted before anything is read, as this run may be stopped too.
+        for name, what in PENDING:
+            for content_id, (_, kind, version) in self.state[name].items():
+                late = self.late[name, content_id] = (content_id, kind, version, f"{what} before a run's deadline")
+                self.alert(late)
         unfinished = self.state["unfinished"]
         # What a killed run was reading goes last, the more often it was the later, so that it keeps neither the others
         # nor their history from being read.
-        ordered = sorted(items, key=lambda one: unfinished.get(str(one[1].get("id")), 0))
+        ordered = sorted(items, key=lambda one: unfinished.get(str(one[1].get("id")), [0])[0])
         fresh = sum(1 for _, item in items if not unfinished.get(str(item.get("id"))))
         for group in (ordered[:fresh], ordered[fresh:]):
             self.check_current(group)
@@ -741,7 +740,8 @@ class Watch:
         unfinished = self.state["unfinished"]
         for kind, item in items:
             content_id = str(item.get("id"))
-            unfinished[content_id] = unfinished.get(content_id, 0) + 1
+            before = unfinished.get(content_id, [0])[0]
+            unfinished[content_id] = [before + 1, str(kind), str((item.get("version") or {}).get("number") or 1)]
             # Also keeps what the items before added, so a run stopped at its deadline gets further next time.
             self._save()
             try:
@@ -752,32 +752,38 @@ class Watch:
                 else:
                     raise Unchecked("the space holds content of an unknown type")
                 self.late.pop(("unfinished", content_id), None)
+                del unfinished[content_id]
             except (Unchecked, KeyError, TypeError, ValueError) as error:
                 self.read_all = False
                 # Only Unchecked carries text written here.
                 reason = error if isinstance(error, Unchecked) else type(error).__name__
                 self.error(f"{kind} {item.get('id') if str(item.get('id')).isdigit() else ''}: {reason}")
-            del unfinished[content_id]
+                # What a stopped run left stays owed until a read succeeds.
+                if not before or not content_id.isdigit():
+                    del unfinished[content_id]
 
     def check_history(self, stopped_before):
         """After the current edits, so that however long history takes, it delays none of them and no restore. History
         a killed run was reading goes after all of those, the more often it was the later, so that it keeps no other
         history from being read."""
         unfinished = self.state["unfinished_history"]
-        for entry in sorted(self.history, key=lambda one: unfinished.get(one[1], 0)):
+        for entry in sorted(self.history, key=lambda one: unfinished.get(one[1], [0])[0]):
             kind, content_id, version, comments, files = entry
-            if bool(unfinished.get(content_id)) != stopped_before:
+            before = unfinished.get(content_id, [0])[0]
+            if bool(before) != stopped_before:
                 continue
             self.history.remove(entry)
-            unfinished[content_id] = unfinished.get(content_id, 0) + 1
+            unfinished[content_id] = [before + 1, kind, ""]
             self._save()
             try:
                 self.replaced_versions(kind, content_id, version, comments, files)
                 self.late.pop(("unfinished_history", content_id), None)
+                del unfinished[content_id]
             except (Unchecked, KeyError, TypeError, ValueError) as error:
                 reason = error if isinstance(error, Unchecked) else type(error).__name__
                 self.error(f"history of {kind} {content_id}: {reason}")
-            del unfinished[content_id]
+                if not before:
+                    del unfinished[content_id]
 
     def unlisted(self, listed):
         """What the job read or hid and the listing no longer holds. A restriction can take it out of the job's sight
@@ -806,8 +812,15 @@ class Watch:
             self.state["items"].pop(content_id, None)
             self.state["hidden"].pop(content_id, None)
             self.state["covered"].pop(content_id, None)
-        for name in ("unfinished", "unfinished_history"):
-            self.state[name] = {one: times for one, times in self.state[name].items() if one in listed}
+        # What is owed is dropped only for content that left the space, however long the listing leaves it out.
+        for name, _ in PENDING:
+            for content_id, (_, kind, _) in list(self.state[name].items()):
+                if content_id in listed:
+                    continue
+                found = self.whereabouts(kind, content_id)
+                if found == "gone" or found == "unseen" and content_id in confirmed:
+                    del self.state[name][content_id]
+                    self.late.pop((name, content_id), None)
 
     def whereabouts(self, kind, content_id):
         """"here" in the watched space, "gone" when Confluence says it was deleted or moved, "unseen" when it shows the

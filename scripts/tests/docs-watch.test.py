@@ -823,22 +823,53 @@ class Watching(Case):
         self.assertIn(key("2", 2, "internal address in body"), self.site.failing())
 
     # Source: HOO-1370's plan, whose timed case asks that a page not read before a run's deadline is alerted by name.
-    def test_history_a_run_did_not_finish_is_reported_by_page_until_it_is_read(self):
+    def test_history_a_run_did_not_finish_is_reported_until_it_is_read_or_the_page_is_gone(self):
         self.site.add("1", doc(paragraph("Backups.")))
         self.run_job()
-        for text in ("Backups run nightly.", "Backups."):
-            self.site.edit("1", doc(paragraph(text)))
-        late = key("1", 3, "history not read before a run's deadline")
+        late = key("1", "", "history not read before a run's deadline")
         versions = "/pages/1/versions?limit=50"
+
+        def cut_short(*texts):
+            for text in texts:
+                self.site.edit("1", doc(paragraph(text)))
+            for _ in range(2):
+                self.killed_at(versions)
+            self.assertEqual(self.site.failing(), [late])
+            self.assertTrue(self.site.can_view("1", FRIEND))
+
+        cut_short("Backups run nightly.", "Backups.")
         for _ in range(2):
-            self.killed_at(versions)
-        self.assertEqual(self.site.failing(), [late])
-        self.assertTrue(self.site.can_view("1", FRIEND))
-        # A history read that fails is no more read than one cut short.
-        self.site.drops = {("GET", "/pages/1/versions"): ["unanswered"] * 3}
+            self.site.drops = {("GET", "/pages/1/versions"): ["unanswered"] * 3}
+            self.run_job(status=1)
+            self.assertEqual(self.site.failing(), [late])
+        self.site.drops = {}
+        # Left out of the listing and not known to be gone.
+        self.site.unlisted = {"1"}
         self.run_job(status=1)
         self.assertEqual(self.site.failing(), [late])
-        self.site.drops = {}
+        self.site.unlisted = set()
+        self.run_job()
+        self.assertEqual(self.site.failing(), [])
+
+        cut_short("Backups run nightly.", "Backups.")
+        self.site.pages["1"]["status"] = "trashed"
+        self.site.unlisted = {"1"}
+        self.run_job()
+        self.assertEqual(self.site.failing(), [])
+
+    # Source: the same plan and case, for the page's current edit.
+    def test_a_page_a_run_did_not_finish_stays_reported_through_failed_reads(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.run_job()
+        self.site.edit("1", doc(paragraph("Backups run nightly.")))
+        late = key("1", 2, "not read before a run's deadline")
+        for _ in range(2):
+            self.killed_at("/pages/1?body-format=atlas_doc_format")
+        self.site.broken = {"1"}
+        for _ in range(2):
+            self.run_job(status=1)
+            self.assertEqual(self.site.failing(), [late])
+        self.site.broken = set()
         self.run_job()
         self.assertEqual(self.site.failing(), [])
 
