@@ -12,6 +12,7 @@ so no message carries an answer's body or an exception's text.
 import base64
 import datetime
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -35,6 +36,9 @@ UNREADABLE = ("whiteboard", "database", "embed")
 UNHIDEABLE = ("embed",)
 # The most of one attachment that is read, so one large file cannot run the pod out of memory.
 MAX_FILE_BYTES = 32 * 1024 * 1024
+# How often a read is sent when the connection drops or times out, so that one passing fault alerts nobody. Each more
+# try adds up to the timeout to a run that must still finish in time for the next alert.
+READ_ATTEMPTS = 2
 # Each comment takes a call for its replies, so more than this might never be read within one run.
 MAX_COMMENTS = 300
 # How long a version that failed and was replaced before any run saw it keeps alerting.
@@ -67,20 +71,28 @@ class Confluence:
         request.add_header("Accept", "application/json")
         if body is not None:
             request.add_header("Content-Type", "application/json")
-        try:
-            with self.opener.open(request, timeout=60) as response:
-                if raw:
-                    content = response.read(MAX_FILE_BYTES + 1)
-                    return content if len(content) <= MAX_FILE_BYTES else None
-                content = response.read()
-            return json.loads(content) if content else content
-        except urllib.error.HTTPError as error:
-            error.close()
-            failure = Unchecked(f"{what} failed with status {error.code}")
-            failure.status = error.code
-            raise failure from None
-        except (OSError, ValueError):
-            raise Unchecked(f"{what} failed") from None
+        for attempt in range(1, READ_ATTEMPTS + 1):
+            try:
+                with self.opener.open(request, timeout=60) as response:
+                    if raw:
+                        # Unlike read(), a bounded read of a dropped body returns short without raising.
+                        content = response.read(MAX_FILE_BYTES + 1)
+                        if len(content) <= MAX_FILE_BYTES and response.length:
+                            raise http.client.IncompleteRead(content, response.length)
+                        return content if len(content) <= MAX_FILE_BYTES else None
+                    content = response.read()
+                return json.loads(content) if content else content
+            except urllib.error.HTTPError as error:
+                error.close()
+                failure = Unchecked(f"{what} failed with status {error.code}")
+                failure.status = error.code
+                raise failure from None
+            except (OSError, http.client.HTTPException):
+                # Only a read is sent again: a write whose answer was lost may already have happened.
+                if method != "GET" or attempt == READ_ATTEMPTS:
+                    raise Unchecked(f"{what} failed") from None
+            except ValueError:
+                raise Unchecked(f"{what} failed") from None
 
     def get(self, what, path, **query):
         return self.call(what, "GET", path + ("?" + urllib.parse.urlencode(query) if query else ""))

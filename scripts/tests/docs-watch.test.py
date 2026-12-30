@@ -66,6 +66,7 @@ class Site:
 
     def __init__(self):
         self.pages, self.others, self.metrics, self.requests, self.broken = {}, {}, [], [], set()
+        self.drops = {}
         self.words = [WORD]
         self.error = f"could not render {ADDRESS}"
         self.accepted = []
@@ -129,6 +130,16 @@ class Site:
         title, document = page["versions"][number - 1]
         return {"id": content_id, "title": title, "status": page.get("status", "current"),
                 "spaceId": page.get("space", "100"), "version": {"number": number}, "body": body(document)}
+
+    def drop(self, method, path):
+        """How this request's connection drops, if it does: before the answer ("unanswered") or half way through it."""
+        for (dropped_method, ending), ways in self.drops.items():
+            if method == dropped_method and path.endswith(ending) and ways:
+                return ways.pop(0)
+        return None
+
+    def sent(self, method, ending):
+        return sum(1 for command, path, *_ in self.requests if command == method and path.endswith(ending))
 
     def answer(self, method, path, query, data):
         """(status, answer)"""
@@ -266,9 +277,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             site.metrics.extend(data.decode().splitlines())
             return self.reply(204, None)
         if self.server.role == "media":
-            return self.reply(200, self.server.files[url.path])
+            return self.reply(200, self.server.files[url.path], site.drop(self.command, url.path))
         if authorization != "Basic " + base64.b64encode(f"{EMAIL}:{TOKEN}".encode()).decode():
             return self.reply(401, {})
+        # A download is dropped at the media host, which its redirect leads to.
+        dropped = None if url.path.endswith("/download") else site.drop(self.command, url.path)
+        if dropped == "unanswered":
+            self.close_connection = True
+            return
         status, answer = site.answer(self.command, url.path, query, json.loads(data) if data else None)
         if isinstance(answer, bytes):
             # A download is a redirect to a media host.
@@ -281,13 +297,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         content = json.dumps(answer).encode() if answer is not None else b""
         if (self.command, url.path) in site.after:
             site.after.pop((self.command, url.path))()
-        self.reply(status, content)
+        self.reply(status, content, dropped)
 
-    def reply(self, status, answer):
+    def reply(self, status, answer, dropped=None):
         content = b"" if answer is None else answer if isinstance(answer, bytes) else json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
+        if dropped:
+            self.close_connection = True
+            content = content[:len(content) // 2]
         self.wfile.write(content)
 
     do_GET = do_PUT = do_POST = do_DELETE = handle_one
@@ -1155,6 +1174,46 @@ class Watching(Case):
         self.assertFalse(self.site.can_view("2", FRIEND))
         self.site.broken = set()
         self.run_job()
+
+    # Source: HOO-1530. One dropped connection failed a live run, and one failed run alerts a phone.
+    def test_a_read_whose_connection_drops_once_is_read_again(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.pages["1"]["files"] = [{"id": "att5", "title": "notes.txt", "fileId": "f-5",
+                                          "version": {"number": 1}, "content": b"Backups run nightly."}]
+        self.run_job()
+        for way, ending in (("unanswered", "/pages/1"), ("half", "/pages/1"), ("half", "/download")):
+            with self.subTest(way=way, ending=ending):
+                self.read_every_page_again()
+                undropped = self.site.sent("GET", ending)
+                self.read_every_page_again({("GET", ending): [way]})
+                self.assertGreater(self.site.sent("GET", ending), undropped)
+
+    def read_every_page_again(self, drops=None):
+        self.site.requests.clear()
+        self.site.words.append(f"word-{len(self.site.words)}")  # A new private word reads every page again.
+        self.site.drops = drops or {}
+        self.run_job()
+
+    def test_a_read_that_keeps_dropping_fails_the_run(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.add("2", doc(paragraph(ADDRESS)))
+        self.site.drops = {("GET", "/pages/1"): ["unanswered"] * (docs_watch.READ_ATTEMPTS + 1)}
+        self.run_job(status=1)
+        self.assertIn("NOT CHECKED: page 1", self.output)
+        self.assertEqual(self.site.sent("GET", "/pages/1"), docs_watch.READ_ATTEMPTS)
+        self.assertFalse(self.site.can_view("2", FRIEND))
+
+    def test_a_write_whose_connection_drops_is_not_sent_again(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.site.drops = {("PUT", "/restriction-state"): ["unanswered"]}
+        self.run_job(status=1)
+        self.assertEqual(self.site.sent("PUT", "/restriction-state"), 1)
+
+    def test_a_refused_read_is_not_sent_again(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.broken = {"1"}
+        self.run_job(status=1)
+        self.assertEqual(self.site.sent("GET", "/pages/1"), 1)
 
     def test_an_unreadable_word_list_fails_the_run_before_anything_is_changed(self):
         self.site.add("1", doc(paragraph(ADDRESS)))
