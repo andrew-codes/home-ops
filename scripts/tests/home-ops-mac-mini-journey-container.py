@@ -1,6 +1,8 @@
 """Runs inside home-ops-mac-mini-journey.sh's container, on the checkout's files in /fixture/repo."""
 from importlib.machinery import SourceFileLoader
+import hashlib
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -41,7 +43,9 @@ def start_mac(host_key):
     Path("/bin/zsh").symlink_to(MAC / "shell")
     Path("/opt/homebrew/bin").mkdir(parents=True, exist_ok=True)
     Path("/opt/homebrew/bin/brew").symlink_to(STAND_IN)
+    Path("/opt/homebrew/bin/git-lfs").symlink_to("/usr/bin/git-lfs")
     (MAC / "home/.ssh").mkdir()
+    (MAC / "home/.ssh/config").write_text('Include "/Users/operator/.ssh/config.local"\n')
     let_in()
     run("chown", "-R", "operator", str(MAC))
     key = harness.FIXTURE / "mac_host_key"
@@ -76,6 +80,23 @@ class Journey(unittest.TestCase):
         # The line set-up-firstmate-keys installs for the job's key: no terminal, and only from firstmate's address.
         cls.job_line = 'restrict,from="127.0.0.1" %s home-ops-firstmate:mac-mini' % " ".join(cls.job_public.split()[:2])
         start_mac(cls.host_private)
+        _, repository_host = harness.key_pair("repository host")
+        repository_host = " ".join(repository_host.split()[:2]) + "\n"
+        cls.handed = harness.FIXTURE / "repository-host.pub"
+        cls.handed.write_text(repository_host)
+        checksum = hashlib.sha256(repository_host.encode()).hexdigest()
+        listing = harness.REPO / "scripts/bin/home-ops-jobs.json"
+        jobs = json.loads(listing.read_text())
+        for name in ("saved_host_key", "windows_host_key"):
+            jobs["mac-mini:deploy-repository"]["files"][name]["sha256"] = checksum
+        listing.write_text(json.dumps(jobs, indent=2))
+        host_reader = harness.REPO / "apps/mac-mini/scripts/repository-host-key.ts"
+        fingerprint = run("ssh-keygen", "-lf", "-", input=repository_host).split()[1]
+        source, replacements = re.subn(r'const expectedFingerprint = "[^"]+"',
+                                        'const expectedFingerprint = "%s"' % fingerprint, host_reader.read_text())
+        if replacements != 1:
+            raise RuntimeError("The repository host fingerprint was not found once.")
+        host_reader.write_text(source)
         # A key of the account's own, where ssh looks by itself and where the account's configuration names it.
         account_private, cls.account_public = harness.key_pair("account")
         cls.account = {"id_ed25519": account_private, "config": "Host *\n  IdentityFile %s/id_ed25519\n" % ACCOUNT}
@@ -94,6 +115,7 @@ class Journey(unittest.TestCase):
 
     def run_job(self, job, *extra, host_key):
         vault = {"mac-mini": {"ip": "127.0.0.1", "username": "operator"},
+                 "windows-dev": {"ip": "192.0.2.70", "repository-path": "git/design-project.git"},
                  "mac-mini-firstmate-ssh": {"host-key": host_key, "public key": self.job_public,
                                             "private key": self.job_private},
                  "firstmate-vm": {"public": self.operator_public, "ip": "127.0.0.1"}}
@@ -105,6 +127,9 @@ class Journey(unittest.TestCase):
         CALLS.write_text("")
         SSHD_LOG.write_text("")
         receipt = harness.FIXTURE / "out/receipt"
+        if job == "mac-mini:deploy-repository":
+            extra = (*extra, "--handed", "saved_host_key", str(self.handed),
+                     "--handed", "windows_host_key", str(self.handed))
         done = subprocess.run([str(harness.REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision,
                                "--receipt", str(receipt), "--job", job, *extra], cwd=harness.REPO,
                               env={"PATH": "/usr/bin:/bin", "HOME": "/root", "OP_SERVICE_ACCOUNT_TOKEN": harness.TOKEN},
@@ -132,7 +157,8 @@ class Journey(unittest.TestCase):
 
     # "Without ... weakening an SSH check".
     def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):
-        for job, extra in (("mac-mini:deploy-crew-tools", []), ("mac-mini:verify", [])):
+        for job, extra in (("mac-mini:deploy-crew-tools", []), ("mac-mini:verify", []),
+                           ("mac-mini:deploy-repository", []), ("mac-mini:verify-repository", [])):
             with self.subTest(job=job):
                 code, receipt = self.run_job(job, *extra, host_key=self.other_public)
                 self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
@@ -146,7 +172,8 @@ class Journey(unittest.TestCase):
         run("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
             "operator@127.0.0.1", "true")
         self.assertEqual(len(self.accepted()), 1)
-        for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify"):
+        for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify", "mac-mini:deploy-repository",
+                    "mac-mini:verify-repository"):
             with self.subTest(job=job):
                 code, receipt = self.run_job(job, host_key=self.host_public)
                 self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
@@ -161,6 +188,21 @@ class Journey(unittest.TestCase):
         self.run_job("mac-mini:verify", "--output", str(output), host_key=self.host_public)
         # The account is called operator, and the launcher redacts its name.
         self.assertRegex(output.read_text(), r"PASS - authorized_keys holds the \S+ keys, and no other")
+
+    # HOO-991: the reviewed repository jobs configure and check the Mac without a Windows login.
+    def test_requested_repository_setup_and_verify_run_through_the_launcher(self):
+        code, receipt = self.run_job("mac-mini:deploy-repository", host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (0, "OK", "yes"), receipt)
+        fingerprint = run("ssh-keygen", "-lf", "-", input=self.job_public).split()[1]
+        self.assertEqual(self.accepted(), {fingerprint})
+        output = harness.FIXTURE / "out/output"
+        code, receipt = self.run_job("mac-mini:verify-repository", "--output", str(output), host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (0, "OK", "no"), receipt)
+        self.assertEqual(self.accepted(), {fingerprint})
+        readings = output.read_text()
+        self.assertRegex(readings, r"MAC_REPO_KEY=SHA256:[A-Za-z0-9+/]+")
+        for name in ("SSH_CONFIG", "SSH_LOCAL", "GIT_CONFIG"):
+            self.assertRegex(readings, name + r"_UNMANAGED_SHA256=[0-9a-f]{64}")
 
     # HOO-1180 runs the deploy "then its verify". The stand-in has none of the Mac's settings, so verify fails, and
     # its output names what it found.

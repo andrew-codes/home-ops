@@ -1,0 +1,6 @@
+---
+- name: Set up the repository connection
+  ansible.builtin.import_tasks: ../repository.yml
+
+- name: Verify the repository connection settings
+  ansible.builtin.import_tasks: ../verify-repository.yml

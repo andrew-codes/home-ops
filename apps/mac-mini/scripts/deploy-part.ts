@@ -1,11 +1,15 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import path from "node:path"
-import { defaultOnePasswordVault } from "./config"
+import { defaultOnePasswordVault, requireValue } from "./config"
+import {
+  expectedFingerprint,
+  readRepositoryHostKey,
+} from "./repository-host-key"
 import { withHost } from "./host"
 import { runPlaybook } from "./playbook"
 
-const parts = ["op", "crew-tools"]
+const parts = ["op", "crew-tools", "repository", "verify-repository"]
 
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -22,6 +26,51 @@ const run = async (
     )
   }
   process.env.OP_VAULT ||= defaultOnePasswordVault
+  let repositoryVars: Record<string, string> = {}
+  let repositorySecrets: Record<string, string> = {}
+  if (part === "repository" || part === "verify-repository") {
+    const user = options?.windowsUser
+    if (typeof user !== "string" || !/^[a-z][a-z0-9_-]{0,30}$/.test(user)) {
+      throw new Error("The repository part needs a valid windowsUser.")
+    }
+    const host = await requireValue(
+      configurationApi,
+      "windows-dev/ip",
+      typeof options?.windowsHost === "string"
+        ? options.windowsHost
+        : undefined,
+    )
+    const repositoryPath = await requireValue(
+      configurationApi,
+      "windows-dev/repository-path",
+      undefined,
+    )
+    if (
+      !/^git\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.git$/.test(repositoryPath) ||
+      repositoryPath.includes("..")
+    ) {
+      throw new Error(
+        "The private repository path is not a valid Git repository path.",
+      )
+    }
+    repositorySecrets = { repository_path: repositoryPath }
+    repositoryVars = {
+      repository_windows_host: host,
+      repository_windows_user: user,
+      repository_host_fingerprint: expectedFingerprint,
+    }
+    if (part === "repository") {
+      const savedFile = options?.savedHostKeyFile
+      const windowsFile = options?.windowsHostKeyFile
+      if (typeof savedFile !== "string" || typeof windowsFile !== "string") {
+        throw new Error(
+          "The repository part needs savedHostKeyFile and windowsHostKeyFile.",
+        )
+      }
+      const knownHost = await readRepositoryHostKey(savedFile, windowsFile)
+      repositorySecrets.repository_known_host = knownHost
+    }
+  }
   await withHost(
     configurationApi,
     options,
@@ -29,8 +78,8 @@ const run = async (
       runPlaybook(
         path.join(__dirname, "..", "src", "deployment", "part.yml"),
         host.ip,
-        { ...host.hostVars, mac_mini_part: part },
-        {},
+        { ...host.hostVars, mac_mini_part: part, ...repositoryVars },
+        repositorySecrets,
       ),
     { knownHostOnly: true },
   )

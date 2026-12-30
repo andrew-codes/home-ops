@@ -75,6 +75,7 @@ case "$name $*" in
   "corepack install --global pnpm@11") set_default pnpm 11.31.0 ;;
   "yarn --version") release yarn ;;
   "pnpm --version") release pnpm ;;
+  "brew list --versions git-lfs") echo 'git-lfs 3.0' ;;
   "brew install --formula goimports")
     record "$*"
     [ -e "$S/brew-does-nothing" ] || ln -sf "$0" "$HOME/../bin/goimports" ;;

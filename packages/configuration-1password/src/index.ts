@@ -251,6 +251,7 @@ const secretNames = [
   // (never the private field). The product key is optional: absent until
   // created, Windows then installs unactivated.
   "windows-dev/ip",
+  "windows-dev/repository-path",
   "windows-dev/username",
   "windows-dev/password",
   "windows-dev/product-key",
