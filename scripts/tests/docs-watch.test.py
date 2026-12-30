@@ -818,6 +818,25 @@ class Watching(Case):
             self.killed_at("/pages/1/versions?limit=50")
         self.assertIn(key("2", 2, "internal address in body"), self.site.failing())
 
+    # Source: HOO-1370's plan, whose timed case asks that a page not read before a run's deadline is alerted by name.
+    def test_history_a_run_did_not_finish_is_reported_by_page_until_it_is_read(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.run_job()
+        for text in ("Backups run nightly.", "Backups."):
+            self.site.edit("1", doc(paragraph(text)))
+        late = key("1", 3, "history not read before a run's deadline")
+        versions = "/pages/1/versions?limit=50"
+        for _ in range(2):
+            self.killed_at(versions)
+        self.assertEqual(self.site.failing(), [late])
+        self.assertTrue(self.site.can_view("1", FRIEND))
+        # A history read that fails is no more read than one cut short.
+        self.site.drops = {("GET", "/pages/1/versions"): ["unanswered"] * docs_watch.READ_ATTEMPTS}
+        self.run_job(status=1)
+        self.assertEqual(self.site.failing(), [late])
+        self.run_job()
+        self.assertEqual(self.site.failing(), [])
+
     def test_a_comment_or_attachment_that_fails_is_named_with_its_own_version(self):
         self.site.add("1", doc(paragraph("Backups.")))
         comment = {"id": "7", "parent": None, "surface": "footer-comments", "document": doc(paragraph(ADDRESS)),

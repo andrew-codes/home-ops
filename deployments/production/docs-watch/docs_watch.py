@@ -708,13 +708,16 @@ class Watch:
         self.state["void_gone"] = sorted((set(self.state["void_gone"]) | listed) & gone)
         self._save()
         self.read_all = True
+        # What a killed run did not finish is alerted before anything is read, as this run may be killed too.
+        for name, what in (("unfinished", "not read"), ("unfinished_history", "history not read")):
+            for kind, item in items:
+                content_id = str(item.get("id"))
+                if content_id.isdigit() and self.state[name].get(content_id):
+                    number = (item.get("version") or {}).get("number") or 1
+                    late = self.late[name, content_id] = (content_id, str(kind), str(number),
+                                                          f"{what} before a run's deadline")
+                    self.alert(late)
         unfinished = self.state["unfinished"]
-        for kind, item in items:
-            content_id = str(item.get("id"))
-            if content_id.isdigit() and unfinished.get(content_id):
-                number = (item.get("version") or {}).get("number") or 1
-                self.late[content_id] = (content_id, str(kind), str(number), "not read before a run's deadline")
-                self.alert(self.late[content_id])
         # What a killed run was reading goes last, the more often it was the later, so that it keeps neither the others
         # nor their history from being read.
         ordered = sorted(items, key=lambda one: unfinished.get(str(one[1].get("id")), 0))
@@ -742,7 +745,7 @@ class Watch:
                     self.other(kind, item)
                 else:
                     raise Unchecked("the space holds content of an unknown type")
-                self.late.pop(content_id, None)
+                self.late.pop(("unfinished", content_id), None)
             except (Unchecked, KeyError, TypeError, ValueError) as error:
                 self.read_all = False
                 # Only Unchecked carries text written here.
@@ -764,6 +767,7 @@ class Watch:
             self._save()
             try:
                 self.replaced_versions(kind, content_id, version, comments, files)
+                self.late.pop(("unfinished_history", content_id), None)
             except (Unchecked, KeyError, TypeError, ValueError) as error:
                 reason = error if isinstance(error, Unchecked) else type(error).__name__
                 self.error(f"history of {kind} {content_id}: {reason}")
