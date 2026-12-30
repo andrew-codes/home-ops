@@ -138,8 +138,11 @@ const withCiMachine = (
         return true
       })
     const printed = () => mockRun.said
+    const server = await servers.serve("k8s-ci", network.address)
+    // What ssh says decides here, and an account can have told it to say nothing.
+    fs.appendFileSync(servers.config, "  LogLevel QUIET\n")
     await body(
-      await servers.serve("k8s-ci", network.address),
+      server,
       (hostKey) =>
         fs.writeFileSync(
           knownHosts,
