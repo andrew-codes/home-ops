@@ -6,16 +6,17 @@ The CronJob `docs-watch` runs the [docs check](../../../scripts/bin/docs-check.p
 
 - Reads the title, body, comments and attachments of every page and blog post that changed since it last passed. An attachment's name or description counts. A change to the patterns, the private word list or the accepted files reads everything again.
 - Then, after every current edit, reads the versions of pages, comments and attachments that were published and replaced between two runs, among those Confluence still lists, from the job's first run on. Such a version is alerted for an hour, and the page is left as it is.
+- Fails a page with more than 300 comments, replies included, since one run might never read them all.
 - Checks the titles of folders, whiteboards, databases and embeds. The API gives no text of the last three, so each version of one fails until someone has read it.
 - Sends a `docs_check_failing` series for each failing version to VictoriaMetrics as soon as it is found.
 
 It prints, stores and sends only IDs, version numbers, kinds, places and keys, never page text.
 
-It runs every 2 minutes and is stopped after 5 and a half, so that an edit reaches a phone within 15 even when it lands just after a run read its page: the rest of that run, the wait for the next, that run, and the rule. The push does not wait in an alert group. A stopped run keeps what it read, down to each attachment and old version, and fails. The page it was reading is alerted as not read before a run's deadline, without being hidden, and read last.
+It runs every 2 minutes and is stopped after 5 and a half, so that an edit reaches a phone within 15 even when it lands just after a run read its page: the rest of that run, the wait for the next, that run, and the rule. The push does not wait in an alert group. A stopped run keeps what it read, down to each attachment and old version, and fails. What it had already found to fail is hidden and alerted by then, as the job acts on a title, body, comment or attachment before it reads the next. The page it was reading is alerted as not read before a run's deadline, which by itself does not hide it, and read last.
 
 ## Something fails
 
-The job saves the viewing settings, then limits viewing and editing to the owner and the job's own account. When a page, blog post or folder passes, it gets the saved settings back, and is hidden again if it was edited while that happened or the job cannot confirm the result. A restore that a killed run left unconfirmed is hidden again before the next run reads anything. A change made to the settings while content was hidden is undone. Showing it by hand does not pass it: the next run hides it again.
+The job saves the viewing settings, then limits viewing and editing to the owner and the job's own account. When a page, blog post or folder passes, it gets the saved settings back, and is hidden again if it was edited while that happened or the job cannot confirm the result. A restore that a killed run left unconfirmed is hidden again before the next run reads anything. It changes viewing settings only for content Confluence shows it in the watched space, and keeps the saved settings of content that has moved. A change made to the settings while content was hidden is undone. Showing it by hand does not pass it: the next run hides it again.
 
 1. Read the alert, which names the content's ID, the item (the content itself, a comment or an attachment), that item's version and the kind.
 2. Run `scripts/bin/docs-check.py` on the page to see each place, then fix it.

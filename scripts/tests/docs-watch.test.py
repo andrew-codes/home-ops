@@ -189,7 +189,7 @@ class Site:
         edits = lambda grants: any(g["operation"] == "update" and g["id"] == ME for g in grants)
         if rest == "" and content_id in self.others:
             return 200, {"id": content_id, "title": item["title"], "version": {"number": item["version"]},
-                         "status": "current", "spaceId": "100"}
+                         "status": "current", "spaceId": item.get("space", "100")}
         if rest == "":
             number = int(query["version"]) if "version" in query else None
             if (content_id, number) in self.deleted_versions:
@@ -398,7 +398,8 @@ class Watching(Case):
                 self.setUp()
                 make()
                 self.run_job()
-                self.assertEqual(self.site.failing(), [key("1", 1, name)], self.output)
+                item = name[name.index("comment "):] if "comment " in name else "page"
+                self.assertEqual(self.site.failing(), [key("1", 1, name, item)], self.output)
                 self.assertFalse(self.site.can_view("1", FRIEND))
             self.doCleanups()
 
@@ -413,6 +414,16 @@ class Watching(Case):
             {"id": "7", "parent": None, "surface": "footer-comments", "document": doc(paragraph(ADDRESS))}]
         self.run_job()
         self.assertFalse(self.site.can_view("1", FRIEND))
+
+        # A picture is judged with the page's files, so the whole page is read for a new comment that shows one.
+        self.site.add("2", doc(paragraph("Backups.")))
+        self.run_job()
+        picture = {"type": "mediaSingle", "content": [
+            {"type": "media", "attrs": {"type": "file", "id": "11111111-2222", "collection": "c"}}]}
+        self.site.pages["2"]["comments"] = [
+            {"id": "8", "parent": None, "surface": "footer-comments", "document": doc(picture)}]
+        self.run_job()
+        self.assertFalse(self.site.can_view("2", FRIEND))
 
     def test_an_attachment_is_downloaded_without_the_token_and_hides_until_accepted(self):
         self.site.add("1", doc(paragraph("Backups.")))
@@ -611,7 +622,7 @@ class Watching(Case):
                 writes = [r for r in self.site.requests if r[0] in ("PUT", "DELETE")]
                 self.run_job(status=1)
                 self.assertEqual([r for r in self.site.requests if r[0] in ("PUT", "DELETE")], writes)
-                self.assertIn("its saved settings are kept", self.output)
+                self.assertIn("any saved copy is kept", self.output)
                 self.assertIn("1", json.loads(self.state.read_text())["hidden"])
             self.doCleanups()
 
@@ -734,6 +745,112 @@ class Watching(Case):
         self.run_job()
         self.assertEqual(self.site.failing(), [key("1", 2, "private word in body")])
 
+    def test_an_edit_replaced_while_the_first_listing_was_cut_short_is_reported(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.killed_at("/spaces/100/pages?limit=250")
+        self.site.edit("1", doc(paragraph(ADDRESS)))
+        self.site.edit("1", doc(paragraph("Backups.")))
+        self.run_job()
+        self.assertEqual(self.site.failing(), [key("1", 2, "internal address in body")])
+
+    def test_what_has_failed_is_closed_before_slower_reads(self):
+        files = [{"id": "att5", "title": "notes.txt", "fileId": "f-5", "version": {"number": 1}, "content": b"ok"}]
+        comments = [{"id": i, "parent": None, "surface": "footer-comments", "document": doc(paragraph(text))}
+                    for i, text in (("7", ADDRESS), ("8", "Fine."))]
+        replies = "/{}/children?limit=100&body-format=atlas_doc_format"
+        scan = "/footer-comments?limit=100&body-format=atlas_doc_format"
+        cases = [("body, stopped at a download", ADDRESS, [], files, "/att5/download?version=1", ("page", 2, "body")),
+                 ("body, stopped at the comments", ADDRESS, [], [], scan, ("page", 2, "body")),
+                 ("comment, stopped at its replies", "Backups.", comments, [], replies.format(7),
+                  ("comment 7", 1, "comment 7"))]
+        for name, text, found, attached, stop, (item, version, place) in cases:
+            with self.subTest(name):
+                self.setUp()
+                self.site.add("1", doc(paragraph("Backups.")))
+                self.run_job()
+                self.site.edit("1", doc(paragraph(text)))
+                self.site.pages["1"].update(comments=found, files=attached)
+                for _ in range(2):
+                    self.killed_at(stop)
+                    self.assertFalse(self.site.can_view("1", FRIEND))
+                    self.assertIn(key("1", version, f"internal address in {place}", item), self.site.failing())
+            self.doCleanups()
+
+    def test_more_comments_than_a_run_can_check_close_the_page(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.pages["1"]["comments"] = [
+            {"id": i, "parent": None, "surface": "footer-comments", "document": doc(paragraph("Fine."))}
+            for i in ("7", "8", "9")]
+        with mock.patch.object(docs_watch, "MAX_COMMENTS", 2):
+            self.run_job()
+        self.assertFalse(self.site.can_view("1", FRIEND))
+        self.assertEqual(self.site.failing(),
+                         [key("1", 1, "more than 2 comments, more than one run can check in comments")])
+
+    def test_history_that_always_outlasts_the_run_does_not_keep_the_other_history_from_being_read(self):
+        for page in ("1", "2"):
+            self.site.add(page, doc(paragraph("Backups.")))
+        self.run_job()
+        for page in ("1", "2"):
+            self.site.edit(page, doc(paragraph(ADDRESS)))
+            self.site.edit(page, doc(paragraph("Backups.")))
+        for _ in range(2):
+            self.killed_at("/pages/1/versions?limit=50")
+        self.assertIn(key("2", 2, "internal address in body"), self.site.failing())
+
+    def test_a_comment_or_attachment_that_fails_is_named_with_its_own_version(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        comment = {"id": "7", "parent": None, "surface": "footer-comments", "document": doc(paragraph(ADDRESS)),
+                   "version": 2}
+        self.site.pages["1"]["comments"] = [comment]
+        self.site.pages["1"]["files"] = [{"id": "att5", "title": f"{WORD}.txt", "fileId": "f-5",
+                                          "version": {"number": 4}, "content": b"ok"}]
+        self.run_job()
+        first = key("1", 2, "internal address in comment 7", "comment 7")
+        attached = [name for name in self.site.failing() if 'item="attachment att5",version="4"' in name]
+        self.assertIn(first, self.site.failing())
+        self.assertEqual(len(attached), 1)
+        comment["version"] = 3
+        self.run_job()
+        self.assertIn(key("1", 3, "internal address in comment 7", "comment 7"), self.site.failing())
+        self.assertEqual(self.site.series()[first], 0)
+
+    def test_a_page_moved_after_it_was_listed_gets_no_new_viewing_settings(self):
+        for space in ("300", None):
+            with self.subTest(space=space):
+                self.setUp()
+                self.site.add("1", doc(paragraph(ADDRESS)))
+                self.site.once_after("/wiki/api/v2/spaces/100/pages",
+                                     lambda: self.site.pages["1"].update(space=space))
+                self.run_job(status=1)
+                self.assertEqual([r for r in self.site.requests if r[0] in ("PUT", "DELETE")], [])
+            self.doCleanups()
+
+    def test_a_page_moved_while_its_settings_are_given_back_is_left_alone_and_keeps_them(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        self.site.edit("1", doc(paragraph("Backups.")))
+        self.site.once_after("/wiki/api/v2/pages/1/restriction-state",
+                             lambda: self.site.pages["1"].update(space="300"), method="PUT")
+        self.run_job(status=1)
+        # Only what the restore had under way: nothing hides it again in the other space.
+        self.assertEqual(self.site.settings("1"), ("OPEN", []))
+        self.assertIn("1", json.loads(self.state.read_text())["hidden"])
+
+    def test_an_old_removal_line_is_void_though_the_run_stops_after_hiding_the_page_again(self):
+        self.site.add("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        self.site.pages["1"]["space"] = "300"
+        self.site.accepted = ["gone@1"]
+        self.run_job()
+        self.site.pages["1"].update(space="100", state="OPEN", grants=[])
+        self.site.add("2", doc(paragraph("Backups.")))
+        self.killed_at("/pages/2?body-format=atlas_doc_format")
+        self.assertFalse(self.site.can_view("1", FRIEND))
+        self.site.pages["1"]["grants"] = [g for g in self.site.pages["1"]["grants"] if g["id"] != ME]
+        self.run_job(status=1)
+        self.assertIn("1", json.loads(self.state.read_text())["hidden"])
+
     def test_the_job_never_reopens_a_reviewed_whiteboard_or_database_on_what_the_search_says(self):
         for content_id, kind in (("3", "whiteboard"), ("4", "database")):
             self.site.add_other(content_id, kind)
@@ -788,7 +905,7 @@ class Watching(Case):
             self.site.pages["1"]["files"][0]["comment"] = f"from {ADDRESS}"
             self.run_job()
         self.assertFalse(self.site.can_view("1", FRIEND))
-        self.assertEqual(self.site.failing(), [key("1", 1, "internal address in attachment att5")])
+        self.assertEqual(self.site.failing(), [key("1", 1, "internal address in attachment att5", "attachment att5")])
 
     def test_a_comment_or_attachment_version_replaced_between_runs_is_reported(self):
         self.site.add("1", doc(paragraph("Backups.")))
