@@ -3,6 +3,8 @@ import { logger } from "@ha/logger"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { spawn } from "node:child_process"
+import { createInterface } from "node:readline"
+import type { Readable } from "node:stream"
 import path from "path"
 import { deploymentDir, kubeconfigPath } from "./paths"
 import { closeConnections, withSshSession } from "./ssh-session"
@@ -60,17 +62,22 @@ const runPlayOnce = (ssh: SshSessionVars): Promise<number | null> =>
           OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES",
           ...(process.stdout.isTTY && { ANSIBLE_FORCE_COLOR: "True" }),
         },
-        stdio: ["inherit", "pipe", "inherit"],
+        stdio: ["inherit", "pipe", "pipe"],
       },
     )
-    let output = ""
-    child.stdout.setEncoding("utf8").on("data", (text: string) => {
-      process.stdout.write(text)
-      output += text
-    })
+    let refused = false
+    const show = (from: Readable, to: NodeJS.WriteStream) => {
+      from.setEncoding("utf8").on("data", (text: string) => to.write(text))
+      createInterface({ input: from }).on("line", (line) => {
+        refused ||= hostKeyRefused.test(line)
+      })
+    }
+    // An Ansible setting, display_failed_stderr, says on which one an unreachable machine is told.
+    show(child.stdout, process.stdout)
+    show(child.stderr, process.stderr)
     child.on("error", reject)
     child.on("close", (code) => {
-      if (code === unreachableStatus && hostKeyRefused.test(output)) {
+      if (code === unreachableStatus && refused) {
         reject(
           new Error(
             `ssh refused the CI machine's host key when it connected to ${network.address} again. The deploy stopped there and was not run again. If the machine was rebuilt, \`yarn nx run resource-k8s-ci:provision\` records its new key. Otherwise another machine may be answering at that address.`,
