@@ -533,8 +533,7 @@ and run it again.
 
 The key is never on a command line or in a log. The computer that runs the deploy never writes it to a
 file, so a deploy that you stop or that is killed leaves no copy of it there. Ansible gets it in the
-environment variable `TAILSCALE_AUTH_KEY`. Only your account and an administrator can read it there,
-until the run and its ssh connection end. On windows-dev the step writes it to a temporary file for
+environment variable `TAILSCALE_AUTH_KEY`. On windows-dev the step writes it to a temporary file for
 Tailscale to read, and removes that file when the join ends.
 
 Generate the key in the Tailscale admin console under Settings, Keys. For windows-dev it needs these
@@ -574,8 +573,7 @@ the whole OpenSSH key file, made with `ssh-keygen -t ed25519` so that a deploy c
 there. `deploy` restores it, see
 [Infinitary](#infinitary). Never print it. Its public half is the signing key to register on GitHub.
 
-Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
-`root@pam`, the same account `yarn nx run pve:deploy` uses; the old host's `proxmox/*` entries are
+Already there and reused: `pve-next/host` and `pve-next/password` (the old host's `proxmox/*` entries are
 not used), and `tailscale/auth-key` (see [Tailscale](#tailscale)).
 
 ## Using it
@@ -715,8 +713,7 @@ The Terraform state is in the shared Backblaze B2 bucket, key `windows-dev/terra
 and `finish-install` read it first and stop before they write to the host when the guest 30000 exists and the state does
 not hold it. If the bucket's key is empty, Terraform would plan to create the VM, which fails on the guest id.
 
-Do not import the VM to rebuild a lost state: importing it has not been tried here, and a failed import would leave a state
-that plans a replacement. Restore the previous version of the key in the Backblaze web page instead.
+Do not import the VM to rebuild a lost state: a failed import would leave a state that plans a replacement. Restore the previous version of the key in the Backblaze web page instead.
 Run `yarn nx run windows-dev:plan` to check the state against the running VM: it must not say create, delete or replace.
 
 ## Host readiness plan

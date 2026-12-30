@@ -51,7 +51,7 @@ node, by its name in Proxmox (`pve-node-2/hostname`), so `provision` refuses whi
 The Terraform of `resources/windows-dev`, `resources/firstmate-vm`, `resources/ops-runner`, `apps/tailscale` and
 `apps/pihole` checks the certificate in the same way, so the MacBook Pro needs this one trust for all of them.
 
-`provision`, `vm-plan`, `vm-apply` and `vm-plan/no-change` sign in to the Proxmox API of pve-next as `root@pam`, with the
+`provision`, `vm-plan`, `vm-apply` and `vm-plan/no-change` sign in to the Proxmox API of pve-next with the
 fields `pve-next/host` and `pve-next/password`. Terraform checks the server's certificate before it sends the password, and
 no setting turns that off. It checks again when it applies a saved plan, because it signs in again. When the computer does
 not trust the certificate, Terraform stops with an `x509` error and the server gets nothing. An API address that does not

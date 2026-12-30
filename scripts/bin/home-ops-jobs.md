@@ -131,9 +131,9 @@ To take a machine's key away, every step below is needed, and a step left out le
    - Pi-hole 2: the root login file on Pi-hole 2 itself. Its container files on TrueNAS hold its host key, not a login key;
    - TrueNAS: its account's keys, through the TrueNAS middleware, which owns `authorized_keys` and overwrites a direct edit;
    - Windows CI: its clean snapshot keeps the line, and `refresh` starts by rolling back to the newest snapshot, so a
-     removal made only on the running guest is undone. The line must be removed from the state that is captured, and
-     then confirmed absent from the replacement snapshot. No current procedure does both, so Windows CI stays unrevoked
-     until one does. Stop there and leave it incomplete.
+     removal made only on the running guest is undone. Remove the line from the state that is captured, then confirm it is
+     absent from the replacement snapshot. These steps alone do not finish Windows CI: check the private Home Ops docs
+     before counting it as revoked.
 4. Count the machine as revoked only when steps 1 to 3 are done and confirmed. A failed read job is not evidence of
    revocation: the ordinary read job takes its host and identity from the saved item, which step 2 deletes, so it can
    fail before it reaches SSH.

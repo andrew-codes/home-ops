@@ -18,12 +18,11 @@ for it already has them:
   not hold. When your SSH agent holds a key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it
   plans anything.
 
-Terraform signs in with `pve-next/host` and `pve-next/password` as `root@pam`.
+Terraform signs in with the `pve-next/host` and `pve-next/password` fields.
 
 With Ansible's default settings the auth key is never on a command line, in a log or in a file, so a run
 that you stop or that is killed leaves no copy of it. Never deploy with `ANSIBLE_KEEP_REMOTE_FILES` on.
-Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. Only your account and an administrator can read it there, until
-the run and its ssh connection end. On the new container, `tailscale up` reads the key from its standard input. If the join fails,
+Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. On the new container, `tailscale up` reads the key from its standard input. If the join fails,
 provision stops with Tailscale's reason.
 
 The new container accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before Terraform runs, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)). The keys are set when the container is created; a key added later reaches the live exit node only by adding it to `/root/.ssh/authorized_keys` in place.
