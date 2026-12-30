@@ -450,8 +450,7 @@ class ReadJobs(OnNodes):
             self.assertIn(said, nvme)
         for said in ("serial: 2105E4F00001", "Percent_Lifetime_Remain: value 92, raw 8", "guest disks on it: none"):
             self.assertIn(said, sata)
-        # HOO-1501's goal, "also read the drive's NVMe error log, safely filtered", and the first mate's limit: "print
-        # counts, status codes and times or hour counts, never addresses or serials". An entry holds no time.
+        # HOO-1501's goal: "also read the drive's NVMe error log, safely filtered".
         log = nvme[nvme.index("NVMe errors counted"):nvme.index("  NVMe wear")].splitlines()
         self.assertEqual([line.strip() for line in log], [
             "NVMe errors counted since new: 134",
@@ -471,8 +470,7 @@ class ReadJobs(OnNodes):
             self.assertNotIn(kept, output)
         self.assertSentOnlyListedReads()
 
-    # The first mate's limit in HOO-1501: "A job that finds no guests on a node that should have some must fail and say so,
-    # not print none".
+    # HOO-1501: this job printed that no guest had a disk on the drive, while the node had guests under its own name.
     def test_drive_fails_when_it_finds_no_guest_of_the_node(self):
         def elsewhere(state):
             state["guests"] = [one for one in state["guests"] if one["node"] == "pve-next"]
@@ -547,8 +545,8 @@ class ReadJobs(OnNodes):
         self.assertEqual(status, 0, output)
         self.assertIn("NVMe error log, which holds no times: 0 entries\n", output)
 
-    # HOO-1501's review: "check the read and size fields, retain safe counts from any partial read, and fail it". For a drive
-    # with 128 places that refused the second half, smartctl 7.4 printed these three counts and ended with status 0.
+    # For a drive with 128 places that refused the second half, smartctl 7.4 printed these three counts and ended with
+    # status 0.
     def test_drive_fails_on_a_part_of_the_error_log_and_shows_its_counts(self):
         status, output = self.job("drive", lambda s: (s.update(smart_status=0), s["errors"]["/dev/nvme0n1"][
             "nvme_error_information_log"].update(size=128, read=64, unread=0)))
@@ -557,8 +555,6 @@ class ReadJobs(OnNodes):
                       "    status type 0x0 code 0x02: entries 12, error numbers 119 to 134", output)
         self.assertIn("FAIL  /dev/nvme0n1: the rest of the NVMe error log was not read", output)
 
-    # The first mate's limit in HOO-1501, "print counts, status codes and times or hour counts, never addresses or serials",
-    # for the count that the health report holds.
     def test_drive_prints_no_text_in_the_place_of_the_error_count(self):
         status, output = self.job("drive", lambda s: s["smart"]["/dev/nvme0n1"][
             "nvme_smart_health_information_log"].update(num_err_log_entries="at 192.0.2.42, 5B2QGXA7"))
@@ -566,7 +562,6 @@ class ReadJobs(OnNodes):
         self.assertIn("FAIL  /dev/nvme0n1: NVMe errors counted since new was not read", output)
         self.assertNotIn("5B2QGXA7", output)
 
-    # HOO-1501's review: "redact address literals ... while preserving the disk mapping and existing drive identification".
     def test_drive_prints_no_network_address_and_keeps_which_disk_it_is(self):
         def over_the_network(state):
             state["guests"].append({"type": "lxc", "vmid": 30500, "name": "ci-cache", "node": TARGET, "status": "running"})
@@ -761,9 +756,9 @@ class OnlyReads(unittest.TestCase):
 
 
 class MoveHop(OnNodes):
-    """HOO-1501's review: "a wrong address or key stops every mode before a write". The play itself, with real Ansible and
-    OpenSSH, as `move-node` runs it on pve-next: its one hop goes to pve-node-2's sshd, and pve-next's own ssh settings
-    accept any key."""
+    """Rule: a wrong address or key stops every mode before a change. The play itself, with real Ansible and OpenSSH, as
+    `move-node` runs it on pve-next: its one hop goes to pve-node-2's sshd, and pve-next's own ssh settings accept any
+    key."""
 
     # The first change each mode makes with the VM as healthy() has it. The stand-ins record a change and then fail, so
     # none comes after it.
@@ -831,8 +826,6 @@ class MoveHop(OnNodes):
         second = HOSTS["pve-node-2"]
         self.assertStopsEveryMode("Host key verification failed", cluster_has=second, given=second, key=public_key("job"))
 
-    # HOO-1501's second review: "If the pool read succeeds but SSH refuses the key on the final snippet read, backup and
-    # restart discard that refusal and continue toward a write".
     def test_a_key_that_is_wrong_from_the_last_read_on_stops_every_mode_before_a_change(self):
         second = HOSTS["pve-node-2"]
         self.AT_SIGN_IN.write_text('case "$SSH_ORIGINAL_COMMAND" in lvs*) echo "%s %s" >%s ;; esac\n' % (
@@ -840,7 +833,6 @@ class MoveHop(OnNodes):
         self.assertStopsEveryMode("Host key verification failed", last_read="lvs", cluster_has=second, given=second,
                                   key=public_key("host-pve-node-2"))
 
-    # The same review: "keeping a missing snippet nonblocking in those modes".
     def test_a_missing_snippet_stops_neither_a_backup_nor_the_restart(self):
         second = HOSTS["pve-node-2"]
         for mode in ("backup", "restart"):

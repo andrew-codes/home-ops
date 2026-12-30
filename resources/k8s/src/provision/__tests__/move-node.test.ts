@@ -481,8 +481,8 @@ needsAnsible(describe)("move-node plan", () => {
     },
   )
 
-  // Intent: HOO-1501's review, "bind the play destination to the configured second node, not merely
-  // any online non-source member".
+  // Every member of the cluster has a host key that the cluster knows, so only the address tells the
+  // second node from another member.
   it.each([
     ["another address than the cluster has for it", "192.0.2.43"],
     ["no address", undefined],

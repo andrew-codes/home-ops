@@ -197,8 +197,8 @@ describe("k8s scripts read configuration values as strings", () => {
     )
   })
 
-  // Intent: HOO-1501's review. Every script that describes the VM reads the target here, and
-  // provision resets kubeadm where the VM runs on it, so the node the VM leaves is no target.
+  // Every script that describes the VM reads the target here, and provision resets kubeadm where
+  // the VM runs on it, so the node the VM leaves is no target.
   it.each(["pve-next", "PVE-Next", "pve-next ", "two nodes"])(
     "neither provision nor move-node takes %j for the second node",
     async (name) => {

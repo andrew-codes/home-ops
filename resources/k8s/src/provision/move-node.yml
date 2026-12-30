@@ -244,8 +244,8 @@
       loop_control:
         label: "{{ item.iface }}"
       register: target_carriers
-      # ssh ends with 255 when it does not reach the node or refuses its key, and says why. Any other failure is a
-      # port without link, for the check below.
+      # 255 is ssh's own: it did not reach the node or refused its key, and says why. The check below judges what the
+      # node itself answers.
       failed_when: target_carriers.rc == 255
       changed_when: false
       when: move_mode in ['plan', 'move', 'offline']
@@ -343,7 +343,8 @@
     - name: Read the snippet on the target node
       ansible.builtin.command: "{{ target_ssh }} sha256sum {{ snippet_path }}"
       register: snippet_target
-      # 255 is ssh's own, as above. Any other failure is a missing snippet, which stops only the modes that check it.
+      # 255 is ssh's own, as above, and stops every mode. A sum that the node could not give stops only the modes that
+      # need the snippet there.
       failed_when: snippet_target.rc == 255
       changed_when: false
 
