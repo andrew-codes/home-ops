@@ -1,10 +1,10 @@
 """Runs inside home-ops-disk-sync-journey.sh's containers.
 
-HOO-1163's goal: "One reviewed job on the phone job list measures how fast pve-node-2's drive completes small synced
-writes". Starts the committed entry by its name, with nothing of the job changed."""
+HOO-1558's goal: "extend the reviewed disk-sync job so that it can target only a separately installed VM storage drive on
+pve", with the agreed limits "alone and under load". Starts the committed entry by its name, with nothing of the job
+changed."""
 from importlib.machinery import SourceFileLoader
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,7 +44,7 @@ class Journey(disk.SentToTheNode):
     def launch(self, drive=None, without=None):
         """The exit status and the receipt of a run through the launcher, without one field of the node's sign-in."""
         state = disk.nodes.healthy()
-        disk.keep_files_in(state, disk.STORAGE)
+        disk.fit(state, self.drive)
         (disk.nodes.FIXTURE / "state.json").write_text(json.dumps(state))
         if drive:
             disk.ENVIRONMENT.write_text("".join("export %s=%s\n" % one for one in drive.items()))
@@ -76,25 +76,28 @@ class Journey(disk.SentToTheNode):
         print(kept.read_text(), flush=True)
         return code, said, kept.read_text()
 
-    def assertMeasuredAndGone(self, kept):
+    def assertMeasuredInItsPlace(self, kept):
         for part in ("alone", "beside the load"):
             self.assertRegex(kept, "(?m)^" + part + PART + "$")
         self.assertRegex(kept, r"(?m)^load: [0-9.]+ of 64 MiB a second$")
         # The stand-in's address and the token are nowhere in what stays on this computer.
         self.assertNotIn(harness.TOKEN, kept)
         self.assertNotRegex(kept, r"(?:\d{1,3}\.){3}\d{1,3}")
-        self.assertEqual((os.listdir(disk.STORAGE), disk.holders(disk.STORAGE)), ([], set()))
+        self.assertEqual(self.drive.holders(), set())
+        # At its real length too, all the program wrote is in the one place.
+        used = sorted(self.drive.used())
+        self.assertTrue(used and disk.GIB <= used[0] and used[-1] < disk.GIB + disk.PLACE, (used[:1], used[-1:]))
         self.assertSentOnly("60", "64", "180", "15")
 
     def test_a_fast_drive(self):
         code, receipt, kept = self.run_entry({"LD_PRELOAD": disk.SLOW_DRIVE, "SYNC_US": 1000})
-        self.assertMeasuredAndGone(kept)
-        self.assertRegex(kept, r"\nPASS  the drive under the VM disks of pve-node-2 [^\n]* in these 120 seconds\n\Z")
+        self.assertMeasuredInItsPlace(kept)
+        self.assertRegex(kept, r"\nPASS  the new WD_BLACK SN850X of pve-node-2 [^\n]* in these 120 seconds\n\Z")
         self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (0, "OK", "yes"))
 
     def test_a_slow_drive(self):
-        code, receipt, kept = self.run_entry({"LD_PRELOAD": disk.SLOW_DRIVE, "SYNC_US": 12000})
-        self.assertMeasuredAndGone(kept)
+        code, receipt, kept = self.run_entry({"LD_PRELOAD": disk.SLOW_DRIVE, "SYNC_US": 6000})
+        self.assertMeasuredInItsPlace(kept)
         self.assertIn("FAIL  do not move k8s-main: alone, 99 of 100 syncs must end in under 10.00 ms", kept)
         self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (1, "JOB", "yes"))
 
@@ -109,7 +112,7 @@ class Journey(disk.SentToTheNode):
 
     def test_a_real_disk(self):
         code, receipt, kept = self.run_entry()
-        self.assertMeasuredAndGone(kept)
+        self.assertMeasuredInItsPlace(kept)
         # This computer's disk can be too slow for etcd, and is then rightly refused.
         passed = "\nPASS  " in kept
         self.assertEqual("\nFAIL  " in kept, not passed)

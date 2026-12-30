@@ -2,12 +2,12 @@
 """What home-ops-disk-sync.py runs on the node: times small synced writes as etcd makes them, first alone, then beside
 a steady load, and prints the times as one line of JSON.
 
-    home-ops-disk-sync-node.py <folder> <major:minor of its block device> <seconds of each part>
+    home-ops-disk-sync-node.py <blank drive> <its major:minor> <seconds of each part>
         <MiB of load a second> <seconds until it is ended> <seconds of silence on stdin until it is ended>
 
-Everything goes to one file that never has a name. The kernel frees it when this process is gone, a killed one too, and
-after a crash of the node when the file system is next mounted. So there is no step that removes it, and only this one
-process, with threads, ever holds it. A write that hangs inside the kernel keeps both until the drive answers."""
+It writes on the drive itself, and only on one that nothing uses, whose first and last bytes read as zeros, and there
+only where it reads as zeros too. So no byte that holds something is ever written over, whichever drive it is given. What
+it wrote stays until the drive gets its storage: a later run takes the next place that reads as zeros."""
 from concurrent.futures import ThreadPoolExecutor
 import errno
 import json
@@ -15,6 +15,7 @@ import mmap
 import os
 import select
 import signal
+import stat
 import sys
 import threading
 import time
@@ -29,9 +30,15 @@ SYNCS_PER_SECOND = 50
 # that is not made by then is later than the 500 ms that already stop the move.
 LATE_SECONDS = 1
 MIB = 1024 * 1024
-# The load goes round and round in this much of the file.
+# The load goes round and round in this much of the drive.
 LOAD_AREA = 64 * MIB
-FREE_NEEDED = 5 * 1024 * MIB
+# A partition table, LVM, RAID, ZFS and a file system each keep their own records within this much of a drive's start or
+# end.
+EDGE = 64 * MIB
+# From one place the test may take to the next.
+STEP = 1024 * MIB
+# ext4's own block size.
+BLOCK_BYTES = 4096
 
 
 class Stopped(Exception):
@@ -68,72 +75,87 @@ def pace(per_second):
         wait_until(began + 1 / per_second)
 
 
-def sync_times(file, offset, start, seconds):
+def reads_as_zeros(file, offset, length):
+    return all(os.pread(file, MIB, at) == bytes(MIB) for at in range(offset, offset + length, MIB))
+
+
+def blank_place(file, size, length):
+    """Where on a blank drive the test may write."""
+    if size < 2 * EDGE or not reads_as_zeros(file, 0, EDGE) or not reads_as_zeros(file, size - EDGE, EDGE):
+        raise Stopped('the drive is not blank')
+    for place in range(STEP, size - EDGE - length + 1, STEP):
+        if reads_as_zeros(file, place, length):
+            return place
+    raise Stopped('the drive has no blank place left')
+
+
+def sync_times(file, log, journal, start, seconds):
     """The microseconds from when each sync was due until it was done.
+
+    Each is two flushes of the drive. etcd's log is new space of a file, so ext4 follows a sync of it with a commit of
+    its journal, which the drive has to flush too. Counted on Linux 6.8, ext4 did so for 56 of 100 syncs of this size, so
+    this asks for a little more than etcd in a VM does.
 
     From when it was due, not from its own start: while the drive stalls, the syncs that etcd would have asked for in
     that time wait too, and each of them counts. A time is never shorter than the fdatasync itself, which is what
     etcd's own metric holds."""
-    record = os.urandom(RECORD_BYTES)
+    record, commit = os.urandom(RECORD_BYTES), os.urandom(BLOCK_BYTES)
     times = []
     for number in range(seconds * SYNCS_PER_SECOND):
         due = start + number / SYNCS_PER_SECOND
         wait_until(due)
         if time.perf_counter() >= start + seconds + LATE_SECONDS:
             break
-        write_whole(file, record, offset + number * RECORD_BYTES)
+        write_whole(file, record, log + number * RECORD_BYTES)
+        os.fdatasync(file)
+        write_whole(file, commit, journal + number * BLOCK_BYTES % MIB)
         os.fdatasync(file)
         times.append(int((time.perf_counter() - due) * 1000000))
     return times
 
 
-def write_load(direct, block, end, turns):
+def write_load(direct, block, area, end, turns):
     """Writes the load, one block a turn, until the time is over, and returns the bytes written."""
     written = 0
     for _ in turns:
         if time.perf_counter() >= end:
             return written
-        write_whole(direct, block, written % LOAD_AREA)
+        write_whole(direct, block, area + written % LOAD_AREA)
         written += MIB
 
 
-def measure(folder, number, seconds, mib_per_second):
-    # Everything below goes through this one opened folder, so a mount that changed since the job looked is noticed.
-    opened = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-    if os.fstat(opened).st_dev != os.makedev(*map(int, number.split(':'))):
-        raise Stopped('the folder is on another file system')
-    space = os.fstatvfs(opened)
-    if space.f_bavail * space.f_frsize < FREE_NEEDED:
-        raise Stopped('under %d GiB is free' % (FREE_NEEDED // MIB // 1024))
-    part = seconds * SYNCS_PER_SECOND * RECORD_BYTES
-    file = os.open('.', os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=opened)
-    # Reserved before the first write, as etcd reserves its log.
-    os.posix_fallocate(file, 0, LOAD_AREA + 2 * part)
+def measure(drive, number, seconds, mib_per_second):
+    # The kernel gives a drive to one holder at a time. It refuses this while a file system, LVM or RAID has the drive or
+    # a partition of it, and refuses those until this process ends.
+    file = os.open(drive, os.O_RDWR | os.O_EXCL)
+    # The name can be another drive's since the job looked.
+    if not stat.S_ISBLK(os.fstat(file).st_mode) or os.fstat(file).st_rdev != os.makedev(*map(int, number.split(':'))):
+        raise Stopped('the drive is another one now')
+    logs = 2 * seconds * SYNCS_PER_SECOND * RECORD_BYTES
+    # Whole MiB, so that the check covers every block the test writes. It also leaves them in the page cache, or each
+    # small write would first read the rest of its block from the drive.
+    journal = blank_place(file, os.lseek(file, 0, os.SEEK_END), MIB + LOAD_AREA + -(-logs // MIB) * MIB)
+    area = journal + MIB
+    log = area + LOAD_AREA
     # Past the page cache, or each fdatasync of the small writes would write the load out too.
     direct = os.open('/proc/self/fd/%d' % file, os.O_WRONLY | os.O_DIRECT)
     # Direct I/O needs memory aligned to the drive's blocks, which a mapping is.
     block = mmap.mmap(-1, MIB)
     block.write(os.urandom(MIB))
-    alone = sync_times(file, LOAD_AREA, time.perf_counter(), seconds)
-    # The first write to a reserved block also changes the file system's own records, which a VM's writes to its disk
-    # do not. So the load's area is written once before the load is timed. Both take their turns from the one pace.
-    turns = pace(mib_per_second)
-    for offset, _ in zip(range(0, LOAD_AREA, MIB), turns):
-        write_whole(direct, block, offset)
-    os.fdatasync(file)
+    alone = sync_times(file, log, journal, time.perf_counter(), seconds)
     with ThreadPoolExecutor(1) as pool:
         start = time.perf_counter()
-        load = pool.submit(write_load, direct, block, start + seconds, turns)
-        loaded = sync_times(file, LOAD_AREA + part, start, seconds)
+        load = pool.submit(write_load, direct, block, area, start + seconds, pace(mib_per_second))
+        loaded = sync_times(file, log + logs // 2, journal, start, seconds)
         return {'alone': alone, 'loaded': loaded, 'load_bytes': load.result()}
 
 
-def main(folder, number, seconds, mib_per_second, limit, silent):
+def main(drive, number, seconds, mib_per_second, limit, silent):
     # The signal's default action ends the process, whatever its threads are doing outside the kernel.
     signal.alarm(int(limit))
     threading.Thread(target=leave_with_the_connection, args=(int(silent),), daemon=True).start()
     try:
-        answer = measure(folder, number, int(seconds), int(mib_per_second))
+        answer = measure(drive, number, int(seconds), int(mib_per_second))
     except Stopped as reason:
         answer = {'stopped': str(reason)}
     except OSError as error:

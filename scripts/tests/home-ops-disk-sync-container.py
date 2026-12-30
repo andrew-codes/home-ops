@@ -1,10 +1,15 @@
 """Runs inside home-ops-disk-sync.test.sh's container.
 
-HOO-1163's goal: a job that "measures how fast pve-node-2's drive completes small synced writes", so that "the result
-that stops the move" is fixed in code, "an unreadable or missing result fails", and its one temporary file goes "on
-every exit". The nodes are the stand-ins of home-ops-pve-read-container.py. The program on the node is the real one,
-on real files; a preloaded library stands for a slow or failing drive and kills the program at a chosen step."""
+HOO-1558's goal: the job "can target only a separately installed VM storage drive on pve, chosen in a way that cannot hit
+the Sabrent or any drive that holds data", with "the limits HOO-1123 agreed, alone and under load". HOO-1163's goal: "an
+unreadable or missing result fails". The nodes are the stand-ins of home-ops-pve-read-container.py. The program on the
+node is the real one, on a loop device of the kernel's; a preloaded library stands for a slow or failing drive and kills
+the program at a chosen step."""
+from contextlib import suppress
+import errno
+import fcntl
 from importlib.machinery import SourceFileLoader
+import itertools
 import json
 import os
 from pathlib import Path
@@ -13,9 +18,12 @@ import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
+import tempfile
 import time
 import unittest
+from unittest import mock
 
 nodes = SourceFileLoader("nodes", str(Path(__file__).with_name("home-ops-pve-read-container.py"))).load_module()
 SCRIPT = "/source/scripts/bin/home-ops-disk-sync.py"
@@ -23,21 +31,18 @@ JOB = SourceFileLoader("disk_sync", SCRIPT).load_module()
 ENVIRONMENT = nodes.FIXTURE / "node-environment"
 SLOW_DRIVE = nodes.FIXTURE / "slow-drive.so"
 KEPT = Path("/root/.local/state/home-ops/disk-sync")
-MIB = 1024 ** 2
-STORAGE = "/var/lib/vz"
-# What the stand-in node's findmnt answers for the file storage.
-DEVICE = Path(nodes.healthy()["findmnt"])
-# Every read the job may send, and all to pve-node-2: which drives there are, and what `local` and `local-lvm` are on.
+MIB, GIB = 1024 ** 2, 1024 ** 3
+# What the stand-in node calls the new drive, and how that drive names its model.
+NEW, MODEL = "/dev/nvme1n1", "WD_BLACK SN850X 2000GB"
+# The files that hold the bytes of the loop devices.
+STORE = Path("/var/lib/drive")
+# Where the program keeps its writes: within this much, from the first GiB on.
+PLACE = 79 * MIB
+# Every read the job may send, and all to pve-node-2: which drives there are, and what the empty one is.
 READS_SENT = [
     ["lsblk", "-J", "--tree", "-o", "PATH,TYPE,MAJ:MIN"],
-    ["pvs", "--nolocking", "--config", "devices/hints=none", "--devicesfile=", "--reportformat", "json", "-o",
-     "pv_name,vg_name"],
-    ["pvesh", "--noproxy", "get", "/storage", "--output-format", "json"],
-    ["findmnt", "-n", "-o", "SOURCE", "--target", STORAGE],
+    ["smartctl", "-j", "-i", "-H", "-A", NEW],
 ]
-OWN_NAME_READ = ["pvesh", "--noproxy", "get", "/cluster/status", "--output-format", "json"]
-# In a file system of its own, so that its used space is this job's alone.
-COUNTED, SMALL = "/var/lib/counted", "/var/lib/small"
 
 # Starts the job with some of its settings changed: a short part, and limits a busy computer cannot reach by itself.
 START = """
@@ -51,9 +56,10 @@ sys.exit(job.main())
 SHORT = {"SECONDS": 1, "LIMIT": 30, "SLOW": 5000000, "STALLED": 10000000, "LEAST_LOAD": 10}
 
 # SYNC_US is how long each fdatasync takes, and SLOW="from:to:us" how long those from one count to another take.
-# KILL_AT="function:count" kills the process as soon as that call of the function has been made. The writes are counted
-# by their size: HOLD="size:count" makes one take 512 ms, CUT="size:count" writes only half of one, and WRITES
-# names a file that gets two microseconds for each write of 1 MiB: when its thread last read the clock, and when it began.
+# KILL_AT="function:count" kills the process as soon as that call of the function has been made. The writes of 1 MiB are
+# counted apart from the smaller ones: HOLD="size:count" makes one take 512 ms, and CUT="size:count" writes only half of
+# one when it has that size. WRITES names a file that gets two microseconds for each write of 1 MiB: when its thread last
+# read the clock, and when it began.
 SLOW_DRIVE_SOURCE = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -116,23 +122,6 @@ ssize_t pwrite64(int file, const void *from, size_t size, off64_t offset) {
   made("pwrite", ++calls);
   return written;
 }
-
-int posix_fallocate64(int file, off64_t offset, off64_t size) {
-  int (*real)(int, off64_t, off64_t) = dlsym(RTLD_NEXT, "posix_fallocate64");
-  int failed = real(file, offset, size);
-  made("fallocate", 1);
-  return failed;
-}
-
-int openat64(int folder, const char *path, int flags, ...) {
-  va_list rest;
-  va_start(rest, flags);
-  int (*real)(int, const char *, int, ...) = dlsym(RTLD_NEXT, "openat64");
-  int file = real(folder, path, flags, va_arg(rest, int));
-  va_end(rest);
-  if ((flags & O_TMPFILE) == O_TMPFILE) made("open", 1);
-  return file;
-}
 """
 
 
@@ -143,34 +132,80 @@ def setUpModule():
     subprocess.run(["gcc", "-shared", "-fPIC", "-o", str(SLOW_DRIVE), str(source), "-ldl"], check=True)
 
 
-def number(folder):
-    """The number of the block device under a folder, as lsblk writes it."""
-    device = os.stat(folder).st_dev
-    return "%d:%d" % (os.major(device), os.minor(device))
+class Drive:
+    """A block device of the kernel's under the name NEW: blank, and 3 GiB as its maker counts them. The kernel frees it
+    when nothing has it open any more."""
+
+    def __init__(self, name=NEW):
+        self.name = name
+        self.bytes = tempfile.TemporaryFile(dir=STORE)
+        self.bytes.truncate(3 * GIB)
+        control = os.open("/dev/loop-control", os.O_RDWR)
+        while True:
+            self.minor = fcntl.ioctl(control, 0x4C82)  # LOOP_CTL_GET_FREE
+            self.make_node(name, os.makedev(7, self.minor))
+            self.opened = os.open(name, os.O_RDWR)
+            # LOOP_CONFIGURE with a struct loop_config: LO_FLAGS_AUTOCLEAR.
+            info = struct.pack("<52xI176x", 4)
+            try:
+                fcntl.ioctl(self.opened, 0x4C0A, struct.pack("<II", self.bytes.fileno(), 512) + info + bytes(64))
+                break
+            except OSError as error:
+                os.close(self.opened)
+                # Another container can have taken it since.
+                if error.errno != errno.EBUSY:
+                    raise
+        os.close(control)
+
+    @staticmethod
+    def make_node(name, number):
+        Path(name).unlink(missing_ok=True)
+        os.mknod(name, 0o600 | stat.S_IFBLK, number)
+
+    def close(self):
+        os.close(self.opened)
+        self.bytes.close()
+        Path(self.name).unlink()
+
+    def number(self):
+        return "7:%d" % self.minor
+
+    def write(self, at, data=b"\1"):
+        os.pwrite(self.opened, data, at)
+
+    def used(self):
+        """Each block of 4 KiB that holds something, by its place."""
+        os.fsync(self.opened)
+        found, end = {}, 0
+        with suppress(OSError):  # No data after this place.
+            while True:
+                start = os.lseek(self.bytes.fileno(), end, os.SEEK_DATA)
+                end = os.lseek(self.bytes.fileno(), start, os.SEEK_HOLE)
+                for at in range(start - start % 4096, end, 4096):
+                    block = os.pread(self.bytes.fileno(), 4096, at)
+                    if any(block):
+                        found[at] = block
+        return found
+
+    def changed(self, before):
+        """The first places that hold something else than before. unittest would take minutes to compare the bytes."""
+        after = self.used()
+        return [at for at in sorted(before.keys() | after.keys()) if before.get(at) != after.get(at)][:3]
+
+    def holders(self):
+        """The processes that have the drive open, but this one."""
+        found = set()
+        for link in Path("/proc").glob("[0-9]*/fd/*"):
+            with suppress(OSError):
+                if os.readlink(link) == self.name:
+                    found.add(int(link.parts[2]))
+        return found - {os.getpid()}
 
 
-def keep_files_in(state, folder):
-    """Makes this folder the node's file storage, and DEVICE the block device under it, as on a real node."""
-    state["storages"][0]["path"] = folder
-    [volume] = state["blockdevices"][1]["children"][0]["children"]
-    volume["maj:min"] = number(folder)
-
-
-def used(folder):
-    space = os.statvfs(folder)
-    return (space.f_blocks - space.f_bfree) * space.f_frsize
-
-
-def holders(folder):
-    """The processes that have a file of the folder open, also one without a name."""
-    found = set()
-    for link in Path("/proc").glob("[0-9]*/fd/*"):
-        try:
-            if os.readlink(link).startswith(folder + "/"):
-                found.add(int(link.parts[2]))
-        except OSError:
-            pass
-    return found
+def fit(state, drive, model=MODEL):
+    """Puts the drive in the stand-in node."""
+    state["blockdevices"].append({"path": drive.name, "type": "disk", "maj:min": drive.number()})
+    state["smart"][drive.name] = {"model_name": model}
 
 
 def wait_for(what, seconds=20):
@@ -183,11 +218,21 @@ def wait_for(what, seconds=20):
 
 
 class SentToTheNode(nodes.OnNodes):
-    def assertSentOnly(self, *settings, reads=READS_SENT):
+    def setUp(self):
+        super().setUp()
+        self.drive = Drive()
+        self.addCleanup(lambda: self.drive.close())
+
+    def fit_another(self):
+        """A drive that no run has written on."""
+        self.drive.close()
+        self.drive = Drive()
+
+    def assertSentOnly(self, *settings):
         """The job's reads and the one program with these settings, to pve-node-2 alone."""
-        program = ["/usr/bin/python3", "-I", "-c", JOB.PROGRAM.read_text(), STORAGE, number(STORAGE), *settings]
+        program = ["/usr/bin/python3", "-I", "-c", JOB.PROGRAM.read_text(), NEW, self.drive.number(), *settings]
         self.assertEqual([(node, shlex.split(line)) for node, line in self.sent()],
-                         [("pve-node-2", words) for words in [*reads, program]])
+                         [("pve-node-2", words) for words in [*READS_SENT, program]])
         self.assertNodesUntouched()
 
 
@@ -195,15 +240,15 @@ class DiskSync(SentToTheNode):
     def setUp(self):
         super().setUp()
         shutil.rmtree(KEPT, ignore_errors=True)
-        ENVIRONMENT.unlink(missing_ok=True)
 
     def start(self, change=None, drive=None, **settings):
         """The job on its way. `drive` is what the slow-drive library is told, and without it the drive is real."""
         state = nodes.healthy()
-        keep_files_in(state, STORAGE)
+        fit(state, self.drive)
         if change:
             change(state)
         (nodes.FIXTURE / "state.json").write_text(json.dumps(state))
+        ENVIRONMENT.unlink(missing_ok=True)
         if drive is not None:
             ENVIRONMENT.write_text("".join("export %s=%s\n" % (name, shlex.quote(str(value)))
                                            for name, value in {"LD_PRELOAD": SLOW_DRIVE, **drive}.items()))
@@ -215,18 +260,21 @@ class DiskSync(SentToTheNode):
 
     def run_job(self, change=None, drive=None, **settings):
         """The exit status of a whole run, and the result it kept."""
+        shutil.rmtree(KEPT, ignore_errors=True)
         status = self.start(change, drive, **settings).wait(timeout=120)
         [kept] = KEPT.iterdir()
         self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
         return status, kept.read_text()
 
-    def in_counted(self, state):
-        keep_files_in(state, COUNTED)
+    def start_writing(self, **settings):
+        """The job on its way, once its program writes."""
+        job = self.start(drive={}, SECONDS=20, LIMIT=60, **settings)
+        self.assertTrue(wait_for(lambda: any(os.pread(self.drive.opened, MIB, GIB))), "the test did not start")
+        self.assertTrue(self.drive.holders())
+        return job
 
-    def assertNothingLeft(self, folder, before):
-        # A process that was just killed gives its file back a moment after it is gone.
-        wait_for(lambda: not holders(folder) and used(folder) == before)
-        self.assertEqual((os.listdir(folder), holders(folder), used(folder)), ([], set(), before))
+    def assertGone(self):
+        self.assertTrue(wait_for(lambda: not self.drive.holders()), "the program still has the drive")
 
     def test_a_fast_drive_passes_and_the_node_gets_only_reads_and_the_one_program(self):
         status, kept = self.run_job()
@@ -235,28 +283,28 @@ class DiskSync(SentToTheNode):
                                r"the longest [0-9.]+ ms$")
         self.assertRegex(kept, r"(?m)^beside the load: 50 of 50 syncs made,")
         self.assertRegex(kept, r"(?m)^load: [0-9.]+ of 64 MiB a second$")
-        self.assertRegex(kept, r"\nPASS  the drive under the VM disks of pve-node-2 [^\n]*\n\Z")
+        self.assertRegex(kept, r"\nPASS  the new WD_BLACK SN850X of pve-node-2 [^\n]*\n\Z")
         self.assertSentOnly("1", "64", "30", "15")
 
     def test_a_slow_drive_stops_the_move(self):
+        # Each sync is two flushes, and the 50 of the first part are the flushes 1 to 100.
         cases = {
-            "always over etcd's limit": (
-                {"SYNC_US": 15000}, {"SLOW": JOB.SLOW}, {"alone, 99 of 100", "beside the load, 99 of 100"}),
-            # The 50 syncs alone and the one after the load's area was filled come first. At 35 ms each, the 50 of the
-            # second part fall behind by 770 ms.
-            "only beside the load": ({"SLOW": "52:101:35000"}, {"SLOW": 400000}, {"beside the load, 99 of 100"}),
+            "always over etcd's limit, with both flushes of a sync": (
+                {"SYNC_US": 7500}, {"SLOW": JOB.SLOW}, {"alone, 99 of 100", "beside the load, 99 of 100"}),
+            # At 35 ms each, the 50 of the second part fall behind by 770 ms.
+            "only beside the load": ({"SLOW": "101:200:17500"}, {"SLOW": 400000}, {"beside the load, 99 of 100"}),
             # Two of a second each take the part and the second it waits for late syncs, so the other 48 are never made.
             "too slow to make every sync": (
-                {"SLOW": "52:101:1000000"}, {"STALLED": JOB.STALLED},
+                {"SLOW": "101:200:500000"}, {"STALLED": JOB.STALLED},
                 {"beside the load, a sync took", "beside the load, not every sync was made"}),
-            "one sync over the warning's threshold": ({"SLOW": "10:10:600000"}, {"STALLED": JOB.STALLED}, {"alone, a sync took"}),
+            "one sync over the warning's threshold": ({"SLOW": "20:20:600000"}, {"STALLED": JOB.STALLED}, {"alone, a sync took"}),
             # One sync of 100 is slow, and the 49 that were due meanwhile waited too.
             "a stall between two samples": (
-                {"SLOW": "10:10:1000000"}, {"SLOW": 500000, "SECONDS": 2}, {"alone, 99 of 100"}),
+                {"SLOW": "20:20:1000000"}, {"SLOW": 500000, "SECONDS": 2}, {"alone, 99 of 100"}),
         }
         for what, (drive, limits, stops) in cases.items():
             with self.subTest(what):
-                shutil.rmtree(KEPT, ignore_errors=True)
+                self.fit_another()
                 status, kept = self.run_job(drive=drive, **limits)
                 self.assertEqual(status, 1, kept)
                 said = re.findall(r"(?m)^FAIL  do not move k8s-main: ((?:alone|beside the load), "
@@ -266,7 +314,7 @@ class DiskSync(SentToTheNode):
 
     # A short hiccup when a part ends is within the limits, so the syncs behind it are late and not missing.
     def test_a_hiccup_as_a_part_ends_drops_no_sync(self):
-        status, kept = self.run_job(drive={"SLOW": "48:48:400000"})
+        status, kept = self.run_job(drive={"SLOW": "96:96:400000"})
         self.assertRegex(kept, r"(?m)^alone: 50 of 50 syncs made, .*, the longest [4-9]\d\d\.\d\d ms$")
         self.assertEqual(status, 0, kept)
 
@@ -274,90 +322,79 @@ class DiskSync(SentToTheNode):
     # It takes 32.8 intervals of 1/64 second here, so even one that is made up for comes right before the next one.
     def test_the_load_never_comes_faster_than_its_pace(self):
         writes = nodes.FIXTURE / "writes"
-        for what, held in (("the first fill of its area", 10), ("the load", 74)):
-            with self.subTest(what):
-                shutil.rmtree(KEPT, ignore_errors=True)
-                writes.unlink(missing_ok=True)
-                status, kept = self.run_job(self.in_counted, {"HOLD": "%d:%d" % (MIB, held), "WRITES": writes}, LEAST_LOAD=90)
-                turns, began = zip(*(map(int, line.split()) for line in writes.read_text().splitlines()))
-                self.assertGreater(len(began), 64 + 16)
-                # Between all of them, so between the last of the fill and the first of the load too.
-                by_clock, by_start = ([later - earlier for earlier, later in zip(times, times[1:])] for times in (turns, began))
-                print("%s held up, %d writes. Least time between two: %d us by the program's clock, %d us by their starts. "
-                      "From the fill to the load: %d us and %d us." % (
-                          what, len(began), min(by_clock), min(by_start), by_clock[63], by_start[63]), flush=True)
-                # An interval is 15625 microseconds. The load reads the clock twice before it writes, so a millisecond is
-                # left for a computer that pauses in between. The starts are not judged: a write that the computer
-                # starts late, by any time, comes closer to the next one.
-                self.assertGreater(min(by_clock), 14625)
-                # Half of the second part's load was held up and is not made up for.
-                if held == 74:
-                    self.assertEqual(status, 1, kept)
-                    self.assertLessEqual(len(began), 64 + 33)
-                    self.assertIn("FAIL  do not move k8s-main: the drive took less than 90 percent of the load", kept)
+        writes.unlink(missing_ok=True)
+        status, kept = self.run_job(drive={"HOLD": "%d:10" % MIB, "WRITES": writes}, LEAST_LOAD=90)
+        turns, began = zip(*(map(int, line.split()) for line in writes.read_text().splitlines()))
+        by_clock, by_start = ([later - earlier for earlier, later in zip(times, times[1:])] for times in (turns, began))
+        print("%d writes. Least time between two: %d us by the program's clock, %d us by their starts." % (
+            len(began), min(by_clock), min(by_start)), flush=True)
+        # An interval is 15625 microseconds. The load reads the clock twice before it writes, so a millisecond is left for
+        # a computer that pauses in between. The starts are not judged: a write that the computer starts late, by any
+        # time, comes closer to the next one.
+        self.assertGreater(len(began), 16)
+        self.assertGreater(min(by_clock), 14625)
+        # Half of the load was held up and is not made up for.
+        self.assertLessEqual(len(began), 33)
+        self.assertEqual(status, 1, kept)
+        self.assertIn("FAIL  do not move k8s-main: the drive took less than 90 percent of the load", kept)
 
-    # A full disk or a failing drive can take a part of a write and report no error.
+    # A failing drive can take a part of a write and report no error.
     def test_a_write_that_is_cut_short_is_no_result(self):
-        before = used(COUNTED)
-        for what, cut in (("a sync's", "2300:5"), ("the first fill's", "%d:3" % MIB), ("the load's", "%d:70" % MIB)):
+        for what, cut in (("a record's", "2300:5"), ("a commit's", "4096:6"), ("the load's", "%d:10" % MIB)):
             with self.subTest(what):
-                shutil.rmtree(KEPT, ignore_errors=True)
-                status, kept = self.run_job(self.in_counted, {"CUT": cut})
+                self.fit_another()
+                status, kept = self.run_job(drive={"CUT": cut})
                 self.assertEqual(status, 1, kept)
                 self.assertIn("nothing shows that etcd can run on pve-node-2. the test stopped on the node: a write was "
                               "cut short", kept)
-                self.assertNothingLeft(COUNTED, before)
 
-    def test_a_run_leaves_no_file_and_never_shows_one(self):
-        before, seen, most = used(COUNTED), set(), 0
-        job = self.start(self.in_counted, {})
-        while job.poll() is None:
-            seen.update(os.listdir(COUNTED))
-            most = max(most, used(COUNTED) - before)
-        self.assertEqual((job.returncode, seen), (0, set()))
-        # It did write its file: the load's 64 MiB and two parts of 50 syncs.
-        self.assertTrue(64 * MIB < most < 65 * MIB, most)
-        self.assertNothingLeft(COUNTED, before)
+    # What a run wrote stays, so a second run has to find another place, also after one that was killed.
+    def test_each_run_keeps_to_a_place_of_its_own(self):
+        before = {}
+        for number, kill in enumerate((None, "pwrite:1", "fdatasync:150", None), 1):
+            with self.subTest(number=number, kill=kill):
+                # Four runs need more places than the drive's 3 GiB have.
+                if number == 3:
+                    self.fit_another()
+                    before = {}
+                status, kept = self.run_job(drive={"KILL_AT": kill} if kill else None)
+                self.assertEqual(status, 1 if kill else 0, kept)
+                if kill:
+                    self.assertIn("nothing shows that etcd can run on pve-node-2. the test gave no readable answer", kept)
+                self.assertGone()
+                after = self.drive.used()
+                self.assertEqual([at for at in before if after.get(at) != before[at]][:3], [])
+                place = (2 - number % 2) * GIB
+                new = sorted(after.keys() - before.keys())
+                self.assertTrue(new and place <= new[0] and new[-1] < place + PLACE, (new[:1], new[-1:]))
+                before = after
 
-    def test_a_program_killed_at_each_of_seven_steps_leaves_no_file_and_the_job_fails(self):
-        before = used(COUNTED)
-        for step in ("open:1", "fallocate:1", "pwrite:1", "fdatasync:25", "pwrite:80", "fdatasync:51", "fdatasync:75"):
-            with self.subTest(step):
-                shutil.rmtree(KEPT, ignore_errors=True)
-                status, kept = self.run_job(self.in_counted, {"KILL_AT": step})
-                self.assertEqual(status, 1, kept)
-                self.assertIn("nothing shows that etcd can run on pve-node-2. the test gave no readable answer", kept)
-                self.assertNothingLeft(COUNTED, before)
-
-    def test_a_killed_job_or_a_cut_connection_ends_the_program_and_leaves_no_file(self):
-        before = used(COUNTED)
+    def test_a_killed_job_or_a_cut_connection_ends_the_program(self):
         for what in ("python3", "ssh"):
             with self.subTest(what):
-                job = self.start(self.in_counted, {}, SECONDS=20, LIMIT=60)
-                self.assertTrue(wait_for(lambda: used(COUNTED) - before > 64 * MIB), "the test did not start")
+                self.fit_another()
+                job = self.start_writing()
                 ended = time.monotonic()
                 if what == "python3":
                     job.kill()
                 else:
                     subprocess.run(["pkill", "-KILL", "-P", str(job.pid), "-x", "ssh"], check=True)
                 self.assertNotEqual(job.wait(timeout=20), 0)
-                self.assertNothingLeft(COUNTED, before)
+                self.assertGone()
                 # Well before the parts are over.
                 self.assertLess(time.monotonic() - ended, 10)
 
     # A network that drops everything closes nothing, so the node's sshd still takes the job to be there.
-    def test_a_job_that_falls_silent_ends_the_program_and_leaves_no_file(self):
-        before = used(COUNTED)
-        job = self.start(self.in_counted, {}, SECONDS=20, LIMIT=60, SILENT=3)
-        self.assertTrue(wait_for(lambda: used(COUNTED) - before > 64 * MIB), "the test did not start")
+    def test_a_job_that_falls_silent_ends_the_program(self):
+        job = self.start_writing(SILENT=3)
         ssh = int(subprocess.run(["pgrep", "-P", str(job.pid), "-x", "ssh"], check=True, capture_output=True).stdout)
         # Heard every second, the program outlives the time of silence that ends it.
         time.sleep(5)
-        self.assertTrue(holders(COUNTED))
+        self.assertTrue(self.drive.holders())
         silent = time.monotonic()
         os.kill(ssh, signal.SIGSTOP)
         try:
-            self.assertNothingLeft(COUNTED, before)
+            self.assertGone()
             self.assertLess(time.monotonic() - silent, 10)
             self.assertIsNone(job.poll())
         finally:
@@ -365,75 +402,82 @@ class DiskSync(SentToTheNode):
         self.assertEqual(job.wait(timeout=20), 1)
 
     def test_a_drive_that_never_answers_ends_the_test_at_its_limit(self):
-        before, started = used(COUNTED), time.monotonic()
-        status, kept = self.run_job(self.in_counted, {"SLOW": "5:5:900000000"}, LIMIT=3)
+        started = time.monotonic()
+        status, kept = self.run_job(drive={"SLOW": "5:5:900000000"}, LIMIT=3)
         self.assertEqual(status, 1, kept)
         self.assertLess(time.monotonic() - started, 15)
-        self.assertNothingLeft(COUNTED, before)
+        self.assertGone()
 
-    def test_too_little_free_space_or_another_drive_stops_the_job_before_it_writes(self):
-        def on_sda(state):
-            state["blockdevices"][0]["children"] = [{"path": "/dev/sda1", "type": "part", "maj:min": "8:1"}]
-            state["findmnt"] = "/dev/sda1"
+    # "chosen in a way that cannot hit the Sabrent or any drive that holds data"
+    def test_a_drive_that_is_not_the_new_one_is_not_opened(self):
+        def of(**facts):
+            return lambda state: state["blockdevices"][-1].update(facts)
 
-        def over_two_drives(state):
-            state["pvs"].append({"pv_name": "/dev/sda", "vg_name": "pve"})
+        def model(name):
+            return lambda state: state["smart"][NEW].update(model_name=name)
 
-        # As lsblk shows one volume that is spread over two drives: once under each.
-        def files_over_two_drives(state):
-            volumes = state["blockdevices"][1]["children"][0]["children"]
-            state["blockdevices"][0]["children"] = [
-                {"path": "/dev/sda1", "type": "part", "maj:min": "8:1", "children": volumes}]
+        def two(state):
+            state["blockdevices"].append({"path": "/dev/nvme2n1", "type": "disk", "maj:min": "259:9"})
+            state["smart"]["/dev/nvme2n1"] = {"model_name": MODEL}
 
-        # Since lsblk was read, another file system came in the folder's place, and its device took over the name.
-        def replaced_since(state):
-            keep_files_in(state, COUNTED)
-            state["storages"][0]["path"] = SMALL
-            DEVICE.parent.mkdir(exist_ok=True)
-            os.mknod(DEVICE, 0o600 | stat.S_IFBLK, os.stat(SMALL).st_dev)
-            self.addCleanup(DEVICE.unlink)
-
-        another = "local and local-lvm are not on one and the same drive of pve-node-2"
+        none = "no empty WD_BLACK SN850X drives were found in pve-node-2, and there has to be one"
         cases = {
-            "the files are on another drive": (on_sda, another),
-            "the files are over two drives": (files_over_two_drives, another),
-            "the VM disks are over two drives": (over_two_drives, another),
-            "both are over the same two drives": (lambda s: (over_two_drives(s), files_over_two_drives(s)), another),
-            "the VM storage is off": (lambda s: s["storages"][1].update(disable=1), another),
-            "the VM storage is gone": (lambda s: s["storages"].pop(1), another),
-            "the VM storage is of another node": (lambda s: s["storages"][1].update(nodes="pve-next"), another),
-            "the file storage is gone": (lambda s: s["storages"].pop(0), another),
-            "the folder is not on the device that was looked up": (
-                replaced_since, "the test stopped on the node: the folder is on another file system"),
-            "too little space": (lambda s: keep_files_in(s, SMALL), "the test stopped on the node: under 5 GiB is free"),
+            "it is not fitted": (lambda state: state["blockdevices"].pop(), none),
+            "it has a partition": (of(children=[{"path": NEW + "p1", "type": "part", "maj:min": "259:7"}]), none),
+            "it has a volume": (of(children=[{"path": "/dev/mapper/new-data", "type": "lvm", "maj:min": "252:9"}]), none),
+            "it is the Sabrent": (model("Sabrent Rocket 4.0 Plus"), none),
+            "it is another model of the maker": (model("WD_BLACK SN850 2TB"), none),
+            "its model was not read": (lambda state: state["smart"].pop(NEW), none),
+            "two can be it": (two, none.replace("no", "2", 1)),
         }
         for what, (change, said) in cases.items():
             with self.subTest(what):
-                shutil.rmtree(KEPT, ignore_errors=True)
                 (nodes.FIXTURE / "sshd-commands.log").write_text("")
-                before = used(SMALL)
-                # Any file the program opened would be this process's last act.
-                status, kept = self.run_job(change, {"KILL_AT": "open:1"})
+                status, kept = self.run_job(change)
+                self.assertEqual(status, 1, kept)
+                self.assertIn("nothing shows that etcd can run on pve-node-2. " + said, kept)
+                self.assertEqual([line for _, line in self.sent() if "python3" in line], [])
+
+    def test_a_drive_in_use_or_with_something_on_it_is_not_written(self):
+        last = 3 * GIB - 1
+        stopped = "the test stopped on the node: "
+        blank, no_place = stopped + "the drive is not blank", stopped + "the drive has no blank place left"
+        for what, places, said in (("its first byte", [0], blank), ("the end of its start", [64 * MIB - 1], blank),
+                                   ("the start of its end", [last - 64 * MIB + 1], blank), ("its last byte", [last], blank),
+                                   ("each place", [GIB, 2 * GIB + 66 * MIB - 1], no_place)):
+            with self.subTest("something at " + what):
+                self.fit_another()
+                for place in places:
+                    self.drive.write(place)
+                before = self.drive.used()
+                self.assertEqual(len(before), len(places))
+                status, kept = self.run_job()
                 self.assertEqual(status, 1, kept)
                 self.assertIn(said, kept)
-                self.assertEqual(used(SMALL), before)
-                self.assertEqual(any("python3" in line for _, line in self.sent()), "stopped on the node" in said)
+                self.assertEqual(self.drive.changed(before), [])
 
-    # "It touches no VM, no pve-next": nor a storage it does not need, so one that is broken does not stop the job.
-    def test_another_storage_is_not_asked_for(self):
-        def broken(state):
-            state["storages"].append({"storage": "scratch", "type": "dir", "path": "/mnt/scratch"})
-            state["gone"] = ["/mnt/scratch"]
-
-        status, kept = self.run_job(broken)
-        self.assertEqual(status, 0, kept)
-        self.assertSentOnly("1", "64", "30", "15")
-
-    # A storage is limited to a node by its name in Proxmox, which the job then asks the node for, and no other node.
-    def test_a_storage_limited_to_the_node_is_found(self):
-        status, kept = self.run_job(lambda s: s["storages"][1].update(nodes="pve-next," + nodes.TARGET))
-        self.assertEqual(status, 0, kept)
-        self.assertSentOnly("1", "64", "30", "15", reads=[*READS_SENT[:3], OWN_NAME_READ, *READS_SENT[3:]])
+        self.fit_another()
+        with self.subTest("another program has it"):
+            held = os.open(NEW, os.O_RDWR | os.O_EXCL)
+            status, kept = self.run_job()
+            os.close(held)
+            self.assertIn(stopped + "EBUSY", kept)
+            self.assertEqual((status, self.drive.changed({})), (1, []))
+        with self.subTest("another drive has its name since"):
+            status, kept = self.run_job(lambda state: state["blockdevices"][-1].update({"maj:min": "7:4095"}))
+            self.assertIn(stopped + "the drive is another one now", kept)
+            self.assertEqual((status, self.drive.changed({})), (1, []))
+        with self.subTest("a file system on it is mounted"):
+            subprocess.run(["mkfs.ext4", "-q", NEW], check=True)
+            with tempfile.TemporaryDirectory() as folder:
+                subprocess.run(["mount", "-o", "ro", NEW, folder], check=True)
+                before = self.drive.used()
+                status, kept = self.run_job()
+                changed = self.drive.changed(before)
+                subprocess.run(["umount", folder], check=True)
+            self.assertIn(stopped + "EBUSY", kept)
+            self.assertEqual((status, changed), (1, []))
+            self.assertTrue(before)
 
     def test_a_result_that_cannot_be_kept_stops_the_job_before_it_reaches_the_node(self):
         KEPT.parent.mkdir(parents=True, exist_ok=True)
@@ -524,6 +568,51 @@ class Verdict(unittest.TestCase):
     def test_the_entrys_limit_leaves_the_test_its_time(self):
         entry = json.loads(Path("/source/scripts/bin/home-ops-jobs.json").read_text())["pve-node-2:disk-sync"]
         self.assertGreater(entry["timeoutSeconds"], JOB.LIMIT + 60)
+
+
+class OnlyTheNewDrive(unittest.TestCase):
+    """Rule: the job writes only on the one empty WD_BLACK SN850X of the node, and there only where the drive reads as
+    zeros, between a start and an end that read as zeros too."""
+
+    def test_every_node_with_up_to_three_drives(self):
+        kinds = list(itertools.product(("nvme", "sd"), ([], [{"path": "/dev/part", "type": "part", "maj:min": "259:99"}]),
+                                       (MODEL, "Sabrent Rocket 4.0 Plus", None)))
+        counted = 0
+        for fitted in itertools.chain.from_iterable(itertools.product(kinds, repeat=count) for count in range(4)):
+            tree, models, right = [], {}, []
+            for number, (bus, on_it, model) in enumerate(fitted):
+                path = "/dev/nvme%dn1" % number if bus == "nvme" else "/dev/sd" + "abc"[number]
+                tree.append({"path": path, "type": "disk", "maj:min": "259:%d" % number, "children": on_it})
+                models[path] = {} if model is None else {"model_name": model}
+                if (bus, on_it, model) == ("nvme", [], MODEL):
+                    right.append((path, "259:%d" % number))
+            with mock.patch.multiple(JOB.READ, answer=lambda *_: json.dumps({"blockdevices": tree}),
+                                     smartctl=lambda *words: models[words[-1]]):
+                try:
+                    chosen = [JOB.new_drive()]
+                except JOB.Unproven:
+                    chosen = []
+            counted += 1
+            if chosen != (right if len(right) == 1 else []):
+                self.fail("%s was chosen from %s" % (chosen, fitted))
+        self.assertEqual(counted, 1 + 12 + 12 ** 2 + 12 ** 3)
+
+    # The real function on real files, with a block for a MiB: a start and an end of 2, a place of 3 at each fourth one.
+    def test_every_way_to_use_a_drive_of_up_to_fourteen_blocks(self):
+        with mock.patch.multiple(JOB.ON_NODE, MIB=1, EDGE=2, STEP=4), tempfile.TemporaryFile() as drive:
+            for size in range(15):
+                for used in range(2 ** size):
+                    taken = {at for at in range(size) if used >> at & 1}
+                    os.pwrite(drive.fileno(), bytes(at in taken for at in range(size)), 0)
+                    drive.truncate(size)
+                    free = [at for at in (4, 8) if at + 3 <= size - 2 and not taken & {at, at + 1, at + 2}]
+                    right = free[0] if free and not taken & {0, 1, size - 2, size - 1} else None
+                    try:
+                        found = JOB.ON_NODE.blank_place(drive.fileno(), size, 3)
+                    except JOB.ON_NODE.Stopped:
+                        found = None
+                    if found != right:
+                        self.fail("%s of %d with %s used" % (found, size, sorted(taken)))
 
 
 if __name__ == "__main__":
