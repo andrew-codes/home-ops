@@ -6,7 +6,7 @@ the middleware's shape. The start-up commands are kept in a file, and every
 change to them is logged. A file /tmp/refuse-writes or /tmp/refuse-reads makes
 the start-up command calls of that kind fail, as a middleware that refuses does.
 What /tmp/garbled-reads holds is printed in place of the start-up commands, with
-success.
+success, or with failure beside /tmp/refuse-reads.
 """
 
 import json
@@ -43,13 +43,13 @@ entries = json.loads(STATE.read_text()) if STATE.exists() else []
 storage = {"ip": "192.168.20.1", "port": 3260}
 
 kind = "reads" if method.endswith(".query") else "writes"
-if method.startswith("initshutdownscript.") and pathlib.Path(f"/tmp/refuse-{kind}").exists():
-    sys.exit(f"[EFAULT] {method} refused")
-
+refused = pathlib.Path(f"/tmp/refuse-{kind}").exists()
 garbled = pathlib.Path("/tmp/garbled-reads")
 if method == "initshutdownscript.query" and garbled.exists():
     print(garbled.read_text())
-    sys.exit()
+    sys.exit(f"[EFAULT] {method} refused" if refused else 0)
+if method.startswith("initshutdownscript.") and refused:
+    sys.exit(f"[EFAULT] {method} refused")
 
 if method == "system.version":
     print("TrueNAS-27.0.0")

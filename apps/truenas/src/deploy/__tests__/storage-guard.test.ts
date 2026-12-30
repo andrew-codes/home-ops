@@ -37,14 +37,16 @@ const must = (command: string): string => {
 }
 
 // The playbooks run on the NAS itself, which here is the nas namespace.
-const playbook = (file: string, options = "") =>
+// The variables the other tasks of the NAS need from the deploy wrapper.
+const wrapperVars = `-e observability_host=192.0.2.2 -e truenas_iscsi_portal_ip=${main}`
+const playbook = (file: string, options = "", vars = wrapperVars) =>
   run(
     `ip netns exec nas env PATH=${lab}:$PATH ANSIBLE_HOME=/tmp/ansible ANSIBLE_NOCOLOR=1 ` +
       `ansible-playbook -i localhost, /truenas/src/deploy/${file} ${options} ` +
-      `-e ansible_connection=local -e ansible_python_interpreter=/usr/bin/python3 ` +
-      `-e observability_host=192.0.2.2 -e truenas_iscsi_portal_ip=${main}`,
+      `-e ansible_connection=local -e ansible_python_interpreter=/usr/bin/python3 ${vars}`,
   )
-const deploy = () => playbook("index.yml", "--tags storage-guard")
+// A run of the guard alone gets none of them (scripts/deploy.ts).
+const deploy = () => playbook("index.yml", "--tags storage-guard", "")
 
 const writes = (): string[] =>
   run("cat /tmp/writes.log; rm -f /tmp/writes.log")
@@ -134,15 +136,17 @@ const entryComment =
 const entry = {
   type: "COMMAND",
   command:
-    "midclt call initshutdownscript.query | python3 -c " +
+    "entries=$(midclt call initshutdownscript.query) || exit 1; " +
+    "printf '%s\\n' \"$entries\" | python3 -c " +
     "'import json, sys; a = json.load(sys.stdin); assert isinstance(a, list); " +
-    'f = [e for e in a if (e.get("comment") or "").startswith("storage-guard") or "inet storage_guard" in (e.get("command") or "")]; ' +
-    'print(json.dumps(f)); sys.exit(3 if [e.get("comment") for e in f] not in ([], [sys.argv[1]]) else 0)\' ' +
+    'assert all(type(e["id"]) is int and isinstance(e["comment"], str) and isinstance(e["command"], (str, type(None))) for e in a); ' +
+    'f = [e for e in a if e["comment"].startswith("storage-guard") or "inet storage_guard" in (e["command"] or "")]; ' +
+    'print(json.dumps(f)); sys.exit(3 if [e["comment"] for e in f] not in ([], [sys.argv[1]]) else 0)\' ' +
     `'${entryComment}' >/dev/null || exit 1; ` +
     "tables=$(/usr/sbin/nft list tables) || exit 1; old=; " +
     "if echo \"$tables\" | grep -qx 'table inet storage_guard'; " +
     "then own=$(/usr/sbin/nft -a list table inet storage_guard) || exit 1; " +
-    `echo "$own" | sed -n 2p | grep -qF '${tableComment}' || exit 1; ` +
+    `echo "$own" | sed -n '2s/^[[:space:]]*//p' | grep -qxF '${tableComment}' || exit 1; ` +
     'old="delete table inet handle $(echo "$own" | sed -n \'1s/.*# handle //p\'); "; fi; ' +
     `ip -o addr show dev enp3s0f0np0 to ${storage}/32 | grep -q . || exit 1; ` +
     `/usr/sbin/nft "$old"'create table inet storage_guard { ${tableComment}; ` +
@@ -566,7 +570,14 @@ needsAnsible(describe, "docker")("storage guard", () => {
     120_000,
   )
 
-  it.each(["not json", "{}"])(
+  // A row that lacks what it is judged or changed by must not read as no
+  // command, or as ours.
+  it.each([
+    "not json",
+    "{}",
+    "[{}]",
+    JSON.stringify([{ comment: entryComment, command: "true" }]),
+  ])(
     "reads a start-up command reply of %s as unreadable",
     (reply) => {
       const command = entries().find((e) => e.comment === entryComment)!
@@ -587,6 +598,16 @@ needsAnsible(describe, "docker")("storage guard", () => {
     },
     120_000,
   )
+
+  it("loads nothing at start-up when the query fails, whatever it printed", () => {
+    must("echo '[]' >/tmp/garbled-reads; touch /tmp/refuse-reads")
+
+    const booted = boot(entry.command)
+    must("mv /tmp/garbled-reads /tmp/garbled-done; rm /tmp/refuse-reads")
+
+    expect(booted.status).not.toBe(0)
+    expect(guardTable().status).not.toBe(0)
+  }, 120_000)
 
   // The command reads whose the table is and writes afterwards. A table that
   // takes the name in between was never read, so it must survive.

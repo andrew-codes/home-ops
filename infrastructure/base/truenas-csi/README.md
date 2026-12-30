@@ -441,7 +441,7 @@ arping -b -c 3 -w 5 -I eth0 <nas-storage-address>
 arping -b -c 3 -w 5 -I eth0 <node-storage-address>
 ```
 
-Neither address may answer with the NAS's second-port hardware address, or with the cluster VM's storage NIC address (`storage_nic_mac` in [`vars/storage-network.yml`](../../../resources/k8s/src/deployment/vars/storage-network.yml)). An answer from the NAS's main port is expected, because Linux answers ARP for each of its addresses on every port. Once it is run, the [storage guard](../../../apps/truenas/README.md#storage-guard) drops what arrives there for the NAS's storage address, except before its start-up command has run after a reboot. The spare port on pve-next has no address, so it never answers and is not part of this check.
+Neither address may answer with the NAS's second-port hardware address, or with the cluster VM's storage NIC address (`storage_nic_mac` in [`vars/storage-network.yml`](../../../resources/k8s/src/deployment/vars/storage-network.yml)). An answer from the NAS's main port is expected, because Linux answers ARP for each of its addresses on every port. Once it is run, the [storage guard](../../../apps/truenas/README.md#storage-guard) drops what arrives there for the NAS's storage address while its rules are loaded. `storage-verify` shows whether they are. They are not loaded after a reboot until the start-up command has run, or after a reload of the whole nftables ruleset. The spare port on pve-next has no address, so it never answers and is not part of this check.
 
 Use the storage addresses from this section and the Kubernetes storage network section (the NAS at `.1` and the cluster VM at `.2` of the storage subnet), never the main-network ones.
 

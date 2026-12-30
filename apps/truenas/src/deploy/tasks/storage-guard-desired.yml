@@ -10,11 +10,14 @@
     # Reads initshutdownscript.query and prints the commands that concern the
     # guard: the ones with its name or that act on its table. Exits 0 when there
     # is none or only ours, 3 when another one is among them, and 1 when the
-    # reply cannot be read. The play and the start-up command both judge by it.
+    # reply cannot be read, which includes a command without the id, comment and
+    # command it is judged and changed by. The play and the start-up command both
+    # judge by it.
     truenas_storage_guard_filter: >-
       import json, sys; a = json.load(sys.stdin); assert isinstance(a, list);
-      f = [e for e in a if (e.get("comment") or "").startswith("storage-guard") or "inet storage_guard" in (e.get("command") or "")];
-      print(json.dumps(f)); sys.exit(3 if [e.get("comment") for e in f] not in ([], [sys.argv[1]]) else 0)
+      assert all(type(e["id"]) is int and isinstance(e["comment"], str) and isinstance(e["command"], (str, type(None))) for e in a);
+      f = [e for e in a if e["comment"].startswith("storage-guard") or "inet storage_guard" in (e["command"] or "")];
+      print(json.dumps(f)); sys.exit(3 if [e["comment"] for e in f] not in ([], [sys.argv[1]]) else 0)
 
 - name: Find the addresses of the storage side
   ansible.builtin.set_fact:
@@ -64,13 +67,13 @@
     truenas_storage_guard_entry:
       type: COMMAND
       command: >-
-        midclt call initshutdownscript.query
-        | python3 -c {{ truenas_storage_guard_filter | quote }} {{ truenas_storage_guard_entry_comment | quote }}
+        entries=$(midclt call initshutdownscript.query) || exit 1;
+        printf '%s\n' "$entries" | python3 -c {{ truenas_storage_guard_filter | quote }} {{ truenas_storage_guard_entry_comment | quote }}
         >/dev/null || exit 1;
         tables=$(/usr/sbin/nft list tables) || exit 1; old=;
         if echo "$tables" | grep -qx 'table inet storage_guard';
         then own=$(/usr/sbin/nft -a list table inet storage_guard) || exit 1;
-        echo "$own" | sed -n 2p | grep -qF '{{ truenas_storage_guard_table_comment }}' || exit 1;
+        echo "$own" | sed -n '2s/^[[:space:]]*//p' | grep -qxF '{{ truenas_storage_guard_table_comment }}' || exit 1;
         old="delete table inet handle $(echo "$own" | sed -n '1s/.*# handle //p'); "; fi;
         ip -o addr show dev {{ truenas_storage_nic }} to {{ truenas_storage_address }}/32 | grep -q . || exit 1;
         /usr/sbin/nft "$old"'create table inet storage_guard { {{ truenas_storage_guard_table_comment }};

@@ -240,6 +240,8 @@ It runs only when the deploy names its tag, so a normal deploy and the `exposure
 ANSIBLE_RUN_TAGS=storage-guard OP_VAULT=<vault-name> yarn nx run truenas:deploy --output-style=stream
 ```
 
+With exactly that tag, the deploy reads only the NAS address and user from 1Password, and does not sign in to Backblaze.
+
 After the first run on the NAS, check in this order, and undo the guard if a check fails:
 
 1. `storage-verify` passes the guard line, which reads back the table and the `POSTINIT` command.

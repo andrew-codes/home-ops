@@ -375,7 +375,9 @@ needsAnsible(describe)("storage network verify", () => {
     )
 
     expect(result.status).not.toBe(0)
-    expect(result.output).toContain("FAIL - every portal listens on exactly")
+    expect(result.output).toContain(
+      "FAIL - every portal is configured with exactly",
+    )
   })
 
   it("says so when the sessions do not report their address", () => {
