@@ -377,9 +377,10 @@ class Watch:
             self.state["reported"] = sorted({*map(tuple, self.state["reported"]), series})
             self._save()
 
-    def latest_title(self, content_id, path, title, version):
+    def latest_title(self, kind, content_id, path, title, version):
         # A listing or search can hold a title since replaced, so a failing one is read again before it closes
-        # anything. Where that read fails the listed title stands, and the error is returned to raise once it is judged.
+        # anything. One that was replaced was still published, so it is alerted like any replaced version. Where the
+        # read fails the listed title stands, and the error is returned to raise once it is judged.
         check = Check(self.rules, self.accepted)
         check.text("title", title)
         if check.findings:
@@ -387,7 +388,10 @@ class Watch:
                 now = self.api.get(content_id, path)
             except Unchecked as error:
                 return title, version, error
-            title, version = str(now.get("title") or ""), int((now.get("version") or {}).get("number") or version)
+            latest = str(now.get("title") or "")
+            if latest != title:
+                self.replaced(content_id, kind, version, check)
+            title, version = latest, int((now.get("version") or {}).get("number") or version)
         return title, version, None
 
     def attached(self, collection, content_id):
@@ -427,7 +431,7 @@ class Watch:
 
         def read_body():
             path = f"/wiki/api/v2/{collection}/{content_id}"
-            title, number, lost = self.latest_title(content_id, path, str(item.get("title") or ""), listed)
+            title, number, lost = self.latest_title(kind, content_id, path, str(item.get("title") or ""), listed)
             titled(title, number)
             if lost:
                 raise lost
@@ -624,21 +628,21 @@ class Watch:
         """A folder is only its title. A whiteboard, database or embed also holds text the API does not give."""
         content_id = digits(item["id"])
         version = int((item.get("version") or {}).get("number") or 1)
-        searched = str(item.get("title") or "")
-        title, latest, lost = self.latest_title(content_id, f"/wiki/api/v2/{kind}s/{content_id}", searched, version)
+        title, version, lost = self.latest_title(kind, content_id, f"/wiki/api/v2/{kind}s/{content_id}",
+                                                 str(item.get("title") or ""), version)
         check = Check(self.rules, self.accepted)
         check.text("title", title)
         if kind in UNREADABLE:
             # One key for each version, so a review covers only what was read. A hash, as the title may be private.
-            seen = json.dumps([content_id, version, item.get("modified"), searched])
+            seen = json.dumps([content_id, version, item.get("modified"), title])
             key = "review@" + hashlib.sha256(seen.encode()).hexdigest()[:16]
             if key not in self.accepted:
                 check.findings.append((f"content the check cannot read (key {key})", kind))
         if check.findings and kind in UNHIDEABLE:
             check.findings.append(("cannot be hidden, so it is still visible", kind))
-            self.judge(content_id, kind, latest, check.kinds())
+            self.judge(content_id, kind, version, check.kinds())
         elif check.findings:
-            self.judge(content_id, kind, latest, check.kinds())
+            self.judge(content_id, kind, version, check.kinds())
             self.close(kind, content_id)
         elif content_id in self.state["hidden"] and kind in UNREADABLE:
             self.shown_by_hand(kind, content_id)

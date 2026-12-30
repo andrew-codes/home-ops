@@ -5,7 +5,7 @@ The CronJob `docs-watch` runs the [docs check](../../../scripts/bin/docs-check.p
 ## What a run does
 
 - Reads the title, body, comments and attachments of every page and blog post that changed since it last passed. An attachment's name or description counts. A change to the patterns, the private word list or the accepted files reads everything again.
-- Then, after every current edit, reads the versions of pages, comments and attachments that were published and replaced between two runs, among those Confluence still lists, from the job's first run on. Such a version is alerted for an hour, and the page is left as it is.
+- Then, after every current edit, reads the versions of pages, comments and attachments that were published and replaced between two runs, among those Confluence still lists, from the job's first run on. Such a version is alerted for an hour, and the page is left as it is. So is a failing title that was replaced before the job could read it again.
 - Fails a page with more than 300 comments, replies included, since one run might never read them all.
 - Checks the titles of folders, whiteboards, databases and embeds. The API gives no text of the last three, so each version of one fails until someone has read it.
 - Sends a `docs_check_failing` series for each failing version to VictoriaMetrics as soon as it is found.

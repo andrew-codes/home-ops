@@ -993,7 +993,26 @@ class Watching(Case):
         self.site.once_after("/wiki/rest/api/search", lambda: self.site.others["2"].update(title="Network"))
         self.run_job()
         self.assertEqual([r for r in self.site.requests if r[0] in ("PUT", "DELETE")], [])
-        self.assertEqual(self.site.failing(), [])
+        # It was still published, so it is alerted, at the revision that held it.
+        self.assertEqual(self.site.failing(), [key("1", 1, "internal address in title"),
+                                               key("2", 1, "internal address in title", "folder")])
+
+    def test_an_accepted_whiteboard_key_does_not_stand_for_a_newer_revision_its_own_read_shows(self):
+        # A review covers the edit people will see, not the one a lagging search still describes.
+        def listed_then_renamed():
+            self.site.add_other("3", "whiteboard", title=f"At {ADDRESS}")
+            self.site.once_after("/wiki/rest/api/search",
+                                 lambda: self.site.others["3"].update(title="Network", version=2))
+
+        self.site.add_other("3", "whiteboard", title=f"At {ADDRESS}")
+        self.run_job()
+        reviewed = self.site.failing()[0].split("(key ")[1].split(")")[0]
+        self.doCleanups()
+        self.setUp()
+        listed_then_renamed()
+        self.site.accepted = [reviewed]
+        self.run_job()
+        self.assertFalse(self.site.can_view("3", FRIEND))
 
     def test_a_listed_title_that_cannot_be_read_again_still_closes(self):
         # Fail closed: an outside reader must not see a title only because reading it again failed.
