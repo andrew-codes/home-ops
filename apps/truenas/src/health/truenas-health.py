@@ -372,16 +372,17 @@ ERROR_MAX_LENGTH = 300
 # strings (API keys, tokens, hashes).
 # Paths are left alone: "/" is not part of the opaque string pattern.
 SECRET_NAME = r"[\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*"
-# Error messages do not reliably percent-encode a password in an address. The job
-# hides everything from the password's start to the last "@" on the line, and
-# withholds the whole line where what it would keep reads as an address end but
+# Error messages do not reliably percent-encode a password in an address, not
+# even a line break. The job hides everything from the password's start to the
+# last "@", and withholds the whole of those lines where what it would keep reads as an address end but
 # a later "@" says it may all be password.
 DOTTED_HOST = r"""(?:\[[0-9a-f:.%]*\]|[\w-]+(?:\.[\w-]+)+)"""
-# An address with a port and no password that is the whole quoted value of a
-# field, as JSON and repr write one: both its quotes show where it ends.
-ADDRESS_IN_FIELD = (
-    r"""[:\[,{]\s*\\*(?P<quote>["'])[a-z][\w+.-]*://""" + DOTTED_HOST
-    + r""":\d{1,5}(?:/[^\s@"']*|\\+)?(?P=quote)(?=\s*[,}\]])"""
+# An address with a port and no password that is a whole string value. Only
+# trusted in text that parses as JSON: prose puts the same punctuation around a
+# quote.
+FIELD_ADDRESS = re.compile(
+    r"""(?i)([:\[,{]\s*)"[a-z][\w+.-]*://(?:\[[0-9a-f:.%]*\]|[\w.-]+)"""
+    r""":\d{1,5}(?:/[^\s@"]*)?"(?=\s*[,}\]])"""
 )
 # What follows the "@" where a password reads as ending: a host, then a port, a
 # path, a colon or a closing mark. A host followed by a bare space may be more of
@@ -398,18 +399,15 @@ NEXT_CREDENTIAL = (
     r"""[\s,;&{]["']?""" + SECRET_NAME + r"""["']?(?:[:=]|\s*[:=]\s*\\*["'])"""
 )
 # An address that reads as ended, with a password or with only a port, followed by
-# another "@".
+# another "@", which the group reaches.
 EITHER_WAY = re.compile(
     r"(?i)(?:://(?!\[)[^\s/:]*:[^\s@]*@" + HOST_AFTER_PASSWORD
     + r"|://" + DOTTED_HOST + r""":\d{1,5}(?:/[^\s@"']*:(?=\s)|(?:/[^\s@"']*)?["']))"""
-    r"(?=(?:(?!" + NEXT_CREDENTIAL + r")[^\n])*@)"
+    r"(?=((?:(?!" + NEXT_CREDENTIAL + r")[\s\S])*@))"
 )
 SECRET_IN_ADDRESS = re.compile(
-    r"(?i)(?P<plain>" + ADDRESS_IN_FIELD + ")"
-    r"|(?P<user>://(?!\[)[^\s/:]*:)"
-    r"(?:(?:(?!" + NEXT_CREDENTIAL + r")[^\n])*@|[^\n]*@)"
+    r"(?i)(://(?!\[)[^\s/:]*:)(?:(?:(?!" + NEXT_CREDENTIAL + r")[\s\S])*@|[\s\S]*@)"
 )
-FIELD_ADDRESS = re.compile("(?i)" + ADDRESS_IN_FIELD)
 REASON_WITHHELD = "reason withheld: it may hold a password"
 # A quoted value ends at its own closing quote, or at the end of a message that
 # was cut off. The first form is JSON carried inside a JSON string.
@@ -461,6 +459,26 @@ def error_summary(text: object) -> str:
     return cause.group(1) if cause else message
 
 
+def blank_field_addresses(message: str) -> str:
+    """The message with each address that FIELD_ADDRESS can trust blanked out,
+    every other character where it was."""
+    decoder, end = json.JSONDecoder(), 0
+    for opener in re.finditer(r"[\[{]", message):
+        start = opener.start()
+        if start < end:
+            continue
+        try:
+            end = decoder.raw_decode(message, start)[1]
+        # RecursionError: brackets nested deeper than the parser goes.
+        except (ValueError, RecursionError):
+            continue
+        blanked = FIELD_ADDRESS.sub(
+            lambda m: m[1] + " " * (len(m[0]) - len(m[1])), message[start:end]
+        )
+        message = message[:start] + blanked + message[end:]
+    return message
+
+
 def redact(message: str) -> str:
     # The value stays quoted, so that SECRET_ASSIGNMENT ends at its quote too.
     message = SECRET_FIELD.sub(lambda m: m.group(1) + ': "<redacted>"', message)
@@ -471,16 +489,16 @@ def redact(message: str) -> str:
     # An address needs an "@" to hold a password, and without this check a long
     # line of addresses is rescanned whole for each one.
     if "@" in message:
-        # Line by line, so that a cause rclone reports on another line stays.
-        for line in re.finditer(r"[^\n]+", message):
-            rest = FIELD_ADDRESS.sub(" ", line[0])
-            # Nothing past the last "@" can have a later one.
-            if EITHER_WAY.search(rest, 0, rest.rfind("@") + 1):
-                found.append((line.start(), line.end(), REASON_WITHHELD))
+        addresses = blank_field_addresses(message)
+        # Nothing past the last "@" can have a later one.
+        for m in EITHER_WAY.finditer(addresses, 0, addresses.rfind("@") + 1):
+            # Whole lines, so that a cause rclone reports on another line stays.
+            start = message.rfind("\n", 0, m.start()) + 1
+            end = message.find("\n", m.end(1))
+            found.append((start, len(message) if end < 0 else end, REASON_WITHHELD))
         found += [
-            (m.end("user"), m.end(), "<redacted>@")
-            for m in SECRET_IN_ADDRESS.finditer(message)
-            if m["user"]
+            (m.end(1), m.end(), "<redacted>@")
+            for m in SECRET_IN_ADDRESS.finditer(addresses)
         ]
     found += [(m.end(1), m.end(), "=<redacted>") for m in SECRET_ASSIGNMENT.finditer(message)]
     found += [(m.end(1), m.end(), " <redacted>") for m in SECRET_HEADER.finditer(message)]

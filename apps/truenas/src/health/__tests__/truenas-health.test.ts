@@ -675,6 +675,15 @@ describe("truenas-health.py", () => {
         // A port and a closing mark that no quoted field opened.
         () =>
           `smb://svc.backup:${below(9000)}${pick(['", ', "', ", '"} ', '"]'])}${password("abc ")}@nas.example/tm`,
+        // The same, in text that only looks like a field.
+        () =>
+          `see: "smb://svc.backup:${below(9000)}", ${password("abc ")}@nas.example/tm`,
+        // A password that runs over lines, with and without an "@" before the
+        // break.
+        () =>
+          `smb://tmuser:${password("abc 019")}\n${password("abc ")}@nas.example/tm`,
+        () =>
+          `\nElapsed time: 1.2s\nretry smb://tmuser:${password("abc")}@nas\n${password("abc ")}@nas.example/tm`,
         // An unclear address in front of a setting, which it must not eat.
         () =>
           `see http://nas: ${key()}${pick([" = ", ": ", "= "])}${JSON.stringify(password(inQuotes))}`,
@@ -729,6 +738,10 @@ describe("truenas-health.py", () => {
       expect(errorOf("Clean")).toBe(
         'refused: {"url":"https://nas.example:8443","user":"admin@nas.example","reason":"denied"}',
       )
+      // A one-word host is as clear as a dotted one when its field is.
+      expect(errorOf("Single")).toBe(
+        'refused: {"url":"https://nas:8443","reason":"denied","user":"admin@nas.example"}',
+      )
     })
 
     // Intent (the captain's choice): where the job cannot tell a password from
@@ -748,6 +761,9 @@ describe("truenas-health.py", () => {
       )
       expect(errorOf("Embedded")).toBe(hidden)
       expect(errorOf("Phrase")).toBe(hidden)
+      expect(errorOf("Broken")).toBe(
+        "retry smb://tmuser:<redacted>@nas.example/tm-mbp-14 denied",
+      )
       expect(errorOf("Dotted")).toBe(
         "mount failed: smb://svc.backup:<redacted>@nas.example/tm-mbp-14 permission denied",
       )
@@ -760,7 +776,14 @@ describe("truenas-health.py", () => {
     // the failure reason, the failed task is shown without the reason.
     it("withholds a reason it cannot tell from a password", () => {
       const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
-      for (const name of ["Later", "Short", "Plain", "Unquoted"])
+      for (const name of [
+        "Later",
+        "Short",
+        "Plain",
+        "Unquoted",
+        "Prose",
+        "Continued",
+      ])
         expect(
           find(samples, "truenas_task_error", task("cloudsync", name))[0].labels
             .error,
