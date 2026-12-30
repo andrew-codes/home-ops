@@ -1,0 +1,6 @@
+table inet storage_guard {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		iifname != "enp3s0f0np0" iifname != "lo" ip daddr 192.168.20.1 counter drop
+	}
+}

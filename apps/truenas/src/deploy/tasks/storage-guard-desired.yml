@@ -1,0 +1,49 @@
+---
+# What the storage guard should be, shared by the task that sets it and by
+# storage-verify. Needs truenas_storage_guard_interfaces, the output of
+# interface.query as a list.
+- name: Find the addresses of the storage side
+  ansible.builtin.set_fact:
+    # What the NIC holds now, not only what is configured for it.
+    truenas_storage_guard_live_addresses: >-
+      {{ truenas_storage_guard_interfaces | selectattr('name', 'equalto', truenas_storage_nic)
+         | map(attribute='state') | map(attribute='aliases') | flatten }}
+
+# A link-local IPv6 address answers only on its own link, so it needs no rule.
+- name: Work out the rules of the storage guard
+  ansible.builtin.set_fact:
+    truenas_storage_guard_holds_address: >-
+      {{ truenas_storage_address in (truenas_storage_guard_live_addresses | map(attribute='address') | list) }}
+    truenas_storage_guard_destinations: >-
+      {{ ['ip daddr ' ~ truenas_storage_address]
+         + (truenas_storage_guard_live_addresses | selectattr('type', 'equalto', 'INET6')
+            | map(attribute='address') | reject('match', '(?i)fe[89ab]') | sort
+            | map('regex_replace', '^', 'ip6 daddr ') | list) }}
+
+- name: Write each rule
+  ansible.builtin.set_fact:
+    truenas_storage_guard_rules: >-
+      {{ truenas_storage_guard_destinations
+         | map('regex_replace', '^(.*)$',
+               'iifname != "' ~ truenas_storage_nic ~ '" iifname != "lo" \1 counter drop')
+         | list }}
+
+# The listing is what `nft -s list table inet storage_guard` prints, line by
+# line, so it is compared with the live table as it is. The command declares the
+# table before it deletes it, so it runs whether or not the table is there, and
+# nft applies the whole of it at once.
+- name: Write the start-up command and the listing it should give
+  ansible.builtin.set_fact:
+    truenas_storage_guard_listing: >-
+      {{ ['table inet storage_guard {', 'chain input {', 'type filter hook input priority filter; policy accept;']
+         + truenas_storage_guard_rules + ['}', '}'] }}
+    truenas_storage_guard_entry:
+      type: COMMAND
+      command: >-
+        /usr/sbin/nft 'table inet storage_guard; delete table inet storage_guard;
+        table inet storage_guard { chain input { type filter hook input priority filter; policy accept;
+        {{ truenas_storage_guard_rules | join('; ') }}; }; }'
+      when: POSTINIT
+      enabled: true
+      timeout: 10
+      comment: "storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)"

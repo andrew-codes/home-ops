@@ -1,0 +1,12 @@
+[
+  {
+    "script": "",
+    "id": 1,
+    "type": "COMMAND",
+    "command": "/usr/sbin/nft 'table inet storage_guard; delete table inet storage_guard; table inet storage_guard { chain input { type filter hook input priority filter; policy accept; iifname != \"enp3s0f0np0\" iifname != \"lo\" ip daddr 192.168.20.1 counter drop; }; }'",
+    "when": "POSTINIT",
+    "enabled": true,
+    "timeout": 10,
+    "comment": "storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)"
+  }
+]

@@ -11,9 +11,25 @@
     - iscsi.portal.query
     - iscsi.target.query
     - iscsi.global.sessions
+    - initshutdownscript.query
   register: truenas_verify_reads
   changed_when: false
   check_mode: false
+
+- name: Read the loaded storage guard table
+  ansible.builtin.command: nft -s list table inet storage_guard
+  register: truenas_verify_guard_table
+  become: true
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Work out what the storage guard should be
+  ansible.builtin.set_fact:
+    truenas_storage_guard_interfaces: "{{ truenas_verify_reads.results[0].stdout | from_json }}"
+
+- name: Build the storage guard rules
+  ansible.builtin.import_tasks: storage-guard-desired.yml
 
 - name: Work out what the iSCSI path should be
   ansible.builtin.import_tasks: iscsi-desired.yml
@@ -26,6 +42,9 @@
       {{ (truenas_verify_reads.results[2].stdout | from_json)
          | selectattr('name', 'match', '^' ~ truenas_iscsi_target_prefix) | list }}
     truenas_verify_sessions: "{{ truenas_verify_reads.results[3].stdout | from_json }}"
+    truenas_verify_guard_entry: >-
+      {{ truenas_verify_reads.results[4].stdout | from_json
+         | selectattr('comment', 'equalto', truenas_storage_guard_entry.comment) | list | first | default({}) }}
 
 - name: Sort the sessions by the address they log in from
   ansible.builtin.set_fact:
@@ -47,6 +66,12 @@
         ok: >-
           {{ truenas_verify_nics | length == 1
              and (truenas_verify_nics[0].aliases | default([]) | map(attribute='address') | list) == [truenas_storage_address] }}
+      - name: "only {{ truenas_storage_nic }} and lo reach {{ truenas_storage_address }} (storage guard loaded and run at start-up)"
+        ok: >-
+          {{ truenas_storage_guard_holds_address | bool
+             and (truenas_verify_guard_table.stdout_lines | map('trim') | list) == truenas_storage_guard_listing
+             and truenas_verify_guard_entry | length > 0
+             and truenas_verify_guard_entry | combine(truenas_storage_guard_entry) == truenas_verify_guard_entry }}
       - name: "{{ truenas_storage_nic }} link is up (needs the cable; link is {{ ((truenas_verify_nics | first | default({})).state | default({})).link_state | default('unknown') }}, {{ ((truenas_verify_nics | first | default({})).state | default({})).active_media_subtype | default('speed unknown') }})"
         ok: "{{ truenas_verify_nics | length == 1 and truenas_verify_nics[0].state.link_state | default('') == 'LINK_STATE_UP' }}"
       - name: "every portal listens on exactly {{ truenas_iscsi_desired_portal_ips | join(', ') }}"
