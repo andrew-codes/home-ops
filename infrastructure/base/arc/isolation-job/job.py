@@ -25,6 +25,16 @@ PROBE = ROOT / 'infrastructure/base/arc/probe.py'
 class Stop(Exception):
     pass
 
+# What a failed run was doing: the only account of it that the run keeps.
+STEP = 'checking the job\'s inputs'
+
+def step(name):
+    global STEP
+    STEP = name
+
+def failure(reason=''):
+    print('Isolation is unproven; failed while %s%s.' % (STEP, ': ' + reason if reason else ''), file=sys.stderr)
+
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, HERE / path)
     module = importlib.util.module_from_spec(spec)
@@ -76,9 +86,12 @@ def read_router(cfg, sources, router_pin):
     payload = {**cfg, 'macbook': sources, 'pin': router_pin}
     raw = invoke(['yarn', 'tsx', str(HERE / 'router-session.ts')], json.dumps(payload).encode(), 120)
     try:
-        return json.loads(raw)
+        value = json.loads(raw)
     except ValueError:
         raise Stop('Router output is invalid') from None
+    if 'unproven' in value:
+        raise Stop(value['unproven'])
+    return value
 
 def reachable(address, port):
     try:
@@ -141,11 +154,14 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or any(directory.iterdir()):
         raise Stop('The private evidence directory is invalid')
     # The addresses the CI network admits, as unifi:ci-verify takes them: the MacBook Pro's, then firstmate's.
+    step('reading the router')
     raw = read_router(cfg, os.environ.get('CI_MACBOOK_IPS', ''), pin(pinfile))
+    step('reading the storage settings')
     raw.update(storage.read(ROOT))
 
     def discovery_timeout(_signal, _frame):
         raise Stop('Target discovery timed out')
+    step('building the target list')
     previous = signal.signal(signal.SIGALRM, discovery_timeout)
     signal.alarm(90)
     try:
@@ -162,11 +178,16 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
     payload = json.dumps(inv, sort_keys=True, separators=(',', ':')).encode()
     print('Inventory counts:', len(inv['home_ranges']), 'home ranges,', len(inv['router_addresses']), 'router addresses,', len(inv['forwards']), 'TCP forwards,', len(inv['targets']), 'targets.', flush=True)
     probe = PROBE.read_bytes()
+    step('running the runner pod check')
     pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe, evidence)
+    step('running the control check before the host check')
     before = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-before', 'inventory': b64(payload)}, agentsock, control_identity, control_hosts)
     print('Host capture limit: driver and pre-socket receive filtering remain unproven.')
+    step('running the CI host check')
     host = ssh('host_agent.py', ci_address(), {'inventory': b64(payload), 'before': b64(before)}, agentsock, host_identity, host_hosts)
+    step('running the control check after the host check')
     after = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-after', 'inventory': b64(payload), 'before': b64(before), 'host': b64(host)}, agentsock, control_identity, control_hosts)
+    step('verifying the observations')
     with tempfile.TemporaryDirectory(prefix='ci-verify-') as temp:
         directory = Path(temp)
         for name, data in [('inventory', payload), ('pod', pod), ('before', before), ('host', host), ('after', after)]:
@@ -200,18 +221,14 @@ def main(argv=None, fields=None):
     try:
         run(config(fields), args.pin_file, args.evidence_dir, args.agent_socket, args.control_identity, args.control_known_hosts, args.host_identity, args.host_known_hosts)
         return 0
-    except runner.Unproven as error:
-        if str(error) == 'Runner pod cleanup is unconfirmed':
-            print('Isolation is unproven; runner pod cleanup is unconfirmed.', file=sys.stderr)
-        else:
-            print('Isolation is unproven; a required step failed.', file=sys.stderr)
+    except (Stop, inventory.Unproven, runner.Unproven) as error:
+        failure(str(error))
         return 1
-    except (Stop, inventory.Unproven, ValueError, OSError) as error:
-        safe = {'Python 3 is missing; the SSH observation is unproven', 'CI host isolation failed: a target answered'}
-        print(str(error) if str(error) in safe else 'Isolation is unproven; a required step failed.', file=sys.stderr)
+    except (ValueError, OSError):
+        failure()
         return 1
     except KeyboardInterrupt:
-        print('Isolation is unproven; the job was interrupted.', file=sys.stderr)
+        failure('the job was interrupted')
         return 1
 if __name__ == '__main__':
     sys.exit(main())

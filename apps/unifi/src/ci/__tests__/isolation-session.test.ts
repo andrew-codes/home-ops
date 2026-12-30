@@ -7,6 +7,7 @@ import type { AddressInfo } from "node:net"
 import {
   readRouter,
   readSession,
+  refusal,
 } from "../../../../../infrastructure/base/arc/isolation-job/router-session"
 import { UnifiSession } from "../../../../../packages/unifi-client/src/session"
 import { NODE, fakeController } from "../test-support/controller"
@@ -41,13 +42,22 @@ test("reads the inventory without changing the controller", async () => {
   ).toBe(true)
   const writes = controller.state.writes.length
   const reads: string[] = []
-  let settings: Array<Record<string, unknown>> = [
-    { key: "upnp", enabled: false },
-    { key: "usg", upnp_enabled: false },
-  ]
+  // The UPnP fields of `usg`, named as the public go-unifi client lists them.
+  // That list has no settings row of its own for UPnP.
+  const usg = {
+    key: "usg",
+    upnp_enabled: false,
+    upnp_nat_pmp_enabled: true,
+    upnp_secure_mode: true,
+  }
+  let settings: Array<Record<string, unknown>> = [usg]
+  let unanswered = ""
   const session = new UnifiSession(async ({ method, path }) => {
     reads.push(path)
     if (method !== "GET") throw new Error("unexpected write")
+    if (unanswered && path.endsWith(unanswered)) {
+      throw new Error("connect ETIMEDOUT 192.0.2.1:443")
+    }
     let body: unknown
     if (path.endsWith("/get/setting")) {
       body = { meta: { rc: "ok" }, data: settings }
@@ -75,11 +85,25 @@ test("reads the inventory without changing the controller", async () => {
   expect(controller.state.writes).toHaveLength(writes)
   expect(reads.filter((item) => item.endsWith("/stat/sysinfo"))).toHaveLength(2)
 
-  for (const missing of ["upnp", "usg"]) {
-    settings = [
-      { key: "upnp", enabled: false },
-      { key: "usg", upnp_enabled: false },
-    ].filter((row) => row.key !== missing)
+  // Bug fix: a failed run could not say which step failed. It names the router
+  // read, never the address in the transport's error.
+  for (const [suffix, step] of [
+    ["/get/setting", "settings"],
+    ["/rest/portforward", "forward list"],
+    ["/stat/health", "health"],
+  ]) {
+    unanswered = suffix
+    const error = await readSession(session, config).catch((error) => error)
+    expect(refusal(error)).toBe(`The router ${step} step did not complete`)
+  }
+  unanswered = ""
+
+  for (const incomplete of [
+    [],
+    [usg, usg],
+    [usg, { key: "upnp" }, { key: "upnp" }],
+  ]) {
+    settings = incomplete
     await expect(readSession(session, config)).rejects.toThrow(
       "Dynamic forwarding settings are incomplete",
     )
@@ -93,21 +117,33 @@ test("reads the inventory without changing the controller", async () => {
     "Dynamic forwarding cannot be ruled out",
   )
 
-  for (const upnp of [false, true, undefined]) {
-    for (const usg of [false, true, undefined]) {
-      settings = [
-        { key: "upnp", upnp_enabled: upnp },
-        { key: "usg", upnp_enabled: usg },
-      ]
-      if (upnp === false && usg === false) {
-        await expect(readSession(session, config)).resolves.toHaveProperty(
-          "dynamic_forwards_excluded",
-          true,
-        )
-      } else {
-        await expect(readSession(session, config)).rejects.toThrow(
-          "Dynamic forwarding cannot be ruled out",
-        )
+  // The listing goes ahead only when `usg` says UPnP is off and no other UPnP
+  // or NAT-PMP flag is on. Every case of the three.
+  for (const reported of [false, true, undefined]) {
+    for (const own of ["no row", false, true, undefined]) {
+      for (const natPmp of ["not reported", false, true]) {
+        settings = [
+          {
+            ...usg,
+            upnp_enabled: reported,
+            ...(natPmp === "not reported" ? {} : { natpmp_enabled: natPmp }),
+          },
+          ...(own === "no row" ? [] : [{ key: "upnp", upnp_enabled: own }]),
+        ]
+        const off =
+          reported === false &&
+          (own === "no row" || own === false) &&
+          natPmp !== true
+        if (off) {
+          await expect(readSession(session, config)).resolves.toHaveProperty(
+            "dynamic_forwards_excluded",
+            true,
+          )
+        } else {
+          await expect(readSession(session, config)).rejects.toThrow(
+            "Dynamic forwarding cannot be ruled out",
+          )
+        }
       }
     }
   }

@@ -18,6 +18,18 @@ interface RouterConfig {
   pin: string
 }
 
+// A refusal with fixed text, so that the job's log can repeat it: any other
+// error may quote an address the router or the transport gave.
+class Unproven extends Error {}
+
+// What the reader was doing, for an error whose own text stays unrepeated.
+let step = "sign-in"
+
+export const refusal = (error: unknown) =>
+  error instanceof Unproven
+    ? error.message
+    : `The router ${step} step did not complete`
+
 export async function readSession(session: UnifiSession, config: RouterConfig) {
   const output: string[] = []
   const sources = parseCiSources({
@@ -31,29 +43,36 @@ export async function readSession(session: UnifiSession, config: RouterConfig) {
     env: {},
     out: (line: string) => output.push(line),
   }
+  step = "plan"
   if (!(await run("plan", deps)) || !output.includes("nothing to change")) {
-    throw new Error("Router plan did not pass")
+    throw new Unproven("Router plan did not pass")
   }
+  step = "verification"
   if (!(await run("verify", deps))) {
-    throw new Error("Router verification did not pass")
+    throw new Unproven("Router verification did not pass")
   }
 
-  const rows = async (suffix: string): Promise<Record<string, unknown>[]> => {
+  const rows = async (
+    name: string,
+    suffix: string,
+  ): Promise<Record<string, unknown>[]> => {
+    step = name
     const response = await session.get<{
       meta?: { rc?: string }
       data?: Record<string, unknown>[]
     }>(`/proxy/network/api/s/default/${suffix}`)
     if (!Array.isArray(response?.data) || response.meta?.rc !== "ok") {
-      throw new Error("Router response is incomplete")
+      throw new Unproven("Router response is incomplete")
     }
     return response.data
   }
-  const settings = await rows("get/setting")
+  const settings = await rows("settings", "get/setting")
+  // UPnP is part of `usg`; a row of its own is read when there is one.
   if (
-    settings.filter((row) => row.key === "upnp").length !== 1 ||
+    settings.filter((row) => row.key === "upnp").length > 1 ||
     settings.filter((row) => row.key === "usg").length !== 1
   ) {
-    throw new Error("Dynamic forwarding settings are incomplete")
+    throw new Unproven("Dynamic forwarding settings are incomplete")
   }
   const dynamicSettings = settings.flatMap((row) => {
     const natPmp = ["natpmp_enabled", "nat_pmp_enabled"]
@@ -72,18 +91,19 @@ export async function readSession(session: UnifiSession, config: RouterConfig) {
     dynamicSettings.length === 0 ||
     dynamicSettings.some((value) => value !== false)
   ) {
-    throw new Error("Dynamic forwarding cannot be ruled out")
+    throw new Unproven("Dynamic forwarding cannot be ruled out")
   }
   return {
     dynamic_forwards_excluded: true,
-    networks: await rows("rest/networkconf"),
-    forwards: await rows("rest/portforward"),
-    clients: await rows("stat/sta"),
-    health: await rows("stat/health"),
+    networks: await rows("network list", "rest/networkconf"),
+    forwards: await rows("forward list", "rest/portforward"),
+    clients: await rows("client list", "stat/sta"),
+    health: await rows("health", "stat/health"),
   }
 }
 
 export async function readRouter(config: RouterConfig, port = 443) {
+  step = "sign-in"
   const transport = createHttpsTransport({
     host: config.host,
     port,
@@ -104,8 +124,8 @@ async function main() {
 if (require.main === module) {
   main()
     .then((result) => process.stdout.write(JSON.stringify(result)))
-    .catch(() => {
-      process.stderr.write("Router reading is unproven.\n")
-      process.exitCode = 1
+    .catch((error) => {
+      // Exit 0: the job reads the fixed reason from stdout and fails the run.
+      process.stdout.write(JSON.stringify({ unproven: refusal(error) }))
     })
 }

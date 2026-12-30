@@ -70,8 +70,13 @@ def build(raw, reachable):
             continue
         purpose, name = (item['purpose'], item['name'])
         if purpose == 'wan':
-            if item.get('enabled') is not True or item.get('networkgroup') != 'WAN' or item.get('ipv6_interface_type') not in {'none', 'disabled'}:
-                raise Unproven('WAN configuration is ambiguous')
+            # A WAN record keeps its group and IPv6 type under `wan_` names; `networkgroup` is a LAN's.
+            if item.get('enabled') is not True:
+                raise Unproven('The WAN record is not marked enabled')
+            if item.get('wan_networkgroup') != 'WAN':
+                raise Unproven('The WAN record is not in the first WAN group')
+            if item.get('wan_type_v6') != 'disabled':
+                raise Unproven('IPv6 is not ruled out on the WAN record')
             wan_count += 1
             continue
         if purpose == 'vlan-only':

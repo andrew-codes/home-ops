@@ -182,6 +182,9 @@ class Checks(unittest.TestCase):
                 # With no op on PATH, a run that starts stops at its first field.
                 p = subprocess.run([sys.executable, '-B', '-c', phone, str(ROOT / 'infrastructure/base/arc/isolation-job'), str(state)], env=dict(self.env, PATH='/nowhere', HOME_OPS_HOST_IDENTITY='x', HOME_OPS_HOST_KNOWN_HOSTS='x'), capture_output=True, timeout=20)
                 self.assertEqual(p.returncode, 1)
+                if not any(case):
+                    [log] = state.glob('*/job.log')
+                    self.assertIn('failed while loading the router fields', log.read_text())
                 self.assertEqual(len(list(state.iterdir())) if state.exists() else 0, len(case) + (not any(case)))
                 self.assertEqual(sum((state / str(number) / 'evidence/pod-cleanup.json').exists() for number in range(len(case))), sum(case))
 
@@ -206,9 +209,20 @@ class Checks(unittest.TestCase):
         for f in (self.path / 'evidence').iterdir():
             self.assertNotRegex(f.read_text(), '(?:\\d{1,3}\\.){3}\\d{1,3}')
 
+    # Bug fix: a failed run's log names the step that failed, never an address or a secret.
     def test_failures_stop_and_leave_no_pod(self):
+        named = {
+            'pin': 'reading the router',
+            'router-unproven': 'reading the router: Dynamic forwarding settings are incomplete',
+            'missing-ci': 'building the target list: Required network anchors are missing or ambiguous',
+            'wan-ipv6': 'building the target list: IPv6 is not ruled out on the WAN record',
+            'pod-wait': 'running the runner pod check: Runner probe pod did not become ready',
+            'control-before': 'running the control check before the host check',
+            'python-missing': 'running the CI host check: Python 3 is missing',
+            'control-after': 'running the control check after the host check',
+        }
         next_step = {
-            'pin': 'ci get', 'udp': 'ci get', 'discovery': 'ci get',
+            'pin': 'ci get', 'router-unproven': 'ci get', 'wan-ipv6': 'ci get', 'udp': 'ci get', 'discovery': 'ci get',
             'missing-storage': 'ci get', 'missing-ci': 'ci get', 'ambiguous-wan': 'ci get', 'ambiguous-forward': 'ci get',
             'template': 'ci create', 'pod-create': 'ci wait', 'lost-ack': 'ci wait',
             'pod-wait': 'ci attach', 'interrupt': 'ci attach', 'terminate': 'ci attach',
@@ -219,6 +233,8 @@ class Checks(unittest.TestCase):
             with self.subTest(mode=mode):
                 p = self.run_case(mode)
                 self.assertNotEqual(p.returncode, 0, p.stdout.decode(errors='replace'))
+                if mode in named:
+                    self.assertIn('failed while ' + named[mode], p.stdout.decode())
                 if mode == 'udp':
                     self.assertIn('UDP', p.stdout.decode())
                 if mode in {'cleanup', 'pod-create', 'lost-ack', 'interrupt-delete'}:
@@ -232,5 +248,37 @@ class Checks(unittest.TestCase):
                 self.assertFalse((self.path / 'evidence/isolation-result.txt').exists())
                 if mode in next_step:
                     self.assertNotIn(next_step[mode], (self.path / 'log').read_text().splitlines())
+    # The target list is built only when the WAN record is enabled, is in
+    # the first WAN group and has IPv6 off. Every combination of the three fields.
+    def test_only_a_ruled_out_wan_builds_a_target_list(self):
+        sys.path.insert(0, str(ROOT / 'infrastructure/base/arc/isolation-job'))
+        self.addCleanup(sys.path.pop, 0)
+        import inventory
+        routed = lambda name, subnet: {'name': name, 'purpose': 'corporate', 'enabled': True, 'ip_subnet': subnet, 'ipv6_interface_type': 'none'}
+        cases = itertools.product((True, False, None), ('WAN', 'WAN2', None), ('disabled', 'dhcpv6', None))
+        for enabled, group, ipv6 in cases:
+            fields = {'enabled': enabled, 'wan_networkgroup': group, 'wan_type_v6': ipv6}
+            wan = {'name': 'WAN', 'purpose': 'wan', **{key: value for key, value in fields.items() if value is not None}}
+            if enabled is False:
+                expected = 'Required network anchors'
+            elif enabled is None:
+                expected = 'not marked enabled'
+            elif group != 'WAN':
+                expected = 'first WAN group'
+            elif ipv6 != 'disabled':
+                expected = 'IPv6 is not ruled out on the WAN'
+            else:
+                expected = None
+            raw = {'dynamic_forwards_excluded': True, 'forwards': [], 'clients': [{'ip': '10.0.0.42'}],
+                   'health': [{'subsystem': 'wan', 'wan_ip': '8.8.8.8'}],
+                   'networks': [routed('Home', '10.0.0.1/8'), {'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}, routed('CI', '192.168.50.1/24'), wan],
+                   'storage_subnet': '172.16.0.0/24', 'storage_nas_address': '172.16.0.2', 'storage_node_address': '172.16.0.3', 'router_storage_range': '172.16.0.0/24'}
+            with self.subTest(**fields):
+                if expected:
+                    with self.assertRaisesRegex(inventory.Unproven, expected):
+                        inventory.build(raw, lambda *_: True)
+                else:
+                    self.assertTrue(inventory.build(raw, lambda *_: True)[0]['targets'])
+
 if __name__ == '__main__':
     unittest.main()
