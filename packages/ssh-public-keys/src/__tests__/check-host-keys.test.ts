@@ -1,7 +1,6 @@
 import {
   hurryTheWait,
   sshdAvailable,
-  whileRunning,
   withSshServers,
 } from "@ha/ssh-public-keys/test-support/ssh-servers"
 import { execFileSync } from "node:child_process"
@@ -16,9 +15,8 @@ beforeEach(() => {
   said = jest.spyOn(process.stderr, "write").mockReturnValue(true)
 })
 afterEach(() => jest.restoreAllMocks())
-/** Waits until the run says that it waits for a silent machine. */
-const waiting = (running: Promise<unknown>) =>
-  whileRunning(running, () => said.mock.calls.length > 0)
+/** Whether the run says that it waits for a silent machine. */
+const waiting = () => said.mock.calls.length > 0
 
 /** What the check of these machines failed with, and how many seconds it took. */
 const failureOf = async (...asked: Parameters<typeof checkHostKeys>) => {
@@ -73,8 +71,13 @@ const failureOf = async (...asked: Parameters<typeof checkHostKeys>) => {
       withSshServers(async (servers) => {
         const node = await servers.serve("pve-next", "192.0.2.1")
         await node.stop()
-        const running = checkHostKeys([node.host])
-        await waiting(running)
+        const running = servers.alongside((signal) =>
+          withHostKeyPin([node.host], async () => {}, {
+            everyAnswer: true,
+            signal,
+          }),
+        )
+        await running.until(waiting)
         await node.start()
         await running
       }),
@@ -171,10 +174,12 @@ const failureOf = async (...asked: Parameters<typeof checkHostKeys>) => {
         await node.stop()
         const stop = new AbortController()
         const use = jest.fn(async () => {})
-        const running = withHostKeyPin([node.host, nas.host], use, {
-          signal: stop.signal,
-        })
-        await waiting(running)
+        const running = servers.alongside((signal) =>
+          withHostKeyPin([node.host, nas.host], use, {
+            signal: AbortSignal.any([stop.signal, signal]),
+          }),
+        )
+        await running.until(waiting)
         stop.abort(new Error("stopped by the test"))
         await expect(running).rejects.toThrow("stopped by the test")
         expect(use).not.toHaveBeenCalled()

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals"
 import {
   hurryTheWait,
-  whileRunning,
   withSshServers,
 } from "@ha/ssh-public-keys/test-support/ssh-servers"
 import type { MachineHost } from "@ha/ssh-public-keys"
@@ -20,6 +19,12 @@ import { runPlaybook } from "../src/index"
 import { needsAnsible } from "../testing/needs-ansible"
 
 type Servers = Parameters<Parameters<typeof withSshServers>[0]>[0]
+
+const runUntil = (
+  signal: AbortSignal,
+  playbook: string,
+  hosts: MachineHost[],
+) => runPlaybook(playbook, hosts, undefined, undefined, undefined, { signal })
 
 /**
  * A play that writes a secret into a file named after the machine, and an account whose ansible.cfg
@@ -57,7 +62,7 @@ control_path = ${shared}/%%C
   process.env.ANSIBLE_HOME = folder("ansible")
   let runs = 0
   /** Runs the play, and says which machines the secret reached and why the run failed, if it did. */
-  const deploy = async (hosts: MachineHost[]) => {
+  const deploy = async (hosts: MachineHost[], signal?: AbortSignal) => {
     const reached = folder(`run-${++runs}`)
     const failure = await runPlaybook(
       playbook,
@@ -65,6 +70,7 @@ control_path = ${shared}/%%C
       { folder: reached },
       undefined,
       { secret: "value-of-a-deploy" },
+      { signal },
     ).then(
       () => undefined,
       (error: Error) => error,
@@ -268,8 +274,8 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
         await second.stop()
         const said = jest.spyOn(process.stderr, "write").mockReturnValue(true)
 
-        const running = deploy(saved)
-        await whileRunning(running, () => said.mock.calls.length > 0)
+        const running = servers.alongside((signal) => deploy(saved, signal))
+        await running.until(() => said.mock.calls.length > 0)
         expect(said.mock.calls[0]![0]).toBe(
           "Waiting up to 60 seconds for pihole2 to answer ssh\n",
         )
@@ -342,12 +348,13 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
 `,
         )
 
-        const running = runPlaybook(playbook, [first.host, second.host])
-        const ended = expect(running).rejects.toThrow()
-        await whileRunning(running, () => existsSync(checked))
+        const running = servers.alongside((signal) =>
+          runUntil(signal, playbook, [first.host, second.host]),
+        )
+        await running.until(() => existsSync(checked))
         servers.leadTo(first.address, second.address)
         writeFileSync(goAhead, "")
-        await ended
+        await expect(running).rejects.toThrow()
 
         // Only the machine that answered at its own address.
         expect(readdirSync(reached)).toEqual(["192.0.2.2"])
@@ -394,10 +401,12 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
     - ansible.builtin.raw: "echo up > ${reached}"
 `,
         )
-        const run = runPlaybook(playbook, [server.host])
-        await whileRunning(run, () => existsSync(asked))
+        const running = servers.alongside((signal) =>
+          runUntil(signal, playbook, [server.host]),
+        )
+        await running.until(() => existsSync(asked))
         await server.start()
-        await run
+        await running
 
         expect(readFileSync(reached, "utf8").trim()).toBe("up")
         rmSync(reached)

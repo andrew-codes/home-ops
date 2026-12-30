@@ -1,11 +1,14 @@
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import {
   sshdAvailable,
-  whileRunning,
   withSshServers,
 } from "@ha/ssh-public-keys/test-support/ssh-servers"
-import type { SshServers } from "@ha/ssh-public-keys/test-support/ssh-servers"
+import type {
+  Alongside,
+  SshServers,
+} from "@ha/ssh-public-keys/test-support/ssh-servers"
 import { execFileSync } from "node:child_process"
+import type { SpawnOptions } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { parse } from "yaml"
@@ -20,7 +23,28 @@ import { network } from "../vm"
 // This runs the deploy itself against a real sshd. Its play is the real one up to the first step on
 // the machine, which here only says that the sign-in worked.
 
-const mockRun = { deploymentDir: "", vars: {}, controlFolder: "" }
+const mockRun = {
+  deploymentDir: "",
+  vars: {},
+  controlFolder: "",
+  signal: undefined as AbortSignal | undefined,
+}
+jest.mock("node:child_process", () => {
+  const actual = jest.requireActual("node:child_process")
+  return {
+    ...actual,
+    spawn: (command: string, args: string[], options: SpawnOptions) => {
+      if (command !== "/bin/sh") return actual.spawn(command, args, options)
+      mockRun.signal?.throwIfAborted()
+      // The play leads a process group, so that one signal ends the shell and Ansible.
+      const play = actual.spawn(command, args, { ...options, detached: true })
+      const end = () => process.kill(-play.pid, "SIGTERM")
+      mockRun.signal?.addEventListener("abort", end)
+      play.once("exit", () => mockRun.signal?.removeEventListener("abort", end))
+      return play
+    },
+  }
+})
 jest.mock("../paths", () => ({
   get deploymentDir() {
     return mockRun.deploymentDir
@@ -48,7 +72,7 @@ const withCiMachine = (
   body: (
     server: Awaited<ReturnType<SshServers["serve"]>>,
     trust: (hostKey?: string) => void,
-    run: (waitSeconds?: number) => Promise<{
+    run: (waitSeconds?: number) => Alongside<{
       failure: string
       output: string
       written: { stdout: string; stderr: string }
@@ -87,22 +111,27 @@ const withCiMachine = (
           knownHosts,
           hostKey ? `${network.address} ${hostKey}\n` : "",
         ),
-      async (waitSeconds) => {
-        mockRun.vars = {
-          known_hosts_file: knownHosts,
-          ansible_user: servers.user,
-          ...(waitSeconds && { connection_wait_seconds: waitSeconds }),
-        }
-        const failure = await deploy({} as never).then(
-          () => "",
-          (error: Error) => error.message,
-        )
-        return { failure, output: printed(), written }
-      },
+      (waitSeconds) =>
+        servers.alongside(async (signal) => {
+          mockRun.signal = signal
+          mockRun.vars = {
+            known_hosts_file: knownHosts,
+            ansible_user: servers.user,
+            ...(waitSeconds && { connection_wait_seconds: waitSeconds }),
+          }
+          const failure = await deploy({} as never).then(
+            () => "",
+            (error: Error) => error.message,
+          )
+          return { failure, output: printed(), written }
+        }),
       knownHosts,
       printed,
       () => fs.writeFileSync(mark, ""),
-    ).finally(() => spies.forEach((spy) => spy.mockRestore()))
+    ).finally(() => {
+      delete process.env.ANSIBLE_DISPLAY_FAILED_STDERR
+      spies.forEach((spy) => spy.mockRestore())
+    })
   })
 
 ;(sshdAvailable ? needsAnsible(describe) : describe.skip)(
@@ -199,12 +228,8 @@ const withCiMachine = (
           process.env.ANSIBLE_DISPLAY_FAILED_STDERR = String(
             stream === "stderr",
           )
-          const running = run().finally(
-            () => delete process.env.ANSIBLE_DISPLAY_FAILED_STDERR,
-          )
-          await whileRunning(running, () =>
-            printed().includes("Wait for the test"),
-          )
+          const running = run()
+          await running.until(() => printed().includes("Wait for the test"))
           await server.rebuild(type)
           loseTheConnection()
           goAhead()
@@ -227,13 +252,11 @@ const withCiMachine = (
         withCiMachine(async (server, trust, run, _, printed, goAhead) => {
           trust(server.host.hostKey)
           const running = run()
-          await whileRunning(running, () =>
-            printed().includes("Wait for the test"),
-          )
+          await running.until(() => printed().includes("Wait for the test"))
           await server.stop()
           loseTheConnection()
           goAhead()
-          await whileRunning(running, () => printed().includes("UNREACHABLE!"))
+          await running.until(() => printed().includes("UNREACHABLE!"))
           await server.start()
 
           const { failure, output } = await running

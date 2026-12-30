@@ -14,6 +14,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { once } from "node:events"
 import net from "node:net"
 import { tmpdir, userInfo } from "node:os"
 import path from "node:path"
@@ -24,10 +25,18 @@ const SSHD = "/usr/sbin/sshd"
 /** Whether this computer has the sshd the servers run. */
 const sshdAvailable = spawnSync(SSHD, ["-V"]).error === undefined
 
-/** Ends a server, one that hangs too: a stopped process takes the signal once it goes on. */
-const end = (server: ChildProcess) => {
-  server.kill()
-  server.kill("SIGCONT")
+/** How long an operation that was told to stop has to end: a play takes about three seconds. */
+const stopSeconds = 10
+
+const after = (milliseconds: number) =>
+  new Promise((resolve) => setTimeout(resolve, milliseconds))
+
+/** Ends a server, one that hangs too, and waits for it: its folder cannot go while it still runs. */
+const end = async (server: ChildProcess) => {
+  if (server.exitCode !== null || server.signalCode !== null) return
+  const ended = once(server, "exit")
+  server.kill("SIGKILL")
+  await ended
 }
 
 type SshServer = {
@@ -46,6 +55,11 @@ type SshServer = {
   hang: () => void
 }
 
+type Alongside<T> = Promise<T> & {
+  /** Waits until `seen` holds. It throws when the operation ends first, or `seconds` are over. */
+  until: (seen: () => boolean, seconds?: number) => Promise<void>
+}
+
 /**
  * Real sshd servers on local ports, each standing in for the machine at an address of its own
  * (RFC 5737's, so nothing real is ever reached). `bin/ssh` is this computer's ssh with a
@@ -53,7 +67,7 @@ type SshServer = {
  * `bin` first on PATH, the code under test and Ansible use it. The servers run as this computer's
  * own account and share its files, so a play marks a machine in a file named after it.
  */
-const sshServers = async (dir: string, processes: ChildProcess[]) => {
+const sshServers = async (dir: string, ends: (() => unknown)[]) => {
   const user = userInfo().username
   const realSsh = execFileSync("/usr/bin/which", ["ssh"], {
     encoding: "utf8",
@@ -140,8 +154,7 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
       if (!daemon) return
       const stopping = daemon
       daemon = undefined
-      end(stopping)
-      await new Promise((resolve) => stopping.once("close", resolve))
+      await end(stopping)
     }
     const start = async () => {
       const settings = path.join(dir, `sshd-${address}`)
@@ -159,13 +172,14 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
           "",
         ].join("\n"),
       )
-      daemon = spawn(SSHD, ["-D", "-f", settings, "-E", log], {
+      const started = spawn(SSHD, ["-D", "-f", settings, "-E", log], {
         stdio: "ignore",
       })
-      processes.push(daemon)
+      daemon = started
+      ends.push(() => end(started))
       for (let wait = 0; !(await open(port)); wait++) {
         if (wait > 100) throw new Error("sshd did not start")
-        await new Promise((resolve) => setTimeout(resolve, 50))
+        await after(50)
       }
     }
     await start()
@@ -264,7 +278,50 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
   }
 }
 
-type SshServers = Awaited<ReturnType<typeof sshServers>>
+/** What a test has going beside it, and the way to end all of it. */
+const operationsOfATest = () => {
+  const stop = new AbortController()
+  const operations: Promise<void>[] = []
+  /**
+   * Starts an operation that has ended before the servers go. When the test ends first, because it
+   * did not see what it waited for or an assertion failed, the signal stops the operation.
+   */
+  const alongside = <T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Alongside<T> => {
+    const running = operation(stop.signal)
+    let ended = false
+    const over = () => void (ended = true)
+    operations.push(running.then(over, over))
+    const until = async (seen: () => boolean, seconds = 30) => {
+      // By turns, since a test may have changed the clocks.
+      for (let turn = 0; !seen(); turn++) {
+        if (ended || turn === seconds * 20) {
+          const why = ended ? "The run ended" : `${seconds} seconds were over`
+          throw new Error(`${why} before the test saw what it waited for`)
+        }
+        await after(50)
+      }
+    }
+    return Object.assign(running, { until })
+  }
+  /** Goes on without an operation that does not end, or the servers would stay as well. */
+  const stopAll = async () => {
+    stop.abort(new Error("The test ended first"))
+    let limit: NodeJS.Timeout | undefined
+    await Promise.race([
+      Promise.all(operations),
+      new Promise(
+        (resolve) => (limit = setTimeout(resolve, stopSeconds * 1000)),
+      ),
+    ])
+    clearTimeout(limit)
+  }
+  return { alongside, stopAll }
+}
+
+type SshServers = Awaited<ReturnType<typeof sshServers>> &
+  Pick<ReturnType<typeof operationsOfATest>, "alongside">
 
 /**
  * Runs `body` with servers in a new folder and `bin/ssh` first on PATH, then stops them and removes
@@ -274,43 +331,20 @@ const withSshServers = async (
   body: (servers: SshServers) => Promise<void>,
 ): Promise<void> => {
   const dir = mkdtempSync(path.join(tmpdir(), "servers-"))
-  const processes: ChildProcess[] = []
+  const ends: (() => unknown)[] = []
+  const { alongside, stopAll } = operationsOfATest()
   const savedPath = process.env.PATH
-  let servers: SshServers | undefined
+  let servers: Awaited<ReturnType<typeof sshServers>> | undefined
   try {
-    servers = await sshServers(dir, processes)
+    servers = await sshServers(dir, ends)
     process.env.PATH = `${servers.bin}:${savedPath}`
-    await body(servers)
+    await body({ ...servers, alongside })
   } finally {
+    await stopAll()
     process.env.PATH = savedPath
     servers?.closeConnections()
-    processes.forEach(end)
+    await Promise.all(ends.map((end) => end()))
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
-  }
-}
-
-/**
- * Waits until `seen` holds while `running` goes on. It throws when that ends first or 30 seconds are
- * over, and only once `running` has ended, so that nothing is still at the servers when the test
- * takes them away. Each `running` of a test has to end by itself within the test's time.
- */
-const whileRunning = async (
-  running: Promise<unknown>,
-  seen: () => boolean,
-): Promise<void> => {
-  let ended = false
-  const end = running.then(
-    () => void (ended = true),
-    () => void (ended = true),
-  )
-  // By turns, since a test may have changed the clocks.
-  for (let turn = 0; !seen(); turn++) {
-    if (ended || turn === 600) {
-      const why = ended ? "The run ended" : "30 seconds were over"
-      await end
-      throw new Error(`${why} before the test saw what it waited for`)
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50))
   }
 }
 
@@ -323,5 +357,5 @@ const hurryTheWait = () => {
     .mockImplementation(() => start + (now() - start) * 60)
 }
 
-export { hurryTheWait, sshdAvailable, whileRunning, withSshServers }
-export type { SshServer, SshServers }
+export { hurryTheWait, sshdAvailable, withSshServers }
+export type { Alongside, SshServer, SshServers }
