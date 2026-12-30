@@ -19,6 +19,20 @@ you are about to attach, and how to accept a file after you have opened it. A pi
 never passes: attach a copy. An older version keeps what a later edit removes, so report a mistake, do not only
 edit it.
 
+Before any write to a Confluence page, in any space, compare the live page's id, title and space key with the approved
+destination. An id or a title never shows which space a page is in, and a write to the wrong space cannot be taken
+back. This covers text, titles, comments, attachments, moves, viewing limits and deletion. For a new page or a move,
+compare the page it goes under or beside too.
+
+1. Before you ask for approval or review, run
+   `python3 scripts/bin/docs-check.py <page id> --destination <SPACE KEY> '<title>'`
+   and put the page id, title, space key and version it prints in the request. Keep nothing else of the page there.
+2. Send the write chained to the same check, so that a refusal stops it:
+   `python3 scripts/bin/docs-check.py <page id> --destination <SPACE KEY> '<title>' && twg confluence content ...`.
+   For a write to `HA`, give this check the new text as well. Take the space key and title from the approval, or from
+   the task when the write needs none, never from a new read of the page.
+3. When it refuses or cannot read the page, do not write and do not change the values until they match: report it.
+
 - Search that space for relevant documentation before starting work.
 - When you add, change, or remove a feature, service, or operational procedure, update the
   affected pages in space `HA` in the same unit of work. Documentation is not optional follow-up.

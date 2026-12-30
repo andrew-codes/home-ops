@@ -1,13 +1,16 @@
 """scripts/bin/docs-check.py, run as a crew runs it, over a stand-in `twg` that answers in the shapes the real one
 does. Every value here is made up.
 
-The intent is the owner's ask: no sensitive information is ever added to the Home Ops docs.
+The intent is the owner's ask: no sensitive information is ever added to the Home Ops docs. Since a text approved for
+a restricted space was published to the shared one, also theirs: a write whose page is not the approved one stops
+before it is sent.
 """
 
 import base64
 import copy
 import importlib.util
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -63,6 +66,11 @@ if fail and fail[0] == number:
         answer({"_links": {}})
 
 pages = site["pages"]
+SPACES = {"HOPRIVATE": "7340036", "HA": "7340033"}
+if args[1:3] == ["space", "get"]:
+    key = next(k for k, number in SPACES.items() if number == args[3])
+    space = {"id": args[3], "key": key, "name": "Made up", "homepageId": "1"}
+    answer({k: v for k, v in space.items() if k not in site.get("spaceLacks", [])})
 if args[1:3] == ["content", "list"]:
     start = int(option("--cursor") or 0)
     found = [{"id": i, "title": p["title"], "type": "page"} for i, p in pages.items() if p["space"] == option("--space")]
@@ -75,7 +83,17 @@ if args[1:3] == ["content", "get"]:
         sys.exit(1)
     kind = page.get("type", "page")
     if "--detail" not in args and "--format" not in args:
-        answer({"id": args[3], "type": kind, "title": page["title"], "status": "current"})
+        found = {"id": args[3], "type": kind, "title": page["title"], "status": "current"}
+        if "--include-metadata" in args:
+            # `reads` changes what each such read of the page finds, in order; the last one stays.
+            earlier = [json.loads(line) for line in log.read_text().splitlines()[:number]]
+            reads = page.get("reads", [{}])
+            now = reads[min(sum(call == args for call in earlier), len(reads) - 1)]
+            found.update(spaceId=SPACES[now.get("space", page["space"])], summary={"excerpt": page["body"]},
+                         metadata={"version": {"number": 4}})
+            found.update({k: v for k, v in now.items() if k in ("id", "title")})
+            found = {k: v for k, v in found.items() if k not in now.get("lacks", [])}
+        answer(found)
     draft = "--draft" in args
     answer({"id": args[3], "type": kind, "title": page.get("draftTitle", page["title"]) if draft else page["title"],
             "status": "draft" if draft else "current", "snapshotToken": "v1",
@@ -244,6 +262,8 @@ class Site(unittest.TestCase):
 
     def assert_finds(self, kind, place, hidden, args=("100",)):
         status, output = self.run_check(*args)
+        # This line repeats the title that the command itself was given.
+        output = re.sub(r"(?m)^DESTINATION MATCHES: .*\n", "", output)
         self.assertEqual(status, 1, output)
         self.assertRegex(output, rf"(?m)^  {re.escape(kind)}[^:]*: {re.escape(place)}")
         self.assertNotIn(hidden, output)
@@ -428,6 +448,10 @@ class Finds(Site):
         self.assertEqual(status, 2, output)
 
 
+def to(title="Backups", space="HA"):
+    return ("100", "--destination", space, title)
+
+
 class BeforePublishing(Site):
     def write(self, name, content):
         path = self.folder / name
@@ -439,20 +463,21 @@ class BeforePublishing(Site):
         self.assertEqual(self.run_check("--title", "Backups", "--body-file", draft)[0], 0)
         self.write("new.html", CLEAN + paragraph("10.20.30.40"))
         self.assert_finds("internal address", "new body", "10.20.30.40", ("--body-file", draft))
-        self.assert_finds("private word", "new title", "Quillfeather", ("100", "--title", "Quillfeather's"))
+        self.assert_finds("private word", "new title", "Quillfeather", (*to(), "--title", "Quillfeather's"))
 
     def test_a_replacement_is_checked_in_place_of_what_it_removes(self):
         dirty = paragraph("10.20.30.40")
         self.page.update(title="Quillfeather", body=dirty, draft=dirty)
         clean = self.write("new.html", CLEAN)
-        replace = ("100", "--title", "Backups", "--body-file", clean)
+        here = to("Quillfeather")
+        replace = (*here, "--title", "Backups", "--body-file", clean)
         status, output = self.run_check(*replace)
         self.assertEqual(status, 0, output)
         # A new body leaves the title, and a new title or comment leaves the body.
-        self.assert_finds("private word", "title", "Quillfeather", ("100", "--body-file", clean))
-        self.assert_finds("internal address", "body", "10.20.30.40", ("100", "--title", "Backups"))
+        self.assert_finds("private word", "title", "Quillfeather", (*here, "--body-file", clean))
+        self.assert_finds("internal address", "body", "10.20.30.40", (*here, "--title", "Backups"))
         self.assert_finds("internal address", "body", "10.20.30.40",
-                          ("100", "--title", "Backups", "--comment-file", clean))
+                          (*here, "--title", "Backups", "--comment-file", clean))
         self.page["comments"] = [comment("see 10.20.30.40")]
         self.assert_finds("internal address", "comment", "10.20.30.40", replace)
         self.page["comments"] = []
@@ -463,10 +488,10 @@ class BeforePublishing(Site):
         lossy = {"lossyConversion": True, "lostFeatures": ["extension"]}
         self.page.update(flags=lossy, draftFlags=lossy)
         clean = self.write("new.html", CLEAN)
-        status, output = self.run_check("100", "--body-file", clean)
+        status, output = self.run_check(*to(), "--body-file", clean)
         self.assertEqual(status, 0, output)
         self.page["title"] = "Quillfeather"
-        self.assert_finds("private word", "title", "Quillfeather", ("100", "--body-file", clean))
+        self.assert_finds("private word", "title", "Quillfeather", (*to("Quillfeather"), "--body-file", clean))
 
     def test_a_comment_in_plain_text_keeps_what_looks_like_markup(self):
         note = self.write("comment.md", "see <http://10.20.30.40/>\n")
@@ -483,11 +508,11 @@ class BeforePublishing(Site):
 
     def test_a_file_is_accepted_before_its_first_upload(self):
         photo = self.write("photo.png", b"\x89PNG\0one")
-        status, output = self.run_check("100", "--file", photo)
+        status, output = self.run_check(*to(), "--file", photo)
         self.assertEqual(status, 1, output)
         key = re.search(r"not accepted \(key (\S+)\)", output).group(1)
         self.assertEqual(self.run_check("--accept", key)[0], 0)
-        status, output = self.run_check("100", "--file", photo)
+        status, output = self.run_check(*to(), "--file", photo)
         self.assertEqual(status, 0, output)
         # The same bytes pass once uploaded, and other bytes under the same name do not.
         self.page["attachments"] = [attachment("photo.png", b"\x89PNG\0one")]
@@ -504,11 +529,83 @@ class BeforePublishing(Site):
         key = "file@0123456789abcdef"
         note = self.write("new.html", paragraph("10.20.30.40"))
         for given in (["100"], ["--body-file", note], ["--comment-file", note], ["--title", "x"], ["--file", note],
-                      ["--save-files", str(self.folder / "saved")]):
+                      ["--save-files", str(self.folder / "saved")], to()[1:]):
             with self.subTest(given=given[0]):
                 status, output = self.run_check(*given, "--accept", key)
                 self.assertEqual(status, 2, output)
                 self.assertEqual(self.calls, [])
+
+
+class Destination(Site):
+    """Bounded check: every combination of a page ID, title and space key that match the approved ones or do not, at
+    the comparison before anything is read and at the one after everything is."""
+
+    def new_text(self):
+        path = self.folder / "new.html"
+        path.write_text(CLEAN)
+        return ("--body-file", str(path))
+
+    def test_a_shared_page_is_refused_where_a_restricted_one_was_approved(self):
+        # The ID and the title are both right, as in the write that this check exists for.
+        self.page.update(title="Build machine", body=paragraph("Stop when the key is still listed."))
+        for given in ((), self.new_text()):
+            with self.subTest(given=given[:1]):
+                status, output = self.run_check(*to("Build machine", "HOPRIVATE"), *given)
+                self.assertEqual(status, 1, output)
+                self.assertEqual(output, 'WRONG DESTINATION: page ID "100", title "Build machine", space key "HA", version 4\n'
+                                         '  space key: approved "HOPRIVATE", live "HA". Do not write.\n')
+                self.assertEqual([call[1:3] for call in self.calls], [["content", "get"], ["space", "get"]])
+
+    def test_only_the_approved_page_passes(self):
+        ids, spaces = ("100", "101"), ("HA", "ha", "HOPRIVATE")
+        titles = ("Backups", "backups", "Backups ", "Backups\u200b", "Restores")
+        for live_id, live_title, approved_space in itertools.product(ids, titles, spaces):
+            with self.subTest(id=live_id, title=live_title, space=approved_space):
+                self.page["reads"] = [{"id": live_id, "title": live_title}]
+                status, output = self.run_check(*to(space=approved_space))
+                same = (live_id, live_title, approved_space) == ("100", "Backups", "HA")
+                self.assertEqual(status, 0 if same else 1, output)
+                self.assertTrue(output.startswith("DESTINATION MATCHES: " if same else "WRONG DESTINATION: "), output)
+                self.assertEqual("Do not write" in output, not same, output)
+
+    def test_a_page_that_changed_during_the_check_is_refused_before_the_write(self):
+        ids, titles, spaces = ("100", "101"), ("Backups", "Restores"), ("HA", "HOPRIVATE")
+        for new_id, new_title, new_space in itertools.product(ids, titles, spaces):
+            with self.subTest(id=new_id, title=new_title, space=new_space):
+                self.page["reads"] = [{}, {"id": new_id, "title": new_title, "space": new_space}]
+                status, output = self.run_check(*to(), *self.new_text())
+                same = (new_id, new_title, new_space) == ("100", "Backups", "HA")
+                self.assertEqual(status, 0 if same else 1, output)
+                self.assertEqual("PASS" in output, same, output)
+                # Nothing is read between the last comparison and the write chained to this command.
+                self.assertEqual([call[1:3] for call in self.calls[-2:]], [["content", "get"], ["space", "get"]])
+
+    def test_a_destination_that_was_not_read_whole_never_matches(self):
+        for lacks in ("id", "title", "spaceId", "metadata"):
+            with self.subTest(page_lacks=lacks):
+                self.page["reads"] = [{"lacks": [lacks]}]
+                status, output = self.run_check(*to())
+                self.assertEqual((status, "MATCHES" in output), (2, False), output)
+        self.page["reads"] = [{}]
+        for lacks in ("id", "key"):
+            with self.subTest(space_lacks=lacks):
+                self.site["spaceLacks"] = [lacks]
+                status, output = self.run_check(*to())
+                self.assertEqual((status, "MATCHES" in output), (2, False), output)
+
+    def test_new_text_for_a_page_needs_a_destination(self):
+        for given in (("--title", "Backups"), self.new_text(), ("--comment-file", *self.new_text()[1:]),
+                      ("--file", *self.new_text()[1:])):
+            with self.subTest(given=given[0]):
+                status, output = self.run_check("100", *given)
+                self.assertEqual(status, 2, output)
+                self.assertEqual(self.calls, [])
+
+    def test_accepting_a_file_writes_only_to_the_page_in_the_private_space(self):
+        self.site["pages"]["3"]["reads"] = [{"space": "HA"}]
+        status, output = self.run_check("--accept", "file@0123456789abcdef")
+        self.assertEqual(status, 2, output)
+        self.assertNotIn(["content", "update"], [call[1:3] for call in self.calls])
 
 
 class FilesAndPictures(Site):
@@ -607,22 +704,24 @@ class WordList(Site):
 
 
 class EveryReadMustSucceed(Site):
-    """Bounded check: each call of a run that reads a page with comments and a file, failing in each way."""
+    """Bounded check: each call of a run that compares the destination of a page with comments and a file and reads it
+    all, failing in each way."""
 
     def test_no_failed_read_passes_or_leaks(self):
         self.page["comments"] = [comment("fine"), comment("fine")]
         self.page["attachments"] = [attachment("a.txt", b"fine")]
         accepted = self.run_check("100")[1]
         self.site["pages"]["3"]["body"] = code([re.search(r"key (\S+)\)", accepted).group(1)])
-        self.assertEqual(self.run_check("100")[0], 0)
+        args = (*to(), "--title", "Backups")
+        self.assertEqual(self.run_check(*args)[0], 0)
         whole, total = copy.deepcopy(self.site), len(self.calls)
-        self.assertGreaterEqual(total, 14)
+        self.assertGreaterEqual(total, 18)
         for number in range(total):
             for way in ("status", "garbage", "refused", "shape"):
                 with self.subTest(call=number, way=way):
                     self.site = {**copy.deepcopy(whole), "fail": [number, way], "leak": "10.20.30.40"}
                     # A download answered with the wrong shape writes no file, which is a failed read too.
-                    status, output = self.run_check("100")
+                    status, output = self.run_check(*args)
                     self.assertEqual(status, 2, f"{self.calls[number]}\n{output}")
                     self.assertNotIn("PASS", output)
                     self.assertNotIn("10.20.30.40", output)

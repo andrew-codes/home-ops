@@ -10,18 +10,24 @@
     docs-check.py PAGE --save-files DIR
                                        also saves the attachments nobody has accepted, to open them
     docs-check.py --accept KEY...      records that a file was opened and is fit to publish; takes nothing else
+    docs-check.py PAGE --destination SPACE TITLE
+                                       before a write in any space: compares the live page's ID, title and space key
+                                       with the approved ones, and checks no text
 
 With PAGE, new text is checked together with everything on the page that stays visible beside it. A body or comment
 file ending in .html is read as HTML, any other as plain text. PAGE is a page or whiteboard ID or URL.
-Exit status: 0 nothing found, 1 something found, 2 not checked. A whiteboard is never more than "not checked",
-because twg cannot read its comments.
+New text for a PAGE needs --destination as well. The destination is then compared before anything else is read and
+again last, so chain the write to this command with `&&`. SPACE and TITLE come from what was approved, never from a
+new read of the page.
+Exit status: 0 nothing found, 1 something found or another destination, 2 not checked. The text of a whiteboard is
+never more than "not checked", because twg cannot read its comments.
 
 A picture or embed from outside Confluence always fails, since what its address shows can change: attach a copy.
 So does a synced block without its content, and a macro or app that shows content from somewhere else.
 
 A finding names the page ID, the kind and the place, never the title or the text that matched: the output goes into
 transcripts and pull requests. The same holds for every error, so no message carries twg's output or an
-exception's text.
+exception's text. Only --destination prints a title, beside the page ID, space key and version.
 
 This repository is public, so only general patterns are here. Own domains, names, the street, phone numbers and
 emails are lines of a page in a private Confluence space, one word or phrase each; `allow: <text>` there lets a
@@ -466,6 +472,33 @@ def body(what, content_id, *args):
     return data, data["title"], whole(what, data)
 
 
+def at_destination(content_id, space_key, title):
+    """Whether the live page is the approved one. Prints what it compared and the version, and nothing else of it."""
+    what = f"the destination of page {content_id}"
+    page = twg(what, "confluence", "content", "get", content_id, "--include-metadata")
+    space_id = page.get("spaceId")
+    if not isinstance(space_id, str) or not space_id:
+        raise Unchecked(f"{what} could not be read")
+    # A page names its space only by number, and people approve a space by its key.
+    space = twg(what, "confluence", "space", "get", space_id)
+    live = {"page ID": page.get("id"), "title": page.get("title"), "space key": space.get("key")}
+    try:
+        version = page["metadata"]["version"]["number"]
+    except (KeyError, TypeError):
+        version = None
+    if (space.get("id") != space_id or not isinstance(version, int)
+            or not all(isinstance(value, str) and value for value in live.values())):
+        raise Unchecked(f"{what} could not be read")
+    approved = {"page ID": content_id, "title": title, "space key": space_key}
+    different = [name for name in approved if live[name] != approved[name]]
+    # As JSON, a title cannot start a line of its own, and two that only look alike read differently.
+    shown = ", ".join(f"{name} {json.dumps(value)}" for name, value in live.items())
+    print(f"{'WRONG DESTINATION' if different else 'DESTINATION MATCHES'}: {shown}, version {version}")
+    for name in different:
+        print(f"  {name}: approved {json.dumps(approved[name])}, live {json.dumps(live[name])}. Do not write.")
+    return not different
+
+
 def private_page(space, title):
     for item in paged("the private space", "results", "confluence", "content", "list", "--space", space,
                       "--limit", "100"):
@@ -506,6 +539,8 @@ def accept(space, keys):
         file = pathlib.Path(folder, "accepted.html")
         file.write_text("<p>Files that were opened and may be published, written by docs-check.py.</p>\n"
                         f"<pre><code>{html.escape(chr(10).join(lines))}</code></pre>\n")
+        if not at_destination(page, space, ACCEPTED):
+            raise Unchecked("the accepted files page is not the one to write to")
         twg("the accepted files", "confluence", "content", "update", page, "--body-file", str(file), "--format", "html",
             "--ack-body-formats", "--snapshot-token", data.get("snapshotToken", ""), "-y")
     if not set(keys) <= load_accepted(space):
@@ -713,14 +748,24 @@ def content_id(argument):
 
 
 def run(arguments):
-    rules = load_rules(arguments.word_list_space)
-    accepted = load_accepted(arguments.word_list_space)
     new = bool(arguments.title is not None or arguments.body_file or arguments.comment_file or arguments.file)
     ids = [content_id(page) for page in arguments.pages]
     if new and len(ids) > 1:
         raise Unchecked("new text and files belong to at most one page")
     if not ids and not new:
         raise Unchecked("name a page, or give new text or a file")
+    destination = arguments.destination
+    if destination:
+        if len(ids) != 1:
+            raise Unchecked("--destination belongs to exactly one page")
+        if not at_destination(ids[0], *destination):
+            return 1
+        if not new and not arguments.save_files:
+            return 0
+    elif new and ids:
+        raise Unchecked("new text for a page needs --destination with the approved space key and title")
+    rules = load_rules(arguments.word_list_space)
+    accepted = load_accepted(arguments.word_list_space)
     status = 0
     for page in ids or [None]:
         check = Check(rules, accepted, arguments.save_files)
@@ -743,6 +788,9 @@ def run(arguments):
                 status = max(status, report(check, "new content", "what was given"))
                 continue
             check_content(check, page, arguments.title is not None, bool(arguments.body_file), new_pages)
+            # Last, so that nothing but the write comes after it.
+            if destination and not at_destination(page, *destination):
+                return 1
             read = f"title, body, {check.read['comments']} comments and {check.read['files']} attachments"
             status = max(status, report(check, f"page {page}", read + (" as they will be" if new else "")))
         except Unchecked as error:
@@ -773,13 +821,15 @@ def main(argv=None):
     parser.add_argument("--file", type=pathlib.Path, action="append", help="a file about to be attached")
     parser.add_argument("--save-files", type=pathlib.Path, metavar="DIR", help="save unaccepted files here to open them (Linux only)")
     parser.add_argument("--accept", nargs="+", metavar="KEY", help="record files that were opened")
+    parser.add_argument("--destination", nargs=2, metavar=("SPACE", "TITLE"),
+                        help="the space key and title that were approved for a write to PAGE")
     parser.add_argument("--word-list-space", default=PRIVATE_SPACE, help="space key of the private word list")
     arguments = parser.parse_args(argv)
     try:
         if arguments.accept:
             # Accepting reads nothing, so a success must not look like a check of something given with it.
             if (arguments.pages or arguments.title is not None or arguments.body_file or arguments.comment_file
-                    or arguments.file or arguments.save_files):
+                    or arguments.file or arguments.save_files or arguments.destination):
                 raise Unchecked("--accept takes only keys, so run the check on its own")
             accept(arguments.word_list_space, arguments.accept)
             print(f"Accepted {len(arguments.accept)}.")
