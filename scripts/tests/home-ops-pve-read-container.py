@@ -868,9 +868,10 @@ class NoAddress(unittest.TestCase):
     AROUND = ("scsi1: /dev/disk/by-path/ip-%s-iscsi-iqn.2005-10.org.freenas.ctl:ci-lun-0,size=32G",
               "mp0: local-lvm:vm-30500-disk-1,mp=/srv/%s/cache", "  storages on it: local, nas-%s",
               "FAIL  Unread: pve-node-2: findmnt -n -o SOURCE --target /mnt/%s ended with status 1", "mp1: //%s/ci,mp=/ci",
-              "mp2: cache:%s/ci,mp=/ci", "mp3: /mnt/pve/%s:/export,mp=/ci", "scsi2: local:30400/%s.raw,size=8G")
-    # The name ends in a letter that is also a digit of an IPv6 address.
-    TOUCHING = "scsi3: /srv/share%s,size=8G"
+              "scsi2: local:30400/%s.raw,size=8G")
+    # What stands next to the address here can be a part of an IPv6 address too: the e of share, the cac of cache, a colon.
+    TOUCHING = ("mp2: cache:%s/ci,mp=/ci", "mp3: /mnt/pve/%s:/export,mp=/ci", "scsi3: /srv/share%s/cache,size=8G",
+                "scsi4: local:30400/%scache.raw,size=8G")
 
     def shown(self, line):
         with redirect_stdout(io.StringIO()) as out:
@@ -891,10 +892,25 @@ class NoAddress(unittest.TestCase):
         random_ = random.Random(self.SEED)
         for _ in range(self.CASES):
             text, address = self.written(random_)
-            line = random_.choice(self.AROUND + (self.TOUCHING,) * text[0].isdigit())
+            line = random_.choice(self.AROUND + self.TOUCHING)
             hidden = {address + ":3260": "[address]:3260", "[%s]:3260" % address: "[[address]]:3260"}.get(text, "[address]")
+            start, left, right, end = re.fullmatch("(.*?)([0-9a-f:]*)%s([0-9a-f:]*)(.*)", line).groups()
+            # Of what can be a part of the address, some may be hidden with it. Everything else is as it was.
+            allowed = [start + left[:kept] + hidden + right[gone:] + end
+                       for kept in range(len(left) + 1) for gone in range(len(right) + 1)]
             with self.subTest(text=text, line=line):
-                self.assertEqual(self.shown(line % text), line % hidden)
+                self.assertIn(self.shown(line % text), allowed if line in self.TOUCHING else [line % hidden])
+
+    def test_an_address_that_touches_a_word_is_replaced(self):
+        # The e of share would be a fifth digit of the first group, so it stays. The c or ca of cache can be the last digits.
+        for line, shown in (("/srv/shareabcd::1/cache", "/srv/share[address]/cache"),
+                            ("/srv/sharefe80::1/cache", "/srv/share[address]/cache"),
+                            ("/srv/share2001:db8::1/cache", "/srv/share[address]/cache"),
+                            ("/srv/share192.0.2.42/cache", "/srv/share[address]/cache"),
+                            ("/srv/192.0.2.42cache", "/srv/[address]cache"), ("/srv/abcd::123cache", "/srv/[address]ache"),
+                            ("/srv/share2001:db8::42cache", "/srv/share[address]che")):
+            with self.subTest(line):
+                self.assertEqual(self.shown(line), shown)
 
     def near(self, random_):
         """A name that holds the text of an address, or looks like one, and is none."""
@@ -905,20 +921,20 @@ class NoAddress(unittest.TestCase):
         return random_.choice((
             dotted(too_high), dotted([*numbers, random_.randrange(256)]), dotted(numbers[:3]),
             "%04x:%02x:%02x.%d" % (*numbers[:3], numbers[3] % 8), ":".join("%02X" % one for one in numbers * 2)[:17],
-            "ci::cache"))
+            "ci::cache", "std::cache"))
 
-    # HOO-1501's second review: "valid addresses are still hidden and unrelated identifiers stay intact".
     def test_a_name_that_only_holds_the_text_of_one_stays(self):
         random_ = random.Random(self.SEED)
         for _ in range(self.CASES):
-            line = random_.choice((*self.AROUND, self.TOUCHING)) % self.near(random_)
+            line = random_.choice(self.AROUND + self.TOUCHING) % self.near(random_)
             with self.subTest(line=line):
                 self.assertEqual(self.shown(line), line)
 
     def test_a_line_without_one_stays(self):
         state = healthy()
         lines = [line for config in state["configs"].values() for line in config]
-        lines += ["scsi1: /dev/disk/by-id/disk-300.1.2.3,size=32G", "serial: S5P2NG0R000001", "/dev/disk/by-path/pci-0000:01:00.0-nvme-1-part4", "wwn-0x5000c500a1b2c3d4",
+        lines += ["scsi1: /dev/disk/by-id/disk-300.1.2.3,size=32G", "serial: S5P2NG0R000001",
+                  "/dev/disk/by-path/pci-0000:01:00.0-nvme-1-part4", "wwn-0x5000c500a1b2c3d4",
                   "status type 0x0 code 0x02: entries 12, error numbers 119 to 134"]
         self.assertEqual([self.shown(line) for line in lines], lines)
 

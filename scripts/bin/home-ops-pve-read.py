@@ -60,32 +60,35 @@ class Unread(Exception):
     """A read that did not answer."""
 
 
-# Where no address starts or ends: inside a number, a word or a row of dotted numbers, or at a :: that touches a word.
-INSIDE = re.compile(r'(?<=[0-9])\.?[0-9]|(?<=[0-9]\.)[0-9]|(?<=[A-Za-z])[A-Za-z]|(?<=[0-9A-Za-z])::|(?<=::)[0-9A-Za-z]')
-
-
-def is_network_address(text):
+def is_network_address(text, start, end):
+    """Whether this part of the text is an address, and not only a part of a longer number or of a name."""
+    part, before, after = text[start:end], text[:start], text[end:]
     try:
-        ipaddress.ip_address(text)
+        version = ipaddress.ip_address(part).version
     except ValueError:
         return False
-    return True
+    if version == 4:
+        # disk-300.1.2.3 and 1.2.3.4.5 hold the text of one.
+        return not (re.search(r'[0-9]\.?$', before) or re.match(r'\.?[0-9]', after))
+    # An IPv6 address can be letters only, and then d::cac in std::cache is one too.
+    in_a_word = before[-1:].isalnum() and after[:1].isalnum()
+    return not in_a_word or bool(re.search('[0-9]', part))
 
 
 def say(text):
     """Prints a line with [address] in place of each network address, because the name of a guest's disk or of a mount can
-    hold its server's. ipaddress decides, so a PCI address (0000:01:00.0), which only looks like one, stays. So does a
-    name that only holds the text of one, such as disk-300.1.2.3."""
-    def hide(found):
-        run, shown, start = found[0], '', 0
-        edges = [at for at in range(len(run), -1, -1) if not INSIDE.match(text, found.start() + at)]
-        while start < len(run):
-            end = next((end for end in edges if start < end and start in edges and is_network_address(run[start:end])), None)
-            shown += '[address]' if end else run[start]
-            start = end or start + 1
-        return shown
+    hold its server's. ipaddress decides, so a PCI address (0000:01:00.0), which only looks like one, stays.
 
-    print(re.sub('[0-9A-Fa-f:.]+', hide, text))
+    Where an address touches a word, the letters a to f can belong to either. All that can be the address's are hidden, so
+    in cache:2001:db8::1 the e goes with it."""
+    shown, done = '', 0
+    for run in re.finditer('[0-9A-Fa-f:.]+', text):
+        for start in range(*run.span()):
+            end = next((end for end in range(run.end(), max(start, done), -1) if is_network_address(text, start, end)), 0)
+            if end and start >= done:
+                shown += text[done:start] + '[address]'
+            done = max(done, end)
+    print(shown + text[done:])
 
 
 def read_command(words):
