@@ -447,15 +447,21 @@ class Journey(unittest.TestCase):
         self.assertIn(b"An Infinitary update may have moved or removed it", JOB_OUTPUT.read_bytes())
         self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
         self.assertFalse(OLD_GIT_USED.exists(), "a play fell back to another Git")
-        # A Mac that has not joined Infinitary runs no crew shell, whatever app is installed on it.
-        AGENT.unlink()
-        before = self.held(home)
-        code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
-        self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
-                         (1, "JOB", "The Mac has not joined Infinitary and crew signing was not changed"),
-                         SSHD_LOG.read_text())
-        self.assertIn(b"join the Mac to Infinitary first", JOB_OUTPUT.read_bytes())
-        self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
+        # Without an agent file that names an app, no other copy stands in for it.
+        for state, breaks, note, said in (
+                ("unusable", lambda: AGENT.write_bytes(b"not a property list"),
+                 "Infinitary agent file was not usable on the Mac and crew signing was not changed",
+                 b"could not be read as one that starts an app"),
+                ("missing", AGENT.unlink,
+                 "Infinitary agent file was not found on the Mac and crew signing was not changed",
+                 b"Check that the Mac has joined Infinitary")):
+            with self.subTest(state):
+                breaks()
+                before = self.held(home)
+                code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
+                self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")), (1, "JOB", note), SSHD_LOG.read_text())
+                self.assertIn(said, JOB_OUTPUT.read_bytes())
+                self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
 
     # "Without ... weakening an SSH check".
     def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):

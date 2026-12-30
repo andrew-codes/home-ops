@@ -22,7 +22,7 @@ Run as the admin account, over SSH, by `ansible-playbook` (`scripts/playbook.ts`
 | Screen Sharing           | Limits Screen Sharing (VNC) to the admin account (SSH too: the account is the only member of both access groups), and stops with the clicks to make when Screen Sharing is off or macOS keeps the screen from it. A person switches it on in by-hand step 5. See below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Crew tools               | Installs and checks what crew tasks need and devtools does not set up: Corepack, Yarn, pnpm, goimports, and the Cypress and Playwright browsers. It starts Docker Desktop now and at every sign-in. See [Build tools for crew tasks](#build-tools-for-crew-tasks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
-Infinitary is installed by devtools' cask in `/Applications`. The deploy joins the Mac to the tailnet, not to a first mate. When an Infinitary joins this Mac by its address it copies its own app into `~/Applications` of the signed-in account, replacing any copy there, and never touches the account's data, so the cask's copy and the joined copy are separate files. Join the Mac from Infinitary's Settings once `verify` passes.
+Infinitary is installed by devtools' cask in `/Applications`. The deploy joins the Mac to the tailnet, not to a first mate. A first mate on another computer that adds this Mac keeps its own copy of the app in Infinitary's data folder, apart from the cask's, and the Mac's background agent starts that copy ([Crew commit signing](#crew-commit-signing)). Join the Mac from Infinitary's Settings once `verify` passes.
 
 ## Commands
 
@@ -148,14 +148,14 @@ wherever its main repository is, and one outside them signs as your own settings
 personal signing settings.
 
 The crew's Git must be 2.56 or later, the first with this condition. A crew shell on this Mac runs the Git inside the
-copy of Infinitary that the Mac's background agent starts, which a first mate on another computer keeps in Infinitary's
-own folder, apart from the app in `/Applications`. So at each run the part reads the agent file,
+copy of Infinitary that the Mac's background agent starts, which a first mate on another computer keeps in
+Infinitary's own folder, apart from the app in `/Applications`. So at each run the part reads the agent file,
 `~/Library/LaunchAgents/com.getinfinitary.infinitary.work.plist`, and looks that copy's Git up. It stops without
-changing anything when there is no agent, or that Git is missing or does not read the condition. A failure for the
-last says the version and folder of the Git it saw. An older Git on the same Mac, such as the one Apple ships in
-`/usr/bin`, skips the condition, so commits made with it follow your own signing settings: signed with your key, or not
-signed. To run the check without
-restoring a key, use `yarn nx run mac-mini:deploy-part --part=crew-signing-verify`.
+changing anything when the agent file is missing or does not name an app, or that Git is missing or does not read the
+condition. A failure for the last says the version and folder of the Git it saw. An older Git on the same Mac, such as
+the one Apple ships in `/usr/bin`, skips the condition, so commits made with it follow your own signing settings:
+signed with your key, or not signed. To run the check without restoring a key, use `yarn nx run mac-mini:deploy-part
+--part=crew-signing-verify`.
 
 The part holds Git's `.gitconfig.local.lock` while it writes. If an interrupted run leaves that lock, check that no
 Git config writer is active before removing it. A later run safely replaces the restricted

@@ -15,9 +15,14 @@
         try:
             with open(sys.argv[1], "rb") as agent:
                 program = plistlib.load(agent)["ProgramArguments"][0]
+            contents, folder = os.path.split(os.path.dirname(program))
+            if not os.path.isabs(program) or folder != "MacOS" or os.path.basename(contents) != "Contents":
+                sys.exit(4)
         except FileNotFoundError:
             sys.exit(3)
-        resources = os.path.join(os.path.dirname(os.path.dirname(program)), "Resources")
+        except Exception:
+            sys.exit(4)
+        resources = os.path.join(contents, "Resources")
         arch = platform.machine()
         tree = os.path.join(resources, "git", "darwin-" + ("x64" if arch == "x86_64" else arch))
         print(resources)
@@ -34,20 +39,23 @@
   ansible.builtin.set_fact:
     crew_git_noted: >-
       {{ lookup('ansible.builtin.pipe',
-                'echo ' ~ (('The Mac has not joined Infinitary and crew signing was not changed' if crew_git.rc == 3
-                            else 'Infinitary git was not found on the Mac and crew signing was not changed') | quote)
+                'echo ' ~ ({1: 'Infinitary git was not found on the Mac and crew signing was not changed',
+                            3: 'Infinitary agent file was not found on the Mac and crew signing was not changed'}
+                           .get(crew_git.rc, 'Infinitary agent file was not usable on the Mac and crew signing was not changed')
+                           | quote)
                 ~ ' >> "$HOME_OPS_NOTES"') }}
   when: lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0 and crew_git.rc != 0
 
 - name: Stop when the crew's Git is not where a crew shell takes it from
+  vars:
+    crew_git_agent: "{{ admin_home }}/Library/LaunchAgents/com.getinfinitary.infinitary.work.plist"
   ansible.builtin.fail:
     msg: >-
-      {{ 'This Mac has no Infinitary background agent, so no crew shell runs here: join the Mac to Infinitary first.'
-         if crew_git.rc == 3
-         else 'No Git in the copy of Infinitary that the background agent starts'
-              ~ ((', at ' ~ crew_git.stdout_lines[0]) if crew_git.stdout_lines else '')
-              ~ '. An Infinitary update may have moved or removed it.' }}
-      Crew signing was not changed.
+      {% if crew_git.rc == 1 %}No Git at {{ crew_git.stdout_lines[0] }}, in the copy of Infinitary that the background
+      agent starts. An Infinitary update may have moved or removed it.{% elif crew_git.rc == 3 %}No Infinitary agent file
+      at {{ crew_git_agent }}, which names the copy of Infinitary whose Git crew shells run. Check that the Mac has joined
+      Infinitary.{% else %}The Infinitary agent file at {{ crew_git_agent }} could not be read as one that starts an
+      app.{% endif %} Crew signing was not changed.
   when: crew_git.rc != 0
 
 - name: Run Git as a crew shell does
