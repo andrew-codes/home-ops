@@ -145,8 +145,9 @@ devtools sets up. Git loads the crew signer for checkouts under `~/Library/Appli
 wherever its main repository is, and one outside them signs as your own settings say. Other repositories keep their
 personal signing settings.
 
-The crew's Git must be 2.56 or later, the first with this condition. The part checks the Git that the admin's login
-shell finds, and stops without changing anything when it is older. An older Git on the same Mac, such as the one Apple
+The crew's Git must be 2.56 or later, the first with this condition. A crew shell on this Mac runs the Git inside
+Infinitary, so the part looks that one up in the installed app at each run, and stops without changing anything when
+it is missing or older. An older Git on the same Mac, such as the one Apple
 ships in `/usr/bin`, skips the condition, so commits made with it follow your own signing settings: signed with your
 key, or not signed. To run the check without
 restoring a key, use `yarn nx run mac-mini:deploy-part --part=crew-signing-verify`.

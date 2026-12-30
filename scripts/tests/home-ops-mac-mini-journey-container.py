@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import os
+import platform
 from pathlib import Path
 import shutil
 import signal
@@ -25,6 +26,8 @@ JOB_OUTPUT = harness.FIXTURE / "job-output"
 HELD = harness.FIXTURE / "preflight-held"
 # The stand-in Git of a task's own PATH writes here what it was asked.
 OLD_GIT_USED = MAC / "state/old-git-used"
+APP = Path("/Applications/Infinitary.app/Contents/Resources")
+APP_GIT = APP / "git/darwin-{}/bin/git".format("x64" if platform.machine() == "x86_64" else platform.machine())
 # Ansible and the rest of the container keep the real time.
 LAUNCHER_HOOK = """
 import sys, time
@@ -258,14 +261,21 @@ class Journey(unittest.TestCase):
         (home / ".gitconfig").write_text("[user]\n\tname = Operator\n\temail = operator@example.invalid\n"
                                          "[include]\n\tpath = ~/.gitconfig.local\n")
         shutil.chown(home / ".gitconfig", "operator")
-        # As on the Mac: a task's own PATH finds an older Git than the login shell does, and a play that runs it
-        # fails here and leaves a record.
+        # As on the Mac: a play's own PATH and the login shell find Apple's Git, and a play that runs it fails here and
+        # leaves a record. A crew shell's Git is the one inside the app.
         OLD_GIT_USED.unlink(missing_ok=True)
-        self.stand_in_git(MAC / "bin/git", '#!/bin/sh\necho "$*" >>%s\nexit 1\n' % OLD_GIT_USED)
-        self.stand_in_git(home / ".local/bin/git", '#!/bin/sh\nexec /usr/bin/git "$@"\n')
+        old = '#!/bin/sh\necho "$*" >>%s\nexit 1\n' % OLD_GIT_USED
+        self.stand_in_git(MAC / "bin/git", old)
+        self.stand_in_git(home / ".local/bin/git", old)
+        # The app's launcher runs the tree INFINITARY_GIT_DIR names, and without it the next Git on the search path.
+        self.stand_in_git(APP / "git-bin/git",
+                          '#!/bin/sh\n[ -n "$INFINITARY_GIT_DIR" ] && exec "$INFINITARY_GIT_DIR/bin/git" "$@"\n'
+                          'exec %s "$@"\n' % (MAC / "bin/git"))
+        self.stand_in_git(APP_GIT, '#!/bin/sh\nexec /usr/bin/git "$@"\n')
         return home
 
     def stand_in_git(self, path, script):
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(script)
         path.chmod(0o755)
         self.addCleanup(path.unlink, missing_ok=True)
@@ -371,14 +381,28 @@ class Journey(unittest.TestCase):
     # says so and leaves signing as it was.
     def test_requested_a_signing_job_stops_when_the_crews_git_is_too_old(self):
         home = self.signing_mac()
-        # The Git the crew's login shell finds: 2.43 reads no value through a condition it does not know.
-        self.stand_in_git(home / ".local/bin/git",
+        # The app's Git: 2.43 reads no value through a condition it does not know.
+        self.stand_in_git(APP_GIT,
                           '#!/bin/sh\ncase "$*" in *crew.probe) exit 1 ;; esac\nexec /usr/bin/git "$@"\n')
         before = self.held(home)
         code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
         self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
                          (1, "JOB", "crew signing needs a newer Git on the Mac and was not changed"), SSHD_LOG.read_text())
         self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
+
+    # The first mate's steer on this task: "have the verifier fail clearly if an app update moves or removes it". The
+    # deploy and the verifier share the one lookup.
+    def test_requested_a_signing_job_stops_when_the_app_no_longer_holds_the_crews_git(self):
+        home = self.signing_mac()
+        APP_GIT.unlink()
+        before = self.held(home)
+        code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
+                         (1, "JOB", "Infinitary git was not found on the Mac and crew signing was not changed"),
+                         SSHD_LOG.read_text())
+        self.assertIn(b"An Infinitary update may have moved or removed it", JOB_OUTPUT.read_bytes())
+        self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
+        self.assertFalse(OLD_GIT_USED.exists(), "a play fell back to another Git")
 
     # "Without ... weakening an SSH check".
     def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):

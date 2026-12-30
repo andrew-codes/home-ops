@@ -1,6 +1,7 @@
 ---
 - name: Find the crew's Git
   ansible.builtin.import_tasks: find-crew-git.yml
+  when: crew_signing_key | default('') | length > 0
 
 - name: Restore the Infinitary crew signing key
   ansible.builtin.command:
@@ -12,8 +13,7 @@
     stdin: "{{ crew_signing_key }}"
     stdin_add_newline: false
   become: false
-  environment:
-    PATH: "{{ crew_git.stdout_lines | last | dirname }}:/usr/bin:/bin:/usr/sbin:/sbin"
+  environment: "{{ crew_git_environment }}"
   register: crew_signing_setup
   changed_when: crew_signing_setup.stdout in ['CHANGED', 'SETTINGS']
   no_log: true
@@ -31,8 +31,8 @@
 - name: Stop when the crew's Git cannot scope the signer by checkout folder
   ansible.builtin.fail:
     msg: >-
-      {{ crew_git.stdout_lines | last }} is older than Git 2.56, so it cannot scope the crew signer by checkout
-      folder. Crew signing was not changed.
+      Infinitary's Git on this Mac is older than Git 2.56, so it cannot scope the crew signer by checkout folder.
+      Update Infinitary. Crew signing was not changed.
   when: crew_signing_setup.stdout | default('') == 'OLD GIT'
 
 - name: Report that the optional crew signing key is missing

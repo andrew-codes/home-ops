@@ -9,7 +9,6 @@
       - -c
       - "{{ lookup('ansible.builtin.file', '../files/crew-signing-verify.py') }}"
       - "{{ admin_home }}"
-  environment:
-    PATH: "{{ crew_git.stdout_lines | last | dirname }}:/usr/bin:/bin:/usr/sbin:/sbin"
+  environment: "{{ crew_git_environment }}"
   become: false
   changed_when: false

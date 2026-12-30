@@ -1,13 +1,38 @@
 ---
-# The crew's Git is the one its login shell finds, which devtools installs. A task's own PATH finds the Git Apple
-# ships, which is older and skips the condition that scopes the crew signer.
-- name: Find the Git the crew's shell runs
+# A crew shell on this Mac runs Infinitary's own Git: the app puts git-bin/ first on the shell's search path and names
+# that Git's tree in INFINITARY_GIT_DIR. Both are looked up in the installed app at each run. The login shell and a
+# play's own PATH find the Git Apple ships, which is older and skips the condition that scopes the crew signer.
+- name: Find the Git a crew shell runs
   ansible.builtin.command:
     argv:
-      - /bin/zsh
-      - -l
+      - /bin/sh
       - -c
-      - command -v git
+      - >-
+        arch=$(uname -m); if [ "$arch" = x86_64 ]; then arch=x64; fi;
+        test -x "$0/git-bin/git" && test -x "$0/git/darwin-$arch/bin/git" && echo "$0/git/darwin-$arch"
+      - "{{ infinitary_app }}/Contents/Resources"
   become: false
-  register: crew_git
+  register: crew_git_tree
   changed_when: false
+  failed_when: false
+
+- name: Note in the job's receipt that the crew's Git was not found
+  ansible.builtin.set_fact:
+    crew_git_noted: >-
+      {{ lookup('ansible.builtin.pipe',
+                'echo ' ~ ('Infinitary git was not found on the Mac and crew signing was not changed' | quote)
+                ~ ' >> "$HOME_OPS_NOTES"') }}
+  when: lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0 and crew_git_tree.rc != 0
+
+- name: Stop when the crew's Git is not where a crew shell takes it from
+  ansible.builtin.fail:
+    msg: >-
+      No Git at {{ infinitary_app }}/Contents/Resources: git-bin/git or its tree under git/ is missing. An Infinitary
+      update may have moved or removed it. Crew signing was not changed.
+  when: crew_git_tree.rc != 0
+
+- name: Run Git as a crew shell does
+  ansible.builtin.set_fact:
+    crew_git_environment:
+      PATH: "{{ infinitary_app }}/Contents/Resources/git-bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      INFINITARY_GIT_DIR: "{{ crew_git_tree.stdout }}"
