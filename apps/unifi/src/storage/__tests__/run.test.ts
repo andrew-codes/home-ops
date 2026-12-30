@@ -149,8 +149,7 @@ const fakeController = (version = "11.1.61") => {
       } else if (path === `${BASE}/rest/device/dev-2`) {
         state.mainDevice = { ...state.mainDevice, ...body }
         const kept = state.mainDevice.port_overrides as
-          | Array<Record<string, unknown>>
-          | undefined
+          Array<Record<string, unknown>> | undefined
         if (kept) state.mainDevice.port_overrides = state.saveOverrides(kept)
       } else if (path.startsWith(`${BASE}/rest/portconf/`)) {
         const id = path.split("/").pop()
@@ -173,7 +172,12 @@ const fakeController = (version = "11.1.61") => {
       return { data: [] }
     },
   }
-  return { state, madeDir, fingerprint, session: session as unknown as UnifiSession }
+  return {
+    state,
+    madeDir,
+    fingerprint,
+    session: session as unknown as UnifiSession,
+  }
 }
 
 const UNDO_DIR = mkdtempSync(join(tmpdir(), "unifi-undo-"))
@@ -425,12 +429,24 @@ describe("remove, and who made the network and the profile", () => {
           if (entry.name !== name) return [entry]
           if (origin === "absent") return []
           return [
-            origin === "made by hand" ? { ...entry, _id: `hand-${name}` } : entry,
+            origin === "made by hand"
+              ? { ...entry, _id: `hand-${name}` }
+              : entry,
           ]
         })
-      controller.state.networks = place(controller.state.networks, "Storage", network)
-      controller.state.profiles = place(controller.state.profiles, "Storage access", profile)
-      const onPort = controller.state.profiles.find((p) => p.name === "Storage access")
+      controller.state.networks = place(
+        controller.state.networks,
+        "Storage",
+        network,
+      )
+      controller.state.profiles = place(
+        controller.state.profiles,
+        "Storage access",
+        profile,
+      )
+      const onPort = controller.state.profiles.find(
+        (p) => p.name === "Storage access",
+      )
       controller.state.device = switchConfig(
         onPort ? [{ port_idx: 6, portconf_id: onPort._id as string }] : [],
       )
@@ -457,7 +473,9 @@ describe("remove, and who made the network and the profile", () => {
         expect(text).toContain("REFUSED")
         expect(text).toContain("does not record that this tool made")
       } else {
-        expect(controller.state.networks.map((n) => n.name)).toEqual(["Default"])
+        expect(controller.state.networks.map((n) => n.name)).toEqual([
+          "Default",
+        ])
         expect(controller.state.profiles.map((p) => p.name)).toEqual(["All"])
       }
     },
@@ -527,35 +545,56 @@ describe("the record of what the tool made", () => {
 
     await expect(
       go(controller, "apply", { UNIFI_STORAGE: "apply" }),
-    ).rejects.toThrow('Created network "Storage" (id new-1) but could not record it')
+    ).rejects.toThrow(
+      'Created network "Storage" (id new-1) but could not record it',
+    )
 
     expect(controller.state.writes).toEqual([`POST ${BASE}/rest/networkconf`])
   })
 
-  // Source: the same intent. A reply with no usable id must not be saved.
-  test.each([undefined, "", "../profiles/x"])(
-    "keeps earlier proof when a create is answered with the id %p",
-    async (id) => {
-      const first = fakeController()
-      const second = fakeController()
-      second.madeDir = first.madeDir
-      await go(first, "apply", { UNIFI_STORAGE: "apply" })
-      const post = second.session.post.bind(second.session)
-      second.session.post = (async (
+  // Source: the same intent. A reply with no usable id must not be saved, or
+  // touch what an earlier apply to this controller recorded.
+  test.each(
+    (["network", "profile"] as const).flatMap((kind) =>
+      [undefined, "", "../profiles/x"].map((id) => ({ kind, id })),
+    ),
+  )(
+    "keeps earlier proof when the $kind create is answered with the id $id",
+    async ({ kind, id }) => {
+      const controller = fakeController()
+      await go(controller, "apply", { UNIFI_STORAGE: "apply" })
+      const made = structuredClone({
+        networks: controller.state.networks,
+        profiles: controller.state.profiles,
+      })
+      // Taken off the controller by hand, so that apply creates it again.
+      controller.state.profiles = [{ ...allProfile }]
+      if (kind === "network")
+        controller.state.networks = [{ ...defaultNetwork }]
+      const post = controller.session.post.bind(controller.session)
+      controller.session.post = (async (
         path: string,
         body: Record<string, unknown>,
       ) => {
         const reply = (await post(path, body)) as { data: object[] }
-        return { data: [{ ...reply.data[0], _id: id }] }
+        const hit = path.endsWith(
+          kind === "network" ? "/networkconf" : "/portconf",
+        )
+        return hit ? { data: [{ ...reply.data[0], _id: id }] } : reply
       }) as UnifiSession["post"]
 
       await expect(
-        go(second, "apply", { UNIFI_STORAGE: "apply" }),
-      ).rejects.toThrow('Created network "Storage"')
-      const { ok } = await go(first, "apply", { UNIFI_STORAGE: "remove" })
+        go(controller, "apply", { UNIFI_STORAGE: "apply" }),
+      ).rejects.toThrow(
+        kind === "network"
+          ? 'Created network "Storage"'
+          : 'Created port profile "Storage access"',
+      )
+      Object.assign(controller.state, made)
+      const { ok } = await go(controller, "apply", { UNIFI_STORAGE: "remove" })
 
       expect(ok).toBe(true)
-      expect(first.state.networks.map((n) => n.name)).toEqual(["Default"])
+      expect(controller.state.networks.map((n) => n.name)).toEqual(["Default"])
     },
   )
 
