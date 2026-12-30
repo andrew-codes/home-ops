@@ -1031,13 +1031,15 @@ class MoveHop(OnNodes):
 
     def test_the_migration_signs_in_to_no_machine_with_another_key(self):
         other = HOSTS["pve-next"]
-        self.SHARED.write_text("%s %s\n" % (TARGET, public_key("rsa-pve-next")))
+        # The other machine's key is of the saved key's kind: ssh asks a machine for that kind first, so it would never look
+        # at an RSA key here.
+        self.SHARED.write_text("%s %s\n" % (TARGET, public_key("host-pve-next")))
         # Only Proxmox's own connections take these settings. The first lead from the node's address to the other machine,
         # whose key the cluster keeps, or ssh's shared file alone. The last are for the second address alone, so without
         # the saved key Proxmox would get as far as that one.
         elsewhere = ["Host " + HOSTS["pve-node-2"], "HostName " + other]
         for what, address, key, settings in (
-                ("the node's address", None, "rsa-pve-next", elsewhere), ("ssh's shared file", None, None, elsewhere),
+                ("the node's address", None, "host-pve-next", elsewhere), ("ssh's shared file", None, None, elsewhere),
                 ("the migration network", other, "rsa-pve-node-2", ["Host " + other])):
             for mode, changed in self.ALL_THE_WAY.items():
                 with self.subTest(what, mode=mode):
