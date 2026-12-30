@@ -210,6 +210,7 @@ export type {
   UnifiPortState,
 }
 export {
+  SITE,
   createNetwork,
   createPortProfile,
   deleteNetwork,

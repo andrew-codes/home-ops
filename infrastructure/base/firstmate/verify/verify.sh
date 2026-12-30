@@ -110,6 +110,7 @@ apply_break() {
   backup-snapshot) sed -i "s/has(object.spec.snapshotMoveData) \&\& object.spec.snapshotMoveData == params.spec.template.snapshotMoveData \&\&/true \&\&/" "$manifests/admission-policy.yaml"; uncompared snapshotMoveData ;;
   backup-snapshotvolumes) sed -i "s/has(object.spec.snapshotVolumes) \&\& object.spec.snapshotVolumes == params.spec.template.snapshotVolumes \&\&/true \&\&/" "$manifests/admission-policy.yaml"; uncompared snapshotVolumes ;;
   backup-hooks) sed -i "s/(!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0)/true/" "$manifests/admission-policy.yaml" ;;
+  restore-create) sed -i 's/resources: \[backups\]/resources: [backups, restores]/' "$manifests/write-roles.yaml" ;;
   read-traefik) sed -i "s/apiGroups: \[traefik.io\]/apiGroups: [traefik.example]/" "$manifests/read-extra.yaml" ;;
   backup-filters) sed -i "s/k in \['ttl', 'hooks'\]/true || k in ['ttl', 'hooks']/" "$manifests/admission-policy.yaml" ;;
   backup-template) sed -i "s/|| k in object.spec))/|| true))/" "$manifests/admission-policy.yaml" ;;
@@ -297,6 +298,14 @@ dry() { # dry <expected allow|deny> <name> <kubectl args...>
   check "dry-run $name" "$want" "$got"
   if [ "$got" != "$want" ]; then echo "  apiserver said: $out"; fi
 }
+# For a refusal that has to be for the stated reason: any other failure is not it.
+refused() { # refused <reason> <name> <command...>
+  local reason=$1 name=$2 out got
+  shift 2
+  if out=$("$@" 2>&1); then got=allow; elif grep -qF "$reason" <<<"$out"; then got=deny; else got=error; fi
+  check "$name" deny "$got"
+  if [ "$got" != deny ]; then echo "  apiserver said: $out"; fi
+}
 patch() { # patch <kind> <patch json> [flags]
   fm patch "$1" app -n default --type merge -p "$2" "${@:3}"
 }
@@ -399,7 +408,7 @@ done <<<"$others"
 echo "backup fields: $tried values tried"
 # The exclusions that would leave the data out under the offsite label.
 for exclusion in '.excludedResources=["persistentvolumeclaims"]' '.excludedResources=["persistentvolumes"]' '.excludedNamespaces=["default"]'; do
-  dry deny "backup $exclusion" bk "$good_labels" "$(mut "$exclusion")"
+  refused firstmate-write-limits "backup $exclusion" bk "$good_labels" "$(mut "$exclusion")" --dry-run=server
 done
 # The real client: the command the README and the policy message name. It copies
 # the Schedule's template whole and needs no Velero controller. The cluster is
@@ -420,10 +429,10 @@ check "velero backup create with other namespaces is refused by the policy" yes 
 # policy must leave alone; firstmate has no right to create one.
 restore() { # restore <kubeconfig> <name>
   "$velero_cli" restore create "$2" --from-backup real-from-schedule --namespace-mappings default:velero-restore-check \
-    --include-resources persistentvolumeclaims,persistentvolumes --kubeconfig "$1" -n velero >/dev/null 2>&1 && echo allow || echo deny
+    --include-resources persistentvolumeclaims,persistentvolumes --kubeconfig "$1" -n velero
 }
-check "admin velero restore create" allow "$(restore "$KUBECONFIG" admin-restore)"
-check "firstmate velero restore create" deny "$(restore "$fm_kubeconfig" firstmate-restore)"
+check "admin velero restore create" allow "$(restore "$KUBECONFIG" admin-restore >/dev/null 2>&1 && echo allow || echo deny)"
+refused 'cannot create resource "restores"' "firstmate velero restore create" restore "$fm_kubeconfig" firstmate-restore
 # A Schedule that says more: a Backup has to say it too, and a duration matches
 # however it is written.
 kubectl patch schedules.velero.io velero-offsite -n velero --type merge \
@@ -436,7 +445,7 @@ for _ in $(seq 60); do
 done
 dry allow "backup with the Schedule's durations written another way" bk "$good_labels" "$longer"
 for omitted in defaultVolumesToFsBackup csiSnapshotTimeout itemOperationTimeout; do
-  dry deny "backup without the Schedule's $omitted" bk "$good_labels" "$(jq -c "del(.$omitted)" <<<"$longer")"
+  refused firstmate-write-limits "backup without the Schedule's $omitted" bk "$good_labels" "$(jq -c "del(.$omitted)" <<<"$longer")" --dry-run=server
 done
 dry deny "backup with another csiSnapshotTimeout" bk "$good_labels" "$(jq -c '.csiSnapshotTimeout="1s"' <<<"$longer")"
 check "velero backup create from the Schedule with timeouts" allow "$("$velero_cli" backup create real-with-timeouts --from-schedule velero-offsite --kubeconfig "$fm_kubeconfig" -n velero >/dev/null 2>&1 && echo allow || echo deny)"

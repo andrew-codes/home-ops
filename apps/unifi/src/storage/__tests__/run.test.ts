@@ -42,7 +42,9 @@ let controllers = 0
 /** An in-memory controller: the endpoints the client calls, with real writes. */
 const fakeController = (version = "11.1.61") => {
   /** Where the tool records what it made on this controller. */
-  const madeFile = join(RECORD_DIR, `${++controllers}`, "made.json")
+  const madeDir = join(RECORD_DIR, `${++controllers}`, "made")
+  /** The certificate this controller shows, which no other one has. */
+  const fingerprint = controllers.toString(16).padStart(64, "0")
   const state = {
     networks: [{ ...defaultNetwork }] as Array<Record<string, unknown>>,
     profiles: [{ ...allProfile }] as Array<
@@ -171,7 +173,7 @@ const fakeController = (version = "11.1.61") => {
       return { data: [] }
     },
   }
-  return { state, madeFile, session: session as unknown as UnifiSession }
+  return { state, madeDir, fingerprint, session: session as unknown as UnifiSession }
 }
 
 const UNDO_DIR = mkdtempSync(join(tmpdir(), "unifi-undo-"))
@@ -200,7 +202,8 @@ const go = async (
   const lines: string[] = []
   const ok = await run(mode, {
     session: controller.session,
-    madeFile: controller.madeFile,
+    madeDir: controller.madeDir,
+    fingerprint: () => controller.fingerprint,
     targets: withPorts ? portTargets : [],
     env: withUndoFile(mode, env),
     out: (line) => lines.push(line),
@@ -499,23 +502,11 @@ describe("the record of what the tool made", () => {
   test("creates nothing when the record cannot be saved", async () => {
     const controller = fakeController()
     // A file where the record's folder should be.
-    writeFileSync(dirname(controller.madeFile), "")
+    writeFileSync(dirname(controller.madeDir), "")
 
     await expect(
       go(controller, "apply", { UNIFI_STORAGE: "apply" }),
     ).rejects.toThrow()
-
-    expect(controller.state.writes).toEqual([])
-  })
-
-  test("creates nothing when the record is not one the tool wrote", async () => {
-    const controller = fakeController()
-    mkdirSync(dirname(controller.madeFile))
-    writeFileSync(controller.madeFile, "{}")
-
-    await expect(
-      go(controller, "apply", { UNIFI_STORAGE: "apply" }),
-    ).rejects.toThrow("is not a record this tool wrote")
 
     expect(controller.state.writes).toEqual([])
   })
@@ -528,9 +519,9 @@ describe("the record of what the tool made", () => {
       body: Record<string, unknown>,
     ) => {
       const created = await post(path, body)
-      // The record turns into a folder while the controller is answering.
-      rmSync(controller.madeFile)
-      mkdirSync(controller.madeFile)
+      // The record's folder turns into a file while the controller is answering.
+      rmSync(controller.madeDir, { recursive: true })
+      writeFileSync(controller.madeDir, "")
       return created
     }) as UnifiSession["post"]
 
@@ -541,11 +532,54 @@ describe("the record of what the tool made", () => {
     expect(controller.state.writes).toEqual([`POST ${BASE}/rest/networkconf`])
   })
 
+  // Source: the same intent. A reply with no usable id must not be saved.
+  test.each([undefined, "", "../profiles/x"])(
+    "keeps earlier proof when a create is answered with the id %p",
+    async (id) => {
+      const first = fakeController()
+      const second = fakeController()
+      second.madeDir = first.madeDir
+      await go(first, "apply", { UNIFI_STORAGE: "apply" })
+      const post = second.session.post.bind(second.session)
+      second.session.post = (async (
+        path: string,
+        body: Record<string, unknown>,
+      ) => {
+        const reply = (await post(path, body)) as { data: object[] }
+        return { data: [{ ...reply.data[0], _id: id }] }
+      }) as UnifiSession["post"]
+
+      await expect(
+        go(second, "apply", { UNIFI_STORAGE: "apply" }),
+      ).rejects.toThrow('Created network "Storage"')
+      const { ok } = await go(first, "apply", { UNIFI_STORAGE: "remove" })
+
+      expect(ok).toBe(true)
+      expect(first.state.networks.map((n) => n.name)).toEqual(["Default"])
+    },
+  )
+
+  // Source: the ruling that each record stays with the controller that created
+  // the objects. A copied controller database keeps every id.
+  test("refuses a controller that holds a copy of another's objects", async () => {
+    const original = fakeController()
+    const copy = fakeController()
+    copy.madeDir = original.madeDir
+    await go(original, "apply", { UNIFI_STORAGE: "apply" })
+    copy.state.networks = structuredClone(original.state.networks)
+    copy.state.profiles = structuredClone(original.state.profiles)
+
+    const { ok } = await go(copy, "apply", { UNIFI_STORAGE: "remove" })
+
+    expect(ok).toBe(false)
+    expect(copy.state.writes).toEqual([])
+  })
+
   test("still removes the first controller's setup after an apply on a second", async () => {
     const first = fakeController()
     const second = fakeController()
     second.state.nextId = 100
-    second.madeFile = first.madeFile
+    second.madeDir = first.madeDir
     await go(first, "apply", { UNIFI_STORAGE: "apply" })
     await go(second, "apply", { UNIFI_STORAGE: "apply" })
 
@@ -622,7 +656,7 @@ describe("probe", () => {
 
     const ok = await run("probe", {
       session: controller.session,
-      madeFile: controller.madeFile,
+      madeDir: controller.madeDir,
       targets: [],
       env: { UNIFI_PROBE_SWITCH_MAC: SWITCH.toUpperCase() },
       out: (line) => lines.push(line),
@@ -654,7 +688,7 @@ describe("probe", () => {
     await expect(
       run("probe", {
         session: failing,
-        madeFile: controller.madeFile,
+        madeDir: controller.madeDir,
         targets: [],
         env: {},
         out: (line) => lines.push(line),
@@ -1068,7 +1102,8 @@ describe("the undo of the port step", () => {
     await expect(
       run("apply", {
         session: controller.session,
-        madeFile: controller.madeFile,
+        madeDir: controller.madeDir,
+        fingerprint: () => controller.fingerprint,
         targets: committed,
         env: { ...CABLED, UNIFI_UNDO_FILE: UNDO_FILE },
         out: () => undefined,

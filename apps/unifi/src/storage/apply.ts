@@ -19,7 +19,8 @@ import {
 
 import { assignProfile, portGate, releaseProfile } from "../ports"
 import { type PortTarget, normalizeMac } from "./config"
-import { type Made, readMade, wasMade, writeMade } from "./made"
+import type { Kind } from "./made"
+import { addMade, readyMade, wasMade } from "./made"
 import type { Observed, Plan } from "./plan"
 import { desiredNetwork, managedProfileFields } from "./plan"
 import { STORAGE } from "./settings"
@@ -37,41 +38,40 @@ const observe = async (session: UnifiSession): Promise<Observed> => ({
  * now, so a failure here says what was left behind: remove will refuse it.
  */
 const recordMade = (
-  madeFile: string,
-  kind: keyof Made,
+  madeDir: string,
+  kind: Kind,
   id: string,
   what: string,
 ): void => {
   try {
-    const made = readMade(madeFile)
-    writeMade(madeFile, { ...made, [kind]: [...made[kind], id] })
+    addMade(madeDir, kind, id)
   } catch (cause) {
     throw new Error(
-      `Created ${what} (id ${id}) but could not record it in ${madeFile}, so the apply stopped part way. Delete it in the UniFi UI, fix the file and apply again.`,
+      `Created ${what} (id ${id}) but could not record it in ${madeDir}, so the apply stopped part way. Delete it in the UniFi UI, fix what stopped the record and apply again.`,
       { cause },
     )
   }
 }
 
 /**
- * Creates the network and the profile, and records in `madeFile` the id of each
+ * Creates the network and the profile, and records in `madeDir` the id of each
  * one it creates. Needs no cable. Returns the report lines. Never touches a port.
  */
 const applyNetworkSteps = async (
   session: UnifiSession,
   plan: Plan,
   observed: Observed,
-  madeFile: string,
+  madeDir: string,
 ): Promise<string[]> => {
   const lines: string[] = []
   let networkId = observed.networks.find(
     (network) => network.name === STORAGE.networkName,
   )?._id
 
-  // A record that cannot be read or saved must stop the run before it creates
+  // A record that cannot be saved must stop the run before it creates
   // anything, because a later apply does not take an unrecorded object as its own.
   if (plan.networkSteps.some((step) => step.kind.startsWith("create-"))) {
-    writeMade(madeFile, readMade(madeFile))
+    readyMade(madeDir)
   }
 
   for (const step of plan.networkSteps) {
@@ -80,7 +80,7 @@ const applyNetworkSteps = async (
         const created = await createNetwork(session, desiredNetwork)
         networkId = created._id
         recordMade(
-          madeFile,
+          madeDir,
           "networks",
           networkId,
           `network "${STORAGE.networkName}"`,
@@ -101,7 +101,7 @@ const applyNetworkSteps = async (
           ...managedProfileFields(networkId),
         })
         recordMade(
-          madeFile,
+          madeDir,
           "profiles",
           created._id,
           `port profile "${STORAGE.profileName}"`,
@@ -270,12 +270,12 @@ const portPhaseGate = (plan: Plan): { open: boolean; lines: string[] } =>
  * Takes the storage setup out: ports first (back to the default profile, or
  * the override entry dropped when it only carried the profile), then the
  * profile and the network when nothing else uses them. It writes nothing when
- * `madeFile` does not record that the tool made each of the two that is there:
+ * `madeDir` does not record that the tool made each of the two that is there:
  * a name is no proof, since anyone can give an object that name.
  */
 const removeStorage = async (
   session: UnifiSession,
-  madeFile: string,
+  madeDir: string,
 ): Promise<{ ok: boolean; lines: string[] }> => {
   const lines: string[] = []
   const observed = await observe(session)
@@ -288,12 +288,11 @@ const removeStorage = async (
   const defaultProfile = observed.profiles.find(
     (entry) => entry.name === STORAGE.defaultProfileName,
   )
-  const made = readMade(madeFile)
   const unrecorded = [
-    network && !wasMade(made.networks, network._id)
+    network && !wasMade(madeDir, "networks", network._id)
       ? `network "${STORAGE.networkName}"`
       : undefined,
-    profile && !wasMade(made.profiles, profile._id)
+    profile && !wasMade(madeDir, "profiles", profile._id)
       ? `port profile "${STORAGE.profileName}"`
       : undefined,
   ].filter((name) => name !== undefined)
@@ -301,7 +300,7 @@ const removeStorage = async (
     return {
       ok: false,
       lines: [
-        `REFUSED: ${madeFile} does not record that this tool made ${unrecorded.join(" or ")}, so nothing was changed. One made before the tool kept that record, by hand, or by a run on another computer is not on it. If the computer that ran the apply still has the record, run the remove there. Otherwise delete it in the UniFi UI only once you know it is yours and nothing uses the storage network.`,
+        `REFUSED: ${madeDir} does not record that this tool made ${unrecorded.join(" or ")}, so nothing was changed. One made before the tool kept that record, by hand, by a run on another computer, or against another controller or certificate is not on it. If the computer that ran the apply still has the record, run the remove there. Otherwise delete it in the UniFi UI only once you know it is yours and nothing uses the storage network.`,
       ],
     }
   }

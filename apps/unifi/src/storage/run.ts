@@ -1,5 +1,7 @@
+import { join } from "node:path"
+
 import type { SysInfo, UnifiSession } from "@ha/unifi-client"
-import { getSysInfo } from "@ha/unifi-client"
+import { SITE, getSysInfo, normalizeFingerprint } from "@ha/unifi-client"
 
 import {
   applyNetworkSteps,
@@ -38,7 +40,7 @@ interface RunDeps {
   session: UnifiSession
   targets: PortTarget[]
   /** Where apply records what it made, and remove reads it. */
-  madeFile: string
+  madeDir: string
   env: NodeJS.ProcessEnv
   out: (line: string) => void
   /** The certificate the login was checked against, which the probe prints. */
@@ -72,7 +74,7 @@ const printPlan = (plan: Plan, out: (line: string) => void): void => {
 }
 
 const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
-  const { session, targets, madeFile, env, out } = deps
+  const { session, targets, madeDir, env, out } = deps
   // Before any read, so a failing read cannot hide which router answered.
   const fingerprint = deps.fingerprint?.()
   if (mode === "probe" && fingerprint) {
@@ -110,7 +112,10 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   const action = env[APPLY_ENV]
   if (action === "remove" && mode === "apply") {
     assertKnownVersion(info)
-    const removed = await removeStorage(session, madeFile)
+    const removed = await removeStorage(
+      session,
+      recordOf(madeDir, fingerprint),
+    )
     removed.lines.forEach(out)
     return removed.ok
   }
@@ -144,7 +149,14 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     out(`REFUSED: a port step needs ${UNDO_ENV}, the file the undo record is saved to, so nothing was changed.`)
     return false
   }
-  ;(await applyNetworkSteps(session, plan, observed, madeFile)).forEach(out)
+  ;(
+    await applyNetworkSteps(
+      session,
+      plan,
+      observed,
+      recordOf(madeDir, fingerprint),
+    )
+  ).forEach(out)
 
   const gate = portPhaseGate(plan)
   gate.lines.forEach(out)
@@ -161,6 +173,21 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
     `Done. Check it with: yarn nx run unifi:storage-verify (${CABLES_ENV} is ${linksCabled(env) ? "confirmed" : "not confirmed"}).`,
   )
   return true
+}
+
+/**
+ * Where this controller's record is. A copy of a controller's database keeps
+ * every id, so the record goes by the certificate the login was checked against
+ * and the site written to, neither of which the database carries.
+ */
+const recordOf = (madeDir: string, fingerprint: string | undefined): string => {
+  const seen = normalizeFingerprint(fingerprint ?? "")
+  if (!seen) {
+    throw new Error(
+      "The controller showed no certificate to keep its record under.",
+    )
+  }
+  return join(madeDir, seen, SITE)
 }
 
 const assertKnownVersion = (info: SysInfo): void => {

@@ -1,56 +1,45 @@
 import {
+  accessSync,
+  constants,
   existsSync,
   mkdirSync,
-  readFileSync,
-  renameSync,
   writeFileSync,
 } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 
 /**
- * The ids of every network and port profile the tool created, which is what
- * remove may delete. It is kept here because the controller drops a field made up
- * to mark them. An id is one object on one controller, so each run adds to the
- * list and one controller's apply cannot replace another's proof.
+ * What the tool made, which is what remove may delete. It is kept here because
+ * the controller drops a field made up to mark an object. Each object is an
+ * empty file named by its id, so no run rewrites what another recorded, and two
+ * at once lose nothing. An id is one object on one controller.
  */
-interface Made {
-  networks: string[]
-  profiles: string[]
-}
+type Kind = "networks" | "profiles"
 
-const MADE_FILE = join(
-  homedir(),
-  ".local/state/home-ops/unifi-storage-made.json",
-)
+const MADE_DIR = join(homedir(), ".local/state/home-ops/unifi-storage-made")
 
-const isIds = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.every((id) => typeof id === "string")
+/** The id is a file name, and a missing one must not match anything. */
+const isId = (id: unknown): id is string =>
+  typeof id === "string" && /^[\w-]+$/.test(id)
 
-const readMade = (file: string): Made => {
-  if (!existsSync(file)) {
-    return { networks: [], profiles: [] }
+/** Throws when an object of either kind could not be recorded. */
+const readyMade = (dir: string): void => {
+  for (const kind of ["networks", "profiles"] satisfies Kind[]) {
+    mkdirSync(join(dir, kind), { recursive: true })
+    accessSync(join(dir, kind), constants.W_OK)
   }
-  const made = JSON.parse(readFileSync(file, "utf8")) as Partial<Made> | null
-  if (!isIds(made?.networks) || !isIds(made?.profiles)) {
-    throw new Error(
-      `${file} is not a record this tool wrote. Move it aside before another run.`,
-    )
+}
+
+const addMade = (dir: string, kind: Kind, id: unknown): void => {
+  if (!isId(id)) {
+    throw new Error("The controller answered with no usable id.")
   }
-  return { networks: made.networks, profiles: made.profiles }
+  mkdirSync(join(dir, kind), { recursive: true })
+  writeFileSync(join(dir, kind, id), "")
 }
 
-/** Replaces the file in one step, so a stopped run cannot leave half a record. */
-const writeMade = (file: string, made: Made): void => {
-  mkdirSync(dirname(file), { recursive: true })
-  const next = `${file}.tmp`
-  writeFileSync(next, `${JSON.stringify(made, null, 2)}\n`)
-  renameSync(next, file)
-}
+const wasMade = (dir: string, kind: Kind, id: unknown): boolean =>
+  isId(id) && existsSync(join(dir, kind, id))
 
-/** An object with no id is never ours: a missing id must not match anything. */
-const wasMade = (ids: string[], id: string | undefined): boolean =>
-  Boolean(id) && ids.includes(id as string)
-
-export type { Made }
-export { MADE_FILE, readMade, wasMade, writeMade }
+export type { Kind }
+export { MADE_DIR, addMade, readyMade, wasMade }

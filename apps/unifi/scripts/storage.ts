@@ -4,7 +4,7 @@ import { withUnifiSession } from "@ha/unifi-client"
 
 import { pinnedRouter } from "../src/pinnedRouter"
 import { loadPortTargets } from "../src/storage/config"
-import { MADE_FILE } from "../src/storage/made"
+import { MADE_DIR } from "../src/storage/made"
 import type { Mode } from "../src/storage/run"
 import { run as runStorage } from "../src/storage/run"
 
@@ -65,7 +65,7 @@ const run = async (
       runStorage(mode, {
         session,
         targets: loadPortTargets(),
-        madeFile: MADE_FILE,
+        madeDir: MADE_DIR,
         env: process.env,
         out: (line) => console.log(line),
         fingerprint: router.fingerprint,
