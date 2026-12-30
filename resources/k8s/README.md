@@ -121,8 +121,10 @@ state, and deleting a clone, running the tests or running `clean/provision` cann
 version of a state file, so a bad write can be rolled back in the Backblaze web page. See
 [Where the states live](../../packages/terraform/README.md).
 
-`vm-plan` and `vm-apply` read the state with `terraform state pull` and stop before planning unless it holds
-`<pve-node-2/hostname>/qemu/120144`, saying what it holds instead. Terraform gives no error for an empty or wrong place, it only plans a
+`vm-plan` and `vm-apply` read the state with `terraform state pull` and stop before planning unless it holds the VM: the
+resource `proxmox_vm_qemu.k8s-main-node` with the guest ID `120144`. Otherwise they say what it holds instead. The ID in the
+state starts with the node the VM was created on, because the provider keeps that part when the VM moves. So
+`pve-next/qemu/120144` stays correct after the move. Terraform gives no error for an empty or wrong place, it only plans a
 create, so that check is the guard. `provision` also stops when the state still tracks an LXC container, and its prepare play stops before it writes when the
 guest exists and the state does not hold it.
 
