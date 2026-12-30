@@ -9,7 +9,19 @@ import {
   windowsGuest,
 } from "../../test-support/windows"
 
-const deploy = path.join(__dirname, "..", "deploy.yml")
+const deployPlay = path.join(__dirname, "..", "deploy.yml")
+const shutdownPlay = path.join(__dirname, "..", "shutdown.yml")
+
+/** The two guest plays as scripts/snapshot.ts runs them: shutdown.yml only after deploy.yml. */
+const setUp = (
+  guest: ReturnType<typeof windowsGuest>,
+  vars?: Record<string, unknown>,
+) => {
+  const deployed = runOnWindows(deployPlay, guest, vars)
+  if (deployed.status !== 0) return deployed
+  const shutDown = runOnWindows(shutdownPlay, guest, vars)
+  return { status: shutDown.status, output: deployed.output + shutDown.output }
+}
 
 afterAll(cleanUp)
 
@@ -26,7 +38,7 @@ describePlay("deploy.yml", () => {
       groups: { Users: [], Administrators: ["ciadmin", "c4-runner"] },
     })
 
-    const { status, output } = runOnWindows(deploy, guest)
+    const { status, output } = setUp(guest)
 
     expect(output).toContain("failed=0")
     expect(status).toBe(0)
@@ -68,7 +80,7 @@ describePlay("deploy.yml", () => {
       'restrict,from="10.2.0.70" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGrA+WZ67ijH3zGgJZTlZuezOqGvT6qn4plZP0pbY+Fb home-ops-firstmate:windows-ci'
     fs.writeFileSync(file, `${operator}\r\n`)
     const run = () =>
-      runOnWindows(deploy, guest, {
+      setUp(guest, {
         ansible_user: "ciadmin",
         firstmate_key_line: line,
       })
@@ -107,7 +119,7 @@ describePlay("deploy.yml", () => {
     (_name, setup, reason) => {
       const guest = windowsGuest(setup)
 
-      const { status, output } = runOnWindows(deploy, guest)
+      const { status, output } = setUp(guest)
 
       expect(output).toContain(reason)
       expect(status).not.toBe(0)
@@ -120,7 +132,7 @@ describePlay("deploy.yml", () => {
 // Intent: refresh updates Windows, Git, Go and the runner, and a failed update saves nothing.
 describePlay("deploy.yml for a refresh", () => {
   const refresh = (guest: ReturnType<typeof windowsGuest>) =>
-    runOnWindows(deploy, guest, { update_windows: true })
+    setUp(guest, { update_windows: true })
 
   test("updates Windows, Go, Git and the runner, then shuts down", () => {
     const guest = windowsGuest()

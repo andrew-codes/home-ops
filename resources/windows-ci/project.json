@@ -39,6 +39,20 @@
         "cwd": "{projectRoot}"
       }
     },
+    "filter-check": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/filter-check.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "reset-timing": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/reset-timing.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "probe": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
@@ -64,13 +78,16 @@
           "ansible-playbook --syntax-check --inventory localhost, src/provision/cleanup.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/start.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/deploy.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/deployment/shutdown.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/snapshot.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify-node.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/deployment/verify.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/deploy.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/hold.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/filter-check.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/command.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/remove.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/timing.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/verify.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/probe-node.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/probe.yml </dev/null",

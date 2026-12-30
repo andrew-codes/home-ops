@@ -261,11 +261,20 @@ as the system records it, not `HOME`.
 | The k8s-main move's reads (above)            | no               | yes          |                                                                                       | yes        |
 | `pve-node-2:disk-sync`                       | yes              | yes          |                                                                                       | no         |
 | `pbs:deploy`                                 | yes              | no           | `PBS_ENABLE_NUT`, `0` or `1` (required)                                               | no         |
+| `windows-ci:router-mac`                      | no               | yes          |                                                                                       | yes        |
+| `windows-ci:deploy`                          | yes              | yes          |                                                                                       | no         |
+| `windows-ci:deploy-reset`                    | yes              | yes          | the router's MAC address                                                              | no         |
+| `windows-ci:filter-check`                    | no               | yes          | the router's MAC address                                                              | yes        |
+| `windows-ci:probe`                           | yes              | yes          |                                                                                       | no         |
+| `windows-ci:verify`                          | no               | yes          |                                                                                       | yes        |
+| `windows-ci:reset-timing`                    | no               | yes          |                                                                                       | yes        |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
 setting shorter than four characters (an address, host name or user name) is replaced only where it
 stands alone; any other field that short stops the run with `FIELD_FORMAT`. A job that changes
-something returns only its receipt. Nx's cache of a run is kept in a folder that goes with it, and
+something returns only its receipt, with a `NOTE=` line for each thing an entry with `notes` wrote about
+itself: a note holds no dot and no colon, so no address fits in one, and one that holds a given value is
+left out. Nx's cache of a run is kept in a folder that goes with it, and
 the copy of the task's output that Nx writes there is left empty.
 
 `ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. It keeps its
@@ -355,27 +364,84 @@ The launcher checks that the account sees exactly `home-ops` and `agents`. An ap
 that token can read both vaults, so approving a task does not limit the token to one job. The owner
 stated that the account was created read-only; write access was not tested.
 
+## Windows CI
+
+These jobs take [`resources/windows-ci`](../../resources/windows-ci/README.md) from a provisioned VM to a
+proven one. No job does what comes before them. In Andrew's Terminal, first do steps 1 to 3 of the
+[run order](../../resources/windows-ci/README.md#run-order): the CI network, then `pve:deploy` and its
+read-back that the nightly backup leaves VM `30400` out, then the product key. `provision` changes things
+through `pve-next`, so it stays there too, as do two steps after it:
+
+1. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`.
+2. [`set-up-firstmate-keys`](#firstmates-own-keys), so that `windows-ci-firstmate-ssh` holds the VM's key.
+   Run it before the first `deploy`: it skips the VM once a clean snapshot exists.
+3. [`save-probe-inventory <targets.json>`](save-probe-inventory) saves the probe's private target list as
+   `windows-ci/probe-inventory`. The script reads the list as the probe does first, and saves nothing the
+   probe would refuse, a list without the SSH target of `k8s-ci` or of the VM's node included. The list is never printed, never an argument and never in the repository. Run it again
+   after a change to the list.
+
+Then the jobs, in this order, each with
+`scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-new-receipt-path>` and:
+
+| Order | Arguments                                                     | Go on only with `OK` on the receipt, and                                                    |
+| ----- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| 4     | `--job windows-ci:router-mac --output <path>`                 | one `ROUTER_MAC=` line in the output                                                        |
+| 5     | `--job windows-ci:deploy`                                     | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
+| 6     | `--job windows-ci:deploy-reset --input <MAC>`                 | a `NOTE=The reset service is installed` line                                                |
+| 7     | `--job windows-ci:filter-check --input <MAC> --output <path>` | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
+| 8     | `--job windows-ci:probe`                                      | a `NOTE=The probe passed` line                                                              |
+| 9     | `--job windows-ci:verify --output <path>`                     | `PASS` for every check in the output, and no `FAIL`                                         |
+| 10    | `--job windows-ci:reset-timing --output <path>`               | a `total` line in the output                                                                |
+
+The session that runs the jobs reads the address from step 4's output and passes it as `<MAC>`; nobody types it.
+
+Send no job to the runner until `probe` and `verify` pass. Anything short of the row above stops the run, a job
+that ended before it printed a `FAIL` too: do not run the job again, report it. That goes for a port 22 block on
+the VM too. A probe that reached a target leaves the service held until a probe passes. After any other failed or
+unproven probe the service is held only if it was before, as at the first bring-up: on a released service that
+probe ends its own hold and jobs go on. Read which with `filter-check`, never from the failed receipt, and fix the
+cause before the next probe.
+
+A job that changes something and was stopped, cancelled or timed out may have gone further on the node or the
+VM than its receipt says. Read the state back before anything else runs: `filter-check` says whether the service
+is held and the filter loaded, and `qm listsnapshot 30400` on the node, in your own Terminal, which snapshots
+there are.
+
+- `deploy`, `probe` and `verify` hold the node's key and the guest's key, and check both machines' saved
+  host keys. The other jobs hold the node's key alone, and `router-mac` holds `k8s-ci`'s.
+- `deploy-reset` alone is given the GitHub App's private key. The launcher refuses any other entry that
+  names it.
+- `deploy` runs with a watchdog: a session on the node asks every 15 seconds whether the VM runs and its
+  guest agent answers. It cancels the setup, so that no snapshot is saved, after 4 minutes of `down`, or when
+  the node is silent for 60 seconds or answers anything else. It stops watching before the planned shutdown. It does not see a blocked route from firstmate to
+  the VM. The VM is left running.
+- The guest's count of new SSH connections is kept in `~/.local/state/home-ops/windows-ci-connections` on
+  firstmate, over all runs, as [the README says](../../resources/windows-ci/README.md#network).
+- `deploy` may take 3 hours and `deploy-reset` 45 minutes; every other job 30 minutes. Neither starts when its
+  limit reaches 11 PM, firstmate's update, so a `deploy` can start until just before 8 PM.
+
 ## Add a job
 
 A job is one entry of [`home-ops-jobs.json`](home-ops-jobs.json), added in the change that adds its
 code, and reviewed like code: what it names is what it can read.
 
-| Key                | Meaning                                                                                                                              |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `changes`          | Required. Whether the job changes anything                                                                                           |
-| `firstmate`        | Whether it may run on firstmate. Never for the classes above. Needs a row in `FIRSTMATE_ROUTES`                                      |
-| `timeoutSeconds`   | Required. At most 1800                                                                                                               |
-| `target`/`command` | One of them: an Nx target, or a command run from the repository root                                                                 |
-| `reads`            | `op://` references the job may `op read`                                                                                             |
-| `inputReads`       | By `--input` value, more references that only a run with that input reads and needs                                                  |
-| `publicKeys`       | References among those that must hold one public key line, checked before the job starts                                             |
-| `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                                                     |
-| `env`              | Environment variables. `{field:op://...}`, `{file:name}` and `{agent}` are filled in                                                 |
-| `tools`            | Programs from the table above, which the job finds on its `PATH`                                                                     |
-| `files`            | Public files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts). `sha256` for one the run is handed |
-| `args`             | Arguments. `{file:name}`, `{agent}` and `{input}` are filled in, never a field                                                       |
-| `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                                                    |
-| `output`           | Allow `--output`. Only with `changes` false                                                                                          |
+| Key                | Meaning                                                                                                                                                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `changes`          | Required. Whether the job changes anything                                                                                                                                                                     |
+| `firstmate`        | Whether it may run on firstmate. Never for the classes above. Needs a row in `FIRSTMATE_ROUTES`                                                                                                                |
+| `timeoutSeconds`   | Required. At most 1800, apart from the two jobs in the launcher's `LONGER_SECONDS`                                                                                                                             |
+| `target`/`command` | One of them: an Nx target, or a command run from the repository root                                                                                                                                           |
+| `reads`            | `op://` references the job may `op read`                                                                                                                                                                       |
+| `inputReads`       | By `--input` value, more references that only a run with that input reads and needs                                                                                                                            |
+| `publicKeys`       | References among those that must hold one public key line, checked before the job starts                                                                                                                       |
+| `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                                                                                                                               |
+| `env`              | Environment variables. `{field:op://...}`, `{file:name}`, `{agent}` and `{state:name}` are filled in. A state file outlasts the run                                                                            |
+| `tools`            | Programs from the table above, which the job finds on its `PATH`                                                                                                                                               |
+| `files`            | Files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts, or a list of them for more machines). `private` for a field only its owner reads. `sha256` for one the run is handed |
+| `notes`            | Whether the receipt takes the lines the job writes to the file named by `HOME_OPS_NOTES`                                                                                                                       |
+| `args`             | Arguments. `{file:name}`, `{agent}` and `{input}` are filled in, never a field                                                                                                                                 |
+| `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                                                                                                                              |
+| `output`           | Allow `--output`. Only with `changes` false                                                                                                                                                                    |
 
 References name items by title; the launcher turns them into IDs.
 
@@ -383,10 +449,11 @@ An entry for firstmate also needs its row in `FIRSTMATE_ROUTES` in [`with-home-o
 Add or change a row only after reading what the route runs and finding that it changes none of the machines and
 settings above.
 
-A job that logs in to the Mac mini or to windows-dev sets `HOME_OPS_KNOWN_HOSTS` to its `host` and `hostKey` file
+A job that logs in to the Mac mini, windows-dev, a Proxmox node or the Windows CI guest sets `HOME_OPS_KNOWN_HOSTS` to its `host` and `hostKey` file
 and `HOME_OPS_IDENTITY` to its `publicKey` file. With both set, those targets check the machine's host key in that
 file alone, offer that key alone, and never learn a host key or repair SSH. With neither, they use the account's own
-files as before.
+files as before. A guest connection (`ansible_shell_type` `powershell`) takes `HOME_OPS_GUEST_IDENTITY`
+instead.
 
 ## Tests
 

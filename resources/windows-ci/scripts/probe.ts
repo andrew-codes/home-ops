@@ -3,10 +3,13 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import { spawnSync } from "node:child_process"
+import { lookup } from "node:dns/promises"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { network as ciMachine } from "../../k8s-ci/scripts/vm"
 import { withGuestSession } from "./guest-session"
+import { note } from "./note"
 import { deploymentDir, probeScript, resetDir } from "./paths"
 import { keepReset, releaseReset, whileResetIsHeld } from "./reset"
 import { loadNode } from "./settings"
@@ -35,6 +38,10 @@ const run = async (
   )
   const { nodeName, nodeHost } = await loadNode(configurationApi)
   ensureCollection("ansible.windows")
+  // The list is the user's own, so each call holds it to the two paths a job must never have.
+  const required = [ciMachine.address, (await lookup(nodeHost, 4)).address]
+    .map((address) => `${address}:22`)
+    .join(" ")
 
   // Only this run reads it, and it goes when the run ends: the guest's targets are addresses.
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "windows-ci-probe-"))
@@ -43,12 +50,12 @@ const run = async (
     const done = spawnSync(
       "python3",
       [probeScript, mode, "--inventory", inventory, ...args],
-      { encoding: "utf8" },
+      { encoding: "utf8", env: { ...process.env, PROBE_REQUIRE: required } },
     )
     // `guest-targets` answers with addresses, which stay out of the log.
     if (mode !== "guest-targets") {
       for (const line of `${done.stdout}${done.stderr}`.split("\n")) {
-        if (line) logger.info(line)
+        if (line) note(line)
       }
     }
     if (!expected.includes(done.status as number)) {
@@ -132,13 +139,14 @@ const run = async (
     await releaseReset(nodeHost)
   } finally {
     if (reachedATarget) {
-      logger.info(
-        "Windows reached a target it should not, so the reset service stays held and gives no job. Close that hole, then run the probe again.",
-      )
+      note("Windows reached a target it should not")
+      note("The reset service stays held and gives no job")
+      logger.info("Close that hole, then run the probe again.")
     }
     fs.rmSync(work, { recursive: true, force: true })
   }
-  logger.info("The probe passed: the VM reaches GitHub and no listed target.")
+  note("The probe passed: the VM reaches GitHub and no listed target.")
+  note("The reset service is released")
 }
 
 export default run

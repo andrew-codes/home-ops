@@ -1,0 +1,145 @@
+---
+# PASS or FAIL for the node filter alone, so it also answers while the reset service is held, as it
+# is before the first probe. reset/verify.yml fails on a held service. With `require_hold` it also
+# fails unless the service is held, so that no job runs behind a filter the probe has not tried.
+# Changes nothing.
+- name: Check the node filter
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
+
+  tasks:
+    - name: Read whether the units run
+      ansible.builtin.command: systemctl is-active {{ item }}
+      loop:
+        - windows-ci-filter.service
+        - windows-ci-reset.service
+      register: units
+      changed_when: false
+      failed_when: false
+
+    - name: Read the filter's table
+      ansible.builtin.command: nft list table bridge windows_ci
+      register: table_read
+      changed_when: false
+      failed_when: false
+
+    - name: Read the installed filter
+      ansible.builtin.stat:
+        path: "{{ config_dir }}/windows-ci.nft"
+        checksum_algorithm: sha1
+      register: installed
+
+    - name: Read the node's filter definition
+      ansible.builtin.slurp:
+        src: "{{ config_dir }}/filter.conf"
+      register: node_definition
+      failed_when: false
+
+    - name: Read the VM's configuration
+      ansible.builtin.command: pvesh get /nodes/{{ pve_node }}/qemu/{{ vm_id }}/config --output-format json
+      register: config_read
+      changed_when: false
+
+    - name: Take the VM's hardware address from it
+      ansible.builtin.set_fact:
+        vm_mac: >-
+          {{ (config_read.stdout | from_json).net0 | default('')
+             | regex_search('(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}') | default('', true) | lower }}
+
+    - name: Read the ports of the VM's bridge
+      ansible.builtin.import_tasks: tasks/bridge-ports.yml
+
+    # What deploy-reset writes now: from the VM, the router and the network this check is given,
+    # never from the node's copy, which would agree with a table loaded from it.
+    - name: Render the reviewed filter definition
+      ansible.builtin.set_fact:
+        reviewed_definition: "{{ lookup('ansible.builtin.template', 'templates/filter.conf.j2') }}"
+
+    # nft prints a rule in its own words, so the definition is loaded where nothing runs, a network
+    # namespace of its own, and printed there to compare. That also holds each chain's hook and the
+    # order of its rules.
+    - name: Read what the reviewed definition loads
+      ansible.builtin.command:
+        argv:
+          - unshare
+          - --net
+          - sh
+          - -c
+          - nft -f - && nft list table bridge windows_ci
+        stdin: "{{ reviewed_definition }}"
+        stdin_add_newline: false
+      register: definition
+      changed_when: false
+      failed_when: false
+
+    - name: Look for what holds the service
+      ansible.builtin.stat:
+        path: "{{ state_dir }}/{{ item }}"
+      loop: [released, hold, reached]
+      register: hold_files
+
+    # As reset.py's `held`: not yet released, or held since.
+    - name: Name each check
+      ansible.builtin.set_fact:
+        held: "{{ holding }}"
+        checks: >-
+          {{ filter_checks + ([{'name': 'the reset service is held', 'ok': holding | bool}]
+             if require_hold | default(false) | bool else []) }}
+      vars:
+        holding: >-
+          {{ not hold_files.results[0].stat.exists or hold_files.results[1].stat.exists
+             or hold_files.results[2].stat.exists }}
+        filter_checks:
+          - name: "the installed filter is the repository's"
+            ok: >-
+              {{ installed.stat.checksum | default('')
+                 == lookup('ansible.builtin.file', 'files/windows-ci.nft', rstrip=False) | hash('sha1') }}
+          - name: "the node's definition names the reviewed VM, router and network"
+            ok: >-
+              {{ node_definition.content | default('') | b64decode | trim == reviewed_definition | trim }}
+          - name: "the loaded table is what the reviewed definition loads"
+            ok: >-
+              {{ definition.rc == 0 and table_read.rc == 0
+                 and definition.stdout | trim == table | trim }}
+          - name: "windows-ci-filter.service is active"
+            ok: "{{ units.results[0].rc == 0 }}"
+          - name: "the filter covers the VM's port"
+            ok: >-
+              {{ ('iifname "' ~ port ~ '" jump from_vm') in table and ('oifname "' ~ port ~ '" jump to_vm') in table
+                 and ('iifname "' ~ port ~ '" drop') in table }}
+          - name: "the filter holds the VM to its own hardware address"
+            ok: "{{ vm_mac | length == 17 and ('ether saddr != ' ~ vm_mac ~ ' drop') in table }}"
+          - name: "the filter lets the VM send to the router's hardware address alone"
+            ok: >-
+              {{ ('ether daddr ' ~ router_mac ~ ' ') in table and ('ether saddr != ' ~ router_mac ~ ' drop') in table
+                 and 'anything not for the router' in table }}
+        port: "tap{{ vm_id }}i0"
+        table: "{{ table_read.stdout }}"
+
+    - name: Say whether the service gives jobs
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'The reset service is held, so it gives no job.' if held | bool
+             else 'The reset service is not held.' if units.results[1].rc == 0
+             else 'The reset service is not active, so it gives no job.' }}
+
+    - name: Report each check
+      ansible.builtin.debug:
+        msg: "{{ 'PASS' if item.ok else 'FAIL' }} - {{ item.name }}"
+      loop: "{{ checks }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Fail when a check fails
+      ansible.builtin.assert:
+        that: checks | rejectattr('ok') | list | length == 0
+        fail_msg: "{{ checks | rejectattr('ok') | map(attribute='name') | list }} failed."
+        quiet: true

@@ -8,6 +8,7 @@ import stat
 import string
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 import re
@@ -195,7 +196,14 @@ class ScopeTest(unittest.TestCase):
                       {"files": {"key": {"sha256": ""}}},
                       {"files": {"key": {"sha256": "0" * 63}}},
                       {"files": {"key": {"sha256": "0" * 64, "publicKey": "op://home-ops/machine/public key"}}},
-                      {"token": True}):
+                      {"token": True},
+                      # HOO-1144: two pinned hosts and a private file, and nothing else in either.
+                      {"files": {"known_hosts": []}},
+                      {"files": {"known_hosts": [{"publicKey": "op://home-ops/machine/public key"}]}},
+                      {"files": {"list": {"private": key}}, "sshKeys": [key]},
+                      {"args": ["--count={state:count}"]},
+                      {"env": {"COUNT": "{state:../count}"}},
+                      {"notes": "yes"}):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 module.check_job(dict(entry, **wrong))
 
@@ -226,32 +234,94 @@ class ScopeTest(unittest.TestCase):
                 self.assertEqual(wrong[:5], [])
 
     # HOO-1197: "no changing job starts if its time limit passes the 11:00 PM Infinitary update". Rule: a job may start
-    # exactly when no second from its start to the end of its unit is in the hour the update begins. No unit lasts an
-    # hour, so its first and its last second tell. Checked at every minute of a year, and at every second of the two
-    # hours around the update on an ordinary day of either season and on the two days the clocks change.
+    # exactly when no second from its start to the end of its unit is in the hour the update begins. No unit lasts 23
+    # hours, so it meets that hour when its first or last second is in it, or when it crossed midnight and ended at an
+    # earlier hour than it began. Checked for the shortest and longest runs at every minute of a year, and for every
+    # limit at every second of the five hours around the update on an ordinary day of either season and on the two days
+    # the clocks change.
     def test_requested_a_job_that_may_run_into_the_update_is_in_its_way(self):
         timer = (ROOT / "resources/firstmate-vm/src/deployment/files/infinitary-update.timer").read_text()
         [(hour, zone)] = re.findall(r"^OnCalendar=\*-\*-\* (\d\d):00:00 (\S+)$", timer, re.MULTILINE)
         hour, zone = int(hour), ZoneInfo(zone)
-        shortest, longest = (module.longest_run({"timeoutSeconds": limit}) for limit in (1, module.MAX_SECONDS))
-        self.assertLess(longest, 3600)
+        limits = (1, 60, 300, 600, 900, module.MAX_SECONDS, *module.LONGER_SECONDS.values())
+        lengths = [module.longest_run({"timeoutSeconds": limit}) for limit in limits]
+        self.assertLess(max(lengths), 86400 - 3600)
 
         def wrong(starts, lengths):
             for now in starts:
                 first = datetime.fromtimestamp(now, zone).hour
                 for seconds in lengths:
-                    meets = hour in (first, datetime.fromtimestamp(now + seconds, zone).hour)
+                    last = datetime.fromtimestamp(now + seconds, zone).hour
+                    # A run of under 23 hours that ends at an earlier hour than it began crossed midnight, so it
+                    # met the update's hour on the way.
+                    meets = hour in (first, last) or last < first
                     if module.update_in_the_way(now, seconds) != meets:
                         yield datetime.fromtimestamp(now, zone).isoformat(), seconds, meets
 
         year = int(datetime(2027, 1, 1, tzinfo=zone).timestamp())
         with self.subTest("every minute of 2027"):
-            self.assertEqual(list(itertools.islice(wrong(range(year, year + 365 * 86400, 60), (shortest, longest)), 5)), [])
-        lengths = [module.longest_run({"timeoutSeconds": limit}) for limit in (1, 60, 300, 600, 900, module.MAX_SECONDS)]
+            self.assertEqual(list(itertools.islice(wrong(range(year, year + 365 * 86400, 60), (min(lengths), max(lengths))), 5)), [])
         for day in (datetime(2027, 1, 15), datetime(2027, 3, 14), datetime(2027, 7, 15), datetime(2027, 11, 7)):
             with self.subTest("every second around the update", day=day.date().isoformat()):
-                start = int((day + timedelta(hours=hour - 1)).replace(tzinfo=zone).timestamp())
-                self.assertEqual(list(itertools.islice(wrong(range(start, start + 2 * 3600), lengths), 5)), [])
+                start = int((day + timedelta(hours=hour - 4)).replace(tzinfo=zone).timestamp())
+                self.assertEqual(list(itertools.islice(wrong(range(start, start + 5 * 3600), lengths), 5)), [])
+
+    # HOO-1144, the captain's answer on the review's time budget: "Give deploy three hours and reset setup 45
+    # minutes". Every other name keeps the 30 minutes.
+    def test_requested_only_deploy_and_deploy_reset_may_run_past_30_minutes(self):
+        entry = {"changes": True, "command": ["true"]}
+        longer = {"windows-ci:deploy": 10800, "windows-ci:deploy-reset": 2700}
+        listed = json.loads((ROOT / module.JOB_LIST).read_text())
+        for name in [*module.FIRSTMATE_ROUTES, "no:such-job", None]:
+            limit = longer.get(name, 1800)
+            with self.subTest(name=name):
+                module.check_job(dict(entry, timeoutSeconds=limit), name)
+                with self.assertRaises(ValueError):
+                    module.check_job(dict(entry, timeoutSeconds=limit + 1), name)
+        for name, limit in longer.items():
+            with self.subTest(listed=name):
+                self.assertEqual(listed[name]["timeoutSeconds"], limit)
+
+    # HOO-1144: "the App key given only to deploy-reset". Rule: of all entries the list could hold under the names
+    # it has, only the one for deploy-reset may name the key, however it names it.
+    def test_requested_only_deploy_reset_may_name_the_app_key(self):
+        listed = json.loads((ROOT / "scripts/bin/home-ops-jobs.json").read_text())
+        key = "op://home-ops/arc-github-app/github_app_private_key"
+        holds = [name for name, job in listed.items() if "github_app_private_key" in json.dumps(job)]
+        self.assertEqual(holds, ["windows-ci:deploy-reset"])
+        for name, job in listed.items():
+            ways = {"a read": {"reads": job.get("reads", []) + [key]},
+                    "a variable": {"env": dict(job.get("env", {}), KEY="{field:%s}" % key)},
+                    "a file": {"files": dict(job.get("files", {}), app_key={"private": key})},
+                    "a read for one input": {"inputReads": {"1": [key]}, "input": {"pattern": "1", "env": "ON"}}}
+            for way, more in ways.items():
+                if name != "windows-ci:deploy-reset":
+                    with self.subTest(job=name, way=way), self.assertRaises(ValueError):
+                        module.check_job(dict(job, **more), name)
+
+    # HOO-1144: "no secret reaches output or files", for the notes a job adds to its receipt. Rule: no note that
+    # is kept holds a supplied value or an address. Inputs: 500 files of notes, built with seed 1144 from values of
+    # the shapes the vault holds, alone and inside other words.
+    def test_requested_no_receipt_note_holds_a_value_or_an_address(self):
+        randomizer = random.Random(1144)
+        alphabet = string.ascii_letters + string.digits
+        for case in range(500):
+            values = ["192.0.2.%d" % randomizer.randrange(255), "node-" + "".join(randomizer.choices(alphabet, k=6)),
+                      "".join(randomizer.choices(alphabet, k=randomizer.randrange(8, 40))),
+                      "-----BEGIN KEY-----\n%s\n-----END KEY-----\n" % "".join(randomizer.choices(alphabet, k=64))]
+            secrets = [values[0], values[1], values[2], values[3].splitlines()[1]]
+            addresses = ["10.%d.0.1" % randomizer.randrange(255), "02:11:22:33:44:%02x" % randomizer.randrange(256),
+                         "fd00::%x" % randomizer.randrange(1, 65535)]
+            unsafe = [randomizer.choice(["", "The node is ", "Saved "]) + word for word in secrets + addresses]
+            safe = ["The VM is started", "Saved the snapshot clean-%d" % case]
+            lines = unsafe + safe
+            randomizer.shuffle(lines)
+            with tempfile.NamedTemporaryFile("w") as file:
+                file.write("\n".join(lines) + "\n")
+                file.flush()
+                notes = module.job_notes(file.name, values)
+            with self.subTest(case=case):
+                self.assertEqual(notes, [line for line in lines if line in safe])
 
 
 if __name__ == "__main__":

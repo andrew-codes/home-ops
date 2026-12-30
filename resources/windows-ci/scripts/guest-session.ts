@@ -15,7 +15,10 @@ const connectionLimit = path.join(__dirname, "connection_limit.py")
 const withGuestSession = <T>(
   run: (vars: Record<string, string>) => Promise<T>,
 ): Promise<T> => {
-  const log = path.join(os.homedir(), ".ssh", "windows-ci-connections")
+  // A job has a home folder of its own for each run, so it is told where the count is kept.
+  const log =
+    process.env.HOME_OPS_CONNECTION_LOG ??
+    path.join(os.homedir(), ".ssh", "windows-ci-connections")
   return withSshSession(async (ssh) => {
     // In the session's own folder, so another run's notices stay out.
     const notices = path.join(path.dirname(ssh.ssh_control_path), "notices")

@@ -1,0 +1,29 @@
+table bridge windows_ci {
+	chain from_vm {
+		ether saddr != bc:24:11:aa:bb:cc drop comment "another machine's hardware address"
+		oifname != "eth0" drop comment "another guest on this node"
+		ip daddr 192.168.50.0/24 drop comment "a CI address, through the router"
+		ether daddr 02:11:22:33:44:55 ip saddr 192.168.50.20 accept
+		ether daddr 02:11:22:33:44:55 arp saddr ip 192.168.50.20 accept
+		ether daddr ff:ff:ff:ff:ff:ff arp operation request arp saddr ip 192.168.50.20 arp daddr ip 192.168.50.1 accept
+		drop comment "anything not for the router"
+	}
+
+	chain to_vm {
+		iifname != "eth0" drop comment "another guest on this node"
+		ether saddr != 02:11:22:33:44:55 drop comment "another machine on the CI network"
+		ether daddr != bc:24:11:aa:bb:cc ether daddr != ff:ff:ff:ff:ff:ff drop comment "a frame for another machine"
+		ip saddr 192.168.50.0/24 ip saddr != 192.168.50.1 drop comment "a CI address, through the router"
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		iifname "tap30400i0" jump from_vm
+		oifname "tap30400i0" jump to_vm
+	}
+
+	chain input {
+		type filter hook input priority filter; policy accept;
+		iifname "tap30400i0" drop comment "the node itself"
+	}
+}

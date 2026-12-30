@@ -20,7 +20,7 @@ from its neighbours.
 | Network | `vmbr0`, VLAN 50, `192.168.50.20/24`, gateway `192.168.50.1`, public DNS  |
 | Power   | Does not start with the node. Left shut down after `deploy` and `refresh` |
 | Backup  | Left out of the nightly PBS job                                           |
-| Access  | SSH with keys, as `ciadmin`, from the MacBook Pro. No remote desktop      |
+| Access  | SSH with keys, as `ciadmin`, from the MacBook Pro and firstmate. No RDP   |
 
 The fixed values are in [`scripts/vm.ts`](scripts/vm.ts). The job's user, the runner folder and the
 oldest Go are in [`src/deployment/vars/main.yml`](src/deployment/vars/main.yml).
@@ -119,7 +119,7 @@ over another guest's address. `deploy-reset` reads the VM's hardware address fro
 ## Network
 
 The CI network lets the VM reach the internet and nothing at home. It allows SSH in from the
-MacBook Pro only.
+MacBook Pro and firstmate only ([`apps/unifi`](../../apps/unifi)).
 
 A few new connections close together stop the MacBook Pro reaching the VM for at least two minutes,
 probably the router's doing. So `deploy`, `refresh`, `probe` and `verify` each use one shared SSH
@@ -127,7 +127,8 @@ connection, made under the host key check, and together open at most three new o
 minutes, also after a lost connection or a reboot
 ([`scripts/connection_limit.py`](scripts/connection_limit.py)). A fourth waits until it is allowed, and the target says so,
 so a target can stand still for two minutes, and fails if other runs leave it no turn in three.
-The count is kept in `~/.ssh/windows-ci-connections`.
+The count is kept in `~/.ssh/windows-ci-connections`, and for a job from a phone in
+`~/.local/state/home-ops/windows-ci-connections` on firstmate.
 `provision` and your own `ssh` are not counted: wait two minutes after them. A command that a lost
 connection interrupted is not run again, so run the target again.
 
@@ -194,17 +195,26 @@ also reads `k8s/ip` and the three `arc-github-app` fields. The install
 needs the Windows 11 and virtio-win ISOs on `nas-iso`, as
 [`windows-dev`](../windows-dev/README.md#the-unattended-install) does.
 
+## Run from a phone
+
+Steps 1 to 4 of the [run order](#run-order) stay in the operator's Terminal, `pve:deploy` and `provision`
+among them. The steps after them run as jobs on firstmate:
+[Windows CI jobs](../../scripts/bin/home-ops-jobs.md#windows-ci) gives their order, their commands, what else
+to do first and when to stop.
+
 ## Targets
 
-| Target         | What it does                                                                                                                        |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `provision`    | Makes the VM and installs Windows with nobody there                                                                                 |
-| `deploy`       | Sets up a new VM and saves its first clean snapshot                                                                                 |
-| `refresh`      | Rolls back to the clean snapshot, updates Windows, Git, Go and the runner, and replaces the snapshot                                |
-| `deploy-reset` | Installs or updates the reset service and the node filter. Run it again after a change to them                                      |
-| `probe`        | Proves from inside Windows that it reaches GitHub and no listed target                                                              |
-| `verify`       | PASS or FAIL for the VM's settings and snapshot, the reset service, the filter, and Windows if the VM runs. Changes nothing         |
-| `destroy`      | Removes the reset service, the filter, the VM with its snapshots, a leftover answer disc and the VM's SSH host key on your computer |
+| Target         | What it does                                                                                                                              |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `provision`    | Makes the VM and installs Windows with nobody there                                                                                       |
+| `deploy`       | Sets up a new VM and saves its first clean snapshot. `--watchdog=true` cancels it when the VM stays down                                  |
+| `refresh`      | Rolls back to the clean snapshot, updates Windows, Git, Go and the runner, and replaces the snapshot                                      |
+| `deploy-reset` | Installs or updates the reset service and the node filter. Run it again after a change to them                                            |
+| `filter-check` | PASS or FAIL for the node filter and `--routerMac`, also while the service is held; with `--requireHold=true`, only then. Changes nothing |
+| `probe`        | Proves from inside Windows that it reaches GitHub and no listed target                                                                    |
+| `reset-timing` | Seconds of each stage of one reset, from its start to a runner online. Waits up to 25 minutes for one. Changes nothing                    |
+| `verify`       | PASS or FAIL for the VM's settings and snapshot, the reset service, the filter, and Windows if the VM runs. Changes nothing               |
+| `destroy`      | Removes the reset service, the filter, the VM with its snapshots, a leftover answer disc and the VM's SSH host key on your computer       |
 
 `deploy`, `refresh` and `verify` install the `ansible.windows` collection when the computer does not have it.
 When winget cannot open its sources in Windows, Git and Go come from their own installers.

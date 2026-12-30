@@ -1,0 +1,9 @@
+# Managed by resources/windows-ci (deploy-reset). Edits are overwritten.
+define vm_tap = "tap{{ vm_id }}i0"
+define uplinks = { {% for port in bridge_ports.stdout.split() %}"{{ port }}", "{{ port }}.{{ vlan_tag }}"{{ ", " if not loop.last }}{% endfor %} }
+define vm_mac = {{ vm_mac }}
+define vm_address = {{ vm_address }}
+define ci_network = {{ ci_network }}
+define gateway = {{ gateway }}
+define router_mac = {{ router_mac }}
+include "{{ config_dir }}/windows-ci.nft"

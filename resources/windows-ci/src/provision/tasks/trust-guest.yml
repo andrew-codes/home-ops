@@ -22,6 +22,18 @@
   delay: 10
   changed_when: false
 
+# A job's known_hosts holds the key that was recorded for this VM, and a run cannot change it: the
+# guest's own key has to be that one.
+- name: Check the guest's key against the job's
+  ansible.builtin.command: ssh-keygen -F {{ guest_ip }} -f {{ known_hosts_file }}
+  register: pinned_guest_key
+  changed_when: false
+  failed_when: >-
+    (guest_key_read.stdout | from_json)['out-data'].split()[1] not in pinned_guest_key.stdout.split()
+  delegate_to: localhost
+  become: false
+  when: lookup('env', 'HOME_OPS_KNOWN_HOSTS') != ''
+
 - name: Create the folder for the known hosts
   ansible.builtin.file:
     path: "{{ known_hosts_file | dirname }}"
@@ -29,6 +41,7 @@
     mode: "0700"
   delegate_to: localhost
   become: false
+  when: lookup('env', 'HOME_OPS_KNOWN_HOSTS') == ''
 
 # Replaces the key of an earlier VM on this address, so a rebuild needs no hand work.
 - name: Trust that key
@@ -38,6 +51,7 @@
     key: "{{ guest_ip }} {{ ((guest_key_read.stdout | from_json)['out-data'].split())[:2] | join(' ') }}"
   delegate_to: localhost
   become: false
+  when: lookup('env', 'HOME_OPS_KNOWN_HOSTS') == ''
 
 - name: Wait for SSH on the guest
   ansible.builtin.wait_for:

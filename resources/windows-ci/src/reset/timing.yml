@@ -1,0 +1,38 @@
+---
+# Waits until the reset service has taken one whole reset from its start to a runner online, then
+# prints the seconds of each stage. Changes nothing.
+- name: Read the timing of one reset
+  hosts: all
+  become: true
+  become_method: ansible.builtin.sudo
+  become_user: root
+  gather_facts: false
+  connection: ssh
+  remote_user: andrew
+  vars_files:
+    - ../../../k8s-ci/src/ssh.yml
+    - vars/main.yml
+
+  tasks:
+    # reset.py answers 1 while there is no such reset yet. 100 tries 15 s apart are 25 minutes,
+    # inside the 30 minutes a job may take.
+    - name: Wait for one whole reset
+      ansible.builtin.command: python3 {{ install_dir }}/reset.py timing
+      environment:
+        WINDOWS_CI_RESET_CONFIG: "{{ config_dir }}/config.json"
+      register: timing
+      until: timing.rc != 1
+      retries: "{{ timing_retries | default(100) }}"
+      delay: "{{ timing_delay | default(15) }}"
+      changed_when: false
+      failed_when: false
+
+    - name: Report the timing
+      ansible.builtin.debug:
+        var: timing.stdout_lines
+
+    - name: Fail without a timing
+      ansible.builtin.assert:
+        that: timing.rc == 0
+        fail_msg: No whole reset was timed.
+        quiet: true

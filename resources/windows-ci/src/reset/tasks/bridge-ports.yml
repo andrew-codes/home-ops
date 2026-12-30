@@ -1,0 +1,20 @@
+---
+# The filter lets the VM's frames out on these interfaces only. On a bridge that is not
+# VLAN aware, Proxmox puts the VM on a bridge of its own VLAN, whose uplink is a
+# VLAN interface of the same port.
+- name: Read the ports of the VM's bridge
+  ansible.builtin.command:
+    argv:
+      - awk
+      - '/^iface {{ bridge }} /{f=1;next} /^(iface|auto) /{f=0} f && $1 == "bridge-ports" {$1=""; print; exit}'
+      - "{{ interfaces_file }}"
+  register: bridge_ports
+  changed_when: false
+
+- name: Require a physical port on the bridge
+  ansible.builtin.assert:
+    that: bridge_ports.stdout.split() | reject('equalto', 'none') | list | length > 0
+    fail_msg: >-
+      {{ bridge }} has no bridge-ports line in {{ interfaces_file }}, so the filter cannot tell
+      the network from the node's other guests. Nothing was changed.
+    quiet: true

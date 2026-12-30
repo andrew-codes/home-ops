@@ -34,6 +34,14 @@ const repository = "andrew-codes/control4-drivers"
 /** The VM's address and network, as the node filter and the probe name them. */
 const ciNetwork = `${network.gateway.replace(/\d+$/, "0")}/${network.prefixLength}`
 
+/** What the node's filter definition takes from here, for deploy-reset and for the check of it. */
+const filterSettings = {
+  vm_address: network.address,
+  ci_network: ciNetwork,
+  gateway: network.gateway,
+  vlan_tag: network.vlanTag,
+}
+
 /** The administrator deploy logs in as, with SSH keys only. Jobs never run as this account. */
 const adminUsername = "ciadmin"
 
@@ -57,6 +65,7 @@ export {
   cores,
   cpuUnits,
   diskGiB,
+  filterSettings,
   hostReserveMiB,
   memoryMiB,
   nameservers,

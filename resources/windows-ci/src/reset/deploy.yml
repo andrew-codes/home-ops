@@ -56,25 +56,8 @@
         fail_msg: VM {{ vm_id }} has no network device with a hardware address. Nothing was changed.
         quiet: true
 
-    # The filter lets the VM's frames out on these interfaces only. On a bridge that is not
-    # VLAN aware, Proxmox puts the VM on a bridge of its own VLAN, whose uplink is a
-    # VLAN interface of the same port.
     - name: Read the ports of the VM's bridge
-      ansible.builtin.command:
-        argv:
-          - awk
-          - '/^iface {{ bridge }} /{f=1;next} /^(iface|auto) /{f=0} f && $1 == "bridge-ports" {$1=""; print; exit}'
-          - "{{ interfaces_file }}"
-      register: bridge_ports
-      changed_when: false
-
-    - name: Require a physical port on the bridge
-      ansible.builtin.assert:
-        that: bridge_ports.stdout.split() | reject('equalto', 'none') | list | length > 0
-        fail_msg: >-
-          {{ bridge }} has no bridge-ports line in {{ interfaces_file }}, so the filter cannot tell
-          the network from the node's other guests. Nothing was changed.
-        quiet: true
+      ansible.builtin.import_tasks: tasks/bridge-ports.yml
 
     - name: Install nftables, openssl and python3
       ansible.builtin.command: apt-get install --yes --no-install-recommends nftables openssl python3
@@ -116,17 +99,8 @@
         mode: "0600"
 
     - name: Name the VM, the router and the node's ports for the filter
-      ansible.builtin.copy:
-        content: |
-          # Managed by resources/windows-ci (deploy-reset). Edits are overwritten.
-          define vm_tap = "tap{{ vm_id }}i0"
-          define uplinks = { {% for port in bridge_ports.stdout.split() %}"{{ port }}", "{{ port }}.{{ vlan_tag }}"{{ ", " if not loop.last }}{% endfor %} }
-          define vm_mac = {{ vm_mac }}
-          define vm_address = {{ vm_address }}
-          define ci_network = {{ ci_network }}
-          define gateway = {{ gateway }}
-          define router_mac = {{ router_mac }}
-          include "{{ config_dir }}/windows-ci.nft"
+      ansible.builtin.template:
+        src: templates/filter.conf.j2
         dest: "{{ config_dir }}/filter.conf"
         owner: "{{ file_owner }}"
         group: "{{ file_group }}"
