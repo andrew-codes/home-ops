@@ -989,7 +989,7 @@ class ConsistencyTests(unittest.TestCase):
     def test_the_balloon_floor_and_ceiling_are_what_the_captain_decided(self):
         self.assertEqual(int(vm_constant("memoryMiB")), 48 * 1024)
         self.assertEqual(int(vm_constant("balloonMiB")), 24 * 1024)
-        self.assertEqual(vm_constant("cores"), "32")
+        self.assertEqual(vm_constant("cores"), "24")
 
     def test_terraform_never_declares_a_password_variable_for_the_admin(self):
         text = (APP / "src" / "provision" / "provision.tf").read_text()
