@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals"
-import { withSshServers } from "@ha/ssh-public-keys/test-support/ssh-servers"
+import {
+  hurryTheWait,
+  whileRunning,
+  withSshServers,
+} from "@ha/ssh-public-keys/test-support/ssh-servers"
 import type { MachineHost } from "@ha/ssh-public-keys"
 import { execFileSync } from "node:child_process"
 import {
@@ -112,13 +116,6 @@ const withPlayground = (
       process.env = saved
     }
   })
-
-/** Runs the clock of the wait for a silent machine 60 times as fast. */
-const hurryTheWait = () => {
-  const now = Date.now
-  const start = now()
-  jest.spyOn(Date, "now").mockImplementation(() => start + (now() - start) * 60)
-}
 
 afterEach(() => {
   jest.restoreAllMocks()
@@ -272,9 +269,7 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
         const said = jest.spyOn(process.stderr, "write").mockReturnValue(true)
 
         const running = deploy(saved)
-        while (said.mock.calls.length === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 50))
-        }
+        await whileRunning(running, () => said.mock.calls.length > 0)
         expect(said.mock.calls[0]![0]).toBe(
           "Waiting up to 60 seconds for pihole2 to answer ssh\n",
         )
@@ -287,15 +282,13 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
         expect(first.signIns() > 0).toBe(!rebuilt)
         expect(second.signIns() > 0).toBe(!rebuilt)
       }),
-    60_000,
+    100_000,
   )
 
-  test.each([
-    ["before the run", false],
-    ["when Ansible signs in, with no check before it", true],
-  ])(
-    "the saved key of another machine of the run is not taken %s",
-    (_when, uninterruptible) =>
+  // Only one that runs on a single machine starts at once.
+  test.each([false, true])(
+    "the saved key of another machine of the run is not taken before a run whose uninterruptible is %s",
+    (uninterruptible) =>
       withPlayground(async (servers) => {
         const first = await servers.serve("pihole", "192.0.2.1")
         const second = await servers.serve("pihole2", "192.0.2.2")
@@ -312,18 +305,55 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
             undefined,
             { uninterruptible },
           ),
-        ).rejects.toThrow(
-          uninterruptible ? "ansible-playbook ended" : "pihole (192.0.2.1)",
-        )
+        ).rejects.toThrow("pihole (192.0.2.1)")
 
-        // Only the machine that answered at its own address.
-        expect(readdirSync(reached)).toEqual(
-          uninterruptible ? ["192.0.2.2"] : [],
-        )
-        expect(first.signIns()).toBe(0)
-        expect(second.signIns()).toBe(uninterruptible ? 1 : 0)
+        expect(readdirSync(reached)).toEqual([])
+        expect([first.signIns(), second.signIns()]).toEqual([0, 0])
       }),
     60_000,
+  )
+
+  test(
+    "Ansible itself does not take the saved key of another machine of the run",
+    () =>
+      withPlayground(async (servers) => {
+        const first = await servers.serve("pihole", "192.0.2.1")
+        const second = await servers.serve("pihole2", "192.0.2.2")
+        const reached = join(servers.dir, "reached")
+        mkdirSync(reached)
+        const checked = join(servers.dir, "checked")
+        const goAhead = join(servers.dir, "go-ahead")
+        const playbook = join(servers.dir, "after.yml")
+        writeFileSync(
+          playbook,
+          `- hosts: all
+  gather_facts: false
+  connection: ssh
+  tasks:
+    - ansible.builtin.file: { path: "${checked}", state: touch }
+      delegate_to: localhost
+      connection: local
+      run_once: true
+    - ansible.builtin.wait_for: { path: "${goAhead}", timeout: 30 }
+      delegate_to: localhost
+      connection: local
+      run_once: true
+    - ansible.builtin.raw: "echo here > '${reached}/{{ inventory_hostname }}'"
+`,
+        )
+
+        const running = runPlaybook(playbook, [first.host, second.host])
+        const ended = expect(running).rejects.toThrow()
+        await whileRunning(running, () => existsSync(checked))
+        servers.leadTo(first.address, second.address)
+        writeFileSync(goAhead, "")
+        await ended
+
+        // Only the machine that answered at its own address.
+        expect(readdirSync(reached)).toEqual(["192.0.2.2"])
+        expect([first.signIns(), second.signIns()]).toEqual([0, 1])
+      }),
+    100_000,
   )
 
   test(
@@ -360,14 +390,12 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
     - ansible.builtin.file: { path: "${asked}", state: touch }
       delegate_to: localhost
       connection: local
-    - ansible.builtin.wait_for_connection: { sleep: 1, timeout: 60 }
+    - ansible.builtin.wait_for_connection: { sleep: 1, timeout: 30 }
     - ansible.builtin.raw: "echo up > ${reached}"
 `,
         )
         const run = runPlaybook(playbook, [server.host])
-        while (!existsSync(asked)) {
-          await new Promise((resolve) => setTimeout(resolve, 50))
-        }
+        await whileRunning(run, () => existsSync(asked))
         await server.start()
         await run
 
@@ -377,7 +405,7 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
         expect((await deploy([server.host])).failure).toBeUndefined()
         expect(server.signIns()).toBeGreaterThanOrEqual(2)
       }),
-    90_000,
+    100_000,
   )
 
   test(

@@ -238,7 +238,10 @@ type PlaybookOptions = {
    * `signal` or `uninterruptible`.
    */
   quiet?: boolean
-  /** Lets the play run to its end even when this process is interrupted or killed: for one that cleans up. */
+  /**
+   * Lets the play run to its end even when this process is interrupted or killed: for one that cleans up. On
+   * a single machine it also starts at once, and Ansible's own sign-in is what checks the host key.
+   */
   uninterruptible?: boolean
   /** Machines that tasks are delegated to and the inventory does not hold. */
   delegates?: ReadonlyArray<MachineHost>
@@ -314,8 +317,9 @@ const runPlaybook = async (
     return
   }
   const sshArgs: string = vars?.ansible_ssh_args ?? defaultSshArgs
+  const machines = [...hosts, ...delegates]
   await withHostKeyPin(
-    [...hosts, ...delegates],
+    machines,
     (pin) =>
       play(
         hosts.map(({ address }) => address),
@@ -341,8 +345,9 @@ const runPlaybook = async (
       },
       signal,
       // One that cleans up has to be running before nx ends this process, a few seconds after a
-      // Ctrl-C, and a machine that is off would hold the question longer than that.
-      skip: uninterruptible,
+      // Ctrl-C, and a machine that is off would hold the question longer than that. That holds for
+      // a play on one machine: with several, the first could be changed before another is refused.
+      skip: uninterruptible && machines.length === 1,
     },
   )
 }
