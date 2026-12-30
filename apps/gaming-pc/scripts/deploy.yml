@@ -89,19 +89,12 @@
         ansible_become_user: "{{ ansible_user }}"
         ansible_become_password: "{{ windows_password }}"
 
-    # The password is never logged: no_log covers the whole loop because the
-    # DefaultPassword item would otherwise appear in Ansible's task output.
+    # win_auto_logon keeps the password as the LSA secret DefaultPassword and deletes the
+    # DefaultPassword registry value, which any local user can read.
     - name: Enable automatic login
-      win_regedit:
-        path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
-        name: "{{ item.name }}"
-        data: "{{ item.data }}"
-        type: string
-      loop:
-        - { name: AutoAdminLogon, data: "1" }
-        - { name: DefaultUserName, data: "{{ ansible_user }}" }
-        - { name: DefaultDomainName, data: "{{ ansible_hostname }}" }
-        - { name: DefaultPassword, data: "{{ windows_password }}" }
+      ansible.windows.win_auto_logon:
+        username: "{{ ansible_user }}"
+        password: "{{ windows_password }}"
       become: yes
       become_method: runas
       no_log: true

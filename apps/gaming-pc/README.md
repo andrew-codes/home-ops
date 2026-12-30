@@ -1143,10 +1143,11 @@ It comes from 1Password (`gaming-pc/password`), reaches the playbook as the
 `windows_password` play variable, and the task that writes it sets `no_log` so
 it stays out of Ansible's output. It is never committed.
 
-Windows stores it in the registry in plaintext regardless - that is what
-`AutoAdminLogon` is, not a shortcut taken here. Anyone with administrative
-access to the machine can read it back. The account is a local gaming account on
-a machine behind Tailscale, which is the trade the ticket accepts.
+The deploy stores it on the machine as the LSA secret `DefaultPassword`
+([`ansible.windows.win_auto_logon`](https://docs.ansible.com/ansible/latest/collections/ansible/windows/win_auto_logon_module.html)),
+not as a registry value, and removes the `DefaultPassword` registry value that
+earlier deploys wrote. Anyone with administrative access to the machine can still
+read the secret back.
 
 ## Targets
 
