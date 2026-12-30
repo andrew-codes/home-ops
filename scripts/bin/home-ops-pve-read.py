@@ -18,6 +18,8 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 MOVE_PLAY = REPOSITORY / 'resources/k8s/src/provision/move-node.yml'
 MEMORY_PLAY = REPOSITORY / 'resources/firstmate-vm/src/provision/memory-guard.yml'
 PVE_PREPARE_PLAY = MEMORY_PLAY.with_name('pve-prepare.yml')
+# The titles of the nodes' 1Password items, with the word for each in the variables of its sign-in. Proxmox can know a
+# node by another name: own_name tells it.
 NODES = {'pve-next': 'PVE_NEXT', 'pve-node-2': 'PVE_NODE_2'}
 
 # What may reach a node: the arguments of each command, joined with one space. No argument holds a space or anything
@@ -38,7 +40,7 @@ READS = {
     'pct': r'config [0-9]+ --current 1',
     'pvecm': r'status',
     # Not a storage's status or content: Proxmox activates storages to answer those.
-    'pvesh': r'(--noproxy )?get /(cluster/resources( --type vm)?|storage(/[A-Za-z0-9_-]+)?'
+    'pvesh': r'(--noproxy )?get /(cluster/(status|resources( --type vm)?)|storage(/[A-Za-z0-9_-]+)?'
              r'|nodes/[a-z0-9-]+/(status|network)) --output-format json',
     'pvs': LVM_READ_ONLY + r' --reportformat json -o pv_name,vg_name',
     'qm': r'config [0-9]+ --current 1',
@@ -77,6 +79,11 @@ def named_node(words):
     return next((match[1] for match in found if match), None)
 
 
+def signed_in():
+    """The nodes the job was handed a sign-in for."""
+    return [node for node, name in NODES.items() if f'HOME_OPS_{name}_HOST' in os.environ]
+
+
 def sign_in(node):
     """The ssh command that runs the word after it on a node, with the key and the host key the job was handed."""
     prefix = 'HOME_OPS_' + NODES[node]
@@ -89,10 +96,23 @@ def sign_in(node):
             '-l', 'root', host]
 
 
+def own_name(node):
+    """The name Proxmox has for a node, as the node itself says it. Its API paths, its guests and the storages limited to
+    it carry that name. It stays in the environment, so a play's stand-in commands do not ask again."""
+    kept = 'HOME_OPS_' + NODES[node] + '_OWN_NAME'
+    if kept not in os.environ:
+        here = [one.get('name', '') for one in api(node, '/cluster/status') if one.get('type') == 'node' and one.get('local') == 1]
+        if len(here) != 1 or not re.fullmatch('[a-z0-9-]+', here[0]):
+            raise Unread(f"{node}'s name in Proxmox was not read")
+        os.environ[kept] = here[0]
+    return os.environ[kept]
+
+
 def run_on(node, words):
     """Runs one read on a node."""
     command = read_command(words)
-    if named_node(words) not in (None, node):
+    named = named_node(words)
+    if named and named != own_name(node):
         raise Refused('%s asks another node than %s' % (' '.join(words), node))
     return subprocess.run([*sign_in(node), command], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
 
@@ -100,8 +120,9 @@ def run_on(node, words):
 def forward(node, words):
     """Stands in for a command of a play: the node's answer, its errors and its status."""
     # A play on pve-next asks pve-node-2's API too: the job asks that node itself.
-    if named_node(words) in NODES:
-        node = named_node(words)
+    named = named_node(words)
+    if named:
+        node = next((one for one in signed_in() if own_name(one) == named), node)
     try:
         done = run_on(node, words)
     except Refused as refused:
@@ -115,7 +136,7 @@ def forward(node, words):
 def forward_ssh(words):
     """The one hop a play makes itself, from pve-next to pve-node-2 as root. The job signs in to pve-node-2 directly:
     pve-next has no key of the job's, and no command runs through it."""
-    if words[:3] != ['-o', 'BatchMode=yes', 'root@pve-node-2']:
+    if words[:3] != ['-o', 'BatchMode=yes', 'root@' + own_name('pve-node-2')]:
         print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
         return 126
     return forward('pve-node-2', words[3:])
@@ -131,6 +152,8 @@ def play_setting(play, name):
 
 def run_play(node, commands, play, variables):
     """Runs a play on this computer with those commands answered by `node`."""
+    for one in signed_in():
+        own_name(one)
     with tempfile.TemporaryDirectory() as folder:
         for name in [*commands, 'ssh']:
             stand_in = Path(folder, name)
@@ -152,7 +175,7 @@ def move_plan():
     # No backup is read: `pvesm list` activates whatever storage the name then holds, which can mount a share, and
     # no read of the node's configuration before it holds for the listing's own.
     status = run_play('pve-next', ['date', 'lvs', 'pvecm', 'pvesh', 'qm', 'sha256sum'], MOVE_PLAY,
-                      {'move_mode': 'plan', 'read_backups': False})
+                      {'move_mode': 'plan', 'read_backups': False, 'to_node': own_name('pve-node-2')})
     print("PASS  the rehearsal's checks pass. Before the move: the Route line above says whether the restart is still "
           'to come, and the move needs a backup under two hours old, which this job does not list, make or check'
           if status == 0 else 'FAIL  the move cannot run: see the task that failed')
@@ -188,15 +211,17 @@ def guest_config(node, guest):
 def moved():
     """What the move leaves behind: k8s-main running on pve-node-2, with the shared CPU type, and a link on the port
     of each bridge it uses."""
-    node, vm_id, vm_name = (play_setting(MOVE_PLAY, name) for name in ('to_node', 'vm_id', 'vm_name'))
+    node = 'pve-node-2'
+    name = own_name(node)
+    vm_id, vm_name = (play_setting(MOVE_PLAY, setting) for setting in ('vm_id', 'vm_name'))
     guests = [item for item in api(node, '/cluster/resources') if item.get('vmid') == int(vm_id)]
-    config = answer(node, ['qm', 'config', vm_id, '--current', '1']).splitlines() if [g.get('node') for g in guests] == [node] else []
+    config = answer(node, ['qm', 'config', vm_id, '--current', '1']).splitlines() if [g.get('node') for g in guests] == [name] else []
     bridges = sorted({found for line in config for found in re.findall(r'bridge=([^,]+)', line)})
     ports = {one['iface']: one.get('bridge_ports', '').split()
-             for one in api(node, f'/nodes/{node}/network') if one.get('type') == 'bridge'}
+             for one in api(node, f'/nodes/{name}/network') if one.get('type') == 'bridge'}
     checks = [
         (f'{vm_name} ({vm_id}) is one VM on {node}',
-         len(guests) == 1 and guests[0].get('node') == node and guests[0].get('name') == vm_name),
+         len(guests) == 1 and guests[0].get('node') == name and guests[0].get('name') == vm_name),
         (f'{vm_name} is running', len(guests) == 1 and guests[0].get('status') == 'running'),
         (f'{vm_name} has the CPU type x86-64-v3', 'cpu: x86-64-v3' in config),
         ('it has a network card on a bridge', bool(bridges)),
@@ -285,7 +310,7 @@ def storage_map(node, names=None):
     for pv in json.loads(answer(node, ['pvs', *LVM_READ_ONLY.split(), '--reportformat', 'json', '-o', 'pv_name,vg_name']))['report'][0]['pv']:
         volume_groups.setdefault(pv['vg_name'], []).append(pv['pv_name'])
     storages = {one['storage']: one for one in api(node, '/storage')
-                if not one.get('nodes') or node in one['nodes'].split(',')}
+                if not one.get('nodes') or own_name(node) in one['nodes'].split(',')}
     devices = {name: storage_devices(node, one, volume_groups) for name, one in storages.items()
                if not one.get('disable') and (names is None or name in names)}
     return disks, drives_of, numbers, storages, devices
@@ -297,10 +322,12 @@ def drive():
     disks, drives_of, _, _, devices = storage_map(node)
     used = {name: drives(found, drives_of) for name, found in devices.items()}
     problems = [] if disks else ['no drive was found']
-    users = {}
-    for guest in sorted(api(node, '/cluster/resources'), key=lambda item: item.get('vmid', 0)):
-        if guest.get('type') not in ('qemu', 'lxc') or guest.get('node') != node:
-            continue
+    users, name = {}, own_name(node)
+    guests = [one for one in api(node, '/cluster/resources') if one.get('type') in ('qemu', 'lxc') and one.get('node') == name]
+    # The CI machines live on this node, so a list without a guest of it was not read right.
+    if not guests:
+        problems.append(f'no guest of {node} was found, so which guests share its drives is not known')
+    for guest in sorted(guests, key=lambda item: item['vmid']):
         for line in guest_config(node, guest):
             found = DISK_LINE.fullmatch(line)
             if not found:
@@ -322,7 +349,7 @@ def drive():
             print(f'  {name}: {"not read" if value is None else value}')
         problems += [f'{disk}: {name} was not read' for name, value in facts.items() if value is None]
         print('  storages on it: ' + (', '.join(sorted(name for name, found in used.items() if disk in found)) or 'none'))
-        print('  guest disks on it:' + ('' if disk in users else ' none'))
+        print('  guest disks on it:' + ('' if disk in users else ' none' if guests else ' not known'))
         for said in users.get(disk, []):
             print('    ' + said)
     for problem in problems:

@@ -1,0 +1,293 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": {
+    "version": [7, 4],
+    "pre_release": false,
+    "svn_revision": "5530",
+    "build_info": "(local build)",
+    "argv": ["smartctl", "-j", "-l", "error,256", "/dev/nvme0n1"],
+    "exit_status": 0
+  },
+  "device": {
+    "name": "/dev/nvme0n1",
+    "info_name": "/dev/nvme0n1",
+    "type": "nvme",
+    "protocol": "NVMe"
+  },
+  "nvme_error_information_log": {
+    "size": 16,
+    "read": 16,
+    "unread": 0,
+    "table": [
+      {
+        "error_count": 134,
+        "submission_queue_id": 0,
+        "command_id": 4096,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      {
+        "error_count": 133,
+        "submission_queue_id": 0,
+        "command_id": 4097,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      {
+        "error_count": 132,
+        "submission_queue_id": 0,
+        "command_id": 4098,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      {
+        "error_count": 131,
+        "submission_queue_id": 6,
+        "command_id": 2587,
+        "status_field": {
+          "value": 17025,
+          "do_not_retry": true,
+          "status_code_type": 2,
+          "status_code": 129,
+          "string": "Unrecovered Read Error"
+        },
+        "phase_tag": false,
+        "lba": {
+          "value": 1234567893
+        },
+        "nsid": 1
+      },
+      {
+        "error_count": 130,
+        "submission_queue_id": 7,
+        "command_id": 2587,
+        "status_field": {
+          "value": 17025,
+          "do_not_retry": true,
+          "status_code_type": 2,
+          "status_code": 129,
+          "string": "Unrecovered Read Error"
+        },
+        "phase_tag": false,
+        "lba": {
+          "value": 1234567894
+        },
+        "nsid": 1
+      },
+      {
+        "error_count": 129,
+        "submission_queue_id": 0,
+        "command_id": 4101,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      {
+        "error_count": 128,
+        "submission_queue_id": 0,
+        "command_id": 4102,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      {
+        "error_count": 127,
+        "submission_queue_id": 0,
+        "command_id": 24,
+        "status_field": {
+          "value": 16841,
+          "do_not_retry": true,
+          "status_code_type": 1,
+          "status_code": 201,
+          "string": "Vendor Specific Command Specific Status 0xc9"
+        },
+        "phase_tag": false,
+        "parm_error_location": 0,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 0
+      },
+      {
+        "error_count": 126,
+        "submission_queue_id": 0,
+        "command_id": 4104,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      null,
+      {
+        "error_count": 124,
+        "submission_queue_id": 0,
+        "command_id": 4106,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      {
+        "error_count": 123,
+        "submission_queue_id": 0,
+        "command_id": 4107,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      {
+        "error_count": 122,
+        "submission_queue_id": 0,
+        "command_id": 4108,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      {
+        "error_count": 121,
+        "submission_queue_id": 0,
+        "command_id": 4109,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      {
+        "error_count": 120,
+        "submission_queue_id": 0,
+        "command_id": 4110,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      },
+      {
+        "error_count": 119,
+        "submission_queue_id": 0,
+        "command_id": 4111,
+        "status_field": {
+          "value": 16386,
+          "do_not_retry": true,
+          "status_code_type": 0,
+          "status_code": 2,
+          "string": "Invalid Field in Command"
+        },
+        "phase_tag": false,
+        "parm_error_location": 40,
+        "lba": {
+          "value": 0
+        },
+        "nsid": 65535
+      }
+    ]
+  }
+}
