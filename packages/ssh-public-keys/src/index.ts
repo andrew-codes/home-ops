@@ -860,6 +860,7 @@ const withSshPublicKeyIdentities = async <T>(
         [host],
         destination.slice(0, destination.lastIndexOf("@")),
         pinArgs,
+        directory,
         { route: { sshCommand } },
       )
     }
@@ -1018,14 +1019,8 @@ const firstmateKeyLine = async (
   return `restrict,from="${source}" ${type} ${data} home-ops-firstmate:${machine}`
 }
 
-export type {
-  HostKeyAnswer,
-  MachineHost,
-  MachineName,
-  SshRoute,
-} from "./host-keys"
+export type { MachineHost, MachineName, SshRoute } from "./host-keys"
 export {
-  askHostKey,
   checkHostKeys,
   HostKeyRefused,
   machines,

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as pause } from "node:timers/promises"
@@ -228,25 +228,43 @@ type SshRoute = {
   sshCommand?: string
 }
 
-type HostKeyAnswer =
+type HostKeyAnswer = (
   | { result: "right" }
   /** `presented` is the fingerprint of the key it showed, when it got that far. */
   | { result: "refused"; presented?: string }
-  /** `said` is ssh's own last line, when it gave one. */
+  /** `said` is what ssh gave as the reason, when it gave one. */
   | { result: "none"; said?: string }
+) & {
+  /** Another host stands on the way there, and ssh signs in to that one first. */
+  behindAnother: boolean
+}
+
+/** ssh's last line that is not a debug line. */
+const lastWords = (text: string): string | undefined =>
+  text
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== "" && !/^(debug\d|OpenSSH_)/.test(line))
+    .at(-1)
 
 /**
  * Asks the host for its key over one connection that offers no credential, and says whether ssh
- * accepts it under the options in `trust`.
+ * accepts it under the options in `trust`. `folder` is a private one of the caller's, and `patience`
+ * how many milliseconds the answer may take.
  */
 const askHostKey = async (
   destination: string,
   trust: ReadonlyArray<string>,
+  folder: string,
   { options = [], sshCommand = "ssh" }: SshRoute = {},
+  patience: number,
   signal?: AbortSignal,
 ): Promise<HostKeyAnswer> => {
   // As long as Ansible waits, so a host Ansible would reach is one this reaches.
-  const connectTimeoutSeconds = 10
+  const connectTimeoutSeconds = Math.min(10, Math.ceil(patience / 1000))
+  // The ssh that reaches a jump host writes to the same error stream, and that it trusts the jump
+  // host says nothing about the machine behind it. It is not given this file, so what is in it is
+  // about the destination alone.
+  const logFile = join(folder, randomUUID())
   const { stderr } = await run(
     sshCommand,
     [
@@ -266,29 +284,33 @@ const askHostKey = async (
       ].flatMap((option) => ["-o", option]),
       ...options,
       "-v",
+      "-E",
+      logFile,
       destination,
       "exit",
     ],
-    (connectTimeoutSeconds + 10) * 1000,
+    Math.min((connectTimeoutSeconds + 10) * 1000, patience),
     signal,
   )
+  // Not there when ssh did not start.
+  const log = await readFile(logFile, "utf8").catch(() => "")
+  await rm(logFile, { force: true })
+  const behindAnother = /Executing proxy (dialer )?command/.test(log)
   if (
-    /Host key verification failed|no matching host key type found/i.test(stderr)
+    /Host key verification failed|no matching host key type found/i.test(log)
   ) {
-    // The last one: a jump host on the way there shows its key first.
-    const presented = [
-      ...stderr.matchAll(/Server host key: \S+ (SHA256:\S+)/g),
-    ].at(-1)?.[1]
-    return { result: "refused", ...(presented && { presented }) }
+    const presented = /Server host key: \S+ (SHA256:\S+)/.exec(log)?.[1]
+    return {
+      result: "refused",
+      ...(presented && { presented }),
+      behindAnother,
+    }
   }
-  if (/is known and matches the .* host key/.test(stderr)) {
-    return { result: "right" }
+  if (/is known and matches the .* host key/.test(log)) {
+    return { result: "right", behindAnother }
   }
-  const said = stderr
-    .split(/\r?\n/)
-    .filter((line) => line.trim() !== "" && !/^(debug\d|OpenSSH_)/.test(line))
-    .at(-1)
-  return { result: "none", ...(said && { said }) }
+  const said = [stderr, log].map(lastWords).filter(Boolean).join("; ")
+  return { result: "none", ...(said && { said }), behindAnother }
 }
 
 /** A machine did not present the host key saved for it. */
@@ -307,13 +329,23 @@ const refusedLine = ({
 }: MachineHost & { presented?: string }): string =>
   `  ${machine} (${address}): saved ${fingerprintOfHostKey(hostKey)}, presented ${presented}`
 
+/** What a stopped step says about the jump hosts it went through, if there are any. */
+const jumpLines = (behindAnother: ReadonlySet<string>): string[] =>
+  behindAnother.size === 0
+    ? []
+    : [
+        `The way to ${[...behindAnother].join(" and ")} goes through a jump host of your ssh settings, which may have signed you in.`,
+      ]
+
 const refusal = (
   refused: ReadonlyArray<MachineHost & { presented?: string }>,
+  behindAnother: ReadonlySet<string>,
 ): HostKeyRefused =>
   new HostKeyRefused(
     [
-      "ssh refused a host key, so this step signed in to no machine and sent nothing.",
+      "ssh refused a host key, so this step signed in to none of its machines and sent nothing.",
       ...refused.map(refusedLine),
+      ...jumpLines(behindAnother),
       "When you know the machine was rebuilt, save its new key and run this again:",
       ...refused.map(({ machine }) => `  ${saveCommand(machine)}`),
       "Otherwise save nothing: another machine may be answering at that address.",
@@ -323,16 +355,24 @@ const refusal = (
 /** How long a machine that has to answer is waited for: a guest or a container restarts in less. */
 const answerWaitSeconds = 60
 
+/** What is left of the wait has to fit a question, which ssh times in whole seconds. */
+const shortestQuestion = 1_000
+
+/** How long the other machines have to show a wrong key too, so that one run names them all. */
+const afterRefusal = 2_000
+
 const unanswered = (
   silent: ReadonlyArray<MachineHost & { said?: string }>,
+  behindAnother: ReadonlySet<string>,
 ): Error =>
   new Error(
     [
-      `ssh got no answer within ${answerWaitSeconds} seconds from a machine this step needs, so it signed in to no machine and sent nothing.`,
+      `ssh got no answer within ${answerWaitSeconds} seconds from a machine this step needs, so it signed in to none of its machines and sent nothing.`,
       ...silent.map(
         ({ machine, address, said = "no answer" }) =>
           `  ${machine} (${address}): ${said}`,
       ),
+      ...jumpLines(behindAnother),
       "Run this again when it answers.",
     ].join("\n"),
   )
@@ -341,7 +381,7 @@ const unanswered = (
  * Throws HostKeyRefused when one of the hosts presents another key than its saved one.
  *
  * With `everyAnswer`, all of them have to show it, or something would be changed before the key of a
- * silent one is seen. Those that are silent are asked again for a while, and then this throws. It
+ * silent one is seen. A silent one is asked again until the wait is over, and then this throws. It
  * says nothing about a host that goes away later: what was done by then stays done.
  *
  * Without it, a host that gives no answer passes: a play may be waiting for it to restart. Whoever
@@ -351,38 +391,66 @@ const refuseWrongKeys = async (
   hosts: ReadonlyArray<MachineHost>,
   user: string,
   trust: ReadonlyArray<string>,
+  folder: string,
   {
     route,
     signal,
     everyAnswer = false,
   }: Pick<HostKeyCheck, "route" | "signal" | "everyAnswer"> = {},
 ): Promise<void> => {
-  const deadline = Date.now() + answerWaitSeconds * 1000
-  let asked = hosts
-  for (;;) {
-    const answers = await Promise.all(
-      asked.map(async (host) => ({
-        ...host,
-        ...(await askHostKey(`${user}@${host.address}`, trust, route, signal)),
-      })),
-    )
-    signal?.throwIfAborted()
-    const refused = answers.filter(({ result }) => result === "refused")
-    if (refused.length > 0) throw refusal(refused)
-    const silent = answers.filter(({ result }) => result === "none")
-    if (!everyAnswer || silent.length === 0) return
-    if (Date.now() >= deadline) throw unanswered(silent)
-    if (asked === hosts) {
-      process.stderr.write(
-        `Waiting up to ${answerWaitSeconds} seconds for ${silent.map(({ machine }) => machine).join(" and ")} to answer ssh\n`,
+  // Not the time of day, which a computer may correct while this waits.
+  const deadline = performance.now() + answerWaitSeconds * 1000
+  const refused: (MachineHost & { presented?: string })[] = []
+  const silent: (MachineHost & { said?: string })[] = []
+  const behindAnother = new Set<string>()
+  const settled = new AbortController()
+  const stop = AbortSignal.any([settled.signal, ...(signal ? [signal] : [])])
+
+  const ask = async (host: MachineHost): Promise<void> => {
+    let said: string | undefined
+    for (let asked = 0; !settled.signal.aborted; asked++) {
+      // Whole milliseconds, which is all a timeout takes.
+      const left = Math.floor(deadline - performance.now())
+      if (left < shortestQuestion) {
+        silent.push({ ...host, said })
+        return
+      }
+      const answer = await askHostKey(
+        `${user}@${host.address}`,
+        trust,
+        folder,
+        route,
+        left,
+        stop,
       )
+      signal?.throwIfAborted()
+      if (answer.behindAnother) behindAnother.add(host.machine)
+      if (answer.result === "right") return
+      if (answer.result === "refused") {
+        refused.push({ ...host, presented: answer.presented })
+        setTimeout(() => settled.abort(), afterRefusal).unref()
+        return
+      }
+      if (!everyAnswer) return
+      said = answer.said ?? said
+      if (asked === 0) {
+        process.stderr.write(
+          `Waiting up to ${answerWaitSeconds} seconds for ${host.machine} to answer ssh\n`,
+        )
+      }
+      await pause(
+        Math.max(0, Math.min(2_000, deadline - performance.now())),
+        undefined,
+        { signal: stop },
+      ).catch(() => {})
+      // The signal's own reason is thrown, not the AbortError of the pause.
+      signal?.throwIfAborted()
     }
-    asked = silent
-    // The signal's own reason is thrown, not the AbortError of the pause.
-    await pause(2_000, undefined, { signal }).catch(() =>
-      signal?.throwIfAborted(),
-    )
   }
+
+  await Promise.all(hosts.map(ask))
+  if (refused.length > 0) throw refusal(refused, behindAnother)
+  if (silent.length > 0) throw unanswered(silent, behindAnother)
 }
 
 /** The known_hosts line that trusts this machine's key. It throws unless the machine has one address and one key. */
@@ -485,7 +553,7 @@ const withHostKeyPin = async <T>(
     // not make it take that machine's key.
     const sshArgs = hostKeyPin(join(pins, "%n"))
     if (!skip) {
-      await refuseWrongKeys(hosts, user, sshArgs, {
+      await refuseWrongKeys(hosts, user, sshArgs, folder, {
         route,
         signal,
         everyAnswer,
@@ -508,7 +576,8 @@ const withHostKeyPin = async <T>(
           ),
         ),
     )
-    await rm(folder, { recursive: true, force: true })
+    // Again when a question that was stopped just as it started still wrote its log.
+    await rm(folder, { recursive: true, force: true, maxRetries: 3 })
   }
 }
 
@@ -519,16 +588,8 @@ const withHostKeyPin = async <T>(
 const checkHostKeys = (hosts: ReadonlyArray<MachineHost>): Promise<void> =>
   withHostKeyPin(hosts, async () => {}, { everyAnswer: true })
 
-export type {
-  HostKeyAnswer,
-  HostKeyCheck,
-  HostKeyPin,
-  MachineHost,
-  MachineName,
-  SshRoute,
-}
+export type { HostKeyCheck, HostKeyPin, MachineHost, MachineName, SshRoute }
 export {
-  askHostKey,
   checkHostKeys,
   fingerprintOf,
   hostKeyPin,

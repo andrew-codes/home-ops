@@ -96,13 +96,17 @@ fs.writeFileSync(
   `#!/bin/sh
 [ "$1" = "-G" ] && exit 0
 for a in "$@"; do
+  [ "$previous" = -E ] && log="$a"
+  previous="$a"
+done
+for a in "$@"; do
   case "$a" in
     PubkeyAuthentication=no)
       if [ -e "\${0%/*}/refuse" ]; then
-        echo "debug1: Server host key: ssh-ed25519 SHA256:another" >&2
-        echo "Host key verification failed." >&2
+        echo "debug1: Server host key: ssh-ed25519 SHA256:another" >"$log"
+        echo "Host key verification failed." >>"$log"
       else
-        echo "debug1: Host is known and matches the ED25519 host key." >&2
+        echo "debug1: Host is known and matches the ED25519 host key." >"$log"
       fi
       exit 255 ;;
     ControlPath=*) socket="\${a#ControlPath=}" ;;

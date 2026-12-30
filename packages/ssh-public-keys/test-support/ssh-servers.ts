@@ -24,6 +24,12 @@ const SSHD = "/usr/sbin/sshd"
 /** Whether this computer has the sshd the servers run. */
 const sshdAvailable = spawnSync(SSHD, ["-V"]).error === undefined
 
+/** Ends a server, one that hangs too: a stopped process takes the signal once it goes on. */
+const end = (server: ChildProcess) => {
+  server.kill()
+  server.kill("SIGCONT")
+}
+
 type SshServer = {
   address: string
   /** What the runner is given for it: its address and the host key it really holds. */
@@ -36,6 +42,8 @@ type SshServer = {
   rebuild: (type?: "ed25519" | "ecdsa") => Promise<void>
   stop: () => Promise<void>
   start: () => Promise<void>
+  /** Has it take connections and say nothing on them, as a machine that hangs does. */
+  hang: () => void
 }
 
 /**
@@ -132,7 +140,7 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
       if (!daemon) return
       const stopping = daemon
       daemon = undefined
-      stopping.kill()
+      end(stopping)
       await new Promise((resolve) => stopping.once("close", resolve))
     }
     const start = async () => {
@@ -176,7 +184,15 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
       },
       stop,
       start,
+      hang: () => void daemon?.kill("SIGSTOP"),
     }
+  }
+
+  /** Has the account's settings reach `address` through the server `jump`, whose key the account knows. */
+  const leadThrough = (address: string, jump: SshServer) => {
+    blocks.unshift(`Host ${address}`, `  ProxyJump ${jump.address}`)
+    writeConfig()
+    writeFileSync(accountKnownHosts, `${jump.address} ${jump.host.hostKey}\n`)
   }
 
   /** Has the account's settings take `address` to another server, and look its host key up under that one's name. */
@@ -241,6 +257,7 @@ const sshServers = async (dir: string, processes: ChildProcess[]) => {
     accountKnownHosts,
     serve,
     leadTo,
+    leadThrough,
     leaveConnectionOpen,
     closeConnections,
     silentAtTheCheck,
@@ -267,10 +284,44 @@ const withSshServers = async (
   } finally {
     process.env.PATH = savedPath
     servers?.closeConnections()
-    processes.forEach((child) => child.kill())
+    processes.forEach(end)
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
   }
 }
 
-export { sshdAvailable, withSshServers }
+/**
+ * Waits until `seen` holds while `running` goes on. It throws when that ends first or 30 seconds are
+ * over, and only once `running` has ended, so that nothing is still at the servers when the test
+ * takes them away. Each `running` of a test has to end by itself within the test's time.
+ */
+const whileRunning = async (
+  running: Promise<unknown>,
+  seen: () => boolean,
+): Promise<void> => {
+  let ended = false
+  const end = running.then(
+    () => void (ended = true),
+    () => void (ended = true),
+  )
+  // By turns, since a test may have changed the clocks.
+  for (let turn = 0; !seen(); turn++) {
+    if (ended || turn === 600) {
+      const why = ended ? "The run ended" : "30 seconds were over"
+      await end
+      throw new Error(`${why} before the test saw what it waited for`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+/** Runs the clock of the wait for a silent machine 60 times as fast. */
+const hurryTheWait = () => {
+  const now = performance.now.bind(performance)
+  const start = now()
+  jest
+    .spyOn(performance, "now")
+    .mockImplementation(() => start + (now() - start) * 60)
+}
+
+export { hurryTheWait, sshdAvailable, whileRunning, withSshServers }
 export type { SshServer, SshServers }
