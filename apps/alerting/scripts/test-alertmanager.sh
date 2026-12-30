@@ -132,6 +132,20 @@ grouping="$(yq -r '.route.routes[] | select(.matchers[]? == "alertname = \"PVESt
 [ "$grouping" = "..." ] || fail "PVEStoragePortRepaired is not grouped per alert: '$grouping'"
 echo "storage port repairs are grouped per alert"
 
+# A failing docs page has 15 minutes from the edit to the phone (HOO-1393), so
+# its push must not wait in the shared warning group.
+route "home-assistant" severity=warning alertname=DocsPageFailing page=1 version=2
+docs_route="$(yq -o=json '.route.routes[] | select(.matchers[]? == "alertname = \"DocsPageFailing\"")' <"$work/alertmanager.yml")"
+[[ "$(yq -r '.group_wait' <<<"$docs_route")" == "0s" ]] || fail "DocsPageFailing route has no group_wait of 0s: $docs_route"
+[[ "$(yq -r '.group_by[0]' <<<"$docs_route")" == "..." ]] || fail "DocsPageFailing route is not its own group: $docs_route"
+[[ "$(yq -r '.receiver' <<<"$docs_route")" == "home-assistant" ]] || fail "DocsPageFailing route does not push: $docs_route"
+matched="$(amtool config routes test --tree --config.file=/work/alertmanager.yml severity=warning alertname=DocsPageFailing)"
+grep -qF '{alertname="DocsPageFailing"}  receiver: home-assistant' <<<"$matched" || fail "DocsPageFailing does not reach its own route:
+$matched"
+[[ "$(grep -c 'receiver: home-assistant' <<<"$matched")" == 1 ]] || fail "DocsPageFailing also reaches the shared push route:
+$matched"
+echo "docs page push is its own prompt group"
+
 # Render the Jira receiver's templates against a sample alert.
 jira() { yq '.receivers[] | select(.name == "jira-incidents") | .jira_configs[0]' <"$work/alertmanager.yml"; }
 render() {

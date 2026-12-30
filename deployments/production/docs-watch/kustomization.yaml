@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: default
+resources:
+  - cronjob.yaml
+  - volumes.yaml
+configMapGenerator:
+  - name: docs-watch
+    files:
+      - docs_adf.py
+      - docs_rules.py
+      - docs_watch.py
+  - name: docs-watch-config
+    literals:
+      # The space the job watches. Change it here when the docs move.
+      - SPACE_KEY=HA
+      - WORD_LIST_SPACE=HOPRIVATE
+      # A scoped token works only through this gateway, under the site's cloud ID.
+      - API_BASE=https://api.atlassian.com/ex/confluence/cca19622-1a7b-4310-bcfb-3f1d51db0dfd
+      - METRICS_URL=http://vmsingle-vmsingle.default.svc.cluster.local:8428

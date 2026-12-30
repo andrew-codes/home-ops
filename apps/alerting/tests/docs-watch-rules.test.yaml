@@ -1,0 +1,191 @@
+# vmalert-tool unit tests for deployments/production/alerting/docs-watch-vmrules.yaml.
+# scripts/test-rules.sh extracts the rule groups into docs-watch-rules.yaml.
+# Intent (HOO-1393): a failing docs page is alerted with its page, version and kind; what a run could not read is alerted
+# as not checked; and someone is alerted when the job fails, cannot read the space or the word list (both fail the run), or has not succeeded for an hour.
+rule_files:
+  - docs-watch-rules.yaml
+evaluation_interval: 1m
+# The clock starts at 2000-01-01T00:00:00Z = 946684800.
+tests:
+  - name: a failing page alerts until the job reports it passes
+    interval: 15m
+    input_series:
+      - series: 'docs_check_failing{page="123456",item="page",version="7",kind="internal address in body"}'
+        values: "1 1 0 _ _ _ _ _"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: DocsPageFailing
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                page: "123456",
+                item: "page",
+                version: "7",
+                kind: "internal address in body",
+              }
+            exp_annotations:
+              summary: "Home Ops docs content 123456: page version 7 failed the docs check"
+              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files, then gives it back its viewing settings by hand. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+      - eval_time: 29m
+        alertname: DocsPageFailing
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                page: "123456",
+                item: "page",
+                version: "7",
+                kind: "internal address in body",
+              }
+            exp_annotations:
+              summary: "Home Ops docs content 123456: page version 7 failed the docs check"
+              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files, then gives it back its viewing settings by hand. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+      - { eval_time: 31m, alertname: DocsPageFailing, exp_alerts: [] }
+
+  - name: a page stays alerted across runs that do not finish
+    interval: 15m
+    input_series:
+      - series: 'docs_check_failing{page="123456",item="page",version="7",kind="internal address in body"}'
+        values: "1 _ _ _ _ _"
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: DocsPageFailing
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                page: "123456",
+                item: "page",
+                version: "7",
+                kind: "internal address in body",
+              }
+            exp_annotations:
+              summary: "Home Ops docs content 123456: page version 7 failed the docs check"
+              description: "Content 123456, page version 7: internal address in body. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files, then gives it back its viewing settings by hand. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version."
+
+  - name: what a run did not read is alerted as not checked, not as a failed edit
+    interval: 1m
+    input_series:
+      - series: 'docs_check_failing{page="111",item="page",kind="history not read before a run''s deadline"}'
+        values: "1x5"
+      - series: 'docs_check_failing{page="222",item="page",version="3",kind="not read before a run''s deadline"}'
+        values: "1x5"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: DocsPageFailing
+        exp_alerts:
+          - exp_labels:
+              {
+                severity: warning,
+                page: "111",
+                item: "page",
+                kind: "history not read before a run's deadline",
+              }
+            exp_annotations:
+              summary: "Home Ops docs content 111: its history could not be checked"
+              description: "Content 111: history not read before a run's deadline. Nothing is hidden for this alone. The alert stays until a run has read it, or the content has left the space. The log of the docs-watch pods says why a run could not."
+          - exp_labels:
+              {
+                severity: warning,
+                page: "222",
+                item: "page",
+                version: "3",
+                kind: "not read before a run's deadline",
+              }
+            exp_annotations:
+              summary: "Home Ops docs content 222: page version 3 was not checked"
+              description: "Content 222: not read before a run's deadline. Nothing is hidden for this alone. The alert stays until a run has read it, or the content has left the space. The log of the docs-watch pods says why a run could not."
+
+  - name: runs that succeed fire nothing
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"}'
+        values: "946684800+60x90"
+      - series: 'kube_job_failed{namespace="default",job_name="docs-watch-1",condition="true"}'
+        values: "0x90"
+      - series: 'kube_job_status_start_time{namespace="default",job_name="docs-watch-1"}'
+        values: "946684800x90"
+    alert_rule_test:
+      - { eval_time: 5m, alertname: DocsWatchRunFailed, exp_alerts: [] }
+      - { eval_time: 1h30m, alertname: DocsWatchRunFailed, exp_alerts: [] }
+      - { eval_time: 1h30m, alertname: DocsWatchStale, exp_alerts: [] }
+      - { eval_time: 1h30m, alertname: DocsWatchMissing, exp_alerts: [] }
+
+  - name: one failed run alerts though the next one succeeds, for an hour
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"}'
+        values: "946684800 946684800 946684800 946684800 946684980+120x40"
+      - series: 'kube_job_failed{namespace="default",job_name="docs-watch-1",condition="true"}'
+        values: "0 0 1+0x88"
+      - series: 'kube_job_status_start_time{namespace="default",job_name="docs-watch-1"}'
+        values: "946684800x90"
+      - series: 'kube_job_failed{namespace="default",job_name="docs-watch-2",condition="true"}'
+        values: "0x88"
+      - series: 'kube_job_status_start_time{namespace="default",job_name="docs-watch-2"}'
+        values: "_ _ 946684920x88"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: DocsWatchRunFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: default }
+            exp_annotations:
+              summary: "A Home Ops docs check run failed"
+              description: "A run of the CronJob docs-watch in the last hour failed: it could not read the space or the private word list, could not change a page's viewing settings, lost sight of something it had read, or ran past its deadline. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."
+      - eval_time: 59m
+        alertname: DocsWatchRunFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: default }
+            exp_annotations:
+              summary: "A Home Ops docs check run failed"
+              description: "A run of the CronJob docs-watch in the last hour failed: it could not read the space or the private word list, could not change a page's viewing settings, lost sight of something it had read, or ran past its deadline. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."
+      - { eval_time: 1h1m, alertname: DocsWatchRunFailed, exp_alerts: [] }
+
+  - name: a success an hour old alerts
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"}'
+        values: "946684800x119"
+    alert_rule_test:
+      - { eval_time: 1h, alertname: DocsWatchStale, exp_alerts: [] }
+      - eval_time: 1h5m
+        alertname: DocsWatchStale
+        exp_alerts:
+          - exp_labels:
+              { severity: warning, namespace: default, cronjob: docs-watch }
+            exp_annotations:
+              summary: "No successful Home Ops docs check in an hour"
+              description: "The last successful run of the CronJob docs-watch finished 1h 5m 0s ago, so edits since then are unchecked. Check that the CronJob is not suspended, and read the log of its pods in VictoriaLogs with gcx."
+
+  - name: no success ever reported alerts after an hour
+    interval: 5m
+    input_series:
+      - series: 'up{job="kube-state-metrics"}'
+        values: "1x24"
+    alert_rule_test:
+      - { eval_time: 55m, alertname: DocsWatchMissing, exp_alerts: [] }
+      - eval_time: 1h
+        alertname: DocsWatchMissing
+        exp_alerts:
+          - exp_labels:
+              { severity: warning, namespace: default, cronjob: docs-watch }
+            exp_annotations:
+              summary: "The Home Ops docs check has never succeeded, or its CronJob is gone"
+              description: "For an hour kube-state-metrics has reported no successful run of the CronJob docs-watch. Check that the Flux Kustomization docs-watch is ready and read the log of its pods in VictoriaLogs with gcx."
+
+  - name: a first run that fails alerts at once, long before an hour passes
+    interval: 1m
+    input_series:
+      - series: 'kube_job_failed{namespace="default",job_name="docs-watch-1",condition="true"}'
+        values: "0 1+0x20"
+      - series: 'kube_job_status_start_time{namespace="default",job_name="docs-watch-1"}'
+        values: "946684800x21"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: DocsWatchRunFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, namespace: default }
+            exp_annotations:
+              summary: "A Home Ops docs check run failed"
+              description: "A run of the CronJob docs-watch in the last hour failed: it could not read the space or the private word list, could not change a page's viewing settings, lost sight of something it had read, or ran past its deadline. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."

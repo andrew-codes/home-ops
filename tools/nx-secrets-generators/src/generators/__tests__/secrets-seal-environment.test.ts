@@ -71,6 +71,9 @@ beforeEach(() => {
   delete process.env.CLOUDFLARE_D1_EXPORT_TOKEN
   delete process.env.LICENSE_BACKUP_B2_KEY_ID
   delete process.env.LICENSE_BACKUP_B2_APPLICATION_KEY
+  delete process.env.DOCS_WATCH_ATLASSIAN_EMAIL
+  delete process.env.DOCS_WATCH_ATLASSIAN_TOKEN
+  delete process.env.DOCS_WATCH_OWNER_ACCOUNT_ID
   process.env.STAND_IN = bin
   process.env.PATH = `${bin}:${process.env.PATH}`
   // Stands in for kubeseal: keeps what it was handed and answers a sealed file.
@@ -207,4 +210,24 @@ test("Naming the Backblaze check's Secret seals both halves of its key from the 
   expect(repository.read(index, "utf8")).toContain(
     "license-db-backup-offsite-sealed.yaml",
   )
+})
+
+// Intent (HOO-1393, sealing the docs watch job's sign-in): its Secret holds three
+// values from the environment, and a run that has only some of them must not
+// replace the whole Secret with a partial one.
+test("A run of every Secret with only one of a Secret's variables keeps the sealed file as it is.", async () => {
+  process.env.DOCS_WATCH_ATLASSIAN_TOKEN = "disposable-atlassian-token"
+  const repository = tree()
+  const watchFile = "infrastructure/production/secrets/docs-watch-sealed.yaml"
+  repository.write(watchFile, "kind: SealedSecret # committed\n")
+
+  await secretsSealGenerator(repository, { env: "production" })
+
+  expect(repository.read(watchFile, "utf8")).toBe(
+    "kind: SealedSecret # committed\n",
+  )
+  expect(
+    repository.read(index, "utf8")!.split("docs-watch-sealed.yaml"),
+  ).toHaveLength(2)
+  expect(sealedInput()).not.toContain('"docs-watch"')
 })

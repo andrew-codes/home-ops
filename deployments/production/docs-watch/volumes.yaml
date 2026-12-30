@@ -1,0 +1,14 @@
+---
+# What each run has read, and the viewing settings to give back to each page it
+# hid. Losing it leaves hidden pages hidden.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: docs-watch-state
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: truenas-iscsi
+  resources:
+    requests:
+      storage: 1Gi
