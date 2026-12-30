@@ -137,13 +137,13 @@ def forward_ssh(words):
     """The one hop a play makes itself, from pve-next to pve-node-2 as root. The job signs in to pve-node-2 directly:
     pve-next has no key of the job's, and no command runs through it."""
     name = own_name('pve-node-2')
-    hop = ['-o', 'BatchMode=yes', '-o', f'HostKeyAlias={name}', '-o',
-           f'UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts', '-o', 'GlobalKnownHostsFile=none']
-    options, address, command = words[:len(hop)], ''.join(words[len(hop):len(hop) + 1]), words[len(hop) + 1:]
-    if options != hop or not re.fullmatch('root@[0-9a-f.:]+', address):
+    hop = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
+           '-o', f'HostKeyAlias={name}', '-o', f'UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts',
+           '-o', 'GlobalKnownHostsFile=none', 'root@' + os.environ['HOME_OPS_PVE_NODE_2_HOST']]
+    if words[:len(hop)] != hop:
         print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
         return 126
-    return forward('pve-node-2', command)
+    return forward('pve-node-2', words[len(hop):])
 
 
 def play_setting(play, name):
@@ -179,7 +179,8 @@ def move_plan():
     # No backup is read: `pvesm list` activates whatever storage the name then holds, which can mount a share, and
     # no read of the node's configuration before it holds for the listing's own.
     status = run_play('pve-next', ['date', 'lvs', 'pvecm', 'pvesh', 'qm', 'sha256sum'], MOVE_PLAY,
-                      {'move_mode': 'plan', 'read_backups': False, 'to_node': own_name('pve-node-2')})
+                      {'move_mode': 'plan', 'read_backups': False, 'to_node': own_name('pve-node-2'),
+                       'to_address': os.environ['HOME_OPS_PVE_NODE_2_HOST']})
     print("PASS  the rehearsal's checks pass. Before the move: the Route line above says whether the restart is still "
           'to come, and the move needs a backup under two hours old, which this job does not list, make or check'
           if status == 0 else 'FAIL  the move cannot run: see the task that failed')

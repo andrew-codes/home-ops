@@ -51,8 +51,9 @@
     vm_id: "120144"
     vm_name: k8s-main
     from_node: pve-next
-    # to_node is the target's name in Proxmox, which scripts/move-node.ts reads from the `hostname` field of the
-    # pve-node-2 item. It has no default here, because the title of that item is not the name.
+    # to_node is the target's name in Proxmox and to_address its address, which scripts/move-node.ts reads from the
+    # `hostname` and `host` fields of the pve-node-2 item. Neither has a default here: the title of that item is not
+    # the name, and only both together tell the second node from another member.
     move_mode: plan
     vg_name: pve
     disk_storage: local-lvm
@@ -71,12 +72,13 @@
     lvm_read_only: --nolocking --config devices/hints=none --devicesfile=
     # The measured management-path speed, 900 Mbit/s, for the printed estimate. The storage path is not measured.
     link_mib_per_s: 107
-    # As Proxmox signs in from one node to another (PVE/SSHInfo.pm), `qm migrate` below included: to the address the
-    # cluster has for the target, with the host key the target keeps in the cluster's files. Its name need not resolve.
+    # To the address Proxmox itself uses for the target, with the host key the target keeps in the cluster's files
+    # (PVE/SSHInfo.pm). Its name need not resolve. -F /dev/null because the ssh settings of the node this runs on could
+    # accept any key, name another source of keys or reuse a connection that is already open.
     target_ssh: >-
-      ssh -o BatchMode=yes -o HostKeyAlias={{ to_node }}
-      -o UserKnownHostsFile=/etc/pve/nodes/{{ to_node }}/ssh_known_hosts -o GlobalKnownHostsFile=none
-      root@{{ target_address }}
+      ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
+      -o HostKeyAlias={{ to_node }} -o UserKnownHostsFile=/etc/pve/nodes/{{ to_node }}/ssh_known_hosts
+      -o GlobalKnownHostsFile=none root@{{ to_address }}
     # The CPU flags of x86-64-v3 (what QEMU's x86-64-v3 model needs), as /proc/cpuinfo names them.
     shared_cpu_flags: [avx, avx2, bmi1, bmi2, f16c, fma, abm, movbe, xsave]
     shutdown_timeout_seconds: 900
@@ -127,9 +129,14 @@
       register: cluster_status
       changed_when: false
 
-    - name: Work out the address of the target node
-      ansible.builtin.set_fact:
-        target_address: "{{ cluster_status.stdout | from_json | selectattr('type', 'equalto', 'node') | selectattr('name', 'equalto', to_node) | map(attribute='ip') | first }}"
+    - name: Require the target node to be the one at the given address
+      ansible.builtin.assert:
+        that:
+          - cluster_status.stdout | from_json | selectattr('type', 'equalto', 'node') | selectattr('name', 'equalto', to_node) | map(attribute='ip') | list == [to_address | default('')]
+        fail_msg: >-
+          The cluster has another address for {{ to_node }} than the one the move was given, so it is not known to be the
+          second node. Compare the hostname and host fields of the pve-node-2 item with the cluster. Nothing was changed.
+        quiet: true
 
     - name: Read the CPU flags of both nodes
       ansible.builtin.command: pvesh get /nodes/{{ item }}/status --output-format json
@@ -237,7 +244,9 @@
       loop_control:
         label: "{{ item.iface }}"
       register: target_carriers
-      failed_when: false
+      # ssh ends with 255 when it does not reach the node or refuses its key, and says why. Any other failure is a
+      # port without link, for the check below.
+      failed_when: target_carriers.rc == 255
       changed_when: false
       when: move_mode in ['plan', 'move', 'offline']
 

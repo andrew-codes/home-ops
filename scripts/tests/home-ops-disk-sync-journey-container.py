@@ -51,7 +51,7 @@ class Journey(disk.SentToTheNode):
         text = lambda name: (disk.nodes.FIXTURE / name).read_text()
         found = {"pve-node-2": {"host": disk.nodes.HOSTS["pve-node-2"]},
                  "proxmox-firstmate-ssh": {"public key": text("job.pub").strip(), "private key": text("job"),
-                                           "host-key-pve-node-2": " ".join(text("host.pub").split()[:2])}}
+                                           "host-key-pve-node-2": " ".join(text("host-pve-node-2.pub").split()[:2])}}
         if without:
             del found["proxmox-firstmate-ssh"][without]
         vaults = {"home-ops": found, "agents": {}}

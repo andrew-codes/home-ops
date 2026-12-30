@@ -182,6 +182,7 @@ can sign in to `pve-node-2`. Every mode of the play signs in that way before its
 `pve-node-2` is the title of a 1Password item. The node has another name in Proxmox, the `hostname` field of that item.
 Proxmox lists the node's guests under that name only. The jobs on the Proxmox nodes ask each node for its own name
 first, and fail when a node does not say it. The Terraform target and the play take the name from the `hostname` field.
+The play also takes the address from the `host` field, and stops when the cluster has another address for that name.
 
 `pve-node-2:drive` fails when it finds no guest of the node, because nothing then shows which guests share the drive. For
 an NVMe drive it also reads the drive's error log:

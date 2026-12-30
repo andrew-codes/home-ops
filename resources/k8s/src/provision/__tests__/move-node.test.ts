@@ -138,9 +138,9 @@ if name == "lvs":
 
 if name == "ssh":
     # Proxmox keeps a node's host key in the node's own file, under its name. A node with another name has no file.
-    hop = ["-o", "BatchMode=yes", "-o", "HostKeyAlias=${TARGET}", "-o",
-           "UserKnownHostsFile=/etc/pve/nodes/${TARGET}/ssh_known_hosts", "-o", "GlobalKnownHostsFile=none",
-           "root@${TARGET_ADDRESS}"]
+    hop = ["-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+           "-o", "HostKeyAlias=${TARGET}", "-o", "UserKnownHostsFile=/etc/pve/nodes/${TARGET}/ssh_known_hosts",
+           "-o", "GlobalKnownHostsFile=none", "root@${TARGET_ADDRESS}"]
     if args[:len(hop)] != hop:
         fail("Host key verification failed.", 255)
     # lvs --noheadings ... pve/data, a 4000 GiB pool
@@ -302,6 +302,7 @@ const run = (
       JSON.stringify({
         move_mode: mode,
         to_node: TARGET,
+        to_address: TARGET_ADDRESS,
         ansible_connection: "local",
         ansible_become: false,
         start_delay_seconds: 0,
@@ -454,18 +455,43 @@ needsAnsible(describe)("move-node plan", () => {
   // Intent: HOO-1501's goal, "check sibling jobs for the same identifier mismatch". The title of the
   // node's 1Password item is not its name, and the play has no name of its own to fall back to.
   it.each([
-    ["the title of its item", "pve-node-2", "is not online in the cluster"],
-    ["no name", undefined, "must be the target node's name in Proxmox"],
-    ["the node the VM leaves", "pve-next", "is already on pve-next"],
+    [
+      "the title of its item",
+      { to_node: "pve-node-2" },
+      "is not online in the cluster",
+    ],
+    [
+      "no name",
+      { to_node: undefined },
+      "must be the target node's name in Proxmox",
+    ],
+    // Both fields of the item, name and address, hold those of the wrong node.
+    [
+      "the node the VM leaves",
+      { to_node: "pve-next", to_address: "192.0.2.41" },
+      "is already on pve-next",
+    ],
   ])(
     "refuses to move when it is given %s for the target",
-    (_what, name, said) => {
-      const result = run("move", () => undefined, { to_node: name })
+    (_what, target, said) => {
+      const result = run("move", () => undefined, target)
       expect(result.status).not.toBe(0)
       expect(result.output).toContain(said)
       expect(changed(result.calls)).toEqual([])
     },
   )
+
+  // Intent: HOO-1501's review, "bind the play destination to the configured second node, not merely
+  // any online non-source member".
+  it.each([
+    ["another address than the cluster has for it", "192.0.2.43"],
+    ["no address", undefined],
+  ])("refuses to move when it is given %s", (_what, address) => {
+    const result = run("move", () => undefined, { to_address: address })
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain(`another address for ${TARGET}`)
+    expect(changed(result.calls)).toEqual([])
+  })
 
   it("refuses when the target node is offline", () => {
     const result = run("plan", (state) => {

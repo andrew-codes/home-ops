@@ -7,6 +7,25 @@ import { nodeHostname, vmIdFromIp, vmTemplateId } from "./node"
 
 const provisionDir = path.join(__dirname, "..", "src", "provision")
 
+const sourceNode = "pve-next"
+const nodeNamePattern = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/i
+
+/**
+ * The second node's name in Proxmox. `provision` runs where the VM runs on this node, and it
+ * resets kubeadm, so a field that names pve-next would let it through before the move.
+ */
+const secondNodeName = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<string> => {
+  const name = await requireConfig(configurationApi, "pve-node-2/hostname")
+  if (!nodeNamePattern.test(name) || name.toLowerCase() === sourceNode) {
+    throw new Error(
+      `The hostname field of the pve-node-2 item must be the second node's own host name, not ${sourceNode}'s.`,
+    )
+  }
+  return name
+}
+
 /**
  * Everything Terraform needs to describe the k8s-main VM, read from configuration. Shared by
  * `provision`, `vm-plan`, `vm-apply` and `vm-plan/no-change`, so they describe the same VM.
@@ -62,7 +81,7 @@ const terraformSettings = async (
       // 1Password item. Until the move the VM is on pve-next, and this target plans an in-place
       // update that the provider sends as a live migration of the running VM, so `provision`
       // refuses unless the VM is on this node.
-      targetNode: await requireConfig(configurationApi, "pve-node-2/hostname"),
+      targetNode: await secondNodeName(configurationApi),
       sourceTemplateId: vmTemplateId,
     },
   }

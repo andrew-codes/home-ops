@@ -182,16 +182,41 @@ describe("k8s scripts read configuration values as strings", () => {
   })
 
   // Intent: HOO-1501's goal, "check sibling jobs for the same identifier mismatch": Proxmox moves the
-  // VM to the name it is given, so the play gets the node's own.
-  it("move-node hands the play the target's own name", async () => {
+  // VM to the name it is given, so the play gets the node's own, with the address that tells it is that node.
+  it("move-node hands the play the target's own name and address", async () => {
     await runMove(createApi(), "plan")
 
     expect(runPlaybook).toHaveBeenCalledWith(
       expect.stringMatching(/move-node\.yml$/),
       ["pve-next.local"],
-      { move_mode: "plan", to_node: "node-b" },
+      {
+        move_mode: "plan",
+        to_node: "node-b",
+        to_address: "pve-node-2.local",
+      },
     )
   })
+
+  // Intent: HOO-1501's review. Every script that describes the VM reads the target here, and
+  // provision resets kubeadm where the VM runs on it, so the node the VM leaves is no target.
+  it.each(["pve-next", "PVE-Next", "pve-next ", "two nodes"])(
+    "neither provision nor move-node takes %j for the second node",
+    async (name) => {
+      const api = createApi({ "pve-node-2/hostname": name })
+      ;(runningNode as jest.Mock).mockResolvedValue("pve-next")
+
+      for (const start of [
+        () => provision(api, {}, {}),
+        () => runMove(api, "move"),
+      ]) {
+        await expect(start()).rejects.toThrow(
+          "The hostname field of the pve-node-2 item must be the second node's own host name",
+        )
+      }
+      expect(runPlaybook).not.toHaveBeenCalled()
+      expect(terraform.applyPlan).not.toHaveBeenCalled()
+    },
+  )
 
   // A rebuild: no guest holds the ID, so the plan creates the VM on the target node, whose template
   // pve-prepare builds there first.
