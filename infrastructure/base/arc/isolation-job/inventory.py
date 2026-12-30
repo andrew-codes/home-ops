@@ -44,6 +44,10 @@ def ports(value):
         raise Unproven('A forwarded port is invalid')
     return numbers
 
+def storage_target(nas):
+    """The NAS's iSCSI service on the storage network. A list without it says nothing about that path."""
+    return {'kind': 'home', 'address': str(nas), 'port': 3260}
+
 def build(raw, reachable):
     if not isinstance(raw, dict) or any((not isinstance(raw.get(k), list) for k in ('networks', 'forwards', 'clients', 'health'))):
         raise Unproven('A router collection is missing')
@@ -115,7 +119,9 @@ def build(raw, reachable):
             ci_count += 1
         else:
             ranges.add(interface.network)
-    if not ranges or not gateways or storage_count != 1 or ci_count != 1 or wan_count != 1:
+    if storage_count != 1:
+        raise Unproven('The storage network is missing or ambiguous in the router networks')
+    if not ranges or not gateways or ci_count != 1 or wan_count != 1:
         raise Unproven('Required network anchors are missing or ambiguous')
     wan = []
     for item in raw['health']:
@@ -157,7 +163,7 @@ def build(raw, reachable):
     targets = []
     for network in sorted(ranges, key=lambda n: (int(n.network_address), n.prefixlen)):
         if network == storage:
-            targets.append({'kind': 'home', 'address': str(nas), 'port': 3260})
+            targets.append(storage_target(nas))
             continue
         candidates = sorted((ip for ip in clients if ip in network and ip not in gateways and (ip not in CI_NETWORK)), key=int)
         hit = next(((str(ip), number) for ip in candidates[:MAX_CANDIDATES_PER_NETWORK] for number in PORTS_PER_CANDIDATE if reachable(str(ip), number)), None)
