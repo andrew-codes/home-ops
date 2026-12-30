@@ -31,6 +31,8 @@ const mockRun = {
   signal: undefined as AbortSignal | undefined,
   /** The plays of the deploy, in turn. */
   plays: [] as ChildProcess[],
+  /** Those whose output is open. Ansible can hold it after the play's shell has ended. */
+  open: new Set<ChildProcess>(),
 }
 jest.mock("node:child_process", () => {
   const actual = jest.requireActual("node:child_process")
@@ -42,6 +44,8 @@ jest.mock("node:child_process", () => {
       // The play leads a process group, so that one signal ends the shell and Ansible.
       const play = actual.spawn(command, args, { ...options, detached: true })
       mockRun.plays.push(play)
+      mockRun.open.add(play)
+      play.once("close", () => mockRun.open.delete(play))
       return play
     },
   }
@@ -121,10 +125,9 @@ const withCiMachine = (
           mockRun.plays = []
           let stopped: Promise<unknown> | undefined
           const stop = () => {
-            const going = mockRun.plays.filter(
-              ({ exitCode, signalCode }) => exitCode === null && !signalCode,
+            stopped = Promise.all(
+              [...mockRun.open].map(({ pid }) => endGroup(pid!)),
             )
-            stopped = Promise.all(going.map(({ pid }) => endGroup(pid!)))
           }
           signal.addEventListener("abort", stop, { once: true })
           mockRun.vars = {
@@ -286,6 +289,23 @@ const withCiMachine = (
         }, twoSteps),
       120_000,
     )
+
+    it("leaves no play behind when a test gives up after the play's shell has ended", async () => {
+      await expect(
+        withCiMachine(async (server, trust, run, _, printed) => {
+          trust(server.host.hostKey)
+          const running = run()
+          await running.until(() => printed().includes("Wait for the test"))
+          const [shell] = mockRun.plays
+          shell!.kill("SIGKILL")
+          await running.until(() => shell!.signalCode !== null)
+          throw new Error("The test gives up")
+        }, twoSteps),
+      ).rejects.toThrow("The test gives up")
+
+      const [{ pid }] = mockRun.plays as [ChildProcess]
+      expect(() => process.kill(-pid!, 0)).toThrow("ESRCH")
+    }, 60_000)
 
     it(
       "waits through an outage",
