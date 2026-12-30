@@ -2,10 +2,8 @@ import { buildPlaybookCommand } from "@ha/ansible"
 import { logger } from "@ha/logger"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { askHostKey, hostKeyPin } from "@ha/ssh-public-keys"
 import { spawn } from "node:child_process"
-import { createInterface } from "node:readline"
-import type { Readable } from "node:stream"
+import { existsSync, readFileSync, rmSync } from "node:fs"
 import path from "path"
 import { deploymentDir, kubeconfigPath } from "./paths"
 import { closeConnections, withSshSession } from "./ssh-session"
@@ -26,41 +24,18 @@ const unreachableStatus = 4
  */
 const deployAttempts = 3
 
-/**
- * What ssh says when the machine presents another host key than the trusted one, or has none of its
- * type. Ansible reports that as unreachable too, once the play is past its first login
- * (src/deployment/tasks/ssh-login.yml).
- */
+/** What ssh says when the machine presents another host key than the trusted one, or has none of its type. */
 const hostKeyRefused =
-  /UNREACHABLE!.*(Host key verification failed|no matching host key type found)/
+  /Host key verification failed|no matching host key type found/
 
 /**
- * Asks ssh itself whether it refuses the machine's host key, under what src/ssh.yml trusts. Ansible
- * loses ssh's words when it is still sending a module as ssh refuses the key, so without them an
- * unreachable machine can be either. A machine that gives no answer is not refused. `folder` is a
- * private one of the run's.
+ * Runs the play once and resolves with its exit status, or null when a signal ended it.
+ * The command is the one runPlaybook builds, but run here so that the status is kept:
+ * runPlaybook reports only the error text.
  */
-const refusesHostKey = async (folder: string): Promise<boolean> => {
-  const { result } = await askHostKey(
-    `root@${network.address}`,
-    [
-      ...["-o", "HostKeyAlgorithms=ssh-ed25519"],
-      ...["-o", `HostKeyAlias=${network.address}`],
-      ...hostKeyPin(
-        `"${process.env.HOME_OPS_KNOWN_HOSTS || "~/.ssh/known_hosts"}"`,
-      ),
-    ],
-    folder,
-    {},
-    20_000,
-  )
-  return result === "refused"
-}
-
-/** Runs the play once. `refused` says that an unreachable machine's host key was refused, as far as Ansible told. */
 const play = (
-  ssh: SshSessionVars,
-): Promise<{ status: number | null; refused: boolean }> =>
+  vars: SshSessionVars & { ssh_log: string },
+): Promise<number | null> =>
   new Promise((resolve, reject) => {
     const child = spawn(
       "/bin/sh",
@@ -72,7 +47,7 @@ const play = (
           {
             node_ip: network.address,
             kubeconfig_path: kubeconfigPath,
-            ...ssh,
+            ...vars,
           },
         ),
       ],
@@ -81,37 +56,31 @@ const play = (
           ...process.env,
           ANSIBLE_HOST_KEY_CHECKING: "True",
           OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES",
-          ...(process.stdout.isTTY && { ANSIBLE_FORCE_COLOR: "True" }),
         },
-        stdio: ["inherit", "pipe", "pipe"],
+        stdio: "inherit",
       },
     )
-    let refused = false
-    const show = (from: Readable, to: NodeJS.WriteStream) => {
-      from.setEncoding("utf8").on("data", (text: string) => to.write(text))
-      createInterface({ input: from }).on("line", (line) => {
-        refused ||= hostKeyRefused.test(line)
-      })
-    }
-    // An Ansible setting, display_failed_stderr, says on which one an unreachable machine is told.
-    show(child.stdout, process.stdout)
-    show(child.stderr, process.stderr)
     child.on("error", reject)
-    child.on("close", (status) => resolve({ status, refused }))
+    child.on("close", resolve)
   })
 
 /**
- * Runs the play once and resolves with its exit status, or null when a signal ended it.
- * The command is the one runPlaybook builds, but run here so that the status is kept:
- * runPlaybook reports only the error text. Rejects when the machine was unreachable because its
- * host key was refused: no later try makes that key right.
+ * Runs the play once and resolves with its exit status. Rejects when the machine was unreachable
+ * because ssh refused its host key: no later try makes that key right.
+ *
+ * ssh says why in a file of this try (src/deployment/deploy.yml), as the connection that failed
+ * wrote it. Ansible loses those words when ssh ends while it is still sending a module, and what
+ * the machine shows a moment later says nothing about the key that was refused.
  */
 const runPlayOnce = async (ssh: SshSessionVars): Promise<number | null> => {
-  const { status, refused } = await play(ssh)
-  if (
-    status === unreachableStatus &&
-    (refused || (await refusesHostKey(path.dirname(ssh.ssh_control_path))))
-  ) {
+  const sshLog = path.join(path.dirname(ssh.ssh_control_path), "ssh.log")
+  rmSync(sshLog, { force: true })
+  const status = await play({ ...ssh, ssh_log: sshLog })
+  if (status !== unreachableStatus) return status
+  const said = existsSync(sshLog) ? readFileSync(sshLog, "utf8") : ""
+  // Ansible's own message ends where these words would be.
+  process.stderr.write(said)
+  if (hostKeyRefused.test(said)) {
     throw new Error(
       `ssh refused the CI machine's host key when it connected to ${network.address} again. The deploy stopped there and was not run again. If the machine was rebuilt, \`yarn nx run resource-k8s-ci:provision\` records its new key. Otherwise another machine may be answering at that address.`,
     )

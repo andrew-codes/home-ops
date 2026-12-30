@@ -33,6 +33,10 @@ const mockRun = {
   plays: [] as ChildProcess[],
   /** Those whose output is open. Ansible can hold it after the play's shell has ended. */
   open: new Set<ChildProcess>(),
+  /** What the plays said. They write to this computer's own terminal, where no test can read it. */
+  said: "",
+  /** A play whose Ansible has ended waits for this file before the deploy hears of it. */
+  heldBy: undefined as string | undefined,
 }
 jest.mock("node:child_process", () => {
   const actual = jest.requireActual("node:child_process")
@@ -41,8 +45,21 @@ jest.mock("node:child_process", () => {
     spawn: (command: string, args: string[], options: SpawnOptions) => {
       if (command !== "/bin/sh") return actual.spawn(command, args, options)
       mockRun.signal?.throwIfAborted()
-      // The play leads a process group, so that one signal ends the shell and Ansible.
-      const play = actual.spawn(command, args, { ...options, detached: true })
+      const [flag, script] = args
+      const held = mockRun.heldBy
+        ? `${script}\nstatus=$?\nuntil [ -e '${mockRun.heldBy}' ]; do sleep 0.05; done\nexit $status`
+        : script
+      const play = actual.spawn(command, [flag, held], {
+        ...options,
+        stdio: ["ignore", "pipe", "pipe"],
+        // The play leads a process group, so that one signal ends the shell and Ansible.
+        detached: true,
+      })
+      for (const stream of [play.stdout, play.stderr]) {
+        stream.setEncoding("utf8").on("data", (text: string) => {
+          mockRun.said += text
+        })
+      }
       mockRun.plays.push(play)
       mockRun.open.add(play)
       play.once("close", () => mockRun.open.delete(play))
@@ -88,13 +105,14 @@ const withCiMachine = (
     ) => Alongside<{
       failure: string
       output: string
-      written: { stdout: string; stderr: string }
       /** How ansible-playbook ended, for each play. */
       statuses: (number | null)[]
     }>,
     knownHosts: string,
     printed: () => string,
     goAhead: () => void,
+    /** Keeps the end of each play from the deploy until the test calls what this returns. */
+    hold: () => () => void,
   ) => Promise<void>,
   tasks: (goAhead: string) => object[] = () => [
     { "ansible.builtin.raw": "echo signed-in" },
@@ -111,14 +129,15 @@ const withCiMachine = (
       JSON.stringify([{ ...play, tasks: tasks(mark) }]),
     )
     const knownHosts = path.join(servers.dir, "known_hosts")
-    const written = { stdout: "", stderr: "" }
-    const spies = (["stdout", "stderr"] as const).map((stream) =>
-      jest.spyOn(process[stream], "write").mockImplementation((text) => {
-        written[stream] += text
+    mockRun.said = ""
+    mockRun.heldBy = undefined
+    const spy = jest
+      .spyOn(process.stderr, "write")
+      .mockImplementation((text) => {
+        mockRun.said += text
         return true
-      }),
-    )
-    const printed = () => written.stdout + written.stderr
+      })
+    const printed = () => mockRun.said
     await body(
       await servers.serve("k8s-ci", network.address),
       (hostKey) =>
@@ -150,15 +169,19 @@ const withCiMachine = (
           // The servers go once this has ended, and a play's shell can end before Ansible does.
           await stopped
           const statuses = mockRun.plays.map(({ exitCode }) => exitCode)
-          return { failure, output: printed(), written, statuses }
+          return { failure, output: printed(), statuses }
         }),
       knownHosts,
       printed,
       () => fs.writeFileSync(mark, ""),
+      () => {
+        const over = path.join(servers.dir, "play-over")
+        mockRun.heldBy = over
+        return () => fs.writeFileSync(over, "")
+      },
     ).finally(() => {
-      delete process.env.ANSIBLE_DISPLAY_FAILED_STDERR
       delete process.env.HOME_OPS_KNOWN_HOSTS
-      spies.forEach((spy) => spy.mockRestore())
+      spy.mockRestore()
     })
   })
 
@@ -166,17 +189,24 @@ const withCiMachine = (
   "the deploy's sign-in to the CI machine",
   () => {
     it(
-      "goes on when the machine presents the trusted key",
+      "goes on when the machine presents the trusted key, and copies files over the same ssh",
       () =>
-        withCiMachine(async (server, trust, run) => {
-          trust(server.host.hostKey)
+        withCiMachine(
+          async (server, trust, run) => {
+            trust(server.host.hostKey)
 
-          const { failure, output } = await run()
+            const { failure, output } = await run()
 
-          expect(failure).toBe("")
-          expect(output).toContain("Gather facts")
-          expect(server.signIns()).toBe(1)
-        }),
+            expect(failure).toBe("")
+            expect(output).toContain("Gather facts")
+            // Ansible warns when it tries another program first. sftp and scp cannot keep ssh's words.
+            expect(output).not.toMatch(/sftp|scp/)
+            expect(server.signIns()).toBe(1)
+          },
+          (mark) => [
+            { "ansible.builtin.copy": { content: "", dest: `${mark}-copied` } },
+          ],
+        ),
       60_000,
     )
 
@@ -246,7 +276,7 @@ const withCiMachine = (
     // The machine lets the play in, and the connection is lost before the next step.
     const twoSteps = (
       goAhead: string,
-      again: object = { "ansible.builtin.raw": "echo signed-in-again" },
+      again: "raw" | "ping" | "setup" = "raw",
     ) => [
       { "ansible.builtin.raw": "echo signed-in" },
       {
@@ -255,90 +285,98 @@ const withCiMachine = (
         delegate_to: "localhost",
         connection: "local",
       },
-      again,
+      {
+        [`ansible.builtin.${again}`]:
+          again === "raw" ? "echo signed-in-again" : {},
+      },
     ]
     const loseTheConnection = () => closeConnections(mockRun.controlFolder)
 
-    const sshsReason =
-      /Host key verification failed|no matching host key type found/
+    // Intent: the refused connection decides. What the machine does a moment later does not, or the
+    // deploy would run again against a machine that showed another key.
     it.each([
-      { type: "ed25519", stream: "stdout", what: "says so on stdout" },
-      { type: "ecdsa", stream: "stderr", what: "says so on stderr" },
-      {
-        type: "ed25519",
-        stream: "stdout",
-        what: "was sending it a module, so that it says only that the write failed",
-        // A step of the deploy sends its module over the connection. The raw one above sends none.
-        again: { "ansible.builtin.ping": {} },
-        slowSsh: true,
-      },
+      { type: "ed25519", step: "raw", then: "stays there" },
+      { type: "ecdsa", step: "raw", then: "stays there" },
+      // These send a module over the connection, as every step of the deploy does.
+      { type: "ed25519", step: "setup", then: "falls silent" },
+      { type: "ed25519", step: "setup", then: "shows the trusted key again" },
+      { type: "ed25519", step: "ping", then: "falls silent" },
+      { type: "ed25519", step: "ping", then: "shows the trusted key again" },
     ] as const)(
-      "stops when the machine presents another key, of type $type, once it has let the deploy in, and Ansible $what",
-      ({ type, stream, ...sending }) =>
+      "stops when the machine presents another key, of type $type, to a $step step once it has let the deploy in, and then $then",
+      ({ type, step, then }) =>
         withCiMachine(
-          async (server, trust, run, _, printed, goAhead) => {
+          async (server, trust, run, _, printed, goAhead, hold) => {
             trust(server.host.hostKey)
-            process.env.ANSIBLE_DISPLAY_FAILED_STDERR = String(
-              stream === "stderr",
-            )
-            const running = run(undefined, "slowSsh" in sending)
+            const goOn = hold()
+            const running = run(undefined, step !== "raw")
             await running.until(() => printed().includes("Wait for the test"))
-            await server.rebuild(type)
+            const putBack = await server.rebuild(type)
             loseTheConnection()
             goAhead()
+            await running.until(() => printed().includes("UNREACHABLE!"))
+            if (then === "falls silent") await server.stop()
+            if (then === "shows the trusted key again") await putBack()
+            goOn()
 
-            const { failure, output, written, statuses } = await running
+            const { failure, output, statuses } = await running
 
-            expect(written[stream]).toContain("UNREACHABLE!")
-            expect(sshsReason.test(output)).toBe(!("slowSsh" in sending))
             // The status that makes the deploy try again when no key was refused.
             expect(statuses).toEqual([4])
             expect(failure).toContain(
               `ssh refused the CI machine's host key when it connected to ${network.address} again.`,
             )
+            expect(output).toMatch(
+              /Host key verification failed|no matching host key type found/,
+            )
             expect(output.match(/^PLAY \[/gm)).toHaveLength(1)
             expect(server.signIns()).toBe(1)
           },
-          (goAhead) =>
-            twoSteps(goAhead, "again" in sending ? sending.again : undefined),
+          (goAhead) => twoSteps(goAhead, step),
         ),
       120_000,
     )
 
-    it(
-      "tries again when the machine goes away once it has let the deploy in",
-      () =>
-        withCiMachine(async (server, trust, run, _, printed, goAhead) => {
-          trust(server.host.hostKey)
-          const running = run()
-          await running.until(() => printed().includes("Wait for the test"))
-          await server.stop()
-          loseTheConnection()
-          goAhead()
-          await running.until(() => printed().includes("UNREACHABLE!"))
-          await server.start()
+    it.each(["raw", "ping"] as const)(
+      "tries again when the machine goes away before a %s step once it has let the deploy in",
+      (step) =>
+        withCiMachine(
+          async (server, trust, run, _, printed, goAhead) => {
+            trust(server.host.hostKey)
+            const running = run(undefined, step !== "raw")
+            await running.until(() => printed().includes("Wait for the test"))
+            await server.stop()
+            loseTheConnection()
+            goAhead()
+            await running.until(() => printed().includes("UNREACHABLE!"))
+            await server.start()
 
-          const { failure, output, statuses } = await running
+            const { failure, output, statuses } = await running
 
-          expect(failure).toBe("")
-          expect(statuses).toEqual([4, 0])
-          expect(output.match(/^PLAY \[/gm)).toHaveLength(2)
-          expect(server.signIns()).toBe(2)
-        }, twoSteps),
+            expect(failure).toBe("")
+            expect(statuses).toEqual([4, 0])
+            expect(output.match(/^PLAY \[/gm)).toHaveLength(2)
+            expect(server.signIns()).toBe(2)
+          },
+          (goAhead) => twoSteps(goAhead, step),
+        ),
       120_000,
     )
 
     it("leaves no play behind when a test gives up after the play's shell has ended", async () => {
       await expect(
-        withCiMachine(async (server, trust, run, _, printed) => {
-          trust(server.host.hostKey)
-          const running = run()
-          await running.until(() => printed().includes("Wait for the test"))
-          const [shell] = mockRun.plays
-          shell!.kill("SIGKILL")
-          await running.until(() => shell!.signalCode !== null)
-          throw new Error("The test gives up")
-        }, twoSteps),
+        withCiMachine(
+          async (server, trust, run, _, printed) => {
+            trust(server.host.hostKey)
+            const running = run()
+            await running.until(() => printed().includes("Wait for the test"))
+            const [shell] = mockRun.plays
+            shell!.kill("SIGKILL")
+            await running.until(() => shell!.signalCode !== null)
+            throw new Error("The test gives up")
+          },
+          (goAhead) => twoSteps(goAhead),
+        ),
       ).rejects.toThrow("The test gives up")
 
       const [{ pid }] = mockRun.plays as [ChildProcess]

@@ -50,8 +50,11 @@ type SshServer = {
   signIns: () => number
   /** Its whole log: a connection that signed in to nothing is there too. */
   log: () => string
-  /** Starts it again under another host key, as a rebuild does, and of another type when one is named. */
-  rebuild: (type?: "ed25519" | "ecdsa") => Promise<void>
+  /**
+   * Starts it again under another host key, as a rebuild does, and of another type when one is named.
+   * What it resolves with starts it again under the key it had before.
+   */
+  rebuild: (type?: "ed25519" | "ecdsa") => Promise<() => Promise<void>>
   stop: () => Promise<void>
   start: () => Promise<void>
   /** Has it take connections and say nothing on them, as a machine that hangs does. */
@@ -203,9 +206,14 @@ const sshServers = async (dir: string, ends: (() => unknown)[]) => {
       signIns: () => (readLog().match(/^Accepted /gm) ?? []).length,
       log: readLog,
       rebuild: async (type) => {
-        await stop()
-        hostKey = keygen(type)
-        await start()
+        const before = hostKey
+        const startWith = async (key: typeof hostKey) => {
+          await stop()
+          hostKey = key
+          await start()
+        }
+        await startWith(keygen(type))
+        return () => startWith(before)
       },
       stop,
       start,
