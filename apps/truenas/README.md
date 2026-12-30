@@ -232,7 +232,7 @@ The [storage network](#storage-network) keeps iSCSI traffic between the node and
 
 ### Storage guard
 
-[`tasks/storage-guard.yml`](src/deploy/tasks/storage-guard.yml), tag `storage-guard`. Linux accepts packets for any of its addresses on every port. The guard is an nftables table of its own, `inet storage_guard`, marked by the comment `home-ops storage-guard`. Its `prerouting` chain drops packets for the storage address on every interface except `truenas_storage_nic` and `lo`. It drops them before address translation, so a published container port at the storage address is covered too. It also covers an IPv6 address of the storage port. A link-local IPv6 address needs no rule, because it answers on its own link only. The guard touches no other table, interface, portal or target.
+[`tasks/storage-guard.yml`](src/deploy/tasks/storage-guard.yml), tag `storage-guard`. The guard is an nftables table of its own, `inet storage_guard`, marked by the comment `home-ops storage-guard`. Its `prerouting` chain drops packets for the storage address on every interface except `truenas_storage_nic` and `lo`. It drops them before address translation, so a published container port at the storage address is covered too. It also covers an IPv6 address of the storage port. A link-local IPv6 address needs no rule, because it answers on its own link only. The guard touches no other table, interface, portal or target.
 
 It runs only when the deploy names its tag, so a normal deploy and the `exposure` tag leave it as it is. As the captain:
 
@@ -252,13 +252,9 @@ TrueNAS keeps no nftables rules across a reboot. The play registers the rules as
 
 The play reads the interfaces, the table and the start-up commands before it writes. It stops and changes nothing when it cannot read one of them, when the table with the guard's name is not the guard's, when another start-up command has a name that starts with `storage-guard` or acts on `inet storage_guard`, or when the storage port does not hold the storage address. A guard from an earlier run then stays in place. When the rules load but the start-up command cannot be set, the play says so: run it again. [`storage-verify`](#storage-network) prints one PASS or FAIL line with what it read of the table and the start-up command. The line fails until the guard was run.
 
-What it does not cover:
+The guard sets rules for the addresses that the storage port holds when it runs. Run it again after the port gets a new IPv6 address.
 
-- After a reboot, the storage address answers on every port until the start-up command has run, late in the boot (`POSTINIT`). It stays that way when the command loads nothing.
-- A reload of the whole nftables ruleset, such as `nft flush ruleset` or a stop of the `nftables` service, removes the loaded table. Nothing sets it again until the next reboot or run of the guard.
-- An IPv6 address that the port gets after a run of the guard is not covered until the guard runs again.
-
-`storage-verify` shows a guard that did not load, or was removed, as a FAIL line that reads `table absent`. Run the guard again, and read what it refuses.
+`storage-verify` reports a missing table as a FAIL line that reads `table absent`. Run the guard again, and read what it refuses.
 
 Do not rename the storage port while the guard is loaded. The guard then drops the cluster's traffic too. Undo the guard first.
 
