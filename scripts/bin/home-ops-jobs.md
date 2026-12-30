@@ -124,11 +124,11 @@ scripts/bin/save-host-key <machine>
 It prints the old and the new fingerprint, and changes nothing when the saved key is already right. Deploys and
 the reviewed jobs both take the new key from then on. How it learns the new key depends on the machine:
 
-| Machine                                                                          | Where the new key is read                                                                                               |
-| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `k8s-main`, `windows-dev`, `firstmate-vm`, `tailscale`, `pihole`                 | Through the Proxmox node that holds the guest. `provision` runs the command itself, for `windows-dev` `finish-install`. |
-| `pihole2`                                                                        | From the container's files on the NAS. `provision` runs the command itself.                                             |
-| `pve-next`, `pve-node-2`, `pbs`, `truenas`, `gaming-pc`, `proxmox`, `ops-runner` | From the machine's address. The command asks for a `yes` once both keys are compared on its own screen.                 |
+| Machine                                                               | Where the new key is read                                                                                               |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `k8s-main`, `windows-dev`, `firstmate-vm`, `tailscale`, `pihole`      | Through the Proxmox node that holds the guest. `provision` runs the command itself, for `windows-dev` `finish-install`. |
+| `pihole2`                                                             | From the container's files on the NAS. `provision` runs the command itself.                                             |
+| `pve-next`, `pve-node-2`, `pbs`, `truenas`, `gaming-pc`, `ops-runner` | From the machine's address. The command asks for a `yes` once both keys are compared on its own screen.                 |
 
 The CI cluster and Windows CI record their key in their own `provision`, and the Mac mini keeps its own record
 ([apps/mac-mini](../../apps/mac-mini/README.md)).

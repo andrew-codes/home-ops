@@ -173,7 +173,7 @@ class Saving(unittest.TestCase):
             with self.subTest(name=name, holder=holder):
                 writes, _, ended, asked = self.run_command(name, OLD, None, typed='yes', holder=holder)
                 can = name in GUESTS and holder in (('truenas',) if name == 'pihole2'
-                                                    else ('pve-next', 'pve-node-2', 'proxmox'))
+                                                    else ('pve-next', 'pve-node-2'))
                 self.assertEqual((bool(writes), ended, asked), (can, can, False))
 
     def test_a_vault_that_does_not_give_the_key_back_is_a_failure(self):
@@ -190,11 +190,11 @@ class AskingTheHolder(unittest.TestCase):
     # every holder a run can name and none, and every state of the holders' two saved keys, known by an address or a host
     # name, with the same guest number on every node, so that a search would find another guest first.
     def test_every_guest_is_read_through_the_named_holder_under_its_saved_key(self):
-        holders = ('pve-next', 'pve-node-2', 'proxmox', 'truenas')
+        holders = ('pve-next', 'pve-node-2', 'truenas')
         for name, holder, own, older, named in itertools.product(sorted(GUESTS), (None, *holders),
                                                                  (None, 'own', 'unusable'), (None, 'older'),
                                                                  (False, True)):
-            wanted = ('truenas',) if name == 'pihole2' else holders[:3]
+            wanted = ('truenas',) if name == 'pihole2' else holders[:2]
             if holder and holder not in wanted:
                 continue
             values = dict(VALUES)
@@ -230,8 +230,7 @@ class AskingTheHolder(unittest.TestCase):
                     mock.patch.object(set_up.Setup, 'container_host_key',
                                       lambda setup, machine, _: setup.read_container_key('pihole2')):
                 saved = [address for address, pin in keys.items() if pin]
-                asks = [values[PLACES[host]['address']]
-                        for host in ([holder] if holder else ['truenas'] if name == 'pihole2' else holders[:2])]
+                asks = [values[PLACES[host]['address']] for host in ([holder] if holder else wanted)]
                 try:
                     command.read_from_holder(set_up.Setup(vault, ssh, saved_only=True), name, 0, holder)
                     read = True

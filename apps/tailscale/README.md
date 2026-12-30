@@ -13,19 +13,17 @@ for it already has them:
 
 - It trusts the cluster's CA for pve-next, because Terraform checks the configured API address's certificate before it sends the password
   ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)).
-- It knows the SSH host key of pve-next and holds a key that logs in as root there
-  ([Trust the machines](../../resources/k8s-ci/README.md#trust-the-machines)). The Proxmox step's SSH login to pve-next stops at a host key that `~/.ssh/known_hosts` does not hold. When your SSH agent holds a key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it
-  plans anything.
+- It holds a key that logs in as root there. Ansible sets up the new container over that login. When your SSH agent holds a
+  key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it plans anything.
 
 Terraform signs in with the `pve-next/host` and `pve-next/password` fields.
 
 The join hands the key to `tailscale up` on its standard input. The task enables pipelining, a transport setting, and uses `no_log`, which keeps its task output out of Ansible's log. Never deploy with `ANSIBLE_KEEP_REMOTE_FILES` on. Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. If the join fails,
 provision stops with Tailscale's reason.
 
-Provision signs in to the Proxmox host in `proxmox/ip`, so it stops before it makes anything until that host's
-[SSH host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) is saved: `scripts/bin/save-host-key proxmox`. It reads the new container's own host key
-through that same host and saves it, so the deploy at its end, `deploy-observability` and `update` sign in to that
-container and nothing else.
+Provision checks the saved [SSH host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) of
+pve-next before it makes anything. It reads the new container's own host key through pve-next and saves it, so the
+deploy at its end, `deploy-observability` and `update` sign in to that container and nothing else.
 
 The new container accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before Terraform runs, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)). The keys are set when the container is created; a key added later reaches the live exit node only by adding it to `/root/.ssh/authorized_keys` in place.
 

@@ -98,7 +98,7 @@ const run = async (
     },
   )
 
-  await saveRebuiltHostKey("pihole", proxmox)
+  await saveRebuiltHostKey("pihole", pveNext)
 
   await provisionOnTrueNAS(configurationApi, truenas, ip2, gateway, sshKeys)
   await saveRebuiltHostKey("pihole2", truenas)

@@ -192,21 +192,23 @@ Before step 1, in the terminal you run every `nx` command from: `export OP_VAULT
 
 ### Pi-hole 1 Terraform (`pihole:provision`)
 
-`yarn nx run pihole:provision --createPihole1=true` creates Pi-hole 1 with Terraform (`src/provision`), starts it, runs the
-same Pi-hole 2 step as `provision-pihole2`, then deploys. Use it only when Pi-hole 1 is gone from `pve-next`: it applies only a
-plan that creates Pi-hole 1, so once the state holds it again a second run stops and changes nothing. If a run made the
-container and then stopped, run `pct start <vmid>` on `pve-next`, then `scripts/bin/save-host-key pihole`, then
-`provision-pihole2`. **Without the option it stops before it reads anything**, because Pi-hole 1 there was restored from a PBS backup: the Terraform state (key
-`pihole/terraform.tfstate` of the shared bucket) does not hold it, and Proxmox refuses a second container with its ID. For
-Pi-hole 2 alone, run `provision-pihole2`. Do not import the restored container: Terraform then follows the old container id
-and plans to replace the running container.
+`yarn nx run pihole:provision --createPihole1=true` creates Pi-hole 1 with Terraform (`src/provision`), starts it, runs
+the same Pi-hole 2 step as `provision-pihole2`, then deploys. Use it only when Pi-hole 1 is gone from `pve-next`: it
+applies only a plan that creates Pi-hole 1, so once the state holds it again a second run stops and changes nothing. If
+a run made the container and then stopped, run `pct start <vmid>` on `pve-next`, then
+`scripts/bin/save-host-key pihole`, then `provision-pihole2`. **Without the option it stops before it reads anything**,
+because Pi-hole 1 there was restored from a PBS backup: the Terraform state (key `pihole/terraform.tfstate` of the
+shared bucket) does not hold it, and Proxmox refuses a second container with its ID. For Pi-hole 2 alone, run
+`provision-pihole2`. Do not import the restored container: Terraform then follows the old container id and plans to
+replace the running container.
 
-Before a run, the computer needs what [the Tailscale exit node](../tailscale/README.md) needs for pve-next: it trusts the
-cluster's CA ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)) and holds a key that logs in
-as root there. The run checks the saved [host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) of
-pve-next and of the NAS before it plans anything, and saves the new container's key, which it reads through pve-next.
-When your SSH agent holds a key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it plans
-anything. Terraform signs in with the `pve-next/host` and `pve-next/password` fields.
+Before a run, the computer needs what [the Tailscale exit node](../tailscale/README.md) needs for pve-next: it trusts
+the cluster's CA ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)) and holds a key that
+logs in as root there. The run checks the saved
+[host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) of pve-next and of the NAS before it
+plans anything, and saves the new container's key, which it reads through pve-next. When your SSH agent holds a key of
+`proxmox-ssh-key/public` (1Password), the run asks for its approval before it plans anything. Terraform signs in with
+the `pve-next/host` and `pve-next/password` fields.
 
 ### Recovery
 

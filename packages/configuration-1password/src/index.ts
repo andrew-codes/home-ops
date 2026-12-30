@@ -234,7 +234,6 @@ const secretNames = [
   "pihole/ssh-host-key",
   "pihole-phone-ssh/host-key",
   "pihole2/ssh-host-key",
-  "proxmox/ssh-host-key",
   "proxmox-firstmate-ssh/host-key-pve-next",
   "proxmox-firstmate-ssh/host-key-pve-node-2",
   "tailscale/ssh-host-key",

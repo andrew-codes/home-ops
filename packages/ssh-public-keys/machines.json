@@ -52,10 +52,6 @@
     "address": "firstmate-vm/ip",
     "hostKey": "firstmate-vm/ssh-host-key"
   },
-  "proxmox": {
-    "address": "proxmox/ip",
-    "hostKey": "proxmox/ssh-host-key"
-  },
   "ops-runner": {
     "address": "ops-runner/ip",
     "hostKey": "ops-runner/ssh-host-key"

@@ -1,10 +1,10 @@
 import { isIPv4 } from "node:net"
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { createPublicKey } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import net from "node:net"
-import { rm, writeFile } from "node:fs/promises"
-import { homedir, userInfo } from "node:os"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { homedir, tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
 import {
   fingerprintOf,

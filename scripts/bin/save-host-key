@@ -47,7 +47,7 @@ PIHOLE = {'name': 'pihole', 'label': 'Pi-hole 1', 'route': 'pct', 'system': 'uni
           'vmid': 'from-address', 'address': '{pihole/ip}'}
 KNOWN = {entry['name']: entry for entry in (*set_up.MACHINES, set_up.FIRSTMATE, PIHOLE)}
 # Every Proxmox host that a provision makes guests on.
-NODES = ('pve-next', 'pve-node-2', 'proxmox')
+NODES = ('pve-next', 'pve-node-2')
 OWN_KEY_FILE = {'windows': r'%ProgramData%\ssh\ssh_host_ed25519_key.pub'}
 
 
