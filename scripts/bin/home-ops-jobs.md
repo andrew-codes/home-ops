@@ -334,6 +334,8 @@ as the system records it, not `HOME`.
 | `windows-ci:probe`                           | yes              | yes          |                                                                                       | no         |
 | `windows-ci:verify`                          | no               | yes          |                                                                                       | yes        |
 | `windows-ci:reset-timing`                    | no               | yes          |                                                                                       | yes        |
+| `mac-mini:deploy-repository`               | yes              | yes          |                                         | no         |
+| `mac-mini:verify-repository`               | no               | yes          |                                         | yes        |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
 setting shorter than four characters (an address, host name or user name) is replaced only where it
@@ -357,6 +359,30 @@ from a new machine. The entry names the file and the SHA-256 checksum that was r
 once and hands the job a copy of the bytes it checked, before it asks 1Password for anything. A file that is
 missing, differs or is not in the entry stops the run with `HANDED_FILE`. Keep the path an argument of its own, since
 Infinitary Secrets hands the launcher a read-only copy of a file only when an argument is exactly its path.
+
+### Mac mini repository host keys
+
+`mac-mini:deploy-repository` takes two independently sourced handoffs. Read the saved host record from firstmate's
+`~/.ssh/known_hosts`, using the `windows-dev` host name resolved by `ssh -G windows-dev` and `ssh-keygen -F`.
+Obtain `C:\ProgramData\ssh\ssh_host_ed25519_key.pub` independently from windows-dev through an approved read.
+Never obtain either key from the network. The handoffs are public keys; keep them separate so the deploy compares
+the saved record with the file read on Windows.
+
+To recreate the exact files after a rebuild, set `saved_record` and `windows_public_key` to those independently
+obtained inputs, and `saved_key` and `windows_key` to two new local output paths. On firstmate, run:
+
+```sh
+for pair in saved windows; do
+  if [ "$pair" = saved ]; then source=$saved_record; output=$saved_key; else source=$windows_public_key; output=$windows_key; fi
+  awk '{ for (i = 1; i < NF; i++) if ($i == "ssh-ed25519") { print $i, $(i+1); n++ } } END { if (n != 1) exit 1 }' "$source" > "$output" || exit 1
+  printf '%s  %s\n' '9c7b747351a41796ca0d5b533f6035fb4fcc65851880f39d6f426ed9c5804535' "$output" | sha256sum --check --status || exit 1
+done
+```
+
+Pass `--handed saved_host_key "$saved_key" --handed windows_host_key "$windows_key"` to the deploy job. The
+normalization keeps only the key type and data, followed by a newline; comments and host names cannot affect the
+checksum. A missing or different key stops the job before it reads 1Password. The verification job needs no handoffs.
+A separate Windows setup follows; these Mac jobs create no Windows account or authorized key.
 
 The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage,
 the `FIELD` (`item/field`, or a kept value's variable), `TOOL` or `FILE` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;

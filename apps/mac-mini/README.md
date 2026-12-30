@@ -99,7 +99,18 @@ The `repository` deploy part creates an ed25519 key on the Mac and installs Git 
 
 Run the part only after the Windows host public key file has been read from that computer. Pass the saved firstmate record with `--savedHostKeyFile`, the Windows public key file with `--windowsHostKeyFile`, and the restricted account with `--windowsUser`. The part compares the two keys and the approved fingerprint before it connects to the Mac. It never learns the host key from the network. The files are inputs on the computer running the deploy; the deploy does not save them in the repository. This part creates no Windows account or authorized key. A separate Windows setup follows before repository access can work.
 
-With approval, `yarn nx run mac-mini:deploy-part --part=repository --savedHostKeyFile=<file> --windowsHostKeyFile=<file> --windowsUser=<account>` applies and checks this part. `yarn nx run mac-mini:deploy-part --part=verify-repository --windowsUser=<account>` checks the Mac's key, SSH settings, host pin and Git LFS without changing them. Both use the Mac connection options above. Neither restarts the Mac. The check does not prove the Windows account's permissions or a successful clone; those need the end-to-end checks after both deploys.
+On firstmate, a crew uses the reviewed jobs `mac-mini:deploy-repository` and `mac-mini:verify-repository`, each with approval. The deploy job takes two independently sourced, normalized host-key files; [Home Ops jobs](../../scripts/bin/home-ops-jobs.md#mac-mini-repository-host-keys) explains how to recreate and hand them over. Start each job through Infinitary Secrets with the launcher and its approved token:
+
+```sh
+scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <new-receipt-path> \
+  --job mac-mini:deploy-repository --handed saved_host_key <saved-key-path> --handed windows_host_key <windows-key-path>
+scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <new-receipt-path> \
+  --job mac-mini:verify-repository --output <new-output-path>
+```
+
+The verify job checks the Mac's key, SSH settings, host pin and Git LFS without changing them. Neither job restarts the Mac. The check does not prove the Windows account's permissions or a successful clone; those need the end-to-end checks after both deploys.
+
+With approval on the operator's Mac, `yarn nx run mac-mini:deploy-part --part=repository --savedHostKeyFile=<file> --windowsHostKeyFile=<file> --windowsUser=<account>` applies and checks this part. `yarn nx run mac-mini:deploy-part --part=verify-repository --windowsUser=<account>` checks it without changing it.
 
 ## Adding a deploy part
 

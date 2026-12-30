@@ -1198,10 +1198,10 @@
         "publicKey": "op://home-ops/mac-mini-firstmate-ssh/public key"
       },
       "saved_host_key": {
-        "sha256": "7eeec03bd75de194dd6d900ea1520faf3c016e020022d4fe81f1931d847b7938"
+        "sha256": "9c7b747351a41796ca0d5b533f6035fb4fcc65851880f39d6f426ed9c5804535"
       },
       "windows_host_key": {
-        "sha256": "5b3dbe3d985712ba1f212ec12bde4c4ff212e51946058cabc46807394d9dcb18"
+        "sha256": "9c7b747351a41796ca0d5b533f6035fb4fcc65851880f39d6f426ed9c5804535"
       }
     },
     "sshKeys": [

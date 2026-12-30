@@ -826,7 +826,8 @@ class Jobs(WindowsCiJobs, Harness):
 
     # HOO-1197: "the launcher writes a pinned known_hosts", and the Mac mini's targets have to accept that file.
     def test_requested_a_mac_mini_job_gets_that_machines_host_key_and_identity(self):
-        for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify"):
+        for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify", "mac-mini:deploy-repository",
+                    "mac-mini:verify-repository"):
             with self.subTest(job=job):
                 self.reset()
                 code, receipt = self.run_job(job, *self.inputs(job))
