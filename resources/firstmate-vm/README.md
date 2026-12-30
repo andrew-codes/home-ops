@@ -1,9 +1,9 @@
 # firstmate-vm
 
-The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desktop, 24 vCPUs
-(CPU type `host`), up to 48 GiB of memory (ballooned down to 24 GiB under host pressure) and a
-1 TiB thin disk. Apply the CPU count after k8s-main has left pve-next, then reboot firstmate.
-It runs [Infinitary](https://getinfinitary.com/) and is where the day-to-day
+The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desktop. The repository declares
+24 vCPUs (CPU type `host`), while the running VM still has 32. After k8s-main leaves pve-next, run `provision`
+and press Reboot in Proxmox to apply 24. It has up to 48 GiB of memory (ballooned down to 24 GiB under host
+pressure) and a 1 TiB thin disk. It runs [Infinitary](https://getinfinitary.com/) and is where the day-to-day
 development happens, so it carries the QEMU guest agent, an admin account from 1Password and the
 personal-profile devtools.
 
@@ -94,19 +94,19 @@ defines the VM, Ansible sets up the guest.
 
 ## The VM
 
-| Setting           | Value                                                            | Why                                                                                                                                                                |
-| ----------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| VM id, name       | `30100`, `firstmate`                                             | Outside the `1<ip>` (k8s-main) and `2<ip>` (containers) ranges, and next to windows-dev (`30000`).                                                                 |
-| Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. No home-ops play builds it now: `resources/k8s` builds its template on pve-node-2 under its own ID.                                     |
-| CPU               | `host`, 1 socket x 24 cores, `units` 50, no limit or affinity    | Apply after k8s-main leaves pve-next, then reboot firstmate. Under contention k8s-main and windows-dev get twice firstmate's share; idle, it can use all 24 vCPUs. |
-| Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                                                               |
-| Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                                                                |
-| System disk       | 1024 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin     | Proxmox's 1T, and only used blocks count. The size of a new VM; the VM that exists grows [in a step of its own](#growing-the-disk).                                |
-| Network           | virtio on `vmbr0`, static address from cloud-init                | As k8s-main: `firstmate-vm/ip`, gateway `unifi/ip`.                                                                                                                |
-| Display           | `virtio` VGA                                                     | A resizable Proxmox console.                                                                                                                                       |
-| Start             | at node boot, order 5                                            | After k8s-main (3).                                                                                                                                                |
-| Guard             | `prevent_destroy`                                                | A plan that would destroy the VM stops instead. Remove the line by hand, deliberately, to rebuild.                                                                 |
-| Backup            | in the nightly PBS job                                           | The job covers every guest but the two CI machines (`apps/pve`), so it includes this VM. A 1 TiB VM with churny caches makes a heavier nightly job.                |
+| Setting           | Value                                                            | Why                                                                                                                                                 |
+| ----------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| VM id, name       | `30100`, `firstmate`                                             | Outside the `1<ip>` (k8s-main) and `2<ip>` (containers) ranges, and next to windows-dev (`30000`).                                                  |
+| Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. No home-ops play builds it now: `resources/k8s` builds its template on pve-node-2 under its own ID.                      |
+| CPU               | `host`, 1 socket x 24 cores, `units` 50, no limit or affinity    | The repository declares 24 vCPUs; firstmate still runs 32 until provision and Reboot in Proxmox after k8s-main leaves pve-next.                     |
+| Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                                                |
+| Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                                                 |
+| System disk       | 1024 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin     | Proxmox's 1T, and only used blocks count. The size of a new VM; the VM that exists grows [in a step of its own](#growing-the-disk).                 |
+| Network           | virtio on `vmbr0`, static address from cloud-init                | As k8s-main: `firstmate-vm/ip`, gateway `unifi/ip`.                                                                                                 |
+| Display           | `virtio` VGA                                                     | A resizable Proxmox console.                                                                                                                        |
+| Start             | at node boot, order 5                                            | After k8s-main (3).                                                                                                                                 |
+| Guard             | `prevent_destroy`                                                | A plan that would destroy the VM stops instead. Remove the line by hand, deliberately, to rebuild.                                                  |
+| Backup            | in the nightly PBS job                                           | The job covers every guest but the two CI machines (`apps/pve`), so it includes this VM. A 1 TiB VM with churny caches makes a heavier nightly job. |
 
 ## Memory budget
 
@@ -1198,10 +1198,11 @@ item for the system disk only when the filesystem is smaller than that. `provisi
 ## Resizing, rebuilding, removing
 
 - **Disk:** see [Growing the disk](#growing-the-disk).
-- **Memory or CPU:** change `scripts/vm.ts`, then `plan` and `provision`, then press **Reboot** on the VM
-  in Proxmox. Terraform never restarts it, so the change stays pending until then. A restart from inside the VM
-  does not apply it. On `pve-next`, `qm pending 30100` lists what waits, and `qm set 30100 --revert <setting>`
-  drops it. The balloon floor changes at once.
+- **Memory or CPU:** change `scripts/vm.ts`, then run `plan` and `provision`, then press **Reboot** on the VM
+  in Proxmox. For the 24-vCPU setting, wait until k8s-main leaves pve-next before provisioning. Until the Reboot,
+  firstmate still runs 32 vCPUs, and `verify` fails only its CPU-count item. Terraform never restarts the VM, and a
+  restart from inside the VM does not apply the setting. On `pve-next`, `qm pending 30100` lists what waits, and
+  `qm set 30100 --revert <setting>` drops it. The balloon floor changes at once.
 - **Address, gateway, nameserver or admin username:** these are cloud-init values, which the provider refuses to change
   without a restart: it would drop every other change of the run too. So when one differs on the VM, `provision` stops
   with an error that names it. It has then sent nothing to Proxmox and written nothing to the host. If the VM is right,

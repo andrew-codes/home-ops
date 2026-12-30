@@ -26,7 +26,7 @@ const snippetStorage = "local"
 /** The Proxmox API login. The root password is pve-next/password. */
 const apiUsername = "root@pam"
 
-/** 24 vCPUs, applied after k8s-main leaves pve-next. */
+/** A replay at 24 vCPUs left about six threads for windows-dev. */
 const cores = 24
 
 /**
