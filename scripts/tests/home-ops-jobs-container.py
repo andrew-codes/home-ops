@@ -1004,6 +1004,9 @@ class Jobs(WindowsCiJobs, Harness):
                 code, receipt = self.run_job(job, *extra)
                 self.assertEqual((code, receipt["STAGE"]), (1, stage))
                 self.assertEqual(self.seen(), [])
+                # JOB_LIST and INPUT stop before the launcher's first vault call, so op must not have run.
+                if stage in ("JOB_LIST", "INPUT"):
+                    self.assertEqual(self.calls(), [])
 
         def field(item, name, value):
             return lambda data: data["vaults"]["home-ops"][item].__setitem__(name, value)
