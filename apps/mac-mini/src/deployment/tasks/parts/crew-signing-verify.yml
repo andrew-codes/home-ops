@@ -1,0 +1,3 @@
+---
+- name: Verify the crew signing configuration
+  ansible.builtin.import_tasks: ../verify-crew-signing.yml

@@ -77,6 +77,7 @@ class Journey(unittest.TestCase):
         cls.job_private, cls.job_public = harness.key_pair("job")
         cls.other_public = harness.key_pair("another machine")[1]
         cls.operator_public = harness.key_pair("operator")[1].strip()
+        cls.crew_private = harness.key_pair("crew signing")[0]
         # The line set-up-firstmate-keys installs for the job's key: no terminal, and only from firstmate's address.
         cls.job_line = 'restrict,from="127.0.0.1" %s home-ops-firstmate:mac-mini' % " ".join(cls.job_public.split()[:2])
         start_mac(cls.host_private)
@@ -118,6 +119,7 @@ class Journey(unittest.TestCase):
                  "windows-dev": {"ip": "192.0.2.70", "repository-path": "git/design-project.git"},
                  "mac-mini-firstmate-ssh": {"host-key": host_key, "public key": self.job_public,
                                             "private key": self.job_private},
+                 "mac-mini-crew-signing": {"private-key": self.crew_private},
                  "firstmate-vm": {"public": self.operator_public, "ip": "127.0.0.1"}}
         vaults = {"home-ops": vault, "agents": {}}
         (harness.VAULT / "items.json").write_text(json.dumps(
@@ -154,6 +156,32 @@ class Journey(unittest.TestCase):
             self.assertIn(installed, calls)
         fingerprint = run("ssh-keygen", "-lf", "-", input=self.job_public).split()[1]
         self.assertEqual(self.accepted(), {fingerprint})
+
+    # The task's goal: "so a rebuild of the Mac mini restores the same crew signing key. A deploy must restore that
+    # same key and never make another, and must change nothing when the key is already in place. Never print the key."
+    def test_requested_the_signing_job_restores_the_vaults_key_and_then_changes_nothing(self):
+        home = MAC / "home"
+        (home / ".gitconfig").write_text("[user]\n\tname = Operator\n\temail = operator@example.invalid\n"
+                                         "[include]\n\tpath = ~/.gitconfig.local\n")
+        shutil.chown(home / ".gitconfig", "operator")
+        installed = home / ".ssh/infinitary_crew_signing_ed25519"
+
+        def held():
+            return {str(path.relative_to(home)): (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
+                    for path in [home / ".gitconfig.local", *(home / ".ssh").glob("*crew_signing*"),
+                                 *(home / ".config/infinitary").iterdir()] if path.is_file()}
+
+        files = None
+        for said in ("changed", "already in place"):
+            code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
+            self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")), (0, "OK", "crew signing was " + said),
+                             SSHD_LOG.read_text())
+            self.assertEqual(installed.read_text().strip(), self.crew_private.strip())
+            self.assertEqual(installed.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn(self.crew_private.splitlines()[1], (harness.FIXTURE / "out/receipt").read_text())
+            if files is not None:
+                self.assertEqual(held(), files)
+            files = held()
 
     # "Without ... weakening an SSH check".
     def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):

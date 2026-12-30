@@ -113,6 +113,29 @@ The verify job prints the repository public-key fingerprint, or `ABSENT`, and SH
 
 With approval on the operator's Mac, `yarn nx run mac-mini:deploy-part --part=repository --savedHostKeyFile=<file> --windowsHostKeyFile=<file> --windowsUser=<account>` applies and checks this part. `yarn nx run mac-mini:deploy-part --part=verify-repository --windowsUser=<account>` checks it without changing it.
 
+## Crew commit signing
+
+The crew signs its commits on the Mac mini with a key of the Mac's own. The key is kept in the `private-key` field of
+the `mac-mini-crew-signing` 1Password item, and its public half is registered on GitHub as a signing key. The full
+deploy does not read it, so after a wipe restore it with the signing part once the deploy has finished:
+
+- On firstmate, run the reviewed job `mac-mini:deploy-crew-signing` ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)).
+  Its receipt says whether crew signing was `already in place` or `changed`.
+- Elsewhere, run `yarn nx run mac-mini:deploy-part --part=crew-signing`. If the item or field is missing or empty, the
+  part says so and leaves signing as it is. Any other 1Password failure stops it.
+
+The part never makes a key. It reads it from the `home-ops` vault only and rejects another `OP_VAULT`. The key goes to
+the Mac over the deploy's secret pipe and is written with mode 600. The part then makes and verifies commits in
+disposable repositories under both of Infinitary's folders, and removes them.
+
+Git loads the crew signer only for repositories under `~/Library/Application Support/infinitary` and
+`~/.config/infinitary`. Other repositories keep their personal signing settings. To run the check without restoring a
+key, use `yarn nx run mac-mini:deploy-part --part=crew-signing-verify`.
+
+The part holds Git's `.gitconfig.local.lock` while it writes. If an interrupted run leaves that lock, check that no
+Git config writer is active before removing it. A later run safely replaces the restricted
+`.infinitary_crew_signing_ed25519.pending` staging file.
+
 ## Adding a deploy part
 
 Add the task file under `src/deployment/tasks/parts/<name>.yml` and register its name in
@@ -145,12 +168,13 @@ So the deploy never turns Screen Sharing on. It reads the privacy database, whic
 
 ## Nx targets
 
-| Target   | What it does                                                                                                                                                                                                                                 |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `deploy` | Runs the deploy play against the Mac.                                                                                                                                                                                                        |
-| `verify` | Prints PASS or FAIL for each setting and tool.                                                                                                                                                                                               |
-| `lint`   | `ansible-playbook --syntax-check` of the plays and of each deploy part.                                                                                                                                                                      |
-| `test`   | Jest: the scripts, and `verify.yml` against recorded readings (it needs `ansible-playbook` to run). Tests that need macOS's own programs, such as its `visudo`, run on a Mac only and are skipped elsewhere, such as on the Linux CI runner. |
+| Target        | What it does                                                                                                                                                                                                                                 |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy-part` | Runs one registered deployment or verification part without the full deploy.                                                                                                                                                                 |
+| `deploy`      | Runs the deploy play against the Mac.                                                                                                                                                                                                        |
+| `verify`      | Prints PASS or FAIL for each setting and tool.                                                                                                                                                                                               |
+| `lint`        | `ansible-playbook --syntax-check` of the plays and of each deploy part.                                                                                                                                                                      |
+| `test`        | Jest: the scripts, and `verify.yml` against recorded readings (it needs `ansible-playbook` to run). Tests that need macOS's own programs, such as its `visudo`, run on a Mac only and are skipped elsewhere, such as on the Linux CI runner. |
 
 `deploy` is excluded from `yarn deploy/all`: it needs the Mac on and reachable, the admin password, and a person who started it on purpose. See [Deploy exclusions](../../README.md#deploy-exclusions).
 

@@ -1,0 +1,10 @@
+---
+- name: Verify the Infinitary crew signing key
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', '../files/crew-signing-verify.py') }}"
+      - "{{ admin_home }}"
+  become: false
+  changed_when: false

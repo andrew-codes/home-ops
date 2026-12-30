@@ -1,0 +1,20 @@
+---
+- name: Restore the Infinitary crew signing key
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', '../files/crew-signing.py') }}"
+      - "{{ admin_home }}"
+    stdin: "{{ crew_signing_key }}"
+    stdin_add_newline: false
+  become: false
+  register: crew_signing_setup
+  changed_when: crew_signing_setup.stdout == 'CHANGED'
+  no_log: true
+  when: crew_signing_key | default('') | length > 0
+
+- name: Report that the optional crew signing key is missing
+  ansible.builtin.debug:
+    msg: "The dedicated Mac mini crew signing item or key is missing in 1Password; crew signing was not changed."
+  when: crew_signing_key | default('') | length == 0

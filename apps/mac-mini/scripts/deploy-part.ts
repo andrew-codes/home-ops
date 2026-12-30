@@ -8,8 +8,16 @@ import {
 } from "./repository-host-key"
 import { withHost } from "./host"
 import { runPlaybook } from "./playbook"
+import { readCrewSigningKey } from "./crew-signing-secret"
 
-const parts = ["op", "crew-tools", "repository", "verify-repository"]
+const parts = [
+  "op",
+  "crew-tools",
+  "crew-signing",
+  "crew-signing-verify",
+  "repository",
+  "verify-repository",
+]
 
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -25,7 +33,18 @@ const run = async (
       "deploy-part uses no password. Run it without MAC_RUNNER_PASSWORD.",
     )
   }
+  if (
+    part === "crew-signing" &&
+    process.env.OP_VAULT &&
+    process.env.OP_VAULT !== defaultOnePasswordVault
+  ) {
+    throw new Error(
+      "The crew-signing part requires the home-ops 1Password vault.",
+    )
+  }
   process.env.OP_VAULT ||= defaultOnePasswordVault
+  const signingKey =
+    part === "crew-signing" ? await readCrewSigningKey(configurationApi) : ""
   let repositoryVars: Record<string, string> = {}
   let repositorySecrets: Record<string, string> = {}
   if (part === "repository" || part === "verify-repository") {
@@ -79,7 +98,9 @@ const run = async (
         path.join(__dirname, "..", "src", "deployment", "part.yml"),
         host.ip,
         { ...host.hostVars, mac_mini_part: part, ...repositoryVars },
-        repositorySecrets,
+        signingKey
+          ? { ...repositorySecrets, crew_signing_key: signingKey }
+          : repositorySecrets,
       ),
     { knownHostOnly: true },
   )

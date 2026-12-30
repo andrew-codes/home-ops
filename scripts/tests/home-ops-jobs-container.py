@@ -86,6 +86,7 @@ def items():
             "mac-mini": {"ip": "192.0.2.60", "username": "operator"},
             "windows-dev": {"ip": "192.0.2.70", "repository-path": "git/design-project.git"},
             "mac-mini-firstmate-ssh": {"host-key": mac_public, "public key": mac_public, "private key": mac_private},
+            "mac-mini-crew-signing": {"private-key": mac_private},
             "firstmate-vm": {"public": public, "ip": "192.0.2.5"},
             # What vm-plan reads.
             "proxmox": {"nameserver": "192.0.2.1"},
@@ -879,8 +880,10 @@ class Jobs(WindowsCiJobs, Harness):
 
     # HOO-1197: "the launcher writes a pinned known_hosts", and the Mac mini's targets have to accept that file.
     def test_requested_a_mac_mini_job_gets_that_machines_host_key_and_identity(self):
-        for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify", "mac-mini:deploy-repository",
-                    "mac-mini:verify-repository"):
+        parts = {"mac-mini:deploy-crew-tools": "--part=crew-tools",
+                 "mac-mini:deploy-crew-signing": "--part=crew-signing", "mac-mini:deploy-repository": "--part=repository",
+                 "mac-mini:verify-repository": "--part=verify-repository", "mac-mini:verify": None}
+        for job, part in parts.items():
             with self.subTest(job=job):
                 self.reset()
                 code, receipt = self.run_job(job, *self.inputs(job))
@@ -889,7 +892,11 @@ class Jobs(WindowsCiJobs, Harness):
                 public = self.items["home-ops"]["mac-mini-firstmate-ssh"]["public key"].rsplit(" ", 1)[0]
                 self.assertEqual(child["files"], {"HOME_OPS_KNOWN_HOSTS": "192.0.2.60 %s\n" % public,
                                                   "HOME_OPS_IDENTITY": public + "\n"})
-                self.assertEqual("--part=crew-tools" in child["argv"], job == "mac-mini:deploy-crew-tools")
+                self.assertEqual([word for word in child["argv"] if word.startswith("--part=")],
+                                 [part] if part else [])
+                # The crew's signing key goes to the signing job alone.
+                self.assertEqual("op://home-ops/mac-mini-crew-signing/private-key" in child["reads"],
+                                 job == "mac-mini:deploy-crew-signing")
 
     # HOO-1197: "A job cannot use files another crew task handed over ... Pin each to a reviewed checksum and refuse
     # the job when one is absent or differs."

@@ -409,6 +409,7 @@ the next `deploy` puts the same signed build back.
 | `truenas:b2-read`                            | no               | yes          | a request, such as `rule` (required)                                                  | yes        |
 | `truenas:b2-restore`                         | no               | yes          |                                                                                       | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
+| `mac-mini:deploy-crew-signing`               | yes              | yes          |                                                                                       | no         |
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
 | `ci:router-fields`                           | no               | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | yes        |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
@@ -442,6 +443,10 @@ something returns only its receipt, with a `NOTE=` line for each thing an entry 
 itself: a note holds no dot and no colon, so no address fits in one, and one that holds a given value is
 left out. Nx's cache of a run is kept in a folder that goes with it, and
 the copy of the task's output that Nx writes there is left empty.
+
+`mac-mini:deploy-crew-signing` puts the crew's commit-signing key from the `mac-mini-crew-signing` item on the
+Mac mini, and never makes a key. Its receipt says whether crew signing was `already in place` or `changed`
+([Mac mini README](../../apps/mac-mini/README.md#crew-commit-signing)).
 
 `ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. It keeps its
 results on firstmate, since a changing job returns only its receipt

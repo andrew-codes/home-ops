@@ -12,7 +12,7 @@ The app's Secrets starts `scripts/deploy.sh` in the checkout's top folder (it ru
 
 # Only The Admin Account Signs In, Uses SSH Or Shares The Screen
 
-The deploy removes the CI accounts `backroom-ci` and `c4-ci` (`tasks/cleanup.yml`) and never adds an account. Automatic login names only the admin account (`auto_login_user`). The deploy writes its password to `/etc/kcpassword` (`files/kcpassword.pl`, root-owned, mode 600, in the form macOS reads), so the admin password is the one secret a deploy keeps on the Mac. `files/restrict-access-group.sh` sets the SSH and Screen Sharing access lists to the admin account alone (names and UUIDs both), `scripts/__tests__/access-group.test.ts` runs it against a stand-in directory that records every step, and `verify.yml` reads the lists with the same rule (`tasks/interpret-group.yml`).
+The deploy removes the CI accounts `backroom-ci` and `c4-ci` (`tasks/cleanup.yml`) and never adds an account. Automatic login names only the admin account (`auto_login_user`). The deploy writes its password to `/etc/kcpassword` (`files/kcpassword.pl`, root-owned, mode 600, in the form macOS reads), so the admin password is the one secret a full deploy keeps on the Mac. The separate crew-signing part restores its private key under the admin's `.ssh` directory; see README, "Crew commit signing". `files/restrict-access-group.sh` sets the SSH and Screen Sharing access lists to the admin account alone (names and UUIDs both), `scripts/__tests__/access-group.test.ts` runs it against a stand-in directory that records every step, and `verify.yml` reads the lists with the same rule (`tasks/interpret-group.yml`).
 
 # Deploy Joins The Tailnet, Never Infinitary
 
