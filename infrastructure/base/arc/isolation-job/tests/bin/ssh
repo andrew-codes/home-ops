@@ -15,6 +15,9 @@ if os.environ.get('FAIL') == ('ssh' if phase == 'host' else phase):
     sys.exit(1)
 env = dict(os.environ, ROLE='host' if phase == 'host' else 'control')
 if phase == 'host':
+    if os.environ.get('FAIL') == 'host-shape':
+        print(json.dumps(['standin-private-name']))
+        sys.exit(0)
     if os.environ.get('FAIL') in {'python-missing', 'target-answer'}:
         print(json.dumps({'ok': False, 'python_missing' if os.environ['FAIL'] == 'python-missing' else 'reached': True}))
         sys.exit(0)

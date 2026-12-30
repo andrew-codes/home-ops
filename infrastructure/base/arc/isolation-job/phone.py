@@ -71,11 +71,16 @@ def main():
     agentsock = os.environ['SSH_AUTH_SOCK']
     host = (os.environ['HOME_OPS_HOST_IDENTITY'], os.environ['HOME_OPS_HOST_KNOWN_HOSTS'])
     try:
+        job.step('loading the router fields')
         fields = {name: job.invoke(['op', 'read', '--no-newline', reference]).decode()
                   for name, reference in FIELDS.items()}
+        job.step('reading the CI kubeconfig')
         kubeconfig(job.ci_address(), agentsock, *host)
-    except (job.Stop, OSError, ValueError):
-        print('Isolation is unproven; a required step failed.', file=sys.stderr)
+    except job.Stop as error:
+        job.failure(str(error))
+        return 1
+    except Exception:
+        job.failure()
         return 1
     return job.main([
         '--pin-file', os.environ['HOME_OPS_CI_PIN_FILE'], '--evidence-dir', str(evidence), '--agent-socket', agentsock,

@@ -66,17 +66,35 @@ def build(raw, reachable):
     for item in raw['networks']:
         if not isinstance(item, dict) or not isinstance(item.get('name'), str) or (not isinstance(item.get('purpose'), str)):
             raise Unproven('A network record is malformed')
-        if item.get('enabled') is False:
-            continue
         purpose, name = (item['purpose'], item['name'])
+        # A row's other fields must not give it a WAN or VPN role its purpose denies.
+        if item.get('vpn_type') not in (None, '', 'none'):
+            raise Unproven('A network reports a VPN type')
+        wan_types = (item.get('wan_type'), item.get('wan_type_v6'))
+        if purpose != 'wan' and (item.get('wan_networkgroup') not in (None, '') or any(kind not in (None, '', 'disabled') for kind in wan_types)):
+            raise Unproven('A network that is not a WAN reports WAN settings')
+        # A WAN, VPN or unknown network is judged even when the router marks it disabled.
+        if item.get('enabled') is False and purpose in {'corporate', 'guest', 'vlan-only'}:
+            continue
         if purpose == 'wan':
-            if item.get('enabled') is not True or item.get('networkgroup') != 'WAN' or item.get('ipv6_interface_type') not in {'none', 'disabled'}:
-                raise Unproven('WAN configuration is ambiguous')
+            # A WAN record keeps its group and IPv6 type under `wan_` names. The names a LAN uses
+            # may be absent, but must not say otherwise.
+            if item.get('enabled') is not True:
+                raise Unproven('The WAN record is not marked enabled')
+            if item.get('wan_networkgroup') != 'WAN' or item.get('networkgroup', 'WAN') != 'WAN':
+                raise Unproven('The WAN record is not in the first WAN group')
+            if item.get('wan_type_v6') != 'disabled' or item.get('ipv6_interface_type', 'none') not in {'none', 'disabled'}:
+                raise Unproven('IPv6 is not ruled out on the WAN record')
+            # The other types carry IPv4 over IPv6, or no IPv4; the check isolates IPv4 alone.
+            if item.get('wan_type') not in {'dhcp', 'static', 'pppoe'}:
+                raise Unproven('The WAN record is not a plain IPv4 connection')
             wan_count += 1
             continue
         if purpose == 'vlan-only':
             if name.lower() != 'storage':
                 raise Unproven('An unrouted network has no known address range')
+            if item.get('ipv6_interface_type', 'none') not in {'none', 'disabled'}:
+                raise Unproven('IPv6 cannot be ruled out on the storage network')
             storage_count += 1
             ranges.add(storage)
             continue

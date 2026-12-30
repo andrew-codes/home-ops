@@ -75,7 +75,7 @@ process.stdout.write(JSON.stringify({
     network("Home", "10.0.0.1/8"),
     { name: "Storage", purpose: "vlan-only", enabled: true },
     network("CI", "192.168.50.1/24"),
-    { name: "WAN", purpose: "wan", enabled: true, networkgroup: "WAN", ipv6_interface_type: "none" },
+    { name: "WAN", purpose: "wan", enabled: true, wan_networkgroup: "WAN", wan_type: "dhcp", wan_type_v6: "disabled" },
   ],
   forwards: [],
   clients: [{ ip: "10.0.0.42" }],
