@@ -26,6 +26,33 @@ edit it.
   `twg confluence content get|create|update`); see the `twg-confluence` skill. Never use an
   Atlassian MCP server for this.
 
+## Before any write to a page
+
+Before any write to a Confluence page, in any space, compare the live page's id, title and space key with the approved
+destination: what the approval names, or the task when a write needs no approval. An id or a title does not show which
+space a page is in, and an older version keeps what was written to the wrong one. Compare twice, every time, with the
+same approved values, never values from a new read or search:
+
+```sh
+page='<id>' space='<SPACE KEY>' title='<title>'
+python3 scripts/bin/docs-check.py "$page" --destination "$space" "$title"                                      # 1
+python3 scripts/bin/docs-check.py "$page" --destination "$space" "$title" && twg confluence content ... "$page" # 2
+```
+
+1. Run the first before you prepare the write or ask for its approval. Put the page id, title, space key and version it
+   prints in the request, and nothing else of the page.
+2. Send the write chained to the second, so that a refusal stops it. For a write to `HA`, give this check exactly the
+   title, body, comment or file that the write sends: it does not read an old title or body it is told is replaced.
+
+- The write names the same `"$page"`, as a number and without `--site` or `--profile`, so that it reaches the page and
+  site that were compared.
+- For a comment or an attachment, `page` is the page it is on. A command that takes only a comment or attachment id
+  names no page: take that id from a list of `"$page"` read after the first check.
+- For a new page, `page` is its parent, and its own text gets a docs check without a page. At the top of a space it has
+  no parent: give the create command the approved space key. For a move, chain a check of the page and one of the
+  parent or sibling it goes to.
+- When a check refuses or cannot read the page, do not write and do not change the values until they match: report it.
+
 # This repository is public
 
 Files, commit messages, branch and tag names and pull request text are read by anyone. Never put in the street, home address, names of the area or shops near it, a phone number, a personal email or the home's internet address. Home network addresses that the files already hold may stay. A new machine's address goes in 1Password, never here; made-up addresses in tests and examples use the documentation ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), and made-up phone numbers 555-0100 to 555-0199.
