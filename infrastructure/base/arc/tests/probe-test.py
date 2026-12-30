@@ -363,6 +363,17 @@ class ProbeTest(unittest.TestCase):
             # The after control is not before the before control, and not over fifteen minutes past it.
             for apart, status in ((0, 0), (900, 0), (900.5, 3), (-0.5, 3)):
                 self.assertEqual(verdict(apart=apart)[0], status, apart)
+            # HOO-1506, "fail closed": a merged record that contradicts the other computer's reply shows nothing blocked.
+            self.assertEqual(verdict()[0], 0)
+            for path in (before, after):
+                agreed = path.read_text()
+                record = json.loads(agreed)
+                record["targets"][0] = "unproven"
+                path.write_text(json.dumps(record))
+                status, output = self.run_probe("verify", "--before", before, "--host-result", guest, "--after", after, *replies)
+                self.assertEqual(status, 1, path.name)
+                self.assertNotIn("Storage target blocked", output.splitlines())
+                path.write_text(agreed)
             # A whole earlier run, its two replies and its merged records, replayed.
             self.assertEqual(verdict()[0], 0)
             with unittest.mock.patch.dict(os.environ, PROBE_RUN="the-next-run"):

@@ -1,9 +1,11 @@
 import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
 import * as childProcess from "node:child_process"
 import { spawnSync } from "node:child_process"
+import dns from "node:dns/promises"
 import fs from "fs"
 import os from "os"
 import path from "path"
@@ -874,15 +876,39 @@ describe("probe", () => {
     expect(service.held()).toBe(false)
   })
 
+  // HOO-1506, "fail closed": no receipt claims a hold the node did not take.
+  it("claims no hold when the node does not take the isolation hold", async () => {
+    answers("guest-targets")
+    jest.mocked(logger.info).mockClear()
+    jest
+      .mocked(runPlaybook)
+      .mockImplementation(async (playbook, _hosts, vars) => {
+        if (vars?.reset_command === "keep") throw new Error("unreachable")
+        steps.push(named(playbook, vars))
+      })
+
+    await expect(run()).rejects.toThrow("unreachable")
+
+    const notes = jest.mocked(logger.info).mock.calls.map(([line]) => line)
+    expect(notes).toContain("The isolation hold is not set on the node")
+    expect(notes.join()).not.toContain("stays held")
+    expect(steps).not.toContain("reset/command.yml resume")
+  })
+
   // HOO-1506, "Print no address": Node's own lookup error names the host.
   it("names no host when the Proxmox node's name does not resolve", async () => {
     answers()
+    // As Node words it, without asking any resolver.
+    const lookup = jest
+      .spyOn(dns, "lookup")
+      .mockRejectedValue(new Error("getaddrinfo ENOTFOUND node-b.invalid"))
 
     const failure = await probe(
       configurationApi({ "pve-node-2/host": "node-b.invalid" }),
       undefined,
       { inventory },
     ).catch((error: Error) => error)
+    lookup.mockRestore()
 
     expect(String(failure)).toContain("does not resolve")
     expect(String(failure)).not.toContain("node-b")

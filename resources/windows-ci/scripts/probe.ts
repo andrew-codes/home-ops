@@ -124,6 +124,13 @@ const run = async (
 
   let reachedATarget = false
   let leftHeld = false
+  // Until the node takes it, only the maintenance hold stands, which a `resume` ends.
+  let holdMissing = false
+  const isolate = async () => {
+    holdMissing = true
+    await keepReset(nodeHost, quiet)
+    holdMissing = false
+  }
   try {
     fs.copyFileSync(inventory, targets)
     await whileResetIsHeld(
@@ -185,7 +192,7 @@ const run = async (
           fs.readFileSync(file("guest.json"), "utf8"),
         )
         reachedATarget = seen.targets.includes("open")
-        if (reachedATarget) await keepReset(nodeHost, quiet)
+        if (reachedATarget) await isolate()
         const records = [
           "--before",
           file("before.json"),
@@ -224,7 +231,7 @@ const run = async (
       async () => {
         leftHeld = reachedATarget || !storageBlocked
         // Not the maintenance hold alone, which a deploy or a `resume` ends.
-        if (!storageBlocked) await keepReset(nodeHost, quiet)
+        if (!storageBlocked) await isolate()
         return leftHeld
       },
       quiet,
@@ -232,12 +239,15 @@ const run = async (
     // Only a probe that passed gets here. It ends the hold an earlier one left.
     await releaseReset(nodeHost, quiet)
   } finally {
-    if (reachedATarget) {
-      note("Windows reached a target it should not")
+    if (reachedATarget) note("Windows reached a target it should not")
+    else if (leftHeld) note("The storage target is not proven blocked")
+    if (holdMissing) {
+      note("The isolation hold is not set on the node")
+      logger.info("Run the probe again before any resume or deploy.")
+    } else if (reachedATarget) {
       note("The reset service stays held and gives no job")
       logger.info("Close that hole, then run the probe again.")
     } else if (leftHeld) {
-      note("The storage target is not proven blocked")
       note("The reset service stays held")
       logger.info("Fix the cause, then run the probe again.")
     }
