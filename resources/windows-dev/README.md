@@ -19,12 +19,12 @@ The `nx` commands on this page read 1Password. If the terminal loads an
 It follows `resources/k8s`: Ansible prepares the host, Terraform (Telmate `proxmox`
 provider, same pinned version, state in the shared bucket) defines the VM, Ansible sets up the guest.
 
-| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ---- | --------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                                                                                                                                                             |
-| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                                                                                                                                                          |
-| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                                                                                      |
-| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, [trim](#trim) off, the NVIDIA driver and app, Remote Desktop on, UAC off and [sudo](#sudo) on, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon, and the crew's commit signing. |
+| Step | Tool      | File                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---- | --------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Ansible   | [`pve-prepare.yml`](src/provision/pve-prepare.yml)       | Checks KVM on the host offers nested virtualization, checks the card is bound to `vfio-pci` in an IOMMU group of its own, creates the two PCI resource mappings, finds the two ISOs on `nas-iso`, builds the autounattend ISO, writes the volume ids for Terraform.                                                                                                                                                                                                                                                                                                                                      |
+| 2    | Terraform | [`provision.tf`](src/provision/provision.tf)             | Defines the VM: q35, OVMF with an EFI disk and TPM 2.0 state, VirtIO SCSI disk (discard, SSD emulation, I/O thread), virtio NIC, the three ISOs, the two GPU functions. The VM starts and Windows installs unattended.                                                                                                                                                                                                                                                                                                                                                                                   |
+| 2b   | Ansible   | [`press-boot-key.yml`](src/provision/press-boot-key.yml) | Right after the VM starts, presses a key on its console (`qm sendkey`) to answer the Windows ISO's "Press any key to boot from CD or DVD" prompt, so the install starts with nobody there.                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 3    | Ansible   | [`deploy.yml`](src/deployment/deploy.yml)                | Over OpenSSH: guest agent running, time zone, [trim](#trim) off, the NVIDIA driver and app, the Remote Desktop, elevation and [sudo](#sudo) settings, WSL, the [C++ tools](#c-tools) for Unreal Engine, a check that Windows sees the card, WSL answers and the C++ tools are there, [Tailscale](#tailscale) joined as `windows-dev`, Git for Windows, and the [devtools](#devtools) workbench installed and configured, [Hyper-V](#hyper-v-and-nested-virtualization) enabled and checked, and [Infinitary](#infinitary) installed with its daily updater and autologon, and the crew's commit signing. |
 
 [`resources/windows-ci`](../windows-ci/README.md) builds its VM with parts of this project:
 [`tasks/`](src/provision/tasks) (the install media), the templates in
@@ -45,7 +45,7 @@ The split follows what each tool can do:
   ids from sysfs at run time (nothing hardcoded, as in `apps/pve`), makes one mapping per PCI
   function (`rtx5080-gpu`, `rtx5080-audio`) and **never changes an existing one**.
 - **The Windows password never reaches Terraform.** It goes into the autounattend ISO, and
-  `deploy` keeps it on the guest as the autologon secret (see [Infinitary](#infinitary)), both times
+  `deploy` hands it to the guest for autologon (see [Infinitary](#infinitary)), both times
   through `runPlaybook`'s `secretVars`, which ansible-playbook gets in its environment rather
   than from a file. The Proxmox API password reaches
   Terraform as a `TF_VAR` variable, as for `resources/k8s`.
@@ -176,7 +176,7 @@ labelled `AUTOUNATTEND`; Windows setup finds the answer file on any attached dri
   (it picks the edition and leaves Windows unactivated); a key in `windows-dev/product-key` is used instead.
 
 The answer file holds the account password. It is staged in a root-only directory on
-`pve-next`, the ISO is mode `0600`, every task that handles either has `no_log`, and
+`pve-next`, the ISO is mode `0600`, every task that writes the password into a file has `no_log`, and
 [`finish-install`](#nx-targets) deletes both once Windows is in. The `secret_file` module
 writes the answer file, pipelined: it travels to `pve-next` inside the module, through SSH,
 so Ansible keeps no copy of the password or product key in its temporary files on either
@@ -187,7 +187,7 @@ computer, which a killed `provision` would leave behind (the `template` module w
   bootable, so unanswered it ends at `BdsDxe: No bootable option or device was found`.
   [`press-boot-key.yml`](src/provision/press-boot-key.yml) runs after `terraform apply` and
   sends `F12` (never Enter, Space or Tab, which would activate a focused Setup control) to the console every 2 seconds, but only while the VM is running and up for
-  less than 150 seconds, so it never types into a VM that is already installed, and it
+  less than 150 seconds, so it does not type into a VM that has been up for 150 seconds or more, and it
   covers the slow OVMF start with the card attached. The alternative, `efisys_noprompt.bin`,
   would need the 7.7 GB Microsoft ISO rebuilt (its UDF layout does not survive `xorriso`
   untouched) and kept on the host; a key press leaves the ISO as Microsoft made it.
@@ -288,8 +288,8 @@ over SSH check the host key the job was given, not `~/.ssh/known_hosts`, and nev
 ## sudo
 
 `deploy` turns on **Enable sudo** in Settings, System, For developers
-([`sudo.ps1`](src/deployment/files/sudo.ps1)). While UAC is off, as `deploy` leaves it, sudo itself runs
-no command: see the last point.
+([`sudo.ps1`](src/deployment/files/sudo.ps1)). Whether sudo then runs a command depends on Windows'
+elevation setting: see the last point.
 
 - **On.** When sudo is off, the play runs `sudo config --enable forceNewWindow`, Windows' documented
   command for the setting, with the mode Settings starts sudo in, In a new window. A mode that is
@@ -304,11 +304,9 @@ no command: see the last point.
   It also stops when the policy turns sudo off or is not a DWORD, because `deploy` does not change a
   policy: remove it and run `deploy` again. When `deploy` cannot read either key, for instance
   because access is denied, it stops and names the key rather than guess.
-- **With UAC off, sudo runs nothing.** sudo elevates only a user whose token UAC splits into a limited
-  and a full half. With UAC off (see the warning under [What `deploy` sets up](#what-deploy-sets-up))
-  nobody's token is split, so sudo refuses every command with `You are not allowed to run sudo`, in any
-  session. The deploy user already runs elevated here, so run the command without `sudo`. The setting and
-  its mode take effect only if UAC is turned on again.
+- **Sudo and the elevation setting.** sudo elevates only a user whose token UAC splits into a limited
+  and a full half. Where no token is split, sudo refuses every command with
+  `You are not allowed to run sudo`: the session is already elevated, so run the command without `sudo`.
 
 ## Hyper-V and nested virtualization
 
@@ -447,17 +445,15 @@ for the user `windows-dev/username`:
 - **Install.** [`infinitary.ps1`](src/deployment/files/infinitary.ps1), copied to
   `%LOCALAPPDATA%\home-ops`, takes the newest stable release of
   [infinitary-labs/infinitary-apps](https://github.com/infinitary-labs/infinitary-apps/releases),
-  checks the installer against its `.sha256` and installs it with `/S`, for that user only and with
-  no elevation. It installs only when the release is newer than what is there, so it never
+  checks the installer against its `.sha256` and installs it with `/S`, for that user only. It installs only when the release is newer than what is there, so it never
   downgrades.
 - **Daily update.** The scheduled task `home-ops Infinitary update` runs the same script every day at
   11 PM Eastern, daylight saving included (the time zone `deploy` sets). Infinitary takes no update
   from the first mate on a Windows PC, so this is what keeps it current. A night the machine is off is
   skipped.
-- **Autologon.** The deploy user is signed in at every boot, since Infinitary's work runs only while
-  its user is signed in. The password is the LSA secret `DefaultPassword`, not a registry value
-  (`ansible.windows.win_auto_logon`, `no_log`). A change takes effect at the next boot. Anyone who
-  can open the VM's console in Proxmox gets that user's desktop.
+- **Autologon.** `deploy` sets the deploy user up to sign in at boot
+  (`ansible.windows.win_auto_logon`, `no_log`), since Infinitary's work runs only while its user is
+  signed in. A change takes effect at the next boot.
 - **Crew commit signing.** The crew signs its commits with its own key, apart from the user's
   personal one. [`crew-signing.ps1`](src/deployment/files/crew-signing.ps1) restores the private key
   from the `crew-signing-key` field of the `windows-dev` item (see [Secrets](#secrets)) to
@@ -504,9 +500,7 @@ ssh <username>@<ip> 'Get-ScheduledTaskInfo "home-ops Infinitary update"'
 3. On the first mate, open Settings, Devices, windows-dev and turn on **Can control your first
    mate**. Leave Infinitary open on windows-dev until that row stops saying windows-dev has not
    reached the first mate's computer, about a minute. Without the switch the work is never set up:
-   the window on windows-dev sets it up, and the first mate refuses that window. The switch stays
-   on, so anyone at windows-dev's desktop, the Proxmox console included, can then see and control
-   the first mate.
+   the window on windows-dev sets it up, and the first mate refuses that window.
 4. From the first mate, not the window on windows-dev, open the **Finish setting up windows-dev**
    card: press **Add a subscription** and sign in, then **Sign in to GitHub on windows-dev**.
 
@@ -524,12 +518,8 @@ windows-dev on the tailnet as `windows-dev`
 - **No subnet routes.** Windows accepts them by default, and the tailnet's subnet router advertises the
   home network itself, so `--accept-routes=false` keeps windows-dev's LAN traffic on the LAN. No
   Tailscale SSH, advertised routes or exit node.
-- **Only Remote Desktop and SSH.** Two Windows Firewall block rules, `windows-dev-tailnet-tcp` and
-  `-udp`, cover every port from tailnet addresses except TCP 22 and TCP and UDP 3389, and are in place
-  before the join. They override Tailscale's own rule, which allows every listening port. Ping still
-  answers. Tailscale's own peer API port still answers over the tailnet, because Tailscale serves it inside
-  its own process, where Windows Firewall does not see it. Home network addresses are not matched, so a
-  device that reaches windows-dev through the subnet router is not limited.
+- **Tailnet firewall rules.** Before the join, `deploy` adds two Windows Firewall rules,
+  `windows-dev-tailnet-tcp` and `-udp`, that narrow what Tailscale's own allow rule opens.
 - **Rerun.** A guest that is signed in to the tailnet is not joined again and needs no key; the three
   settings above and the hostname are applied again, and a stopped one is brought up. The step fails
   unless the node ends up `Running` with the tailnet name `windows-dev` (`windows-dev-1` means an old
@@ -559,15 +549,12 @@ settings ([Tailscale's documentation](https://tailscale.com/docs/features/access
 - **Not expired at the join.** A key lasts 1 to 90 days, 90 if you do not choose. 1 day is enough. A
   machine that has joined stays joined after its key expires or is revoked.
 
-**Node key expiry.** A node joined with an untagged key belongs to you, and its node key expires (180
-days unless the tailnet says otherwise), which would drop it off the tailnet. After the first join, open
-the admin console, Machines, `windows-dev`, and choose **Disable key expiry**. The deploy prints the
-expiry date while there is one.
+**Node key expiry.** A node joined with an untagged key has a node key that expires, which would drop
+it off the tailnet. After the first join, set the key expiry in the admin console (Machines,
+`windows-dev`) so that it stays on. The deploy prints the expiry date while there is one.
 
-**Who can reach it.** The tailnet policy is edited by hand in the Tailscale admin console and is not in
-this repository. It is what limits which devices reach the two open ports.
-The subnet router already advertises the home network, so a device that accepts its routes and that the
-policy lets through could reach windows-dev's LAN address before this step.
+**Who can reach it.** The tailnet policy decides that. It is edited by hand in the Tailscale admin
+console and is not in this repository.
 
 ## Secrets
 
@@ -583,7 +570,8 @@ from the vault `home-ops`, like every other app. Create the item **`windows-dev`
 | `product-key` | Optional. Without it Windows installs unactivated.                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 The field `crew-signing-key` is optional too: the **private** key the Infinitary crew signs commits with,
-the whole OpenSSH key file (`ssh-keygen -t ed25519 -N ""`, no passphrase). `deploy` restores it, see
+the whole OpenSSH key file, made with `ssh-keygen -t ed25519` so that a deploy can read it with nobody
+there. `deploy` restores it, see
 [Infinitary](#infinitary). Never print it. Its public half is the signing key to register on GitHub.
 
 Already there and reused: `pve-next/host` and `pve-next/password` (the Proxmox API login is
@@ -636,8 +624,7 @@ run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 5. `OP_VAULT=home-ops yarn nx run windows-dev:finish-install` takes the ISOs out of the VM's settings,
    turns the guest agent on there and deletes the autounattend ISO.
 6. Press **Reboot** on the VM in Proxmox. `finish-install` does not restart the VM. Until this reboot the
-   ISOs stay attached, Windows can still read the deleted autounattend ISO with the account password,
-   and the guest agent does not answer.
+   ISOs stay attached and the guest agent does not answer.
 7. Reserve an address for the VM, put it in `windows-dev/ip`, and run
    `OP_VAULT=home-ops yarn nx run windows-dev:deploy`.
 
@@ -689,10 +676,8 @@ Over SSH, idempotently, with at most one reboot:
 - **Hyper-V check.** The last task, read only: fails unless the hypervisor runs, `vmms` is up and
   `Get-VM` works, and says where to look if not.
 
-> **Deliberately weakened dev VM.** `deploy` turns Remote Desktop on (reachable from the LAN
-> through the built-in firewall rules, and from the tailnet (see [Tailscale](#tailscale)), Network Level Authentication kept on, the deploy user in
-> Remote Desktop Users) and turns UAC off (`EnableLUA=0`, no admin consent prompt). Do not copy
-> these tasks to any other host.
+> **Dev VM only.** `deploy` sets up Remote Desktop, [Tailscale](#tailscale) and elevation for this VM's
+> job. Do not copy these tasks to any other host.
 
 ### Nx targets
 

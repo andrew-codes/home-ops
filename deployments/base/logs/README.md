@@ -27,9 +27,8 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 | Pi-hole query log and FTL log | rsyslog `imfile` reads `/var/log/pihole/pihole.log` and `FTL.log` (app `pihole-dns`, `pihole-FTL`) | [`apps/pihole`](../../../apps/pihole/README.md#observability)                                 | `yarn nx run pihole:deploy-observability`    |
 | Windows (the gaming PC)       | not shipped, see [Not shipped](#not-shipped)                                                       |                                                                                               |                                              |
 
-The host, appliance and guest streams reach VictoriaLogs through the syslog listeners on port `5140`
-(`vlsingle.yaml`), which the `victoria-logs-syslog-node-port` Service publishes on node port `30514` for both
-TCP and UDP (`services.yaml`). Every sender targets the Kubernetes node (`k8s/ip`) on that port. Syslog
+The host, appliance and guest streams reach VictoriaLogs through its syslog listeners (`vlsingle.yaml`),
+which the `victoria-logs-syslog-node-port` Service publishes (`services.yaml`). Syslog
 timestamps carry no time zone, so VictoriaLogs stamps each message with the time it receives it
 (`syslog.useLocalTimestamp.*`).
 
@@ -100,13 +99,13 @@ If it is near the cap, shorten the retention, or leave a noisy namespace out wit
 Five sources repeated the same lines every few seconds and showed up in error searches. Each was fixed where it
 logs, not by dropping lines in the pipeline:
 
-| Source | Cause | Fix |
-| --- | --- | --- |
-| VMSingle `resetting rollup result cache` | The TrueNAS exporter sends its pool usage and disk temperature charts 15 to 20 minutes late, and any sample older than `-search.cacheTimestampOffset` flushes the rollup cache | `search.cacheTimestampOffset: 30m` in `deployments/base/metrics/vmsingle.yaml` |
-| TrueNAS CSI driver and sidecars | Driver at `--v=4` and sidecars hardcoded at `--v=5` log every call and lease renewal | `logLevel: 2` and a post-renderer patch to `--v=2` in `infrastructure/base/truenas-csi/helm-release.yaml` |
-| snapshot-controller | `--v=5` logs every lease renewal and the standby's failed lease attempts | `--v=2` in `infrastructure/base/snapshot-controller/kustomization.yaml` |
-| Grafana `plugins.update.checker` | Logs `flag evaluation succeeded` at info, with `ErrorCode:` in each line | `plugins.update.checker:warn` in `log.filters` |
-| pihole-2 `ipmitool` | The node exporter collectors' ipmitool timer fails every minute in a container with no `/dev/ipmi0` | The play stops and masks that timer |
+| Source                                   | Cause                                                                                                                                                                          | Fix                                                                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| VMSingle `resetting rollup result cache` | The TrueNAS exporter sends its pool usage and disk temperature charts 15 to 20 minutes late, and any sample older than `-search.cacheTimestampOffset` flushes the rollup cache | `search.cacheTimestampOffset: 30m` in `deployments/base/metrics/vmsingle.yaml`                            |
+| TrueNAS CSI driver and sidecars          | Driver at `--v=4` and sidecars hardcoded at `--v=5` log every call and lease renewal                                                                                           | `logLevel: 2` and a post-renderer patch to `--v=2` in `infrastructure/base/truenas-csi/helm-release.yaml` |
+| snapshot-controller                      | `--v=5` logs every lease renewal and the standby's failed lease attempts                                                                                                       | `--v=2` in `infrastructure/base/snapshot-controller/kustomization.yaml`                                   |
+| Grafana `plugins.update.checker`         | Logs `flag evaluation succeeded` at info, with `ErrorCode:` in each line                                                                                                       | `plugins.update.checker:warn` in `log.filters`                                                            |
+| pihole-2 `ipmitool`                      | The node exporter collectors' ipmitool timer fails every minute in a container with no `/dev/ipmi0`                                                                            | The play stops and masks that timer                                                                       |
 
 To check them after a change, wait a full hour after Flux and the Pi-hole play have applied it, then count each message over that hour in the `victorialogs` data source; each should be 0. Also confirm each source still works, so one that stopped reporting does not read as quiet: its containers are ready in `kube_pod_container_status_ready`, and pihole-2 logged in the last 10 minutes.
 Left on purpose: etcd's `apply request took too long` (a real slow disk signal) and the Home Assistant database flood.
@@ -126,7 +125,7 @@ container was OOM killed on every start (`CrashLoopBackOff`, no endpoints, `Targ
 resumes from the checkpoints instead of reading again.
 
 vmagent scrapes VictoriaLogs and `vlagent` (jobs `victoria-logs` and `vlagent`), so the `TargetDown` rule
-covers a log pipeline that stops.
+covers VictoriaLogs and `vlagent` themselves.
 
 Three more alerts (the `vlagent` group in `deployments/base/alerting/vmrules.yaml`) cover what `TargetDown` (a stopped
 scrape target) does not say. One warns that logs are waiting, and two critical alerts say that logs are lost. Each names

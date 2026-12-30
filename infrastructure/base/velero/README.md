@@ -116,10 +116,10 @@ Both must contain `--features=EnableCSI`. If the Deployment has it and the backu
 **`backblaze` is `Unavailable`: `failed to refresh cached credentials, no EC2 IMDS role found`.** The credentials file in the Secret `velero` (key `cloud`) is malformed, so the AWS SDK finds no key and falls back to the instance role. The usual cause is whitespace in the 1Password fields `velero/key-id` or `velero/application-key`, typically a leading or trailing newline from a paste. The `aws_access_key_id=` line is then empty and the key id sits on the next line. Check the sealed value without printing the secrets:
 
 ```sh
-kubectl get secret velero -n velero -o jsonpath='{.data.cloud}' | base64 -d | sed -E 's/=.*/=<hidden>/'
+kubectl get secret velero -n velero -o jsonpath='{.data.cloud}' | base64 -d | awk '/^\[default\]$/ {print; next} /^aws_(access_key_id|secret_access_key)=./ {sub(/=.*/, "=<hidden>"); print; next} /^aws_(access_key_id|secret_access_key)=$/ {print $0 "<empty>"; next} {print "<another line, hidden>"}'
 ```
 
-It must print exactly three lines: `[default]`, `aws_access_key_id=<hidden>` and `aws_secret_access_key=<hidden>`. A fourth line, or a bare line without `=`, means a stray newline.
+It must print exactly three lines: `[default]`, `aws_access_key_id=<hidden>` and `aws_secret_access_key=<hidden>`. A fourth line, `<empty>` or `<another line, hidden>` means a stray newline or another fault in the file.
 
 **Velero logs `Invalid s3 url s3.us-west-000.backblazeb2.com, URL must be valid according to net/url Parse and start with http:// or https://`.** The 1Password field `velero/s3-url` has no scheme. Check what the Secret holds: `kubectl get secret velero -n velero -o jsonpath='{.data.s3-url}' | base64 -d` (the URL is not a secret). The value must look like `https://s3.us-west-000.backblazeb2.com`. The seal generator now fails when `s3-url` is not an `http(s)` URL with a host. Fix the field in 1Password, then seal, commit, merge and restart Velero as below.
 

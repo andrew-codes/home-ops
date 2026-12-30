@@ -8,13 +8,13 @@ The writes run on the captain's machine with his own UniFi login, and no agent r
 
 ## What it manages
 
-| Object                                      | Setting                                                                           |
-| ------------------------------------------- | --------------------------------------------------------------------------------- |
-| Network `Storage`                           | VLAN 20, purpose `vlan-only`: layer 2 only, no gateway, no DHCP, no firewall zone |
-| Port profile `Storage access`               | `Storage` as the native network, tagged VLANs blocked, no isolation               |
+| Object                                      | Setting                                                                                      |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Network `Storage`                           | VLAN 20, purpose `vlan-only`: layer 2 only, no gateway, no DHCP                              |
+| Port profile `Storage access`               | `Storage` as the native network, tagged VLANs blocked                                        |
 | Port assignments (`src/storage/ports.json`) | The profile on the NAS NIC 2 port, the pve-next storage port and the pve-node-2 storage port |
 
-The addresses (`192.168.20.0/29`, NAS `.1`, k8s-main `.2`) live on the hosts. UniFi only carries the VLAN. Nothing here touches the Default network, the Guests network, the firewall or any port that is not listed.
+The addresses (`192.168.20.0/29`, NAS `.1`, k8s-main `.2`) live on the hosts. UniFi only carries the VLAN. The storage commands touch no other network and no firewall object; rewriting a switch's port list can still briefly interrupt it.
 
 Everything is found by name or by switch MAC, never by position. A network called `Storage` that is not `vlan-only` on VLAN 20, or another network on VLAN 20, stops the run. A port profile called `Storage access` is taken as this project's own, and apply updates it. `remove` deletes the network and the profile only when the tool [recorded making them](#rollback).
 
@@ -33,7 +33,7 @@ OP_VAULT=<vault> UNIFI_STORAGE=apply yarn nx run unifi:storage-apply
 OP_VAULT=<vault> yarn nx run unifi:storage-verify # read-only PASS/FAIL
 ```
 
-Without `UNIFI_STORAGE=apply`, `storage-apply` only prints the plan and says `HELD`. A port step also needs `UNIFI_UNDO_FILE`, a file that must not exist yet: the apply saves each switch's overrides there before it writes, and refuses to write a port without it. `UNIFI_STORAGE=undo-port16` takes pve-node-2's port back off (see [Rollback](#rollback)), and `UNIFI_STORAGE=remove` takes the whole setup out.
+Without `UNIFI_STORAGE=apply`, `storage-apply` only prints the plan and says `HELD`. A port step also needs `UNIFI_UNDO_FILE`, a file that must not exist yet: the apply saves each switch's overrides there before it writes, and the apply refuses to assign a port without it. `UNIFI_STORAGE=undo-port16` takes pve-node-2's port back off (see [Rollback](#rollback)), and `UNIFI_STORAGE=remove` takes the whole setup out; these two write ports and save no undo file.
 
 Credentials come from the 1Password item `unifi` (`ip`, `username`, `password`), the same fields the other projects read. Use a local UniFi OS account with write rights on Network. `UNIFI_TLS_FINGERPRINT` is required, and `UNIFI_PORT` is optional (default 443).
 
@@ -61,7 +61,7 @@ The reservation commands (`node-address-apply` and the cluster check) trust the 
 2. `STORAGE_LINKS_CABLED=confirmed` is set, by hand, after the cables are in. Any other value keeps the phase held.
 3. The precheck passes for every listed port, printed as PASS or FAIL: the switch is adopted, the port exists, **the link is up**, the port is unused (profile `All`) or already `Storage access`, and, when `expectedMacs` is set, nothing else sits behind the port.
 
-One FAIL changes no port at all. The three ports go in together.
+One FAIL changes no port at all. The switches are then written one at a time, so a failed write can leave only some ports assigned.
 
 ```bash
 # after plugging the cables in:
@@ -85,7 +85,12 @@ After the pve-node-2 port (port 16 of the Main Switch) is assigned, the path is 
 ```json
 {
   "ports": [
-    { "role": "nas-nic2", "switchMac": "78:45:58:47:1e:3f", "port": 2, "expectedMacs": ["..."] },
+    {
+      "role": "nas-nic2",
+      "switchMac": "78:45:58:47:1e:3f",
+      "port": 2,
+      "expectedMacs": ["..."]
+    },
     { "role": "pve-spare", "switchMac": "78:45:58:47:1e:3f", "port": 4 },
     { "role": "pve-node-2-spare", "switchMac": "68:d7:9a:5c:52:2f", "port": 16 }
   ]
@@ -123,18 +128,18 @@ OP_VAULT=<vault> UNIFI_STORAGE=remove yarn nx run unifi:storage-apply
 
 When the computer that ran the apply still has its record, run `remove` there. Without a record, delete by hand in the UniFi UI, and only once you know the two objects are this project's and the cluster no longer uses the storage network (its iSCSI has moved off it): take `Storage access` off every port, delete the profile, then delete the network.
 
-It puts every port that has the `Storage access` profile back on `All` (an override that only carried the profile is dropped), deletes the profile, and deletes the network unless something else still uses it. On a controller with no profile named `All`, which the 2026-12-15 probe found, the profile is removed from the port's override instead, and the port keeps its other settings. It reports what it kept. Unplugging a cable needs nothing in UniFi.
+It puts every port that has the `Storage access` profile back on `All` (an override that carried only the profile and a port name is dropped, name included), deletes the profile, and deletes the network unless a port profile has it as its native network. On a controller with no profile named `All`, which the 2026-12-15 probe found, the profile is removed from the port's override instead, and the port keeps its other settings. It reports what it kept. Unplugging a cable needs nothing in UniFi.
 
-## How it works, and what is not proven
+## How it works
 
 - It uses `packages/unifi-client`: a typed client over the controller's `/proxy/network/api/s/default` API with the local login session. No shell command is built, no cookie file is written and the password is not kept after login.
 - Ubiquiti's official Integration API for 11.1.61 can create a network (management `UNMANAGED`, which is what `vlan-only` is) but cannot write switch port profiles or port overrides, so one session covers both here.
-- `port_overrides` is replaced as a whole list by the controller. Each switch is read again right before it is written, only the entries of the listed ports change, and every other entry is sent back as it was.
-- Writes are refused on a Network application version other than `11.x`. **Proven against the live UDM by the storage network setup:** the controller accepted the created `vlan-only` network, the port profile and the `port_overrides` write. Before it assigned the ports, the apply's own check read the network back as `vlan-only` on VLAN 20. The ports then joined that network, so the profile's native network (`native_networkconf_id`) and the `port_overrides` entry (`port_idx`, `portconf_id`) took effect. **Not proven:** that the profile keeps tagged VLANs off those ports (`forward: native`, `tagged_vlan_mgmt: block_all`), because no check sends a tagged frame. The tests use an in-memory controller. Run `plan` first, read what it would create, and run `verify` after `apply`. If a field is rejected the controller's message is printed and nothing else is changed.
+- `port_overrides` is replaced as a whole list by the controller. The switches are read once more just before the writes, then written one at a time. Only the entries of the listed ports change, and every other entry is sent back as it was.
+- Writes are refused on a Network application version other than `11.x`. **Proven against the live UDM by the storage network setup:** the controller accepted the created `vlan-only` network, the port profile and the `port_overrides` write. Before it assigned the ports, the apply's own check read the network back as `vlan-only` on VLAN 20. The ports then joined that network, so the profile's native network (`native_networkconf_id`) and the `port_overrides` entry (`port_idx`, `portconf_id`) took effect. The tests use an in-memory controller. Run `plan` first, read what it would create, and run `verify` after `apply`. If a field is rejected the controller's message is printed and nothing else is changed.
 
 ## CI network
 
-A routed VLAN for the two CI VMs on the Proxmox node `pve-node-2`: the Linux CI runner cluster ([resources/k8s-ci](../../resources/k8s-ci/README.md)) and the Windows CI machine ([resources/windows-ci](../../resources/windows-ci/README.md)). The router does not filter between the two, because they are on one network; a [filter on the Proxmox node](../../resources/windows-ci/README.md#the-node-filter) does. The VLAN has its own gateway, its own zone and firewall policies. Jobs from a public repository run there, so nothing at home is reachable from it, but it reaches the internet on any port. The code is in `src/ci`, the commands are `ci-probe`, `ci-plan`, `ci-apply` and `ci-verify`. Its firewall helpers live in `src/ci/firewall.ts`, and it shares no policy code with another network.
+A routed VLAN for the two CI VMs on the Proxmox node `pve-node-2`: the Linux CI runner cluster ([resources/k8s-ci](../../resources/k8s-ci/README.md)) and the Windows CI machine ([resources/windows-ci](../../resources/windows-ci/README.md)). The two are on one network, and a [filter on the Proxmox node](../../resources/windows-ci/README.md#the-node-filter) separates them. The VLAN has its own gateway, its own zone and firewall policies, which block what is at home: jobs from a public repository run there. The code is in `src/ci`, the commands are `ci-probe`, `ci-plan`, `ci-apply` and `ci-verify`. Its firewall helpers live in `src/ci/firewall.ts`, and it shares no policy code with another network.
 
 | Object                      | Setting                                                                                               |
 | --------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -152,19 +157,19 @@ The policies, in the order the firewall evaluates them:
 3. The metric ports (`CI_METRIC_PORTS`: TCP 9100 for the node exporter and 30080 for the runner listener) in from the cluster node (`k8s/ip`).
 4. Block every private range towards the External zone, before the one allow out.
 5. Block the storage network.
-6. Allow CI to the External zone on any port and protocol. It asks for no return rule, which the router is reported to refuse towards External: replies come back through the router's own rule for established connections, and the blocks into CI match new connections only.
+6. Allow CI to the External zone. It asks for no return rule, which the router is reported to refuse towards External: replies come back through the router's own rule for established connections, and the blocks into CI match new connections only.
 7. Block from CI to every other zone by name (Internal, Gateway, VPN and any later one), for IPv4 and IPv6. The block to Internal covers new connections only (`NEW` and `INVALID`), so replies to the MacBook Pro and the cluster node pass.
 8. Block new connections from every zone into CI by name.
 
-A zone added later gets its two blocks the next time `ci-apply` runs, and `ci-verify` fails until then.
+After adding a zone, run `ci-apply` again, then `ci-verify`.
 
 ### Run order
 
 Once [`set-up-firstmate-keys`](../../scripts/bin/home-ops-jobs.md#firstmates-own-keys) has run, the rules also admit firstmate: give `CI_MACBOOK_IPS` both addresses, separated by a comma (the MacBook Pro's, then `firstmate-vm/ip`), or `ci-apply` takes firstmate out again.
 
-Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`, the first where it holds two. Reserve that address on the router first: the SSH and API allows match it exactly. Run the lines one at a time, in the home-ops checkout, and stop at the first one that fails.
+Run these from the MacBook Pro whose address is in `CI_MACBOOK_IPS`, the first where it holds two. Reserve that address on the router first. Run the lines one at a time, in the home-ops checkout, and stop at the first one that fails.
 
-Set `CI_MACBOOK_IPS` to the address you reserved on the router for this Mac and, once `set-up-firstmate-keys` has run, `firstmate-vm/ip` after it with a comma. `networksetup -listallhardwareports` lists the Mac's devices and `ipconfig getifaddr <device>` prints a device's address. If none shows the reserved address, stop here. Do not take it from the default route: with Tailscale up that is a tunnel with no address. A wrong address opens SSH and the Kubernetes API to that address instead, and `ci-verify` run with the same value still passes.
+Set `CI_MACBOOK_IPS` to the address you reserved on the router for this Mac and, once `set-up-firstmate-keys` has run, `firstmate-vm/ip` after it with a comma. `networksetup -listallhardwareports` lists the Mac's devices and `ipconfig getifaddr <device>` prints a device's address. If none shows the reserved address, stop here. Do not take it from the default route: with Tailscale up that is a tunnel with no address. Use only the address reserved for this Mac, and check it before you run the commands.
 
 ```bash
 yarn install --immutable               # after cloning, and again after a pull that changes dependencies
@@ -182,7 +187,7 @@ Without `UNIFI_CI=apply`, `ci-apply` prints the plan and says `HELD`. Credential
 
 ### The node's switch port
 
-`ci-probe`, `ci-plan`, `ci-apply` and `ci-verify` find the port behind `pve-node-2` in the controller's client list (by `pve-node-2/host` or `pve-node-2/hostname`) and judge it from what the switch reports, its profile and its own settings. Set `CI_NODE_PORT='<switch mac>/<port>'` to name the port instead. Only that one port is read: uplinks between switches are not checked.
+`ci-probe`, `ci-plan`, `ci-apply` and `ci-verify` find the port behind `pve-node-2` in the controller's client list (by `pve-node-2/host` or `pve-node-2/hostname`) and judge it from what the switch reports, its profile and its own settings. Set `CI_NODE_PORT='<switch mac>/<port>'` to name the port instead. It reads that one port.
 
 - `PASS`: a setting says the port carries the tagged VLAN.
 - `FAIL` with a reason such as a disabled or access-only port: it would drop the VLAN. `ci-probe` and `ci-plan` exit non-zero and `ci-apply` writes nothing.
@@ -202,11 +207,11 @@ UNIFI_CI=remove yarn nx run unifi:ci-apply
 
 Stop the VM first: it refuses while a device is on the network. It needs the fingerprint too. It switches the network off and reads that back before deleting anything, then deletes the allows, the blocks, the network and the zone. A network it cannot confirm off keeps every policy. It keeps what it cannot tell is ours, and keeps the zone while someone else's policy refers to it. If the zone is not deleted after the network was, the run says `INCOMPLETE` and keeps saying so. If that empty `CI` zone is the one apply made, delete it in the UniFi console. The run says the same of an empty `CI` zone someone else made, so leave one you did not expect.
 
-### What is not proven
+### How the router takes the rules
 
-The router refuses a match on listed addresses that does not name its `matching_target_type`, so both ends name it. It accepted the writes that create the gateway network without DHCP, switched off, and its zone. That it refuses a return rule towards External or Gateway is taken from public UniFi clients, not seen on this router.
+The router refuses a match on listed addresses that does not name its `matching_target_type`, so both ends name it. No return rule is asked for towards External or Gateway.
 
-Not proven against a live UDM: that the router takes the rest of each policy as written, that its own External rule lets the replies to CI back, the address match and comma separated port list on the allows, that the zone reads back holding the network, which port settings the switch reports, that a return rule the controller does not mark as its own is named `<allow> (Return)`, and that its return rules leave the blocks in the planned order. The tests use an in-memory controller. `ci-verify` reads what the controller stores, so that the router refuses CI is only shown by a probe from a runner pod once the cluster is up.
+The tests use an in-memory controller. `ci-verify` reads what the controller stores. To see that the router refuses CI, probe from a runner pod once the cluster is up.
 
 ## Node addresses
 

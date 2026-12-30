@@ -43,4 +43,4 @@ Chart `1.106.6` stops rendering the static `proxies` Role and RoleBinding that `
 
    Follow the installed `gcx` version's docs for the exact login flags. If the server URL changes, `gcx` clears the stored credential and needs a new login.
 
-Tailnet policy is edited by hand in the Tailscale admin. It is not managed as code in this repo.
+Change the tailnet policy in the Tailscale admin.

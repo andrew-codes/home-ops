@@ -89,8 +89,8 @@ The rules built on them:
 The four storage stall rules (`storage-stalls` VMRule) watch the chain from the disk up to the control
 plane. The node's single NVMe has stalled writes for minutes at a time, which blocks etcd on `fdatasync`,
 makes the API server miss deadlines and restarts kube-controller-manager and kube-scheduler. They need
-node-exporter, the API server scrape job and the `etcd` scrape job. etcd is a static pod that serves
-metrics over plain HTTP on port 2381; the `etcd` job in `deployments/base/metrics/helm-release.yaml`
+node-exporter, the API server scrape job and the `etcd` scrape job. etcd is a static pod, and
+the `etcd` job in `deployments/base/metrics/helm-release.yaml`
 scrapes each control plane node on its InternalIP, which only works once the etcd flag
 `listen-metrics-urls` includes the node address (set in `resources/k8s/src/deployment/templates/kubeadm-config.yaml.j2`
 for a fresh cluster; an existing cluster needs the manual edit in the PR that added it). Until then the
@@ -113,7 +113,7 @@ The cluster's disks sit on the NAS, over a separate storage network (VLAN 20). W
 - **Second VMAlert** (`storage-link`, `vmalert-storage-link.yaml`): reads, writes alert state to and evaluates against only that store, and notifies the same Alertmanager, so the push and the Jira work item follow the routes above. It selects only VMRules with the label `home-ops/rule-engine: storage-link`. The main `vmalert` has a `ruleSelector` that skips those, so the rule is not evaluated twice and never reads the main store. `StorageLinkDown` and its history are the exception to "every rule is in Grafana": the Alert rules page and the Alert history dashboard read the main store and main vmalert, so they do not list it and never record it, and its state is kept only in the second store for one day and lost with that pod. Read its state from the second vmalert's `/api/v1/alerts`. A firing alert is in Alertmanager (Alert groups, silences, the push and Jira) like any other, and its See source link opens Explore on the main store, which also holds the same port counters, so it draws only while the main store answers.
 - **Rule** (`storage-link-vmrule.yaml`): `StorageLinkDown`, critical, `increase(node_network_receive_packets_total{job="node-exporter",node="k8s-main",device="enp6s19"}[1m]) == 0` for 2 minutes, evaluated every 15 seconds. The port never went a full minute without receiving in the 88 hours before the drop (the quietest minute had 29 packets), so a stopped counter means a lost link. The 1 minute window and the 2 minute wait together keep a drop that is repaired within a minute quiet. Alertmanager gives this alert its own push route (its own group, no group wait) so another critical alert that already notified cannot hold the push back; it arrives about 3.5 minutes after the drop, and the critical severity also opens the Jira work item. `node_network_carrier` is not used: it stayed 1 for the whole outage. There is no Healthchecks.io check for this.
 - **Warning** `StorageLinkAlertingDown` (in `vmrules.yaml`, evaluated by the main vmalert): the second store or the second vmalert has not answered scrapes for 5 minutes. The scrape jobs are `victoria-metrics-storage-link` and `vmalert-storage-link`, and `TargetDown` leaves them to this rule. `VMAlertRuleErrors` and `VMAlertSendErrors` also read the second vmalert's counters.
-- **What it does not cover.** If the node itself or its node-exporter is down, `StorageLinkDown` has no series and stays quiet; `TargetDown` and the node rules cover that. The warning cannot be evaluated while the storage link is down (the main VMSingle is gone then), so a second store that died during an outage is not reported until the link is back.
+- **What it does not cover.** If the node itself or its node-exporter is down, `StorageLinkDown` has no series and stays quiet. If node-exporter is down `TargetDown` covers that; if the node itself is down nothing in the cluster runs, and only the Healthchecks.io Watchdog reports it. The warning cannot be evaluated while the storage link is down (the main VMSingle is gone then), so a second store that died during an outage is not reported until the link is back.
 - **Changing the port.** The device name `enp6s19` and the node `k8s-main` are in the rule and in the `remoteWrite` filter, and have to change in both. The 600 MiB limit is `maxDiskUsagePerURL` on the second `remoteWrite` only; the main store's queue policy is not touched. If the VM's storage NIC gets another PCI slot, the name changes with it.
 - **Tests.** `apps/alerting/tests/storage-link-rules.test.yaml` replays the recorded counter of the 2026-12-21 outage and a drop repaired after 50 seconds.
 
@@ -194,7 +194,7 @@ A cron job on the NAS (`apps/truenas`, see its [README](../../../apps/truenas/RE
 
 ## Hardware health
 
-The `Hardware health` dashboard (`deployments/base/grafana/dashboards/hardware-health.json`, uid `hardware-health`) shows every drive that reports SMART data, filterable by machine: the Proxmox host's NVMe (`nvme_smart_*` from `apps/pve`), all TrueNAS disks (`truenas_smart_*` from `apps/truenas`) and the gaming PC (from `apps/gaming-pc`; the PC reports only while it is on): its NVMe drives as the same `nvme_smart_*` series with `host="gaming-pc"` when Windows exposes them, or, as on the owner's machine where the drives are one AMD RAID array, the array as a single row (`gaming_pc_array_*`, with an `Array health` column of Healthy, Warning, Unhealthy or Unknown) and a `Gaming PC volumes used` panel. Its `Status` column is the worst of: wear above 80% (WATCH) or 95% (REPLACE), spare capacity within 10 points of the drive's threshold (WATCH) or at it (REPLACE), an NVMe critical warning or a failed SMART health check (REPLACE), logged media errors, pending or reallocated sectors (WATCH). Those are the thresholds of the `PVENVMeWear*`, `PVENVMeSpareLow`, `GamingPCNvmeWear*`, `GamingPCNvmeSpareLow`, `TrueNASDriveWear*` and `TrueNASNvmeSpareLow` alerts, so a drive that turns amber or red there is the one that pages. 80% leaves time to order a replacement and 95% is the point where an SSD is days to months from failing. Temperature is amber from 50 C and red from 70 C. A drive's wear is not visible for hard disks, the gaming PC's SATA drives and the per-drive wear behind its AMD RAID array, the PBS datastore, the UPS, or the Pi-hole 1, tailscale and k8s-main guests (they run on the pve NVMe drive; Pi-hole 2 runs on the TrueNAS NAS): the dashboard's `Gaps` panel lists them.
+The `Hardware health` dashboard (`deployments/base/grafana/dashboards/hardware-health.json`, uid `hardware-health`) shows every drive that reports SMART data, filterable by machine: the Proxmox host's NVMe (`nvme_smart_*` from `apps/pve`), all TrueNAS disks (`truenas_smart_*` from `apps/truenas`) and the gaming PC (from `apps/gaming-pc`; the PC reports only while it is on): its NVMe drives as the same `nvme_smart_*` series with `host="gaming-pc"` when Windows exposes them, or, as on the owner's machine where the drives are one AMD RAID array, the array as a single row (`gaming_pc_array_*`, with an `Array health` column of Healthy, Warning, Unhealthy or Unknown) and a `Gaming PC volumes used` panel. Its `Status` column is the worst of: wear above 80% (WATCH) or 95% (REPLACE), spare capacity within 10 points of the drive's threshold (WATCH) or at it (REPLACE), an NVMe critical warning or a failed SMART health check (REPLACE), logged media errors, pending or reallocated sectors (WATCH). Wear and spare use the thresholds of the `PVENVMeWear*`, `PVENVMeSpareLow`, `GamingPCNvmeWear*`, `GamingPCNvmeSpareLow`, `TrueNASDriveWear*` and `TrueNASNvmeSpareLow` alerts. An error count can keep a drive amber without any alert, because the media error and reallocated sector alerts fire only when the count grows. 80% leaves time to order a replacement and 95% is the point where an SSD is days to months from failing. Temperature is amber from 50 C and red from 70 C. A drive's wear is not visible for hard disks, the gaming PC's SATA drives and the per-drive wear behind its AMD RAID array, the PBS datastore, the UPS, or the Pi-hole 1, tailscale and k8s-main guests (they run on the pve NVMe drive; Pi-hole 2 runs on the TrueNAS NAS): the dashboard's `Gaps` panel lists them.
 
 In its `Is the data arriving` row, `pve NVMe reports` shows how long ago each Proxmox VE node last pushed its NVMe health, one value per node named by its host, so a node whose timer stops is visible while another keeps pushing. It lists the nodes the `pve:expected_node` record in `deployments/production/pve-expected-nodes` names (`pve-next` and the node named in the sealed secret `pve-expected-nodes`). A value turns amber after 15 minutes and red after 25. A listed node shows `none in 7 days` in red once it has not pushed for 7 days, or if it never has, and is taken off the panel by taking it off that record: after Flux applies the change, the node leaves at the dashboard's first refresh (every 5 minutes) once the record has not named it for 2 minutes 30 seconds. The panel reads the last 2 minutes of the record as VictoriaMetrics evaluates it, 30 seconds behind the clock (its default `-search.latencyOffset`, which `deployments/base/metrics/vmsingle.yaml` keeps). If the record stops arriving, `node list` shows `missing` in amber and the panel shows the age of every node that pushed in the last 7 days, so a node silent for longer may be absent. Which nodes `PVENVMeHealthMetricsMissing` watches is set by its two definitions, not by this panel: pve-next's in `deployments/production/alerting/pve-vmrules.yaml` and the node named in the sealed secret in `deployments/production/pve-expected-nodes/pve-expected-nodes-vmrule.yaml`. `apps/grafana/tests/test_hardware_health_dashboard.py` (part of `yarn nx test grafana`; needs Docker) runs that panel's query in VictoriaMetrics. It is one query so VictoriaMetrics reads every node's state at one time and a refresh shows each node once; it returns `none in 7 days` as -1 and `missing` as -2, which the panel's value mappings name, and never an age below 0.
 
@@ -350,8 +350,7 @@ The firstmate VM updates [Infinitary](../../../resources/firstmate-vm/README.md#
 
 The `DoorLockUnavailable` rule (warning) is the `door-locks` VMRule in `deployments/production/alerting/door-lock-vmrules.yaml`. It reads `homeassistant_entity_available` from Home Assistant's metrics and fires when a door lock stays unavailable for 10 minutes, for example when Z-Wave is down. The push reads `Front door lock is unavailable`.
 
-- **Which entities count.** `lock.front_door` and `lock.carport_door`, the two physical Z-Wave locks. `lock.front_door_lock` and `lock.carport_door_lock` are lock-only template copies of them, so counting them would push each outage twice. `lock.boltchecked_carport_door` was unavailable in every sample kept, from 2026-11-16 to 2026-12-15, so it is left out. A new or renamed lock must be added to the rule.
-- **Limits.** It sees only what Home Assistant reports. A stopped Home Assistant leaves no series, which `TargetDown` covers, and the push itself goes through Home Assistant. A lock that keeps an old state while its radio link is dead is still "available".
+- **Which entities count.** The rule names the locks it watches. A new or renamed lock must be added to it.
 - **Unit tests.** `apps/alerting/tests/door-lock-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
 
 ## Control4 license service
@@ -422,9 +421,9 @@ work item is the incident. The push still goes to Home Assistant as before.
 
 **Which alerts open an incident.** Every alert with `severity: critical`, plus any alert labelled
 `incident: "true"`. Today that second group is `TargetDown` (a scrape target is down, so the service may be
-down) and `LicenseServiceUnreachable` (the license service's public address does not answer). Both stay warnings, so
-their pushes do not change. To make another rule open incidents, label it
-`incident: "true"`. The routes are in `vmalertmanager.yaml`. Warnings and `info` alerts keep today's behavior.
+down) and `LicenseServiceUnreachable` (the license service's public address does not answer), which stay warnings
+so their pushes do not change, plus the CI VM rules and the Trivy security rules. To make another rule
+open incidents, label it `incident: "true"`. The routes are in `vmalertmanager.yaml`. Warnings and `info` alerts keep today's behavior.
 
 **What the work item holds.** The work item is a `Task` labelled `incident` (the HO project has no Incident
 type). Its summary is `[<alertname>] <summary annotation>`, and its priority is High, whatever the alert's severity.
@@ -594,7 +593,7 @@ Until the secret has both fields, the receiver cannot open work items and the `i
 ## Alerts in Grafana
 
 Rules stay in git (`VMRule` objects, tested with `vmalert-tool`) and vmalert and Alertmanager keep doing the
-work. Grafana's Alerting menu is a read-only window onto them, on `https://grafana.smith-simms.family`:
+work. Grafana's Alerting menu shows them, and rules and contact points are read-only there, on `https://grafana.smith-simms.family`:
 
 - **Alert rules** (Alerting > Alert rules, "Data source-managed" section) lists every rule of the main vmalert (all but `StorageLinkDown`, see [Storage link](#storage-link), and the PS5 bridge's LogsQL rules, see below) with its
   state: firing, pending (the `for:` timer is running) or normal. Open a rule for its query and graph, its
@@ -645,8 +644,8 @@ What fired in the past, except `StorageLinkDown` (its state is written to the se
 ### 1. Put the receiver URLs in 1Password and seal them
 
 No receiver values are committed. Alertmanager mounts the `alertmanager-receivers` secret, which does not
-exist until you seal and commit it, so its pod waits (`ContainerCreating`) until you do. Until then only
-`alerting` is not Ready; `metrics` and `grafana` are unaffected. `alerting` turns Ready once the sealed
+exist until you seal and commit it, so its pod waits (`ContainerCreating`) until you do. Until then
+`alerting`, and `pve-expected-nodes` which depends on it, are not Ready; `metrics` and `grafana` are unaffected. `alerting` turns Ready once the sealed
 `alertmanager-receivers` file is committed. This uses the same path as the other app secrets (for example `grafana-admin`): the names are
 registered in `packages/configuration-1password`, the values live in 1Password, and the `seal` generator
 writes the SealedSecrets.
@@ -826,13 +825,7 @@ At most a few more checks (for example backup jobs that ping on success) are exp
    vmalert, VMSingle, Alertmanager and the outbound path.
 3. Push a test alert straight into Alertmanager (proves routing, the webhook and the automation):
 
-   ```sh
-   kubectl -n default port-forward svc/vmalertmanager-vmalertmanager 9093:9093 &
-   curl -XPOST localhost:9093/api/v2/alerts -H 'Content-Type: application/json' -d '[{
-     "labels": {"alertname": "TestAlert", "severity": "critical", "job": "manual"},
-     "annotations": {"summary": "Test alert", "description": "Manual test alert, nothing is wrong."}
-   }]'
-   ```
+   The command is on the alerting page in the Home Ops Private docs space.
 
    After the 30 second group wait, every recipient gets a critical push. It resolves by itself about
    5 minutes later and sends a resolved push. Use `severity: warning` to see the non-critical push.
@@ -845,25 +838,11 @@ At most a few more checks (for example backup jobs that ping on success) are exp
    Kubernetes / Views set and Node Exporter Full should show data.
 
 5. TrueNAS: `kubectl get vmrule truenas truenas-health -n default` should list both, and the `truenas-*` groups should list on the vmalert rules page with no errors. The `TrueNAS` dashboard in Grafana should show data in every panel, including the `Pool and disk health` row. A series that never arrives (a family the host does not report) leaves its panel empty.
-6. TrueNAS health alerts, end to end, without touching the real pool. Push one sample of a made-up degraded pool into VictoriaMetrics (the `vmsingle` NodePort Service on 30080, the same door the health job uses, or a port-forward to the `vmsingle-vmsingle` Service on 8428):
+6. TrueNAS health alerts, end to end: the test that leaves the real pool alone is on the alerting page in the Home Ops Private docs space. Also check that the health job is alive: `truenas_health_push_timestamp_seconds` in Grafana Explore should be less than 2 minutes old.
 
-   ```sh
-   curl -X POST "http://<node address>:30080/api/v1/import/prometheus" \
-     -d 'truenas_pool_state{pool="alert-test",state="DEGRADED"} 1'
-   ```
+7. Proxmox Backup Server: `kubectl get vmrule pbs -n default` should list it, and the `pbs-*` groups should list on the vmalert rules page with no errors. The `Proxmox Backup Server` dashboard should show data in every panel except the datastore throughput and IOPS panels, which stay empty for an NFS-backed datastore. The end to end test that leaves real backups alone is on the same private page. Also check that the health timer is alive: `pbs_health_push_timestamp_seconds` in Grafana Explore should be less than 10 minutes old.
 
-   `TrueNASPoolNotOnline` shows as pending on the vmalert page, fires after 2 minutes, and everyone gets a critical push reading `TrueNAS pool alert-test is DEGRADED`. The sample goes stale by itself after about 5 minutes and a resolved push follows. The fake pool name matches no real pool, so nothing real is affected. Also check that the health job is alive: `truenas_health_push_timestamp_seconds` in Grafana Explore should be less than 2 minutes old.
-
-7. Proxmox Backup Server: `kubectl get vmrule pbs -n default` should list it, and the `pbs-*` groups should list on the vmalert rules page with no errors. The `Proxmox Backup Server` dashboard should show data in every panel except the datastore throughput and IOPS panels, which stay empty for an NFS-backed datastore. End to end, without touching a real backup, push one sample of a made-up failed backup into VictoriaMetrics (the `vmsingle` NodePort Service on 30080):
-
-   ```sh
-   curl -X POST "http://<node address>:30080/api/v1/import/prometheus" \
-     -d 'pbs_backup_last_task_ok{datastore="alert-test",backup_type="vm",backup_id="999"} 0'
-   ```
-
-   `PBSBackupFailed` shows as pending, fires after 5 minutes, and everyone gets a push reading `Proxmox Backup Server backup of vm/999 failed`. The sample goes stale by itself after about 15 minutes and a resolved push follows. Also check that the health timer is alive: `pbs_health_push_timestamp_seconds` in Grafana Explore should be less than 10 minutes old.
-
-8. Failure path: stop the pings (for example seal a wrong `healthchecks-ping-url`); Healthchecks.io notifies you after the grace time.
+8. Failure path: the dead-man's switch test is on the same private page.
 9. Grafana sees the rules. Through a port-forward to `svc/vmsingle-vmsingle` (8428), `curl -s localhost:8428/api/v1/rules`
    should list the rule groups (an empty `groups` list means `vmalert.proxyURL` is missing or vmalert is down), and
    Alerting > Alert rules should show the "Data source-managed" groups with Watchdog firing. On Alert groups, "See

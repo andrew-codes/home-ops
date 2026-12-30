@@ -16,10 +16,10 @@ The restic repository is `etcd/` in the bucket. Velero's data is under `k8s/`.
 
 ## Security
 
-The snapshot holds every Secret in the cluster, and the PKI holds the CA private keys, so neither is ever stored unencrypted outside the node. The files live in an `emptyDir` that goes with the pod, and restic encrypts them before they leave it.
+The snapshot holds every Secret in the cluster, and the PKI holds the CA private keys, so the CronJob never lets either leave the node unencrypted. A by-hand backup or download leaves plain copies on your computer. The files live in an `emptyDir` that goes with the pod, and restic encrypts them before they leave it.
 
 - The pod runs as root, because the etcd client key and the PKI are readable by root only. It mounts `/etc/kubernetes/pki` read-only from the node. The `velero` namespace already allows privileged pods.
-- It has no Kubernetes API token (`automountServiceAccountToken: false`), so a compromise of the pod cannot call the API with it.
+- It has no Kubernetes API token (`automountServiceAccountToken: false`).
 - It uses Velero's bucket key and `repository-password`, so anyone who takes over the cluster can delete the bucket's copies. The [Velero README](../velero/README.md#etcd-backup) says what stays outside the cluster.
 - The Velero README says never to reuse a repository password. Sharing it here is deliberate, because both repositories sit behind the same bucket key. If `repository-password` changes, run `restic key passwd` on this repository too, or its copies cannot be read.
 

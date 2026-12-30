@@ -6,7 +6,7 @@ To change this project, validate with `lint` and `test`, which reach no host. `p
 
 # A Job Runs Here
 
-Code from a repository runs on this VM. Do not add Tailscale, remote desktop, crew tools or any credential to it. Do not add a firewall rule in Windows that blocks home addresses: it would hide a hole in the CI network's firewall from a check.
+Code from a repository runs on this VM. Do not add Tailscale, remote desktop, crew tools or any credential to it. Blocking home addresses belongs to the [CI network](../../apps/unifi/README.md#ci-network): add no Windows firewall rule for them, so that `probe` tests that network itself.
 
 # The Rollback Rule
 

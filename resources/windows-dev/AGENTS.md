@@ -8,7 +8,7 @@ This is about running a target directly. A `windows-dev` target that is an entry
 
 # The Windows Password Stays Out Of Terraform And Logs
 
-It reaches two places, each through `runPlaybook`'s `secretVars`, which ansible-playbook gets in its environment rather than from a file: the autounattend ISO, and the guest's autologon LSA secret (`src/deployment/tasks/infinitary.yml`). The answer file is written by the pipelined `secret_file` module, never `copy` or `template`, which leave it in Ansible's temporary files. Keep `no_log: true` on every task that handles it, the answer file, the Tailscale auth key or the crew's commit-signing key, and keep the Windows credentials out of the `terraform.apply` variables. `tests/test_pve_prepare.py`, `tests/test_infinitary.py`, `tests/test_tailscale.py`, `tests/test_crew_signing.py` and `scripts/__tests__` fail if this changes.
+It reaches two places, each through `runPlaybook`'s `secretVars`, which ansible-playbook gets in its environment rather than from a file: the autounattend ISO, and the guest's sign-in settings (`src/deployment/tasks/infinitary.yml`). The answer file is written by the pipelined `secret_file` module, never `copy` or `template`, which leave it in Ansible's temporary files. Keep `no_log: true` on every task that handles it, the answer file, the Tailscale auth key or the crew's commit-signing key, and keep the Windows credentials out of the `terraform.apply` variables. `tests/test_pve_prepare.py`, `tests/test_infinitary.py`, `tests/test_tailscale.py`, `tests/test_crew_signing.py` and `scripts/__tests__` fail if this changes.
 
 # The Card Is Discovered, Never Hardcoded
 

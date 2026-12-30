@@ -439,9 +439,8 @@ The session that runs the jobs reads the address from step 4's output and passes
 Send no job to the runner until `probe` and `verify` pass. Anything short of the row above stops the run, a job
 that ended before it printed a `FAIL` too: do not run the job again, report it. That goes for a port 22 block on
 the VM too. A probe that reached a target leaves the service held until a probe passes. After any other failed or
-unproven probe the service is held only if it was before, as at the first bring-up: on a released service that
-probe ends its own hold and jobs go on. Read which with `filter-check`, never from the failed receipt, and fix the
-cause before the next probe.
+unproven probe, read whether the service is held with `filter-check`, never from the failed receipt, and
+fix the cause before the next probe.
 
 A job that changes something and was stopped, cancelled or timed out may have gone further on the node or the
 VM than its receipt says. Read the state back before anything else runs: `filter-check` says whether the service
@@ -454,8 +453,7 @@ there are.
   names it.
 - `deploy` runs with a watchdog: a session on the node asks every 15 seconds whether the VM runs and its
   guest agent answers. It cancels the setup, so that no snapshot is saved, after 4 minutes of `down`, or when
-  the node is silent for 60 seconds or answers anything else. It stops watching before the planned shutdown. It does not see a blocked route from firstmate to
-  the VM. The VM is left running.
+  the node is silent for 60 seconds or answers anything else. It stops watching before the planned shutdown. The VM is left running.
 - The guest's count of new SSH connections is kept in `~/.local/state/home-ops/windows-ci-connections` on
   firstmate, over all runs, as [the README says](../../resources/windows-ci/README.md#network).
 - `deploy` may take 3 hours and `deploy-reset` 45 minutes; every other job 30 minutes. Neither starts when its

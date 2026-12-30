@@ -212,7 +212,7 @@ The node reaches the NAS for iSCSI over its own network: VLAN 20, `192.168.20.0/
 
 **Never use `provision` for this.** `provision` runs the deploy playbook, which resets kubeadm. `vm-plan` and `vm-apply` run Terraform only:
 
-- `vm-plan` plans, prints the change and checks it ([`scripts/plan-check.ts`](scripts/plan-check.ts)). It passes when the plan adds the one NIC (id 1, `vmbr1`, the fixed MAC) to the VM in place, and prints `Nothing to change` once the VM has it. It fails on a destroy or replace of the VM, any other attribute that changes, a changed first NIC, or any other resource, and prints each. It changes nothing.
+- `vm-plan` plans, prints the change and checks it ([`scripts/plan-check.ts`](scripts/plan-check.ts)). It passes when the plan adds the one NIC (id 1, `vmbr1`, the fixed MAC) to the VM in place, and prints `Nothing to change` once the VM has it. It fails on a destroy or replace of the VM, any other attribute that changes, a changed bridge or model of the first NIC, or any other resource, and prints each. It changes nothing.
 - `vm-apply` plans again, runs the same check and applies that exact saved plan. It does not run the pve-prepare, provision or deploy playbooks.
 - The [Terraform state](#terraform-state) of the VM has to be in the shared state bucket.
 
