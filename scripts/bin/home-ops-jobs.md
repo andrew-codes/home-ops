@@ -114,9 +114,10 @@ key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `win
 
 ## Which machines have a firstmate key, and replacing them
 
-Eleven keys cover twelve machine targets. The two Proxmox nodes share one key, so each of them has its own read
+Twelve keys cover thirteen targets. The two Proxmox nodes share one key, so each of them has its own read
 job but one saved key. The other keys belong to the CI cluster, Windows CI, windows-dev, the Mac mini, k8s-main,
-the Tailscale exit node, TrueNAS, Pi-hole 2, the gaming PC and PBS. Pi-hole 1 keeps its own key. firstmate itself
+k8s-main's `storage-check` account, the Tailscale exit node, TrueNAS, Pi-hole 2, the gaming PC and PBS. Pi-hole 1
+keeps its own key. firstmate itself
 has none. The machine table at the top of `set-up-firstmate-keys` lists the accounts each target gets.
 
 To take a machine's key away, every step below is needed, and a step left out leaves a way back in:
@@ -148,7 +149,8 @@ To replace every key after a suspected leak:
    makes a new key for each deleted item and replaces the marked line on each machine it reaches.
 3. Run `yarn nx run resource-windows-ci:refresh`, so Windows CI's clean snapshot holds the new key.
 4. Run each machine's read job. A job that fails or is skipped is unverified: name the machine and leave it. Do not read a
-   failed login as proof that its old key still works or that it is gone.
+   failed login as proof that its old key still works or that it is gone. The storage check's key has no read job,
+   so it stays unverified until a `windows-ci:probe` run takes its storage controls.
 
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host key, and runs
 `hostname`. The job list above has all of them.
