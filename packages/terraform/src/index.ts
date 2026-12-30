@@ -91,6 +91,13 @@ const environment = (
   return env
 }
 
+// The provider's words for a Proxmox certificate it cannot verify. Its x509 reason names no step,
+// so the note says where the step is. The state bucket's errors name no /api2 path.
+const unverifiedProxmox =
+  /\/api2\/json\/[^"]*": tls: failed to verify certificate/
+const certificateNote =
+  'The request above did not reach the Proxmox API: this computer could not verify its certificate. What earlier requests and steps of this run did is still there. See "The Proxmox certificate" in resources/k8s/README.md for how to trust it and which address it must list.'
+
 const run = async (
   command: string,
   vars?: Record<string, any> | undefined,
@@ -98,7 +105,7 @@ const run = async (
   dataDir?: string | undefined,
 ): Promise<string> => {
   const env = await backend()
-  return throwIfError(
+  const output = throwIfError(
     sh.exec(command, {
       async: true,
       silent: true,
@@ -110,6 +117,12 @@ const run = async (
       },
     }),
   )
+  return output.catch((error: unknown) => {
+    if (error instanceof Error && unverifiedProxmox.test(error.message)) {
+      error.message = `${error.message.trimEnd()}\n\n${certificateNote}`
+    }
+    throw error
+  })
 }
 
 /**

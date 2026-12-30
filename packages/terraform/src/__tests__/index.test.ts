@@ -363,3 +363,39 @@ describe("the saved plan", () => {
     })
   })
 })
+
+// Intent (the task's goal): a run that stops at the Proxmox certificate says why and what to do.
+describe("a certificate the computer cannot verify", () => {
+  // Terraform 1.15.3 with telmate/proxmox 3.0.2-rc10, against test-certificate.sh's stand-ins.
+  const failure = (reason: string) =>
+    `Planning failed. Terraform encountered an error while generating this plan.\n\nError: error performing http request: Post "https://127.0.0.1:34597/api2/json/access/ticket": tls: failed to verify certificate: x509: ${reason}\n`
+  const failWith = (message: string) =>
+    exec.mockImplementation(() => Promise.reject(new Error(message)))
+
+  it.each([
+    "certificate signed by unknown authority",
+    "certificate is valid for 192.0.2.10, not 127.0.0.1",
+  ])(
+    "keeps Terraform's words (%s) and names the trust step",
+    async (reason) => {
+      failWith(failure(reason))
+
+      await expect(load().plan(undefined, "/w", "/d")).rejects.toThrow(
+        new RegExp(
+          `x509: ${reason.replace(/\./g, "\\.")}\n\nThe request above did not reach the Proxmox API.*resources/k8s/README\\.md`,
+        ),
+      )
+    },
+  )
+
+  it("adds nothing to a failure of another server or kind", async () => {
+    const bucket =
+      'Error: Failed to get existing workspaces: Get "https://s3.us-west-004.backblazeb2.com/?list-type=2": tls: failed to verify certificate: x509: certificate signed by unknown authority'
+    failWith(bucket)
+
+    await expect(load().statePull("/w", "/d")).rejects.toHaveProperty(
+      "message",
+      bucket,
+    )
+  })
+})

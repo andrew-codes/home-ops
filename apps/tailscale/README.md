@@ -8,6 +8,18 @@ with `CT 20170 already exists on node pve-next`. It cannot modify the existing c
 the existing one in place (below). Save an unused auth key in `tailscale/auth-key` first: [windows-dev](../../resources/windows-dev/README.md#tailscale)
 joins with the same field, and a one-off key works once.
 
+Before the first run, the computer that runs it needs two things for pve-next. The CI cluster uses both, so a computer set up
+for it already has them:
+
+- It trusts the cluster's CA for pve-next, because Terraform checks the API's certificate before it sends the password
+  ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)).
+- It knows the SSH host key of pve-next and holds a key that logs in as root there
+  ([Trust the machines](../../resources/k8s-ci/README.md#trust-the-machines)). Ansible sets up the new container over that login, and stops at a host key that `~/.ssh/known_hosts` does
+  not hold. When your SSH agent holds a key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it
+  plans anything.
+
+Terraform signs in with `pve-next/host` and `pve-next/password` as `root@pam`.
+
 The auth key is never on a command line, in a log or in a file, so a run that you stop or that is killed leaves no copy of it.
 Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. Only your account and an administrator can read it there, until
 the run and its ssh connection end. On the new container, `tailscale up` reads the key from its standard input. If the join fails,

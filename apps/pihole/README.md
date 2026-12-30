@@ -2,7 +2,7 @@
 
 Two Pi-hole v6 instances serve the household's DNS: Pi-hole 1 (`pihole/ip`) is an LXC on Proxmox (`pve-next`) and
 Pi-hole 2 (`pihole2/ip`) is a container on the TrueNAS NAS, so losing `pve-next` does not take all DNS down. Provisioning Pi-hole 2 is
-`yarn nx run pihole:provision-pihole2` (`pihole:provision` is [not safe to run yet](#pi-hole-1-terraform-piholeprovision)), configuration [`yarn nx run pihole:deploy`](#deploy-yarn-nx-run-piholedeploy), and the DNS records alone `yarn nx run pihole:dns-records`.
+`yarn nx run pihole:provision-pihole2` ([`pihole:provision`](#pi-hole-1-terraform-piholeprovision) only makes a lost Pi-hole 1 again), configuration [`yarn nx run pihole:deploy`](#deploy-yarn-nx-run-piholedeploy), and the DNS records alone `yarn nx run pihole:dns-records`.
 
 The Tailscale exit node LXC (`apps/tailscale`, 10.2.0.170, CT 20170 on node `pve-next`) resolves through both Pi-holes, so the phone
 keeps DNS when one Pi-hole is down: tailscaled forwards exit node clients' DNS through the LXC's OS resolver. A freshly
@@ -124,7 +124,7 @@ Then it asks each running Pi-hole for its records, as the deploy does, and ends 
 `yarn nx run pihole:deploy`. The container play reads `truenas/ip`, `truenas/username`, `pihole2/ip`, `pihole2/nic`, `unifi/ip` and the SSH public keys. The
 deploy also needs `pihole/ip`, `pihole/password`, `tailscale/subnet-routes` and `k8s/ip`, and reads `home-gateway/ip` when it is set.
 It reads no Proxmox setting except the public key, and never runs Terraform.
-Each of `proxmox/ssh-key/public`, `dev/ssh-key/public` and `home-assistant/ssh-key-public` holds one public key per line ([`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); they are checked before anything is written, and a key two fields hold is authorized once. The play rewrites root's `authorized_keys` in the container's filesystem only while the container is stopped (a new one, or one you stopped), and leaves a running Pi-hole alone, so a key added later does not reach a running Pi-hole: add the line to `/root/.ssh/authorized_keys` there. Pi-hole 1 gets the same keys as one newline-joined Terraform string when its container is created; do not run `yarn nx run pihole:provision` just to add a key, because the container can be replaced. Use it for the Pi-hole 2 migration.
+Each of `proxmox/ssh-key/public`, `dev/ssh-key/public` and `home-assistant/ssh-key-public` holds one public key per line ([`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); they are checked before anything is written, and a key two fields hold is authorized once. The play rewrites root's `authorized_keys` in the container's filesystem only while the container is stopped (a new one, or one you stopped), and leaves a running Pi-hole alone, so a key added later does not reach a running Pi-hole: add the line to `/root/.ssh/authorized_keys` there. Pi-hole 1 gets the same keys as one newline-joined Terraform string when its container is created; so add a later key in place there too.
 
 Pi-hole 2 takes the address of the old Proxmox container (`pihole2/ip`), so nothing that points at it
 changes: clients, the Tailscale exit node's resolvers, the vmagent scrape and probe jobs and the alerts all use that address.
@@ -192,12 +192,21 @@ Before step 1, in the terminal you run every `nx` command from: `export OP_VAULT
 
 ### Pi-hole 1 Terraform (`pihole:provision`)
 
-`yarn nx run pihole:provision` still creates Pi-hole 1 with Terraform (`src/provision`), then runs the same Pi-hole 2 step as `provision-pihole2`, then deploys. **It is not safe to run yet**, for two reasons:
+`yarn nx run pihole:provision --createPihole1=true` creates Pi-hole 1 with Terraform (`src/provision`), starts it, runs the
+same Pi-hole 2 step as `provision-pihole2`, then deploys. Use it only when Pi-hole 1 is gone from `pve-next`: it applies only a
+plan that creates Pi-hole 1, so once the state holds it again a second run stops and changes nothing. If a run made the
+container and then stopped, run `pct start <vmid>` on `pve-next`, then `provision-pihole2`. **Without the
+option it stops before it reads anything**, because Pi-hole 1 there was restored from a PBS backup: the Terraform state (key
+`pihole/terraform.tfstate` of the shared bucket) does not hold it, and Proxmox refuses a second container with its ID. For
+Pi-hole 2 alone, run `provision-pihole2`. Do not import the restored container: Terraform then follows the old container id
+and plans to replace the running container.
 
-1. It reads `proxmox/host/pve`, `proxmox/username` and `proxmox/password`, which are the old Proxmox host's values, but Pi-hole 1 now lives on `pve-next`. Run against them, the apply fails with `api error: code: 401 message: authentication failure` (provider `telmate/proxmox`, `provision.tf` line 12).
-2. Pi-hole 1 on `pve-next` was restored from a PBS backup, not created by Terraform. An apply would try to create a container whose vmid already exists, and the Terraform state (key `pihole/terraform.tfstate` of the shared bucket) knows nothing about it.
-
-The script has no guard: it does not check which host `proxmox/host/pve` names or whether the vmid already exists. Use `provision-pihole2` to provision only Pi-hole 2. Before running `pihole:provision`, point the Terraform at `pve-next` settings and stop it from creating Pi-hole 1. Do not import the restored container: Terraform then follows the old container id and plans to replace the running container. That change has not been done.
+Before a run, the computer needs what [the Tailscale exit node](../tailscale/README.md) needs for pve-next: it trusts the
+cluster's CA ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)) and it knows the SSH host
+key of pve-next and holds a key that logs in as root there; a run stops at a host key that `~/.ssh/known_hosts` does not hold.
+When your SSH agent holds a key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it plans
+anything. Terraform signs in with `pve-next/host` and `pve-next/password`
+as `root@pam`. A run has not been tried against the real `pve-next`.
 
 ### Rollback
 

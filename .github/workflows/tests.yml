@@ -123,6 +123,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
       - uses: ./.github/actions/test-node-setup
+      # windows-dev's certificate check runs the real provider.
+      - name: Use Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.15.3"
+          terraform_wrapper: false
       - name: Run pve part 4 tests
         run: |
           yarn nx run-many --target=test --parallel --projects=pve,windows-dev --configuration=ci-part-4

@@ -1,8 +1,13 @@
-import { runPlaybook } from "@ha/ansible"
+import { checkedHostKeyVars, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
-import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
+import {
+  joinSshPublicKeys,
+  parseSshPublicKeyFields,
+  parseSshPublicKeys,
+  requestSigning,
+} from "@ha/ssh-public-keys"
 import * as terraform from "@ha/terraform"
 import path from "path"
 import { v4 as uuid } from "uuid"
@@ -11,12 +16,11 @@ import deploy from "./deploy"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  logger.info("Provisioning Pi-hole")
+  logger.info("Provisioning the Tailscale exit node")
   const ip1 = await configurationApi.get("tailscale/ip")
   const gateway = await configurationApi.get("unifi/ip")
-  const pveHost = await configurationApi.get("proxmox/host/pve")
-  const pmUsername = await configurationApi.get("proxmox/username")
-  const pmPassword = await configurationApi.get("proxmox/password")
+  const pveHost = await configurationApi.get("pve-next/host")
+  const pmPassword = await configurationApi.get("pve-next/password")
   const hostname = `tailscale-${uuid()}`
   // Both Pi-holes, so the exit node's tailscaled (which forwards DNS through the
   // OS resolver) fails over when one is down. Proxmox takes the two addresses
@@ -42,13 +46,21 @@ const run = async (
     ]),
   )
 
+  // Before Terraform, so a request nobody approves leaves no half-made container.
+  for (const key of parseSshPublicKeys(
+    "proxmox-ssh-key/public",
+    await configurationApi.get("proxmox-ssh-key/public"),
+  )) {
+    await requestSigning(`root@${pveHost}`, key)
+  }
+
   const vmId = ip1.split(".").slice(1).join("")
 
   var vars = {
     ip: `${ip1}/8`,
     gateway,
-    pmApiUrl: `https://${pveHost}/api2/json`,
-    pmUsername,
+    pmApiUrl: `https://${pveHost}:8006/api2/json`,
+    pmUsername: "root@pam",
     pmPassword,
     sshKey,
     hostname,
@@ -62,11 +74,11 @@ const run = async (
     path.join(__dirname, "..", ".terraform"),
   )
 
-  const proxmoxIp = await configurationApi.get("proxmox/ip")
   await runPlaybook(
     path.join(__dirname, "..", "src", "provision", "provision.yml"),
-    [proxmoxIp],
+    [pveHost],
     {
+      ...checkedHostKeyVars,
       vmId,
     },
   )

@@ -225,7 +225,8 @@ const secretNames = [
   "pve-nas-iso/username",
   "pve-nas-iso/password",
   // pve-next, the Proxmox VE 9.3 host that replaces the old one. Its own items,
-  // so the old host's proxmox/* and pve-nas-iso/* values stay what apps still read.
+  // so the old host's values stay apart. Nothing signs in with the old proxmox/* and pve-nas-iso/*
+  // entries; guests still get proxmox/ssh-key/public, nameserver and vm-template-id.
   "pve-next/host",
   "pve-next/password",
   // The verified public host key of pve-next, read at its console, and of the second node below.

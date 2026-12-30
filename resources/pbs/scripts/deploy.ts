@@ -1,14 +1,11 @@
-import { execFile } from "child_process"
-import { mkdtemp, rm, writeFile } from "fs/promises"
-import { tmpdir } from "os"
 import path from "path"
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
-  configuredFor,
   parseSshPublicKeys,
   probeSshLogin,
+  requestSigning,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
 
@@ -54,63 +51,6 @@ const firstmateKey = async (
     configurationApi.get as (name: string) => Promise<string>
   )(name).catch(() => undefined)
   return value === undefined ? [] : [onePublicKey(name, value)]
-}
-
-const output = (
-  command: string,
-  args: string[],
-  env: NodeJS.ProcessEnv,
-  input?: string,
-): Promise<string | undefined> =>
-  new Promise((resolve, reject) => {
-    const child = execFile(command, args, { env }, (error, stdout) =>
-      resolve(error ? undefined : String(stdout)),
-    )
-    // A command that exits before it reads its input breaks the pipe. Its exit status, above, is its answer.
-    child.stdin?.on("error", (error: NodeJS.ErrnoException) => {
-      if (error.code !== "EPIPE") {
-        reject(error)
-      }
-    })
-    child.stdin?.end(input)
-  })
-
-/**
- * Asks the agent ssh uses for one signature by this key before the first sign-in, so that 1Password shows
- * its approval at once: a sign-in that waits on an unseen prompt times out. Does nothing when the agent
- * does not hold the key, as in a job with its own agent.
- */
-const requestSigning = async (
-  destination: string,
-  publicKey: string,
-): Promise<void> => {
-  const { agent } = await configuredFor("ssh", destination)
-  if (!agent) {
-    return
-  }
-  const env = { ...process.env, SSH_AUTH_SOCK: agent }
-  const held = await output("ssh-add", ["-L"], env)
-  if (!held?.includes(publicKey.split(" ")[1]!)) {
-    return
-  }
-  const folder = await mkdtemp(path.join(tmpdir(), "pbs-sign-"))
-  try {
-    const file = path.join(folder, "key.pub")
-    await writeFile(file, `${publicKey}\n`, { mode: 0o600 })
-    const signature = await output(
-      "ssh-keygen",
-      ["-Y", "sign", "-f", file, "-n", "home-ops"],
-      env,
-      "home-ops pbs deploy\n",
-    )
-    if (signature === undefined) {
-      throw new Error(
-        "The signing request was not approved, so nothing signs in. Approve it in 1Password and run the deploy again.",
-      )
-    }
-  } finally {
-    await rm(folder, { recursive: true, force: true })
-  }
 }
 
 /**

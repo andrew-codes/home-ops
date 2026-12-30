@@ -1,12 +1,20 @@
 const runPlaybook = jest.fn()
-const terraformApply = jest.fn()
+const terraformPlan = jest.fn()
+const terraformApplyPlan = jest.fn()
 const deploy = jest.fn()
+const requestSigning = jest.fn()
 
 jest.mock("@ha/ansible", () => ({
+  ...jest.requireActual("@ha/ansible"),
   runPlaybook: (...a: unknown[]) => runPlaybook(...a),
 }))
+jest.mock("@ha/ssh-public-keys", () => ({
+  ...jest.requireActual("@ha/ssh-public-keys"),
+  requestSigning: (...a: unknown[]) => requestSigning(...a),
+}))
 jest.mock("@ha/terraform", () => ({
-  apply: (...a: unknown[]) => terraformApply(...a),
+  plan: (...a: unknown[]) => terraformPlan(...a),
+  applyPlan: (...a: unknown[]) => terraformApplyPlan(...a),
 }))
 jest.mock("../../scripts/deploy", () => ({
   __esModule: true,
@@ -36,10 +44,9 @@ const values: Record<string, string> = {
   "unifi/ip": "10.0.0.1",
   "truenas/ip": "10.0.0.50",
   "truenas/username": "admin",
-  "proxmox/host/pve": "10.0.0.10",
-  "proxmox/ip": "10.0.0.10",
-  "proxmox/username": "root@pam",
-  "proxmox/password": "old-secret",
+  "pve-next/host": "192.0.2.5",
+  "pve-next/password": "root-api-password",
+  "proxmox-ssh-key/public": `${DEV_KEY}\n`,
   "proxmox/ssh-key/public": `${PROXMOX_KEY}\n`,
   // Two keys on separate lines, one with a quote and a colon-space in its comment.
   "dev/ssh-key/public": `${DEV_KEY}\r\n${DEV_KEY_2}\n`,
@@ -59,6 +66,15 @@ const makeApi = (overrides: Record<string, string> = {}, only?: string[]) => {
   return { get, api: { get } as any }
 }
 
+// Terraform 1.15.3's `show -json` for provision.tf, with the old Pi-hole 2 still in the state.
+const planned = (...actions: string[]) => ({
+  file: "/tmp/plan",
+  resource_changes: [
+    { address: "proxmox_lxc.pihole1[0]", change: { actions } },
+    { address: "proxmox_lxc.pihole2[0]", change: { actions: ["forget"] } },
+  ],
+})
+
 beforeEach(() => jest.clearAllMocks())
 
 describe("pihole:provision-pihole2", () => {
@@ -77,7 +93,7 @@ describe("pihole:provision-pihole2", () => {
 
     await provisionPihole2(api)
 
-    expect(terraformApply).not.toHaveBeenCalled()
+    expect(terraformPlan).not.toHaveBeenCalled()
     expect(runPlaybook).toHaveBeenCalledTimes(1)
     const [playbook, hosts, vars, , secretVars] = runPlaybook.mock.calls[0]
     expect(playbook).toMatch(/apps\/truenas\/src\/containers\/index\.yml$/)
@@ -107,19 +123,82 @@ describe("pihole:provision-pihole2", () => {
   })
 })
 
+// Intent (the task's goal): pihole:provision signs in to pve-next, and makes Pi-hole 1 only when
+// asked (README.md, "Pi-hole 1 Terraform").
 describe("pihole:provision", () => {
-  test("Runs the Pi-hole 1 Terraform, then Pi-hole 2.", async () => {
-    const { api } = makeApi()
+  test("Asked for Pi-hole 1, it signs in to pve-next and starts the container there, then does Pi-hole 2.", async () => {
+    const { get, api } = makeApi()
+    terraformPlan.mockResolvedValue(planned("create"))
 
-    await provision(api)
+    await provision(api, undefined, { createPihole1: true })
 
-    expect(terraformApply).toHaveBeenCalledTimes(1)
-    expect(terraformApply.mock.calls[0][0]).toMatchObject({
-      pmApiUrl: "https://10.0.0.10/api2/json",
+    expect(terraformApplyPlan).toHaveBeenCalledTimes(1)
+    expect(terraformApplyPlan.mock.calls[0][0]).toEqual(planned("create"))
+    expect(terraformPlan.mock.calls[0][0]).toMatchObject({
+      pmApiUrl: "https://192.0.2.5:8006/api2/json",
+      pmUsername: "root@pam",
+      pmPassword: "root-api-password",
       // One key per line, in field order, the repeat dropped.
       sshKey: [PROXMOX_KEY, DEV_KEY, DEV_KEY_2, HA_KEY].join("\n"),
     })
     expect(runPlaybook).toHaveBeenCalledTimes(2)
+    expect(runPlaybook.mock.calls[0][1]).toEqual(["192.0.2.5"])
+    // The root login there checks the host key (README.md, "Pi-hole 1 Terraform").
+    expect(runPlaybook.mock.calls[0][2]).toMatchObject({
+      ansible_host_key_checking: true,
+      ansible_ssh_common_args: "-o StrictHostKeyChecking=yes",
+      ansible_ssh_args: "-C -o ControlPath=none",
+    })
+    expect(get.mock.calls.map(([key]) => key)).not.toContain("proxmox/password")
     expect(deploy).toHaveBeenCalledWith(api)
+    // The key that logs in as root is approved before anything is planned (d-bazooo).
+    expect(requestSigning).toHaveBeenCalledWith("root@192.0.2.5", DEV_KEY)
+    expect(requestSigning.mock.invocationCallOrder[0]).toBeLessThan(
+      terraformPlan.mock.invocationCallOrder[0]!,
+    )
   })
+
+  test("A sign-in nobody approves stops the run before anything is planned.", async () => {
+    requestSigning.mockRejectedValueOnce(new Error("not approved"))
+
+    await expect(
+      provision(makeApi().api, undefined, { createPihole1: true }),
+    ).rejects.toThrow("not approved")
+
+    expect(terraformPlan).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
+  })
+
+  test("Not asked for Pi-hole 1, it stops before it reads anything and says what to run.", async () => {
+    const { get, api } = makeApi()
+
+    await expect(provision(api)).rejects.toThrow(
+      /already exists on pve-next.*pihole:provision-pihole2.*--createPihole1=true/,
+    )
+
+    expect(get).not.toHaveBeenCalled()
+    expect(terraformPlan).not.toHaveBeenCalled()
+    expect(runPlaybook).not.toHaveBeenCalled()
+    expect(deploy).not.toHaveBeenCalled()
+  })
+
+  // Once a recovery has put Pi-hole 1 in the state, a run would change the running container.
+  test.each([
+    ["change in place", ["update"]],
+    ["replacement", ["delete", "create"]],
+    ["plan with no change", ["no-op"]],
+  ])(
+    "Asked for Pi-hole 1, it refuses a %s and applies nothing.",
+    async (_, actions) => {
+      terraformPlan.mockResolvedValue(planned(...actions))
+
+      await expect(
+        provision(makeApi().api, undefined, { createPihole1: true }),
+      ).rejects.toThrow(/only creates a lost Pi-hole 1.*nothing was changed/)
+
+      expect(terraformApplyPlan).not.toHaveBeenCalled()
+      expect(runPlaybook).not.toHaveBeenCalled()
+      expect(deploy).not.toHaveBeenCalled()
+    },
+  )
 })

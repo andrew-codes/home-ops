@@ -48,6 +48,9 @@ This is how the running VM was created. The VM (guest ID `120144`) was created o
 
 ### The Proxmox certificate
 
+The Terraform of `resources/windows-dev`, `resources/firstmate-vm`, `resources/ops-runner`, `apps/tailscale` and
+`apps/pihole` checks the certificate in the same way, so the MacBook Pro needs this one trust for all of them.
+
 `provision`, `vm-plan`, `vm-apply` and `vm-plan/no-change` sign in to the Proxmox API of pve-next as `root@pam`, with the
 fields `pve-next/host` and `pve-next/password`. Terraform checks the server's certificate before it sends the password, and
 no setting turns that off. It checks again when it applies a saved plan, because it signs in again. When the computer does
