@@ -19,26 +19,38 @@ you are about to attach, and how to accept a file after you have opened it. A pi
 never passes: attach a copy. An older version keeps what a later edit removes, so report a mistake, do not only
 edit it.
 
-Before any write to a Confluence page, in any space, compare the live page's id, title and space key with the approved
-destination. An id or a title never shows which space a page is in, and a write to the wrong space cannot be taken
-back. This covers text, titles, comments, attachments, moves, viewing limits and deletion. For a new page or a move,
-compare the page it goes under or beside too.
-
-1. Before you ask for approval or review, run
-   `python3 scripts/bin/docs-check.py <page id> --destination <SPACE KEY> '<title>'`
-   and put the page id, title, space key and version it prints in the request. Keep nothing else of the page there.
-2. Send the write chained to the same check, so that a refusal stops it:
-   `python3 scripts/bin/docs-check.py <page id> --destination <SPACE KEY> '<title>' && twg confluence content ...`.
-   For a write to `HA`, give this check the new text as well. Take the space key and title from the approval, or from
-   the task when the write needs none, never from a new read of the page.
-3. When it refuses or cannot read the page, do not write and do not change the values until they match: report it.
-
 - Search that space for relevant documentation before starting work.
 - When you add, change, or remove a feature, service, or operational procedure, update the
   affected pages in space `HA` in the same unit of work. Documentation is not optional follow-up.
 - Read and write those pages with the `twg` CLI (`twg confluence search`, `twg confluence tree`,
   `twg confluence content get|create|update`); see the `twg-confluence` skill. Never use an
   Atlassian MCP server for this.
+
+## Before any write to a page
+
+Before any write to a Confluence page, in any space, compare the live page's id, title and space key with the approved
+destination: what the approval names, or the task when a write needs no approval. An id or a title does not show which
+space a page is in, and an older version keeps what was written to the wrong one. Compare twice, every time, with the
+same approved values, never values from a new read or search:
+
+```sh
+page='<id>' space='<SPACE KEY>' title='<title>'
+python3 scripts/bin/docs-check.py "$page" --destination "$space" "$title"                                      # 1
+python3 scripts/bin/docs-check.py "$page" --destination "$space" "$title" && twg confluence content ... "$page" # 2
+```
+
+1. Run the first before you prepare the write or ask for its approval. Put the page id, title, space key and version it
+   prints in the request, and nothing else of the page.
+2. Send the write chained to the second, so that a refusal stops it. For a write to `HA`, give this check the new text too.
+
+- The write names the same `"$page"`, as a number and without `--site` or `--profile`, so that it reaches the page and
+  site that were compared.
+- For a comment or an attachment, `page` is the page it is on. A command that takes only a comment or attachment id
+  names no page: take that id from a list of `"$page"` read after the first check.
+- For a new page, `page` is its parent, and its own text gets a docs check without a page. At the top of a space it has
+  no parent: give the create command the approved space key. For a move, chain a check of the page and one of the
+  parent or sibling it goes to.
+- When a check refuses or cannot read the page, do not write and do not change the values until they match: report it.
 
 # This repository is public
 
