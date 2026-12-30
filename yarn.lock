@@ -58,12 +58,13 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@anthropic-ai/sdk@npm:^0.103.0":
-  version: 0.103.0
-  resolution: "@anthropic-ai/sdk@npm:0.103.0"
+"@anthropic-ai/sdk@npm:^1.24.0":
+  version: 1.25.0
+  resolution: "@anthropic-ai/sdk@npm:1.25.0"
   dependencies:
+    "@opentelemetry/api": "npm:^1.4.1"
     json-schema-to-ts: "npm:^3.1.1"
-    standardwebhooks: "npm:^1.0.0"
+    standardwebhooks: "npm:>=1.0.0 <1.4.0"
   peerDependencies:
     zod: ^3.25.0 || ^4.0.0
   peerDependenciesMeta:
@@ -71,7 +72,7 @@ __metadata:
       optional: true
   bin:
     anthropic-ai-sdk: bin/cli
-  checksum: 10/b4bfb7b6c725fdf33bd85bce1657fcea5420d7193fb57debd29b6159f07e3450d68005529158d85996045a9f3df7de6bcc55ac842374ab56491e9b42d1c66518
+  checksum: 10/56bde3f2eb14c2689db14661f64430692e83b877ff853fe538ae451709f7ce5784f9125df380b8fee9937740eef828174c438066c2e72d0ff5401ba922d6ca6a
   languageName: node
   linkType: hard
 
@@ -3051,7 +3052,7 @@ __metadata:
     "@ha/configuration-workspace": "workspace:^0.0.1"
     "@ha/docker": "workspace:^0.0.1"
     "@ha/nx-executors": "workspace:^0.1.0"
-    "@langchain/anthropic": "npm:^1.5.0"
+    "@langchain/anthropic": "npm:^1.6.12"
     "@langchain/core": "npm:^1.5.7"
     "@langchain/langgraph": "npm:^1.4.18"
     "@langchain/langgraph-checkpoint": "npm:^1.2.3"
@@ -3676,15 +3677,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@langchain/anthropic@npm:^1.5.0":
-  version: 1.5.0
-  resolution: "@langchain/anthropic@npm:1.5.0"
+"@langchain/anthropic@npm:^1.6.12":
+  version: 1.6.12
+  resolution: "@langchain/anthropic@npm:1.6.12"
   dependencies:
-    "@anthropic-ai/sdk": "npm:^0.103.0"
-    zod: "npm:^3.25.76 || ^4"
+    "@anthropic-ai/sdk": "npm:^1.24.0"
+    zod: "npm:^4.6.6"
   peerDependencies:
-    "@langchain/core": ^1.2.0
-  checksum: 10/ae436d864e1c0032d5fa0ea671b1d13354cd69b27143e928cff637f413392df1c090ee7f6b824e3847e782bbdf68748ea2071a64a90eac3b0aa11fc5ea887de2
+    "@langchain/core": ^1.5.7
+  checksum: 10/e71434469f38643379bfe22816cfff9e59d4e876990e894647903b7fd2ae4debf5d93d33e72da7aec6657fca8ca0505234fee11d85662f96fb54c093afa4f920
   languageName: node
   linkType: hard
 
@@ -4584,6 +4585,13 @@ __metadata:
   dependencies:
     "@octokit/openapi-types": "npm:^18.0.0"
   checksum: 10/4bcd18850d5397e5835f5686be88ad95e5d7c23e7d53f898b82a8ca5fc1f6a7b53816ef6f9f3b7a06799c0b030d259bf2bd50a258a1656df2dc7f3e533e334f8
+  languageName: node
+  linkType: hard
+
+"@opentelemetry/api@npm:^1.4.1":
+  version: 1.10.0
+  resolution: "@opentelemetry/api@npm:1.10.0"
+  checksum: 10/630356af2c4caa2e15a102060360fac708651a9e21f45a9035a6c846dd01e51ff4cc2d28fadc471d4dcdf6997561163631ab69c2efa7604ad2307529e22b593f
   languageName: node
   linkType: hard
 
@@ -12381,13 +12389,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"standardwebhooks@npm:^1.0.0":
-  version: 1.0.0
-  resolution: "standardwebhooks@npm:1.0.0"
+"standardwebhooks@npm:>=1.0.0 <1.4.0":
+  version: 1.3.0
+  resolution: "standardwebhooks@npm:1.3.0"
   dependencies:
     "@stablelib/base64": "npm:^1.0.0"
     fast-sha256: "npm:^1.3.0"
-  checksum: 10/02b74a3e4cd131affe8bf18945360747a5a0bf81c1d62a7bbbea3d40976b4fef4bb37de71a35cdc0fdc4d6f0d951a3b6031052e78bd086dc9b09b629b82d3919
+  checksum: 10/9b603521b65d259807d2934c13e9475a89cfc8f51dcf65b6c3a467bef0db40b98f835d454ff86b490f60981f02979ac3b1155ab2e0492dfcce625ee148e3f31f
   languageName: node
   linkType: hard
 
@@ -13575,7 +13583,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"zod@npm:^3.25.76 || ^4, zod@npm:^4.6.6":
+"zod@npm:^4.6.6":
   version: 4.6.7
   resolution: "zod@npm:4.6.7"
   checksum: 10/3ca8b8d6bb401538e59504c543db629ea7beaa775e504c3f22269b406fdffbf1431c856d59a597bf66d8487e4d2be12b03a55d76fc2c63d9f046eae1ca173bca
