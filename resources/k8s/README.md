@@ -79,7 +79,7 @@ value. If another CA signed it, trust that CA the same way as the cluster's.
 
 ## Moving the VM to pve-node-2
 
-`pve-node-2` is the title of the second node's 1Password item. Its name in Proxmox is another one, the `hostname` field of that item. `move-node` and Terraform read the name there, and what they print shows that name. `move-node` also reads the address in the `host` field, and stops when the cluster has another address for that name. From `pve-next` it signs in to that address only with the host key Proxmox keeps for the node, whatever the ssh settings of `pve-next` say.
+`pve-node-2` is the title of the second node's 1Password item. Its name in Proxmox is another one, the `hostname` field of that item. `move-node` and Terraform read the name there, and what they print shows that name. `move-node` also reads the address in the `host` field, and stops when the cluster has another address for that name. Before the play starts, it compares the host key of both nodes with the saved ones and stops when one is another. From `pve-next` it signs in to that address only with the host key Proxmox keeps for the node, whatever the ssh settings of `pve-next` say.
 
 The move has one planned restart, then a live move. The restart gives the VM a CPU type both nodes have (`x86-64-v3`), because a live move needs the same CPU type on both sides. The live move keeps the VM running while its disk copies. The steps run in this order. The play is `src/provision/move-node.yml`, and each mode is an nx target:
 

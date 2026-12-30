@@ -249,13 +249,24 @@ describe("k8s scripts read configuration values as strings", () => {
 
     expect(runPlaybook).toHaveBeenCalledWith(
       expect.stringMatching(/move-node\.yml$/),
-      ["pve-next.local"],
+      [PVE_NEXT],
       {
         move_mode: "plan",
         to_node: "node-b",
         to_address: "pve-node-2.local",
       },
     )
+  })
+
+  // HOO-1363: "compares each machine's SSH host key with the saved one before it signs in". The play
+  // signs in to both nodes, to the second one from pve-next.
+  it("move-node starts no play when either node's saved key is refused", async () => {
+    ;(checkHostKeys as jest.Mock).mockRejectedValueOnce(new Error("refused"))
+
+    await expect(runMove(createApi(), "move")).rejects.toThrow("refused")
+
+    expect(checkHostKeys).toHaveBeenCalledWith([PVE_NEXT, PVE_NODE_2])
+    expect(runPlaybook).not.toHaveBeenCalled()
   })
 
   // Every script that describes the VM reads the target here, and provision resets kubeadm where

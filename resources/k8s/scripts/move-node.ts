@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { checkHostKeys } from "@ha/ssh-public-keys"
 import path from "path"
 import { provisionDir, vmSettings } from "./vm"
 
@@ -55,6 +56,8 @@ const runMove = async (
     configurationApi,
     { installKeys: false },
   )
+  // The play signs in to the second node from pve-next, where runPlaybook cannot compare its key.
+  await checkHostKeys([pveNextHost, vmNodeHost])
   await runPlaybook(path.join(provisionDir, "move-node.yml"), [pveNextHost], {
     move_mode: mode,
     to_node: terraformVars.targetNode,
