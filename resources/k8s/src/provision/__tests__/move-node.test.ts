@@ -455,7 +455,8 @@ needsAnsible(describe)("move-node plan", () => {
   // node's 1Password item is not its name, and the play has no name of its own to fall back to.
   it.each([
     ["the title of its item", "pve-node-2", "is not online in the cluster"],
-    ["no name", null, "must be the target node's name in Proxmox"],
+    ["no name", undefined, "must be the target node's name in Proxmox"],
+    ["the node the VM leaves", "pve-next", "is already on pve-next"],
   ])(
     "refuses to move when it is given %s for the target",
     (_what, name, said) => {

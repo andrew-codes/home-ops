@@ -400,6 +400,7 @@ class DiskSync(SentToTheNode):
             "both are over the same two drives": (lambda s: (over_two_drives(s), files_over_two_drives(s)), another),
             "the VM storage is off": (lambda s: s["storages"][1].update(disable=1), another),
             "the VM storage is gone": (lambda s: s["storages"].pop(1), another),
+            "the VM storage is of another node": (lambda s: s["storages"][1].update(nodes="pve-next"), another),
             "the file storage is gone": (lambda s: s["storages"].pop(0), another),
             "the folder is not on the device that was looked up": (
                 replaced_since, "the test stopped on the node: the folder is on another file system"),
@@ -426,6 +427,12 @@ class DiskSync(SentToTheNode):
         status, kept = self.run_job(broken)
         self.assertEqual(status, 0, kept)
         self.assertSentOnly("1", "64", "30", "15")
+
+    # HOO-1501's goal, "check sibling jobs for the same identifier mismatch": a storage is limited to a node by its name
+    # in Proxmox.
+    def test_a_storage_limited_to_the_node_is_found(self):
+        status, kept = self.run_job(lambda s: s["storages"][1].update(nodes="pve-next," + nodes.TARGET))
+        self.assertEqual(status, 0, kept)
 
     def test_a_result_that_cannot_be_kept_stops_the_job_before_it_reaches_the_node(self):
         KEPT.parent.mkdir(parents=True, exist_ok=True)
