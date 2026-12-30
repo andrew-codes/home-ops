@@ -29,4 +29,4 @@ python3 tests/save-probe-inventory.test.py
 ./tests/home-ops-inputs.test.sh
 python3 tests/firstmate-keys-files.test.py
 ./tests/set-up-firstmate-keys.test.sh
-python3 -m unittest discover -s tests -p test_run_test_list.py
+python3 tests/test_run_test_list.py
