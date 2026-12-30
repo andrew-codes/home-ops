@@ -38,9 +38,10 @@ def failure(reason=''):
 # The router reader's sentences. Its output is repeated only when it is one of
 # these, so that nothing it was sent can reach the log.
 ROUTER_REASONS = {
-    'Router plan did not pass', 'Router verification did not pass', 'Router response is incomplete',
+    'Router plan did not pass', 'Router verification did not pass',
     'Dynamic forwarding settings are incomplete', 'Dynamic forwarding cannot be ruled out',
     *('The router %s step did not complete' % name for name in ('sign-in', 'plan', 'verification', 'settings', 'network list', 'forward list', 'client list', 'health')),
+    *('The router %s reply is incomplete' % name for name in ('settings', 'network list', 'forward list', 'client list', 'health')),
 }
 
 def load(name, path):

@@ -62,7 +62,7 @@ export async function readSession(session: UnifiSession, config: RouterConfig) {
       data?: Record<string, unknown>[]
     }>(`/proxy/network/api/s/default/${suffix}`)
     if (!Array.isArray(response?.data) || response.meta?.rc !== "ok") {
-      throw new Unproven("Router response is incomplete")
+      throw new Unproven(`The router ${name} reply is incomplete`)
     }
     return response.data
   }
@@ -74,21 +74,31 @@ export async function readSession(session: UnifiSession, config: RouterConfig) {
   ) {
     throw new Unproven("Dynamic forwarding settings are incomplete")
   }
+  const forwarding = [
+    "upnp_enabled",
+    "upnp_nat_pmp_enabled",
+    "natpmp_enabled",
+    "nat_pmp_enabled",
+  ]
+  const reported = (row: Record<string, unknown>, keys: string[]) =>
+    keys.filter((key) => key in row).map((key) => row[key])
+  // Every row's flags count, so that none can contradict `usg` unseen.
   const dynamicSettings = settings.flatMap((row) => {
-    const natPmp = ["upnp_nat_pmp_enabled", "natpmp_enabled", "nat_pmp_enabled"]
-      .filter((key) => key in row)
-      .map((key) => row[key])
-    if (row.key === "upnp") {
-      const flags = ["upnp_enabled", "enabled"]
-        .filter((key) => key in row)
-        .map((key) => row[key])
-      return [...natPmp, ...(flags.length ? flags : [undefined])]
-    }
     // `usg` must say both are off: a flag it leaves out is not an off one.
     if (row.key === "usg") {
-      return [...natPmp, row.upnp_enabled, row.upnp_nat_pmp_enabled]
+      return [
+        row.upnp_enabled,
+        row.upnp_nat_pmp_enabled,
+        ...reported(row, forwarding),
+      ]
     }
-    return natPmp
+    if (row.key === "upnp") {
+      const own = reported(row, [...forwarding, "enabled"])
+      return reported(row, ["upnp_enabled", "enabled"]).length
+        ? own
+        : [...own, undefined]
+    }
+    return reported(row, forwarding)
   })
   if (
     dynamicSettings.length === 0 ||

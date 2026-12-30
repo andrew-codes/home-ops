@@ -67,6 +67,12 @@ def build(raw, reachable):
         if not isinstance(item, dict) or not isinstance(item.get('name'), str) or (not isinstance(item.get('purpose'), str)):
             raise Unproven('A network record is malformed')
         purpose, name = (item['purpose'], item['name'])
+        # A row's other fields must not give it a WAN or VPN role its purpose denies.
+        if item.get('vpn_type') not in (None, '', 'none'):
+            raise Unproven('A network reports a VPN type')
+        wan_types = (item.get('wan_type'), item.get('wan_type_v6'))
+        if purpose != 'wan' and (item.get('wan_networkgroup') not in (None, '') or any(kind not in (None, '', 'disabled') for kind in wan_types)):
+            raise Unproven('A network that is not a WAN reports WAN settings')
         # A WAN, VPN or unknown network is judged even when the router marks it disabled.
         if item.get('enabled') is False and purpose in {'corporate', 'guest', 'vlan-only'}:
             continue

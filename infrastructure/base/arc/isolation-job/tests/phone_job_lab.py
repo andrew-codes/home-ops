@@ -214,6 +214,7 @@ class Checks(unittest.TestCase):
         named = {
             'pin': 'reading the router: A required step failed',
             'router-unproven': 'reading the router: Dynamic forwarding settings are incomplete',
+            'router-incomplete': 'reading the router: The router forward list reply is incomplete',
             'router-private': 'reading the router: The router gave no recognised reason',
             'router-shape': 'reading the router: Router output is invalid',
             'unhashable-forward': 'building the target list',
@@ -226,7 +227,7 @@ class Checks(unittest.TestCase):
             'control-after': 'running the control check after the host check: An SSH observation is unproven',
         }
         next_step = {
-            'pin': 'ci get', 'router-unproven': 'ci get', 'router-private': 'ci get', 'router-shape': 'ci get', 'unhashable-forward': 'ci get', 'host-shape': 'ssh-control-after', 'wan-ipv6': 'ci get', 'udp': 'ci get', 'discovery': 'ci get',
+            'pin': 'ci get', 'router-unproven': 'ci get', 'router-incomplete': 'ci get', 'router-private': 'ci get', 'router-shape': 'ci get', 'unhashable-forward': 'ci get', 'host-shape': 'ssh-control-after', 'wan-ipv6': 'ci get', 'udp': 'ci get', 'discovery': 'ci get',
             'missing-storage': 'ci get', 'missing-ci': 'ci get', 'ambiguous-wan': 'ci get', 'ambiguous-forward': 'ci get',
             'template': 'ci create', 'pod-create': 'ci wait', 'lost-ack': 'ci wait',
             'pod-wait': 'ci attach', 'interrupt': 'ci attach', 'terminate': 'ci attach',
@@ -289,8 +290,15 @@ class Checks(unittest.TestCase):
                     self.assertTrue(build(wan)[0]['targets'])
         others = [({**ruled_out, 'name': 'WAN2', 'enabled': False, 'wan_networkgroup': 'WAN2'}, 'not marked enabled'),
                   ({'name': 'Remote', 'purpose': 'remote-user-vpn', 'enabled': False}, 'purpose is unsupported')]
+        # A row whose fields give it a role its purpose denies, enabled or not.
+        for enabled in (True, False):
+            lan = {**routed('Second', '10.1.0.1/24'), 'enabled': enabled}
+            others += [({**lan, 'wan_networkgroup': 'WAN2'}, 'not a WAN reports WAN settings'),
+                       ({**lan, 'wan_type': 'dhcp'}, 'not a WAN reports WAN settings'),
+                       ({**lan, 'wan_type_v6': 'dhcpv6'}, 'not a WAN reports WAN settings'),
+                       ({**lan, 'vpn_type': 'wireguard-server'}, 'reports a VPN type')]
         for other, expected in others:
-            with self.subTest(second=other['name']):
+            with self.subTest(second=other):
                 with self.assertRaisesRegex(inventory.Unproven, expected):
                     build(ruled_out, other)
 

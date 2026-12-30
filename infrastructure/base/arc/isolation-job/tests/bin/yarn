@@ -12,6 +12,9 @@ failure = os.environ.get('FAIL')
 if failure == 'router-unproven':
     print(json.dumps({'unproven': 'Dynamic forwarding settings are incomplete'}))
     sys.exit(0)
+if failure == 'router-incomplete':
+    print(json.dumps({'unproven': 'The router forward list reply is incomplete'}))
+    sys.exit(0)
 if failure == 'router-private':
     print(json.dumps({'unproven': 'connect standin-private-name at 192.0.2.1'}))
     sys.exit(0)

@@ -52,6 +52,7 @@ test("reads the inventory without changing the controller", async () => {
   }
   let settings: Array<Record<string, unknown>> = [usg]
   let unanswered = ""
+  let cutShort = ""
   const session = new UnifiSession(async ({ method, path }) => {
     reads.push(path)
     if (method !== "GET") throw new Error("unexpected write")
@@ -59,7 +60,9 @@ test("reads the inventory without changing the controller", async () => {
       throw new Error("connect ETIMEDOUT 192.0.2.1:443")
     }
     let body: unknown
-    if (path.endsWith("/get/setting")) {
+    if (cutShort && path.endsWith(cutShort)) {
+      body = { meta: { rc: "error" }, data: [] }
+    } else if (path.endsWith("/get/setting")) {
       body = { meta: { rc: "ok" }, data: settings }
     } else if (path.endsWith("/rest/portforward")) {
       body = { meta: { rc: "ok" }, data: [] }
@@ -100,6 +103,23 @@ test("reads the inventory without changing the controller", async () => {
     expect(said).toBe(`The router ${step} step did not complete`)
   }
   unanswered = ""
+
+  for (const [suffix, step] of [
+    ["/get/setting", "settings"],
+    ["/stat/health", "health"],
+  ]) {
+    cutShort = suffix
+    await expect(readSession(session, config)).rejects.toThrow(
+      `The router ${step} reply is incomplete`,
+    )
+  }
+  cutShort = ""
+
+  // A row other than `usg` that reports UPnP on contradicts it.
+  settings = [usg, { key: "mgmt", upnp_enabled: true }]
+  await expect(readSession(session, config)).rejects.toThrow(
+    "Dynamic forwarding cannot be ruled out",
+  )
 
   for (const incomplete of [
     [],
