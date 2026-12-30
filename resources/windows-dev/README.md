@@ -531,10 +531,9 @@ the field after the join. A key only matters while windows-dev is signed out of 
 then missing, expired, already used or revoked, the step stops and says so: save a new key in the field
 and run it again.
 
-The key is never on a command line or in a log. The computer that runs the deploy never writes it to a
-file, so a deploy that you stop or that is killed leaves no copy of it there. Ansible gets it in the
-environment variable `TAILSCALE_AUTH_KEY`. On windows-dev the step writes it to a temporary file for
-Tailscale to read, and removes that file when the join ends.
+The key is not passed on a command line, and the task that runs the join has `no_log`, so the key stays out of
+Ansible's output. Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. On windows-dev the join writes it to
+a file in the deploy user's temporary folder for Tailscale to read, and attempts to remove that file when the join ends.
 
 Generate the key in the Tailscale admin console under Settings, Keys. For windows-dev it needs these
 settings ([Tailscale's documentation](https://tailscale.com/docs/features/access-control/auth-keys)):
@@ -713,7 +712,7 @@ The Terraform state is in the shared Backblaze B2 bucket, key `windows-dev/terra
 and `finish-install` read it first and stop before they write to the host when the guest 30000 exists and the state does
 not hold it. If the bucket's key is empty, Terraform would plan to create the VM, which fails on the guest id.
 
-Do not import the VM to rebuild a lost state: a failed import would leave a state that plans a replacement. Restore the previous version of the key in the Backblaze web page instead.
+Do not import the VM to rebuild a lost state. Restore the previous version of the key in the Backblaze web page instead.
 Run `yarn nx run windows-dev:plan` to check the state against the running VM: it must not say create, delete or replace.
 
 ## Host readiness plan
@@ -860,8 +859,6 @@ run on windows-dev or its host:
   apply that leaves the running VM alone.
 - **The first sign-in as it is now.** Windows was installed with an earlier answer file. SSH first and then the
   guest tools, as two commands of their own, have not run in a Windows setup.
-- **The Tailscale join with the key in `TAILSCALE_AUTH_KEY`.** No recorded `deploy` has joined windows-dev that way.
-  It is unknown whether windows-dev removes its temporary key file when the deploy is killed during the join.
 - **The automatic sign-in at boot.** `deploy` sets it up, but nobody has recorded a restart of the VM since then.
 - **A nightly Infinitary update that installs a release.** The first run, on Dec 16, 2026, found no newer stable
   release.

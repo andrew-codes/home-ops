@@ -267,11 +267,9 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
   example `tag:firstmate`, which must exist in the tailnet policy), and a short expiry such as 1 day,
   since the key only matters for the first join. A tagged node has key expiry disabled; an untagged one
   would need re-authenticating in the console after the node key expires.
-- **The key is never on a command line, in a log or in a file**, so a run that you stop or that is killed
-  leaves no copy of it. Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`, which only your
-  account and an administrator can read while the run lasts. On the guest, `tailscale up` reads the key from
-  its standard input. It is not in Terraform or the cloud-init snippet. If you stop the run during the join,
-  the guest can still finish joining.
+- **The key reaches `tailscale up` on its standard input**, so it is on no command line. The join task runs with
+  `no_log`, and pipelining keeps its values out of temporary files. Ansible gets the key in the environment variable
+  `TAILSCALE_AUTH_KEY`. If you stop the run during the join, the guest can still finish joining.
 - **Idempotent.** When `tailscale status` says the node is `Running`, the join is skipped and the key is
   not needed or read by the play. A revoked or expired key does no harm. A later deploy can still
   upgrade the package or enable automatic updates. The field can be deleted after the first join. A fresh

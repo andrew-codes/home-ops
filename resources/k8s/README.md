@@ -49,7 +49,7 @@ node, by its name in Proxmox (`pve-node-2/hostname`), so `provision` refuses whi
 ### The Proxmox certificate
 
 The Terraform of `resources/windows-dev`, `resources/firstmate-vm`, `resources/ops-runner`, `apps/tailscale` and
-`apps/pihole` checks the certificate in the same way, so the MacBook Pro needs this one trust for all of them.
+`apps/pihole` checks the certificate in the same way, so one trust of the Proxmox API address that each project configures covers all of them.
 
 `provision`, `vm-plan`, `vm-apply` and `vm-plan/no-change` sign in to the Proxmox API of pve-next with the
 fields `pve-next/host` and `pve-next/password`. Terraform checks the server's certificate before it sends the password, and

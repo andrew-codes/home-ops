@@ -8,8 +8,8 @@ resources/firstmate-vm, apps/pihole, apps/tailscale).
 Each of these projects, and `resources/ops-runner`, checks the certificate of the Proxmox API before it sends the password.
 [`test-certificate.sh`](test-certificate.sh) shows it with the real provider for `resources/k8s`, `resources/windows-dev`,
 `resources/firstmate-vm`, `resources/ops-runner`, `apps/pihole` and `apps/tailscale`: the `scripts/test-terraform.sh` of
-each calls it with stand-in variables. `resources/k8s-ci` has a check of its own. A run that stops at the certificate means
-the computer does not trust the cluster's CA: Terraform then stops with an `x509` error.
+each calls it with stand-in variables. `resources/k8s-ci` has a check of its own. A run that stops at the certificate: the trust step
+is in [The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate).
 
 Point the API address straight at Proxmox, with no proxy in front that redirects.
 

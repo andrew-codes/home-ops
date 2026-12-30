@@ -1,7 +1,7 @@
 # ops-runner
 
 An isolated runner that runs one reviewed home-ops job for any of our computers, so that the
-1Password values it needs never reach the computer that asked. The only job is sealing the
+1Password values it needs stay on the runner: the computer that asked gets back only the sealed result. The only job is sealing the
 `mqtt-credentials` Secret.
 
 **Disabled.** `runnerEnabled` in [`scripts/vm.ts`](scripts/vm.ts) is `false`: `provision` and
