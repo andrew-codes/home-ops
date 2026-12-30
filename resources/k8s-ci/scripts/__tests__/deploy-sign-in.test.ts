@@ -78,7 +78,10 @@ const withCiMachine = (
   body: (
     server: Awaited<ReturnType<SshServers["serve"]>>,
     trust: (hostKey?: string) => void,
-    run: (waitSeconds?: number) => Alongside<{
+    run: (
+      waitSeconds?: number,
+      slowSsh?: boolean,
+    ) => Alongside<{
       failure: string
       output: string
       written: { stdout: string; stderr: string }
@@ -119,8 +122,9 @@ const withCiMachine = (
           knownHosts,
           hostKey ? `${network.address} ${hostKey}\n` : "",
         ),
-      (waitSeconds) =>
+      (waitSeconds, slowSsh) =>
         servers.alongside(async (signal) => {
+          if (slowSsh) servers.slowToEnd()
           mockRun.signal = signal
           mockRun.plays = []
           let stopped: Promise<unknown> | undefined
@@ -194,15 +198,26 @@ const withCiMachine = (
         // ssh names the key it was shown only when it has another one to compare.
         named: () => "",
       },
+      {
+        what: "a key nobody trusted yet and ssh is slow to end",
+        rebuild: "ed25519" as const,
+        trusted: () => undefined,
+        named: () => "",
+        slowSsh: true,
+      },
     ])(
       "stops at the first connection and says the key was refused when the machine presents $what",
-      ({ rebuild, trusted, named }) =>
+      ({ rebuild, trusted, named, slowSsh }) =>
         withCiMachine(async (server, trust, run, knownHosts) => {
           trust(trusted(server.host.hostKey))
           await server.rebuild(rebuild)
           const started = Date.now()
 
-          const { failure, output } = await run()
+          // A refusal taken for an outage would be tried again until the wait is over.
+          const { failure, output } = await run(
+            slowSsh ? 1 : undefined,
+            slowSsh,
+          )
 
           expect(Date.now() - started).toBeLessThan(30_000)
           expect(failure).toContain(refused)

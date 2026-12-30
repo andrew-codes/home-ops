@@ -314,6 +314,18 @@ const sshServers = async (dir: string, ends: (() => unknown)[]) => {
     )
   }
 
+  /**
+   * Has ssh close its input a moment before it ends, as happens on a busy computer. A program that
+   * is still writing to it then sees the write fail while ssh runs.
+   */
+  const slowToEnd = () => {
+    const ssh = path.join(bin, "ssh")
+    writeFileSync(
+      ssh,
+      `${readFileSync(ssh, "utf8").replace("exec ", "")}status=$?\nexec <&-\nsleep 0.2\nexit $status\n`,
+    )
+  }
+
   const closeConnections = () => {
     const folder = path.join(dir, "shared")
     if (!existsSync(folder)) return
@@ -335,6 +347,7 @@ const sshServers = async (dir: string, ends: (() => unknown)[]) => {
     leaveConnectionOpen,
     closeConnections,
     silentAtTheCheck,
+    slowToEnd,
   }
 }
 

@@ -28,7 +28,8 @@ const deployAttempts = 3
 /**
  * What ssh says when the machine presents another host key than the trusted one, or has none of its
  * type. Ansible reports that as unreachable too, once the play is past its first login
- * (src/deployment/tasks/ssh-login.yml).
+ * (src/deployment/tasks/ssh-login.yml). It can lose these words while it sends a module. The next try
+ * then starts with that login, which names the refusal and stops.
  */
 const hostKeyRefused =
   /UNREACHABLE!.*(Host key verification failed|no matching host key type found)/

@@ -87,8 +87,9 @@ machine
 : >"$work/known_hosts"
 for known in "no key" "another key" "a key of another type"; do
   for playbook in provision/pve-prepare.yml provision/provision.yml deployment/deploy.yml deployment/verify.yml; do
-    # vm_id and guest_ip let provision.yml's first task reach its login.
-    if play "$playbook" --extra-vars "vm_id=30200 guest_ip=$ip" >/dev/null; then
+    # vm_id and guest_ip let provision.yml's first task reach its login. Pipelined, Ansible can lose
+    # the reason that ssh gives (src/deployment/tasks/ssh-login.yml), and the text below is that reason.
+    if play "$playbook" --extra-vars "vm_id=30200 guest_ip=$ip ansible_pipelining=false" >/dev/null; then
       fail "$playbook logged in with $known trusted"
     fi
     grep -q "Host key verification failed" "$work/last.log" || fail "with $known trusted, $playbook failed for another reason"

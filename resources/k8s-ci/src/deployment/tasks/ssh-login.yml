@@ -11,10 +11,16 @@
 
     # One attempt and its pause for each try. Tries closer together can make the network of this
     # machine drop every new connection for minutes.
+    # Not pipelined: Ansible would send its module while ssh still connects. When ssh has refused the
+    # key and is not quite gone, Ansible then reports a broken pipe without ssh's reason, and the
+    # refusal would pass for an outage. "piped" copies the module over this same ssh, not sftp.
     - name: Wait for an SSH login
       ansible.builtin.wait_for_connection:
         timeout: 1
         sleep: 5
+      vars:
+        ansible_pipelining: false
+        ansible_ssh_transfer_method: piped
       register: ssh_login
       until: >-
         ssh_login is succeeded or ssh_login.msg is search(host_key_refused)
