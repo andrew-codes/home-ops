@@ -228,11 +228,11 @@ only on the board itself.
 The job reads the PCI bus twice, once for the devices and once for the ports. When the two reads name different bridges, it
 fails and says nothing of any slot. Run it again.
 
-A maker can put a serial number or a hardware address into any text of the firmware. The job prints a text only when the
-whole of it is a public name on its own lists: makers, the names of boards and computers, and the usual names of slots. It
-prints `withheld` in place of any other text, and fails when that text was needed. The lists hold the names of most retail
-boards since 2013. For a board that is not on them, look for the model on its box or its invoice. The job asks for no serial
-number. It reads the details of every PCI bridge, also of one on a card, and prints only their links and slots.
+A maker can put a serial number or a hardware address into any text of the firmware, and one can look like a model. The
+job prints a text only when the whole of it is a name in `scripts/bin/home-ops-board-names.txt`, which says where the names
+are from. It prints `withheld` in place of any other text, also of a real name that is not in the file, and then it fails.
+In that case, look for the model on the board's box or its invoice. The job asks for no serial number. It reads the details
+of every PCI bridge, also of one on a card, and prints only their links and slots.
 
 Only this job can ask for these reads. A play that asks for one is refused.
 

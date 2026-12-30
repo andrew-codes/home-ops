@@ -50,7 +50,7 @@ READS = {
 }
 # What `board` alone may send. A play is handed the whole answer and can print it, and these can hold a serial number.
 BOARD_READS = {
-    'dmidecode': r'-t slot|-s (baseboard-(manufacturer|product-name|version)|system-product-name)',
+    'dmidecode': r'-t slot|-s baseboard-(manufacturer|product-name|version)',
     # The details of the PCI bridges alone (class 0604), also of one on a card. Those of a network card hold its
     # hardware address.
     'lspci': r'-D -PP -vmm|-D -vv -d ::0604',
@@ -470,66 +470,29 @@ def board_text(node, keyword):
     return ', '.join(line for line in lines if line and not line.startswith('#')) or None
 
 
-# The forms in which a text of the firmware is printed. A maker can put a serial number or a hardware address into any
-# of these texts and nothing marks one there, so a text is printed only when the whole of it is public names in such a
-# form. In a form, ~ is a space or a hyphen, and white space only parts the lines.
-MAKER = r"""
-    ASUS | ASUSTeK~Computer~Inc\.? | ASRock~?(Rack)?(~Inc\.?)? | Gigabyte(~Technology~Co\.,~?Ltd\.?)? | MSI
-    | Micro-Star~International~Co\.,~?Ltd\.? | Supermicro | Super~Micro~Computer,?~Inc\.? | Biostar(~Group)?
-    | EVGA(~Corp\.?)? | Intel(\(R\))?(~Corporation)? | Dell(~Inc\.?)? | HPE?
-    | Hewlett~Packard(~Company|~Enterprise)? | Lenovo | Acer | Fujitsu(~Siemens)? | ECS | Elitegroup | Foxconn
-    | Pegatron(~Corporation)? | Tyan(~Computer~Corporation)? | AZW"""
-SERIES = r"""(
-    prime | rog | strix | tuf | gaming(~(x|g1|k?[1-9]))? | aorus(~m)? | crosshair | maximus | sabertooth | proart
-    | creator | taichi | steel | legend | phantom | riptide | lightning | velocita | sonic | killer | pro4?s?
-    | pro~(a|p|vdh|m2) | professional | plus | elite | ultra | ultimate | master | edge | tomahawk | mortar
-    | bazooka | carbon | unify | torpedo | vision | aero | eagle | x?treme | extreme4? | hero | formula | deluxe
-    | designare | dark | ace | sage | apex | impact | carrara | lite | aura | mark~[12] | wi-?fi[67]?e? | ax | ac
-    | itx | stx | max | m[ap]g | meg | ex | d[su]?[23][hv]p? | s2[hpv]? | ud[1-9]? | hd[23v]p? | hg4 | hvs | dvs
-    | dgs | rs | pg | csm | br | cf | lm | ws | sli | se | le | xe | i{2,3} | iv | vi{1,3} | x?i{1,3} | 2t | 2l2t
-    | 10g | ddr[45] | d[345] | m\.2 | [rv][1-9](\.[0-9])? | [1-9]\.[0-9] | ms-7[0-9a-f]{3} )(?![a-z0-9])"""
-CHIPSET = """(
-    A[356]20 | B[3456]50 | B8[45]0 | X[34568]70 | X399 | [TW]RX[4589]0 | H61 | [BHQZ]7[57] | [BHQZ]8[157] | [HZ]97
-    | X[29]?99 | H110 | [BHQZ][12][57]0 | H310 | B36[05] | [HQZ]370 | Z390 | [HQ]4[17]0 | B460 | Z490 | [HQ]5[17]0
-    | B560 | Z590 | [HQ]6[17]0 | B660 | Z690 | [BH]7[67]0 | Z790 | H810 | B860 | Z890 )"""
-# A board's name has its chipset, and only right after that a letter that is no word. A whole computer's has its series.
-MODEL = rf"""
-    ({SERIES}~)* (GA-)?A?{CHIPSET}[a-z]{{0,2}}(d4[ui]2?)? ([ /-][a-z](?![a-z0-9]))? (([ /_+-]\(?|\(){SERIES}\)?)*
-    | nuc[0-9]{{1,2}}(i[3579])?[a-z]{{3}}(i[3579])?
-    | ((HP|Dell)~)?(OptiPlex|Precision|PowerEdge|ProLiant|EliteDesk|ProDesk|ThinkCentre|ThinkStation|XPS|Inspiron|Vostro)(~Tower)?
-      ~(R|T|M|DL|ML)?[0-9]{{2,4}}(xd|q|s|t)?(~G(en~?)?[0-9]{{1,2}})?(~(SFF|MT|DM|TWR|Mini|Tower|Plus))*"""
-REVISION = r'(rev\.?~?|v:?)?[0-9]{1,2}\.[0-9]{1,2} | [a-z]([0-9]{2})?'
-PROCESSOR_NUMBER = '[0-9]{4,5}(X3D|XT|XE|X|KF|KS|K|F|GE|GT|G|TE|T|HX|HS|HK|HQ|H|WX|S|U|P|E|R|L|M)?'
-PROCESSOR = rf"""
-    AMD~(Ryzen(~Threadripper)?|EPYC|Athlon(~Gold|~Silver)?)(~[3579])?(~PRO)?~{PROCESSOR_NUMBER}
-      (~([0-9]{{1,2}}|Six|Eight)-Core)?(~Processor|~with~Radeon(~Vega)?~Graphics)
-    | ([0-9]{{2}}th~Gen~)?Intel\(R\)~(Core\(TM\)~(i[3579]|Ultra~[3579])|(Xeon|Pentium|Celeron)\(R\))(~CPU)?(~Gold|~Silver)?
-      ~([GJN]|[EDWX][357]?-)?{PROCESSOR_NUMBER}(~v[2-6])?(~CPU)?(~@~[0-9]\.[0-9]{{2}}GHz)?"""
-# The name of a slot. A number stands only beside a word.
-SLOT = r"""((
-    pci | pci~?(e|express)([ _-]?(x?(1|2|4|8|12|16)|(1|4|8|16)x))? | x(1|2|4|8|12|16) | x(1|4|8|16)pciexp
-    | m\.?2[a-z]? | 2280 | nvme | ssd | wi-?fi | wlan | bt | slot | card | mini | mxm | agp | isa | socket | cpu
-    | sb | chipset | in | from | promontory | j[0-9]([0-9]{1,3}|[a-z][0-9])
-    )([ _-]?\#?[0-9]([ _.-][0-9])?)?([ _/().,-]+|$|(?=\()))+"""
-WITHHELD = 'withheld, because this job does not know it as a public name'
+WITHHELD = 'withheld, because it is not on the list of public names'
 # What a maker leaves in a text it did not fill in, and dmidecode's own words for none. For a revision, ASUS leaves
 # Rev X.0x or Rev 1.xx, and Gigabyte x.x.
-PLACEHOLDER = r"""
-    [^a-z1-9]* | to~be~filled(~by~o\.?e\.?m\.?)? | o\.?e\.?m\.? | default~string | not~[a-z]+ | none | n/a | unknown
-    | undefined | unspecified | invalid | empty | <?(bad~index|out~of~spec)>?
-    | ((system|base~?board)~)?(manufacturer|product~name|version) | (rev\.?~?|v:?)?[0-9x]*\.[0-9]*x+ | x+"""
+PLACEHOLDER = re.compile(r"""
+    [^a-z1-9]* | to[ ]be[ ]filled([ ]by[ ]o\.?e\.?m\.?)? | o\.?e\.?m\.? | default[ ]string | not[ ][a-z]+ | none | n/a
+    | unknown | undefined | unspecified | invalid | empty | <?(bad[ ]index|out[ ]of[ ]spec)>?
+    | ((system|base[ ]?board)[ ])?(manufacturer|product[ ]name|version) | (rev\.?[ ]?|v:?)?[0-9x]*\.[0-9]*x+ | x+""",
+    re.VERBOSE | re.IGNORECASE | re.ASCII)
 
 
-def has_form(text, form):
-    return re.fullmatch(form.replace('~', '[ -]'), text, re.VERBOSE | re.IGNORECASE | re.ASCII)
+def public_names():
+    """The names that `board` may print, by what they name."""
+    _, *lists = Path(__file__).with_name('home-ops-board-names.txt').read_text().split('\n\n')
+    return {what: re.split(r' \| |\n', names.strip()) for what, names in (one.split(':\n') for one in lists)}
 
 
-def named(text, form):
-    """A text of the maker or the firmware when it has that form, None when it is a placeholder, and WITHHELD when it is
-    anything else."""
-    if not text or has_form(text, PLACEHOLDER):
+def named(text, names):
+    """A text of the maker or the firmware when it is one of these names, None when it is a placeholder, and WITHHELD when
+    it is anything else. A maker can put a serial number or a hardware address into any of these texts, and one can look
+    like a name, so only the whole text of a name is let through."""
+    if not text or PLACEHOLDER.fullmatch(text):
         return None
-    return text if has_form(text, form) else WITHHELD
+    return text if text in names else WITHHELD
 
 
 def pci_devices(text):
@@ -616,16 +579,17 @@ def port_state(port):
 def board():
     """pve-node-2's board: its model, the slots of its firmware's table, and its PCIe ports with what is behind each."""
     node = 'pve-node-2'
-    facts = {name: named(board_text(node, keyword), form) for name, keyword, form in (
-        ('board maker', 'baseboard-manufacturer', MAKER), ('board model', 'baseboard-product-name', MODEL),
-        ('board revision', 'baseboard-version', REVISION), ('computer model', 'system-product-name', MODEL))}
+    names = public_names()
+    facts = {what: named(board_text(node, keyword), names[what]) for what, keyword in (
+        ('board maker', 'baseboard-manufacturer'), ('board model', 'baseboard-product-name'),
+        ('board revision', 'baseboard-version'))}
     # The processor decides how many lanes some slots get.
-    facts['processor'] = named(api(node, f'/nodes/{own_name(node)}/status').get('cpuinfo', {}).get('model'), PROCESSOR)
+    facts['processor'] = named(api(node, f'/nodes/{own_name(node)}/status').get('cpuinfo', {}).get('model'), names['processor'])
     slots = [entry for entry in answer(node, ['dmidecode', '-t', 'slot'], BOARD_READS).split('\n\n') if 'System Slot Information' in entry]
     devices = pci_devices(answer(node, ['lspci', '-D', '-PP', '-vmm'], BOARD_READS))
     ports = pci_ports(answer(node, ['lspci', '-D', '-vv', '-d', '::0604'], BOARD_READS))
     problems = [f'the {name} was ' + ('withheld' if facts[name] else 'not read')
-                for name in ('board maker', 'board model', 'board revision', 'processor') if facts[name] in (None, WITHHELD)]
+                for name in facts if facts[name] in (None, WITHHELD)]
 
     say(node)
     for name, value in facts.items():
@@ -637,7 +601,7 @@ def board():
     for number, entry in enumerate(slots, 1):
         fields = dict(re.findall(r'(?m)^\t([^\t:]+): *(.*\S)', entry))
         # Only the name is a text of the firmware. For the others dmidecode has words of its own.
-        name, said = named(fields.get('Designation'), SLOT), fields.get('Current Usage')
+        name, said = named(fields.get('Designation'), names['slot']), fields.get('Current Usage')
         kind = filter(None, (fields.get('Type'), fields.get('Data Bus Width')))
         # A slot whose lanes are split has an address for each part: its own, and those of its peers.
         addresses = re.findall(r'(?m)^\t(?:Bus Address|Peer Device [0-9]+): ([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])\b', entry)

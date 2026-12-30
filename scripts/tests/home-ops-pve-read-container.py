@@ -190,7 +190,7 @@ LISTED = [
 ]
 LISTED_FOR_BOARD = [
     *("dmidecode -s " + keyword for keyword in (
-        "baseboard-manufacturer", "baseboard-product-name", "baseboard-version", "system-product-name")),
+        "baseboard-manufacturer", "baseboard-product-name", "baseboard-version")),
     "dmidecode -t slot",
     "lspci -D -PP -vmm",
     "lspci -D -vv -d ::0604",
@@ -222,7 +222,7 @@ def healthy():
     return {
         "quorate": True,
         "flags": FLAGS,
-        "processor": "AMD Ryzen 5 5600X 6-Core Processor",
+        "processor": "AMD Ryzen 7 5800X 8-Core Processor",
         "memory_total": 126456 * MIB,
         "guests": [qemu(120144, "k8s-main", "pve-next"), qemu(30100, "firstmate", "pve-next", mib=49152),
                    qemu(30000, "windows-dev", "pve-next", mib=32768),
@@ -633,7 +633,7 @@ class ReadJobs(OnNodes):
         amd = "Advanced Micro Devices, Inc. [AMD] "
         for said in (
                 "  board maker: ASUSTeK COMPUTER INC.\n  board model: ROG STRIX B550-E GAMING\n  board revision: 1.0\n",
-                "  processor: AMD Ryzen 5 5600X 6-Core Processor\n",
+                "  processor: AMD Ryzen 7 5800X 8-Core Processor\n",
                 "  PCIEX16_1 (x16 PCI Express x16): The table says In Use, and the PCI bus has there: 0000:08:00.0 PCI bridge, "
                 "Intel Corporation Device 4fa0; ",
                 "  PCIEX16_2 (x8 PCI Express x16): empty by the table alone. The table says Available, and its address "
@@ -1067,7 +1067,7 @@ class BoardReport(unittest.TestCase):
     """What the board job makes of the two programs' answers. The ask of HOO-1557: see whether the board "has a free nvme
     slot" before the computer is opened, "printing no serial number, address or other private value"."""
 
-    def report(self, answers, processor="AMD Ryzen 5 5600X 6-Core Processor"):
+    def report(self, answers, processor="AMD Ryzen 7 5800X 8-Core Processor"):
         """The job's status and output for these answers by command."""
         def answer(node, words, reads=READS.READS):
             READS.read_command(words, reads)
@@ -1223,62 +1223,45 @@ class BoardReport(unittest.TestCase):
         at = next(at for at, line in enumerate(table) if line.startswith("\t%s: " % field))
         return self.report({**real, "dmidecode -t slot": [*table[:at], "\t%s: %s" % (field, text), *table[at + 1:]]})
 
-    def test_a_text_of_the_firmware_that_is_no_known_name_is_withheld(self):
-        """Rule: the job prints a text of the firmware only when the whole of it is a public name that the job knows. So a
-        serial number, a service tag or a hardware address in it is not printed, wherever in the text it is. Every value
-        below, in every place, in each text."""
+    def test_a_text_of_the_firmware_that_is_no_public_name_is_withheld(self):
+        """Rule: the job prints a text of the firmware only when the whole of it is a name in home-ops-board-names.txt. Of any
+        other text nothing shows: the report is the same whatever the text is."""
         # `say` would hide a part of some of these. Here the whole text is kept out before it.
         self.enterContext(mock.patch.object(READS, "say", print))
         real = json.loads(BOARD.read_text())
-        # Service tags of letters alone, of digits alone and mixed, a drive's serial number, a board's and one in groups.
-        private = ["JXKQPLM", "BHCMRTZ", "48213077", "7XK2M13", "7XK-2M13", "7xk2m13", "CZC12345AB", "PF0ABCDE", "0HY9JP",
-                   "S5P2NG0R000001", "200100000000001", "1234-5678-9012", "/PF0ABCDE/CN00000000000A/",
-                   # A hardware address in the forms that programs give it.
-                   *("5e".join(("02%s00%s00%s" % (by, by, by), "%s00%s53" % (by, by))) for by in (":", "-", ".", " ", "_", "")),
-                   "0200.005e.0053", "02005E-000053", "0200005E0053", "02-00-50-00-53-11"]
-        # Around it, real names of that field, so that the value is all that keeps the text from being one.
-        board = ["B550M %s", "%s B550M", "B550M (%s)", "B550M-%s", "B550M%s", "%sB550M", "B450-A PRO %s (MS-7B86)",
-                 "OptiPlex %s SFF", "OptiPlex 7050 %s"]
-        around = {"dmidecode -s baseboard-manufacturer": ["ASRock %s", "%s ASRock", "ASRock%s"],
-                  "dmidecode -s baseboard-product-name": board, "dmidecode -s system-product-name": board,
-                  "dmidecode -s baseboard-version": ["Rev %s", "1.0 %s", "%s 1.0", "1.0%s", "A00%s"],
-                  "processor": ["AMD Ryzen 5 %s 6-Core Processor", "AMD Ryzen 5 5600X 6-Core Processor %s",
-                                "Intel(R) Core(TM) i7-%s CPU @ 3.20GHz", "%s Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz"],
-                  # Of a slot dmidecode takes only the name from the firmware, and writes its kind and use from its own lists.
-                  "Designation": ["PCIEX16_%s", "%s SLOT1", "SLOT %s", "M2_1 (%s)", "M2_%s", "PCI Express %s x16"]}
-        tried = 0
-        for field, places in around.items():
-            for value, place in itertools.product(private, ["%s", "S/N %s", "SN:%s", *places]):
-                _, output = self.with_text(real, field, place % value)
-                self.assertIn("withheld, because this job does not know it", output, (field, place % value))
-                # Without what stands between the letters and digits, so that no form of the value passes for another text.
-                printed = [re.sub("[^0-9a-z]", "", line.lower()) for line in output.splitlines()]
-                self.assertFalse([line for line in printed if re.sub("[^0-9a-z]", "", value.lower()) in line], (field, place % value))
-                tried += 1
-        self.assertGreater(tried, 1000)
+        # Service tags of letters alone, of digits alone and mixed, a drive's and a board's serial number, and a hardware address.
+        private = ["JXKQPLM", "48213077", "7XK2M13", "7xk2m13", "S5P2NG0R000001", "1234-5678-9012",
+                   "/PF0ABCDE/CN00000000000A/", "02:00:00:5e:00:53", "02-00-00-5E-00-53", "0200005E0053"]
+        # A public name, then made-up texts that only look like one.
+        for field, name, *alike in (
+                ("dmidecode -s baseboard-manufacturer", "ASRock", "ASRock-Rack-Inc"),
+                ("dmidecode -s baseboard-product-name", "B450-A PRO MAX (MS-7B86)", "NUC99QXZ", "OptiPlex 4821 SFF", "B550M-Q (MS-7FFF)"),
+                ("dmidecode -s baseboard-version", "1.0", "Z99", "48.21"),
+                ("processor", "AMD Ryzen 7 5800X 8-Core Processor", "AMD Ryzen 7 4821X 8-Core Processor"),
+                ("Designation", "PCIEX16_1", "J4821", "PCIEX16_4.8")):
+            self.assertEqual(self.with_text(real, field, name)[0], 0)
+            withheld = self.with_text(real, field, "qq")
+            self.assertEqual(withheld[0], 1)
+            self.assertIn("withheld, because it is not on the list of public names", withheld[1])
+            for text in (*alike, *private, *(name + between + value for between in (" ", "") for value in private)):
+                with self.subTest(field=field, text=text):
+                    self.assertEqual(self.with_text(real, field, text), withheld)
 
-    # From the public reports of 164 computers in linuxhw/DMI, and the processors as Linux names them.
-    def test_a_known_name_is_printed_as_the_firmware_gives_it(self):
+    def test_a_public_name_is_printed_as_the_firmware_gives_it(self):
         real = json.loads(BOARD.read_text())
         for field, shown, *names in (
                 ("dmidecode -s baseboard-manufacturer", "board maker", "Gigabyte Technology Co., Ltd.", "ASRock", "Dell Inc.",
                  "Micro-Star International Co., Ltd", "Hewlett-Packard", "LENOVO", "Intel Corporation"),
                 ("dmidecode -s baseboard-product-name", "board model", "ROG STRIX B550-F GAMING (WI-FI)", "PRIME B350-PLUS",
-                 "B450-A PRO MAX (MS-7B86)", "X470 AORUS ULTRA GAMING-CF", "Z97X-Gaming 5", "X370M-HDV R4.0",
-                 "X670E Steel Legend", "B560M AORUS ELITE", "A520M DS3H", "NUC10i7FNH", "X570D4U-2L2T"),
-                ("dmidecode -s system-product-name", "computer model", "OptiPlex 7050", "Precision Tower 5810",
-                 "EliteDesk 800 G1 SFF", "ProLiant DL360 Gen9"),
-                ("dmidecode -s baseboard-version", "board revision", "1.0", "6.5", "V1.00", "A00", "D"),
-                ("processor", "processor", "13th Gen Intel(R) Core(TM) i9-13900K", "Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz",
-                 "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz", "AMD EPYC 7302P 16-Core Processor",
-                 "AMD Ryzen 7 5700G with Radeon Graphics")):
+                 "B450-A PRO MAX (MS-7B86)", "X470 AORUS ULTRA GAMING-CF", "X670E Steel Legend", "PRIME Z490-A", "A520M DS3H"),
+                ("dmidecode -s baseboard-version", "board revision", "1.0", "V1.1", "A00"),
+                ("processor", "processor", "AMD Ryzen 7 5700G with Radeon Graphics", "Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz")):
             for name in names:
                 with self.subTest(name):
                     status, output = self.with_text(real, field, name)
                     self.assertEqual(status, 0, output)
                     self.assertIn("  %s: %s\n" % (shown, name), output)
-        for name in ("M2_1", "PCIEX16_1", "PCIE16X_1", "J6B1", "SLOT2_M.2", "PCI EXPRESS x1 SLOT 1 (PCIEx1 1)", "M2_WIFI WLAN/BT",
-                     "J3708 PCIE x4 slot from Promontory"):
+        for name in ("M2_1", "PCIEX16_1", "J6B1", "SLOT3_M.2", "M2_WIFI WLAN/BT", "J3708 PCIE x4 slot from Promontory"):
             with self.subTest(name):
                 self.assertIn("\n  %s (x16 PCI Express x16): " % name, self.with_text(real, "Designation", name)[1])
 

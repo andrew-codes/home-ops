@@ -2,7 +2,6 @@
   "dmidecode -s baseboard-manufacturer": ["ASUSTeK COMPUTER INC."],
   "dmidecode -s baseboard-product-name": ["ROG STRIX B550-E GAMING"],
   "dmidecode -s baseboard-version": ["1.0"],
-  "dmidecode -s system-product-name": ["System Product Name"],
   "dmidecode -t slot": [
     "# dmidecode 3.4",
     "Getting SMBIOS data from sysfs.",
