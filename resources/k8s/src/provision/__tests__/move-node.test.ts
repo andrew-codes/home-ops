@@ -13,7 +13,7 @@ import crypto from "node:crypto"
 const playbook = path.join(__dirname, "..", "move-node.yml")
 const tmpDirs: string[] = []
 
-// The target's name in Proxmox, which is not the title of its 1Password item (HOO-1501).
+// The target's name in Proxmox, which is not the title of its 1Password item.
 const TARGET = "node-b"
 const TARGET_ADDRESS = "192.0.2.42"
 
@@ -452,8 +452,8 @@ needsAnsible(describe)("move-node plan", () => {
     expect(changed(result.calls)).toEqual([])
   })
 
-  // Intent: HOO-1501's goal, "check sibling jobs for the same identifier mismatch". The title of the
-  // node's 1Password item is not its name, and the play has no name of its own to fall back to.
+  // The title of the node's 1Password item is not its name, and the play has no name of its own to
+  // fall back to.
   it.each([
     [
       "the title of its item",

@@ -154,7 +154,7 @@ describe("vm-plan/no-change", () => {
       } as any),
     ).resolves.toBeUndefined()
     expect(read).not.toContain("pve-node-2/host")
-    // HOO-1501: a plan for any other name than the node's own would never be empty after the move.
+    // A plan for any other name than the node's own would never be empty after the move.
     expect((terraform.plan as jest.Mock).mock.calls[0][0].targetNode).toBe(
       "node-b",
     )

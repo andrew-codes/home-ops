@@ -429,8 +429,7 @@ class DiskSync(SentToTheNode):
         self.assertEqual(status, 0, kept)
         self.assertSentOnly("1", "64", "30", "15")
 
-    # HOO-1501's goal, "check sibling jobs for the same identifier mismatch": a storage is limited to a node by its name
-    # in Proxmox, which the job then asks the node for, and no other node.
+    # A storage is limited to a node by its name in Proxmox, which the job then asks the node for, and no other node.
     def test_a_storage_limited_to_the_node_is_found(self):
         status, kept = self.run_job(lambda s: s["storages"][1].update(nodes="pve-next," + nodes.TARGET))
         self.assertEqual(status, 0, kept)

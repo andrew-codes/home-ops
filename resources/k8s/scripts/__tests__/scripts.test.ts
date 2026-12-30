@@ -59,7 +59,7 @@ const values: Record<string, string> = {
   "unifi/ip": "10.0.0.1",
   "pve-next/host": "pve-next.local",
   "pve-next/password": "pw",
-  // The second node's name in Proxmox is this field, not the title of its item (HOO-1501).
+  // The second node's name in Proxmox is this field, not the title of its item.
   "pve-node-2/hostname": "node-b",
   "pve-node-2/host": "pve-node-2.local",
   "proxmox/ssh-key/public": PROXMOX_KEY,
@@ -181,8 +181,8 @@ describe("k8s scripts read configuration values as strings", () => {
     expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 
-  // Intent: HOO-1501's goal, "check sibling jobs for the same identifier mismatch": Proxmox moves the
-  // VM to the name it is given, so the play gets the node's own, with the address that tells it is that node.
+  // Proxmox moves the VM to the name it is given, so the play gets the node's own, with the address
+  // that tells it is that node.
   it("move-node hands the play the target's own name and address", async () => {
     await runMove(createApi(), "plan")
 

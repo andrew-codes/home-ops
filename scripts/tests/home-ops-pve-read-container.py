@@ -25,8 +25,8 @@ SCRIPT = "/source/scripts/bin/home-ops-pve-read.py"
 READS = SourceFileLoader("pve_read", SCRIPT).load_module()
 FIXTURE = Path("/fixture")
 HOSTS = {"pve-next": "127.0.0.2", "pve-node-2": "127.0.0.3"}
-# The name each node has in Proxmox. HOO-1501: the second node's is not the title of its 1Password item, and a stand-in
-# that carried the title hid that the drive job found none of its guests.
+# The name each node has in Proxmox. The second node's is not the title of its 1Password item, so a job that asks for the
+# title finds none of its guests.
 TARGET = "node-b"
 OWN_NAMES = {"pve-next": "pve-next", "pve-node-2": TARGET}
 GIB, MIB = 1024 ** 3, 1024 ** 2
@@ -434,7 +434,6 @@ class ReadJobs(OnNodes):
         self.assertEqual(status, 0, output)
         nvme = output[output.index("pve-node-2 /dev/nvme0n1"):]
         sata = output[output.index("pve-node-2 /dev/sda"):output.index("pve-node-2 /dev/nvme0n1")]
-        # HOO-1501: every disk of every guest that Proxmox lists under the node's own name, and none of another node's.
         guests = nvme[nvme.index("guest disks on it:"):nvme.index("PASS")].splitlines()[1:]
         self.assertEqual([line.strip() for line in guests], [
             "qemu 30200 (k8s-ci, running): ide2: local-lvm:vm-30200-cloudinit,media=cdrom",
@@ -450,7 +449,6 @@ class ReadJobs(OnNodes):
             self.assertIn(said, nvme)
         for said in ("serial: 2105E4F00001", "Percent_Lifetime_Remain: value 92, raw 8", "guest disks on it: none"):
             self.assertIn(said, sata)
-        # HOO-1501's goal: "also read the drive's NVMe error log, safely filtered".
         log = nvme[nvme.index("NVMe errors counted"):nvme.index("  NVMe wear")].splitlines()
         self.assertEqual([line.strip() for line in log], [
             "NVMe errors counted since new: 134",
@@ -470,7 +468,7 @@ class ReadJobs(OnNodes):
             self.assertNotIn(kept, output)
         self.assertSentOnlyListedReads()
 
-    # HOO-1501: this job printed that no guest had a disk on the drive, while the node had guests under its own name.
+    # A list without a guest of the node is what a wrong name gives too, so it does not show that the drive is free.
     def test_drive_fails_when_it_finds_no_guest_of_the_node(self):
         def elsewhere(state):
             state["guests"] = [one for one in state["guests"] if one["node"] == "pve-next"]
