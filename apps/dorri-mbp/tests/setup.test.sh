@@ -24,14 +24,6 @@
 
 set -uo pipefail
 
-# setup.sh refuses to run anywhere but macOS on Apple Silicon, and the cases
-# below drive its real code paths, so there is nothing meaningful to assert
-# elsewhere. CI runs on ubuntu-latest, so skip cleanly rather than fail.
-if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
-  echo "SKIP  dorri-mbp setup tests: macOS on Apple Silicon only (this is $(uname -s)/$(uname -m))"
-  exit 0
-fi
-
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "$TESTS_DIR/../src" && pwd)"
 . "$TESTS_DIR/../../../packages/test-leftovers/leftovers.sh"
@@ -74,13 +66,60 @@ check() { # description, expected, actual
   if [ "$2" = "$3" ]; then ok "$1"; else fail "$1" "expected '$2', got '$3'"; fi
 }
 
+# Prints setup.sh up to the line matching $1, then $2. Without that line it
+# prints only a refusal: a whole copy would run every step, with the platform
+# check answered by stand-ins.
+cut_before() {
+  cut_at="$1" cut_then="$2" awk '
+    $0 ~ ENVIRON["cut_at"] { printf "%s", copy; print ENVIRON["cut_then"]; found = 1; exit }
+    { copy = copy $0 "\n" }
+    END {
+      if (!found) {
+        print "echo \"setup.sh has no line matching its cutoff; nothing was run\" >&2"
+        print "exit 1"
+      }
+    }
+  ' "$SRC_DIR/setup.sh"
+}
+
 # Everything before step 1 - the platform check and all of the validation.
 # SCRIPT_DIR resolves to $WORK in the extracted copy, so primary-user.txt is
 # read from there and each case can choose what it says.
 preflight() {
-  awk '/^echo "==> Step 1: Nix/{print "echo REACHED_STEP_1"; exit} {print}' \
-    "$SRC_DIR/setup.sh"
+  cut_before '^echo "==> Step 1: Nix' 'echo REACHED_STEP_1'
 }
+
+# Intent (the ask): `bash -x setup.sh` keeps every password out of the trace.
+# The startup checks are plain bash, so this runs on any system, with the
+# platform check answered by stand-ins.
+echo "== no password is traced by the startup checks"
+{ echo 'OSTYPE=darwin; uname() { echo arm64; }'; preflight; } > "$WORK/traced.sh"
+printf '%s\n' "$ME" > "$WORK/primary-user.txt"
+RANDOM=20261230
+chars='abcXYZ019 !"#$%&*()[]{}<>?|;:,./~^=+-_@`'"\\'"
+leaked=""
+stopped=""
+for case_number in $(seq 1 200); do
+  pw=Zq7
+  for _ in $(seq 1 $((RANDOM % 24))); do
+    pw="$pw${chars:$((RANDOM % ${#chars})):1}"
+  done
+  out="$(ADMIN_USERNAME=someone NAS_HOST=nas.example NAS_USERNAME=tmuser ADMIN_PASSWORD="$pw" NAS_PASSWORD="$pw" bash -x "$WORK/traced.sh" 2>&1)"
+  # Every password starts with the marker, which xtrace's quoting leaves whole.
+  case "$out" in *Zq7*) leaked="$leaked $case_number" ;; esac
+  case "$out" in *REACHED_STEP_1*) ;; *) stopped="$stopped $case_number" ;; esac
+done
+check "200 made-up passwords: every traced run reaches step 1" "" "$stopped"
+check "200 made-up passwords: none appears in the trace" "" "${leaked:+leaked in cases$leaked}"
+
+# The cases below drive setup.sh's macOS-only steps, so there is nothing
+# meaningful to assert elsewhere. CI runs on ubuntu-latest.
+if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
+  echo "SKIP  dorri-mbp setup tests: macOS on Apple Silicon only (this is $(uname -s)/$(uname -m))"
+  echo "$passes passed, $failures failed"
+  [ "$failures" -eq 0 ]
+  exit
+fi
 
 # The stub preamble every harness below shares: the constants at the top of
 # setup.sh, plus a shell function for each privileged command. $1 is the body of
@@ -88,7 +127,7 @@ preflight() {
 # even for the read-only subcommands, because this machine has its own Time
 # Machine configuration that must stay untouched.
 stubs() {
-  awk '/^os_type=/{exit} {print}' "$SRC_DIR/setup.sh"
+  cut_before '^os_type=' ''
   echo "SCRIPT_DIR=$(printf %q "$SRC_DIR")"
   echo "INVOKING_USER=$ME"
   echo "NIX_BIN=/stub-nix"

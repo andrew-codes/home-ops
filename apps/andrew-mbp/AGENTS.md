@@ -9,7 +9,7 @@ This machine already has a working Time Machine destination. `tmutil setdestinat
 Validate with non-mutating commands only:
 
 ```bash
-yarn nx run andrew-mbp:test  # stubbed; skips off Apple Silicon macOS
+yarn nx run andrew-mbp:test  # stubbed; off Apple Silicon macOS only the startup trace check runs
 cd apps/andrew-mbp/src && nix flake check
 nix eval --json '.#darwinConfigurations.andrew-mbp.config.homebrew.casks' --apply 'cs: map (c: c.name) cs'
 ```
@@ -18,7 +18,7 @@ nix eval --json '.#darwinConfigurations.andrew-mbp.config.homebrew.casks' --appl
 
 # Never Print The NAS Password
 
-`NAS_PASSWORD` reaches `setup.sh` through the environment and must never appear on a command line, on disk, or in output - `man tmutil` warns that arguments are world-visible via `ps`. Beware command substitutions inside the credential pipeline: they inherit the password on stdin. `yarn nx run andrew-mbp:test` includes the sentinel leak check; re-run it after any change to step 5.
+`NAS_PASSWORD` reaches `setup.sh` through the environment and must never appear on a command line, on disk, or in output - `man tmutil` warns that arguments are world-visible via `ps`. Beware command substitutions inside the credential pipeline: they inherit the password on stdin. `yarn nx run andrew-mbp:test` includes the sentinel leak check; re-run it after any change to the startup checks or step 5.
 
 # Verify Every Package Identifier
 

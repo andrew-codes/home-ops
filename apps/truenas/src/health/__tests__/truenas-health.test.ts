@@ -555,52 +555,90 @@ describe("truenas-health.py", () => {
       }
     })
 
-    it("publishes the error of a failed task, and nothing for tasks that did not fail", () => {
+    // Intent (the captain's choice): a failed task is shown without its reason,
+    // so that no password in a failure message is published.
+    it("says a failed task's reason is withheld, and nothing for tasks that did not fail", () => {
       const samples = collect()
-      expect(
-        valueOf(samples, "truenas_task_error", {
-          ...task("cloudsync", "Documents offsite"),
-          error: "Failed to connect to the remote",
-        }),
-      ).toBe(1)
-      expect(
-        valueOf(samples, "truenas_task_error", {
-          ...task("replication", "tank to backup"),
-          error: "cannot receive: destination is busy",
-        }),
-      ).toBe(1)
+      for (const labels of [
+        task("cloudsync", "Documents offsite"),
+        task("replication", "tank to backup"),
+      ])
+        expect(
+          valueOf(samples, "truenas_task_error", {
+            ...labels,
+            error: "reason withheld.",
+          }),
+        ).toBe(1)
       expect(find(samples, "truenas_task_error")).toHaveLength(2)
     })
 
-    it("scrubs credentials from a task error, keeps it to one line and cuts it short", () => {
+    // Intent (the ask): a password that is quoted, inside a web address or
+    // shaped like a key never reaches the label.
+    it("publishes none of the text of a message that holds a password", () => {
       const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
-      const [leaky] = find(
-        samples,
-        "truenas_task_error",
-        task("cloudsync", "Leaky"),
-      )
-      expect(leaky.labels.error).toBe(
-        "Failed to create file system for b2:bucket/time-machine/mba-13: application_key=<redacted> rejected Authorization=<redacted> and <redacted>",
-      )
-      const [wordy] = find(
-        samples,
-        "truenas_task_error",
-        task("cloudsync", "Wordy"),
-      )
-      expect(wordy.labels.error).toHaveLength(300)
-      expect(wordy.labels.error.endsWith("...")).toBe(true)
+      for (const name of ["Leaky", "Wordy", "Quoted", "Address"])
+        expect(
+          find(samples, "truenas_task_error", task("cloudsync", name)).map(
+            (sample) => sample.labels.error,
+          ),
+        ).toEqual(["reason withheld."])
     })
 
-    it("publishes the cause rclone reports, not the progress block in front of it", () => {
+    // Intent (the captain's choice): no scrubbed part of a reason either.
+    it("publishes none of rclone's output, not even the cause", () => {
       const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
       const [rclone] = find(
         samples,
         "truenas_task_error",
         task("cloudsync", "Rclone"),
       )
-      expect(rclone.labels.error).toBe(
-        'corrupted on transfer: sha1 hashes differ src(Local file system at /mnt/tank/backups/time-machine/mbp-14) "<redacted>" vs dst(B2 bucket <redacted> path tm-mbp-14) "<redacted>"',
+      expect(rclone.labels.error).toBe("reason withheld.")
+    })
+
+    // Intent (the ask), for any password in any shape, whether the message
+    // comes from the task's state or its job.
+    it("gives the same label for 5000 made-up messages that hold a password", () => {
+      let seed = 20261230
+      // Park-Miller: the same cases on every run.
+      const below = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+      const pick = <T>(items: T[]) => items[below(items.length)]
+      const alphabet = [..."abcXYZ019 !$&'()*+,;=-._~%:@/?#\"<>[]{}|^`\\\n"]
+      const password = () =>
+        "Zq7" +
+        Array.from({ length: below(400) }, () => pick(alphabet)).join("") +
+        "Zq7"
+      const shapes: (() => string)[] = [
+        () => `smb://tmuser:${password()}@nas.example/tm-mbp-14 denied`,
+        () => JSON.stringify({ user: "tmuser", password: password() }),
+        () => `login refused password='${password()}'`,
+        () => `last error was: ${password()}`,
+        () => password(),
+      ]
+      const tasks = Array.from({ length: 5000 }, (_, i) => ({
+        [pick(["state", "job"])]: {
+          error: shapes[i % shapes.length](),
+        },
+      }))
+
+      const run = spawnSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          "import json, runpy, sys; read = runpy.run_path(sys.argv[1])['task_error']; print(json.dumps([read(t) for t in json.load(sys.stdin)]))",
+          script,
+        ],
+        {
+          input: JSON.stringify(tasks),
+          encoding: "utf8",
+          maxBuffer: 16 * 1024 * 1024,
+        },
       )
+      expect(run.stderr).toBe("")
+      const labels: string[] = JSON.parse(run.stdout)
+
+      expect(labels).toHaveLength(5000)
+      expect([...new Set(labels)]).toEqual(["reason withheld."])
     })
 
     it("reads replication and snapshot state, and names tasks by dataset or path", () => {
