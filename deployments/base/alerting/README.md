@@ -28,7 +28,7 @@ Jira (status In Progress) -> incident-ack-sync (every minute) -> Alertmanager si
 - Alertmanager config is in `vmalertmanager.yaml`. It contains no secrets: the receiver URLs, the Jira user
   and the Jira API token are read from the `alertmanager-receivers` secret (`url_file`, `username_file`,
   `password_file`).
-- Alerts are grouped by severity. A new group can go out before the rest of the outage's alerts join it, for example when its first alert is already older than `group_wait` (30s) when Alertmanager receives it. Alerts that join later can then follow in one combined push about one `group_interval` (5m) later. The exception is `StorageLinkDown`, which has its own push (see [Storage link](#storage-link)). A
+- Alerts are grouped by severity. A new group can go out before the rest of the outage's alerts join it, for example when its first alert is already older than `group_wait` (30s) when Alertmanager receives it. Alerts that join later can then follow in one combined push about one `group_interval` (5m) later. The exceptions are `StorageLinkDown` (see [Storage link](#storage-link)) and `DocsPageFailing` (see [Home Ops docs check](#home-ops-docs-check)), which have their own pushes. A
   `critical` push is an iOS critical alert (bypasses silent mode and Do Not Disturb). A resolved push is
   sent when the alerts clear. Incident alerts also open a Jira work item, see [Incidents in Jira](#incidents-in-jira).
 - Per-machine and per-service checks are vmalert rules. They do not use Healthchecks.io checks. Only the
@@ -394,6 +394,22 @@ The three nightly offsite backups each have a `Stale` and a `Missing` rule, and 
 - **A source that goes away.** Both stale rules take the newest value of the last 2 days, so the age keeps growing and the alert still fires on time while Velero is down or after the CronJob is deleted. The `Missing` rules fire after 26 hours without the series, and keep firing once the 2 day window is empty. They also cover a schedule or CronJob that has never succeeded: a new one, as after a rebuild, gets its first success within 24 hours, before the wait ends. A `Missing` alert resolves as soon as the series is back, even when its success is old. While the 2 day window still holds the old samples, a stale rule whose success is over 26 hours old is already firing and goes on firing. After more than 2 days without the series the window is empty, so the stale rule fires again only after a fresh 15 minute wait. So the summary of a `Missing` alert says that last-success reporting is unavailable, and its resolved push means the reporting is back, not the backup.
 - **Limits.** A Velero backup that Velero calls `Completed` counts as a success, even when it moved no volume data (see the Velero README's troubleshooting). The upload of the dumps and exports to Backblaze is the TrueNAS cloud sync task, which `TrueNASTaskFailed` and `TrueNASTaskOverdue` cover.
 - **Unit tests.** `apps/alerting/tests/nightly-backup-rules.test.yaml` (`yarn nx test alerting`, needs Docker): a success every night stays quiet, a failed night fires once the 26 hours and the 15 minute wait have passed, a Velero that stops reporting and a deleted CronJob still fire on time and then hand over to `Missing`, a Velero that comes back with an old success after 3 days resolves `Missing` before `Stale` fires, a Velero restart gives one alert, and a schedule or CronJob that never succeeded fires `Missing`. `scripts/test-alertmanager.sh` checks, with each rule's labels from the rule file, that the ten alerts are warnings and reach the push only.
+
+## Home Ops docs check
+
+The `docs-watch` VMRule (`deployments/production/alerting/docs-watch-vmrules.yaml`) watches the CronJob that runs the docs check on every edit of the Home Ops Confluence space, described in [`docs-watch`](../../production/docs-watch/README.md). All four are warnings.
+
+| Alert                | Fires when                                                                        |
+| -------------------- | --------------------------------------------------------------------------------- |
+| `DocsPageFailing`    | the job reported a version that fails the check, in the last hour                 |
+| `DocsWatchRunFailed` | a run of the last hour failed, also one a later run made up for                   |
+| `DocsWatchStale`     | the last successful run finished over an hour ago                                 |
+| `DocsWatchMissing`   | no successful run has been reported for an hour, so it never ran or it is deleted |
+
+- **The finding.** The job pushes `docs_check_failing` with the labels `page` (the content's ID), `item` (the content itself, a comment or an attachment), `version` (that item's) and `kind`: 1 while the version fails, then one 0, which resolves the alert. No label or annotation holds page text.
+- **Its own push.** `DocsPageFailing` has its own route, one group per alert with no `group_wait`, so it does not wait out the warning group's `group_interval`.
+- **The push only.** `DocsPageFailing` carries no `incident` label, so it opens no Jira work item: nothing about the page is written anywhere else.
+- **Unit tests.** `apps/alerting/tests/docs-watch-rules.test.yaml` (`yarn nx test alerting`, needs Docker).
 
 ## PS5 bridge PlayStation sign-in
 

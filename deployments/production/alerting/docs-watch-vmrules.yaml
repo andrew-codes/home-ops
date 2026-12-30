@@ -1,0 +1,57 @@
+---
+# The docs-watch CronJob (deployments/production/docs-watch) runs the docs check on
+# every edit published to the Home Ops Confluence space, every 2 minutes. It
+# pushes one docs_check_failing series for each failing version: 1 while it
+# fails, then one 0. Its page label is the content's ID, and item says whose
+# version it is: the content's own, a comment's or an attachment's. The window of 1h keeps a finding up across missed runs.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: docs-watch
+spec:
+  groups:
+    - name: docs-watch
+      rules:
+        # A phone alert only: without the incident label nothing about the page
+        # is written to Jira.
+        - alert: DocsPageFailing
+          expr: >-
+            last_over_time(docs_check_failing[1h]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: >-
+              Home Ops docs content {{ $labels.page }}:
+              {{ if match "^history not read" $labels.kind }}its history could not be checked{{ else if match "^not read" $labels.kind }}{{ $labels.item }} version {{ $labels.version }} was not checked{{ else }}{{ $labels.item }} version {{ $labels.version }} failed the docs check{{ end }}
+            description: >-
+              {{ if match "not read before" $labels.kind }}Content {{ $labels.page }}: {{ $labels.kind }}. Nothing is hidden for this alone. The alert stays until a run has read it, or the content has left the space. The log of the docs-watch pods says why a run could not.{{ else }}Content {{ $labels.page }}, {{ $labels.item }} version {{ $labels.version }}: {{ $labels.kind }}. The job limits a page that still fails to its owner, and gives its viewing settings back once it passes. Run scripts/bin/docs-check.py on the page to see each place. A whiteboard or database stays hidden until someone reads it and adds the key above to the page of accepted files, then gives it back its viewing settings by hand. An embed cannot be hidden. Fixing the page does not remove the failed version from its history: a crewmate asks before it deletes that version.{{ end }}
+        # Any failed run of the last hour, so one that the next run makes up for
+        # still alerts. A stuck run fails at its deadline.
+        - alert: DocsWatchRunFailed
+          expr: >-
+            max by (namespace) (
+              (kube_job_failed{namespace="default",job_name=~"docs-watch-.+",condition="true"} > 0)
+              and on (namespace, job_name)
+              (time() - kube_job_status_start_time{namespace="default",job_name=~"docs-watch-.+"} < 3600))
+          labels:
+            severity: warning
+          annotations:
+            summary: "A Home Ops docs check run failed"
+            description: "A run of the CronJob docs-watch in the last hour failed: it could not read the space or the private word list, could not change a page's viewing settings, lost sight of something it had read, or ran past its deadline. Read the log of its pods, named docs-watch-*, in VictoriaLogs with gcx; an expired token shows as status 401."
+        - alert: DocsWatchStale
+          expr: >-
+            time() - max by (namespace, cronjob) (max_over_time(kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"}[2d])) > 3600
+          labels:
+            severity: warning
+          annotations:
+            summary: "No successful Home Ops docs check in an hour"
+            description: "The last successful run of the CronJob docs-watch finished {{ $value | humanizeDuration }} ago, so edits since then are unchecked. Check that the CronJob is not suspended, and read the log of its pods in VictoriaLogs with gcx."
+        - alert: DocsWatchMissing
+          expr: >-
+            absent(kube_cronjob_status_last_successful_time{namespace="default",cronjob="docs-watch"})
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The Home Ops docs check has never succeeded, or its CronJob is gone"
+            description: "For an hour kube-state-metrics has reported no successful run of the CronJob docs-watch. Check that the Flux Kustomization docs-watch is ready and read the log of its pods in VictoriaLogs with gcx."
