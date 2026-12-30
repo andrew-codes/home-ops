@@ -441,25 +441,37 @@ through `pve-next`, so it stays there too, as do two steps after it:
 1. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`.
 2. [`set-up-firstmate-keys`](#firstmates-own-keys), so that `windows-ci-firstmate-ssh` holds the VM's key.
    Run it before the first `deploy`: it skips the VM once a clean snapshot exists.
-3. [`save-probe-inventory <targets.json>`](save-probe-inventory) saves the probe's private target list as
-   `windows-ci/probe-inventory`. The script reads the list as the probe does first, and saves nothing the
-   probe would refuse, a list without the SSH target of `k8s-ci` or of the VM's node included. The list is never printed, never an argument and never in the repository. Run it again
-   after a change to the list.
+3. [`build-probe-inventory`](build-probe-inventory) builds the probe's target list and saves it as
+   `windows-ci/probe-inventory`. Run it from a clone of `main`, after step 2, because it reads the router as
+   [`ci:network-isolation`](../../infrastructure/base/arc/isolation-job/README.md) does, and the router's rules admit
+   firstmate only once `set-up-firstmate-keys` has run. It needs `yarn`, and `CI_MACBOOK_IPS` where this computer
+   reaches the router over Tailscale. Run it again after a change to the home network.
+   [What the list holds](../../resources/windows-ci/README.md#the-probes-target-list) says which targets it takes
+   and when it saves nothing.
 
 Then the jobs, in this order, each with
 `scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-new-receipt-path>` and:
 
-| Order | Arguments                                                     | Go on only with `OK` on the receipt, and                                                    |
-| ----- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 4     | `--job windows-ci:router-mac --output <path>`                 | one `ROUTER_MAC=` line in the output                                                        |
-| 5     | `--job windows-ci:deploy`                                     | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
-| 6     | `--job windows-ci:deploy-reset --input <MAC>`                 | a `NOTE=The reset service is installed` line                                                |
-| 7     | `--job windows-ci:filter-check --input <MAC> --output <path>` | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
-| 8     | `--job windows-ci:probe`                                      | a `NOTE=The probe passed` line                                                              |
-| 9     | `--job windows-ci:verify --output <path>`                     | `PASS` for every check in the output, and no `FAIL`                                         |
-| 10    | `--job windows-ci:reset-timing --output <path>`               | a `total` line in the output                                                                |
+| Order | Arguments                                                       | Go on only with `OK` on the receipt, and                                                    |
+| ----- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| 4     | `--job windows-ci:router-mac --output <path>`                   | one `ROUTER_MAC=` line in the output                                                        |
+| 5     | `--job windows-ci:deploy`                                       | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
+| 6     | `--job windows-ci:deploy-reset --input <MAC>`                   | a `NOTE=The reset service is installed` line                                                |
+| 7     | `--job windows-ci:filter-check --input <MAC> --output <path>`   | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
+| 8     | `--job k8s-main:iscsi-verify --input confirmed --output <path>` | `OK`, and `PASS` for TCP 3260 in the output. The storage cables must be in                  |
+| 9     | `--job windows-ci:probe`                                        | a `NOTE=The probe passed` line                                                              |
+| 10    | `--job k8s-main:iscsi-verify --input confirmed --output <path>` | `OK`, and `PASS` for TCP 3260 in the output                                                 |
+| 11    | `--job windows-ci:verify --output <path>`                       | `PASS` for every check in the output, and no `FAIL`                                         |
+| 12    | `--job windows-ci:reset-timing --output <path>`                 | a `total` line in the output                                                                |
 
 The session that runs the jobs reads the address from step 4's output and passes it as `<MAC>`; nobody types it.
+
+Steps 8 and 10 are the probe's positive control for the storage network: each shows that the NAS's iSCSI port answers
+`k8s-main` over the storage path ([what it needs](#the-k8s-main-moves-reads)). Run one right before the probe and one right after it, and
+finish the second within 15 minutes of starting the first. Keep each run's receipt and output, and note when it
+started and ended: a receipt alone shows neither the address checked nor the time. Step 9 is held: the probe's own controls still ask for every listed
+target, the storage one too, from the computer it runs on, which has no way onto the storage network. Until that
+changes, it ends at its first control, before it starts Windows.
 
 Send no job to the runner until `probe` and `verify` pass. Anything short of the row above stops the run, a job
 that ended before it printed a `FAIL` too: do not run the job again, report it. That goes for a port 22 block on

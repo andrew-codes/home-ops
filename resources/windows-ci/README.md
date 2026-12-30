@@ -132,10 +132,43 @@ connection interrupted is not run again, so run the target again.
 This VM and [`k8s-ci`](../k8s-ci/README.md) are on one network, and the [node filter](#the-node-filter)
 separates them. Do not run a job on this VM without it.
 
-`probe` checks this from inside Windows, as `c4-runner`. Its target list is the private file that
-[`infrastructure/base/arc`](../../infrastructure/base/arc/README.md) describes. Include the CI network
-as a home range, with `k8s-ci`'s SSH port as its target, and the node's SSH port. Run it from the
-MacBook Pro, which reaches every target:
+`probe` checks this from inside Windows, as `c4-runner`. It runs as the
+[`windows-ci:probe` job](../../scripts/bin/home-ops-jobs.md#windows-ci), which reads its target list from
+`windows-ci/probe-inventory`.
+
+### The probe's target list
+
+Run this in Terminal on the MacBook Pro, from a clone of `main`, with your own 1Password session:
+
+```sh
+scripts/bin/build-probe-inventory
+```
+
+Firstmate's key must be set up first ([run order](#run-order) step 5): the router's rules admit firstmate only after it, and the command reads the router
+against those rules.
+
+It takes, and checks that this computer reaches:
+
+- a sample device on each home network the router lists, and each TCP port the router forwards;
+- the router's address on each network and on the internet side, and its web page, port 443 at `unifi/ip`;
+- `windows-dev`, both Proxmox nodes, which must be at two addresses, and the NAS, at `windows-dev/ip`, `pve-next/host`, `pve-node-2/host` and
+  `truenas/ip`;
+- the home gateway's tailnet address, `home-gateway/ip`;
+- `k8s-ci`'s SSH port, on the CI network.
+
+It saves the list only when it holds all of these and the probe can read it, and exits with an error unless the
+list reads back as saved. Otherwise it names the step that failed and what is missing, never an address. A router
+that forwards no port is an error too: add `--no-forwards` when none is meant. A UDP forward stops it, because the
+probe cannot show one closed.
+
+The list also holds the storage network and the NAS's target on it, as `ci:network-isolation` builds them, and nothing
+is saved without both. The command does not check that this computer reaches that target: the storage network has no
+gateway. [`k8s-main:iscsi-verify`](../../scripts/bin/home-ops-jobs.md#windows-ci), run before and after the probe, is
+what shows that the target answers.
+
+`resource-windows-ci:probe` also runs from the MacBook Pro, with a list file in the form that
+[`infrastructure/base/arc`](../../infrastructure/base/arc/README.md) describes. Keep such a file out of the
+repository and delete it afterwards:
 
 ```sh
 OP_VAULT=home-ops yarn nx run resource-windows-ci:probe --inventory=<path to targets.json>
@@ -177,12 +210,17 @@ those machines' provision or deploy targets prerequisites. The steps below are s
    A key that was used before can fail to activate.
 4. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`. On the node,
    `pvesm status` lists the storages. There is no default.
-5. `OP_VAULT=home-ops yarn nx run resource-windows-ci:deploy`
-6. `OP_VAULT=home-ops yarn nx run resource-windows-ci:deploy-reset --routerMac=<MAC>`, where
+5. Run [`set-up-firstmate-keys`](../../scripts/bin/home-ops-jobs.md#firstmates-own-keys), so that
+   `windows-ci-firstmate-ssh` holds the VM's key. Run it before the first `deploy`: it skips the VM once a clean
+   snapshot exists.
+6. `OP_VAULT=home-ops yarn nx run resource-windows-ci:deploy`
+7. `OP_VAULT=home-ops yarn nx run resource-windows-ci:deploy-reset --routerMac=<MAC>`, where
    `<MAC>` is the router's hardware address on the CI network. On `k8s-ci`, run
    `ping -c1 192.168.50.1` and then `ip neigh show 192.168.50.1`.
-7. Run [`probe`](#network) while the reset service is held. If it fails, fix the cause and run it again.
-8. After the probe passes and starts the reset service, run
+8. Build [the probe's target list](#the-probes-target-list), then run the `windows-ci:probe` job while the reset
+   service is held. If it fails, fix the cause and run it again. The job is held for now:
+   [Windows CI jobs](../../scripts/bin/home-ops-jobs.md#windows-ci) says why.
+9. After the probe passes and starts the reset service, run
    `OP_VAULT=home-ops yarn nx run resource-windows-ci:verify`. Send no jobs until both checks pass.
 
 `provision` reads the fields `windows-ci/product-key`, `pve-node-2/hostname`, `pve-node-2/host`,
@@ -193,8 +231,8 @@ needs the Windows 11 and virtio-win ISOs on `nas-iso`, as
 
 ## Run from a phone
 
-Steps 1 to 4 of the [run order](#run-order) stay in the operator's Terminal, `pve:deploy` and `provision`
-among them. The steps after them run as jobs on firstmate:
+Steps 1 to 5 of the [run order](#run-order) stay in the operator's Terminal, `pve:deploy` and `provision`
+among them, as does building [the probe's target list](#the-probes-target-list). The steps after step 5 run as jobs on firstmate:
 [Windows CI jobs](../../scripts/bin/home-ops-jobs.md#windows-ci) gives their order, their commands, what else
 to do first and when to stop.
 

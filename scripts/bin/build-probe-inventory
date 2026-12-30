@@ -1,0 +1,213 @@
+#!/usr/bin/python3 -I
+"""Build the isolation probe's target list from the router and the vault, and save it.
+
+Andrew runs this in Terminal on his MacBook Pro, from a clone, with his own 1Password session, before the
+windows-ci:probe job and again after a change to the home network:
+
+    scripts/bin/build-probe-inventory [--no-forwards]
+
+It saves windows-ci/probe-inventory only when the list holds every target the probe must show Windows
+cannot reach, and this computer reached each one outside the storage network. Otherwise it names the step that
+failed and what is missing, never an address. A list it could not build is not saved; a save it could not read
+back is reported as unconfirmed.
+--no-forwards says that the router is meant to forward no TCP port; without it, finding none is an error.
+
+The list holds home addresses, so it is never printed, never an argument and never written to a file.
+Runs under macOS's own Python 3.9.
+"""
+import importlib.util
+from importlib.machinery import SourceFileLoader
+import ipaddress
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+ISOLATION = ROOT / 'infrastructure/base/arc/isolation-job'
+# Tailscale gives every device an address in this range.
+TAILNET = ipaddress.ip_network('100.64.0.0/10')
+# What the probe's plan names beside what the router lists: what to call it, the 1Password value that holds its
+# address, and the ports to try, the first that answers being the target.
+NAMED = (
+    ('windows-dev', 'windows-dev/ip', (22, 3389)),
+    ('Proxmox node pve-next', 'pve-next/host', (22,)),
+    ('Proxmox node pve-node-2', 'pve-node-2/host', (22,)),
+    ('NAS', 'truenas/ip', (22, 443, 80)),
+    ('tailnet addresses', 'home-gateway/ip', (443, 80)),
+)
+# job.py's six fields, by the values the reviewed job reads them from.
+ROUTER = {'host': 'unifi/ip', 'username': 'unifi/username', 'password': 'unifi/password', 'k8s': 'k8s/ip',
+          'nodeHost': 'pve-node-2/host', 'nodeName': 'pve-node-2/hostname'}
+
+
+class Missing(Exception):
+    """A target the list must hold could not be had. Its words name it, never its value."""
+
+
+def load(name, path):
+    loader = SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def value(vault, name, category):
+    try:
+        found = vault.get(name)
+    except Exception:
+        # What `op` said could repeat a value.
+        raise Missing(f'{category}: 1Password would not give {name}') from None
+    if not found:
+        raise Missing(f'{category}: 1Password holds no {name}')
+    return found
+
+
+def router_address(vault, category):
+    """A name could resolve to one address for the router reading and another for the saved page."""
+    found = value(vault, ROUTER['host'], category)
+    try:
+        return str(ipaddress.IPv4Address(found))
+    except ValueError:
+        raise Missing(f"{category}: {ROUTER['host']} must hold the router's IPv4 address, not a name") from None
+
+
+def read_router(module, job, vault, at):
+    """What ci:network-isolation reads from the router, from this computer."""
+    at('router values in 1Password')
+    host = router_address(vault, 'router reading')
+    fields = {key: host if key == 'host' else value(vault, name, 'router reading') for key, name in ROUTER.items()}
+    fingerprint = value(vault, 'unifi/tls-fingerprint', 'router reading')
+    firstmate = value(vault, 'firstmate-vm/ip', 'router reading')
+    # The router's rules are verified as they stand, so these must be the addresses they admit.
+    admitted = module.macbook_addresses(fields['host'], firstmate) + [firstmate]
+    at('yarn install')
+    installed = subprocess.run(['yarn', 'install', '--immutable'], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+    if installed.returncode:
+        raise Missing('yarn install failed. Run `yarn install --immutable` in this clone to see why.')
+    at('router reading (router-session.ts: sign-in, CI rules and router lists)')
+    return job.read_router(fields, ','.join(admitted), fingerprint)
+
+
+def router_targets(module, job, vault, at):
+    """The one call for the router's part of the list, so that it stays what ci:network-isolation builds: the list
+    probe.py reads, and what it was built from, which holds the storage network's pinned facts."""
+    raw = read_router(module, job, vault, at)
+    at('router target discovery')
+    # A UDP forward ends this as job.inventory.UdpUnproven, so the second value is always empty.
+    found, _ = job.discover(raw)
+    return found, raw
+
+
+def assemble(saver, module, job, vault, found, storage, no_forwards, at):
+    at('what the router gave')
+    # ci:network-isolation is what reaches the storage network. This computer may not, so the storage range and
+    # target stay as the router reading gives them, and a list without either is never saved.
+    subnet = ipaddress.ip_network(storage['storage_subnet'])
+    ranges = list(map(ipaddress.ip_network, found['home_ranges']))
+    if subnet not in ranges:
+        raise Missing('storage network: the list has no range for it')
+    ranges.remove(subnet)
+    targets = list(found['targets'])
+    if job.inventory.storage_target(storage['storage_nas_address']) not in targets:
+        raise Missing("storage target: the list has no target for the NAS's iSCSI port on the storage network")
+    if all(ipaddress.ip_address(target['address']) in subnet for target in targets if target['kind'] == 'home'):
+        raise Missing('home samples: the router gave none')
+    forwards = [target for target in targets if target['kind'] == 'forward']
+    if not forwards and not no_forwards:
+        raise Missing('forwarded TCP ports: the router lists none. If that is meant, run this again with '
+                      '--no-forwards')
+    for target in forwards:
+        if not job.reachable(target['address'], target['port']):
+            raise Missing('forwarded TCP ports: this computer cannot reach every one')
+
+    at('router web page')
+    # The router's own page is where the pinned HTTPS read goes. A web port answering on another of the router's
+    # addresses may be a forwarded service.
+    router = router_address(vault, 'router web page')
+    if router not in found['router_addresses']:
+        raise Missing(f"router web page: {ROUTER['host']} is not one of the router's addresses")
+    if not job.reachable(router, 443):
+        raise Missing('router web page: this computer cannot reach it')
+    target = {'kind': 'router', 'address': router, 'port': 443}
+    if target not in targets:
+        targets.append(target)
+
+    # One address under two names is one machine, and the plan's two would be checked as one. The router is
+    # listed on its own, so a machine's name must not point at it either.
+    named = set(found['router_addresses'])
+
+    def add(category, address, ports, networks):
+        if not any(ipaddress.ip_address(address) in network for network in networks):
+            raise Missing(f'{category}: its address is not on the network it should be on')
+        if address in named:
+            raise Missing(f'{category}: it has the address of the router or of another named machine')
+        named.add(address)
+        port = next((number for number in ports if job.reachable(address, number)), None)
+        if port is None:
+            raise Missing(f'{category}: this computer cannot reach it')
+        target = {'kind': 'home', 'address': address, 'port': port}
+        if target not in targets:
+            targets.append(target)
+
+    at('targets named in 1Password')
+    for category, name, ports in NAMED:
+        try:
+            address = socket.gethostbyname(value(vault, name, category))
+        except OSError:
+            raise Missing(f'{category}: the address in {name} could not be resolved') from None
+        add(category, address, ports, [TAILNET] if category == 'tailnet addresses' else ranges)
+    ci = job.inventory.CI_NETWORK
+    add('k8s-ci', saver.ci_address(module, job), (22,), [ci])
+    found['home_ranges'] = [str(network) for network in [*ranges, subnet, ci, TAILNET]]
+    found['targets'] = targets
+    return found
+
+
+def main(arguments):
+    if arguments not in ([], ['--no-forwards']):
+        print(__doc__, file=sys.stderr)
+        return 2
+    saver = load('save_probe_inventory', HERE / 'save-probe-inventory')
+    module = saver.vault_module()
+    job = load('ci_job', ISOLATION / 'job.py')
+    # yarn finds the project from the folder it starts in.
+    os.chdir(ROOT)
+    step = []
+
+    def at(name):
+        step[:] = [name]
+
+    def failed(reason):
+        print(f'Nothing was saved. Failed step: {step[0]}. {reason}')
+        return 1
+
+    try:
+        at('1Password account')
+        vault = saver.open_vault(module)
+        found, storage = router_targets(module, job, vault, at)
+        found = assemble(saver, module, job, vault, found, storage, bool(arguments), at)
+        at('probe check and save')
+        if not saver.check_and_save(module, vault, json.dumps(found).encode()):
+            print(f'Failed step: {step[0]}.')
+            return 1
+    except (Missing, job.inventory.Unproven, job.Stop) as error:
+        # Only fixed words and the names of 1Password values are raised as these.
+        return failed(error)
+    except module.Failed as error:
+        return failed(saver.fixed(error))
+    except Exception as error:
+        # Its words or traceback could hold a value that was read.
+        return failed(f'An unexpected {type(error).__name__}.')
+    print(f'Saved as {saver.ITEM}/{saver.FIELD} and read back equal: {len(found["home_ranges"])} home ranges, '
+          f'{len(found["router_addresses"])} router addresses, {len(found["forwards"])} forwarded TCP ports, '
+          f'{len(found["targets"])} targets.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
