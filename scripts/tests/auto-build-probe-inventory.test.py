@@ -320,8 +320,22 @@ class BuildTest(unittest.TestCase):
         self.assert_refused(self.build(items=off), "is not one of the router's addresses")
 
     def test_a_network_whose_gateway_serves_no_web_page_is_still_saved(self):
-        root, done = self.build(closed=[("198.51.100.1", 443)])
+        page = {"kind": "router", "address": "198.51.100.1", "port": 443}
+        control = dict(page, port=22)
+        targets = [control if target == page else target for target in ROUTED["targets"]]
+        root, done = self.build(router=routed(targets=targets), closed=[("198.51.100.1", 443)],
+                                opened=[["198.51.100.1", 22]])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(control, self.saved(root)["targets"])
+        self.assertNotIn(page, self.saved(root)["targets"])
+
+    def test_a_router_given_by_name_is_refused_before_it_is_read(self):
+        items = dict(ITEMS, unifi=dict(ITEMS["unifi"], ip="localhost"))
+        for router in (None, routed()):
+            with self.subTest(read=router is None):
+                run = self.build(items=items, router=router)
+                self.assert_refused(run, "unifi/ip must hold the router's IPv4 address")
+                self.assertFalse((run[0] / "router-request.json").exists())
 
     def test_a_named_machine_at_the_routers_address_is_refused(self):
         items = dict(ITEMS, **{"pve-next": {"host": "198.51.100.1"}})

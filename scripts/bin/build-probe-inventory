@@ -66,10 +66,20 @@ def value(vault, name, category):
     return found
 
 
+def router_address(vault, category):
+    """A name could resolve to one address for the router reading and another for the saved page."""
+    found = value(vault, ROUTER['host'], category)
+    try:
+        return str(ipaddress.IPv4Address(found))
+    except ValueError:
+        raise Missing(f"{category}: {ROUTER['host']} must hold the router's IPv4 address, not a name") from None
+
+
 def read_router(module, job, vault, at):
     """What ci:network-isolation reads from the router, from this computer."""
     at('router values in 1Password')
-    fields = {key: value(vault, name, 'router reading') for key, name in ROUTER.items()}
+    host = router_address(vault, 'router reading')
+    fields = {key: host if key == 'host' else value(vault, name, 'router reading') for key, name in ROUTER.items()}
     fingerprint = value(vault, 'unifi/tls-fingerprint', 'router reading')
     firstmate = value(vault, 'firstmate-vm/ip', 'router reading')
     # The router's rules are verified as they stand, so these must be the addresses they admit.
@@ -118,10 +128,7 @@ def assemble(saver, module, job, vault, found, storage, no_forwards, at):
     at('router web page')
     # The router's own page is where the pinned HTTPS read goes. A web port answering on another of the router's
     # addresses may be a forwarded service.
-    try:
-        router = socket.gethostbyname(value(vault, ROUTER['host'], 'router web page'))
-    except OSError:
-        raise Missing(f"router web page: the address in {ROUTER['host']} could not be resolved") from None
+    router = router_address(vault, 'router web page')
     if router not in found['router_addresses']:
         raise Missing(f"router web page: {ROUTER['host']} is not one of the router's addresses")
     if not job.reachable(router, 443):
