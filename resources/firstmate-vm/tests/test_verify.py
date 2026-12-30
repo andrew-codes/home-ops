@@ -187,7 +187,7 @@ HEALTHY = {
     },
     "sudo -n -k /opt/infinitary/resources/updater/infinitary-update check": {"stdout": "infinitary:allowed\n"},
     "Xvfb": {"stdout": ""},
-    "nproc": {"stdout": "32\n"},
+    "nproc": {"stdout": "24\n"},
     "df -BG --output=size /": {"stdout": "Size\n 991G\n"},
     "run-parts --list": {"stdout": XSESSION_ORDER},
     "systemctl --user is-enabled com.getinfinitary.infinitary.run.service": {"stdout": "enabled\n"},
@@ -573,7 +573,7 @@ class VerifyTests(unittest.TestCase):
     def test_reports_the_wrong_cpu_count(self):
         self.answers["nproc"] = {"stdout": "8\n"}
         failing = self.failing(self.run_play())
-        self.assertTrue(any("32 CPUs" in line for line in failing), failing)
+        self.assertTrue(any("24 CPUs" in line for line in failing), failing)
 
     # Intent, from the request for the 1 TiB disk. 490G is what the guest answered before its disk grew.
     def test_reports_the_disk_of_500_gib_the_vm_had_before(self):

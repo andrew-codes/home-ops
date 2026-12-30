@@ -502,7 +502,7 @@ describe("provision", () => {
     expect(vars.sshKey).toBe(`${KEY}\n${SECOND_KEY}`)
   })
 
-  it("defines one VM with 32 cores, a 48 GiB ceiling and a 24 GiB balloon floor", async () => {
+  it("defines one VM with 24 cores, a 48 GiB ceiling and a 24 GiB balloon floor", async () => {
     await provision(configurationApi().api)
 
     const [, vars, cwd] = (terraform.applyPlan as jest.Mock).mock.calls[0]
@@ -519,7 +519,7 @@ describe("provision", () => {
       nameserver: "10.2.0.130",
       adminUsername: "dev",
       sshKey: KEY,
-      cores: 32,
+      cores: 24,
       cpuUnits: 50,
       memoryMiB: 49152,
       balloonMiB: 24576,

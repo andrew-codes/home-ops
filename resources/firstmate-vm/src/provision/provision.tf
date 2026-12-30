@@ -1,5 +1,5 @@
 # The firstmate VM on pve-next: Ubuntu 24.04 cloned from the shared cloud-image
-# template, 32 host-type vCPUs, ballooned memory, a thin 1 TiB disk, UEFI on
+# template, 24 host-type vCPUs, ballooned memory, a thin 1 TiB disk, UEFI on
 # q35, the guest agent and a cloud-init user. Terraform only defines the VM.
 # Everything that has to exist before it (the cloud-init snippet, the capacity
 # checks, the template) is pve-prepare.yml's job, and everything inside the guest

@@ -1,8 +1,9 @@
 # firstmate-vm
 
-The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desktop, 32 vCPUs
+The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desktop, 24 vCPUs
 (CPU type `host`), up to 48 GiB of memory (ballooned down to 24 GiB under host pressure) and a
-1 TiB thin disk. It runs [Infinitary](https://getinfinitary.com/) and is where the day-to-day
+1 TiB thin disk. Apply the CPU count after k8s-main has left pve-next, then reboot firstmate.
+It runs [Infinitary](https://getinfinitary.com/) and is where the day-to-day
 development happens, so it carries the QEMU guest agent, an admin account from 1Password and the
 personal-profile devtools.
 
@@ -93,19 +94,19 @@ defines the VM, Ansible sets up the guest.
 
 ## The VM
 
-| Setting           | Value                                                            | Why                                                                                                                                                 |
-| ----------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| VM id, name       | `30100`, `firstmate`                                             | Outside the `1<ip>` (k8s-main) and `2<ip>` (containers) ranges, and next to windows-dev (`30000`).                                                  |
-| Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. No home-ops play builds it now: `resources/k8s` builds its template on pve-node-2 under its own ID.                      |
-| CPU               | `host`, 1 socket x 32 cores, `units` 50                          | Every logical CPU on `pve-next`. Under contention k8s-main and windows-dev get twice firstmate's share; idle, it can use all 32.                    |
-| Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                                                |
-| Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                                                 |
-| System disk       | 1024 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin     | Proxmox's 1T, and only used blocks count. The size of a new VM; the VM that exists grows [in a step of its own](#growing-the-disk).                 |
-| Network           | virtio on `vmbr0`, static address from cloud-init                | As k8s-main: `firstmate-vm/ip`, gateway `unifi/ip`.                                                                                                 |
-| Display           | `virtio` VGA                                                     | A resizable Proxmox console.                                                                                                                        |
-| Start             | at node boot, order 5                                            | After k8s-main (3).                                                                                                                                 |
-| Guard             | `prevent_destroy`                                                | A plan that would destroy the VM stops instead. Remove the line by hand, deliberately, to rebuild.                                                  |
-| Backup            | in the nightly PBS job                                           | The job covers every guest but the two CI machines (`apps/pve`), so it includes this VM. A 1 TiB VM with churny caches makes a heavier nightly job. |
+| Setting           | Value                                                            | Why                                                                                                                                                                |
+| ----------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| VM id, name       | `30100`, `firstmate`                                             | Outside the `1<ip>` (k8s-main) and `2<ip>` (containers) ranges, and next to windows-dev (`30000`).                                                                 |
+| Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. No home-ops play builds it now: `resources/k8s` builds its template on pve-node-2 under its own ID.                                     |
+| CPU               | `host`, 1 socket x 24 cores, `units` 50, no limit or affinity    | Apply after k8s-main leaves pve-next, then reboot firstmate. Under contention k8s-main and windows-dev get twice firstmate's share; idle, it can use all 24 vCPUs. |
+| Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                                                               |
+| Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                                                                |
+| System disk       | 1024 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin     | Proxmox's 1T, and only used blocks count. The size of a new VM; the VM that exists grows [in a step of its own](#growing-the-disk).                                |
+| Network           | virtio on `vmbr0`, static address from cloud-init                | As k8s-main: `firstmate-vm/ip`, gateway `unifi/ip`.                                                                                                                |
+| Display           | `virtio` VGA                                                     | A resizable Proxmox console.                                                                                                                                       |
+| Start             | at node boot, order 5                                            | After k8s-main (3).                                                                                                                                                |
+| Guard             | `prevent_destroy`                                                | A plan that would destroy the VM stops instead. Remove the line by hand, deliberately, to rebuild.                                                                 |
+| Backup            | in the nightly PBS job                                           | The job covers every guest but the two CI machines (`apps/pve`), so it includes this VM. A 1 TiB VM with churny caches makes a heavier nightly job.                |
 
 ## Memory budget
 

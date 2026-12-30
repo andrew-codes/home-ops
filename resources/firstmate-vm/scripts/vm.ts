@@ -26,13 +26,13 @@ const snippetStorage = "local"
 /** The Proxmox API login. The root password is pve-next/password. */
 const apiUsername = "root@pam"
 
-/** 32 vCPUs: every logical CPU pve-next reports, as the captain asked. */
-const cores = 32
+/** 24 vCPUs, applied after k8s-main leaves pve-next. */
+const cores = 24
 
 /**
  * Relative CPU weight (Proxmox default is 100). Under contention k8s-main and
  * windows-dev get twice firstmate's share; when the host is idle firstmate may
- * use all 32 threads.
+ * use all 24 vCPUs.
  */
 const cpuUnits = 50
 
