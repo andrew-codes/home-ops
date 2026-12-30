@@ -644,6 +644,14 @@ describe("truenas-health.py", () => {
           `smb://tmuser:${password("abc")}@ ${password("abc ")}@nas.example/tm`,
         () =>
           `smb://tmuser:${password("abc")} ${"a".repeat(300)} Zq7@nas.example/tm`,
+        // A password with "@" and something like a host name before a space.
+        () =>
+          `smb://tmuser:${password("abc")}@nas.example ${password("abc ")}@nas.example/tm`,
+        // A dotted login name, and an address in text before JSON.
+        () =>
+          `smb://svc.backup:${below(9000)} ${password("abc 019")}@nas.example/tm`,
+        () =>
+          `see http://docs.example then {"url":"http://a:","password":${JSON.stringify(password(inQuotes))}}`,
         // An address and a password in neighbouring objects.
         () =>
           JSON.stringify([
@@ -696,6 +704,12 @@ describe("truenas-health.py", () => {
       expect(errorOf("Objects")).toBe(
         'mount refused: [{"url":"smb://tmuser:<redacted>@nas.example"},{"password"=<redacted>}] by the server',
       )
+      expect(errorOf("Both")).toBe(
+        'see http://docs.example/help then {"url":"http://a:","password"=<redacted>} refused',
+      )
+      expect(errorOf("Later")).toBe(
+        "mount failed: smb://tmuser:<redacted>@nas.example/tm-mbp-14: permission denied, contact admin@nas.example",
+      )
       expect(errorOf("Summarized")).toBe(
         "login refused password=<redacted> for tmuser",
       )
@@ -717,6 +731,10 @@ describe("truenas-health.py", () => {
       expect(errorOf("Spaced")).toBe(hidden)
       expect(errorOf("Joined")).toBe(hidden)
       expect(errorOf("Embedded")).toBe(hidden)
+      expect(errorOf("Phrase")).toBe(hidden)
+      expect(errorOf("Dotted")).toBe(
+        "mount failed: smb://svc.backup:<redacted>@nas.example/tm-mbp-14 permission denied",
+      )
       expect(errorOf("Listed")).toBe(
         "mount failed: smb://tmuser:<redacted>@nas.example,password=<redacted> permission denied",
       )

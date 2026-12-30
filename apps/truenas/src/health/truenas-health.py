@@ -372,21 +372,22 @@ ERROR_MAX_LENGTH = 300
 # strings (API keys, tokens, hashes).
 # Paths are left alone: "/" is not part of the opaque string pattern.
 SECRET_NAME = r"[\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*"
-# JSON that opens before the first address. Only then is JSON_BREAK applied, so
-# that punctuation in a password cannot pass for the end of a string.
-JSON_START = re.compile(r'[\[{]\s*\\*"')
-# Where one JSON string ends and the next begins: the quote and the punctuation
-# after it. An address never runs past one.
-JSON_BREAK = re.compile(
-    r"""(\\*"\s*(?:,\s*(?=[\[{"\\]|(?:-?[\d.]+|true|false|null)\s*[,}\]])"""
-    r"""|:\s*(?=[\[{]*\s*\\*")|[}\]]+(?=$|\s|,)))"""
-)
 # Error messages do not reliably percent-encode a password in an address, so
 # where the job cannot tell one from the rest of an address, it hides the text up
-# to the last "@" on the line. Only a dotted or IPv6 host with a port, and no "@"
-# before the next space, is read as an address with no password.
+# to the last "@" on the line. The forms below are the ones it can tell.
+DOTTED_HOST = r"""(?:\[[0-9a-f:.%]*\]|[\w-]+(?:\.[\w-]+)+)"""
+# No password: a port followed by ": ", or by the closing quote of a JSON value.
 ADDRESS_WITH_PORT = (
-    r"""://(?:\[[0-9a-f:.%]*\]|[^\s/:@]*\.[^\s/:@]*):\d{1,5}(?=[/?#\s"',)\]}]|$)(?!\S*@)"""
+    r"://" + DOTTED_HOST + r""":\d{1,5}(?:/[^\s@"']*:(?=\s)|(?:/[^\s@"']*)?["'](?=\s*(?:[,:}\]]|$)))"""
+)
+# What follows the "@" of a password that ends there: a host, then a port, a
+# path, a colon or a closing mark. A host followed by a bare space may be more of
+# the password.
+ADDRESS_END = r"""(?:$|["',)\]}](?!\S*@))"""
+HOST_AFTER_PASSWORD = (
+    r"(?=(?:" + DOTTED_HOST + r"|[\w-]+(?=:\d|/))"
+    r"(?::\d{1,5}(?=\s|:|" + ADDRESS_END + r")|(?::\d{1,5})?"
+    r"""(?:[/?#][^\s@"']*(?=\s|""" + ADDRESS_END + r")|(?=:\s|" + ADDRESS_END + r"))))"
 )
 # A credential set after a complete address is left to SECRET_ASSIGNMENT, so the
 # address is hidden only up to the "@" before it.
@@ -394,17 +395,23 @@ NEXT_CREDENTIAL = r"""[\s,;&]["']?""" + SECRET_NAME + r"""["']?[:=]"""
 SECRET_IN_ADDRESS = re.compile(
     r"(?i)(?P<plain>" + ADDRESS_WITH_PORT + ")"
     r"|(?P<user>://(?!\[)[^\s/:]*:)"
-    r"(?:(?:(?!" + NEXT_CREDENTIAL + r")[^\n])*@|[^\n]*@)"
+    r"(?:[^\s@]*@" + HOST_AFTER_PASSWORD
+    + r"|(?:(?!" + NEXT_CREDENTIAL + r")[^\n])*@|[^\n]*@)"
 )
 # A quoted value ends at its own closing quote, or at the end of a message that
 # was cut off. The first form is JSON carried inside a JSON string.
-SECRET_VALUE = "|".join(
+QUOTED_VALUE = "|".join(
     (
         r"""\\"(?:\\\\(?:\\"|\\\\|[^\\])|\\[^"\\]|[^\\])*(?:\\"|\\?$)""",
         r""""(?:\\.|[^"\\])*(?:"|\\?$)""",
         r"""'(?:\\.|[^'\\])*(?:'|\\?$)""",
-        r"\S+",
     )
+)
+SECRET_VALUE = QUOTED_VALUE + r"|\S+"
+# A quoted key with a quoted value, as JSON writes them. These are redacted before
+# addresses, so that no address can take one's key with it and leave its value.
+SECRET_FIELD = re.compile(
+    r"""(?is)(\\*["']""" + SECRET_NAME + r"""\\*["'])\s*:\s*(?:""" + QUOTED_VALUE + ")"
 )
 # The quote after the key is the one that closes a quoted key.
 SECRET_ASSIGNMENT = re.compile(
@@ -441,19 +448,15 @@ def error_summary(text: object) -> str:
     return cause.group(1) if cause else message
 
 
-def redact_address(text: str) -> str:
-    if "@" not in text:
-        return text
-    return SECRET_IN_ADDRESS.sub(lambda m: m["plain"] or m["user"] + "<redacted>@", text)
-
-
 def redact(message: str) -> str:
-    # The odd parts are the breaks themselves.
-    address = message.find("://")
-    in_json = JSON_START.search(message, 0, max(address, 0))
-    parts = JSON_BREAK.split(message) if in_json else [message]
-    parts[::2] = map(redact_address, parts[::2])
-    message = "".join(parts)
+    # The value stays quoted, so that SECRET_ASSIGNMENT ends at its quote too.
+    message = SECRET_FIELD.sub(lambda m: m.group(1) + ': "<redacted>"', message)
+    # An address needs an "@" to hold a password, and without this check a long
+    # line of addresses is rescanned whole for each one.
+    if "@" in message:
+        message = SECRET_IN_ADDRESS.sub(
+            lambda m: m["plain"] or m["user"] + "<redacted>@", message
+        )
     message = SECRET_ASSIGNMENT.sub(lambda m: m.group(1) + "=<redacted>", message)
     message = SECRET_HEADER.sub(lambda m: m.group(1) + " <redacted>", message)
     return SECRET_OPAQUE.sub("<redacted>", message)
