@@ -4,6 +4,7 @@ import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 
+import addVmDrive from "../add-vm-drive"
 import deploy from "../deploy"
 import deployGpu from "../deploy-gpu"
 import deployMetrics from "../deploy-metrics"
@@ -304,6 +305,42 @@ describe("verify-node-ready", () => {
       if (selector) process.env.PVE_NODE = selector
       await expect(verifyNodeReady(configuration())).rejects.toThrow(
         "checks a node other than pve-next",
+      )
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
+})
+
+// Intent: HOO-1558, "prepare the one exact command" that gives the new drive of pve-node-2 its storage.
+describe("add-vm-drive", () => {
+  afterEach(() => {
+    delete process.env.PVE_VM_DRIVE
+  })
+
+  it.each([
+    ["apply", true],
+    [undefined, false],
+    ["yes", false],
+  ])("with PVE_VM_DRIVE=%j hands the play apply=%j", async (setting, apply) => {
+    process.env.PVE_NODE = "pve-node-2"
+    if (setting) process.env.PVE_VM_DRIVE = setting
+    await addVmDrive(configuration())
+    const [playbook, hosts, vars] = run.mock.calls[0]
+    expect(playbook).toMatch(/vm-drive\.yml$/)
+    expect(hosts).toEqual(["192.0.2.6"])
+    expect(vars).toMatchObject({
+      vm_drive_apply: apply,
+      pve_node_name: "node-b",
+    })
+  })
+
+  it.each([undefined, "pve-next"])(
+    "refuses pve-next (PVE_NODE=%j) before any play",
+    async (selector) => {
+      if (selector) process.env.PVE_NODE = selector
+      process.env.PVE_VM_DRIVE = "apply"
+      await expect(addVmDrive(configuration())).rejects.toThrow(
+        "acts on a node other than pve-next",
       )
       expect(run).not.toHaveBeenCalled()
     },
