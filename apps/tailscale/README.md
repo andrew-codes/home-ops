@@ -20,7 +20,8 @@ for it already has them:
 
 Terraform signs in with `pve-next/host` and `pve-next/password` as `root@pam`.
 
-The auth key is never on a command line, in a log or in a file, so a run that you stop or that is killed leaves no copy of it.
+With Ansible's default settings the auth key is never on a command line, in a log or in a file, so a run
+that you stop or that is killed leaves no copy of it. Never deploy with `ANSIBLE_KEEP_REMOTE_FILES` on.
 Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. Only your account and an administrator can read it there, until
 the run and its ssh connection end. On the new container, `tailscale up` reads the key from its standard input. If the join fails,
 provision stops with Tailscale's reason.

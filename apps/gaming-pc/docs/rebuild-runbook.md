@@ -36,10 +36,10 @@ you choose. Everything on the old striped drive is lost.
 [`src/manually-backup.ps1`](../src/manually-backup.ps1) mirrors two places to the
 network share mapped as `Z:` (the script hard-codes `Z:\`), using rsync:
 
-| Source                                  | What is kept                                                                                                                                                                                                                                                             |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `C:\Program Files (x86)\Steam\userdata` | Steam's per-account local data (controller configs, screenshots index, some local game settings).                                                                                                                                                                        |
-| Your user profile (`$env:USERPROFILE`)  | Documents, Desktop, Downloads, Pictures, Videos (captures), `.ssh`, `developer`, and every other folder in the profile **except** `AppData`. From `AppData` only: `Roaming\SEGA`, `LocalLow\RedCandleGames`, `Local\MGSDelta*`, `Local\Steam\userdata`, `Local\Ubisoft`. |
+| Source                                  | What is kept                                                                                                                                                                                                                                                                                                          |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `C:\Program Files (x86)\Steam\userdata` | Steam's per-account local data (controller configs, screenshots index, some local game settings).                                                                                                                                                                                                                     |
+| Your user profile (`$env:USERPROFILE`)  | Documents, Desktop, Downloads, Pictures, Videos (captures), `.ssh`, `developer`, and every other folder in the profile **except** `AppData` and the folders in the next table's last row. From `AppData` only: `Roaming\SEGA`, `LocalLow\RedCandleGames`, `Local\MGSDelta*`, `Local\Steam\userdata`, `Local\Ubisoft`. |
 
 It runs with `--delete`, so `Z:` becomes an exact mirror of the source. Running it
 again after you have deleted something removes it from the backup too. Do not run
@@ -47,16 +47,17 @@ it after the wipe.
 
 ### What it does not cover - check these by hand
 
-| Thing                                | What to do                                                                                                                                                                                                                                    |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Steam saves in the cloud             | Nothing to copy. Open Steam > Settings > Cloud and confirm Steam Cloud is on. For games without cloud saves, copy their save folders (often under `Documents` - covered - or `AppData\Roaming` / `AppData\Local` - **not** covered) yourself. |
-| Game configs outside the list above  | Anything else in `AppData` (for example `AppData\Local\<game>`, `AppData\Roaming\<launcher>`) is not backed up. Copy the ones you care about to `Z:`.                                                                                         |
-| Captures and clips                   | Covered if they are in `Videos` or `Pictures`. NVIDIA or Steam capture folders on another drive are not: look at their settings.                                                                                                              |
-| Browser data                         | Not covered (it lives in `AppData`). Sign in to the browser's sync, or export bookmarks and passwords from the browser.                                                                                                                       |
-| SSH keys                             | `.ssh` in the profile is covered. The Mac's key that the deploy authorises comes from 1Password (`dev/ssh-key/public`), not from this PC.                                                                                                     |
-| 1Password                            | Nothing on this PC to back up if you use the account sign-in. Make sure you have your Secret Key / emergency kit for the new install.                                                                                                         |
-| License keys and non-Steam launchers | Not covered. Note keys for any software bought outside Steam and winget (Epic, Ubisoft, GOG, DLC, emulator BIOS files).                                                                                                                       |
-| `G:` / games                         | Deliberately not backed up. Steam re-downloads them.                                                                                                                                                                                          |
+| Thing                                | What to do                                                                                                                                                                                                                                                                                       |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Steam saves in the cloud             | Nothing to copy. Open Steam > Settings > Cloud and confirm Steam Cloud is on. For games without cloud saves, copy their save folders (often under `Documents` - covered - or `AppData\Roaming` / `AppData\Local` - **not** covered) yourself.                                                    |
+| Game configs outside the list above  | Anything else in `AppData` (for example `AppData\Local\<game>`, `AppData\Roaming\<launcher>`) is not backed up. Copy the ones you care about to `Z:`.                                                                                                                                            |
+| Captures and clips                   | Covered if they are in `Videos` or `Pictures`. NVIDIA or Steam capture folders on another drive are not: look at their settings.                                                                                                                                                                 |
+| Browser data                         | Not covered (it lives in `AppData`). Sign in to the browser's sync, or export bookmarks and passwords from the browser.                                                                                                                                                                          |
+| SSH keys                             | `.ssh` in the profile is covered. The Mac's key that the deploy authorises comes from 1Password (`dev/ssh-key/public`), not from this PC.                                                                                                                                                        |
+| 1Password                            | Nothing on this PC to back up if you use the account sign-in. Make sure you have your Secret Key / emergency kit for the new install.                                                                                                                                                            |
+| License keys and non-Steam launchers | Not covered. Note keys for any software bought outside Steam and winget (Epic, Ubisoft, GOG, DLC, emulator BIOS files).                                                                                                                                                                          |
+| `G:` / games                         | Deliberately not backed up. Steam re-downloads them.                                                                                                                                                                                                                                             |
+| Folders the script leaves out        | Copy `OneDrive*` first (Documents, Desktop or Pictures may be redirected into it), then `Favorites`, `Contacts`, `Links`, `Searches`, `Application Data`, `Local Settings`, `PrintHood`, `Start Menu`, `SendTo`, `NetHood`, `Recent` and `Templates` as you need them, by hand, before the wipe. |
 
 ### Run the backup
 
@@ -145,21 +146,19 @@ this is the order to do them in.
    [On the Windows machine](../README.md#on-the-windows-machine-once-from-an-administrator-powershell)).
    Re-run `pre-deploy`; it must exit 0.
 
-4. **Turn off Defender Tamper Protection** (Windows Security > Virus & threat
-   protection > Manage settings > Tamper Protection > Off). `pre-deploy` checks it.
-   The Chocolatey install fails otherwise. See the README for why.
+4. **Change one Windows Security setting by hand before you deploy.** The steps
+   are on the Gaming PC page in the private Home Ops space.
 5. **The inputs the deploy reads.** `scripts/deploy.ts` reads these through
    `configurationApi` from the 1Password vault (key `<item>/<field>`), so the Mac
    must be signed in to 1Password:
 
-   | 1Password entry                                        | Used for                                                |
-   | ------------------------------------------------------ | ------------------------------------------------------- |
-   | `gaming-pc/ip`, `gaming-pc/username`, `gaming-pc/user` | The SSH connection and the profile the keys go in       |
-   | `gaming-pc/password`, `gaming-pc/andrew-password`      | Elevation (`runas`), auto-login, the `andrew` account   |
-   | `dev/ssh-key/public`, `home-assistant/ssh-key-public`  | `authorized_keys` on the PC                             |
-   | `nut/monitor-username`, `nut/monitor-password`         | The UPS client (WinNUT); both blank until the UPS is in |
-   | `truenas/ip`                                           | The UPS (NUT) server, read only when those are filled   |
-   | `k8s/ip`                                               | Firewall rules that let the cluster scrape metrics      |
+   | 1Password entry                                                                                           | Used for                                           |
+   | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+   | `gaming-pc/ip`, `gaming-pc/username`, `gaming-pc/user`, `gaming-pc/password`, `gaming-pc/andrew-password` | The connection and the Windows accounts            |
+   | `dev/ssh-key/public`, `home-assistant/ssh-key-public`                                                     | `authorized_keys` on the PC                        |
+   | `nut/monitor-username`, `nut/monitor-password`                                                            | The UPS client (WinNUT)                            |
+   | `truenas/ip`                                                                                              | The UPS (NUT) server                               |
+   | `k8s/ip`                                                                                                  | Firewall rules that let the cluster scrape metrics |
 
    `deploy.ts` writes none of them to a file: it hands the passwords and keys to
    Ansible in `ansible-playbook`'s environment. The Mac's private key must be
@@ -179,10 +178,10 @@ yarn nx deploy gaming-pc
 It never needs the PC to be sitting at a prompt. Expect 20-40 minutes the first
 time. What it does, in order (the full list is in [the README](../README.md)):
 
-1. Windows settings: time zone, update schedule, sleep off, auto-login, UI tweaks,
-   UAC, unwanted apps removed.
+1. Windows settings: time zone, update schedule, sleep, sign-in, UI tweaks,
+   elevation, unwanted apps removed.
 2. Chocolatey, PowerShell 7, rsync, small tools; SSH server config and keys; the
-   `andrew` account; Remote Desktop.
+   `andrew` account; remote access.
 3. Copies `apps/gaming-pc/src` to a new folder `C:\Users\<user>\developer\tools-deploy-<time>`,
    where the steps below run it.
 4. **Build the games drive** (`storage.ps1`). On the rebuilt machine it finds
@@ -207,10 +206,10 @@ time. What it does, in order (the full list is in [the README](../README.md)):
     session (see [NUT UPS monitoring](../README.md#nut-ups-monitoring)). The step
     does not need the NAS to answer. If it fails, the
     `Report the WinNUT-Client step` task names the part that failed and why, with
-    the NUT credentials and address hidden. While `nut/monitor-username` and
-    `nut/monitor-password` are both blank, as they are until the UPS is installed,
-    the deploy skips this step and prints `WinNUT-Client step skipped`. If only one
-    of them is blank, the deploy stops before it starts and names the blank one.
+    the NUT credentials and address hidden. The step runs only when both
+    `nut/monitor-*` entries are filled in; when both are blank the deploy skips it
+    and prints `WinNUT-Client step skipped`, and when only one is blank it stops
+    before it starts and names the blank one.
 
 Read the end of the output: the `Show the games drive output` and `Show the Steam
 library output` tasks print only when there is a warning, and they say what to

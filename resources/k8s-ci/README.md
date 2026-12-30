@@ -76,7 +76,8 @@ The `pve-next/host` value must be a name or an address that the certificate list
 
 ## Run order
 
-Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API from it only. Do
+Run these from the MacBook Pro. The VM accepts SSH and the Kubernetes API only
+from the machines the CI network's policies name (apps/unifi README). Do
 [Trust the machines](#trust-the-machines) before step 4.
 
 1. Set up the new node, then join it to the Proxmox cluster ([adding another node](../../apps/pve/README.md#adding-another-node),

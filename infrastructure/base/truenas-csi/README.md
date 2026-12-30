@@ -21,7 +21,7 @@ The StorageClass `truenas-iscsi` has these settings:
 - Reclaim policy `Retain`. Deleting a PVC leaves the zvol and its target on TrueNAS, so a mistaken delete never reaches ZFS. A deliberate cleanup removes the orphan by hand.
 - The zvol size equals the PVC request. The zvol is thick, so TrueNAS reserves the full size at creation. Add `sparse: "true"` in a new class to thin-provision. Online expansion is on. A volume cannot shrink.
 - LZ4 compression and a 16K block size.
-- `iscsi.initiators` allows only the node IQN `iqn.2026-12.family.smith-simms:k8s-main`. CHAP is off, because its secret would have to sit in the StorageClass.
+- `iscsi.initiators` holds the node's initiator name.
 - A daily snapshot task at 02:00, kept for 2 weeks. The retention is a first choice and is open for review.
 
 The VolumeSnapshotClass uses deletion policy `Retain`, so a ZFS snapshot outlives its `VolumeSnapshot` object. Snapshots and clones are supported on iSCSI volumes. A snapshot of a mounted volume is crash-consistent, not application-consistent.
@@ -43,7 +43,7 @@ The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERV
 
 1. **Parent dataset (playbook).** The play creates the filesystem dataset `fast/k8s` with LZ4, no share and no quota. Set a quota on it by hand only if the cluster should have a hard ceiling. `fast` is one mirror of two 2 TB SSDs, and thick zvols reserve their full size, so check that the volumes planned for it fit.
 2. **iSCSI service and portal.** Start the iSCSI service and set it to start at boot. Under Shares, iSCSI, Portals, create one portal that listens on the NAS address and, for the storage network, on the storage address too, port 3260. Set `truenas.iscsiPortal` in [`helm-release.yaml`](helm-release.yaml) to the storage address (`192.168.20.1:3260`), which the storage-network flip (step 6 of [Moving iSCSI to the storage network](#moving-iscsi-to-the-storage-network)) makes; the NAS address stays in the API URL. Before that flip, `truenas.iscsiPortal` is the NAS address. The driver looks for that portal and does not create one. If no portal listens on the address it is given, volume creation fails with `no iSCSI portal listens on`. The driver creates the targets, extents and initiator groups itself. Leave the global base name at its default.
-3. **API user and key.** Create a local user for the driver, for example `k8s-csi`, with no password login and no SSH access. Give it the Full Administrator privilege. Narrower roles do not cover dataset and snapshot deletion on 25.10 ([truenas-csi issue 12](https://github.com/truenas/truenas-csi/issues/12)). TrueNAS cannot scope a key to one dataset, so a leaked key can reach every pool. The `Retain` policy and the initiator allow-list limit the damage a mistaken PVC delete can do. Create an API key for that user under Credentials, API Keys. The key is shown once.
+3. **API user and key.** Create a local user for the driver, for example `k8s-csi`, with no password login and no SSH access. Give it the Full Administrator privilege. Narrower roles do not cover dataset and snapshot deletion on 25.10 ([truenas-csi issue 12](https://github.com/truenas/truenas-csi/issues/12)). The `Retain` policy limits the damage a mistaken PVC delete can do. Create an API key for that user under Credentials, API Keys. The key is shown once.
 4. **1Password.** Add the key to the `truenas` item as the field `csi-api-key`. The same item already holds `ip`, `username` and `health-dir` for [`apps/truenas`](../../../apps/truenas/README.md).
 5. **Reachability.** The driver pods need `wss://10.5.90.74:443`, and the node needs TCP 3260. The node and TrueNAS are on different subnets, so both cross the router. Check both from the node before the Kustomizations are on.
 6. **Replication of `fast/k8s` (playbook).** The play creates `tank/replicas/fast-k8s` and a recursive replication task from `fast/k8s` to it, using the snapshots the driver creates (naming schema `auto-%Y-%m-%d_%H-%M`), daily at 03:00, with the destination keeping what the source keeps (`retention_policy` `SOURCE`, change it in `vars/replication.yml`). A task that already exists with the same source, target and schema is adopted, not duplicated. See [Backup caveat](#backup-caveat) for what this does and does not cover.
@@ -55,7 +55,7 @@ For the `truenas-nfs` class (protocol `nfs`, `datasetPath: nfs`, one dataset and
 What stays manual:
 
 1. Create the SMB user (the `truenas/username` user) and its SMB password in the web interface, if it does not exist. The play fails with a message when the user is missing.
-2. If a firewall sits between the node and the NAS (the router), allow `k8s-main` to reach TCP 2049 on `10.5.90.74`. TrueNAS itself has no firewall.
+2. If a firewall sits between the node and the NAS (the router), allow `k8s-main` to reach TCP 2049 on `10.5.90.74`.
 3. Run the play and check the recap, then run the NFS canary.
 
 ## Node prerequisites (`k8s-main`)
@@ -81,7 +81,7 @@ The run is idempotent and does not reboot the VM. The IQN is the variable `iscsi
    InitiatorName=iqn.2026-12.family.smith-simms:k8s-main
    ```
 
-   The StorageClass allows only this IQN. If the VM is rebuilt, write the same name back. A different name is refused at login.
+   If the VM is rebuilt, write the same name back, the one in `iscsi.initiators`.
 
 4. **Set both timeouts.** Set `node.session.timeo.replacement_timeout = 3600` in `/etc/iscsi/iscsid.conf`. Add the udev rule `/etc/udev/rules.d/99-iscsi-command-timeout.rules`, which gives each iSCSI disk a command timeout of 630. Without both, a node loses writes when TrueNAS is away for more than 2 or 3 minutes. [A TrueNAS reboot is not a pause](#a-truenas-reboot-is-not-a-pause) has the reason, and what the playbook does for volumes that are attached already.
 5. **Reach TrueNAS** on TCP 3260 (iSCSI) and 443 (API) from the node.
@@ -172,7 +172,7 @@ The class `truenas-nfs` gives dynamic ReadWriteMany volumes served by TrueNAS, s
 
 - Reclaim policy `Retain`, expansion on, mount options `hard` and `nfsvers=4.1`. The node needs no extra package for NFS (it mounts NFS today).
 - `nfs.hosts: 10.2.0.144` limits the share to the `k8s-main` node. It is a host and not a `/32` network, because TrueNAS 27 rejects a `/32` network as a duplicate.
-- `nfs.rootSquash: "false"` is `no_root_squash`: numeric ownership is kept, as with the iSCSI volumes, and a pod `fsGroup` can own the volume root. The default `mapall root:wheel` would map every uid to root. The host allow-list is the protection.
+- `nfs.rootSquash: "false"` keeps numeric ownership, as with the iSCSI volumes, so a pod `fsGroup` can own the volume root.
 - The `snapshot.*` parameters are the same as in `truenas-iscsi`: the driver creates a snapshot task for every volume from them (daily 02:00, kept two weeks, not recursive), and the replication of `fast/nfs` carries those snapshots. A class without `snapshot.schedule` is neither snapshotted nor replicated.
 
 Parameters are immutable once a class exists. `home-assistant-config` does not use this class: it needs a stable dataset path for an SMB share, so it is a static PV on the fixed dataset `fast/nfs/home-assistant-config`.
@@ -198,7 +198,7 @@ The replication task copies the zvols to `tank/replicas/fast-k8s` as ZFS volumes
 
 ## TLS
 
-The driver connects with `wss://10.5.90.74` and skips certificate verification (`truenas.insecureSkipTLS: true`). The certificate TrueNAS ships with is self-signed and issued for `localhost` only. A CA bundle cannot make it verify against the IP, so `truenas.caBundle` does not help. The connection stays on the LAN.
+The driver connects with `wss://10.5.90.74`. `truenas.insecureSkipTLS` and `truenas.caBundle` set how it checks the certificate.
 
 To verify the certificate, issue one for `10.5.90.74` in TrueNAS under Credentials, Certificates. Then set `insecureSkipTLS` to `false` and put its CA in `truenas.caBundle`. With verification on and a certificate that does not match, the pods stay un-Ready with no obvious error.
 
@@ -392,7 +392,7 @@ The `nx` commands in the table read 1Password. If the terminal loads an `OP_SERV
 | 7    | Yes             | Run the canary (the merge already restarted the controller; restart it only if the merge did not roll it)                                                                                 | `portal-cutover.sh restart-controller`, `portal-cutover.sh canary`                                                                                                                                                                                                                                 |
 | 8    | Yes             | Recycle each unit, in waves                                                                                                                                                               | `portal-cutover.sh recycle <unit>`, then `portal-cutover.sh verify`                                                                                                                                                                                                                                |
 | 9    | Yes             | Remove the old address from the portal and the targets                                                                                                                                    | `TRUENAS_ISCSI_PATH=storage TRUENAS_ISCSI_EXPOSURE=apply STORAGE_LINKS_CABLED=confirmed yarn nx run truenas:deploy`, then `TRUENAS_ISCSI_PATH=storage STORAGE_LINKS_CABLED=confirmed yarn nx run truenas:storage-verify` and `yarn nx run resource-k8s:iscsi/verify` with the same two variables   |
-| 10   | Yes             | Firewall rule that lets only `k8s-main` reach 3260 on the old address, or none                                                                                                            | Not managed here. Out of scope of this change                                                                                                                                                                                                                                                      |
+| 10   | Yes             | Optional: a firewall rule for port 3260 on the old address                                                                                                                                | Not part of this runbook                                                                                                                                                                                                                                                                           |
 
 [`migration/portal-cutover.sh`](migration/portal-cutover.sh) is captain-run and follows the conventions of the volume migration scripts (`PASS` or `FAIL` per check, `--dry-run`, `--yes`, restartable). Agent sessions never run it.
 

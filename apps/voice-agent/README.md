@@ -29,8 +29,8 @@ Expose). That exposed set, plus the area/floor of every entity, is read from the
 Home Assistant **WebSocket API** (`homeassistant/expose_entity/list` and the
 area/floor/device/entity registries — none of these are available over REST) and
 cached briefly in `src/registry.ts`. Reads are filtered to exposed entities and
-writes refuse any entity that isn't exposed, so a hallucinated entity id can
-never reach Home Assistant.
+writes that take an entity id refuse one that isn't exposed, so a hallucinated
+entity id never reaches Home Assistant through them.
 
 ## Area awareness
 
@@ -44,15 +44,15 @@ Adding a category is: add its tools in `src/tools.ts`, a subagent node + edge in
 
 ## Layout
 
-| File | Purpose |
-| --- | --- |
-| `src/config.ts` | Env-driven settings |
-| `src/haClient.ts` | Minimal Home Assistant REST client (`fetch`) |
-| `src/tools.ts` | LangChain tools grouped by category |
-| `src/graph.ts` | Router + subagent graph |
-| `src/server.ts` | `http` server exposing `/chat` and `/health` |
-| `scripts/compile.ts` | esbuild bundle → `dist/server.js` (`@ha/build-ts`) |
-| `scripts/image-push.ts` | Build + push the image (`@ha/docker`) |
+| File                    | Purpose                                            |
+| ----------------------- | -------------------------------------------------- |
+| `src/config.ts`         | Env-driven settings                                |
+| `src/haClient.ts`       | Minimal Home Assistant REST client (`fetch`)       |
+| `src/tools.ts`          | LangChain tools grouped by category                |
+| `src/graph.ts`          | Router + subagent graph                            |
+| `src/server.ts`         | `http` server exposing `/chat` and `/health`       |
+| `scripts/compile.ts`    | esbuild bundle → `dist/server.js` (`@ha/build-ts`) |
+| `scripts/image-push.ts` | Build + push the image (`@ha/docker`)              |
 
 Because the workspace uses Yarn PnP, the service is **bundled to a single
 self-contained file** so the runtime image is a plain `node:slim` with no

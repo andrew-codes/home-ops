@@ -64,7 +64,7 @@ Pi-hole 2 is a Debian 13 container. The installer the play pins (`pihole_install
 
 So the play passes `PIHOLE_SKIP_OS_CHECK=true` to the installer only when **all** of these hold: `pihole_skip_os_check` is true (`scripts/deploy.ts` sets it), the host is fresh (or a reinstall was asked for), and `/etc/os-release` says Debian 13. Without the variable, the pre-flight stops a fresh Debian 13 host with a message that names it, before anything is written. Any other OS keeps the installer's own check. Nothing changes on a host that already has Pi-hole.
 
-**Recommendation: keep the `trixie` image and the skip.** The container exists and the installer's dependency step already succeeded on it (the captain's run); the check is the only thing in the way, and it is stale rather than a known incompatibility, because Pi-hole tests Debian 13. Bookworm is the alternative that needs no skip, because it is on the installer's supported list. To use it: delete the trixie container by hand (the container play never changes or deletes an existing container), then run the container play with `-e container_image_name=debian:bookworm:amd64:default` (see the [dry run command](#runbook), which takes the same `-e`) and `pihole_skip_os_check` stays unused. Move the pin to `v6.1` or later (`pihole_installer_version`) to drop the check without the skip; that has not been tried on a host.
+**Recommendation: keep the `trixie` image and the skip.** The container exists and the installer's dependency step already succeeded on it (the captain's run); the check is the only thing in the way, and it is stale rather than a known incompatibility, because Pi-hole tests Debian 13. Bookworm is the alternative that needs no skip, because it is on the installer's supported list. To use it: delete the trixie container by hand (the container play never deletes an existing container; it only sets its disk quota and adds a NIC when it has none), then run the container play with `-e container_image_name=debian:bookworm:amd64:default` (see the [dry run command](#runbook), which takes the same `-e`) and `pihole_skip_os_check` stays unused. Move the pin to `v6.1` or later (`pihole_installer_version`) to drop the check without the skip; that has not been tried on a host.
 
 ### Reinstall
 
@@ -97,11 +97,11 @@ Run `yarn nx run pihole:deploy` again: on a host with the `pihole` and `pihole-F
 
 ### Restoring a Pi-hole that lost its settings
 
-A reset Pi-hole answers on port 8080, asks for no password and does not know the home names. Run `yarn nx run pihole:deploy`: it brings all of them back, and the other Pi-hole keeps answering DNS meanwhile.
+A Pi-hole that lost its settings does not know the home names. Run `yarn nx run pihole:deploy`: it brings them back, and the other Pi-hole keeps answering DNS meanwhile.
 
-This happened to Pi-hole 1 on 2026-12-20. A failed run of an older play had left `setupVars.conf` behind, and Pi-hole's updater (`pihole -up`) then migrated from it. Each deploy now deletes that file, so the next update keeps the settings.
+Pi-hole's updater (`pihole -up`) migrates from a `setupVars.conf` when it finds one, so each deploy deletes that file.
 
-Pi-hole keeps its last 15 settings files in `/etc/pihole/config_backups`. If a setting that this repo does not own is missing, compare `/etc/pihole/pihole.toml` with the last file from before the reset. After the 2026-12-20 reset, `webserver.headers` differed too. Leave the new value: the old one was only the default of v6.1, which Pi-hole had kept in the file, and the new default is stricter.
+Pi-hole keeps its last 15 settings files in `/etc/pihole/config_backups`. If a setting that this repo does not own is missing, compare `/etc/pihole/pihole.toml` with the last file from before the loss. If `webserver.headers` differs, leave the new value: the old one was only the default of v6.1, which Pi-hole had kept in the file, and the new default is stricter.
 
 ## DNS records alone (`yarn nx run pihole:dns-records`)
 

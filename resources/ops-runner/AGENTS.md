@@ -1,4 +1,4 @@
-The isolated runner for reviewed home-ops jobs. It is the one place outside Andrew's MacBook Pro that will hold a 1Password token. Read [README.md](README.md) before changing anything here.
+The isolated runner for reviewed home-ops jobs. It is meant to hold its own 1Password token. Read [README.md](README.md) before changing anything here.
 
 # Never Run `provision`, `deploy` Or Any Administrator Command From An Agent Session
 

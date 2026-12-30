@@ -8,7 +8,7 @@ The run needs, in `home-ops`, the router fields that `unifi:ci-verify` reads, wi
 
 The job returns only its receipt. Each run keeps what the check said (`job.log`) and its records (`evidence/`) on firstmate, in a new private folder under `~/.local/state/home-ops/ci-isolation/`. A failed run's `job.log` names the step it stopped at, with the reason where that is fixed text. That line never quotes an address or a secret.
 
-The router session reads the plan, verifies the CI rules, and inventories networks, clients and TCP and UDP forwards. It uses the repository storage subnet and NAS address when the storage network is VLAN-only. It stops on unsupported, missing, ambiguous or over-limit data. Dynamic forwarding must be off: `upnp_enabled` and `upnp_nat_pmp_enabled` in the controller's `usg` setting are `false`, and so is any other NAT-PMP flag or `upnp` setting the controller reports. It samples up to four clients and three TCP ports per home network, with a 90-second discovery limit and at most 32 resulting targets. Any UDP forward makes isolation unproven: the TCP probe cannot establish UDP isolation.
+The router session reads the plan, verifies the CI rules, and inventories networks, clients and TCP and UDP forwards. It uses the repository storage subnet and NAS address when the storage network is VLAN-only. It stops on unsupported, missing, ambiguous or over-limit data. Dynamic forwarding must be off: `upnp_enabled` and `upnp_nat_pmp_enabled` in the controller's `usg` setting are `false`, and so is any other NAT-PMP flag or `upnp` setting the controller reports. It samples each home network within fixed limits and a 90-second discovery limit. A UDP forward ends the run as unproven.
 
 The job creates one temporary CI runner-template pod, transfers the private inventory through its standard input and removes the pod after the observation. It then uses the production node's SSH key for a control before, the CI host's key for the host probe, and the production node's key for a control after. The controls must reach every target, including the NAS storage port. The host must reach the public target. The existing verifier requires the same inventory and a 15-minute bracket. A missing control or a failed check is unproven.
 
@@ -25,7 +25,7 @@ kubectl --kubeconfig resources/k8s/._secrets/ci/.kube/config -n arc-runners dele
 
 Once `get pod` answers not found, the operator says so and approves removing the handle. An agent on firstmate then removes that run's `evidence/pod-cleanup.json`, the one that names this pod, and nothing else.
 
-The CI-host check captures its own TCP probes on their common interface. A target is blocked only when its probe is seen leaving, no response shows it was reached, the capture reports no drops, and a public control is seen in both directions before and after. An XDP attachment, missing capture or unreadable check leaves isolation unproven. Driver filtering and receive filtering before the packet socket remain unproven; the deployment does not configure either. Runner-pod observations are separate and are not covered by the host capture.
+The CI-host check captures its own TCP probes on their common interface. A target is blocked only when its probe is seen leaving, no response shows it was reached, the capture reports no drops, and a public control is seen in both directions before and after. An XDP attachment, missing capture or unreadable check leaves isolation unproven. Runner-pod observations are separate.
 
 ## Rehearsal
 

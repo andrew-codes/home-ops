@@ -26,8 +26,8 @@ Two values must stay in step, or every task fails to connect:
 The playbook must not set `ansible_password`. Ansible authenticates with a key,
 and setting that variable makes the SSH connection plugin demand `sshpass`. The
 Windows account password is a play variable, `windows_password`, used for
-`become`/`runas` and auto-login. It, the other passwords and the authorized
-keys reach the play through `runPlaybook`'s `secretVars`, in
+`become`/`runas` and the sign-in settings. It, the other passwords and the
+authorized keys reach the play through `runPlaybook`'s `secretVars`, in
 `ansible-playbook`'s environment: never write them to a file or put them on a
 command line.
 

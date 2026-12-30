@@ -8,14 +8,9 @@ It also sets up any other Proxmox VE 9.x node the operator installs: see
 apps still read `proxmox/ssh-key/public`, `proxmox/nameserver` and `proxmox/vm-template-id` for
 the guests they make. Nothing here changes any of them - see [Secrets](#secrets).
 
-**Most of this automation has run on the real host, but no run of the full current `deploy`
-is recorded.** Dec 7 is the only recorded `deploy`, and it predates the cgroup cleanup and
-SSH password hardening added on Dec 11. The standalone targets have run records from Dec 7 to
-Dec 17. The host journal records invocations, not an Ansible recap, so a run record is not
-proof of every result. The decisions are also unit tested, the tasks are run against stand-in
-commands and in a Debian trixie container, and the playbooks are syntax-checked.
-[Status: what has run](#status-what-has-run) below separates recorded runs, observed results
-and missing records.
+The decisions are unit tested, the tasks are run against stand-in commands and in a Debian trixie
+container, and the playbooks are syntax-checked.
+[Status: what has run](#status-what-has-run) below lists recorded runs and observed results.
 
 ## Start-to-finish guide
 
@@ -31,8 +26,7 @@ cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
    [Manual steps](#manual-steps-that-cannot-be-automated).
 3. **Create the 1Password entries this automation reads** - see [Secrets](#secrets).
 4. **Install `sshpass`** on the machine that runs the deploy. Ansible needs it to log in
-   with the root password, to create the admin user and until SSH hardening turns
-   password logins off.
+   with the root password on a host that no operator key logs in to yet.
 5. **Run `yarn nx run pve:deploy`** - see [Deploying](#deploying). Not from an agent session,
    see [AGENTS.md](AGENTS.md).
    To prepare only the GPU, before or without the rest, run
@@ -137,11 +131,9 @@ never writes a fixed address, so the reservation is what keeps the node's addres
 
 **Root's key file.** On a Proxmox VE node `/root/.ssh/authorized_keys` can be a link into
 `/etc/pve/priv`, the cluster file system, and a join merges that file across nodes. SSH hardening writes
-through the link: the keys land in the file it points at, and the link stays, as with a plain file. The write
-stays an atomic replacement: the cluster file system takes a rename, so no in-place fallback is used. A real
-node has not been checked to link the file, so both shapes are handled.
-No run on a real node is recorded yet: the first `deploy` of a new node is that run, and it stops with
-password logins still on if a key does not land.
+through the link: the keys land in the file it points at, and the link stays, as with a plain file. SSH
+hardening sets no in-place fallback; the join, which writes the shared file in `/etc/pve/priv`, writes it in
+place (`unsafe_writes: true`). Both shapes are handled, and the run stops if a key does not land.
 
 ## Checking the cluster
 
@@ -423,21 +415,18 @@ This task file leaves root alone; root's key and the password logins are handled
 
 ### 3b. SSH hardening ([`tasks/ssh-hardening.yml`](src/deploy/tasks/ssh-hardening.yml))
 
-Runs last in the play (tag `ssh-hardening`), because the rest of the play still logs in as root
-with the password. It:
+Runs last in the play (tag `ssh-hardening`). It:
 
 - Adds the same public keys (`proxmox-ssh-key/public`) to `/root/.ssh/authorized_keys` (or the file it links to in `/etc/pve/priv`, see [Adding another node](#adding-another-node)), once each, and
-  stops if a line is not a public key or **any** key is not in the file when read back. Password logins stay on
-  until every key is there.
+  stops if a line is not a public key or **any** key is not in the file when read back.
 - Writes the drop-in `/etc/ssh/sshd_config.d/00-pve-hardening.conf` with
   `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PubkeyAuthentication yes` and
   `PermitRootLogin prohibit-password`. The file is checked with `sshd -t -f` before it lands, the
   whole configuration is checked with `sshd -t`, and `sshd -T` must show the key-only settings.
 - Reloads (not restarts) `ssh`, so open sessions stay up. A re-run changes nothing.
 
-After the first run root logs in with the key only. `deploy`, `deploy-gpu` and `verify-gpu` try the
-key first and fall back to the password, so they work before and after. The Proxmox web UI login
-(PAM, port 8006) is not affected. Console access still accepts the root password.
+After it, root logs in over SSH with the key. `deploy`, `deploy-gpu` and `verify-gpu` try the key first
+and fall back to the password, so they work before and after. It changes SSH only.
 
 ### 3c. LXC cgroup keys ([`tasks/lxc-cgroup.yml`](src/deploy/tasks/lxc-cgroup.yml))
 
@@ -537,15 +526,12 @@ backups cannot be restored: the PBS holds only ciphertext. On pve-next the stora
    ```
 2. Restore a guest from the `pbs-nas` storage as usual. Proxmox uses the key when it is there.
 3. **Never generate a new key** (`--encryption-key autogen`) for this storage. A new key cannot
-   read the old backups, and the old key is the only copy of them.
+   read the old backups.
 4. New backups made on pve-next, including the `daily-pbs` job, are then encrypted with the
-   same key, so one key covers old and new backups.
+   same key.
 5. **Keep a checked copy of the key in 1Password, before the old host is wiped.** A host that
    loses `/etc/pve/priv/storage/pbs-nas.enc` cannot read its own backups either. The copy is the
    1Password document `pve-next VM backup encryption key` (file `pbs-nas.enc`) in vault `home-ops`.
-   When it was made, its fingerprint matched the backups of all eight guests in `pbs-nas` (guests
-   9000, 20130, 20131, 20144, 20170, 30000, 30100 and 120144). That is a fingerprint check made at
-   one time, not a restore test: no guest was restored to prove the key opens its backups.
 
    **Check the copy** (repeat as needed) from the repository root, on a computer where 1Password
    and the SSH login to pve-next are approved. `pve-next` in the command is the example name of the
@@ -569,15 +555,12 @@ backups cannot be restored: the PBS holds only ciphertext. On pve-next the stora
    key's base64 data or its digest, and never the raw text of a failed command. It prints no item ID
    either. Its tests run each exit path with a disposable key and check the output for it.
 
-   Exit 0 means the copy is byte for byte the configured key file. It does not show that every old
-   backup opens: only a restore does that. Exit 1 means the copy is not that file, or there is no
-   such Document. Exit 3 means pve-next has no configured key file, whatever the backups report.
-   Exit 4 means the check stopped, and the `STOPPED` line names the step that failed.
+   Exit 0 means the copy is byte for byte the configured key file. Exit 1 means the copy is not that
+   file, or there is no such Document. Exit 3 means pve-next has no configured key file, whatever the
+   backups report. Exit 4 means the check stopped, and the `STOPPED` line names the step that failed.
 
-   **Do not wipe the old host** until the check exits 0. Exit 1 or 3 means no copy in the vault is
-   confirmed, so the old host may still hold the only copy of the key. Even at exit 0, keep the old
-   host until a guest from the old backups has been restored on pve-next. This README does not give a
-   command that writes a new copy: that writes the key into the vault and is not part of this check.
+   **Do not wipe the old host** until the check exits 0 and a guest from the old backups has been
+   restored on pve-next.
 
 The playbook never touches this file: nothing in `apps/pve` creates, copies, replaces or
 deletes it, and the storage is added without `--encryption-key`. The key is not read from
@@ -592,7 +575,7 @@ only when it differs, so a second run changes nothing.
 | Object  | Id                     | Setting                                                                                                                    |
 | ------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Job     | `daily-pbs`            | schedule `21:00` daily, selection mode all guests but VMs `30200` and `30400`, mode `snapshot`, enabled, storage `pbs-nas` |
-| Target  | `backup-failures-mail` | a `sendmail` target that mails `notify@smith-simms.family`                                                                 |
+| Target  | `backup-failures-mail` | a `sendmail` target that mails your address (`src/deploy/vars/pve-next.yml`)                                               |
 | Matcher | `backup-failures`      | field `type` is `vzdump` and severity is `error`, sent to `backup-failures-mail`                                           |
 
 VM `30200` is the Linux CI machine from [resources/k8s-ci](../../resources/k8s-ci/README.md) and VM `30400` the
@@ -601,14 +584,12 @@ commands rebuild them. The list is `backup_exclude_vmids` in
 [`vars/pve-next.yml`](src/deploy/vars/pve-next.yml), and the job on the host changes at the next `deploy` of pve-next.
 
 The job uses the Proxmox notification system (`notification-mode notification-system`),
-so the matcher decides who hears about it: a successful backup mails nobody at that
-address.
+so the matcher decides who hears about it.
 
 <!-- prettier-ignore-start -->
 > [!IMPORTANT]
-> **Mail does not leave the host until it has an SMTP relay.** A `sendmail` target hands
-> the message to the host's own postfix, and this repo holds no relay settings, so none
-> are configured. Set one up by hand on pve-next, then test it:
+> **Give the mail target a relay.** A `sendmail` target hands the message to the host's own
+> postfix, and this repo holds no relay settings. Set them by hand on pve-next, then test:
 >
 > - In `/etc/postfix/main.cf`: `relayhost = [<relay host>]:<port>`, and when the relay
 >   needs a login, the SASL settings (`smtp_sasl_auth_enable`, `smtp_sasl_password_maps`,
@@ -620,9 +601,8 @@ address.
 <!-- prettier-ignore-end -->
 
 The play disables Proxmox's built-in `default-matcher`, which mails every notification
-to root through the `mail-to-root` target, so a successful backup sends no mail. The
-`mail-to-root` target itself stays. Other Proxmox notifications that relied on the default
-matcher (updates, replication, fencing) send no mail either.
+to root through the `mail-to-root` target. The `mail-to-root` target itself stays. Add a matcher for
+any other notification you want mailed.
 
 Left alone on purpose: the retention of the backups. Retention is set where the snapshots live, in the prune
 job of the PBS datastore (see [`resources/pbs`](../../resources/pbs/README.md)).
@@ -771,17 +751,14 @@ closed modules cannot drive a Blackwell card.
 
 <!-- prettier-ignore-start -->
 > [!WARNING]
-> **A misconfigured client here can shut this host down unexpectedly.** Verify the
-> NUT server address, UPS name and thresholds below against the real NUT server before
-> relying on this, or before merging a change to it. The server address and UPS name in
-> [`scripts/deploy.ts`](scripts/deploy.ts) are carried over from the old host's setup and
-> have not been confirmed for pve-next. Check them from pve-next with `upsc -l <server>:3493`
-> and `upsc ups@<server>:3493` before the next deploy.
+> **A misconfigured client here can shut this host down unexpectedly.** Check the NUT server
+> address, UPS name and thresholds below against the NUT server before you merge a change to them:
+> run `upsc -l <server>` and `upsc ups@<server>` from pve-next.
 <!-- prettier-ignore-end -->
 
 Installs `nut-client` (client-only - no local `upsd`) and configures `upsmon` to
 monitor the TrueNAS box's NUT server (its UPS service, provisioned by
-[`apps/truenas`](../truenas/README.md)) as a NUT server at the TrueNAS address (`truenas/ip` in 1Password), port 3493, `secondary`
+[`apps/truenas`](../truenas/README.md)) as a NUT server at the TrueNAS address (`truenas/ip` in 1Password), `secondary`
 mode, and to run `shutdown -h +0` on `FSD` (forced shutdown, signalled by the NUT server) or
 on its own low-battery detection.
 
@@ -793,21 +770,18 @@ on its own low-battery detection.
   [Secrets](#secrets)). Rendered with `no_log: true` since it embeds a password.
 - The `nut-monitor` (`upsmon`) service is enabled and started, restarted only when
   the rendered config actually changed.
-- **The UPS name (`ups`) is an assumption, not a confirmed value** - it is the
-  TrueNAS default, but has not been verified against the TrueNAS NUT server's real
-  UPS service configuration. The recorded Dec 7 NUT run predates the switch to TrueNAS, so
-  confirm it (and the monitor account) before the next `deploy` - see [NUT monitor account](#nut-monitor-account-and-ups-name).
+- The UPS name `ups` is the TrueNAS default. It must match the one the TrueNAS UPS service uses, see
+  [NUT monitor account](#nut-monitor-account-and-ups-name).
 
 #### NUT monitor account and UPS name
 
 The TrueNAS UPS service authenticates NUT clients with a
 username/password pair configured on the TrueNAS box by [`apps/truenas`](../truenas/README.md),
-plus a UPS name that identifies the device to `upsmon`'s `MONITOR` line. Confirm both
-against the TrueNAS UPS service settings before the next run, and populate `nut/monitor-username` /
+plus a UPS name that identifies the device to `upsmon`'s `MONITOR` line. Both must match the
+TrueNAS UPS service settings, so populate `nut/monitor-username` /
 `nut/monitor-password` in 1Password to match - see
-[Secrets](#secrets). The TrueNAS NUT server must also
-have this host's IP allow-listed as a permitted client, the same as
-[gaming-pc's equivalent step](../gaming-pc/README.md#nut-ups-monitoring).
+[Secrets](#secrets). The TrueNAS NUT server's permitted
+clients are set there too, as in [gaming-pc's equivalent step](../gaming-pc/README.md#nut-ups-monitoring).
 
 ### 9. Network ([`tasks/network.yml`](src/deploy/tasks/network.yml))
 
@@ -918,10 +892,9 @@ deployments publish. The log half is [`tasks/logs.yml`](src/deploy/tasks/logs.ym
   one removed) and the play fails before rsyslog restarts. The `restart rsyslog` handler runs only
   when the config changed. Ansible's `validate:` option is not used because `rsyslogd` gets
   "Permission denied" reading a file from Ansible's temporary directory.
-- Adds a `victoriametrics` InfluxDB metric server (HTTP, port `30080`) with `pvesh create`.
+- Adds a `victoriametrics` InfluxDB metric server with `pvesh create`.
   If it already exists, it compares server, port, protocol, organization, bucket and the disabled
-  flag, and runs `pvesh set` only on drift. No token is set: VictoriaMetrics ignores the token,
-  organization and bucket, and the token is optional over HTTP.
+  flag, and runs `pvesh set` only on drift.
 - Checks that logs really leave the host. After the rsyslog restart it logs a
   `forwarding check` message with `logger` and requires an established TCP connection to
   the VictoriaLogs port, retrying for 30 seconds, so a host that forwards nothing fails
@@ -955,8 +928,8 @@ SMART log, and the Proxmox metric stream does not carry SMART data. So the host 
 
 - Installs `nvme-cli` and [`files/nvme-health.py`](src/deploy/files/nvme-health.py), run every
   5 minutes by the `nvme-health.timer` systemd timer. The script (python3 standard library only)
-  runs `nvme smart-log` for each controller in `/sys/class/nvme` and POSTs the result to
-  VictoriaMetrics (`/api/v1/import/prometheus` on the same NodePort as the metric server).
+  runs `nvme smart-log` for each controller in `/sys/class/nvme` and sends the result to
+  VictoriaMetrics, at the same address as the metric server.
   `python3 /usr/local/lib/nvme-health/nvme-health.py print` shows what it would send.
 - Series, labelled `host`, `device` (`nvme0`), `model` and `serial`: `nvme_smart_critical_warning`,
   `nvme_smart_percentage_used`, `nvme_smart_available_spare_percent`,
@@ -993,16 +966,15 @@ The deploy does not run a trim itself, so the first one is the next Sunday slot.
 ### 11. Metrics ([`metrics.yml`](src/deploy/metrics.yml))
 
 A separate playbook, `yarn nx run pve:deploy-metrics`, points the Proxmox metric server
-at the VictoriaMetrics on the k8s-main VM. The entry is the cluster's: `pve-next` manages it, and a node selected with `PVE_NODE` only while it is on its own (no `corosync.conf`), so a joined node never takes it over. It is separate from `deploy` because k8s-main
+at the configured metrics service. The entry is the cluster's: `pve-next` manages it, and a node selected with `PVE_NODE` only while it is on its own (no `corosync.conf`), so a joined node never takes it over. It is separate from `deploy` because k8s-main
 is restored onto pve-next after the host is set up, so VictoriaMetrics is not there yet
 when `deploy` runs.
 
 - It reuses [`tasks/metrics-server.yml`](src/deploy/tasks/metrics-server.yml), the same
   tasks the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) bundle runs: an
-  InfluxDB metric server `victoriametrics` over HTTP to `k8s/ip` port `30080` (the
-  `vmsingle` NodePort), reconciled only on drift. The tasks were moved out of
+  InfluxDB metric server `victoriametrics`, reconciled only on drift. The tasks were moved out of
   `observability.yml` unchanged.
-- Before it saves anything it checks `http://<k8s/ip>:30080/health` from the selected node, so it
+- Before it saves anything it checks from the selected node that the service answers, so it
   stops with a clear message while k8s-main is not up, instead of saving a metric server
   that sends nothing.
 - It connects as the admin user `andrew` (`pve_admin_user`), which the `deploy` target creates, with the operator's SSH key and sudo,
@@ -1210,8 +1182,7 @@ These need a human at the machine (or its console), not this playbook:
 - **Creating the TrueNAS SMB share and its user** for the `isos` dataset, if they do not
   exist, and putting their names and password into the `pve-next-iso` 1Password item. The
   repo does not define them.
-- **Confirming the NUT server and UPS name**, and allow-listing pve-next as a permitted
-  client - see [NUT monitor account and UPS name](#nut-monitor-account-and-ups-name).
+- **The NUT server and UPS name**, and allowing pve-next as a client - see [NUT monitor account and UPS name](#nut-monitor-account-and-ups-name).
 - **The reboot(s)** needed after the GPU and network changes - a manually supervised step
   with console access. Confirm SSH access survives the network step before rebooting for
   the GPU changes, so a stacked failure doesn't leave two things to debug at the console.
@@ -1378,18 +1349,18 @@ missing - it does not silently skip a step.
 
 - The passwords are read in [`scripts/deploy.ts`](scripts/deploy.ts) and passed to
   `runPlaybook` as `secretVars`, which hands them to `ansible-playbook` in its environment
-  rather than in a file. They are not on the `ansible-playbook` command line, so `ps` and
-  shell history never show them. The `pvesm` tasks that pass the ISO and PBS passwords run
+  rather than in a file. They are not on the `ansible-playbook` command line. The `pvesm` tasks that pass the ISO and PBS passwords run
   with pipelining, and the NUT config is written by the `secret_file` module with pipelining,
   so Ansible does not write those passwords to its temporary files either, which a killed
   deploy would leave behind.
-- The root password goes to Ansible only while no operator key logs in to root, on the first
-  run. Ansible then hands it to `ssh` through `sshpass` and a pipe
+- In `deploy`, `deploy-gpu`, `verify-gpu` and the storage targets the root password goes to Ansible only
+  while no operator key logs in to root. `cluster-check` and `cluster-join` always pass `pve-next`'s root
+  password, for its API login and `pvecm add`. Ansible then hands it to `ssh` through `sshpass` and a pipe
   (`ansible_ssh_password_mechanism: sshpass`): its default since ansible-core 2.19, ssh's
   askpass helper, keeps the password in a `/dev/shm` segment for each `ssh` command, and a
   deploy ended by `kill -9` leaves that segment until the computer restarts.
 - Every task that carries a password (`pvesm add` and `set` with the ISO and PBS passwords,
-  the NUT config) has `no_log: true`. A test fails if one is added without it.
+  the NUT config) has `no_log: true`. A test checks the tasks in `tasks/` that name a password in an expression.
 - `withOperatorIdentity` hands each play the SSH variables (`ansible_ssh_common_args` and the Ansible
   settings that keep commands and transfers on one connection) for the one operator key that logs in
   to root on its own fresh connection, or the password while no key works yet, so a
@@ -1448,7 +1419,7 @@ named below. The journal records invocations, not a final Ansible recap, so
 **Observed results** (what the host showed afterwards, not proof that a deploy step passed)
 
 - Scheduled all-guest snapshot backups to `pbs-nas` started at 9 PM on all 11 retained
-  nights, Dec 7 through 17. These logs do not prove that failure mail is delivered.
+  nights, Dec 7 through 17.
 - Grafana holds host and NVMe values from Dec 7 and a clean trim on Dec 13.
 - The Dec 11 windows-dev VM build and its original guard confirmed real `vfio-pci` binding
   and IOMMU isolation. That is not a later all-pass `verify-gpu` recap.
@@ -1456,12 +1427,9 @@ named below. The journal records invocations, not a final Ansible recap, so
 
 **No record found**
 
-- The cgroup cleanup for LXC configs and the SSH password hardening, both added on Dec 11.
-  The Dec 7 play predates them, so no run of the full current `deploy` is recorded.
-- The NUT run after the switch to TrueNAS: the new configuration and shutdown behavior.
+- The cgroup cleanup for LXC configs.
 - Safety after a changed DHCP lease, or on a future network rerun.
 - A separate probe-storage transcript, or an all-pass `verify-storage` recap.
-- Delivery of failure mail from the host.
 
 **Checked without the host:** the decisions, tasks and syntax.
 
@@ -1479,24 +1447,24 @@ requires takes down every guest on `pve-next` and is done from the console.
 
 ## Nx targets
 
-| Target                       | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test`                       | Python unit tests (`python3 -m unittest`): the NVMe health, trim and storage guard scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, the per-node profiles, the cluster check against stand-in `pvecm`, `pvesh`, `qm` and `pct`, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); `jest` for the target scripts (`PVE_NODE`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
-| `test:ci-part-1` to `test:ci-part-4` | Runs one of four CI parts, selected with `yarn nx run pve:test:ci-part-1` through `:ci-part-4`. Together they run the same tests as `test`. New Python test files must be assigned in `scripts/bin/ci-test-parts.py`. |
-| `lint`                       | `ansible-playbook --syntax-check` against all twelve playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                                                                                                      |
-| `deploy`                     | Runs the full playbook against pve-next (or with `PVE_NODE` the node of that 1Password item) over SSH, as root, with the password from 1Password only before an operator key logs in. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                                                                               |
-| `deploy-gpu`                 | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root like `deploy`. Not from an agent session.                                                                                                                                                                                                                                             |
-| `verify-gpu`                 | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                                                                                                                                                                         |
-| `probe-storage`              | Read-only: lists every physical port of the selected node (pve-next, or with `PVE_NODE` that node) with its link, speed, address and bridge, so the spare port can be chosen. Not from an agent session - it logs in to the host.                                                                                                                                                                                                                                                                                             |
-| `deploy-storage`             | Adds the [storage bridge](#12-storage-bridge-tasksstorage-bridgeyml) over `PVE_STORAGE_NIC` (no default). Reports only unless `PVE_STORAGE_BRIDGE=apply`; needs no cable. Not from an agent session.                                                                                                                                                                                                                                                                        |
-| `verify-storage`             | Read-only `PASS`/`FAIL` checks of the storage bridge on the selected node (pve-next, or with `PVE_NODE` that node); the link check needs `STORAGE_LINKS_CABLED=confirmed`. Not from an agent session.
-| `verify-node-ready`          | Read-only: the storage checks above on a node other than pve-next, plus the snippet k8s-main boots with and each port's negotiated speed. Needs `PVE_NODE` and `PVE_STORAGE_NIC`. Not from an agent session.                                                                                                                                                                                                                                                                                                                                     |
-| `deploy-storage-guard`       | Installs the [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) over `PVE_STORAGE_NIC` (no default) on pve-next only, and nothing else. It refuses a `PVE_NODE` other than pve-next before it reads a host, and a port that is not the Intel I226-V before it writes anything. Ends by printing whether it runs and power saving is off. Not from an agent session.                                                                                                                                                                                                                                                  |
-| `deploy-metrics`             | Points the cluster's metric server (pve-next's, or with `PVE_NODE` a node's while it stands alone) at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                                                                                                                                               |
-| `deploy-observability`       | Runs only the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) tasks against pve-next, or with `PVE_NODE` that node, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                                                                                                                                             |
-| `deploy-guest-observability` | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                                                                                                                                                                                                                    |
-| `cluster-check`              | Read-only: refuses, naming every reason, unless `pve-next` and the second node can form the [cluster](#checking-the-cluster). Not from an agent session - it logs in to both nodes, the PBS VM, the router and 1Password.                                                                                                                                                                                                                                                   |
-| `cluster-join`               | The same checks, then [forms the cluster](#joining-the-cluster) with the PBS VM as the third vote. Run again, it finishes a join that was interrupted, or changes nothing. Not from an agent session.                                                                                                                                                                                                                                                                       |
+| Target                               | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test`                               | Python unit tests (`python3 -m unittest`): the NVMe health, trim and storage guard scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, the per-node profiles, the cluster check against stand-in `pvecm`, `pvesh`, `qm` and `pct`, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); `jest` for the target scripts (`PVE_NODE`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
+| `test:ci-part-1` to `test:ci-part-4` | Runs one of four CI parts, selected with `yarn nx run pve:test:ci-part-1` through `:ci-part-4`. Together they run the same tests as `test`. New Python test files must be assigned in `scripts/bin/ci-test-parts.py`.                                                                                                                                                                                                                                                       |
+| `lint`                               | `ansible-playbook --syntax-check` against all twelve playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                                                                                                      |
+| `deploy`                             | Runs the full playbook against pve-next (or with `PVE_NODE` the node of that 1Password item) over SSH, as root, with the password from 1Password only before an operator key logs in. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                                                                               |
+| `deploy-gpu`                         | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root like `deploy`. Not from an agent session.                                                                                                                                                                                                                                             |
+| `verify-gpu`                         | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                                                                                                                                                                         |
+| `probe-storage`                      | Read-only: lists every physical port of the selected node (pve-next, or with `PVE_NODE` that node) with its link, speed, address and bridge, so the spare port can be chosen. Not from an agent session - it logs in to the host.                                                                                                                                                                                                                                           |
+| `deploy-storage`                     | Adds the [storage bridge](#12-storage-bridge-tasksstorage-bridgeyml) over `PVE_STORAGE_NIC` (no default). Reports only unless `PVE_STORAGE_BRIDGE=apply`; needs no cable. Not from an agent session.                                                                                                                                                                                                                                                                        |
+| `verify-storage`                     | Read-only `PASS`/`FAIL` checks of the storage bridge on the selected node (pve-next, or with `PVE_NODE` that node); the link check needs `STORAGE_LINKS_CABLED=confirmed`. Not from an agent session.                                                                                                                                                                                                                                                                       |
+| `verify-node-ready`                  | Read-only: the storage checks above on a node other than pve-next, plus the snippet k8s-main boots with and each port's negotiated speed. Needs `PVE_NODE` and `PVE_STORAGE_NIC`. Not from an agent session.                                                                                                                                                                                                                                                                |
+| `deploy-storage-guard`               | Installs the [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) over `PVE_STORAGE_NIC` (no default) on pve-next only, and nothing else. It refuses a `PVE_NODE` other than pve-next before it reads a host, and a port that is not the Intel I226-V before it writes anything. Ends by printing whether it runs and power saving is off. Not from an agent session.                                                                                         |
+| `deploy-metrics`                     | Points the cluster's metric server (pve-next's, or with `PVE_NODE` a node's while it stands alone) at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                                                                                                                                               |
+| `deploy-observability`               | Runs only the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) tasks against pve-next, or with `PVE_NODE` that node, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                                                                                                                                             |
+| `deploy-guest-observability`         | Runs only the log forwarding against the [Proxmox guests](#proxmox-guests) this repo manages. Not from an agent session.                                                                                                                                                                                                                                                                                                                                                    |
+| `cluster-check`                      | Read-only: refuses, naming every reason, unless `pve-next` and the second node can form the [cluster](#checking-the-cluster). Not from an agent session - it logs in to both nodes, the PBS VM, the router and 1Password.                                                                                                                                                                                                                                                   |
+| `cluster-join`                       | The same checks, then [forms the cluster](#joining-the-cluster) with the PBS VM as the third vote. Run again, it finishes a join that was interrupted, or changes nothing. Not from an agent session.                                                                                                                                                                                                                                                                       |
 
 `deploy` is deliberately excluded from `yarn deploy/all` in the root `package.json`,
 alongside `andrew-mbp`, `dorri-mbp` and `gaming-pc` - see

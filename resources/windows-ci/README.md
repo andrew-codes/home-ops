@@ -29,12 +29,11 @@ oldest Go are in [`src/deployment/vars/main.yml`](src/deployment/vars/main.yml).
 
 - Git for Windows (with Git Bash), Go 1.25 or newer and GitHub's Actions runner, in
   `C:\actions-runner\control4-drivers`. `deploy` checks the runner's SHA-256 before it unpacks it.
-- `c4-runner`, a local user in `Users` and no other group. Jobs run as this user. It can change the
-  runner folder, but not the folder's owner or permissions.
+- `c4-runner`, a local user in `Users` and no other group. Jobs run as this user.
 - Automatic Windows updates are off, so that no update installs or restarts during a job.
   `refresh` installs updates instead.
-- No Tailscale, remote desktop or crew tools. Windows has no rule of its own that blocks home
-  addresses: the [CI network](../../apps/unifi/README.md#ci-network) does that.
+- No Tailscale, remote desktop or crew tools. For what the VM may reach, see the
+  [CI network](../../apps/unifi/README.md#ci-network).
 
 The clean snapshot's runner is not registered with GitHub, and the VM holds no GitHub token. The
 password of `c4-runner` is random and nobody keeps it: the reset service sets a new one each time it
@@ -73,10 +72,9 @@ The runner App is the one the [Linux runners](../../infrastructure/base/arc/READ
 private key is on the node, readable by root only, and the service asks GitHub for a token limited to
 runner administration on `control4-drivers`. The journal holds no key, token or configuration.
 
-The reset service starts held on a first install, including after a node restart. Only a passing
-`probe` or a manual `release` ends the initial hold. The node records that release, so a later
-`deploy-reset` does not require a new probe. Older versions did not record releases. When upgrading
-from one of those versions, run the probe again before sending jobs.
+The reset service starts held on a first install, including after a node restart. Run a passing
+`probe` before sending jobs. The node records the release, so a later `deploy-reset` does not require
+a new probe. After upgrading an older install, run the probe again before sending jobs.
 
 `deploy`, `refresh` and `probe` hold the service while they work. A hold waits for a running job.
 A `probe` that sees Windows reach a blocked target keeps the service held until a passing probe or
@@ -96,9 +94,8 @@ can start the service without a passing probe.
 
 ## The node filter
 
-The router does not see traffic that stays on the node or inside the CI network, so the node filters
-it ([`src/reset/files/windows-ci.nft`](src/reset/files/windows-ci.nft), nftables, bridge family).
-It touches only the VM's interface:
+The node filters the VM's traffic on the node and inside the CI network
+([`src/reset/files/windows-ci.nft`](src/reset/files/windows-ci.nft), nftables, bridge family):
 
 - The VM's frames go out of the node's physical ports only, and only to the router's MAC address,
   from the VM's own hardware and IP addresses. The one broadcast allowed is the lookup of the
@@ -109,7 +106,7 @@ It touches only the VM's interface:
 - To the VM, only frames from the router's MAC address arrive, and none from another CI address or
   for another machine.
 
-It loads at boot (`windows-ci-filter.service`) and before every start of the VM.
+It loads at boot (`windows-ci-filter.service`), and the reset service reloads it before it starts the VM.
 
 A bridge learns where a hardware address is from the frames it receives, even from ones the filter
 drops. So after each start of the VM the service turns learning off on the VM's port and adds the
@@ -132,9 +129,8 @@ The count is kept in `~/.ssh/windows-ci-connections`, and for a job from a phone
 `provision` and your own `ssh` are not counted: wait two minutes after them. A command that a lost
 connection interrupted is not run again, so run the target again.
 
-The router does not filter traffic inside one network, and this VM and [`k8s-ci`](../k8s-ci/README.md)
-are on the same one. The [node filter](#the-node-filter) closes that. Do not run a job on this VM
-without it.
+This VM and [`k8s-ci`](../k8s-ci/README.md) are on one network, and the [node filter](#the-node-filter)
+separates them. Do not run a job on this VM without it.
 
 `probe` checks this from inside Windows, as `c4-runner`. Its target list is the private file that
 [`infrastructure/base/arc`](../../infrastructure/base/arc/README.md) describes. Include the CI network
@@ -247,19 +243,19 @@ blocked target, the hold can fire that alert even before the first passing probe
 
 ## If it goes wrong
 
-| What you see                                                                                          | What to do                                                                                                                                                                          |
-| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Windows is not activated`                                                                            | Check the key in 1Password and activation in Settings, then run the target again                                                                                                    |
-| `provision` waits and Windows never installs: the console shows `Press any key` or no bootable option | The boot prompt was missed. On the node, run `qm stop 30400`, then run `provision` again                                                                                            |
-| `provision` stops partway                                                                             | [Resume provisioning](#resume-provisioning) before running `deploy`                                                                                                                 |
-| `deploy` fails                                                                                        | Fix the cause and run it again. No snapshot was saved                                                                                                                               |
-| `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first                                                                                           |
-| No Windows job starts                                                                                 | On the node, `systemctl status windows-ci-reset` and `journalctl -u windows-ci-reset`. The log names the step                                                                       |
-| The log says `the node filter is not loaded`                                                          | `systemctl status windows-ci-filter`. Something else may have flushed the nftables rules                                                                                            |
-| The service is waiting for the first isolation probe                                                  | Run [`probe`](#network). If it fails, fix the cause and run it again.                                                                                                               |
-| The service is held and nothing is running                                                            | If Windows reached a blocked target, fix the isolation and run `probe` again. If maintenance ended, run `sudo python3 /usr/local/lib/windows-ci-reset/reset.py resume` on the node. |
-| `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                                                                                                             |
-| The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                                                                                                            |
+| What you see                                                                                          | What to do                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Windows is not activated`                                                                            | Check the key in 1Password and activation in Settings, then run the target again                                                                                            |
+| `provision` waits and Windows never installs: the console shows `Press any key` or no bootable option | The boot prompt was missed. On the node, run `qm stop 30400`, then run `provision` again                                                                                    |
+| `provision` stops partway                                                                             | [Resume provisioning](#resume-provisioning) before running `deploy`                                                                                                         |
+| `deploy` fails                                                                                        | Fix the cause and run it again. No snapshot was saved                                                                                                                       |
+| `refresh` fails                                                                                       | The old snapshot stays and the VM can still run. Run `refresh` again: it rolls back first                                                                                   |
+| No Windows job starts                                                                                 | On the node, `systemctl status windows-ci-reset` and `journalctl -u windows-ci-reset`. The log names the step                                                               |
+| The log says `the node filter is not loaded`                                                          | `systemctl status windows-ci-filter`                                                                                                                                        |
+| The service is waiting for the first isolation probe                                                  | Run [`probe`](#network). If it fails, fix the cause and run it again.                                                                                                       |
+| The service is held and nothing is running                                                            | If Windows reached a blocked target, fix the isolation and run `probe` again. If maintenance ended, resume the service with the `resume` command of `reset.py` on the node. |
+| `already has a clean snapshot`                                                                        | Use `refresh`. To rebuild, run `destroy`, then `provision` and `deploy`                                                                                                     |
+| The product key in 1Password is changed                                                               | `destroy`, then `provision` and `deploy`                                                                                                                                    |
 
 ### Resume provisioning
 
@@ -286,5 +282,4 @@ with each rule removed once. The guest tests need PowerShell 7 (`pwsh`). Without
 The connection tests also need OpenSSH's `sshd`. Their refresh across a reboot also needs the
 `ansible.windows` collection installed and is skipped without it, so a green run with that skip does
 not cover recovery from a reboot.
-No test reaches a Proxmox node or a Windows machine, so the install, the real Windows commands,
-activation, Proxmox's rollback and the filter on the node's own bridge are not tested.
+No test needs a Proxmox node or a Windows machine.

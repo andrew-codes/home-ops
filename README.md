@@ -23,18 +23,11 @@ Everything else is tailnet-only, including the license service's owner page at `
 
 - Pi-hole holds exact-name A records for `ha`, `grafana`, `zwave`, `ps`, `nas`, `synology`, `homebox` and `c4` under `smith-simms.family` (`apps/pihole`, `yarn nx dns-records pihole`). They point at the `home-gateway` Tailscale address held in the 1Password item `home-gateway`, field `ip`.
 - That address is the Tailscale operator proxy in front of the Traefik gateway (`infrastructure/production/gateway`), tagged `tag:home-gateway`. Traefik terminates TLS with a Let's Encrypt wildcard certificate for `*.smith-simms.family` and routes by host name. The gateway's Service has no node ports, because those would answer on the home network too.
-- In the Tailscale admin console (not managed as code), `tag:home-gateway` needs a tag owner (`tag:k8s-operator`), and a grant must let the owner's users or devices reach `tag:home-gateway` on ports 443 and 80. Devices away from home also need split DNS for `smith-simms.family` to both Pi-holes.
+- In the Tailscale admin console, `tag:home-gateway` needs a tag owner (`tag:k8s-operator`), and a grant must let the owner's users or devices reach `tag:home-gateway` on ports 443 and 80. Devices away from home also need split DNS for `smith-simms.family` to both Pi-holes.
 - A device that is off the tailnet or does not use Pi-hole cannot reach these names. They no longer resolve in public DNS.
-- A device on the home network cannot use the Kubernetes node as a router into the cluster. The [home guard](infrastructure/base/home-guard/README.md) drops routed IPv4 unicast packets that arrive on the node's home or storage network interface for any address but the node's own, before Kubernetes rewrites the destination, so pod, Service and tailnet gateway addresses do not answer. It also drops Flannel's tunnel port (UDP 8472) on the home interface. It does not filter multicast, broadcast or IPv6. One exception: after a forced exit leaves the guard's table loaded and the registry then does not answer, the next start lifts that table for one registry check ([recovery](infrastructure/base/home-guard/README.md#recovery-after-a-forced-exit)). Node ports, the Home Assistant port and the Kubernetes API use the node's own address and stay open to the home network.
+- The [home guard](infrastructure/base/home-guard/README.md) filters traffic on the cluster node; its README says what it drops.
 
-Break-glass, when the gateway, Tailscale or Pi-hole is down: reach the services directly from the LAN or through the subnet router.
-
-| Service        | Direct address                                                  |
-| -------------- | --------------------------------------------------------------- |
-| Home Assistant | the Kubernetes node IP, port 8123 (it runs on the host network) |
-| TrueNAS        | `http://10.5.90.74`                                             |
-| Synology       | `http://10.5.113.53:5000`                                       |
-| Proxmox        | `https://10.1.0.100:8006`                                       |
+Break-glass, when the gateway, Tailscale or Pi-hole is down: the direct addresses are on the break-glass page in the Home Ops Private docs space.
 
 ## Flux artifact
 

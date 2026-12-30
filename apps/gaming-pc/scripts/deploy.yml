@@ -537,9 +537,9 @@
     # WebClient.DownloadString + iex line as Trojan:Win32/GoptaJu.D - a known
     # false positive on this fileless-download pattern (see
     # https://github.com/chocolatey/choco/issues/2132) - and removes the
-    # running PowerShell process mid-task. `pre-deploy` requires Tamper
-    # Protection to be off before a deploy is attempted (see "First-time
-    # setup" in README.md) specifically so the toggle below can take effect:
+    # running PowerShell process mid-task. Tamper Protection must be off
+    # before a deploy (see "One setting to change by hand" in README.md) so the
+    # toggle below can take effect:
     # with Tamper Protection on, `Set-MpPreference` silently no-ops instead
     # of erroring, which was tried and looked like it worked but did not.
     # Real-time protection is disabled only for the duration of the install

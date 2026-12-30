@@ -35,7 +35,7 @@ fails the check even while the night before's is still on the share.
 The CronJob `license-db-backup-offsite-check` runs `backup.mjs offsite` every hour. It lists the bucket and fails unless
 the last nightly copy is there with its two files and `SHA256SUMS`. A copy is due in Backblaze eight hours after its
 08:00 UTC schedule. It does not download or open the files. It signs in with a Backblaze application key that can only
-read, in the backup bucket, under the name prefix `license-db/`, and fails on a key that is wider or for another bucket.
+read, in the backup bucket, under the name prefix `license-db/`, and fails on a key for another bucket or prefix, or one that can write or delete.
 
 A run that is killed while it writes to the share can leave a hidden `.<UTC time>.partial` folder. It holds only
 encrypted files of a copy that had passed its check, but not necessarily both, so never restore from it. The sync task

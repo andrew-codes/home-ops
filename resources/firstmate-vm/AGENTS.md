@@ -10,11 +10,11 @@ This project defines the `firstmate` development VM on `pve-next` (Ubuntu 24.04,
 
 # The Admin Password Stays Out Of Terraform, The Snippet And Command Lines
 
-Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest through `runPlaybook`'s `secretVars` (in ansible-playbook's environment rather than a file), is hashed on the guest from stdin, and only the hash is stored. Keep `no_log: true` and `ansible_pipelining: true` on every task that touches it or its hash (without pipelining Ansible writes them to temporary files that a killed run leaves behind), keep it out of `scripts/settings.ts`, out of Terraform variables and out of `templates/cloud-init-user.yaml.j2` (that snippet is world-readable on `pve-next`). `scripts/__tests__/scripts.test.ts`, `tests/test_deploy.py` and `tests/test_admin_password.py` fail if any of that changes.
+Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest through `runPlaybook`'s `secretVars` (in ansible-playbook's environment rather than a file), is hashed on the guest from stdin, and only the hash is stored. Keep `no_log: true` and `ansible_pipelining: true` on every task that touches it or its hash (without pipelining Ansible writes them to temporary files that a killed run leaves behind), keep it out of `scripts/settings.ts`, out of Terraform variables and out of `templates/cloud-init-user.yaml.j2`. `scripts/__tests__/scripts.test.ts`, `tests/test_deploy.py` and `tests/test_admin_password.py` fail if any of that changes.
 
 # The Keyring Password Is Not The Admin Password
 
-`firstmate-vm/keyring-password` is the Default keyring's own password. Unlike `firstmate-vm/password`, it does reach the Proxmox host: only `scripts/provision.ts` reads it, hands it to `pve-prepare.yml` in `secretVars`, and that writes a root-only file the VM's `args` names with the pipelined `secret_file` module (`copy` and `template` leave a copy in Ansible's temporary files, which a killed run keeps). Keep it out of `scripts/settings.ts`, Terraform variables, the snippet and command lines, and keep `no_log: true`. Never run `unlock-keyring` against the real keyring ([README](README.md#the-keyring-opens-by-itself)).
+`firstmate-vm/keyring-password` is the Default keyring's own password. Only `scripts/provision.ts` reads it, and hands it to its playbook in `secretVars`; keep every task that writes it on the pipelined `secret_file` module (`copy` and `template` leave a copy in Ansible's temporary files, which a killed run keeps). Keep it out of `scripts/settings.ts`, Terraform variables, the snippet and command lines, and keep `no_log: true`. Never run `unlock-keyring` against the real keyring ([README](README.md#the-keyring-opens-by-itself)).
 
 # The TrueNAS Login For The Home Assistant Share Stays Out Of Terraform, The Snippet And Command Lines
 
@@ -30,7 +30,7 @@ Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest thr
 
 # Deploy Never Restarts LightDM Or Re-Runs `infinitary start-at-boot` On A Set-Up Guest
 
-`tasks/autologin-boot.yml` writes the console auto-login drop-in for the next boot only; restarting LightDM would end the admin's session and the crew running in it. `infinitary start-at-boot` restarts a running service (the first mate and every crewmate), so it runs only when the user unit is missing or its `default.target.wants` entry is not a symlink to that same unit file (a missing, plain, hard, dangling or wrong-target entry all trigger it). `tests/test_deploy.py` pins both.
+`tasks/autologin-boot.yml` takes effect at the next boot only: never restart LightDM, which would end the admin's session and the crew running in it. `infinitary start-at-boot` restarts a running service (the first mate and every crewmate), so it runs only when the user unit is missing or its `default.target.wants` entry is not a symlink to that same unit file (a missing, plain, hard, dangling or wrong-target entry all trigger it). `tests/test_deploy.py` pins both.
 
 # Never Start `infinitary-update.service` From Deploy Or An Agent Session
 

@@ -24,7 +24,7 @@ Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox
 | Backup user, its ACL, prune and verify jobs and the GC schedule of datastore `main`, each added only when missing (see [Storage](#storage)) | [`scripts/deploy.yml`](scripts/deploy.yml)               |
 | QXL display driver kept from loading (see [below](#qxl-display-driver))                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)               |
 | Firewall (`ufw`: SSH and the PBS web UI)                                                                                                    | [`scripts/deploy.yml`](scripts/deploy.yml)               |
-| NUT UPS monitoring, opt-in and off by default (see [below](#nut-ups-monitoring))                                                            | [`scripts/deploy.yml`](scripts/deploy.yml)               |
+| NUT UPS monitoring (see [below](#nut-ups-monitoring))                                                                                       | [`scripts/deploy.yml`](scripts/deploy.yml)               |
 | Logs and metrics sent to the cluster (see [below](#observability))                                                                          | [`scripts/deploy.yml`](scripts/deploy.yml)               |
 | Backup and task health timer (see [below](#backup-and-task-health))                                                                         | [`scripts/deploy.yml`](scripts/deploy.yml)               |
 | Garbage collection retry timer (see [below](#garbage-collection-retry))                                                                     | [`scripts/deploy.yml`](scripts/deploy.yml)               |
@@ -43,7 +43,7 @@ If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-op
 OP_VAULT=<vault-name> yarn nx run pbs:deploy
 ```
 
-Andrew runs this himself in Terminal on the MacBook Pro. No crew runs it, and it is not run from a phone: the backup server holds firstmate's backups. The [reviewed job list](../../scripts/bin/home-ops-jobs.md) has a `pbs:deploy` entry that is not marked for firstmate. Leaving `PBS_ENABLE_NUT` unset or `0` deploys without NUT, which removes the UPS monitoring a deploy with it set up.
+Andrew runs this himself in Terminal on the MacBook Pro. No crew runs it, and it is not run from a phone: the backup server holds firstmate's backups. The [reviewed job list](../../scripts/bin/home-ops-jobs.md) has a `pbs:deploy` entry that is not marked for firstmate. `PBS_ENABLE_NUT` chooses whether the host monitors the UPS (see [NUT UPS monitoring](#nut-ups-monitoring)).
 
 [`scripts/deploy.ts`](scripts/deploy.ts) reads `pbs/ip`, `pbs/username`, `pbs/backup-username`, `pbs/backup-password` and `k8s/ip` through the repo's [1Password-backed configuration API](../../packages/configuration-1password) and runs `ansible-playbook` with them through `runPlaybook` ([`packages/ansible`](../../packages/ansible)). The backup passwords, and Andrew's public key, go to `ansible-playbook` in its environment, never on its command line or in a file; the other values go as extra vars. The backup user's password goes to the host in a pipelined task, and the NUT monitor password in `upsmon.conf`, which the `secret_file` module ([`packages/ansible/library`](../../packages/ansible/library)) writes, also pipelined. Ansible writes no temporary copy of either on the deploying computer, which a killed deploy would leave behind.
 
@@ -80,11 +80,10 @@ The network is not managed. A host is reached at the address in `pbs/ip`, so it 
 
 ## NUT UPS monitoring
 
-NUT is opt-in and off by default. The UPS server will be the TrueNAS host, but it does not run NUT yet, so a default deploy installs nothing and writes no `MONITOR` line.
+NUT monitoring shuts this host down cleanly when the UPS on the TrueNAS host runs low. `PBS_ENABLE_NUT=1` turns it on.
 
-> [!WARNING] > **A misconfigured client here can shut this host down unexpectedly.** Enable it only
-> after TrueNAS runs a NUT server, with the UPS name and the monitor account below
-> verified against it.
+> [!IMPORTANT]
+> Check the UPS name and the monitor account below against the NUT server before you enable it.
 
 To enable it, run `PBS_ENABLE_NUT=1 OP_VAULT=<vault-name> yarn nx run pbs:deploy`. [`scripts/deploy.ts`](scripts/deploy.ts) then reads `truenas/ip`, `nut/monitor-username` and `nut/monitor-password`, and the play:
 
@@ -92,9 +91,9 @@ To enable it, run `PBS_ENABLE_NUT=1 OP_VAULT=<vault-name> yarn nx run pbs:deploy
 - writes `/etc/nut/upsmon.conf` with a `MONITOR` line for UPS `ups` on the TrueNAS host (`secondary` mode, `shutdown -h +0` on `FSD` or low battery). It holds a password, so the `secret_file` module writes it, pipelined and with `no_log: true`;
 - enables and starts `nut-monitor`, and restarts it only when the config changed.
 
-The UPS name `ups` is an assumption until the TrueNAS side exists. Change `nut_ups_name` in [`scripts/deploy.yml`](scripts/deploy.yml) if the server names it differently.
+Change `nut_ups_name` in [`scripts/deploy.yml`](scripts/deploy.yml) if the server names the UPS something other than `ups`.
 
-Without `PBS_ENABLE_NUT=1`, the play removes any active `MONITOR` line from an existing `/etc/nut/upsmon.conf` and stops and disables `nut-monitor`. A host that an earlier run pointed at an old UPS server is therefore left with no active monitor. A host that never had NUT has no file, and nothing happens.
+The play converges to what the run asks for: a run without `PBS_ENABLE_NUT=1` removes an existing UPS monitor. Pass it on every deploy that must keep one.
 
 ## Third vote of the Proxmox cluster
 
@@ -104,7 +103,7 @@ This VM holds the third vote of the cluster that `pve-next` and the second node 
 OP_VAULT=<vault-name> yarn nx run pbs:deploy-qdevice --output-style=stream
 ```
 
-[`scripts/qdevice.yml`](scripts/qdevice.yml) installs `corosync-qnetd`, opens TCP 5403 to the addresses of the two nodes only, and starts the service. It changes nothing else on the VM: the UPS monitor keeps running as it is, and `deploy` is not part of it. It logs in with `pbs/username` and `pbs/password`, only to the machine that has the host key saved as `pbs/ssh-host-key`, and reads the nodes' addresses from `pve-next/host` and `pve-node-2/host` (`PVE_NODE` names another item).
+[`scripts/qdevice.yml`](scripts/qdevice.yml) installs `corosync-qnetd`, adds firewall rules for TCP 5403 from the two nodes, and starts the service. It changes nothing else on the VM: the UPS monitor keeps running as it is, and `deploy` is not part of it. It logs in with `pbs/username` and `pbs/password`, only to the machine that has the host key saved as `pbs/ssh-host-key`, and reads the nodes' addresses from `pve-next/host` and `pve-node-2/host` (`PVE_NODE` names another item).
 
 The join lets the root key of `pve-next` in to this VM while it sets the vote up. The line it adds to `/root/.ssh/authorized_keys` ends in `home-ops-cluster-setup`, works from the address of `pve-next` only and stops working after at most 15 minutes. The join takes the line away itself. If a join could not, run `deploy-qdevice` again: it removes the line and reads that it is gone.
 
@@ -130,11 +129,10 @@ Sends this host's logs and metrics to the Kubernetes node (`k8s/ip`, which
   whole configuration (`/etc/rsyslog.conf` plus `/etc/rsyslog.d`). A config that fails is rolled
   back (the previous file is restored, or the new one removed) and the play fails before rsyslog
   restarts. The `restart rsyslog` handler runs only when the config changed.
-- Adds a `victoriametrics` InfluxDB (HTTP) metric server pointed at port `30080` with
-  `proxmox-backup-debug api create /config/metrics/influxdb-http`, and reconciles it with
+- Adds a `victoriametrics` InfluxDB (HTTP) metric server for the configured metrics service with
+  `proxmox-backup-debug api`, and reconciles it with
   `api set` when the URL, organization, bucket or enabled flag drifted. PBS has no
   `proxmox-backup-manager` subcommand for metric servers, so this calls the API locally.
-  VictoriaMetrics ignores the token, organization and bucket, and the token is optional.
 
 The `proxmox-backup-debug api` calls were checked against the PBS API schema and against a
 stand-in binary, not against a real PBS host. Confirm them on the first run with
@@ -157,15 +155,15 @@ What PBS pushes is shown in Grafana (`Proxmox Backup Server`, [`deployments/base
 
 A Proxmox VE node pushes some of the same series names (`memory_memtotal` among them) with `object="nodes"`. Every alert rule and dashboard panel about the backup server therefore filters on `object="host"`, which only PBS sends, or on a label or series only PBS has (`datastore`, `pbs_*`). A bare `memory_memtotal` also matches the Proxmox VE nodes, so it would show the backup server as reporting while it is down.
 
-PBS leaves a datastore out of these while it is in maintenance mode or, for a removable datastore, unmounted. PBS pushes every 10 seconds. To list what the cluster actually received, run this from a machine that can reach the node, and compare it with the table:
+PBS leaves a datastore out of these while it is in maintenance mode or, for a removable datastore, unmounted. PBS pushes every 10 seconds. To list what the cluster actually received, run this query in Grafana Explore, and compare the series names with the table:
 
-```sh
-curl -s 'http://<node address>:30080/api/v1/label/__name__/values' | grep -E '^(cpustat|memory|nics|blockstat)_'
+```promql
+count by (__name__) ({__name__=~"(cpustat|memory|nics|blockstat)_.*"})
 ```
 
 ## Backup and task health
 
-PBS's metric server carries no task results, so a failed backup, verify, prune or garbage collection is invisible to it. [`scripts/files/pbs-health.py`](scripts/files/pbs-health.py) fills the gap. A systemd timer (`pbs-health.timer`, every 5 minutes, [`scripts/files/pbs-health.timer`](scripts/files/pbs-health.timer) and [`scripts/templates/pbs-health.service.j2`](scripts/templates/pbs-health.service.j2)) runs it and POSTs Prometheus text to VictoriaMetrics' `/api/v1/import/prometheus`, the same door the [TrueNAS health job](../../apps/truenas/README.md#pool-and-disk-health) uses. The script is installed as a file at `/usr/local/lib/pbs-health/pbs-health.py`, not inlined in a command. It needs only `python3` (which Ansible requires anyway) and `proxmox-backup-debug`, which calls the local PBS API as root and keeps working while the `proxmox-backup` service is stopped. Every task is tagged `observability` and `health`, and a change to the script or the service runs it once at the end of the deploy, so a script that does not work fails the deploy.
+PBS's metric server carries no task results, so a failed backup, verify, prune or garbage collection is invisible to it. [`scripts/files/pbs-health.py`](scripts/files/pbs-health.py) fills the gap. A systemd timer (`pbs-health.timer`, every 5 minutes, [`scripts/files/pbs-health.timer`](scripts/files/pbs-health.timer) and [`scripts/templates/pbs-health.service.j2`](scripts/templates/pbs-health.service.j2)) runs it and sends Prometheus text to the configured metrics service, as the [TrueNAS health job](../../apps/truenas/README.md#pool-and-disk-health) does. The script is installed as a file at `/usr/local/lib/pbs-health/pbs-health.py`, not inlined in a command. It needs only `python3` (which Ansible requires anyway) and `proxmox-backup-debug`, which calls the local PBS API as root and keeps working while the `proxmox-backup` service is stopped. Every task is tagged `observability` and `health`, and a change to the script or the service runs it once at the end of the deploy, so a script that does not work fails the deploy.
 
 | Series                                                                                                | Labels                                               | Meaning                                                                                                                           |
 | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -227,7 +225,7 @@ Every step below acts only when its object is missing, so a run never duplicates
 | Verify job (`verify-main`) | no verify job has store `main`           | any verify job has store `main`, whatever its id |
 | GC schedule (`weekly`)     | the datastore has no `gc-schedule`       | the datastore has a `gc-schedule`                |
 
-Other datastores on the host (for example an S3-backed offsite datastore with a local cache) are not read or changed by the play. The [health collector](#backup-and-task-health) and the dashboard still cover every datastore that PBS lists.
+Other datastores on the host (for example an S3-backed offsite datastore with a local cache) keep their settings, but the play's [retry timer](#garbage-collection-retry) starts a failed garbage collection on any of them. The [health collector](#backup-and-task-health) and the dashboard still cover every datastore that PBS lists.
 
 The name of the adopted datastore is `pbs_datastore_name` in [`scripts/deploy.yml`](scripts/deploy.yml).
 

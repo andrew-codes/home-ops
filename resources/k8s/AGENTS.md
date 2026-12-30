@@ -55,7 +55,7 @@ The CronJob `etcd-backup` (`infrastructure/base/etcd-backup/cronjob.yaml`) runs 
 
 # Add The Storage NIC With `vm-plan` And `vm-apply`, Never `provision`
 
-`yarn nx run resource-k8s:provision` runs the deploy playbook, which resets kubeadm. The second NIC (storage network) is added to the live VM with Terraform only: `vm-plan` (read-only) then `vm-apply`, both refusing any plan that is more than that NIC. The cable-dependent checks wait for `STORAGE_LINKS_CABLED=confirmed`, which only the captain sets. See the README, Storage network.
+`yarn nx run resource-k8s:provision` runs the deploy playbook, which resets kubeadm. The second NIC (storage network) is added to the live VM with Terraform only: `vm-plan` (read-only) then `vm-apply`, both refusing a plan that changes anything but the network, or the bridge or model of an existing NIC. The cable-dependent checks wait for `STORAGE_LINKS_CABLED=confirmed`, which only the captain sets. See the README, Storage network.
 
 ## Maintaining this file
 

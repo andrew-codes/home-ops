@@ -119,28 +119,11 @@ above - see there for why a mismatch stops the run before anything is changed.
 > a different OpenSSH build. Run `choco uninstall openssh -y` before the block
 > above. The playbook no longer installs that package.
 
-### Turn off Windows Defender Tamper Protection (once, in Windows Security)
+### One setting to change by hand
 
-`deploy`'s Chocolatey install fails while this is on. Windows Defender flags
-Chocolatey's own bootstrap script (`WebClient.DownloadString` piped into
-`iex`) as `Trojan:Win32/GoptaJu.D` - a known false positive on this
-fileless-download pattern (see
-[chocolatey/choco#2132](https://github.com/chocolatey/choco/issues/2132)) -
-and kills the running PowerShell process mid-task. The playbook works around
-this by disabling Windows Defender real-time monitoring only for the
-duration of the Chocolatey install task, in a `block`/`always`, so it is
-re-enabled immediately after regardless of whether that task succeeds -
-rather than adding a permanent exclusion. That toggle only works with Tamper
-Protection off: while it is on, Tamper Protection silently no-ops scripted
-changes to Defender's own settings, including `Set-MpPreference`, so the
-toggle reports success while changing nothing and the install still fails.
-
-Tamper Protection can only be turned off interactively - that restriction is
-the entire point of it - so, like enabling SSH above, this cannot be
-automated from here. On the gaming PC: **Windows Security > Virus & threat
-protection > Manage settings > Tamper Protection > Off**. `pre-deploy` checks
-this over SSH once the block above is done, and fails with this same
-explanation if it is still on.
+Before you deploy, change one Windows Security setting that only a person can
+change. The steps and the reason are on the Gaming PC page in the private Home
+Ops space.
 
 ### On the Mac
 
@@ -396,10 +379,6 @@ Five of those rows are not plain winget, and each for its own reason:
     scripts are replaced and still updates through `Update-DXL` when a release is
     newer.
 
-Chocolatey's own bootstrap script trips a Windows Defender false positive -
-see [Turn off Windows Defender Tamper Protection](#turn-off-windows-defender-tamper-protection-once-in-windows-security)
-under Prerequisites for what it is and the one-time manual step it requires.
-
 ### FanControl profiles
 
 `software.ps1` installs [FanControl](https://github.com/Rem0o/FanControl.Releases)
@@ -474,9 +453,9 @@ reboot.
 ### NUT UPS monitoring
 
 > [!WARNING]
-> **A misconfigured client here can shut this machine down unexpectedly.** Verify
-> the NUT server address, UPS name and thresholds below against the real TrueNAS
-> NUT server before relying on this, or before merging a change to it.
+> This client shuts the machine down on the UPS's signal. Check the server
+> address, UPS name and thresholds below against the TrueNAS NUT server before
+> merging a change to it.
 
 WinNUT-Client (`nutdotnet.WinNUT`) monitors the TrueNAS box's NUT server (its UPS service,
 provisioned by [`apps/truenas`](../truenas/README.md)) as a NUT server
@@ -544,8 +523,9 @@ monitoring plus auto-shutdown, not just alerting.
   install task above, so the NUT monitor credentials never appear in Ansible's
   output while the existing Microsoft Store warning visibility
   ([below](#the-microsoft-store-apps-are-best-effort)) is unaffected. The
-  credentials are passed as process environment variables, not command-line
-  arguments, for the same reason. `no_log` hides a failure too, so on failure the
+  password is passed as a process environment variable, not a command-line
+  argument, for the same reason; the username and server address are on the
+  command line. `no_log` hides a failure too, so on failure the
   script prints one line, which the next task, "Report the WinNUT-Client step",
   shows: `FAILED step=<load|inputs|settings|locate|autostart|start> <exception>: <message> (<file>:<line>)`.
   In that line the script replaces the monitor username, the monitor password and
@@ -591,7 +571,7 @@ monitoring plus auto-shutdown, not just alerting.
   `nut/monitor-username` / `nut/monitor-password` 1Password fields via
   `configurationApi` in [`scripts/deploy.ts`](scripts/deploy.ts) - one monitor
   account for every client, matching how the NAS itself models it.
-- **Skipped until the UPS is installed.** While `nut/monitor-username` and
+- **Off without its sign-in.** While `nut/monitor-username` and
   `nut/monitor-password` are both blank in 1Password, `deploy.ts` turns the step
   off (`nut_client_enabled: false`). The deploy then prints
   `WinNUT-Client step skipped: nut/monitor-username and nut/monitor-password are blank in 1Password`
@@ -1044,14 +1024,14 @@ and `yq`). All run in the pull request checks.
 | Microsoft Store apps auto-update           | `WindowsStore\AutoDownload`                                                                                               |
 | Hibernation off                            | `powercfg /hibernate off`                                                                                                 |
 | Sleep off                                  | `standby-timeout` 0 on AC and DC                                                                                          |
-| Automatic sign-in, including after wake    | `AutoAdminLogon`, plus no password required on wake                                                                       |
+| Start-up and wake                          | Sign-in settings in [`scripts/deploy.yml`](scripts/deploy.yml)                                                            |
 | Wake-on-LAN                                | Magic packet only, armed with `powercfg /deviceenablewake`; the device power-down checkbox is left at the Windows default |
 | OS notifications off                       | `ToastEnabled`, notification centre and toast policies                                                                    |
 | Dia cannot be relaunched by a push         | `LetAppsRunInBackground_ForceDenyTheseApps` machine policy, see [Dia stays closed](#dia-stays-closed)                     |
 | Dark mode                                  | `AppsUseLightTheme` / `SystemUsesLightTheme`                                                                              |
 | All desktop icons hidden                   | `HideIcons`                                                                                                               |
 | Taskbar widgets off                        | `Dsh\AllowNewsAndInterests` policy                                                                                        |
-| UAC off                                    | `EnableLUA`, `ConsentPromptBehaviorAdmin`, `PromptOnSecureDesktop`                                                        |
+| Elevation prompts                          | `EnableLUA`, `ConsentPromptBehaviorAdmin`, `PromptOnSecureDesktop`                                                        |
 | Zed as the default text and code editor    | `DefaultAssociationsConfiguration` policy, 139 file types                                                                 |
 | Xbox Game Bar off                          | `GameDVR_Enabled`, `AppCaptureEnabled`, plus the `AllowGameDVR` machine policy                                            |
 | Auto HDR on                                | `AutoHDREnable=1` merged into the `DirectXUserGlobalSettings` string, preserving any other keys already in it             |
@@ -1063,19 +1043,13 @@ adapter would sever the deploy's own SSH connection mid-run. If this machine
 is ever moved to WiFi, remove this task before the next deploy rather than
 after it fails partway through.
 
-Four of these need something the ticket did not ask for, or do not take effect
+Three of these need something the ticket did not ask for, or do not take effect
 the moment the deploy finishes:
 
-- **Auto sign-in additionally clears `DevicePasswordLessBuildVersion`.** Windows
-  11 ships with passwordless sign-in for Microsoft accounts on, and while it is
-  on, Winlogon ignores the automatic sign-in password and stops at the sign-in
-  screen anyway.
-  Auto-login does not work without this.
 - **Disabling hibernation is what makes Wake-on-LAN work from a full
   shutdown.** Fast Startup is built on hibernation, and it leaves the NIC in a
   state that ignores magic packets. Turning hibernation off disables both.
-- **`EnableLUA=0` only takes effect after a reboot.** The other two UAC values
-  suppress the consent prompt in the meantime.
+- **The elevation setting takes full effect after a reboot.**
 - **Zed becomes the default at the next sign-in, not immediately.** Windows
   evaluates `DefaultAssociationsConfiguration` when a user logs on. The file
   itself is [`src/default-associations.xml`](src/default-associations.xml),
@@ -1138,17 +1112,11 @@ block fails:
     ansible_become_password: "{{ windows_password }}"
 ```
 
-### The auto-login password
+### The Windows password
 
 It comes from 1Password (`gaming-pc/password`), reaches the playbook as the
 `windows_password` play variable, and the task that writes it sets `no_log` so
 it stays out of Ansible's output. It is never committed.
-
-The deploy stores it on the machine as the LSA secret `DefaultPassword`
-([`ansible.windows.win_auto_logon`](https://docs.ansible.com/ansible/latest/collections/ansible/windows/win_auto_logon_module.html)),
-not as a registry value, and removes the `DefaultPassword` registry value that
-earlier deploys wrote. Anyone with administrative access to the machine can still
-read the secret back.
 
 ## Targets
 
