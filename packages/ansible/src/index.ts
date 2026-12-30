@@ -196,6 +196,12 @@ const runUninterruptible = async (
 type PlaybookOptions = {
   /** Stops the play: runPlaybook then rejects with the signal's reason, after the play has ended. */
   signal?: AbortSignal
+  /**
+   * Shows nothing the play or ssh prints, and keeps the hosts out of the log: for a run whose
+   * output must hold no address. A failure then says only the status. Not for a run with
+   * `signal` or `uninterruptible`.
+   */
+  quiet?: boolean
   /** Lets the play run to its end even when this process is interrupted or killed: for one that cleans up. */
   uninterruptible?: boolean
 }
@@ -211,12 +217,13 @@ const runPlaybook = async (
   vars?: Record<string, any> | undefined,
   privateKeyPath?: string | undefined,
   secretVars?: Record<string, any> | undefined,
-  { signal, uninterruptible }: PlaybookOptions = {},
+  { signal, uninterruptible, quiet }: PlaybookOptions = {},
 ): Promise<void> => {
   sh.env["ANSIBLE_HOST_KEY_CHECKING"] = "False"
   sh.env["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
 
-  logger.info(`Running playbook ${playbookPath} on hosts ${hosts.join(",")}`)
+  const on = quiet ? "" : ` on hosts ${hosts.join(",")}`
+  logger.info(`Running playbook ${playbookPath}${on}`)
   const secrets = secretVarsJson(secretVars ?? {})
   const secretNames = Object.keys(JSON.parse(secrets))
   const command = buildPlaybookCommand(
@@ -238,6 +245,14 @@ const runPlaybook = async (
   }
   if (signal) {
     await runInterruptible(command, env, signal)
+    return
+  }
+  if (quiet) {
+    const child = spawn("/bin/sh", ["-c", command], { env, stdio: "ignore" })
+    const [code] = (await once(child, "close")) as [number | null]
+    if (code !== 0) {
+      throw new Error(`ansible-playbook ended with status ${code}`)
+    }
     return
   }
   await throwIfError(sh.exec(command, { async: true, silent: false, env }))

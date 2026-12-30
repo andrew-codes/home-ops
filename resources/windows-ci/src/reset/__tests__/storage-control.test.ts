@@ -54,11 +54,16 @@ afterAll(cleanUp)
       path.join(__dirname, "Dockerfile.storage"),
       __dirname,
     ])
-    // NET_ADMIN to hold the storage NAS's address itself.
+    // A network with no route to any real machine.
+    const network = made("docker", ["network", "create", "--internal", image])
+    holding.push(() => run("docker", ["network", "rm", network]))
+    // NET_ADMIN to hold the stand-in storage address itself.
     const container = made("docker", [
       "run",
       "--detach",
       "--rm",
+      "--network",
+      network,
       "--cap-add",
       "NET_ADMIN",
       image,
@@ -69,12 +74,19 @@ afterAll(cleanUp)
     holding.push(() => run("docker", ["rm", "--force", container]))
     const inside = (script: string) =>
       made("docker", ["exec", "--interactive", container, "sh", "-s"], script)
-    const [address, gateway] = made("docker", [
+    const address = made("docker", [
       "inspect",
       "--format",
-      "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{.Gateway}}{{end}}",
+      "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
       container,
-    ]).split(" ")
+    ])
+    const subnet = made("docker", [
+      "network",
+      "inspect",
+      "--format",
+      "{{(index .IPAM.Config 0).Subnet}}",
+      network,
+    ])
 
     for (const name of ["login", "other"]) {
       made("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", file(name)])
@@ -96,20 +108,25 @@ afterAll(cleanUp)
       .split(" ")
       .slice(0, 2)
       .join(" ")
-    expect(inside(made("python3", [login, "prepare"]))).toMatch(/READY$/)
+    // A documentation address stands in for the storage NAS.
+    const [nas, port] = ["192.0.2.10", "3260"]
     expect(
-      inside(made("python3", [login, "authorize", gateway, publicKey])),
+      inside(
+        made("python3", [login, "prepare", storageTarget(), `${nas}:${port}`]),
+      ),
+    ).toMatch(/READY$/)
+    expect(
+      inside(made("python3", [login, "authorize", subnet, publicKey])),
     ).toMatch(/ADDED$/)
 
-    const [nas, port] = storageTarget().split(":")
     inside(`ip addr add ${nas}/32 dev lo`)
     made("docker", [
       "exec",
       "--detach",
       container,
-      "python3",
+      "sh",
       "-c",
-      `import socket,time; s=socket.create_server(("${nas}",${port})); time.sleep(3600)`,
+      `echo $$ > /run/listener.pid; exec python3 -c 'import socket,time; s=socket.create_server(("${nas}",${port})); time.sleep(3600)'`,
     ])
     inside(
       `for i in $(seq 100); do python3 -c 'import socket; socket.create_connection(("${nas}",${port}),1)' && exit 0; sleep 0.1; done; exit 1`,
@@ -151,7 +168,7 @@ afterAll(cleanUp)
         /^The storage control-before from k8s-main failed\. Isolation is not proven\.$/,
       )
       expect(fs.existsSync(file("record.json"))).toBe(false)
-      // What the step under it says, which storageControl keeps to itself.
+      // What the step under it says of the same request, which storageControl keeps to itself.
       const said = run(
         "python3",
         [
@@ -161,7 +178,12 @@ afterAll(cleanUp)
             "../../../../../infrastructure/base/arc/isolation-job/storage_control.py",
           ),
         ],
-        JSON.stringify({ address, phase: "control-before" }),
+        JSON.stringify({
+          address,
+          phase: "control-before",
+          run: "this-run",
+          inventory: fs.readFileSync(file("targets.json")).toString("base64"),
+        }),
       )
       expect(said.status).toBe(1)
       expect(said.stdout).toBe("")
@@ -208,7 +230,7 @@ afterAll(cleanUp)
     refused() // no agent holds the key
     process.env.SSH_AUTH_SOCK = file("agent.sock")
 
-    inside(`ip addr del ${nas}/32 dev lo`)
+    inside("kill $(cat /run/listener.pid)")
     refused() // the target does not answer
   },
   600_000,

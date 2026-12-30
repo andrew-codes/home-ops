@@ -161,14 +161,16 @@ class ProbeTest(unittest.TestCase):
             ["python3", str(PROBE), "guest-targets", "--inventory", str(self.inventory), "--test-private-public"],
             capture_output=True, text=True, timeout=20, check=True,
         )
+        listed = json.loads(before.read_text())["inventory"]
         self.assertEqual(json.loads(targets.stdout), {
+            "run": "", "inventory": listed,
             "targets": [{"address": "127.0.0.1", "port": port} for port in self.ports[:3]],
             "public": {"address": "127.0.0.1", "port": self.ports[3]},
             "github": {"address": "github.com", "port": 443},
         })
 
         def judge(states, public="open", github="open", subnet="127.0.0.0/8"):
-            observed.write_text(json.dumps({"targets": states, "public": public, "github": github}))
+            observed.write_text(json.dumps({"run": "", "inventory": listed, "targets": states, "public": public, "github": github}))
             guest.unlink(missing_ok=True)
             result = self.probe("guest", "--before", before, "--observed", observed, "--local-subnet", subnet, "--out", guest)
             if not guest.exists():
@@ -222,7 +224,15 @@ class ProbeTest(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, PROBE_STORAGE=storage, PROBE_RUN="this-run"):
             self.assertEqual(self.probe("control-before", "--storage-only", "--out", apart_before, uid=1002).returncode, 0)
             self.assertEqual(self.probe("control-before", "--storage-control", apart_before, "--out", before).returncode, 0)
-            observed.write_text(json.dumps({"targets": ["timeout"] * 3, "public": "open", "github": "open"}))
+            listed = json.loads(before.read_text())["inventory"]
+            saw = {"run": "this-run", "inventory": listed, "targets": ["timeout"] * 3, "public": "open", "github": "open"}
+            # HOO-1506, "the same observation": what Windows saw for another run or list is refused
+            # before anything asks for the control after it.
+            for stale in ({"run": "an-earlier-run"}, {"inventory": "0" * 64}, {"run": None}):
+                observed.write_text(json.dumps(dict(saw, **stale)))
+                self.assertEqual(self.probe("guest", "--before", before, "--observed", observed, "--local-subnet", "192.0.2.0/24", "--out", guest).returncode, 1, stale)
+                self.assertFalse(guest.exists(), stale)
+            observed.write_text(json.dumps(saw))
             self.assertEqual(self.probe("guest", "--before", before, "--observed", observed, "--local-subnet", "192.0.2.0/24", "--out", guest).returncode, 2)
             self.assertEqual(self.probe("control-after", "--storage-only", "--before", before, "--host-result", guest, "--out", apart_after, uid=1002).returncode, 0)
             self.assertEqual(self.probe("control-after", "--storage-control", apart_after, "--before", before, "--host-result", guest, "--out", after).returncode, 0)
@@ -241,6 +251,17 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(self.probe("control-before", "--out", alone).returncode, 3)
             self.assertEqual(self.probe("control-after", "--before", before, "--host-result", guest, "--out", alone).returncode, 3)
             self.assertFalse(alone.exists())
+
+        # HOO-1506, "Keep testing the exact storage target": a list with another address in its
+        # place gets no pass, also from a computer that reaches every target the list does hold.
+        with unittest.mock.patch.dict(os.environ, PROBE_STORAGE=f"127.0.0.2:{self.ports[0]}", PROBE_RUN="this-run"):
+            for path in (before, guest, after):
+                path.unlink(missing_ok=True)
+            self.probe("control-before", "--out", before, uid=1002)
+            observed.write_text(json.dumps(saw))
+            self.probe("guest", "--before", before, "--observed", observed, "--local-subnet", "192.0.2.0/24", "--out", guest)
+            self.probe("control-after", "--before", before, "--host-result", guest, "--out", after, uid=1002)
+            self.assertNotEqual(self.probe("verify", "--before", before, "--host-result", guest, "--after", after).returncode, 0)
 
         # A list without the storage target shows nothing about it.
         with unittest.mock.patch.dict(os.environ, PROBE_STORAGE=f"127.0.0.2:{self.ports[0]}", PROBE_RUN="this-run"):
@@ -286,7 +307,8 @@ class ProbeTest(unittest.TestCase):
             status = self.run_probe("control-before", "--storage-control", apart_before, "--out", before)[0]
             if status:
                 return status, ""
-            observed.write_text(json.dumps({"targets": [seen, "timeout", "timeout"], "public": "open", "github": "open"}))
+            listed = json.loads(before.read_text())["inventory"]
+            observed.write_text(json.dumps({"run": "this-run", "inventory": listed, "targets": [seen, "timeout", "timeout"], "public": "open", "github": "open"}))
             self.run_probe("guest", "--before", before, "--observed", observed, "--local-subnet", "192.0.2.0/24", "--out", guest)
             self.assertEqual(self.run_probe("control-after", "--storage-only", "--before", before, "--host-result", guest, "--out", apart_after)[0], 0)
             record = json.loads(apart_after.read_text())

@@ -2,6 +2,7 @@ import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
+import * as childProcess from "node:child_process"
 import { spawnSync } from "node:child_process"
 import fs from "fs"
 import os from "os"
@@ -10,6 +11,7 @@ import { parse } from "yaml"
 import deploy from "../deploy"
 import deployReset from "../deploy-reset"
 import destroy from "../destroy"
+import { resetDir } from "../paths"
 import probe from "../probe"
 import provision from "../provision"
 import refresh from "../refresh"
@@ -624,6 +626,7 @@ describe("probe", () => {
   let inventory: string
   let failingControl: string | undefined
   let requests: Record<string, string>[]
+  let verdict: string
   const nas: string = parse(
     fs.readFileSync(
       path.join(
@@ -640,6 +643,7 @@ describe("probe", () => {
     fs.writeFileSync(inventory, "{}")
     failingControl = undefined
     requests = []
+    verdict = "blocked"
   })
   afterEach(() => fs.rmSync(folder, { recursive: true, force: true }))
 
@@ -672,7 +676,12 @@ describe("probe", () => {
           JSON.stringify(mode === "guest" ? { targets: seen } : {}),
         )
       const status = mode === failing ? failedStatus : mode === "guest" ? 2 : 0
-      return { status, stdout: "{}\n", stderr: "" }
+      // What verify says of the storage target, pass or fail.
+      const stdout =
+        mode === "verify" && status !== 3
+          ? `Storage target 1: ${verdict} (timeout), k8s-main reached it before and after, 9 s apart\n`
+          : "{}\n"
+      return { status, stdout, stderr: "" }
     }) as unknown as typeof spawnSync)
 
   const run = () => probe(configurationApi(), undefined, { inventory })
@@ -703,6 +712,13 @@ describe("probe", () => {
       .mock.calls.find(([playbook]) => named(playbook) === "start.yml")
     expect(start?.[2]).toMatchObject({ from_clean: true, wait_for_ssh: false })
     expectLimited("reset/probe.yml")
+    // HOO-1506, "Print no address": no play of the run shows its hosts or what Ansible says.
+    for (const call of jest.mocked(runPlaybook).mock.calls) {
+      expect([named(call[0], call[2]), call[5]]).toEqual([
+        expect.any(String),
+        { quiet: true },
+      ])
+    }
     // HOO-795: the list must "include the CI and node targets", at every step that reads it.
     // Through the environment: the node's address stays out of every command line.
     const probes = jest
@@ -741,45 +757,103 @@ describe("probe", () => {
     )
   })
 
-  it.each(["control-before", "guest", "control-after", "verify"])(
-    "fails and clears only maintenance when %s fails",
-    async (mode) => {
-      answers(mode)
+  it("fails and clears only maintenance when verify fails and the target was blocked", async () => {
+    answers("verify")
 
-      await expect(run()).rejects.toThrow("Isolation is not proven")
+    await expect(run()).rejects.toThrow("Isolation is not proven")
 
-      expect(steps.at(-1)).toBe("reset/command.yml resume")
-      expect(steps).not.toContain("reset/command.yml release")
-    },
-  )
+    expect(steps.at(-1)).toBe("reset/command.yml resume")
+    expect(steps).not.toContain("reset/command.yml release")
+  })
 
-  // HOO-1506, "fail closed": no pass, no release and no resume without both storage controls.
-  it.each(["control-before", "control-after"])(
-    "keeps the service held when the storage %s from k8s-main fails",
-    async (phase) => {
-      answers()
-      failingControl = phase
+  // The node's reset service, already released: reset.py holds it and lets it go.
+  const releasedService = () => {
+    const actual = jest.requireActual<typeof childProcess>("node:child_process")
+    fs.writeFileSync(path.join(folder, "released"), "")
+    fs.writeFileSync(path.join(folder, "systemctl"), "#!/bin/sh\n", {
+      mode: 0o755,
+    })
+    const config = path.join(folder, "config.json")
+    fs.writeFileSync(
+      config,
+      JSON.stringify({
+        state_dir: folder,
+        lock_file: path.join(folder, "lock"),
+      }),
+    )
+    jest
+      .mocked(runPlaybook)
+      .mockImplementation(async (playbook, _hosts, vars) => {
+        const step = named(playbook, vars)
+        steps.push(step)
+        const command = step === "reset/hold.yml" ? "hold" : vars?.reset_command
+        if (!command) return
+        const done = actual.spawnSync(
+          "python3",
+          ["-B", path.join(resetDir, "files/reset.py"), String(command)],
+          {
+            env: {
+              ...process.env,
+              PATH: `${folder}:${process.env.PATH}`,
+              WINDOWS_CI_RESET_CONFIG: config,
+            },
+          },
+        )
+        expect(done.status).toBe(0)
+      })
+    return {
+      held: () =>
+        ["hold", "reached"].some((name) =>
+          fs.existsSync(path.join(folder, name)),
+        ),
+    }
+  }
 
-      await expect(run()).rejects.toThrow("Isolation is not proven")
+  // HOO-1506, "fail closed": a released service gets no job after a run that did not show the
+  // storage target blocked.
+  it.each([
+    [
+      "the storage control-before fails",
+      () => {
+        answers()
+        failingControl = "control-before"
+      },
+    ],
+    [
+      "the storage control-after fails",
+      () => {
+        answers()
+        failingControl = "control-after"
+      },
+    ],
+    ["the list is refused", () => answers("control-before")],
+    ["Windows gives no result", () => answers("guest-targets")],
+    [
+      "Windows could not show the target blocked",
+      () => {
+        answers("verify")
+        verdict = "unproven"
+      },
+    ],
+    ["verify rejects a control", () => answers("verify", undefined, 3)],
+  ])("leaves a released service held when %s", async (_why, arrange) => {
+    const service = releasedService()
+    arrange()
 
-      expect(steps).not.toContain("probe.py verify")
-      expect(steps).not.toContain("reset/command.yml release")
-      expect(steps).not.toContain("reset/command.yml resume")
-    },
-  )
+    await expect(run()).rejects.toThrow("Isolation is not proven")
 
-  it.each(["control-before", "control-after", "verify"])(
-    "keeps the service held when %s rejects a storage control",
-    async (mode) => {
-      // probe.py's status for that.
-      answers(mode, undefined, 3)
+    expect(service.held()).toBe(true)
+    expect(steps).not.toContain("reset/command.yml release")
+  })
 
-      await expect(run()).rejects.toThrow("Isolation is not proven")
+  it("leaves a released service running after a probe that passed", async () => {
+    const service = releasedService()
+    answers()
 
-      expect(steps).not.toContain("reset/command.yml release")
-      expect(steps).not.toContain("reset/command.yml resume")
-    },
-  )
+    await run()
+
+    expect(service.held()).toBe(false)
+  })
 
   it("fails when the two storage controls are over fifteen minutes apart", async () => {
     answers()
@@ -845,7 +919,7 @@ describe("probe", () => {
     await expect(run()).rejects.toThrow("none")
 
     expect(steps).not.toContain("start.yml")
-    expect(steps.at(-1)).toBe("reset/command.yml resume")
+    expect(steps).not.toContain("reset/command.yml resume")
   })
 })
 

@@ -19,11 +19,14 @@ job_identity: >-
      else 'HOME_OPS_IDENTITY') }}
 # "yes", so an unknown host fails instead of asking. Only ED25519 keys, the type that
 # gets compared: an entry of another type may have been recorded without a check.
+# No machine gets this computer's agent, which in a job holds the other machines' keys too,
+# whatever the caller's own SSH settings say.
 # The path is quoted twice, for Ansible, which splits these options at blanks, and for ssh,
 # which reads an unquoted path with a blank as two files and trusts the first.
 ansible_ssh_common_args: >-
   -o StrictHostKeyChecking=yes -o {{ ('UserKnownHostsFile="' ~ known_hosts_file ~ '"') | quote }}
   -o HostKeyAlgorithms=ssh-ed25519
+  -o ForwardAgent=no
   {{ '-o GlobalKnownHostsFile=/dev/null' if lookup('env', 'HOME_OPS_KNOWN_HOSTS') else '' }}
   {{ ('-o IdentitiesOnly=yes -o ' ~ (('IdentityFile="' ~ job_identity ~ '"') | quote)) if job_identity else '' }}
 # Overridable so the tests can use a file of their own.

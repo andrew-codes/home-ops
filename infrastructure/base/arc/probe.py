@@ -102,8 +102,8 @@ RUN = "PROBE_RUN"
 
 
 class StorageUnproven(ValueError):
-    """The storage target's control is missing, invalid or out of time. The caller keeps what it
-    holds back, so this has an exit status of its own."""
+    """The storage target's control is missing, invalid or out of time. It has an exit status of
+    its own, apart from a target that was reached."""
 
 
 def require_targets(targets, required, missing="A required target is missing"):
@@ -216,9 +216,14 @@ def main():
         require_targets(targets, os.environ.get(REQUIRED, "").split())
         stored = require_targets(targets, os.environ.get(STORAGE, "").split(), "The storage target is missing")
         storage = [(address, number) in stored for _, address, number, _ in targets]
+        run = os.environ.get(RUN, "")
+        if stored and args.mode != "pod" and not run:
+            raise ValueError("A storage target needs the caller's run")
         if args.mode == "guest-targets":
             # What the guest is to connect to. It holds addresses, so keep it private.
+            # The guest sends the run and the list's digest back with what it saw.
             print(json.dumps({
+                "run": run, "inventory": fingerprint,
                 "targets": [{"address": address, "port": number} for _, address, number, _ in targets],
                 "public": {"address": public[0], "port": public[1]},
                 "github": {"address": "github.com", "port": 443},
@@ -235,10 +240,6 @@ def main():
                 print(f"Target {index}: {'refused from a runner pod' if result == 'refused' else 'unproven'}")
             print("GitHub: reachable" if public_ok else "GitHub: unproven")
             return 0 if public_ok and all(result == "refused" for result in results) else 1
-
-        run = os.environ.get(RUN, "")
-        if stored and args.mode != "guest-targets" and not run:
-            raise ValueError("A storage target needs the caller's run")
 
         def control(phase, host_digest=None):
             """This computer's part of a control: the record's targets, and whether every target
@@ -284,7 +285,10 @@ def main():
         if args.mode == "guest":
             if not args.out or not args.observed or any(value != "open" for value in before["targets"]):
                 raise ValueError("Every target needs a reachable control before the guest check")
-            states, public_result, github_ok = guest_record(load_json(args.observed), targets, args.local_subnet)
+            observed = load_json(args.observed)
+            if not isinstance(observed, dict) or (observed.get("run"), observed.get("inventory")) != (run, fingerprint):
+                raise ValueError("The guest observations belong to another run or list")
+            states, public_result, github_ok = guest_record(observed, targets, args.local_subnet)
             save(args.out, {"phase": "host", "guest": True, "session": before["session"], "inventory": fingerprint, "targets": states, "public": public_result, "github": github_ok})
             print("Guest observations captured; a control-after check is required")
             blocked = all(state in {"refused", "timeout"} for state in states)

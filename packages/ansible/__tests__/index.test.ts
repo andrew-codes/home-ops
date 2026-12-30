@@ -178,6 +178,46 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
     }
   }, 30_000)
 
+  // HOO-1506, "Print no address": the Windows CI probe runs its playbooks quietly.
+  test.each([0, 3])(
+    "prints neither its hosts nor what a quiet play says, when the play ends with %i",
+    async (ending) => {
+      const directory = mkdtempSync(join(tmpdir(), "run-playbook-"))
+      writeFileSync(
+        join(directory, "ansible-playbook"),
+        `#!/bin/sh\necho "ok: [192.0.2.1]"\necho "connect to host 192.0.2.1 port 22" >&2\nexit ${ending}\n`,
+        { mode: 0o755 },
+      )
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          `require("esbuild-register/dist/node").register()
+          require("./src/index.ts")
+            .runPlaybook("play.yml", ["192.0.2.1"], {}, undefined, {}, { quiet: true })
+            .then(() => process.exit(0), () => process.exit(1))`,
+        ],
+        {
+          cwd: join(__dirname, ".."),
+          env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+        },
+      )
+      try {
+        const [output, errors, [code]] = await Promise.all([
+          text(child.stdout),
+          text(child.stderr),
+          once(child, "exit"),
+        ])
+        expect(code).toBe(ending ? 1 : 0)
+        expect(output).toContain("play.yml")
+        expect(output + errors).not.toContain("192.0.2.1")
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    },
+    30_000,
+  )
+
   // The rule this holds: however a run ends, SIGKILL included, no file holds the
   // secrets, before or after the end, and no command line carries them.
   test.each([

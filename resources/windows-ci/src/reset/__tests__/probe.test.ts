@@ -42,6 +42,8 @@ const portOf = (socket: net.Server | net.Socket) =>
       {
         observed_file: observed,
         probe_request: JSON.stringify({
+          run: "this-run",
+          inventory: "this-list",
           targets: [target(portOf(open)), target(portOf(held))],
           public: target(portOf(open)),
           github: target(portOf(open)),
@@ -50,7 +52,10 @@ const portOf = (socket: net.Server | net.Socket) =>
     )
 
     expect(result.output).toContain("failed=0")
+    // HOO-1506, "the same observation": the run and list go back with what was seen.
     expect(JSON.parse(fs.readFileSync(observed, "utf8"))).toEqual({
+      run: "this-run",
+      inventory: "this-list",
       targets: ["open", "refused"],
       public: "open",
       github: "open",

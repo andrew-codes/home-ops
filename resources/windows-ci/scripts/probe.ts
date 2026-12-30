@@ -19,6 +19,9 @@ import { guestConnection } from "./snapshot"
 import { storageControl, storageTarget, type Control } from "./storage-control"
 import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
 
+// Ansible and ssh name the machine they reach, and no output of this run may.
+const quiet = { quiet: true }
+
 // probe.py's CONTROL_WINDOW_SECONDS.
 const controlWindowMs = 900_000
 
@@ -28,8 +31,8 @@ const controlWindowMs = 900_000
  * and from k8s-main for the storage target.
  * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
  * A passing probe releases the service, which rolls the VM back before a job.
- * A probe that proves nothing leaves any existing isolation hold in place, and one whose
- * storage controls prove nothing does not resume the service either.
+ * A probe that proves nothing leaves any existing isolation hold in place, and one that
+ * did not show the storage target blocked does not resume the service either.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -59,8 +62,8 @@ const run = async (
   // Every step reads this copy, so that a list saved during the run changes none of them.
   const targets = file("targets.json")
   const runId = randomUUID()
-  // Until the storage controls are in, or once one of them is found wanting.
-  let storageUnproven = false
+  // Set by verify's verdict alone, so that a run that stops anywhere before it leaves the hold.
+  let storageBlocked = false
   const probe = (mode: string, args: string[], expected = [0]) => {
     const done = spawnSync(
       "python3",
@@ -81,8 +84,9 @@ const run = async (
         if (line) note(line)
       }
     }
-    // probe.py's status for a storage control that is missing, invalid or out of time.
-    if (done.status === 3) storageUnproven = true
+    if (mode === "verify") {
+      storageBlocked = /^Storage target \d+: blocked /m.test(done.stdout)
+    }
     if (!expected.includes(done.status as number)) {
       throw new Error(
         `The probe's ${mode} step failed. Isolation is not proven.`,
@@ -91,29 +95,31 @@ const run = async (
     return { status: done.status, stdout: done.stdout }
   }
   const onNode = (playbook: string, vars: Record<string, unknown> = {}) =>
-    runPlaybook(playbook, [nodeHost], {
-      pve_node: nodeName,
-      vm_id: vmId,
-      snapshot_prefix: snapshotPrefix,
-      ...vars,
-    })
+    runPlaybook(
+      playbook,
+      [nodeHost],
+      {
+        pve_node: nodeName,
+        vm_id: vmId,
+        snapshot_prefix: snapshotPrefix,
+        ...vars,
+      },
+      undefined,
+      undefined,
+      quiet,
+    )
 
   const fromControlHost = (
     control: Pick<Control, "phase" | "before" | "host" | "out">,
-  ) => {
-    try {
-      storageControl(controlHost, {
-        ...control,
-        run: runId,
-        inventory: targets,
-      })
-    } catch (error) {
-      storageUnproven = true
-      throw error
-    }
-  }
+  ) =>
+    storageControl(controlHost, {
+      ...control,
+      run: runId,
+      inventory: targets,
+    })
 
   let reachedATarget = false
+  let leftHeld = false
   try {
     fs.copyFileSync(inventory, targets)
     await whileResetIsHeld(
@@ -149,6 +155,7 @@ const run = async (
             },
             undefined,
             { probe_request: probe("guest-targets", []).stdout.trim() },
+            quiet,
           ),
         )
         // Exit 2: passed so far, pending the control after. Exit 1 with a record: failed,
@@ -174,7 +181,7 @@ const run = async (
           fs.readFileSync(file("guest.json"), "utf8"),
         )
         reachedATarget = seen.targets.includes("open")
-        if (reachedATarget) await keepReset(nodeHost)
+        if (reachedATarget) await keepReset(nodeHost, quiet)
         const records = [
           "--before",
           file("before.json"),
@@ -188,7 +195,6 @@ const run = async (
           out: file("storage-after.json"),
         })
         if (performance.now() - started > controlWindowMs) {
-          storageUnproven = true
           throw new Error(
             "The storage controls took more than 15 minutes. Isolation is not proven.",
           )
@@ -211,17 +217,21 @@ const run = async (
         ])
         if (guest.status !== 2) throw new Error(failed)
       },
-      () => reachedATarget || storageUnproven,
+      () => {
+        leftHeld = reachedATarget || !storageBlocked
+        return leftHeld
+      },
+      quiet,
     )
     // Only a probe that passed gets here. It ends the hold an earlier one left.
-    await releaseReset(nodeHost)
+    await releaseReset(nodeHost, quiet)
   } finally {
     if (reachedATarget) {
       note("Windows reached a target it should not")
       note("The reset service stays held and gives no job")
       logger.info("Close that hole, then run the probe again.")
-    } else if (storageUnproven) {
-      note("The storage control proved nothing")
+    } else if (leftHeld) {
+      note("The storage target is not proven blocked")
       note("The reset service stays held")
       logger.info(
         "Fix the cause, then run the probe again, or `reset.py resume` on the node.",
