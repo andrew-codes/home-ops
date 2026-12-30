@@ -104,8 +104,8 @@
 
     # Beyond the ticket, but auto-login does not work without it: Windows 11
     # ships with passwordless sign-in for Microsoft accounts turned on, and
-    # while it is on, Winlogon ignores DefaultPassword and stops at the sign-in
-    # screen anyway. Setting this to 0 restores the password path that
+    # while it is on, Winlogon ignores the automatic sign-in password and stops at
+    # the sign-in screen anyway. Setting this to 0 restores the password path that
     # AutoAdminLogon depends on.
     - name: Allow password-based sign-in so auto-login is honoured
       win_regedit:

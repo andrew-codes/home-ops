@@ -1068,7 +1068,8 @@ the moment the deploy finishes:
 
 - **Auto sign-in additionally clears `DevicePasswordLessBuildVersion`.** Windows
   11 ships with passwordless sign-in for Microsoft accounts on, and while it is
-  on, Winlogon ignores `DefaultPassword` and stops at the sign-in screen anyway.
+  on, Winlogon ignores the automatic sign-in password and stops at the sign-in
+  screen anyway.
   Auto-login does not work without this.
 - **Disabling hibernation is what makes Wake-on-LAN work from a full
   shutdown.** Fast Startup is built on hibernation, and it leaves the NIC in a

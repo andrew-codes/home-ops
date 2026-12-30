@@ -22,14 +22,19 @@ const flatten = (tasks: Task[]): Task[] =>
       : [task],
   )
 
-// The deploy's own tasks that hand the password to a module. `become` needs Windows, so
-// it is taken off; every argument and loop stays as deploy.yml has it.
+// The deploy's own tasks that hand the password to a module. Elevation needs Windows and
+// names the password itself, so it alone is taken off; every argument, loop and other task
+// variable stays as deploy.yml has it.
 const passwordTasks = (): Task[] => {
   const [play] = parse(
     fs.readFileSync(path.join(__dirname, "..", "deploy.yml"), "utf8"),
   ) as { tasks: Task[] }[]
   return flatten(play.tasks)
-    .map(({ become, become_method, vars, ...task }) => task)
+    .map(({ become, become_method, vars, ...task }) => {
+      const { ansible_become_user, ansible_become_password, ...others } =
+        (vars ?? {}) as Record<string, unknown>
+      return { ...task, vars: others }
+    })
     .filter((task) => /windows_password/.test(JSON.stringify(task)))
 }
 
@@ -39,7 +44,7 @@ import json, os
 from ansible.module_utils.basic import AnsibleModule
 
 module = AnsibleModule(argument_spec=dict(
-    path=dict(), name=dict(), data=dict(type="raw"), type=dict(), state=dict(),
+    path=dict(), name=dict(), data=dict(type="raw"), type=dict(), state=dict(default="present"),
     username=dict(), password=dict(no_log=False)))
 with open(os.environ["CALLS"], "a") as f:
     f.write(json.dumps(dict(module="${name}", args={k: v for k, v in module.params.items() if v is not None})) + "\\n")
@@ -116,6 +121,7 @@ needsAnsible(describe)("deploy.yml automatic sign-in", () => {
       {
         module: "win_auto_logon",
         args: expect.objectContaining({
+          state: "present",
           username: "gamer",
           password: PASSWORD,
         }),
