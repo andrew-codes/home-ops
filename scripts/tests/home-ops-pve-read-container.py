@@ -1275,7 +1275,8 @@ class BoardReport(unittest.TestCase):
                 ("dmidecode -s baseboard-product-name", "board model", "ROG STRIX B550-F GAMING (WI-FI)", "PRIME B350-PLUS",
                  "B450-A PRO MAX (MS-7B86)", "X470 AORUS ULTRA GAMING-CF", "X670E Steel Legend", "PRIME Z490-A", "A520M DS3H"),
                 ("dmidecode -s baseboard-version", "board revision", "1.0", "V1.1", "A00"),
-                ("processor", "processor", "AMD Ryzen 7 5700G with Radeon Graphics", "Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz")):
+                ("processor", "processor", "AMD Ryzen 7 5700G with Radeon Graphics", "Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz",
+                 "AMD EPYC 7251 8-Core Processor")):
             for name in names:
                 with self.subTest(name):
                     status, output = self.with_text(real, field, name)

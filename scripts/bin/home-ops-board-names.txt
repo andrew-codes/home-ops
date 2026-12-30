@@ -3,6 +3,8 @@
 # dmidecode prints: each text here is in the firmware of 3 or more computers, so it is no serial number of one. They are of
 # desktop and mini computers that can be this node: the firmware is of 2019 or later, the processor has 16 threads, and the
 # board is one that has such a processor in the collection.
+# The AMD EPYC processors are not from there. They are AMD's own list of the EPYC 7001 series, which this node's PCI devices
+# are of and which few of those computers have.
 # A name is here only as what it names. A model is not a maker, a chipset or a series alone, a slot's text names a connector,
 # and models, revisions and slots are only from reports that name a maker, and a model of it, that are here too.
 
@@ -219,6 +221,11 @@ Intel(R) Xeon(R) CPU E5-2670 @ 2.60GHz | Intel(R) Xeon(R) CPU E5-2680 @ 2.70GHz
 Intel(R) Xeon(R) CPU E5-2689 0 @ 2.60GHz | Intel(R) Xeon(R) CPU E5-2690 0 @ 2.90GHz
 Intel(R) Xeon(R) CPU E5-2690 @ 2.90GHz | Intel(R) Xeon(R) E-2286M CPU @ 2.40GHz | Intel(R) Xeon(R) E-2288G CPU @ 3.70GHz
 Intel(R) Xeon(R) W-1270 CPU @ 3.40GHz | Intel(R) Xeon(R) W-2145 CPU @ 3.70GHz | Intel(R) Xeon(R) W-2245 CPU @ 3.90GHz
+AMD EPYC 7251 8-Core Processor | AMD EPYC 7261 8-Core Processor | AMD EPYC 7281 16-Core Processor
+AMD EPYC 7301 16-Core Processor | AMD EPYC 7351 16-Core Processor | AMD EPYC 7351P 16-Core Processor
+AMD EPYC 7371 16-Core Processor | AMD EPYC 7401 24-Core Processor | AMD EPYC 7401P 24-Core Processor
+AMD EPYC 7451 24-Core Processor | AMD EPYC 7501 32-Core Processor | AMD EPYC 7551 32-Core Processor
+AMD EPYC 7551P 32-Core Processor | AMD EPYC 7601 32-Core Processor
 
 slot:
 1ST_MEZZ_CARD | 2ST_MEZZ_CARD | AOC-UR-i4XT SLOT1 PCI-E 3.0 X8 | CPU MICRO-LP PCIE 3.0 X8 | CPU1 SLOT1 PCI-E 3.0 X16
