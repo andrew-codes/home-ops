@@ -632,6 +632,13 @@ describe("truenas-health.py", () => {
         () => `${key()}: ${single(password(inQuotes))}`,
         // JSON carried inside a JSON string.
         () => JSON.stringify(JSON.stringify({ [key()]: password(inQuotes) })),
+        // Passwords that read like a port and a path, like two words, or like
+        // the start of another setting.
+        () =>
+          `smb://tmuser:${below(9000)}${pick(["/", "?", "#"])}${password("abc019/")}@nas.example/tm`,
+        () => `smb://tmuser:${password("abc 019")}@nas.example/tm`,
+        () =>
+          `smb://tmuser:${password("abc019")}${pick([",", ";", "&"])}${key()}=${password("abc019")}@nas.example/tm`,
         // An address and a quoted setting in neighbouring fields.
         () =>
           JSON.stringify({
@@ -680,6 +687,28 @@ describe("truenas-health.py", () => {
       )
       expect(errorOf("Clean")).toBe(
         'refused: {"url":"https://nas.example:8443","user":"admin@nas.example","reason":"denied"}',
+      )
+    })
+
+    // Intent (the captain's choice): where the job cannot tell a password from
+    // the rest of an address, it hides the text and keeps the failure reason.
+    it("hides ambiguous address text and keeps the reason", () => {
+      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
+      const errorOf = (name: string) =>
+        find(samples, "truenas_task_error", task("cloudsync", name))[0].labels
+          .error
+      const hidden =
+        "mount failed: smb://tmuser:<redacted>@nas.example/tm-mbp-14 permission denied"
+      expect(errorOf("Digits")).toBe(hidden)
+      expect(errorOf("Spaced")).toBe(hidden)
+      expect(errorOf("Joined")).toBe(
+        "mount failed: smb://tmuser:<redacted> permission denied",
+      )
+      expect(errorOf("Listed")).toBe(
+        "mount failed: smb://tmuser:<redacted>@nas.example,password=<redacted> permission denied",
+      )
+      expect(errorOf("Plain")).toBe(
+        "Post https://nas.example:8443/api/v2.0: dial tcp 192.0.2.7:8443: refused for admin@nas.example",
       )
     })
 

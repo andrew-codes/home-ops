@@ -372,13 +372,22 @@ ERROR_MAX_LENGTH = 300
 # strings (API keys, tokens, hashes).
 # Paths are left alone: "/" is not part of the opaque string pattern.
 SECRET_NAME = r"[\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*"
-# The password runs to the last "@" before a space or the next credential field,
-# because error messages do not reliably percent-encode "@" or "/" in it, and
-# compact JSON puts no space between fields. Digits alone before "/", "?" or "#"
-# are read as a port, so that an address without a password stays readable.
-NEXT_FIELD = r"""[,;&]\\*["']?""" + SECRET_NAME + r"""\\*["']?[:=]"""
+# Error messages do not reliably percent-encode a password in an address, and
+# compact JSON puts no space between fields. Where the job cannot tell a password
+# from the rest of an address, it hides the text.
+# The closing quote of one field and the key of the next, never part of an address.
+NEXT_KEY = r"""\\*["'],\\*["'][\w.-]+\\*["']:"""
+NEXT_CREDENTIAL = r"""[,;&]""" + SECRET_NAME + r"""[:=]"""
 SECRET_IN_ADDRESS = re.compile(
-    r"""(?i)(://[^\s/:]*:)(?!\d+(?:[/?#"'\s,)\]}]|$))(?:(?!""" + NEXT_FIELD + r""")\S)*@"""
+    # The user, but not the start of an IPv6 host or a quoted field's end.
+    r"""(?i)(://(?!\[[0-9a-f]*:)(?:(?!["'][,}\]])[^\s/:])*:)"""
+    # The password, up to the last "@" before a space or another field.
+    r"(?:(?:(?!" + NEXT_KEY + "|" + NEXT_CREDENTIAL + r")\S)*@"
+    # A credential name comes before the "@": either may be the password.
+    r"|(?P<unclear>(?=(?:(?!" + NEXT_KEY + r")\S)*@)(?:(?!" + NEXT_KEY + r")\S)+)"
+    # A password with spaces. Digits followed by the end of the address are a port.
+    # The length limit keeps a long line of addresses from being rescanned whole.
+    r"""|(?!\d*(?:[\s/?#,)\]}]|["'](?:[\s,;&)\]}]|$)|$))(?:(?!""" + NEXT_KEY + r""")[^\n@]){0,256}@)"""
 )
 # A quoted value ends at its own closing quote, or at the end of a message that
 # was cut off. The first form is JSON carried inside a JSON string.
@@ -426,7 +435,10 @@ def error_summary(text: object) -> str:
 
 
 def redact(message: str) -> str:
-    message = SECRET_IN_ADDRESS.sub(lambda m: m.group(1) + "<redacted>@", message)
+    message = SECRET_IN_ADDRESS.sub(
+        lambda m: m.group(1) + ("<redacted>" if m["unclear"] else "<redacted>@"),
+        message,
+    )
     message = SECRET_ASSIGNMENT.sub(lambda m: m.group(1) + "=<redacted>", message)
     message = SECRET_HEADER.sub(lambda m: m.group(1) + " <redacted>", message)
     return SECRET_OPAQUE.sub("<redacted>", message)
