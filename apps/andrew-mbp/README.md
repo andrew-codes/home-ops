@@ -127,7 +127,7 @@ The result:
 
 - never on a command line, so never in `ps`
 - never written to disk, and never committed
-- never echoed or logged; the startup check only asks whether it is set, and `xtrace` is turned off wherever its value is used, so `bash -x setup.sh` cannot leak it either
+- never echoed or logged, including under `bash -x setup.sh`
 - stored by `tmutil` itself in the **system keychain**, which is what lets `backupd` remount the share unattended
 
 ### Keeping the destination available

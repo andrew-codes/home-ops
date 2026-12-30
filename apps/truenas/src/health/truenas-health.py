@@ -371,10 +371,15 @@ ERROR_MAX_LENGTH = 300
 # key=value style assignments, bearer or basic auth headers, and long opaque
 # strings (API keys, tokens, hashes).
 # Paths are left alone: "/" is not part of the opaque string pattern.
-# The password runs to the last "@" before a space, because error messages do
-# not reliably percent-encode "@" or "/" in it. Digits alone before "/", "?" or
-# "#" are read as a port, so that an address without a password stays readable.
-SECRET_IN_ADDRESS = re.compile(r"""(://[^\s/:]*:)(?!\d+(?:[/?#"'\s,)\]}]|$))\S*@""")
+SECRET_NAME = r"[\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*"
+# The password runs to the last "@" before a space or the next credential field,
+# because error messages do not reliably percent-encode "@" or "/" in it, and
+# compact JSON puts no space between fields. Digits alone before "/", "?" or "#"
+# are read as a port, so that an address without a password stays readable.
+NEXT_FIELD = r"""[,;&]\\*["']?""" + SECRET_NAME + r"""\\*["']?[:=]"""
+SECRET_IN_ADDRESS = re.compile(
+    r"""(?i)(://[^\s/:]*:)(?!\d+(?:[/?#"'\s,)\]}]|$))(?:(?!""" + NEXT_FIELD + r""")\S)*@"""
+)
 # A quoted value ends at its own closing quote, or at the end of a message that
 # was cut off. The first form is JSON carried inside a JSON string.
 SECRET_VALUE = "|".join(
@@ -387,7 +392,7 @@ SECRET_VALUE = "|".join(
 )
 # The quote after the key is the one that closes a quoted key.
 SECRET_ASSIGNMENT = re.compile(
-    r"""(?i)\b([\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*(?:\\?["'])?)"""
+    r"(?is)\b(" + SECRET_NAME + r"""(?:\\?["'])?)"""
     r"\s*[=:]\s*(?:(?:bearer|basic)\s+)?(?:" + SECRET_VALUE + ")"
 )
 SECRET_HEADER = re.compile(r"(?i)\b(bearer|basic)\s+\S+")
@@ -420,16 +425,21 @@ def error_summary(text: object) -> str:
     return cause.group(1) if cause else message
 
 
+def redact(message: str) -> str:
+    message = SECRET_IN_ADDRESS.sub(lambda m: m.group(1) + "<redacted>@", message)
+    message = SECRET_ASSIGNMENT.sub(lambda m: m.group(1) + "=<redacted>", message)
+    message = SECRET_HEADER.sub(lambda m: m.group(1) + " <redacted>", message)
+    return SECRET_OPAQUE.sub("<redacted>", message)
+
+
 def scrub_error(text: object) -> str:
     """A task's failure message, safe to publish as a label.
 
     One line, credentials replaced with <redacted> and cut to ERROR_MAX_LENGTH.
     """
-    message = " ".join(error_summary(text).split())
-    message = SECRET_IN_ADDRESS.sub(lambda m: m.group(1) + "<redacted>@", message)
-    message = SECRET_ASSIGNMENT.sub(lambda m: m.group(1) + "=<redacted>", message)
-    message = SECRET_HEADER.sub(lambda m: m.group(1) + " <redacted>", message)
-    message = SECRET_OPAQUE.sub("<redacted>", message)
+    # Redact first: summarizing cuts lines, and can cut off the quote or key
+    # that marks a value as a secret.
+    message = " ".join(error_summary(redact(str(text))).split())
     if len(message) > ERROR_MAX_LENGTH:
         message = message[: ERROR_MAX_LENGTH - 3] + "..."
     return message

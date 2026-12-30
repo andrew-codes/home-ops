@@ -22,6 +22,14 @@ set -uo pipefail
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "$TESTS_DIR/../src" && pwd)"
+# The extractors below copy setup.sh up to these lines. Without one, the copy
+# would be the whole script, run with its platform check answered by stand-ins.
+for marker in '^echo "==> Step 1: devtools'; do
+  if ! grep -q "$marker" "$SRC_DIR/setup.sh"; then
+    echo "  FAIL  setup.sh has no line matching $marker; nothing was run"
+    exit 1
+  fi
+done
 . "$TESTS_DIR/../../../packages/test-leftovers/leftovers.sh"
 WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 

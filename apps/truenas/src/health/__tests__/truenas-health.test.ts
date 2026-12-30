@@ -632,6 +632,15 @@ describe("truenas-health.py", () => {
         () => `${key()}: ${single(password(inQuotes))}`,
         // JSON carried inside a JSON string.
         () => JSON.stringify(JSON.stringify({ [key()]: password(inQuotes) })),
+        // An address and a quoted setting in neighbouring fields.
+        () =>
+          JSON.stringify({
+            url: `smb://tmuser:${password("abc019@/")}@nas.example/tm`,
+            [key()]: password(inQuotes),
+          }),
+        // rclone's progress report, then a quoted value that runs over lines.
+        () =>
+          `\nElapsed time: 1.2s\nlast error was: ${key()}="${password("abc ")}\nlast error was: ${password("abc ")}"`,
         // A message cut off before the closing quote.
         () => `${key()}="${password("abc XYZ 019")}`,
       ]
@@ -654,24 +663,23 @@ describe("truenas-health.py", () => {
       const scrubbed: string[] = JSON.parse(run.stdout)
 
       expect(messages.filter((_, i) => scrubbed[i].includes("Zq7"))).toEqual([])
-      expect(scrubbed.filter((s) => !s.startsWith("rejected "))).toEqual([])
+      expect(scrubbed.filter((s) => s === "")).toEqual([])
     })
 
     // Intent (the ask): only the password goes, so the cause stays readable.
-    it("keeps an address that carries no password", () => {
-      const run = spawnSync(
-        "python3",
-        [
-          "-B",
-          "-c",
-          "import runpy, sys; print(runpy.run_path(sys.argv[1])['scrub_error'](sys.argv[2]))",
-          script,
-          "Post https://nas.example:8443/api/v2.0: dial tcp 192.0.2.7:8443: refused for admin@nas.example",
-        ],
-        { encoding: "utf8" },
+    it("keeps the cause around the passwords it hides", () => {
+      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
+      const errorOf = (name: string) =>
+        find(samples, "truenas_task_error", task("cloudsync", name))[0].labels
+          .error
+      expect(errorOf("Mixed")).toBe(
+        'mount refused: {"url":"smb://tmuser:<redacted>@nas.example/tm-mbp-14","password"=<redacted>} by the server',
       )
-      expect(run.stdout.trim()).toBe(
-        "Post https://nas.example:8443/api/v2.0: dial tcp 192.0.2.7:8443: refused for admin@nas.example",
+      expect(errorOf("Summarized")).toBe(
+        "login refused password=<redacted> for tmuser",
+      )
+      expect(errorOf("Clean")).toBe(
+        'refused: {"url":"https://nas.example:8443","user":"admin@nas.example","reason":"denied"}',
       )
     })
 
