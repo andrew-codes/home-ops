@@ -1,4 +1,56 @@
 ---
+- name: Read repository key and unrelated settings fingerprints
+  ansible.builtin.shell: |
+    python3 - {{ admin_home | quote }} <<'PY'
+    import hashlib
+    import pathlib
+    import subprocess
+    import sys
+
+    home = pathlib.Path(sys.argv[1])
+    public = home / '.ssh/repository_ed25519.pub'
+    if public.exists():
+        result = subprocess.run(['ssh-keygen', '-lf', str(public)], check=True, capture_output=True, text=True)
+        fingerprint = result.stdout.split()[1]
+    else:
+        fingerprint = 'ABSENT'
+    print('MAC_REPO_KEY=' + fingerprint)
+    for name, relative, marker in (
+        ('SSH_CONFIG', '.ssh/config', 'home-ops local SSH settings'),
+        ('SSH_LOCAL', '.ssh/config.local', 'home-ops repository'),
+        ('GIT_CONFIG', '.gitconfig', 'home-ops repository'),
+    ):
+        path = home / relative
+        lines = path.read_bytes().splitlines(keepends=True) if path.exists() else []
+        begin, end = ('# BEGIN ' + marker).encode(), ('# END ' + marker).encode()
+        outside = bytearray()
+        inside = False
+        seen = False
+        for line in lines:
+            if line.rstrip(b'\r\n') == begin:
+                if inside or seen:
+                    raise ValueError('Duplicate managed block')
+                inside, seen = True, True
+            elif line.rstrip(b'\r\n') == end:
+                if not inside:
+                    raise ValueError('Unmatched managed block')
+                inside = False
+            elif not inside:
+                outside.extend(line)
+        if inside:
+            raise ValueError('Unclosed managed block')
+        print(name + '_UNMANAGED_SHA256=' + hashlib.sha256(outside).hexdigest())
+    PY
+  register: repository_verify_readings
+  changed_when: false
+  no_log: true
+  become: false
+
+- name: Show repository key and unrelated settings fingerprints
+  ansible.builtin.debug:
+    var: repository_verify_readings.stdout_lines
+  become: false
+
 - name: Read the repository private key metadata
   ansible.builtin.stat:
     path: "{{ admin_home }}/.ssh/repository_ed25519"
