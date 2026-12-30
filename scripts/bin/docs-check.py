@@ -40,10 +40,36 @@ import subprocess
 import sys
 import tempfile
 
-# The patterns are shared with the job that checks every published edit (deployments/production/docs-watch).
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "deployments/production/docs-watch"))
-import docs_rules
-from docs_rules import _PUBLIC, PHONE, STREETS, Rules, Unchecked, code_lines, normalize, personal_emails
+SHARED_RULES = "deployments/production/docs-watch/docs_rules.py"
+
+
+def _shared_rules():
+    """The patterns, shared with the job that checks every published edit.
+
+    The pre-push hook runs this file alone, copied from origin/main, and a hook already installed in a clone copies no
+    other. They are then read from origin/main too, never from the branch being pushed, so that a branch cannot weaken
+    the check of its own push.
+    """
+    here = pathlib.Path(__file__).resolve()
+    beside = here.parent.parent.parent / SHARED_RULES
+    if beside.is_file():
+        source = beside.read_text(encoding="utf-8")
+    else:
+        try:
+            source = subprocess.run(["git", "--no-replace-objects", "show", f"refs/remotes/origin/main:{SHARED_RULES}"],
+                                    capture_output=True, check=True, timeout=60).stdout.decode()
+        except (OSError, subprocess.SubprocessError):
+            print(f"NOT CHECKED: origin/main has no {SHARED_RULES} to read", file=sys.stderr)
+            sys.exit(2)
+    module = sys.modules["docs_rules"] = type(sys)("docs_rules")
+    exec(compile(source, SHARED_RULES, "exec"), module.__dict__)
+    return module
+
+
+docs_rules = _shared_rules()
+_PUBLIC, PHONE, STREETS, normalize = docs_rules._PUBLIC, docs_rules.PHONE, docs_rules.STREETS, docs_rules.normalize
+Rules, Unchecked, code_lines = docs_rules.Rules, docs_rules.Unchecked, docs_rules.code_lines
+personal_emails = docs_rules.personal_emails
 
 PRIVATE_SPACE = "HOPRIVATE"
 WORD_LIST = "Docs check word list"

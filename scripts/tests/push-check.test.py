@@ -25,6 +25,8 @@ docs_test = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(docs_test)
 
 SCRIPTS = ("push-check.py", "docs-check.py", "install-push-check.mjs")
+# The patterns docs-check.py reads, which an installed hook does not copy.
+SHARED_RULES = "deployments/production/docs-watch/docs_rules.py"
 # The listed words: a family name, its domain and a machine today's files hold, a street and a place they do not, and
 # a phone number and an email.
 KEPT, MACHINE, STREET, AREA = "Quillfeather", "Gizmoforge", "Thimbleberry", "Marigold Hollow"
@@ -85,6 +87,8 @@ class Repository(unittest.TestCase):
         (self.clone / "scripts/bin").mkdir(parents=True, exist_ok=True)
         for name in SCRIPTS:
             shutil.copy(ROOT / "scripts/bin" / name, self.clone / "scripts/bin" / name)
+        (self.clone / SHARED_RULES).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / SHARED_RULES, self.clone / SHARED_RULES)
         script = self.clone / "scripts/bin/push-check.py"
         # The approved words are this repository's own, so the made-up family and machine stand in for them.
         ours = {"BASELINE": f'"{baseline}"', "APPROVED": repr({KEPT.lower(), DOMAIN, MACHINE.lower()})}
@@ -384,6 +388,7 @@ class Pushes(Repository):
     def test_a_branch_cannot_weaken_the_check_of_its_own_push(self):
         self.branch()
         (self.clone / "scripts/bin/push-check.py").write_text("raise SystemExit(0)\n")
+        (self.clone / SHARED_RULES).write_text("raise SystemExit(0)\n")
         self.write("notes.md", f"near {STREET}\n")
         self.commit("chore: change the check")
         self.assertEqual(self.install().returncode, 0)
