@@ -60,9 +60,13 @@ class Unread(Exception):
     """A read that did not answer."""
 
 
+# The longest text of an address: an IPv6 address that ends in an IPv4 one.
+LONGEST_ADDRESS = len('ffff:' * 6 + '255.255.255.255')
+
+
 def is_network_address(text, start, end):
     """Whether this part of the text is an address, and not only a part of a longer number or of a name."""
-    part, before, after = text[start:end], text[:start], text[end:]
+    part, before, after = text[start:end], text[max(start - 2, 0):start], text[end:end + 2]
     try:
         version = ipaddress.ip_address(part).version
     except ValueError:
@@ -84,7 +88,8 @@ def say(text):
     shown, done = '', 0
     for run in re.finditer('[0-9A-Fa-f:.]+', text):
         for start in range(*run.span()):
-            end = next((end for end in range(run.end(), max(start, done), -1) if is_network_address(text, start, end)), 0)
+            last = min(run.end(), start + LONGEST_ADDRESS)
+            end = next((end for end in range(last, max(start, done), -1) if is_network_address(text, start, end)), 0)
             if end and start >= done:
                 shown += text[done:start] + '[address]'
             done = max(done, end)

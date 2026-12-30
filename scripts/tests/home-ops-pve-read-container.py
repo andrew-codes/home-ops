@@ -904,6 +904,16 @@ class NoAddress(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(self.shown(line), shown)
 
+    def test_the_longest_address_is_replaced_whole(self):
+        self.assertEqual(self.shown("/srv/2001:0db8:0000:0000:0000:ffff:255.255.255.255/cache"), "/srv/[address]/cache")
+
+    def test_a_long_label_takes_a_fixed_number_of_tries_for_each_character(self):
+        label = "wwn-0x" + "5000c500a1b2c3d4" * 32
+        with mock.patch.object(ipaddress, "ip_address", wraps=ipaddress.ip_address) as tried:
+            self.assertEqual(self.shown(label), label)
+        # An address has at most 45 characters.
+        self.assertLessEqual(tried.call_count, 45 * len(label))
+
     def near(self, random_):
         """A name that holds the text of an address, or looks like one, and is none."""
         numbers = [random_.randrange(256) for _ in range(4)]
