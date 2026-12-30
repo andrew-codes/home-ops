@@ -1,9 +1,10 @@
 #!/usr/bin/python3 -I
 """The read jobs of the k8s-main move on the two Proxmox nodes (home-ops-jobs.md).
 
-Every command these jobs send a node goes through `run_on`, which sends only the reads of READS. So a job cannot change
-a node, whatever a play it runs asks for. `move-plan` and `memory-guard` run the project's own plays on this computer,
-with the node's commands answered that way, because Ansible itself writes temporary files on a host it works on."""
+Every command these jobs send a node goes through `run_on`, which sends only the reads of READS, and for `board` those
+of BOARD_READS. So a job cannot change a node, whatever a play it runs asks for. `move-plan` and `memory-guard` run the
+project's own plays on this computer, with the node's commands answered that way, because Ansible itself writes
+temporary files on a host it works on."""
 import ipaddress
 import json
 import os
@@ -46,6 +47,13 @@ READS = {
     'qm': r'config [0-9]+ --current 1',
     'sha256sum': r'/[A-Za-z0-9/_.-]+/snippets/[A-Za-z0-9_.-]+',
     'smartctl': r'-j (-i -H -A /dev/[a-z0-9]+|-l error,256 /dev/nvme[0-9]+n[0-9]+)',
+}
+# What `board` alone may send. A play is handed the whole answer and can print it, and these can hold a serial number.
+BOARD_READS = {
+    'dmidecode': r'-t slot|-s baseboard-(manufacturer|product-name|version)',
+    # The details of the PCI bridges alone (class 0604), also of one on a card. Those of a network card hold its
+    # hardware address.
+    'lspci': r'-D -PP -vmm|-D -vv -d ::0604',
 }
 # The lines of a guest's configuration that name a disk. Nothing else of a configuration is printed: it also holds
 # keys, a password mask and free text.
@@ -92,10 +100,10 @@ def say(text):
     print(shown + text[done:])
 
 
-def read_command(words):
-    """The words as one line for the node's shell, when they are one of READS."""
+def read_command(words, reads=READS):
+    """The words as one line for the node's shell, when they are one of these reads."""
     name, arguments = words[0] if words else '', words[1:]
-    pattern = READS.get(name)
+    pattern = reads.get(name)
     if (pattern is None or not all(ARGUMENT.fullmatch(word) for word in arguments)
             or not re.fullmatch(pattern, ' '.join(arguments))):
         raise Refused('%s is not a read a job may run on a node' % ' '.join(words))
@@ -140,9 +148,9 @@ def own_name(node):
     return os.environ[kept]
 
 
-def run_on(node, words):
+def run_on(node, words, reads=READS):
     """Runs one read on a node."""
-    command = read_command(words)
+    command = read_command(words, reads)
     named = named_node(words)
     if named and named != own_name(node):
         raise Refused('%s asks another node than %s' % (' '.join(words), node))
@@ -229,8 +237,8 @@ def memory_guard():
     return 1 if status else 0
 
 
-def answer(node, words):
-    done = run_on(node, words)
+def answer(node, words, reads=READS):
+    done = run_on(node, words, reads)
     if done.returncode:
         raise Unread('%s: %s ended with status %d' % (node, ' '.join(words), done.returncode))
     return done.stdout.decode()
@@ -456,7 +464,183 @@ def drive():
     return 1 if problems else 0
 
 
-JOBS = {'move-plan': move_plan, 'memory-guard': memory_guard, 'moved': moved, 'drive': drive}
+def board_text(node, keyword):
+    """A text of the board's firmware, None when it gives none. A remark of dmidecode's own starts with #."""
+    lines = [line.strip() for line in answer(node, ['dmidecode', '-s', keyword], BOARD_READS).splitlines()]
+    return ', '.join(line for line in lines if line and not line.startswith('#')) or None
+
+
+WITHHELD = 'withheld, because it is not on the list of public names'
+# What a maker leaves in a text it did not fill in, and dmidecode's own words for none. For a revision, ASUS leaves
+# Rev X.0x or Rev 1.xx, and Gigabyte x.x.
+PLACEHOLDER = re.compile(r"""
+    [^a-z1-9]* | to[ ]be[ ]filled([ ]by[ ]o\.?e\.?m\.?)? | o\.?e\.?m\.? | default[ ]string | not[ ][a-z]+ | none | n/a
+    | unknown | undefined | unspecified | invalid | empty | <?(bad[ ]index|out[ ]of[ ]spec)>?
+    | ((system|base[ ]?board)[ ])?(manufacturer|product[ ]name|version) | (rev\.?[ ]?|v:?)?[0-9x]*\.[0-9]*x+ | x+""",
+    re.VERBOSE | re.IGNORECASE | re.ASCII)
+
+
+def public_names():
+    """The names that `board` may print, by what they name."""
+    _, *lists = Path(__file__).with_name('home-ops-board-names.txt').read_text().split('\n\n')
+    return {what: re.split(r' \| |\n', names.strip()) for what, names in (one.split(':\n') for one in lists)}
+
+
+def named(text, names):
+    """A text of the maker or the firmware when it is one of these names, None when it is a placeholder, and WITHHELD when
+    it is anything else. A maker can put a serial number or a hardware address into any of these texts, and one can look
+    like a name, so only the whole text of a name is let through."""
+    if not text or PLACEHOLDER.fullmatch(text):
+        return None
+    return text if text in names else WITHHELD
+
+
+def pci_devices(text):
+    """Each device of `lspci -D -PP -vmm` by its address, with its way: the addresses of the bridges it is behind, then
+    its own. lspci names the domain only at the start of a way."""
+    devices = {}
+    for entry in filter(str.strip, text.split('\n\n')):
+        device = dict(re.findall(r'(?m)^(\w+):\t(.*)', entry))
+        first, *rest = device['Slot'].split('/')
+        way = [first, *(first.split(':')[0] + ':' + one for one in rest)]
+        devices[way[-1]] = dict(device, way=way)
+    return devices
+
+
+def pci_ports(text):
+    """What `lspci -D -vv -d ::0604` says of each bridge's link, and of the slot when the bridge leads to one. What it does
+    not say is None, so that it does not pass for no link or no card."""
+    ports = {}
+    for entry in filter(str.strip, text.split('\n\n')):
+        kind = re.search(r'Express (?:\(v\d+\) )?(Root|Downstream) Port \(Slot([+-])\)', entry)
+        most, now = (re.search(r'\t%s:.*?Speed ([0-9.]+GT/s|unknown).*?Width x([0-9]+)' % name, entry)
+                     for name in ('LnkCap', 'LnkSta'))
+        card = re.search(r'\tSltSta:.*PresDet([+-])', entry)
+        port = {'port': bool(kind), 'slot': bool(kind) and kind[2] == '+', 'card': card and card[1] == '+',
+                'most': most and most.groups(), 'now': now and now.groups(),
+                # A bridge of the older PCI has no Express among its capabilities, or no capabilities at all.
+                'older': bool(re.search(r'\tCapabilities: \[|\tStatus: Cap-', entry))
+                and 'Express' not in entry and '<access denied>' not in entry}
+        port['read'] = port['older'] or bool(most and now and (card or not port['slot']))
+        ports[entry.split(maxsplit=1)[0]] = port
+    return ports
+
+
+def pci_name(device):
+    """A device by the names that lspci has for its numbers in the public list of PCI IDs."""
+    return '%s %s, %s %s' % (device['way'][-1], device.get('Class'), device.get('Vendor'), device.get('Device'))
+
+
+def slot_state(said, addresses, devices, ports):
+    """What the board's own table says of a slot, beside what the PCI bus has at the addresses the table gives, None for
+    one it leaves out. A maker can leave another board's table in, or an address that is none, so the two can disagree. A
+    slot is called empty only when the table calls it available and no address shows a device, a link or a card. The words
+    tell whether the bus could show it."""
+    there, taken, unseen, clear = {}, [], [], []
+    for address in addresses:
+        port = ports.get(address)
+        if address not in devices:
+            unseen.append(f'its address {address} is not on the PCI bus' if address else
+                          'it leaves out an address to check that by')
+            continue
+        # The address can be the port's own or that of the card behind it. A port is part of the board, not in the slot.
+        is_port = bool(port) and port['port']
+        found = {at: one for at, one in devices.items() if address in one['way'] and not (at == address and is_port)}
+        there.update(found)
+        if found:
+            continue
+        # A card that does not answer is not on the bus, but its port can still show it.
+        if port['card'] and port['slot']:
+            taken.append(f'its port {address} detects a card that is not on the PCI bus')
+        if port['now'] and port['now'][1] != '0':
+            taken.append(f'its port {address} has a link to something that is not on the PCI bus')
+        if not port['read']:
+            unseen.append(f'the link or the card of its port {address} was not read')
+        clear.append(f'the PCI bus has nothing behind its port {address}')
+    if there:
+        taken.insert(0, 'the PCI bus has there: ' + '; '.join(pci_name(one) for one in there.values()))
+    empty = '' if taken or said != 'Available' else 'empty by the table alone. ' if unseen else 'empty. '
+    return f'{empty}The table says {said or "nothing of its use"}, and ' + ', and '.join(taken + unseen or clear)
+
+
+def port_state(port):
+    """A port's link and slot in words. A link of no lanes means that nothing answers behind the port."""
+    if port['older']:
+        return 'no PCIe link'
+    if not port['most'] or not port['now']:
+        return 'link not read'
+    (most_speed, most), (speed, width) = port['most'], port['now']
+    link = f'link x{width} at {speed}' if width != '0' else 'no link'
+    # Firmware can mark the port of a soldered chip as a slot too.
+    slot = {True: ' with a card', False: ' without a card', None: ', its card not read'}[port['card']]
+    return f'{link}, at most x{most} at {most_speed}' + (', marked as a slot' + slot if port['slot'] else '')
+
+
+def board():
+    """pve-node-2's board: its model, the slots of its firmware's table, and its PCIe ports with what is behind each."""
+    node = 'pve-node-2'
+    names = public_names()
+    facts = {what: named(board_text(node, keyword), names[what]) for what, keyword in (
+        ('board maker', 'baseboard-manufacturer'), ('board model', 'baseboard-product-name'),
+        ('board revision', 'baseboard-version'))}
+    # The processor decides how many lanes some slots get.
+    facts['processor'] = named(api(node, f'/nodes/{own_name(node)}/status').get('cpuinfo', {}).get('model'), names['processor'])
+    slots = [entry for entry in answer(node, ['dmidecode', '-t', 'slot'], BOARD_READS).split('\n\n') if 'System Slot Information' in entry]
+    devices = pci_devices(answer(node, ['lspci', '-D', '-PP', '-vmm'], BOARD_READS))
+    ports = pci_ports(answer(node, ['lspci', '-D', '-vv', '-d', '::0604'], BOARD_READS))
+    problems = [f'the {name} was ' + ('withheld' if facts[name] else 'not read')
+                for name in facts if facts[name] in (None, WITHHELD)]
+
+    say(node)
+    for name, value in facts.items():
+        say(f'  {name}: {value or "not given"}')
+    # lspci looks at the bus anew each time. What only one of the two reads shows could be left out of a slot's state.
+    if {*ports} != {at for at, one in devices.items() if one.get('Class') == 'PCI bridge'}:
+        raise Unread(f'the two reads of the PCI bus of {node} name different bridges, so nothing is said of its slots')
+    say("Slots in the board's own table:" + ('' if slots else ' none'))
+    for number, entry in enumerate(slots, 1):
+        fields = dict(re.findall(r'(?m)^\t([^\t:]+): *(.*\S)', entry))
+        # Only the name is a text of the firmware. For the others dmidecode has words of its own.
+        name, said = named(fields.get('Designation'), names['slot']), fields.get('Current Usage')
+        kind = filter(None, (fields.get('Type'), fields.get('Data Bus Width')))
+        # A slot whose lanes are split has an address for each part: its own, and those of its peers.
+        addresses = re.findall(r'(?m)^\t(?:Bus Address|Peer Device [0-9]+): ([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])\b', entry)
+        addresses += [None] * (1 + int(fields.get('Peer Devices', 0)) - len(addresses))
+        say(f'  {name or "no name given"} ({", ".join(kind)}): {slot_state(said, addresses, devices, ports)}')
+        if {name, said} & {None, WITHHELD}:
+            problems.append(f'the name or the use of slot {number} of the table was not read or was withheld')
+    say('PCI bridges and ports, and what is directly behind each:')
+    for at, port in ports.items():
+        behind = [one for one in devices.values() if one['way'][-2:-1] == [at]]
+        say(f'  {pci_name(devices[at])}: {port_state(port)}')
+        for one in behind:
+            say('    ' + pci_name(one))
+        if not behind:
+            say('    nothing')
+        if not port['read']:
+            problems.append(f'the link or the card of {at} was not read')
+    say('Other devices of the processor and the chipset:')
+    for at, one in devices.items():
+        if len(one['way']) == 1 and at not in ports and one.get('Class') != 'Host bridge':
+            say('  ' + pci_name(one))
+
+    # Which port the fitted drive has tells which M.2 slot is taken.
+    drives = [one for one in devices.values() if one.get('Class') == 'Non-Volatile memory controller']
+    for one in drives:
+        port = ports.get(one['way'][-2]) if len(one['way']) > 1 else None
+        if not port or not port['now'] or port['now'][1] == '0':
+            problems.append(f'the port of the NVMe drive {one["way"][-1]} and its link were not read')
+    if not drives:
+        problems.append('no NVMe drive was found on the PCI bus')
+    for problem in problems:
+        say('FAIL  ' + problem)
+    if not problems:
+        say(f"PASS  read the board of {node}. Its table can be wrong or leave slots out, and a board can hide a port "
+            "that nothing uses: check both against the maker's manual")
+    return 1 if problems else 0
+
+
+JOBS = {'move-plan': move_plan, 'memory-guard': memory_guard, 'moved': moved, 'drive': drive, 'board': board}
 
 
 def main(argv):

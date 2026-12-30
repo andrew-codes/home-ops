@@ -169,6 +169,7 @@ the move stay with Andrew.
 | `k8s-main:iscsi-throughput` | `iscsi/throughput` on the node                                                                                            |
 | `k8s-main:iscsi-verify`     | `iscsi/verify` on the node, over the storage path, with `--input confirmed`                                               |
 | `pve-node-2:drive`          | Each drive of `pve-node-2`: model, serial, hours, health, wear, NVMe error log, and the guests with a disk on it          |
+| `pve-node-2:board`          | The board of `pve-node-2`: model, the slots its firmware lists, and each PCIe port with its link and what is behind it    |
 | `firstmate:memory-guard`    | Whether firstmate still fits in `pve-next`'s memory, by the check `firstmate-vm:provision` makes                          |
 
 The jobs on the Proxmox nodes run [`home-ops-pve-read.py`](home-ops-pve-read.py). It signs in as `root` on each node
@@ -202,6 +203,38 @@ For an NVMe drive it also reads the drive's error log:
 - The status type tells the kind of error: `0x0` generic, `0x1` specific to one command, `0x2` media or data integrity,
   `0x3` the path to the drive, `0x7` the maker's own. Type `0x0` with code `0x02` is a command with a field that the drive
   does not accept.
+
+`pve-node-2:board` helps to find a free M.2 or PCIe slot before you open the computer. It prints three lists:
+
+- The slots that the firmware of the board lists. The job looks for each address of a slot on the PCI bus. The word `empty`
+  means that the firmware calls the slot available, and that its port shows no device, no link and no card.
+  `empty by the table alone` means that the job could not look at the port, so only the firmware says it. A slot that the
+  firmware calls available gets neither word when a device, a link or a card shows there.
+- Each PCI bridge and port, with its link now, its link at most, and the devices directly behind it. `no link` means that
+  nothing answers there, and `link not read` that the node did not say. The firmware can mark the port of a soldered chip,
+  such as a network chip, as a slot too.
+- The other devices of the processor and the chipset.
+
+The firmware's list can leave out M.2 slots or describe another board, and a board can hide a port that nothing uses. Use
+the maker's manual for the board model to find which port each slot has and which slots share lanes. The job also prints the
+processor's model, because some slots get their lanes from the processor.
+
+The job fails when a part of the answer is missing, and a `FAIL` line names each part: the maker, model or revision of the
+board, the processor, the name or use of a slot, a link or a card of a port, or the port of the NVMe drive. The rest of
+what it prints still holds. A placeholder that the maker left, such as `To Be Filled By O.E.M.` or `Rev X.0x`, counts as
+missing and shows as `not given`. The firmware of most boards gives no revision, so expect that line. The revision is then
+only on the board itself.
+
+The job reads the PCI bus twice, once for the devices and once for the ports. When the two reads name different bridges, it
+fails and says nothing of any slot. Run it again.
+
+A maker can put a serial number or a hardware address into any text of the firmware, and one can look like a model. The
+job prints a text only when the whole of it is a name in `scripts/bin/home-ops-board-names.txt`, which says where the names
+are from. It prints `withheld` in place of any other text, also of a real name that is not in the file, and then it fails.
+In that case, look for the model on the board's box or its invoice. The job asks for no serial number. It reads the details
+of every PCI bridge, also of one on a card, and prints only their links and slots.
+
+Only this job can ask for these reads. A play that asks for one is refused.
 
 What these jobs leave on a machine is the record of the sign-in. The `iscsi` checks run Ansible on `k8s-main`, which
 keeps temporary files there while a task runs. `vm-no-change` reads the Terraform state and the Proxmox API, and takes
