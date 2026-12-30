@@ -11,6 +11,7 @@ import errno
 import hashlib
 import ipaddress
 import json
+import os
 import socket
 import sys
 import time
@@ -81,6 +82,24 @@ def inventory(path, test_private_public=False):
     # Bind every observation to the complete inventory without printing its addresses.
     fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return targets, (str(public_ip), public_port), fingerprint
+
+
+# address:port, one for each target the list must hold, spaces between. An argument would show the
+# node's address to any program that lists processes.
+REQUIRED = "PROBE_REQUIRE"
+
+
+def require_targets(targets, required):
+    """A list that lacks a path the run must show closed proves nothing about that path."""
+    listed = {(address, number) for _, address, number, _ in targets}
+    for value in required:
+        address, _, number = value.rpartition(":")
+        try:
+            needed = (str(ipaddress.ip_address(address)), port(int(number)))
+        except ValueError:
+            raise ValueError("A required target is invalid") from None
+        if needed not in listed:
+            raise ValueError("A required target is missing")
 
 
 def connect(address, number, timeout):
@@ -156,6 +175,7 @@ def main():
         if not 0 < args.timeout <= 30:
             raise ValueError("The timeout is invalid")
         targets, public, fingerprint = inventory(args.inventory, args.test_private_public)
+        require_targets(targets, os.environ.get(REQUIRED, "").split())
         if args.mode == "guest-targets":
             # What the guest is to connect to. It holds addresses, so keep it private.
             print(json.dumps({
@@ -256,6 +276,8 @@ def main():
     except ValueError as error:
         if str(error) == "UDP forwards require independent evidence":
             print("UDP forwards: unproven; the probe uses TCP only", file=sys.stderr)
+        elif str(error) == "A required target is missing":
+            print("The target list lacks a required SSH target of the CI machine or of its Proxmox node", file=sys.stderr)
         else:
             print("Probe input or evidence is missing, invalid or unproven", file=sys.stderr)
         return 1
