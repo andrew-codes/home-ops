@@ -768,9 +768,12 @@ describe("probe", () => {
   const releasedService = () => {
     const actual = jest.requireActual<typeof childProcess>("node:child_process")
     fs.writeFileSync(path.join(folder, "released"), "")
-    fs.writeFileSync(path.join(folder, "systemctl"), "#!/bin/sh\n", {
-      mode: 0o755,
-    })
+    const starts = path.join(folder, "started")
+    fs.writeFileSync(
+      path.join(folder, "systemctl"),
+      `#!/bin/sh\n: >'${starts}'\n`,
+      { mode: 0o755 },
+    )
     const config = path.join(folder, "config.json")
     fs.writeFileSync(
       config,
@@ -800,12 +803,8 @@ describe("probe", () => {
         expect(done.status).toBe(0)
       })
     return {
-      // As reset.py's `held`.
-      held: () =>
-        !fs.existsSync(path.join(folder, "released")) ||
-        ["hold", "reached"].some((name) =>
-          fs.existsSync(path.join(folder, name)),
-        ),
+      // Whether reset.py asked systemd to start the service.
+      started: () => fs.existsSync(starts),
     }
   }
 
@@ -839,7 +838,7 @@ describe("probe", () => {
 
       await expect(run()).rejects.toThrow("Isolation is not proven")
 
-      expect(service.held()).toBe(false)
+      expect(service.started()).toBe(true)
       expect(steps).not.toContain("reset/command.yml release")
     },
   )
@@ -853,7 +852,7 @@ describe("probe", () => {
 
       await expect(run()).rejects.toThrow("Isolation is not proven")
 
-      expect(service.held()).toBe(true)
+      expect(service.started()).toBe(false)
     },
   )
 
@@ -864,7 +863,7 @@ describe("probe", () => {
 
     await expect(run()).rejects.toThrow("Isolation is not proven")
 
-    expect(service.held()).toBe(true)
+    expect(service.started()).toBe(false)
   })
 
   it("leaves a released service running after a probe that passed", async () => {
@@ -873,7 +872,7 @@ describe("probe", () => {
 
     await run()
 
-    expect(service.held()).toBe(false)
+    expect(service.started()).toBe(true)
   })
 
   // HOO-1506, "fail closed": a lost reply leaves it unknown whether the node took the hold.
