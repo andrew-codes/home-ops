@@ -19,6 +19,7 @@ import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from importlib.machinery import SourceFileLoader
+from unittest import mock
 
 SCRIPT = "/source/scripts/bin/home-ops-pve-read.py"
 READS = SourceFileLoader("pve_read", SCRIPT).load_module()
@@ -627,9 +628,9 @@ class ReadJobs(OnNodes):
 
 
 class OnlyReads(unittest.TestCase):
-    """Rule: a node is sent only a command of the forms listed as reads, whatever the words are. This checks the words
-    of a command, not what a node does with it: the stand-ins above record the effects known from Proxmox's and LVM's
-    behavior."""
+    """Rule: a node is sent only a command of the forms listed as reads, whatever the words are, and a read of one node's
+    API goes to that node alone. This checks the words that ssh gets, not what a node does with them: the stand-ins above
+    record the effects known from Proxmox's and LVM's behavior."""
 
     # Forms of these programs, from their manuals, that change a node.
     CHANGING = {"qm": {"set", "start", "stop", "shutdown", "reboot", "migrate", "destroy", "create", "resize", "unlock"},
@@ -647,23 +648,50 @@ class OnlyReads(unittest.TestCase):
                      "-j", "-i", "-H", "-A", "-t", "-s", "-S", "-l", "error,256", "scttemp,1,p", "long", "off",
                      "/dev/nvme0n1", "/dev/sda", "-J", "-o", "PATH,TYPE,MAJ:MIN", "--noheadings",
                      "--set", "--delete", "--noproxy", "--current", "1", "pbs-nas", "/storage",
-                     "/nodes/pve-node-2/storage/local-lvm/status", "/nodes/pve-next/network", "--tree", "lv_name",
+                     "/nodes/%s/storage/local-lvm/status" % TARGET, "/nodes/pve-next/network", "/nodes/%s/network" % TARGET,
+                     "/nodes/pve-node-2/status", "--tree", "lv_name",
                      "/sys/class/net/eno1/carrier", "/etc/passwd", "/var/lib/vz/snippets/a.yaml",
                      ";", "&&", "|", ">", "$(reboot)", "`reboot`", "a b", "\n", "rm", "-rf", "/",
                      *sorted(set().union(*self.CHANGING.values()))]
         return [random_.choice(programs)] + [random_.choice(arguments) for _ in range(random_.randint(0, 7))]
 
-    def test_no_words_that_change_a_node_or_reach_its_shell_are_sent(self):
+    def setUp(self):
+        self.env = {"HOME_OPS_IDENTITY": "/keys/job.pub", "SSH_AUTH_SOCK": "/keys/agent"}
+        for node, name in READS.NODES.items():
+            self.env.update({"HOME_OPS_%s_HOST" % name: HOSTS[node], "HOME_OPS_%s_OWN_NAME" % name: OWN_NAMES[node],
+                             "HOME_OPS_%s_KNOWN_HOSTS" % name: "/keys/" + node})
+
+    def reached(self, ask, node, words):
+        """What ssh was started with when a job or a play asked for these words, or None. The words and the node are the
+        test's; only ssh itself is not run."""
+        started = []
+
+        def ssh(argv, **_):
+            started.append(argv)
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(READS.subprocess, "run", ssh), \
+                redirect_stderr(io.TextIOWrapper(io.BytesIO())):
+            try:
+                ask(node, words)
+            except READS.Refused:
+                self.assertEqual(started, [], "a refused command reached a node")
+        self.assertLessEqual(len(started), 1)
+        return started[0] if started else None
+
+    def test_only_reads_reach_a_node_and_each_reaches_the_node_it_is_about(self):
         random_ = random.Random(self.SEED)
         real = [["qm", "config", "120144", "--current", "1"], ["pvesh", "get", "/storage", "--output-format", "json"],
                 ["pvesh", "get", "/cluster/status", "--output-format", "json"],
                 ["smartctl", "-j", "-l", "error,256", "/dev/nvme0n1"],
-                ["pvesh", "get", "/nodes/pve-node-2/network", "--output-format", "json"],
+                ["pvesh", "get", "/nodes/pve-next/status", "--output-format", "json"],
+                ["pvesh", "get", "/nodes/%s/network" % TARGET, "--output-format", "json"],
+                ["pvesh", "--noproxy", "get", "/nodes/%s/status" % TARGET, "--output-format", "json"],
                 ["smartctl", "-j", "-i", "-H", "-A", "/dev/nvme0n1"], ["date", "+%s"], ["pvecm", "status"],
                 ["pvs", *READS.LVM_READ_ONLY.split(), "--reportformat", "json", "-o", "pv_name,vg_name"],
                 ["lvs", *READS.LVM_READ_ONLY.split(), "--noheadings", "-o", "lv_name", "pve"],
                 ["cat", "/sys/class/net/vmbr0/lower_enp5s0/carrier"]]
-        sent = 0
+        sent, passed_on, kept_back = 0, 0, 0
         for case in range(self.CASES):
             if case % 2:
                 words = self.words(random_)
@@ -673,19 +701,27 @@ class OnlyReads(unittest.TestCase):
                 for _ in range(random_.randint(0, 2)):
                     at = random_.randrange(len(words) + 1)
                     words[at:at + random_.randint(0, 1)] = self.words(random_)[1:2]
-            try:
-                line = READS.read_command(words)
-            except READS.Refused:
+            # `run_on` is the way of the jobs themselves, and `forward` the way of a play's commands.
+            node, by_play = random_.choice(list(HOSTS)), random_.random() < 0.5
+            argv = self.reached(READS.forward if by_play else READS.run_on, node, words)
+            about = next((word.split("/")[2] for word in words if word.startswith("/nodes/")), OWN_NAMES[node])
+            if argv is None:
+                kept_back += about != OWN_NAMES[node]
                 continue
             sent += 1
-            with self.subTest(words=words):
-                program, arguments = words[0], words[1:]
+            with self.subTest(node=node, by_play=by_play, words=words):
+                [recipient] = [one for one, name in OWN_NAMES.items() if name == about]
+                if not by_play:
+                    self.assertEqual(recipient, node)
+                passed_on += recipient != node
+                self.assertEqual(argv[-2], HOSTS[recipient])
+                self.assertIn('UserKnownHostsFile="/keys/%s"' % recipient, argv)
+                program, arguments = words[0], [word for word in words[1:] if word != "--noproxy"]
+                # As asked, but never without the word that keeps pvesh from the other node over the cluster's ssh.
+                self.assertEqual(argv[-1], " ".join([program, *["--noproxy"] * (program == "pvesh"), *arguments]))
                 self.assertIn(program, ("cat", "date", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh",
                                         "pvs", "qm", "sha256sum", "smartctl"))
                 if program == "pvesh":
-                    # Without it pvesh reaches another node over the cluster's ssh.
-                    self.assertEqual(shlex.split(line)[1], "--noproxy")
-                    arguments = [word for word in arguments if word != "--noproxy"]
                     # A node's storage status or content activates storages.
                     self.assertFalse(re.match(r"/nodes/[^/]+/storage", arguments[1]), arguments)
                 if program in self.CHANGING:
@@ -702,9 +738,11 @@ class OnlyReads(unittest.TestCase):
                 if program == "date":
                     self.assertEqual(arguments, ["+%s"])
                 for mark in ";&|<>$`\n()":
-                    self.assertNotIn(mark, line.replace("'", ""))
-        # Enough of the cases were reads for the assertions to have looked at something.
+                    self.assertNotIn(mark, argv[-1])
+        # Enough of each kind for the assertions to have looked at something.
         self.assertGreater(sent, 500)
+        self.assertGreater(passed_on, 100)
+        self.assertGreater(kept_back, 100)
 
 
 class MoveHop(OnNodes):

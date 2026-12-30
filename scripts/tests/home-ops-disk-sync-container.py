@@ -35,6 +35,7 @@ READS_SENT = [
     ["pvesh", "--noproxy", "get", "/storage", "--output-format", "json"],
     ["findmnt", "-n", "-o", "SOURCE", "--target", STORAGE],
 ]
+OWN_NAME_READ = ["pvesh", "--noproxy", "get", "/cluster/status", "--output-format", "json"]
 # In a file system of its own, so that its used space is this job's alone.
 COUNTED, SMALL = "/var/lib/counted", "/var/lib/small"
 
@@ -182,11 +183,11 @@ def wait_for(what, seconds=20):
 
 
 class SentToTheNode(nodes.OnNodes):
-    def assertSentOnly(self, *settings):
+    def assertSentOnly(self, *settings, reads=READS_SENT):
         """The job's reads and the one program with these settings, to pve-node-2 alone."""
         program = ["/usr/bin/python3", "-I", "-c", JOB.PROGRAM.read_text(), STORAGE, number(STORAGE), *settings]
         self.assertEqual([(node, shlex.split(line)) for node, line in self.sent()],
-                         [("pve-node-2", words) for words in [*READS_SENT, program]])
+                         [("pve-node-2", words) for words in [*reads, program]])
         self.assertNodesUntouched()
 
 
@@ -429,10 +430,11 @@ class DiskSync(SentToTheNode):
         self.assertSentOnly("1", "64", "30", "15")
 
     # HOO-1501's goal, "check sibling jobs for the same identifier mismatch": a storage is limited to a node by its name
-    # in Proxmox.
+    # in Proxmox, which the job then asks the node for, and no other node.
     def test_a_storage_limited_to_the_node_is_found(self):
         status, kept = self.run_job(lambda s: s["storages"][1].update(nodes="pve-next," + nodes.TARGET))
         self.assertEqual(status, 0, kept)
+        self.assertSentOnly("1", "64", "30", "15", reads=[*READS_SENT[:3], OWN_NAME_READ, *READS_SENT[3:]])
 
     def test_a_result_that_cannot_be_kept_stops_the_job_before_it_reaches_the_node(self):
         KEPT.parent.mkdir(parents=True, exist_ok=True)
