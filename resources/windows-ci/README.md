@@ -163,19 +163,21 @@ probe cannot show one closed.
 
 The list also holds the storage network and the NAS's target on it, as `ci:network-isolation` builds them, and nothing
 is saved without both. The command does not check that this computer reaches that target: the storage network has no
-gateway. [`k8s-main:iscsi-verify`](../../scripts/bin/home-ops-jobs.md#windows-ci), run before and after the probe, is
-what shows that the target answers.
+gateway. [`infrastructure/base/arc`](../../infrastructure/base/arc/README.md) describes the list's form.
 
-`resource-windows-ci:probe` also runs from the MacBook Pro, with a list file in the form that
-[`infrastructure/base/arc`](../../infrastructure/base/arc/README.md) describes. Keep such a file out of the
-repository and delete it afterwards:
+The storage network has no gateway, so the computer running `probe` cannot reach the storage target. For that
+target alone, both controls come from `k8s-main`, which is on the network. `probe` signs in there as
+`storage-check`, an account of its own whose key runs one installed command: it connects to the storage target
+and nothing else, whatever it is sent. Only the `windows-ci:probe` job holds that key, so only the job can run
+the probe. [`set-up-firstmate-keys`](../../scripts/bin/home-ops-jobs.md#firstmates-own-keys) makes the account,
+installs the command and saves the key. Run it again after a change to `probe.py`, `control_agent.py` or
+`storage_nas_address`, since `k8s-main` keeps its own copy. The probe does not need the `k8s-main:iscsi-verify`
+job.
 
-```sh
-OP_VAULT=home-ops yarn nx run resource-windows-ci:probe --inventory=<path to targets.json>
-```
-
-It passes only when this computer reached every target before and after, Windows reached GitHub and
-the public address, and Windows was blocked from every target. Anything unproven fails. The probe
+It passes only when every target was reached before and after Windows tried it, within 15 minutes (the storage
+target from `k8s-main`, the others from the computer running it), Windows reached GitHub and the public address,
+and Windows was blocked from every target. Anything unproven fails, "network unreachable" from Windows for the
+storage target or a target off the CI network included. The probe
 starts Windows while the service is held. If Windows reaches a blocked target, the output names
 its number in the file and the service stays held. An inconclusive probe clears only its
 maintenance hold. It leaves any isolation hold in place.
@@ -218,14 +220,13 @@ those machines' provision or deploy targets prerequisites. The steps below are s
    `<MAC>` is the router's hardware address on the CI network. On `k8s-ci`, run
    `ping -c1 192.168.50.1` and then `ip neigh show 192.168.50.1`.
 8. Build [the probe's target list](#the-probes-target-list), then run the `windows-ci:probe` job while the reset
-   service is held. If it fails, fix the cause and run it again. The job is held for now:
-   [Windows CI jobs](../../scripts/bin/home-ops-jobs.md#windows-ci) says why.
+   service is held. If it fails, fix the cause and run it again.
 9. After the probe passes and starts the reset service, run
    `OP_VAULT=home-ops yarn nx run resource-windows-ci:verify`. Send no jobs until both checks pass.
 
 `provision` reads the fields `windows-ci/product-key`, `pve-node-2/hostname`, `pve-node-2/host`,
 `pve-next/host`, `pve-next/password`, `proxmox/ssh-key/public` and `dev/ssh-key/public`. `deploy-reset`
-also reads `k8s/ip` and the three `arc-github-app` fields. The install
+also reads `k8s/ip` and the three `arc-github-app` fields, and the `probe` job reads `k8s/ip`. The install
 needs the Windows 11 and virtio-win ISOs on `nas-iso`, as
 [`windows-dev`](../windows-dev/README.md#the-unattended-install) does.
 
