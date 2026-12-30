@@ -71,7 +71,7 @@ To change the Google secret:
 3. Keep only the new `google-client-secret` line in `infrastructure/production/secrets/control4-licenses-sealed.yaml`. Restore everything else the command rewrote (`git checkout -p`, or `git checkout -- <file>` for whole files), commit and merge.
 4. Run `kubectl rollout restart deploy/control4-licenses`: the pod reads the secret only at start, and this change does not touch the pod template.
 
-Before a provider is named in `CALENDAR_PROVIDERS`, check that the Cloudflare redirect rule "Calendar HTTP to HTTPS" on the `andrew.codes` zone is in place. Change it there.
+Before a provider is named in `CALENDAR_PROVIDERS`, check that the Cloudflare redirect rule "Calendar HTTP to HTTPS" on the `andrew.codes` zone is in place. Change it there, and leave the zone's defaults alone.
 
 The service holds a sign-in in progress in memory and never writes it to `/data`, so the nightly backup of the volume holds none. A restart of the pod ends the sign-ins in progress, and the controller then asks for a new code.
 
