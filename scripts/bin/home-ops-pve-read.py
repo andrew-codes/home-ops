@@ -18,6 +18,8 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 MOVE_PLAY = REPOSITORY / 'resources/k8s/src/provision/move-node.yml'
 MEMORY_PLAY = REPOSITORY / 'resources/firstmate-vm/src/provision/memory-guard.yml'
 PVE_PREPARE_PLAY = MEMORY_PLAY.with_name('pve-prepare.yml')
+# The titles of the nodes' 1Password items, with the word for each in the variables of its sign-in. Proxmox can know a
+# node by another name: own_name tells it.
 NODES = {'pve-next': 'PVE_NEXT', 'pve-node-2': 'PVE_NODE_2'}
 
 # What may reach a node: the arguments of each command, joined with one space. No argument holds a space or anything
@@ -38,12 +40,12 @@ READS = {
     'pct': r'config [0-9]+ --current 1',
     'pvecm': r'status',
     # Not a storage's status or content: Proxmox activates storages to answer those.
-    'pvesh': r'(--noproxy )?get /(cluster/resources( --type vm)?|storage(/[A-Za-z0-9_-]+)?'
+    'pvesh': r'(--noproxy )?get /(cluster/(status|resources( --type vm)?)|storage(/[A-Za-z0-9_-]+)?'
              r'|nodes/[a-z0-9-]+/(status|network)) --output-format json',
     'pvs': LVM_READ_ONLY + r' --reportformat json -o pv_name,vg_name',
     'qm': r'config [0-9]+ --current 1',
     'sha256sum': r'/[A-Za-z0-9/_.-]+/snippets/[A-Za-z0-9_.-]+',
-    'smartctl': r'-j -i -H -A /dev/[a-z0-9]+',
+    'smartctl': r'-j (-i -H -A /dev/[a-z0-9]+|-l error,256 /dev/nvme[0-9]+n[0-9]+)',
 }
 # The lines of a guest's configuration that name a disk. Nothing else of a configuration is printed: it also holds
 # keys, a password mask and free text.
@@ -56,6 +58,38 @@ class Refused(Exception):
 
 class Unread(Exception):
     """A read that did not answer."""
+
+
+# The longest text of an address: an IPv6 address that ends in an IPv4 one.
+LONGEST_ADDRESS = len('ffff:' * 6 + '255.255.255.255')
+
+
+def is_network_address(text, start, end):
+    """Whether this part of the text can be read as an address. A part of a longer row of numbers is no IPv4 address:
+    disk-300.1.2.3 and 1.2.3.4.5 only hold the text of one."""
+    try:
+        version = ipaddress.ip_address(text[start:end]).version
+    except ValueError:
+        return False
+    return version == 6 or not (re.search(r'[0-9]\.?$', text[max(start - 2, 0):start])
+                                or re.match(r'\.?[0-9]', text[end:end + 2]))
+
+
+def say(text):
+    """Prints a line with [address] in place of each part that can be read as a network address, because the name of a
+    guest's disk or of a mount can hold its server's. ipaddress decides, so a PCI address (0000:01:00.0) stays.
+
+    The letters a to f can belong to a word or to an IPv6 address, and nothing in a path tells which. They are hidden, so
+    cache:2001:db8::1 becomes cach[address] and std::cache becomes st[address]he."""
+    shown, done = '', 0
+    for run in re.finditer('[0-9A-Fa-f:.]+', text):
+        for start in range(*run.span()):
+            last = min(run.end(), start + LONGEST_ADDRESS)
+            end = next((end for end in range(last, max(start, done), -1) if is_network_address(text, start, end)), 0)
+            if end and start >= done:
+                shown += text[done:start] + '[address]'
+            done = max(done, end)
+    print(shown + text[done:])
 
 
 def read_command(words):
@@ -77,6 +111,11 @@ def named_node(words):
     return next((match[1] for match in found if match), None)
 
 
+def signed_in():
+    """The nodes the job was handed a sign-in for."""
+    return [node for node, name in NODES.items() if f'HOME_OPS_{name}_HOST' in os.environ]
+
+
 def sign_in(node):
     """The ssh command that runs the word after it on a node, with the key and the host key the job was handed."""
     prefix = 'HOME_OPS_' + NODES[node]
@@ -89,10 +128,23 @@ def sign_in(node):
             '-l', 'root', host]
 
 
+def own_name(node):
+    """The name Proxmox has for a node, as the node itself says it. Its API paths, its guests and the storages limited to
+    it carry that name. It stays in the environment, so a play's stand-in commands do not ask again."""
+    kept = 'HOME_OPS_' + NODES[node] + '_OWN_NAME'
+    if kept not in os.environ:
+        here = [one.get('name', '') for one in api(node, '/cluster/status') if one.get('type') == 'node' and one.get('local') == 1]
+        if len(here) != 1 or not re.fullmatch('[a-z0-9-]+', here[0]):
+            raise Unread(f"{node}'s name in Proxmox was not read")
+        os.environ[kept] = here[0]
+    return os.environ[kept]
+
+
 def run_on(node, words):
     """Runs one read on a node."""
     command = read_command(words)
-    if named_node(words) not in (None, node):
+    named = named_node(words)
+    if named and named != own_name(node):
         raise Refused('%s asks another node than %s' % (' '.join(words), node))
     return subprocess.run([*sign_in(node), command], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
 
@@ -100,8 +152,9 @@ def run_on(node, words):
 def forward(node, words):
     """Stands in for a command of a play: the node's answer, its errors and its status."""
     # A play on pve-next asks pve-node-2's API too: the job asks that node itself.
-    if named_node(words) in NODES:
-        node = named_node(words)
+    named = named_node(words)
+    if named:
+        node = next((one for one in signed_in() if own_name(one) == named), node)
     try:
         done = run_on(node, words)
     except Refused as refused:
@@ -115,10 +168,14 @@ def forward(node, words):
 def forward_ssh(words):
     """The one hop a play makes itself, from pve-next to pve-node-2 as root. The job signs in to pve-node-2 directly:
     pve-next has no key of the job's, and no command runs through it."""
-    if words[:3] != ['-o', 'BatchMode=yes', 'root@pve-node-2']:
+    name = own_name('pve-node-2')
+    hop = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
+           '-o', f'HostKeyAlias={name}', '-o', f'UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts',
+           '-o', 'GlobalKnownHostsFile=none', 'root@' + os.environ['HOME_OPS_PVE_NODE_2_HOST']]
+    if words[:len(hop)] != hop:
         print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
         return 126
-    return forward('pve-node-2', words[3:])
+    return forward('pve-node-2', words[len(hop):])
 
 
 def play_setting(play, name):
@@ -131,6 +188,8 @@ def play_setting(play, name):
 
 def run_play(node, commands, play, variables):
     """Runs a play on this computer with those commands answered by `node`."""
+    for one in signed_in():
+        own_name(one)
     with tempfile.TemporaryDirectory() as folder:
         for name in [*commands, 'ssh']:
             stand_in = Path(folder, name)
@@ -152,7 +211,8 @@ def move_plan():
     # No backup is read: `pvesm list` activates whatever storage the name then holds, which can mount a share, and
     # no read of the node's configuration before it holds for the listing's own.
     status = run_play('pve-next', ['date', 'lvs', 'pvecm', 'pvesh', 'qm', 'sha256sum'], MOVE_PLAY,
-                      {'move_mode': 'plan', 'read_backups': False})
+                      {'move_mode': 'plan', 'read_backups': False, 'to_node': own_name('pve-node-2'),
+                       'to_address': os.environ['HOME_OPS_PVE_NODE_2_HOST']})
     print("PASS  the rehearsal's checks pass. Before the move: the Route line above says whether the restart is still "
           'to come, and the move needs a backup under two hours old, which this job does not list, make or check'
           if status == 0 else 'FAIL  the move cannot run: see the task that failed')
@@ -188,15 +248,17 @@ def guest_config(node, guest):
 def moved():
     """What the move leaves behind: k8s-main running on pve-node-2, with the shared CPU type, and a link on the port
     of each bridge it uses."""
-    node, vm_id, vm_name = (play_setting(MOVE_PLAY, name) for name in ('to_node', 'vm_id', 'vm_name'))
+    node = 'pve-node-2'
+    name = own_name(node)
+    vm_id, vm_name = (play_setting(MOVE_PLAY, setting) for setting in ('vm_id', 'vm_name'))
     guests = [item for item in api(node, '/cluster/resources') if item.get('vmid') == int(vm_id)]
-    config = answer(node, ['qm', 'config', vm_id, '--current', '1']).splitlines() if [g.get('node') for g in guests] == [node] else []
+    config = answer(node, ['qm', 'config', vm_id, '--current', '1']).splitlines() if [g.get('node') for g in guests] == [name] else []
     bridges = sorted({found for line in config for found in re.findall(r'bridge=([^,]+)', line)})
     ports = {one['iface']: one.get('bridge_ports', '').split()
-             for one in api(node, f'/nodes/{node}/network') if one.get('type') == 'bridge'}
+             for one in api(node, f'/nodes/{name}/network') if one.get('type') == 'bridge'}
     checks = [
         (f'{vm_name} ({vm_id}) is one VM on {node}',
-         len(guests) == 1 and guests[0].get('node') == node and guests[0].get('name') == vm_name),
+         len(guests) == 1 and guests[0].get('node') == name and guests[0].get('name') == vm_name),
         (f'{vm_name} is running', len(guests) == 1 and guests[0].get('status') == 'running'),
         (f'{vm_name} has the CPU type x86-64-v3', 'cpu: x86-64-v3' in config),
         ('it has a network card on a bridge', bool(bridges)),
@@ -225,27 +287,87 @@ def drives(devices, drives_of):
     return set().union(*(drives_of.get(device, {None}) for device in devices))
 
 
-def smart(node, disk):
-    """What the drive says of itself. smartctl ends non-zero for a drive with something to report, so its answer is
-    read whatever the status."""
-    done = run_on(node, ['smartctl', '-j', '-i', '-H', '-A', disk])
+def smartctl(node, *words):
+    """What smartctl says. It ends non-zero for a drive with something to report, so its answer is read whatever the
+    status."""
     try:
-        said = json.loads(done.stdout)
+        said = json.loads(run_on(node, ['smartctl', '-j', *words]).stdout)
     except ValueError:
-        said = {}
+        said = None
+    return said if isinstance(said, dict) else {}
+
+
+def whole(value):
+    """A count as a drive gives it, or None when something else stands in its place."""
+    return value if type(value) is int and value >= 0 else None
+
+
+def error_log(said):
+    """An NVMe drive's error log as lines of counts, error numbers and status codes, None when it was not read, and whether
+    all of it was read. Nothing else of an entry is printed: it also holds the block address and bytes of the maker's
+    own."""
+    def number(value, end):
+        if whole(value) is None or value >= end:
+            raise ValueError
+        return value
+
+    log, groups = said.get('nvme_error_information_log'), {}
+    try:
+        size, read, unread = (number(log[field], 257) for field in ('size', 'read', 'unread'))
+        # smartctl also says 0 unread when it read only a part and that part ends in an unused entry.
+        missing = size - read
+        if read < 1 or missing < 0 or unread not in (0, missing):
+            raise ValueError
+        # smartctl gives no table when no entry is used.
+        table = log.get('table', [])
+        if not isinstance(table, list) or len(table) > read:
+            raise ValueError
+        for entry in table:
+            # smartctl keeps the place of an entry the drive has not used.
+            if entry is None:
+                continue
+            # Without one when the drive filled its field with ones.
+            status = entry.get('status_field')
+            kind = 'no status' if status is None else 'status type 0x%x code 0x%02x' % (
+                number(status['status_code_type'], 8), number(status['status_code'], 256))
+            # Queue 0 takes the commands that manage the drive, and every other queue takes reads, writes and trims. An
+            # error that belongs to no command has no queue.
+            queue = number(entry.get('submission_queue_id', 65535), 65536)
+            groups.setdefault(kind, []).append((number(entry['error_count'], 2 ** 64), queue))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None, False
+    lines = ['%d entries%s' % (sum(map(len, groups.values())),
+                               ', from the %d of its %d places that were read' % (read, size) if missing else '')]
+    for kind, found in sorted(groups.items(), key=lambda item: -len(item[1])):
+        numbers, queues = zip(*found)
+        lines.append('%s: entries %d, error numbers %d to %d, admin commands %d, I/O commands %d' % (
+            kind, len(found), min(numbers), max(numbers), queues.count(0), sum(0 < one < 65535 for one in queues)))
+    return lines, not missing
+
+
+def smart(node, disk):
+    """What the drive says of itself."""
+    said = smartctl(node, '-i', '-H', '-A', disk)
     health = said.get('smart_status', {}).get('passed')
     nvme = said.get('nvme_smart_health_information_log', {})
     facts = {
         'model': said.get('model_name'),
         'serial': said.get('serial_number'),
-        'powered on, hours': said.get('power_on_time', {}).get('hours'),
+        'powered on, hours': whole(said.get('power_on_time', {}).get('hours')),
         'health': None if health is None else 'passed' if health else 'FAILED',
     }
+    if disk.startswith('/dev/nvme'):
+        # smartctl reads the 16 newest entries unless told how many. No drive keeps more than 256.
+        errors, complete = error_log(smartctl(node, '-l', 'error,256', disk))
+        facts['NVMe errors counted since new'] = whole(nvme.get('num_err_log_entries'))
+        facts['NVMe error log, which holds no times'] = errors and '\n    '.join(errors)
+        if errors and not complete:
+            facts['the rest of the NVMe error log'] = None
     wear = {
-        'NVMe wear used, percent': nvme.get('percentage_used'),
-        'NVMe spare left, percent': nvme.get('available_spare'),
-        'NVMe media errors': nvme.get('media_errors'),
-        'NVMe critical warning': nvme.get('critical_warning'),
+        'NVMe wear used, percent': whole(nvme.get('percentage_used')),
+        'NVMe spare left, percent': whole(nvme.get('available_spare')),
+        'NVMe media errors': whole(nvme.get('media_errors')),
+        'NVMe critical warning': whole(nvme.get('critical_warning')),
     }
     # A SATA drive reports wear as attributes whose names and scales are the maker's own, so they are shown as read.
     for attribute in said.get('ata_smart_attributes', {}).get('table', []):
@@ -285,7 +407,7 @@ def storage_map(node, names=None):
     for pv in json.loads(answer(node, ['pvs', *LVM_READ_ONLY.split(), '--reportformat', 'json', '-o', 'pv_name,vg_name']))['report'][0]['pv']:
         volume_groups.setdefault(pv['vg_name'], []).append(pv['pv_name'])
     storages = {one['storage']: one for one in api(node, '/storage')
-                if not one.get('nodes') or node in one['nodes'].split(',')}
+                if not one.get('nodes') or own_name(node) in one['nodes'].split(',')}
     devices = {name: storage_devices(node, one, volume_groups) for name, one in storages.items()
                if not one.get('disable') and (names is None or name in names)}
     return disks, drives_of, numbers, storages, devices
@@ -297,10 +419,12 @@ def drive():
     disks, drives_of, _, _, devices = storage_map(node)
     used = {name: drives(found, drives_of) for name, found in devices.items()}
     problems = [] if disks else ['no drive was found']
-    users = {}
-    for guest in sorted(api(node, '/cluster/resources'), key=lambda item: item.get('vmid', 0)):
-        if guest.get('type') not in ('qemu', 'lxc') or guest.get('node') != node:
-            continue
+    users, name = {}, own_name(node)
+    guests = [one for one in api(node, '/cluster/resources') if one.get('type') in ('qemu', 'lxc') and one.get('node') == name]
+    # The CI machines live on this node, so a list without a guest of it was not read right.
+    if not guests:
+        problems.append(f'no guest of {node} was found, so which guests share its drives is not known')
+    for guest in sorted(guests, key=lambda item: item['vmid']):
         for line in guest_config(node, guest):
             found = DISK_LINE.fullmatch(line)
             if not found:
@@ -317,18 +441,18 @@ def drive():
 
     for disk in disks:
         facts, wear = smart(node, disk)
-        print(f'{node} {disk}')
+        say(f'{node} {disk}')
         for name, value in {**facts, **wear}.items():
-            print(f'  {name}: {"not read" if value is None else value}')
+            say(f'  {name}: {"not read" if value is None else value}')
         problems += [f'{disk}: {name} was not read' for name, value in facts.items() if value is None]
-        print('  storages on it: ' + (', '.join(sorted(name for name, found in used.items() if disk in found)) or 'none'))
-        print('  guest disks on it:' + ('' if disk in users else ' none'))
+        say('  storages on it: ' + (', '.join(sorted(name for name, found in used.items() if disk in found)) or 'none'))
+        say('  guest disks on it:' + ('' if disk in users else ' none' if guests else ' not known'))
         for said in users.get(disk, []):
-            print('    ' + said)
+            say('    ' + said)
     for problem in problems:
-        print('FAIL  ' + problem)
+        say('FAIL  ' + problem)
     if not problems:
-        print(f"PASS  read every drive of {node}. A drive's health and wear are its own report, not a speed test")
+        say(f"PASS  read every drive of {node}. A drive's health and wear are its own report, not a speed test")
     return 1 if problems else 0
 
 
@@ -345,7 +469,7 @@ def main(argv):
     except (KeyError, ValueError, OSError, Refused, Unread, subprocess.TimeoutExpired) as error:
         # The type and, for a read, which one failed: an error's own text can carry what a node or a tool said.
         detail = f': {error}' if isinstance(error, (Refused, Unread)) else ''
-        print(f'FAIL  {type(error).__name__}{detail}')
+        say(f'FAIL  {type(error).__name__}{detail}')
         return 1
 
 

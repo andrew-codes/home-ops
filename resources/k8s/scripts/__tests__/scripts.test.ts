@@ -10,6 +10,7 @@ import iscsiThroughput from "../iscsi-throughput"
 import iscsiVerify from "../iscsi-verify"
 import kernelLimits from "../kernel-limits"
 import kernelLimitsVerify from "../kernel-limits-verify"
+import runMove from "../move-node"
 import provision from "../provision"
 import reset from "../reset"
 import { vmSettings } from "../vm"
@@ -39,7 +40,7 @@ jest.mock("fs/promises")
 jest.mock("../vm-node", () => ({ runningNode: jest.fn() }))
 
 beforeEach(() => {
-  ;(runningNode as jest.Mock).mockResolvedValue("pve-node-2")
+  ;(runningNode as jest.Mock).mockResolvedValue("node-b")
 })
 
 // Disposable keys made with ssh-keygen; the private halves were discarded.
@@ -58,6 +59,8 @@ const values: Record<string, string> = {
   "unifi/ip": "10.0.0.1",
   "pve-next/host": "pve-next.local",
   "pve-next/password": "pw",
+  // The second node's name in Proxmox is this field, not the title of its item.
+  "pve-node-2/hostname": "node-b",
   "pve-node-2/host": "pve-node-2.local",
   "proxmox/ssh-key/public": PROXMOX_KEY,
   "dev/ssh-key/public": `${DEV_KEY}\r\n${DEV_KEY_2}\n`,
@@ -156,7 +159,7 @@ describe("k8s scripts read configuration values as strings", () => {
       sshKey: `${PROXMOX_KEY}\n${DEV_KEY}\n${DEV_KEY_2}`,
       nameserver: "10.0.0.2",
       vmId: "120144",
-      targetNode: "pve-node-2",
+      targetNode: "node-b",
       sourceTemplateId: "9001",
     })
     const [, hosts, , , secretVars] = (runPlaybook as jest.Mock).mock.calls[0]
@@ -172,15 +175,52 @@ describe("k8s scripts read configuration values as strings", () => {
     ;(runningNode as jest.Mock).mockResolvedValueOnce("pve-next")
 
     await expect(provision(createApi(), {}, {})).rejects.toThrow(
-      "k8s-main runs on pve-next, and provision targets pve-node-2",
+      "k8s-main runs on pve-next, and provision targets node-b",
     )
     expect(runPlaybook).not.toHaveBeenCalled()
     expect(terraform.applyPlan).not.toHaveBeenCalled()
   })
 
+  // Proxmox moves the VM to the name it is given, so the play gets the node's own, with the address
+  // that tells it is that node.
+  it("move-node hands the play the target's own name and address", async () => {
+    await runMove(createApi(), "plan")
+
+    expect(runPlaybook).toHaveBeenCalledWith(
+      expect.stringMatching(/move-node\.yml$/),
+      ["pve-next.local"],
+      {
+        move_mode: "plan",
+        to_node: "node-b",
+        to_address: "pve-node-2.local",
+      },
+    )
+  })
+
+  // Every script that describes the VM reads the target here, and provision resets kubeadm where
+  // the VM runs on it, so the node the VM leaves is no target.
+  it.each(["pve-next", "PVE-Next", "pve-next ", "two nodes"])(
+    "neither provision nor move-node takes %j for the second node",
+    async (name) => {
+      const api = createApi({ "pve-node-2/hostname": name })
+      ;(runningNode as jest.Mock).mockResolvedValue("pve-next")
+
+      for (const start of [
+        () => provision(api, {}, {}),
+        () => runMove(api, "move"),
+      ]) {
+        await expect(start()).rejects.toThrow(
+          "The hostname field of the pve-node-2 item must be the second node's own host name",
+        )
+      }
+      expect(runPlaybook).not.toHaveBeenCalled()
+      expect(terraform.applyPlan).not.toHaveBeenCalled()
+    },
+  )
+
   // A rebuild: no guest holds the ID, so the plan creates the VM on the target node, whose template
   // pve-prepare builds there first.
-  it("provision creates the VM on pve-node-2 when no guest holds its ID", async () => {
+  it("provision creates the VM on the target node when no guest holds its ID", async () => {
     ;(runningNode as jest.Mock).mockResolvedValueOnce(undefined)
 
     await provision(createApi(), {}, {})
@@ -249,11 +289,7 @@ describe("provision with the state of the old LXC container", () => {
 describe("provision and the state of the running VM", () => {
   it.each([
     ["holds the VM", "pve-next/qemu/120144", true],
-    [
-      "holds the VM after its move to pve-node-2",
-      "pve-node-2/qemu/120144",
-      true,
-    ],
+    ["holds the VM after its move", "node-b/qemu/120144", true],
     ["holds another guest", "pve-next/qemu/100", false],
   ])(
     "tells the prepare playbook when the state %s",

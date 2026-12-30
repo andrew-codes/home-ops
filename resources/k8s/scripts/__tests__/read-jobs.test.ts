@@ -34,6 +34,7 @@ const values: Record<string, string> = {
   "unifi/ip": "10.0.0.1",
   "pve-next/host": "pve-next.local",
   "pve-next/password": "pw",
+  "pve-node-2/hostname": "node-b",
   "pve-node-2/host": "pve-node-2.local",
   "proxmox/ssh-key/public": "ssh-ed25519 AAAA proxmox",
   "dev/ssh-key/public": "ssh-ed25519 AAAA dev",
@@ -153,6 +154,10 @@ describe("vm-plan/no-change", () => {
       } as any),
     ).resolves.toBeUndefined()
     expect(read).not.toContain("pve-node-2/host")
+    // A plan for any other name than the node's own would never be empty after the move.
+    expect((terraform.plan as jest.Mock).mock.calls[0][0].targetNode).toBe(
+      "node-b",
+    )
   })
 
   // `vm-plan` itself passes this plan.

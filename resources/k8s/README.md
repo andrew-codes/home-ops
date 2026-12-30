@@ -43,8 +43,8 @@ file is there.
 The VM accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before any write, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)); each lands as one quoted line in the cloud-init user-data. Cloud-init seeds the keys when the VM is created and does not backfill a running k8s-main: a key added later reaches it only by adding the line to `~/.ssh/authorized_keys` there. Do not run `yarn nx run resource-k8s:provision` or `yarn nx run resource-k8s:deploy` to add a key: both reset kubeadm. Terraform ignores changes to `sshkeys`, so editing the 1Password fields never shows up as a change that `vm-plan` or `vm-apply` (the NIC-only workflow) would refuse.
 
 This is how the running VM was created. The VM (guest ID `120144`) was created on `pve-next` after the cut-over described
-[below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is gone. The Terraform node is `pve-node-2`
-(`scripts/node.ts`), so `provision` refuses while Proxmox still runs the VM on `pve-next`.
+[below](#migrating-from-the-lxc-container-ct-20144---done), and the old container is gone. The Terraform node is the second
+node, by its name in Proxmox (`pve-node-2/hostname`), so `provision` refuses while Proxmox still runs the VM on `pve-next`.
 
 ### The Proxmox certificate
 
@@ -80,6 +80,8 @@ The MacBook Pro needs no step for such a certificate when a public authority sig
 value. If another CA signed it, trust that CA the same way as the cluster's.
 
 ## Moving the VM to pve-node-2
+
+`pve-node-2` is the title of the second node's 1Password item. Its name in Proxmox is another one, the `hostname` field of that item. `move-node` and Terraform read the name there, and what they print shows that name. `move-node` also reads the address in the `host` field, and stops when the cluster has another address for that name. From `pve-next` it signs in to that address only with the host key Proxmox keeps for the node, whatever the ssh settings of `pve-next` say.
 
 The move has one planned restart, then a live move. The restart gives the VM a CPU type both nodes have (`x86-64-v3`), because a live move needs the same CPU type on both sides. The live move keeps the VM running while its disk copies. The steps run in this order. The play is `src/provision/move-node.yml`, and each mode is an nx target:
 
@@ -119,8 +121,10 @@ state, and deleting a clone, running the tests or running `clean/provision` cann
 version of a state file, so a bad write can be rolled back in the Backblaze web page. See
 [Where the states live](../../packages/terraform/README.md).
 
-`vm-plan` and `vm-apply` read the state with `terraform state pull` and stop before planning unless it holds
-`pve-next/qemu/120144`, saying what it holds instead. Terraform gives no error for an empty or wrong place, it only plans a
+`vm-plan` and `vm-apply` read the state with `terraform state pull` and stop before planning unless it holds the VM: the
+resource `proxmox_vm_qemu.k8s-main-node` with the guest ID `120144`. Otherwise they say what it holds instead. The ID in the
+state starts with the node the VM was created on, because the provider keeps that part when the VM moves. So
+`pve-next/qemu/120144` stays correct after the move. Terraform gives no error for an empty or wrong place, it only plans a
 create, so that check is the guard. `provision` also stops when the state still tracks an LXC container, and its prepare play stops before it writes when the
 guest exists and the state does not hold it.
 

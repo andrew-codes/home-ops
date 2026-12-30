@@ -3,9 +3,28 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 import path from "path"
 import { requireConfig } from "./config"
-import { nodeHostname, vmIdFromIp, vmNode, vmTemplateId } from "./node"
+import { nodeHostname, vmIdFromIp, vmTemplateId } from "./node"
 
 const provisionDir = path.join(__dirname, "..", "src", "provision")
+
+const sourceNode = "pve-next"
+const nodeNamePattern = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/i
+
+/**
+ * The second node's name in Proxmox. `provision` runs where the VM runs on this node, and it
+ * resets kubeadm, so a field that names pve-next would let it through before the move.
+ */
+const secondNodeName = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<string> => {
+  const name = await requireConfig(configurationApi, "pve-node-2/hostname")
+  if (!nodeNamePattern.test(name) || name.toLowerCase() === sourceNode) {
+    throw new Error(
+      `The hostname field of the pve-node-2 item must be the second node's own host name, not ${sourceNode}'s.`,
+    )
+  }
+  return name
+}
 
 /**
  * Everything Terraform needs to describe the k8s-main VM, read from configuration. Shared by
@@ -57,7 +76,12 @@ const terraformSettings = async (
       sshKey,
       nameserver,
       vmId: vmIdFromIp(ip),
-      targetNode: vmNode,
+      // The node the VM is meant to run on, once `move-node` has moved it there
+      // (src/provision/move-node.yml), by its name in Proxmox, which is not the title of its
+      // 1Password item. Until the move the VM is on pve-next, and this target plans an in-place
+      // update that the provider sends as a live migration of the running VM, so `provision`
+      // refuses unless the VM is on this node.
+      targetNode: await secondNodeName(configurationApi),
       sourceTemplateId: vmTemplateId,
     },
   }
@@ -69,8 +93,8 @@ const vmSettings = async (
   options: { installKeys?: boolean } = {},
 ) => {
   const settings = await terraformSettings(configurationApi, options)
-  const vmNodeHost = await requireConfig(configurationApi, `${vmNode}/host`)
-  return { ...settings, vmNode, vmNodeHost }
+  const vmNodeHost = await requireConfig(configurationApi, "pve-node-2/host")
+  return { ...settings, vmNodeHost }
 }
 
 /** The ID Terraform's state holds for the VM. */

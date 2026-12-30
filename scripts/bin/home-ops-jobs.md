@@ -168,7 +168,7 @@ the move stay with Andrew.
 | `k8s-main:node-ready`       | Whether Kubernetes has the node `k8s-main` as Ready                                                                       |
 | `k8s-main:iscsi-throughput` | `iscsi/throughput` on the node                                                                                            |
 | `k8s-main:iscsi-verify`     | `iscsi/verify` on the node, over the storage path, with `--input confirmed`                                               |
-| `pve-node-2:drive`          | Each drive of `pve-node-2`: model, serial, hours, health and wear, and the guests with a disk on it                       |
+| `pve-node-2:drive`          | Each drive of `pve-node-2`: model, serial, hours, health, wear, NVMe error log, and the guests with a disk on it          |
 | `firstmate:memory-guard`    | Whether firstmate still fits in `pve-next`'s memory, by the check `firstmate-vm:provision` makes                          |
 
 The jobs on the Proxmox nodes run [`home-ops-pve-read.py`](home-ops-pve-read.py). It signs in as `root` on each node
@@ -176,7 +176,32 @@ with firstmate's key, only to the saved host key, and sends only the commands on
 `memory-guard` run their Ansible play on firstmate itself, with each command answered by the node, because Ansible
 writes temporary files on a host it runs a task on. The play's own `ssh` from `pve-next` to `pve-node-2` becomes a
 sign-in from firstmate to `pve-node-2`, since `pve-next` has no key of the job's. So
-`nx run resource-k8s:move-node/plan` as it is stays off the list.
+`nx run resource-k8s:move-node/plan` as it is stays off the list. The rehearsal therefore does not show that `pve-next`
+can sign in to `pve-node-2`. Every mode of the play signs in that way before its first change, and stops when it cannot.
+
+`pve-node-2` is the title of a 1Password item. The node has another name in Proxmox, the `hostname` field of that item.
+Proxmox lists the node's guests under that name only. The jobs on the Proxmox nodes ask each node for its own name
+first, and fail when a node does not say it. The Terraform target and the play take the name from the `hostname` field.
+The play also takes the address from the `host` field, and stops when the cluster has another address for that name.
+
+`pve-node-2:drive` fails when it finds no guest of the node, because nothing then shows which guests share the drive.
+
+It prints `[address]` in place of all text that can be read as an IP address, because the name of a guest's disk can hold
+its server's. Some names can be read as an IPv6 address too, and nothing in the line tells which it is. The job hides
+those as well, so `/srv/std::cache` becomes `/srv/st[address]he`. The drive, the guest, the disk's slot (`scsi0`) and the
+rest of the path stay. A longer row of numbers, such as `disk-300.1.2.3`, is no address and stays too.
+
+For an NVMe drive it also reads the drive's error log:
+
+- It prints how many entries the log has. For each status it prints how many entries have it, the lowest and the highest
+  error number, and how many errors came from admin commands and how many from I/O commands (reads, writes and trims).
+- It prints nothing else of an entry, because an entry also holds a block address and bytes of the drive's maker.
+- The log holds no times. The highest number is the newest error, so a later run shows whether errors were added.
+- The log holds the newest errors only, at most 256. The count since new can therefore be higher than the entries.
+- When the drive gives only a part of its log, the job prints the counts of that part and fails.
+- The status type tells the kind of error: `0x0` generic, `0x1` specific to one command, `0x2` media or data integrity,
+  `0x3` the path to the drive, `0x7` the maker's own. Type `0x0` with code `0x02` is a command with a field that the drive
+  does not accept.
 
 What these jobs leave on a machine is the record of the sign-in. The `iscsi` checks run Ansible on `k8s-main`, which
 keeps temporary files there while a task runs. `vm-no-change` reads the Terraform state and the Proxmox API, and takes

@@ -4,6 +4,8 @@ HOO-1145's goal: the k8s-main move's "live read-only rehearsal and the after-mov
 and "No job may change pve-next, settings both Proxmox nodes share". The nodes are two real sshds; their Proxmox
 commands are stand-ins that answer from a state file and log what they were asked."""
 import hashlib
+import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -15,19 +17,29 @@ import subprocess
 import sys
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from importlib.machinery import SourceFileLoader
+from unittest import mock
 
 SCRIPT = "/source/scripts/bin/home-ops-pve-read.py"
 READS = SourceFileLoader("pve_read", SCRIPT).load_module()
 FIXTURE = Path("/fixture")
 HOSTS = {"pve-next": "127.0.0.2", "pve-node-2": "127.0.0.3"}
+# The name each node has in Proxmox. The second node's is not the title of its 1Password item, so a job that asks for the
+# title finds none of its guests.
+TARGET = "node-b"
+OWN_NAMES = {"pve-next": "pve-next", "pve-node-2": TARGET}
 GIB, MIB = 1024 ** 3, 1024 ** 2
+# What smartctl 7.4 printed for a stand-in drive whose log page mixes refused commands, reads that failed, a status of the
+# maker's own and an unused entry.
+ERROR_LOG = Path(__file__).with_name("nvme-error-log.json")
 SNIPPET = hashlib.sha256(b"#cloud-config\n").hexdigest()
 FLAGS = "fpu sse sse2 ssse3 sse4_1 sse4_2 popcnt cx16 movbe aes xsave avx f16c fma abm avx2 bmi1 bmi2"
 
 NODE_COMMAND = r'''#!/usr/bin/python3
 import json, os, sys
-name, args, node = os.path.basename(sys.argv[0]), sys.argv[1:], os.environ["STAND_IN_NODE"]
+name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+node, own_name = os.environ["STAND_IN_NODE"], os.environ["STAND_IN_NAME"]
 state = json.load(open("/fixture/state.json"))
 with open("/fixture/calls.log", "a") as log:
     log.write(json.dumps([node, name] + args) + "\n")
@@ -44,21 +56,22 @@ noproxy = name == "pvesh" and args[:1] == ["--noproxy"]
 if noproxy:
     args = args[1:]
 if name == "pvesh":
-    other = args[1].split("/")[2] if args[1].startswith("/nodes/") else node
-    if other != node and not noproxy:
+    other = args[1].split("/")[2] if args[1].startswith("/nodes/") else own_name
+    if other != own_name and not noproxy:
         effect("ssh to " + other)
     if "/storage/" in args[1] and args[1].startswith("/nodes/"):
         effect("activates storages")
 # Proxmox activates a storage as the type it is configured with, whatever its name.
-if name == "pvesm" and [one["type"] for one in state["storages"] if one["storage"] == args[1]] != ["pbs"]:
-    effect("activates " + args[1])
+storage = args[1].split(":")[0] if name == "pvesm" else None
+if storage and [one["type"] for one in state["storages"] if one["storage"] == storage] != ["pbs"]:
+    effect("activates " + storage)
 # Debian's lvs and pvs create files under /run/lvm and /run/lock/lvm without the first two, and rewrite a devices
 # file they find out of date, with a backup, unless it is turned off.
 if name in ("lvs", "pvs") and not ("--nolocking" in args and "devices/hints=none" in args):
     effect("writes /run/lvm/hints")
 if name in ("lvs", "pvs") and "--devicesfile=" not in args:
     effect("rewrites /etc/lvm/devices/system.devices")
-if (name in ("qm", "pct") and args[0] != "config") or (name == "pvesh" and args[0] != "get"):
+if (name in ("qm", "pct") and args[0] != "config") or (name == "pvesh" and args[0] != "get") or name == "vzdump":
     effect("changes: %s %s" % (name, args[0]))
 
 def out(value):
@@ -96,9 +109,13 @@ if name in ("qm", "pct") and args[0] == "config":
 if name == "pvesh" and args[0] == "get":
     path = args[1]
     parts = path.split("/")
+    # As PVE/API2/Cluster.pm answers it: the cluster itself, then its nodes, with `local` on the one that is asked.
+    if path == "/cluster/status":
+        out([{"type": "cluster", "id": "cluster", "name": "home", "nodes": 2, "quorate": 1, "version": 5}]
+            + [dict(one, local=int(one["name"] == own_name)) for one in state["members"]])
     if path == "/cluster/resources":
         out(state["guests"] + ([] if "--type" in args else
-                               [{"type": "node", "node": n, "status": "online"} for n in ("pve-next", "pve-node-2")]))
+                               [{"type": "node", "node": one["name"], "status": "online"} for one in state["members"]]))
     if len(parts) == 4 and parts[1] == "nodes" and parts[3] == "status":
         out({"cpuinfo": {"flags": state["flags"]}, "memory": {"total": state["memory_total"]}})
     if len(parts) == 4 and parts[3] == "network":
@@ -107,10 +124,10 @@ if name == "pvesh" and args[0] == "get":
         out(state["storages"])
     if path.startswith("/storage/"):
         out([one for one in state["storages"] if one["storage"] == parts[2]][0])
-    if path == "/nodes/pve-node-2/storage/local-lvm/status":
-        out({"avail": state["pool_avail"]})
 if name == "pvesm" and args[0] == "list":
-    out([])
+    out(state["backups"])
+if name == "pvesm" and args[0] == "extractconfig":
+    out("name: k8s-main")
 if name == "lvs":
     if "lv_name" in args:
         out("".join("  %s\n" % volume for volume in ["data", "vm-30100-disk-0"] + state["pool_volumes"]))
@@ -132,33 +149,78 @@ if name == "lsblk":
             yield from flat(device.get("children", []))
     out({"blockdevices": state["blockdevices"] if "--tree" in args else list(flat(state["blockdevices"]))})
 if name == "smartctl":
-    print(json.dumps(state["smart"][args[-1]]))
+    # smartctl's words choose what it prints, so a read without -l has no error log.
+    print(json.dumps(state["errors" if "-l" in args else "smart"].get(args[-1], {})))
     sys.exit(state["smart_status"])
 sys.stderr.write("stand-in has no answer for %s %s\n" % (name, " ".join(args)))
 sys.exit(2)
 '''
 
 
+# Every form of command that may reach a node, written down apart from the job's own patterns.
+LVM = "--nolocking --config devices/hints=none --devicesfile="
+LISTED = [
+    "cat /sys/class/net/{name}/lower_{name}/carrier",
+    "date +%s",
+    "findmnt -n -o SOURCE --target {path}",
+    "lsblk -J --tree -o PATH,TYPE,MAJ:MIN",
+    "lvs " + LVM + " --noheadings -o lv_name {name}",
+    "lvs " + LVM + " --noheadings --units b --nosuffix -o lv_size,data_percent {name}/{name}",
+    "pct config {number} --current 1",
+    "pvecm status",
+    *("pvesh --noproxy get %s --output-format json" % path for path in (
+        "/cluster/status", "/cluster/resources", "/cluster/resources --type vm", "/storage", "/storage/{name}",
+        "/nodes/{name}/status", "/nodes/{name}/network")),
+    "pvs " + LVM + " --reportformat json -o pv_name,vg_name",
+    "qm config {number} --current 1",
+    "sha256sum {path}/snippets/{name}",
+    "smartctl -j -i -H -A /dev/{name}",
+    "smartctl -j -l error,256 /dev/nvme{number}n{number}",
+]
+PLACES = {"{name}": "[A-Za-z0-9_.-]+", "{number}": "[0-9]+", "{path}": "(?:/[A-Za-z0-9_.-]+)+"}
+IS_LISTED = re.compile("|".join(
+    "".join(PLACES.get(part, re.escape(part)) for part in re.split(r"(\{\w+\})", form)) for form in LISTED))
+
+
 def qemu(vmid, name, node, status="running", mib=24576):
     return {"type": "qemu", "vmid": vmid, "name": name, "node": node, "status": status, "maxmem": mib * MIB}
 
 
+# What the CI machines' Terraform (resources/k8s-ci, resources/windows-ci) makes of them, as `qm config` prints it.
+CI_CLUSTER = ["agent: 1", "boot: order=scsi0", "cores: 12", "cpu: host", "ide2: local-lvm:vm-30200-cloudinit,media=cdrom",
+              "memory: 24576", "name: k8s-ci", "net0: virtio=BC:24:11:00:00:02,bridge=vmbr0,tag=50", "onboot: 1",
+              "scsi0: local-lvm:vm-30200-disk-0,discard=on,iothread=1,size=100G", "scsihw: virtio-scsi-single"]
+CI_WINDOWS = ["bios: ovmf", "boot: order=scsi0", "cpu: host",
+              "efidisk0: local-lvm:vm-30400-disk-0,efitype=4m,pre-enrolled-keys=1,size=4M", "machine: pc-q35-10.1",
+              "memory: 8192", "name: windows-ci", "net0: virtio=BC:24:11:00:00:03,bridge=vmbr0,tag=50",
+              "scsi0: local-lvm:vm-30400-disk-2,discard=on,iothread=1,size=80G,ssd=1",
+              "tpmstate0: local-lvm:vm-30400-disk-1,size=4M,version=v2.0"]
+
+
 def healthy():
-    """The cluster on the day of the move: k8s-main on pve-next with the shared CPU type and room on pve-node-2."""
+    """The cluster on the day of the move: k8s-main on pve-next with the shared CPU type and room on the other node, which
+    runs the CI machines."""
     return {
         "quorate": True,
         "flags": FLAGS,
         "memory_total": 126456 * MIB,
         "guests": [qemu(120144, "k8s-main", "pve-next"), qemu(30100, "firstmate", "pve-next", mib=49152),
                    qemu(30000, "windows-dev", "pve-next", mib=32768),
-                   qemu(90001, "k8s-template", "pve-node-2", "stopped", 4096)],
+                   qemu(30200, "k8s-ci", TARGET), qemu(30400, "windows-ci", TARGET, mib=8192),
+                   qemu(30201, "ubuntu-2404-cloud-ci", TARGET, "stopped", 2048)],
+        "members": [{"type": "node", "id": "node/" + name, "name": name, "nodeid": number, "online": 1, "level": "",
+                     "ip": HOSTS[title]} for number, (title, name) in enumerate(OWN_NAMES.items(), 1)],
+        "backups": [],
         "configs": {
             "120144": ["name: k8s-main", "cpu: x86-64-v3", "sshkeys: ssh-ed25519%20AAAAsecretish%20someone",
                        "description: not for output", "net0: virtio=BC:24:11:00:00:01,bridge=vmbr0",
                        "net1: virtio=02:00:00:20:00:02,bridge=vmbr1",
                        "scsi0: local-lvm:vm-120144-disk-0,discard=on,size=320G",
                        "ide2: local-lvm:vm-120144-cloudinit,media=cdrom"],
-            "90001": ["name: k8s-template", "scsi0: local-lvm:base-90001-disk-0,size=32G", "ide2: none,media=cdrom"],
+            "30200": [*CI_CLUSTER],
+            "30400": [*CI_WINDOWS],
+            "30201": ["name: ubuntu-2404-cloud-ci", "scsi0: local-lvm:base-30201-disk-0,discard=on,size=3584M",
+                      "ide2: none,media=cdrom", "template: 1"],
         },
         # Changes that wait for a guest's next restart.
         "pending": {},
@@ -186,13 +248,15 @@ def healthy():
             "/dev/nvme0n1": {"model_name": "Samsung SSD 980 PRO 1TB", "serial_number": "S5P2NG0R000001",
                              "smart_status": {"passed": True}, "power_on_time": {"hours": 21034},
                              "nvme_smart_health_information_log": {"percentage_used": 37, "available_spare": 100,
-                                                                   "media_errors": 0, "critical_warning": 0}},
+                                                                   "media_errors": 0, "critical_warning": 0,
+                                                                   "num_err_log_entries": 134}},
             "/dev/sda": {"model_name": "CT500MX500SSD1", "serial_number": "2105E4F00001",
                          "smart_status": {"passed": True}, "power_on_time": {"hours": 8000}, "rotation_rate": 0,
                          "ata_smart_attributes": {"table": [
                              {"name": "Percent_Lifetime_Remain", "value": 92, "raw": {"value": 8}},
                              {"name": "Temperature_Celsius", "value": 70, "raw": {"value": 30}}]}},
         },
+        "errors": {"/dev/nvme0n1": json.loads(ERROR_LOG.read_text())},
         "smart_status": 4,
     }
 
@@ -201,7 +265,8 @@ def setUpModule():
     node_bin = FIXTURE / "node-bin"
     node_bin.mkdir(parents=True)
     Path("/run/sshd").mkdir(exist_ok=True)
-    for name in ("cat", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh", "pvesm", "pvs", "qm", "sha256sum", "smartctl"):
+    for name in ("cat", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh", "pvesm", "pvs", "qm", "sha256sum", "smartctl",
+                 "vzdump"):
         (node_bin / name).write_text(NODE_COMMAND)
         (node_bin / name).chmod(0o755)
     # Every command a node is asked to run, as its sshd got it, then run as asked. `node-environment` is a test's own.
@@ -210,16 +275,21 @@ def setUpModule():
                       '[ ! -e /fixture/node-environment ] || . /fixture/node-environment\n'
                       'exec sh -c "$SSH_ORIGINAL_COMMAND"\n')
     logged.chmod(0o755)
-    for key in ("job", "host"):
+    for key in ("job", *("host-" + node for node in HOSTS)):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(FIXTURE / key)], check=True)
     Path("/root/.ssh").mkdir(mode=0o700, exist_ok=True)
     shutil.copy(FIXTURE / "job.pub", "/root/.ssh/authorized_keys")
     os.chmod("/root/.ssh/authorized_keys", 0o600)
     for node, address in HOSTS.items():
-        subprocess.run(["/usr/sbin/sshd", "-f", "/dev/null", "-h", str(FIXTURE / "host"), "-o",
+        subprocess.run(["/usr/sbin/sshd", "-f", "/dev/null", "-h", str(FIXTURE / ("host-" + node)), "-o",
                         "ListenAddress=" + address, "-o", "PidFile=none", "-o",
                         "ForceCommand=" + str(logged), "-o",
-                        "SetEnv=STAND_IN_NODE=%s PATH=%s:/usr/bin:/bin" % (node, node_bin)], check=True)
+                        "SetEnv=STAND_IN_NODE=%s STAND_IN_NAME=%s PATH=%s:/usr/bin:/bin" % (node, OWN_NAMES[node], node_bin)],
+                       check=True)
+
+
+def public_key(name):
+    return " ".join((FIXTURE / (name + ".pub")).read_text().split()[:2])
 
 
 class OnNodes(unittest.TestCase):
@@ -241,11 +311,10 @@ class OnNodes(unittest.TestCase):
         home.mkdir()
         self.env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LANG": "C.UTF-8", "SSH_AUTH_SOCK": agent,
                     "HOME_OPS_IDENTITY": str(FIXTURE / "job.pub")}
-        host_key = " ".join((FIXTURE / "host.pub").read_text().split()[:2])
         for node, address in HOSTS.items():
             prefix = "HOME_OPS_" + READS.NODES[node]
             known = home / (node + "_known_hosts")
-            known.write_text("%s %s\n" % (address, host_key))
+            known.write_text("%s %s\n" % (address, public_key("host-" + node)))
             self.env[prefix + "_HOST"] = address
             self.env[prefix + "_KNOWN_HOSTS"] = str(known)
 
@@ -274,11 +343,11 @@ class ReadJobs(OnNodes):
         # What the sshds were asked to run, so a module Ansible sent or a command around run_on would show.
         self.assertTrue(self.sent(), "no command reached a node")
         for _, line in self.sent():
-            self.assertEqual(READS.read_command(shlex.split(line)), line)
+            self.assertTrue(IS_LISTED.fullmatch(line), "no read on the list: " + line)
         self.assertNodesUntouched()
 
     def after_move(self, state):
-        state["guests"][0]["node"] = "pve-node-2"
+        state["guests"][0]["node"] = TARGET
 
     def test_move_plan_passes_on_a_cluster_ready_to_move(self):
         status, output = self.job("move-plan")
@@ -286,8 +355,8 @@ class ReadJobs(OnNodes):
         self.assertIn("PASS  the rehearsal's checks pass", output)
         self.assertIn("Route: online, the VM keeps running", output)
         self.assertSentOnlyListedReads()
-        # What the play asks about pve-node-2 the job asks that node, with its own sign-in.
-        self.assertIn(["pve-node-2", "pvesh", "--noproxy", "get", "/nodes/pve-node-2/network", "--output-format",
+        # What the play asks about the other node the job asks that node, with its own sign-in.
+        self.assertIn(["pve-node-2", "pvesh", "--noproxy", "get", "/nodes/%s/network" % TARGET, "--output-format",
                        "json"], self.calls())
         self.assertIn(["pve-node-2", "sha256sum", "/var/lib/vz/snippets/k8s-main-user.yaml"], self.calls())
         self.assertNotIn("ssh", [words[1] for words in self.calls()])
@@ -318,7 +387,7 @@ class ReadJobs(OnNodes):
             "The cluster is not quorate": lambda s: s.update(quorate=False),
             "is missing or differs from": lambda s: s["snippet"].update({"pve-node-2": "0" * 64}),
             "is missing on pve-next": lambda s: s["snippet"].update({"pve-next": None}),
-            "has no link on pve-node-2": lambda s: s["live"].update(vmbr1={"enp5s0.20": "0"}),
+            "has no link on " + TARGET: lambda s: s["live"].update(vmbr1={"enp5s0.20": "0"}),
             # The staged port has link too, on another bridge.
             "is not on its bridge now": lambda s: s["bridges"].update(vmbr1="enp5s0"),
             "and no other disk there": lambda s: s.update(pool_volumes=["vm-120144-disk-0", "vm-120144-disk-1"]),
@@ -334,8 +403,7 @@ class ReadJobs(OnNodes):
         self.assertSentOnlyListedReads()
 
     def test_a_node_with_another_host_key_runs_nothing(self):
-        other = " ".join((FIXTURE / "job.pub").read_text().split()[:2])
-        Path(self.env["HOME_OPS_PVE_NODE_2_KNOWN_HOSTS"]).write_text("127.0.0.3 %s\n" % other)
+        Path(self.env["HOME_OPS_PVE_NODE_2_KNOWN_HOSTS"]).write_text("127.0.0.3 %s\n" % public_key("host-pve-next"))
         status, output = self.job("drive")
         self.assertEqual((status, self.calls()), (1, []), output)
 
@@ -362,21 +430,72 @@ class ReadJobs(OnNodes):
                 self.assertEqual(status, 1, output)
 
     def test_drive_reports_each_drive_and_the_guests_on_it(self):
-        status, output = self.job("drive", self.after_move)
+        status, output = self.job("drive")
         self.assertEqual(status, 0, output)
         nvme = output[output.index("pve-node-2 /dev/nvme0n1"):]
         sata = output[output.index("pve-node-2 /dev/sda"):output.index("pve-node-2 /dev/nvme0n1")]
+        guests = nvme[nvme.index("guest disks on it:"):nvme.index("PASS")].splitlines()[1:]
+        self.assertEqual([line.strip() for line in guests], [
+            "qemu 30200 (k8s-ci, running): ide2: local-lvm:vm-30200-cloudinit,media=cdrom",
+            "qemu 30200 (k8s-ci, running): scsi0: local-lvm:vm-30200-disk-0,discard=on,iothread=1,size=100G",
+            "qemu 30201 (ubuntu-2404-cloud-ci, stopped): scsi0: local-lvm:base-30201-disk-0,discard=on,size=3584M",
+            "qemu 30400 (windows-ci, running): efidisk0: local-lvm:vm-30400-disk-0,efitype=4m,pre-enrolled-keys=1,size=4M",
+            "qemu 30400 (windows-ci, running): scsi0: local-lvm:vm-30400-disk-2,discard=on,iothread=1,size=80G,ssd=1",
+            "qemu 30400 (windows-ci, running): tpmstate0: local-lvm:vm-30400-disk-1,size=4M,version=v2.0",
+        ])
         for said in ("model: Samsung SSD 980 PRO 1TB", "serial: S5P2NG0R000001", "powered on, hours: 21034",
                      "health: passed", "NVMe wear used, percent: 37", "NVMe media errors: 0",
-                     "storages on it: local, local-lvm", "qemu 120144 (k8s-main, running): scsi0: local-lvm",
-                     "qemu 90001 (k8s-template, stopped): scsi0: local-lvm"):
+                     "storages on it: local, local-lvm"):
             self.assertIn(said, nvme)
         for said in ("serial: 2105E4F00001", "Percent_Lifetime_Remain: value 92, raw 8", "guest disks on it: none"):
             self.assertIn(said, sata)
+        log = nvme[nvme.index("NVMe errors counted"):nvme.index("  NVMe wear")].splitlines()
+        self.assertEqual([line.strip() for line in log], [
+            "NVMe errors counted since new: 134",
+            "NVMe error log, which holds no times: 15 entries",
+            "status type 0x0 code 0x02: entries 12, error numbers 119 to 134, admin commands 12, I/O commands 0",
+            "status type 0x2 code 0x81: entries 2, error numbers 130 to 131, admin commands 0, I/O commands 2",
+            "status type 0x1 code 0xc9: entries 1, error numbers 127 to 127, admin commands 1, I/O commands 0",
+        ])
+        # The block addresses and a command's number of the entries for reads that failed.
+        for kept in ("1234567893", "1234567894", "2587"):
+            self.assertIn(kept, ERROR_LOG.read_text())
+            self.assertNotIn(kept, output)
+        self.assertEqual([words for _, *words in self.calls() if "-l" in words],
+                         [["smartctl", "-j", "-l", "error,256", "/dev/nvme0n1"]])
         # Only disk lines of a guest's configuration reach the output.
         for kept in ("sshkeys", "secretish", "not for output", "net0"):
             self.assertNotIn(kept, output)
         self.assertSentOnlyListedReads()
+
+    # A list without a guest of the node is what a wrong name gives too, so it does not show that the drive is free.
+    def test_drive_fails_when_it_finds_no_guest_of_the_node(self):
+        def elsewhere(state):
+            state["guests"] = [one for one in state["guests"] if one["node"] == "pve-next"]
+
+        status, output = self.job("drive", elsewhere)
+        self.assertEqual(status, 1, output)
+        self.assertIn("FAIL  no guest of pve-node-2 was found", output)
+        self.assertIn("guest disks on it: not known", output)
+        self.assertNotIn("guest disks on it: none", output)
+
+    # Without the node's name in Proxmox no job can tell which guests and paths are the node's.
+    def test_a_job_fails_when_a_node_does_not_say_its_name(self):
+        for what in ("drive", "moved", "move-plan"):
+            with self.subTest(what):
+                status, output = self.job(what, lambda s: s["members"].pop(1))
+                self.assertEqual(status, 1, output)
+                self.assertIn("FAIL  Unread: pve-node-2's name in Proxmox was not read", output)
+
+    # A storage can be limited to nodes, which Proxmox writes by their names.
+    def test_drive_counts_a_storage_limited_to_this_node_and_leaves_out_another_nodes(self):
+        def limited(state):
+            state["storages"][1]["nodes"] = "pve-next," + TARGET
+            state["storages"].append({"storage": "elsewhere", "type": "lvmthin", "vgname": "pve", "nodes": "pve-next"})
+
+        status, output = self.job("drive", limited)
+        self.assertEqual(status, 0, output)
+        self.assertIn("storages on it: local, local-lvm\n", output)
 
     # lsblk shows a volume that is spread over two drives once under each.
     def test_drive_shows_what_is_spread_over_two_drives_on_both(self):
@@ -386,7 +505,7 @@ class ReadJobs(OnNodes):
             state["blockdevices"][0]["children"] = [
                 {"path": "/dev/sda1", "type": "part", "maj:min": "8:1", "children": volumes}]
             state["blockdevices"][1]["children"][0]["children"] = volumes
-            state["configs"]["90001"].append("scsi1: /dev/mapper/spread,size=32G")
+            state["configs"]["30201"].append("scsi1: /dev/mapper/spread,size=32G")
 
         status, output = self.job("drive", spread)
         self.assertEqual(status, 0, output)
@@ -394,23 +513,86 @@ class ReadJobs(OnNodes):
         self.assertIn("storages on it: local\n", sata)
         self.assertIn("storages on it: local, local-lvm\n", nvme)
         for one in (sata, nvme):
-            self.assertIn("qemu 90001 (k8s-template, stopped): scsi1: /dev/mapper/spread", one)
+            self.assertIn("qemu 30201 (ubuntu-2404-cloud-ci, stopped): scsi1: /dev/mapper/spread", one)
 
     def test_drive_fails_when_a_fact_or_a_guest_disk_cannot_be_read(self):
         cases = {
             "/dev/sda: serial was not read": lambda s: s["smart"]["/dev/sda"].pop("serial_number"),
             "/dev/nvme0n1: health was not read": lambda s: s["smart"]["/dev/nvme0n1"].pop("smart_status"),
-            "the drive of qemu 120144": lambda s: (self.after_move(s), s["storages"].pop(1)),
+            "the drive of qemu 30200": lambda s: s["storages"].pop(1),
             # Without its wear attribute an SSD's report does not say how worn it is.
             "/dev/sda: wear was not read": lambda s: s["smart"]["/dev/sda"]["ata_smart_attributes"]["table"].pop(0),
             "/dev/nvme0n1: wear was not read":
                 lambda s: s["smart"]["/dev/nvme0n1"]["nvme_smart_health_information_log"].pop("percentage_used"),
+            "/dev/nvme0n1: NVMe errors counted since new was not read":
+                lambda s: s["smart"]["/dev/nvme0n1"]["nvme_smart_health_information_log"].pop("num_err_log_entries"),
+            # smartctl leaves the log out when the drive refuses to give it.
+            "/dev/nvme0n1: NVMe error log, which holds no times was not read":
+                lambda s: s["errors"]["/dev/nvme0n1"].pop("nvme_error_information_log"),
         }
         for said, change in cases.items():
             with self.subTest(said):
                 status, output = self.job("drive", change)
                 self.assertEqual(status, 1, output)
                 self.assertIn(said, output)
+
+    # smartctl answers a log without errors with no table.
+    def test_drive_passes_with_an_empty_error_log(self):
+        status, output = self.job("drive", lambda s: s["errors"]["/dev/nvme0n1"].update(
+            nvme_error_information_log={"size": 64, "read": 64, "unread": 0}))
+        self.assertEqual(status, 0, output)
+        self.assertIn("NVMe error log, which holds no times: 0 entries\n", output)
+
+    # For a drive with 128 places that refused the second half, smartctl 7.4 printed these three counts and ended with
+    # status 0.
+    def test_drive_fails_on_a_part_of_the_error_log_and_shows_its_counts(self):
+        status, output = self.job("drive", lambda s: (s.update(smart_status=0), s["errors"]["/dev/nvme0n1"][
+            "nvme_error_information_log"].update(size=128, read=64, unread=0)))
+        self.assertEqual(status, 1, output)
+        self.assertIn("NVMe error log, which holds no times: 15 entries, from the 64 of its 128 places that were read\n"
+                      "    status type 0x0 code 0x02: entries 12, error numbers 119 to 134", output)
+        self.assertIn("FAIL  /dev/nvme0n1: the rest of the NVMe error log was not read", output)
+
+    def test_drive_prints_no_text_in_the_place_of_the_error_count(self):
+        status, output = self.job("drive", lambda s: s["smart"]["/dev/nvme0n1"][
+            "nvme_smart_health_information_log"].update(num_err_log_entries="at 192.0.2.42, 5B2QGXA7"))
+        self.assertEqual(status, 1, output)
+        self.assertIn("FAIL  /dev/nvme0n1: NVMe errors counted since new was not read", output)
+        self.assertNotIn("5B2QGXA7", output)
+
+    def test_drive_prints_no_network_address_and_keeps_which_disk_it_is(self):
+        def mounted(state):
+            state["guests"].append({"type": "lxc", "vmid": 30500, "name": "ci-cache", "node": TARGET, "status": "running"})
+            state["configs"]["30500"] = ["rootfs: local-lvm:vm-30500-disk-0,size=8G",
+                                         "mp0: local-lvm:vm-30500-disk-1,mp=/srv/2001:db8::42/cache,size=64G",
+                                         "mp1: local-lvm:vm-30500-disk-2,mp=/srv/shareabcd::fcache/ci,size=64G"]
+
+        status, output = self.job("drive", mounted)
+        self.assertEqual(status, 0, output)
+        nvme = output[output.index("pve-node-2 /dev/nvme0n1"):]
+        self.assertIn("serial: S5P2NG0R000001", nvme)
+        for disk in ("mp0: local-lvm:vm-30500-disk-1,mp=/srv/[address]/cache,size=64G",
+                     "mp1: local-lvm:vm-30500-disk-2,mp=/srv/share[address]he/ci,size=64G"):
+            self.assertIn("lxc 30500 (ci-cache, running): " + disk + "\n", nvme)
+
+        def over_the_network(state):
+            state["configs"]["30400"].append(
+                "scsi1: /dev/disk/by-path/ip-192.0.2.42:3260-iscsi-iqn.2005-10.org.freenas.ctl:ci-lun-0,size=32G")
+            state["configs"]["30200"].append("scsi1: /dev/disk/by-path/pci-0000:01:00.0-nvme-2,size=32G")
+
+        status, output = self.job("drive", over_the_network)
+        self.assertEqual(status, 1, output)
+        self.assertIn("FAIL  the drive of qemu 30400 (windows-ci, running): scsi1: /dev/disk/by-path/ip-[address]:3260-iscsi-"
+                      "iqn.2005-10.org.freenas.ctl:ci-lun-0,size=32G could not be told", output)
+        self.assertIn("scsi1: /dev/disk/by-path/pci-0000:01:00.0-nvme-2,size=32G could not be told", output)
+
+        def mount_gone(state):
+            state["storages"].append({"storage": "scratch", "type": "dir", "path": "/mnt/192.0.2.42"})
+            state["gone"] = ["/mnt/192.0.2.42"]
+
+        status, output = self.job("drive", mount_gone)
+        self.assertEqual(status, 1, output)
+        self.assertIn("FAIL  Unread: pve-node-2: findmnt -n -o SOURCE --target /mnt/[address] ended with status 1", output)
 
     # A spinning drive has no flash to wear out.
     def test_drive_passes_a_spinning_drive_that_reports_no_wear(self):
@@ -433,7 +615,7 @@ class ReadJobs(OnNodes):
 
         def on_the_other_node(total):
             return lambda s: (s.update(memory_total=total * MIB),
-                              s["guests"].append(qemu(90002, "elsewhere", "pve-node-2", mib=65536)))
+                              s["guests"].append(qemu(90002, "elsewhere", TARGET, mib=65536)))
 
         for total, status in ((needed, 0), (needed - 1, 1)):
             with self.subTest(total=total):
@@ -444,16 +626,27 @@ class ReadJobs(OnNodes):
 
     def test_a_play_that_asks_for_a_change_reaches_no_node(self):
         (FIXTURE / "state.json").write_text(json.dumps(healthy()))
+        # The names, as run_play hands them to the commands of a play.
+        env = {**self.env, **{"HOME_OPS_%s_OWN_NAME" % READS.NODES[node]: name for node, name in OWN_NAMES.items()}}
+        hop = lambda name, address=HOSTS["pve-node-2"], check="yes": [
+            "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=" + check, "-o", "UpdateHostKeys=no",
+            "-o", "HostKeyAlias=" + name, "-o", "UserKnownHostsFile=/etc/pve/nodes/%s/ssh_known_hosts" % name,
+            "-o", "GlobalKnownHostsFile=none", "root@" + address]
         for words in (["as", "pve-next", "qm", "shutdown", "120144"],
                       ["as", "pve-next", "vzdump", "120144"],
-                      ["as-ssh", "-o", "BatchMode=yes", "root@pve-node-2", "rm", "-rf", "/var/lib/vz"],
-                      # A read, so only the check of the hop itself refuses it.
-                      ["as-ssh", "-o", "BatchMode=yes", "root@pve-next", "date", "+%s"],
+                      ["as-ssh", "-o", "BatchMode=yes", "root@" + TARGET, "date", "+%s"],
+                      ["as-ssh", *hop(TARGET), "rm", "-rf", "/var/lib/vz"],
+                      # Reads, so only the check of the hop itself refuses them.
+                      ["as-ssh", *hop("pve-next"), "date", "+%s"],
+                      ["as-ssh", *hop(TARGET, HOSTS["pve-next"]), "date", "+%s"],
+                      ["as-ssh", *hop(TARGET, check="no"), "date", "+%s"],
+                      # The title of a node's item is no name of a node.
+                      ["as", "pve-next", "pvesh", "get", "/nodes/pve-node-2/status", "--output-format", "json"],
                       ["as", "pve-next", "pvesm", "list", "pbs-nas", "--vmid", "120144", "--output-format", "json"],
                       ["as", "pve-next", "pvesh", "get", "/nodes/pve-next/storage/local-lvm/status",
                        "--output-format", "json"]):
             with self.subTest(words=words):
-                done = subprocess.run(["/usr/bin/python3", "-I", SCRIPT, *words], env=self.env, capture_output=True,
+                done = subprocess.run(["/usr/bin/python3", "-I", SCRIPT, *words], env=env, capture_output=True,
                                       text=True, timeout=60)
                 self.assertEqual(done.returncode, 126, done.stdout + done.stderr)
                 self.assertIn("REFUSED", done.stderr)
@@ -461,9 +654,9 @@ class ReadJobs(OnNodes):
 
 
 class OnlyReads(unittest.TestCase):
-    """Rule: a node is sent only a command of the forms listed as reads, whatever the words are. This checks the words
-    of a command, not what a node does with it: the stand-ins above record the effects known from Proxmox's and LVM's
-    behavior."""
+    """Rule: a node is sent only a command of the forms listed as reads, whatever the words are, and a read of one node's
+    API goes to that node alone. This checks the words that ssh gets, not what a node does with them: the stand-ins above
+    record the effects known from Proxmox's and LVM's behavior."""
 
     # Forms of these programs, from their manuals, that change a node.
     CHANGING = {"qm": {"set", "start", "stop", "shutdown", "reboot", "migrate", "destroy", "create", "resize", "unlock"},
@@ -476,63 +669,386 @@ class OnlyReads(unittest.TestCase):
 
     def words(self, random_):
         programs = [*READS.READS, "vzdump", "lvremove", "rm", "sh", "ssh", "systemctl", "tee", "zfs", "apt-get"]
-        arguments = ["get", "config", "list", "status", "/nodes/pve-next", "/cluster/resources", "120144", "+%s",
-                     "--output-format", "json", "--vmid", "local-lvm", "--type", "vm", "-j", "-i", "-H", "-A",
-                     "-t", "-s", "-S", "long", "off", "/dev/nvme0n1", "-J", "-o", "PATH,TYPE,MAJ:MIN", "--noheadings",
+        arguments = ["get", "config", "list", "status", "/nodes/pve-next", "/cluster/resources", "/cluster/status",
+                     "/cluster/config", "120144", "+%s", "--output-format", "json", "--vmid", "local-lvm", "--type", "vm",
+                     "-j", "-i", "-H", "-A", "-t", "-s", "-S", "-l", "error,256", "scttemp,1,p", "long", "off",
+                     "/dev/nvme0n1", "/dev/sda", "-J", "-o", "PATH,TYPE,MAJ:MIN", "--noheadings",
                      "--set", "--delete", "--noproxy", "--current", "1", "pbs-nas", "/storage",
-                     "/nodes/pve-node-2/storage/local-lvm/status", "/nodes/pve-next/network", "--tree", "lv_name",
-                     "/sys/class/net/eno1/carrier", "/etc/passwd", "/var/lib/vz/snippets/a.yaml",
+                     "/nodes/%s/storage/local-lvm/status" % TARGET, "/nodes/pve-next/network", "/nodes/%s/network" % TARGET,
+                     "/nodes/pve-node-2/status", "--tree", "lv_name",
+                     "/sys/class/net/eno1/carrier", "/etc/passwd", "/var/lib/vz/snippets/a.yaml", "/access/users",
                      ";", "&&", "|", ">", "$(reboot)", "`reboot`", "a b", "\n", "rm", "-rf", "/",
                      *sorted(set().union(*self.CHANGING.values()))]
         return [random_.choice(programs)] + [random_.choice(arguments) for _ in range(random_.randint(0, 7))]
 
-    def test_no_words_that_change_a_node_or_reach_its_shell_are_sent(self):
+    def setUp(self):
+        self.env = {"HOME_OPS_IDENTITY": "/keys/job.pub", "SSH_AUTH_SOCK": "/keys/agent"}
+        for node, name in READS.NODES.items():
+            self.env.update({"HOME_OPS_%s_HOST" % name: HOSTS[node], "HOME_OPS_%s_OWN_NAME" % name: OWN_NAMES[node],
+                             "HOME_OPS_%s_KNOWN_HOSTS" % name: "/keys/" + node})
+
+    def reached(self, ask, node, words):
+        """What ssh was started with when a job or a play asked for these words, or None. The words and the node are the
+        test's; only ssh itself is not run."""
+        started = []
+
+        def ssh(argv, **_):
+            started.append(argv)
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(READS.subprocess, "run", ssh), \
+                redirect_stderr(io.TextIOWrapper(io.BytesIO())):
+            try:
+                ask(node, words)
+            except READS.Refused:
+                self.assertEqual(started, [], "a refused command reached a node")
+        self.assertLessEqual(len(started), 1)
+        return started[0] if started else None
+
+    def test_only_reads_reach_a_node_and_each_reaches_the_node_it_is_about(self):
         random_ = random.Random(self.SEED)
         real = [["qm", "config", "120144", "--current", "1"], ["pvesh", "get", "/storage", "--output-format", "json"],
-                ["pvesh", "get", "/nodes/pve-node-2/network", "--output-format", "json"],
+                ["pvesh", "get", "/cluster/status", "--output-format", "json"],
+                ["smartctl", "-j", "-l", "error,256", "/dev/nvme0n1"],
+                ["pvesh", "get", "/nodes/pve-next/status", "--output-format", "json"],
+                ["pvesh", "get", "/nodes/%s/network" % TARGET, "--output-format", "json"],
+                ["pvesh", "--noproxy", "get", "/nodes/%s/status" % TARGET, "--output-format", "json"],
                 ["smartctl", "-j", "-i", "-H", "-A", "/dev/nvme0n1"], ["date", "+%s"], ["pvecm", "status"],
                 ["pvs", *READS.LVM_READ_ONLY.split(), "--reportformat", "json", "-o", "pv_name,vg_name"],
                 ["lvs", *READS.LVM_READ_ONLY.split(), "--noheadings", "-o", "lv_name", "pve"],
                 ["cat", "/sys/class/net/vmbr0/lower_enp5s0/carrier"]]
-        sent = 0
+        # What the same programs can also read, and no job may send.
+        unlisted = [["pvesh", "get", path, "--output-format", "json"] for path in (
+            "/cluster/config", "/cluster/backup", "/access/users", "/nodes/%s/config" % TARGET, "/nodes/pve-next/qemu",
+            "/nodes/%s/storage" % TARGET, "/storage/local/content")]
+        unlisted += [["qm", "list"], ["qm", "config", "120144"], ["pct", "list"], ["pvecm", "nodes"], ["date"],
+                     ["smartctl", "-j", "-x", "/dev/nvme0n1"], ["smartctl", "-j", "-l", "selftest", "/dev/nvme0n1"],
+                     ["sha256sum", "/etc/shadow"], ["cat", "/etc/pve/user.cfg"], ["lsblk", "-J"], ["findmnt", "-J"],
+                     ["lvs", *READS.LVM_READ_ONLY.split()], ["pvs", *READS.LVM_READ_ONLY.split()]]
+        sent, passed_on, kept_back = 0, 0, 0
         for case in range(self.CASES):
             if case % 2:
                 words = self.words(random_)
             else:
-                # A real read with words changed, added or dropped, so cases come close to what is sent.
-                words = list(random_.choice(real))
+                # A read, listed or not, with words changed, added or dropped, so cases come close to what is sent.
+                words = list(random_.choice(random_.choice((real, real, unlisted))))
                 for _ in range(random_.randint(0, 2)):
                     at = random_.randrange(len(words) + 1)
                     words[at:at + random_.randint(0, 1)] = self.words(random_)[1:2]
-            try:
-                line = READS.read_command(words)
-            except READS.Refused:
+            # `run_on` is the way of the jobs themselves, and `forward` the way of a play's commands.
+            node, by_play = random_.choice(list(HOSTS)), random_.random() < 0.5
+            argv = self.reached(READS.forward if by_play else READS.run_on, node, words)
+            about = next((word.split("/")[2] for word in words if word.startswith("/nodes/")), OWN_NAMES[node])
+            if argv is None:
+                kept_back += about != OWN_NAMES[node]
                 continue
             sent += 1
-            with self.subTest(words=words):
-                program, arguments = words[0], words[1:]
-                self.assertIn(program, ("cat", "date", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh",
-                                        "pvs", "qm", "sha256sum", "smartctl"))
-                if program == "pvesh":
-                    # Without it pvesh reaches another node over the cluster's ssh.
-                    self.assertEqual(shlex.split(line)[1], "--noproxy")
-                    arguments = [word for word in arguments if word != "--noproxy"]
-                    # A node's storage status or content activates storages.
-                    self.assertFalse(re.match(r"/nodes/[^/]+/storage", arguments[1]), arguments)
-                if program in self.CHANGING:
-                    self.assertNotIn(arguments[0], self.CHANGING[program])
-                if program in ("lvs", "pvs"):
-                    self.assertEqual(arguments[:4], ["--nolocking", "--config", "devices/hints=none", "--devicesfile="])
-                if program == "cat":
-                    self.assertRegex(" ".join(arguments), r"^/sys/class/net/[^/ ]+/lower_[^/ ]+/carrier$")
-                if program == "smartctl":
-                    self.assertFalse({"-t", "-s", "-S", "--set"} & set(arguments))
-                if program == "date":
-                    self.assertEqual(arguments, ["+%s"])
-                for mark in ";&|<>$`\n()":
-                    self.assertNotIn(mark, line.replace("'", ""))
-        # Enough of the cases were reads for the assertions to have looked at something.
+            with self.subTest(node=node, by_play=by_play, words=words):
+                [recipient] = [one for one, name in OWN_NAMES.items() if name == about]
+                if not by_play:
+                    self.assertEqual(recipient, node)
+                passed_on += recipient != node
+                self.assertEqual(argv[-2], HOSTS[recipient])
+                self.assertIn('UserKnownHostsFile="/keys/%s"' % recipient, argv)
+                # As asked, but never without the word that keeps pvesh from the other node over the cluster's ssh.
+                if words[0] == "pvesh" and words[1] != "--noproxy":
+                    words = ["pvesh", "--noproxy", *words[1:]]
+                self.assertEqual(argv[-1], " ".join(words))
+                self.assertTrue(IS_LISTED.fullmatch(argv[-1]), "no read on the list: " + argv[-1])
+        # Enough of each kind for the assertions to have looked at something.
         self.assertGreater(sent, 500)
+        self.assertGreater(passed_on, 100)
+        self.assertGreater(kept_back, 100)
+
+
+class MoveHop(OnNodes):
+    """Rule: a wrong address or key stops every mode before a change. The play itself, with real Ansible and OpenSSH, as
+    `move-node` runs it on pve-next: its one hop goes to pve-node-2's sshd, and pve-next's own ssh settings accept any
+    key."""
+
+    # The first change each mode makes with the VM as healthy() has it. The stand-ins record a change and then fail, so
+    # none comes after it.
+    FIRST_CHANGE = {"plan": [], "backup": ["vzdump 120144"], "restart": ["qm shutdown"], "move": ["qm migrate"],
+                    "offline": ["qm shutdown"]}
+    SETTINGS = Path("/etc/ssh/ssh_config.d/any-key.conf")
+    RECORDED = Path("/etc/pve/nodes") / TARGET / "ssh_known_hosts"
+    LOGIN = Path("/root/.ssh/id_ed25519")
+    # Run by a node's sshd before each command it is sent.
+    AT_SIGN_IN = FIXTURE / "node-environment"
+
+    def setUp(self):
+        super().setUp()
+        # Each of these alone lets ssh reach a machine with another key, the last once a connection is open.
+        self.SETTINGS.write_text("StrictHostKeyChecking no\nKnownHostsCommand /bin/echo %H %t %K\n"
+                                 "ControlMaster auto\nControlPath /root/.ssh/shared-%C\nControlPersist 5\n")
+        shutil.copy(FIXTURE / "job", self.LOGIN)
+        self.RECORDED.parent.mkdir(parents=True, exist_ok=True)
+        for left in (self.SETTINGS, self.LOGIN, self.AT_SIGN_IN):
+            self.addCleanup(left.unlink, missing_ok=True)
+
+    def play(self, mode, cluster_has, given, key, snippet=SNIPPET):
+        """The play's exit status and output, and the changes it asked pve-next for. `cluster_has` is the address the cluster
+        has for the target, `given` the one the play is told, `key` the host key the cluster keeps for it, and `snippet`
+        the hash of the target's snippet."""
+        state = healthy()
+        state["snippet"]["pve-node-2"] = snippet
+        state["members"][1]["ip"] = cluster_has
+        state["backups"] = [{"volid": "pbs-nas:backup/vm/120144/fresh", "ctime": int(time.time())}]
+        (FIXTURE / "state.json").write_text(json.dumps(state))
+        self.RECORDED.write_text("%s %s\n" % (TARGET, key))
+        for log in ("effects.log", "sshd-commands.log"):
+            (FIXTURE / log).write_text("")
+        done = subprocess.run(
+            ["ansible-playbook", "-i", "localhost,", "/source/resources/k8s/src/provision/move-node.yml", "-e", json.dumps({
+                "move_mode": mode, "to_node": TARGET, "to_address": given, "ansible_connection": "local",
+                "ansible_become": False})],
+            env={"PATH": "%s:/usr/bin:/bin" % (FIXTURE / "node-bin"), "HOME": "/root", "LANG": "C.UTF-8",
+                 "STAND_IN_NODE": "pve-next", "STAND_IN_NAME": "pve-next"},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        effects = (FIXTURE / "effects.log").read_text().splitlines()
+        return (done.returncode, done.stdout + done.stderr,
+                [line.removeprefix("pve-next: changes: ") for line in effects if ": changes: " in line])
+
+    def assertStopsEveryMode(self, said, last_read=None, **at):
+        """Every mode stops before its first change, with `last_read` the last program that ran on the target."""
+        for mode in self.FIRST_CHANGE:
+            with self.subTest(mode):
+                status, output, changes = self.play(mode, **at)
+                self.assertNotEqual(status, 0, output)
+                self.assertEqual(changes, [], output)
+                self.assertEqual([line.split()[0] for _, line in self.sent()][-1:], [last_read] if last_read else [], output)
+                self.assertIn(said, output)
+
+    def test_every_mode_gets_past_the_hop_to_the_right_node(self):
+        second = HOSTS["pve-node-2"]
+        for mode, change in self.FIRST_CHANGE.items():
+            with self.subTest(mode):
+                status, output, changes = self.play(mode, second, second, public_key("host-pve-node-2"))
+                self.assertEqual(changes, change, output)
+                self.assertEqual(status == 0, mode == "plan", output)
+                self.assertEqual({node for node, _ in self.sent()}, {"pve-node-2"})
+
+    def test_a_wrong_key_stops_every_mode_before_a_change(self):
+        second = HOSTS["pve-node-2"]
+        self.assertStopsEveryMode("Host key verification failed", cluster_has=second, given=second, key=public_key("job"))
+
+    def test_a_key_that_is_wrong_from_the_last_read_on_stops_every_mode_before_a_change(self):
+        second = HOSTS["pve-node-2"]
+        self.AT_SIGN_IN.write_text('case "$SSH_ORIGINAL_COMMAND" in lvs*) echo "%s %s" >%s ;; esac\n' % (
+            TARGET, public_key("job"), self.RECORDED))
+        self.assertStopsEveryMode("Host key verification failed", last_read="lvs", cluster_has=second, given=second,
+                                  key=public_key("host-pve-node-2"))
+
+    def test_a_missing_snippet_stops_neither_a_backup_nor_the_restart(self):
+        second = HOSTS["pve-node-2"]
+        for mode in ("backup", "restart"):
+            with self.subTest(mode):
+                _, output, changes = self.play(mode, second, second, public_key("host-pve-node-2"), snippet=None)
+                self.assertEqual(changes, self.FIRST_CHANGE[mode], output)
+
+    def test_another_machine_at_the_address_stops_every_mode_before_a_change(self):
+        other = HOSTS["pve-next"]
+        self.assertStopsEveryMode("Host key verification failed", cluster_has=other, given=other,
+                                  key=public_key("host-pve-node-2"))
+
+    # Another member of the cluster can be online, have its own key there, and not be the second node.
+    def test_a_member_at_another_address_than_given_stops_every_mode_before_a_change(self):
+        other = HOSTS["pve-next"]
+        self.assertStopsEveryMode("The cluster has another address for " + TARGET, cluster_has=other,
+                                  given=HOSTS["pve-node-2"], key=public_key("host-pve-next"))
+
+
+class NoAddress(unittest.TestCase):
+    """Rule: the drive job hides each part of a line that can be read as a network address, also where it can be a name, and
+    the rest of the line stays as it was. A part of a longer row of numbers is no address."""
+
+    SEED = 1501
+    CASES = 3000
+    AROUND = ("scsi1: /dev/disk/by-path/ip-%s-iscsi-iqn.2005-10.org.freenas.ctl:ci-lun-0,size=32G",
+              "mp0: local-lvm:vm-30500-disk-1,mp=/srv/%s/cache", "  storages on it: local, nas-%s",
+              "FAIL  Unread: pve-node-2: findmnt -n -o SOURCE --target /mnt/%s ended with status 1", "mp1: //%s/ci,mp=/ci",
+              "scsi2: local:30400/%s.raw,size=8G")
+    # What stands next to the address here can be a part of an IPv6 address too: the e of share, the cac of cache, a colon.
+    TOUCHING = ("mp2: cache:%s/ci,mp=/ci", "mp3: /mnt/pve/%s:/export,mp=/ci", "scsi3: /srv/share%s/cache,size=8G",
+                "scsi4: local:30400/%scache.raw,size=8G", "mp4: local-lvm:vm-30500-disk-2,mp=/srv/share%scache,size=8G")
+
+    def shown(self, line):
+        with redirect_stdout(io.StringIO()) as out:
+            READS.say(line)
+        return out.getvalue().removesuffix("\n")
+
+    def written(self, random_):
+        """One address in one of the ways it is written."""
+        if random_.random() < 0.4:
+            four = str(ipaddress.IPv4Address(random_.getrandbits(32)))
+            return random_.choice((four, four + ":3260", "::ffff:" + four)), four
+        # Groups of zeros, so that the short form leaves some out at the start, in the middle and at the end.
+        groups = [random_.choice((0, 0, random_.getrandbits(16))) for _ in range(8)]
+        six = ipaddress.IPv6Address(sum(group << 16 * at for at, group in enumerate(groups)))
+        return random_.choice((str(six), six.exploded, str(six).upper(), "[%s]:3260" % six)), str(six)
+
+    def test_an_address_is_replaced_and_the_rest_stays(self):
+        random_ = random.Random(self.SEED)
+        for _ in range(self.CASES):
+            text, address = self.written(random_)
+            line = random_.choice(self.AROUND + self.TOUCHING)
+            hidden = {address + ":3260": "[address]:3260", "[%s]:3260" % address: "[[address]]:3260"}.get(text, "[address]")
+            start, left, right, end = re.fullmatch("(.*?)([0-9a-f:]*)%s([0-9a-f:]*)(.*)", line).groups()
+            # Of what can be a part of the address, some may be hidden with it. Everything else is as it was.
+            allowed = [start + left[:kept] + hidden + right[gone:] + end
+                       for kept in range(len(left) + 1) for gone in range(len(right) + 1)]
+            with self.subTest(text=text, line=line):
+                self.assertIn(self.shown(line % text), allowed if line in self.TOUCHING else [line % hidden])
+
+    def test_an_address_that_touches_a_word_is_replaced(self):
+        # The e of share would be a fifth digit of the first group, so it stays. The c or ca of cache can be the last digits.
+        for line, shown in (("/srv/shareabcd::1/cache", "/srv/share[address]/cache"),
+                            ("/srv/sharefe80::1/cache", "/srv/share[address]/cache"),
+                            ("/srv/share2001:db8::1/cache", "/srv/share[address]/cache"),
+                            ("/srv/share192.0.2.42/cache", "/srv/share[address]/cache"),
+                            ("/srv/192.0.2.42cache", "/srv/[address]cache"), ("/srv/abcd::123cache", "/srv/[address]ache"),
+                            ("/srv/share2001:db8::42cache", "/srv/share[address]che"),
+                            # Letters only, so each can be a name too.
+                            ("mp0: local-lvm:vm-30500-disk-1,mp=/srv/shareabcd::fcache,size=64G",
+                             "mp0: local-lvm:vm-30500-disk-1,mp=/srv/share[address]he,size=64G"),
+                            ("mp0: local-lvm:vm-30500-disk-1,mp=/srv/std::cache,size=64G",
+                             "mp0: local-lvm:vm-30500-disk-1,mp=/srv/st[address]he,size=64G")):
+            with self.subTest(line):
+                self.assertEqual(self.shown(line), shown)
+
+    def test_the_longest_address_is_replaced_whole(self):
+        self.assertEqual(self.shown("/srv/2001:0db8:0000:0000:0000:ffff:255.255.255.255/cache"), "/srv/[address]/cache")
+
+    def test_a_long_label_takes_a_fixed_number_of_tries_for_each_character(self):
+        label = "wwn-0x" + "5000c500a1b2c3d4" * 32
+        with mock.patch.object(ipaddress, "ip_address", wraps=ipaddress.ip_address) as tried:
+            self.assertEqual(self.shown(label), label)
+        # An address has at most 45 characters.
+        self.assertLessEqual(tried.call_count, 45 * len(label))
+
+    def near(self, random_):
+        """A name that holds the text of an address, or looks like one, and is none."""
+        numbers = [random_.randrange(256) for _ in range(4)]
+        dotted = lambda found: ".".join(map(str, found))
+        too_high = [*numbers]
+        too_high[random_.randrange(4)] = random_.randrange(256, 1000)
+        return random_.choice((
+            dotted(too_high), dotted([*numbers, random_.randrange(256)]), dotted(numbers[:3]),
+            "%04x:%02x:%02x.%d" % (*numbers[:3], numbers[3] % 8), ":".join("%02X" % one for one in numbers * 2)[:17]))
+
+    def test_a_name_that_only_holds_the_text_of_one_stays(self):
+        random_ = random.Random(self.SEED)
+        for _ in range(self.CASES):
+            line = random_.choice(self.AROUND + self.TOUCHING) % self.near(random_)
+            with self.subTest(line=line):
+                self.assertEqual(self.shown(line), line)
+
+    def test_a_line_without_one_stays(self):
+        state = healthy()
+        lines = [line for config in state["configs"].values() for line in config]
+        lines += ["scsi1: /dev/disk/by-id/disk-300.1.2.3,size=32G", "serial: S5P2NG0R000001",
+                  "/dev/disk/by-path/pci-0000:01:00.0-nvme-1-part4", "wwn-0x5000c500a1b2c3d4",
+                  "status type 0x0 code 0x02: entries 12, error numbers 119 to 134"]
+        self.assertEqual([self.shown(line) for line in lines], lines)
+
+
+class ErrorLogFilter(unittest.TestCase):
+    """Rule: whatever a drive's error log holds, the job prints only how many errors there are, their numbers and their
+    status codes, never an address, a serial or another field of an entry, and a log that was read in part never counts as a
+    whole one."""
+
+    SEED = 1501
+    CASES = 20000
+    LINE = re.compile(r"(?:no status|status type 0x([0-7]) code 0x([0-9a-f]{2})): entries (\d+), "
+                      r"error numbers (\d+) to (\d+), admin commands (\d+), I/O commands (\d+)")
+    FIRST = re.compile(r"(\d+) entries(?:, from the (\d+) of its (\d+) places that were read)?")
+
+    def entry(self, random_, number):
+        """An entry as smartctl prints it, each field left out where the drive gave none."""
+        kind, code = random_.choice([(0, 2), (0, 11), (1, 0xC9), (2, 0x81),
+                                     (random_.randrange(8), random_.randrange(256))])
+        entry = {
+            "error_count": number, "submission_queue_id": random_.choice([0, 0, random_.randint(1, 64)]),
+            "command_id": random_.randrange(30000, 65535),
+            "status_field": {"value": kind << 8 | code, "do_not_retry": random_.random() < 0.5,
+                             "status_code_type": kind, "status_code": code,
+                             "string": "Unknown Status S5P2NG0R%06d" % random_.randrange(10 ** 6)},
+            "phase_tag": False, "parm_error_location": random_.randrange(30000, 65535),
+            # Higher than any error number here, so a number that is printed tells which field it came from.
+            "lba": {"value": random_.randrange(10 ** 9, 2 ** 63)}, "nsid": random_.randrange(30000, 2 ** 32),
+            "vendor_specific": random_.randrange(1, 256),
+        }
+        for field in ("submission_queue_id", "command_id", "status_field", "parm_error_location", "lba", "nsid"):
+            if random_.random() < 0.1:
+                del entry[field]
+        return entry
+
+    def spoil(self, random_, log):
+        """Puts something else where the job reads a number."""
+        used = [entry for entry in log["table"] if entry]
+        value = random_.choice(["S5P2NG0R000001", "192.0.2.42", "", None, True, -1, 1.5, [], {}, {"value": 7}, 2 ** 70])
+        # Counts that do not fit each other, and more entries than were read.
+        misfits = {"unread": log["size"] - log["read"] + 1, "read": log["size"] + 1, "size": log["read"] - 1,
+                   "table": [self.entry(random_, at) for at in range(log["read"] + 1, 0, -1)]}
+        place = random_.choice([*misfits, *(["status_code", "status_code_type", "submission_queue_id",
+                                             "error_count", "entry", "status_field"] if used else [])])
+        if place in misfits:
+            log[place] = random_.choice([value, misfits[place]])
+        elif place == "entry":
+            log["table"][log["table"].index(random_.choice(used))] = value
+        elif place in ("status_code", "status_code_type"):
+            random_.choice(used)["status_field"] = {"status_code_type": 0, "status_code": 2, place: value}
+        else:
+            random_.choice(used)[place] = value
+
+    def test_only_counts_error_numbers_and_status_codes_are_printed(self):
+        random_, whole, parts, refused = random.Random(self.SEED), 0, 0, 0
+        for case in range(self.CASES):
+            newest, size = random_.randint(1, 9999), random_.choice([4, 16, 64, 128])
+            read = random_.choice([size, size, size // 2])
+            table = [None if random_.random() < 0.05 else self.entry(random_, newest - at)
+                     for at in range(random_.randint(0, min(read, newest, 12)))]
+            while table and table[-1] is None:
+                table.pop()
+            # As smartctl 7.4 counts: what it could not read, but 0 when the last entry it did read is an unused one.
+            log = {"size": size, "read": read, "unread": size - read if len(table) == read else 0, "table": table}
+            spoiled = case % 4 == 0
+            if spoiled:
+                self.spoil(random_, log)
+            lines, complete = READS.error_log({"nvme_error_information_log": log, "serial_number": "S5P2NG0R000001"})
+            with self.subTest(log=log):
+                if lines is None:
+                    self.assertTrue(spoiled, "a log as smartctl prints it was not read")
+                    refused += 1
+                    continue
+                self.assertIn(log["unread"], (0, log["size"] - log["read"]), "counts that do not fit were taken")
+                self.assertIsInstance(log["table"], list)
+                self.assertLessEqual(len(log["table"]), read, "more entries than were read were taken")
+                self.assertIs(complete, read == size)
+                whole, parts = whole + complete, parts + (not complete)
+                used = [entry for entry in log["table"] if entry]
+                first = self.FIRST.fullmatch(lines[0])
+                self.assertTrue(first, lines[0])
+                self.assertEqual(int(first[1]), len(used))
+                self.assertEqual(first.groups()[1:], (None, None) if complete else (str(read), str(size)))
+                counted = 0
+                for line in lines[1:]:
+                    found = self.LINE.fullmatch(line)
+                    self.assertTrue(found, line)
+                    kind = found[1] and {"status_code_type": int(found[1], 16), "status_code": int(found[2], 16)}
+                    # Exactly the entries of this status, so no number on the line can be from another field.
+                    same = [entry for entry in used if (entry.get("status_field") or None) is None and kind is None
+                            or kind and entry.get("status_field") and kind.items() <= entry["status_field"].items()]
+                    numbers = [entry["error_count"] for entry in same]
+                    queues = [entry.get("submission_queue_id") for entry in same]
+                    self.assertEqual([int(one) for one in found.groups()[2:]], [
+                        len(same), min(numbers), max(numbers), queues.count(0), sum(bool(one) for one in queues)])
+                    counted += len(same)
+                self.assertEqual(counted, len(used))
+        # Enough of each, so that every kind of case had something to look at.
+        self.assertGreater(whole, 5000)
+        self.assertGreater(parts, 3000)
+        self.assertGreater(refused, 2000)
 
 
 if __name__ == "__main__":

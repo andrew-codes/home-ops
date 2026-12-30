@@ -51,7 +51,9 @@
     vm_id: "120144"
     vm_name: k8s-main
     from_node: pve-next
-    to_node: pve-node-2
+    # to_node is the target's name in Proxmox and to_address its address, which scripts/move-node.ts reads from the
+    # `hostname` and `host` fields of the pve-node-2 item. Neither has a default here: the title of that item is not
+    # the name, and only both together tell the second node from another member.
     move_mode: plan
     vg_name: pve
     disk_storage: local-lvm
@@ -70,6 +72,13 @@
     lvm_read_only: --nolocking --config devices/hints=none --devicesfile=
     # The measured management-path speed, 900 Mbit/s, for the printed estimate. The storage path is not measured.
     link_mib_per_s: 107
+    # To the address Proxmox itself uses for the target, with the host key the target keeps in the cluster's files
+    # (PVE/SSHInfo.pm). Its name need not resolve. -F /dev/null because the ssh settings of the node this runs on could
+    # accept any key, name another source of keys or reuse a connection that is already open.
+    target_ssh: >-
+      ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
+      -o HostKeyAlias={{ to_node }} -o UserKnownHostsFile=/etc/pve/nodes/{{ to_node }}/ssh_known_hosts
+      -o GlobalKnownHostsFile=none root@{{ to_address }}
     # The CPU flags of x86-64-v3 (what QEMU's x86-64-v3 model needs), as /proc/cpuinfo names them.
     shared_cpu_flags: [avx, avx2, bmi1, bmi2, f16c, fma, abm, movbe, xsave]
     shutdown_timeout_seconds: 900
@@ -81,6 +90,12 @@
       ansible.builtin.assert:
         that: move_mode in ['plan', 'backup', 'restart', 'move', 'offline']
         fail_msg: move_mode must be plan, backup, restart, move or offline. Nothing was changed.
+        quiet: true
+
+    - name: Require the name of the target node
+      ansible.builtin.assert:
+        that: to_node | default('') is match('[a-z0-9-]+$')
+        fail_msg: to_node must be the target node's name in Proxmox. Nothing was changed.
         quiet: true
 
     - name: Require a quorate cluster
@@ -107,6 +122,20 @@
         that:
           - cluster_items | selectattr('type', 'equalto', 'node') | selectattr('node', 'equalto', to_node) | selectattr('status', 'equalto', 'online') | list | length == 1
         fail_msg: "{{ to_node }} is not online in the cluster. Nothing was changed."
+        quiet: true
+
+    - name: Read the addresses of the cluster's nodes
+      ansible.builtin.command: pvesh get /cluster/status --output-format json
+      register: cluster_status
+      changed_when: false
+
+    - name: Require the target node to be the one at the given address
+      ansible.builtin.assert:
+        that:
+          - cluster_status.stdout | from_json | selectattr('type', 'equalto', 'node') | selectattr('name', 'equalto', to_node) | map(attribute='ip') | list == [to_address | default('')]
+        fail_msg: >-
+          The cluster has another address for {{ to_node }} than the one the move was given, so it is not known to be the
+          second node. Compare the hostname and host fields of the pve-node-2 item with the cluster. Nothing was changed.
         quiet: true
 
     - name: Read the CPU flags of both nodes
@@ -210,12 +239,14 @@
       # lower_<port> is there only while the port is on the running bridge; the bridge list above can name a port
       # that is only staged.
       ansible.builtin.command: >-
-        ssh -o BatchMode=yes root@{{ to_node }} cat /sys/class/net/{{ item.iface }}/lower_{{ item.bridge_ports | trim }}/carrier
+        {{ target_ssh }} cat /sys/class/net/{{ item.iface }}/lower_{{ item.bridge_ports | trim }}/carrier
       loop: "{{ used_bridges }}"
       loop_control:
         label: "{{ item.iface }}"
       register: target_carriers
-      failed_when: false
+      # 255 is ssh's own: it did not reach the node or refused its key, and says why. The check below judges what the
+      # node itself answers.
+      failed_when: target_carriers.rc == 255
       changed_when: false
       when: move_mode in ['plan', 'move', 'offline']
 
@@ -267,7 +298,7 @@
     # lvs, not the storage's status: to answer that, Proxmox activates every enabled storage, which mounts shares.
     - name: Read the thin pool on the target node
       ansible.builtin.command: >-
-        ssh -o BatchMode=yes root@{{ to_node }} lvs {{ lvm_read_only }} --noheadings --units b --nosuffix -o lv_size,data_percent
+        {{ target_ssh }} lvs {{ lvm_read_only }} --noheadings --units b --nosuffix -o lv_size,data_percent
         {{ (disk_storage_config.stdout | from_json).vgname }}/{{ (disk_storage_config.stdout | from_json).thinpool }}
       register: target_pool
       changed_when: false
@@ -310,9 +341,11 @@
         quiet: true
 
     - name: Read the snippet on the target node
-      ansible.builtin.command: ssh -o BatchMode=yes root@{{ to_node }} sha256sum {{ snippet_path }}
+      ansible.builtin.command: "{{ target_ssh }} sha256sum {{ snippet_path }}"
       register: snippet_target
-      failed_when: false
+      # 255 is ssh's own, as above, and stops every mode. A sum that the node could not give stops only the modes that
+      # need the snippet there.
+      failed_when: snippet_target.rc == 255
       changed_when: false
 
     - name: Work out whether the snippet on the target node is the same as on the source
