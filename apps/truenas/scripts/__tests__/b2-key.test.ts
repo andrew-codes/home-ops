@@ -5,7 +5,7 @@
 // cloud sync tasks' one bucket; to leave no stray key behind a lost answer; and
 // the standing direction that a command Andrew runs sends a signing request
 // before it uses a 1Password SSH key.
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -723,6 +723,51 @@ test("what op says about a refused write is never repeated", async () => {
   expectNoSecretShown(w, failure)
 })
 
+// Source: the run that stopped with "Backblaze could not be reached
+// (UND_ERR_SOCKET)". rclone and op block the process, so Node does not see
+// Backblaze close a connection it keeps. The server is a process of its own, to
+// close it meanwhile.
+test("a connection Backblaze closes while a program runs does not stop the switch", async () => {
+  const server = spawn(process.execPath, [
+    "-e",
+    `const server = require("node:http").createServer((request, response) => {
+      request.resume().on("end", () =>
+        response.end("{}", () => setTimeout(() => request.socket.end(), 50)),
+      )
+    })
+    server.listen(0, "127.0.0.1", () => console.log(server.address().port))`,
+  ])
+  try {
+    const port = await new Promise<string>((resolve) =>
+      server.stdout.once("data", (line) => resolve(String(line).trim())),
+    )
+    const w = world()
+    const backblaze = fakeFetch(w)
+    const commands = fakeRun(w)
+    // Only a program that follows a request can leave a closed connection
+    // behind. Blocking before every one would outlast the test's time limit.
+    let answered = false
+    await command(w, {
+      // Each request really crosses a connection, with the command's own
+      // options, before the stand-in Backblaze answers it.
+      fetch: async (input, init) => {
+        await (await fetch(`http://127.0.0.1:${port}`, init)).text()
+        answered = true
+        return backblaze(input, init)
+      },
+      run: (name, args, options) => {
+        if (answered) spawnSync("sleep", ["0.2"])
+        answered = false
+        return commands(name, args, options)
+      },
+    })
+
+    expect(applied).toHaveLength(1)
+  } finally {
+    server.kill()
+  }
+})
+
 test("an item read back without its fields deletes no key", async () => {
   const w = world()
   const commands = fakeRun(w)
@@ -752,8 +797,49 @@ test("a create answered without the key is found by its name and deleted", async
   })
 
   expect(failure).toContain("...0021 was made all the same and is deleted")
+  expect(failure).toContain("The NAS is unchanged.")
   expectUnchanged(w)
 })
+
+// Source: HOO-1328, a run cut off after the save has to say what is known, what
+// is not and what to do, and must not write the NAS again.
+test.each([
+  [
+    "during the write",
+    (w: World): Partial<Ports> => ({
+      playbook: async () => {
+        applied.push({ id: process.env.TRUENAS_B2_KEY_ID })
+        throw new Error("ansible-playbook ended with status 4")
+      },
+    }),
+  ],
+  [
+    "during the read after it",
+    (w: World): Partial<Ports> => {
+      const commands = fakeRun(w)
+      return {
+        run: (name, args, options) =>
+          name === "ssh" && applied.length > 0
+            ? { status: 255, stdout: "", stderr: "" }
+            : commands(name, args, options),
+      }
+    },
+  ],
+])(
+  "a connection to the NAS lost %s is reported as unknown",
+  async (_, lost) => {
+    const w = world()
+    const failure = await failureOf(w, lost(w))
+
+    expect(failure).toContain("1Password holds the key ...0021.")
+    expect(failure).toContain("Whether the NAS uses it is not known")
+    expect(failure).toContain("do not run this again and report this message")
+    expect(applied).toHaveLength(1)
+    expect(w.keys.has(newId)).toBe(true)
+    expect(field(w, "b2-key-id")).toBe(newId)
+    expectNoSecretShown(w, failure)
+  },
+)
 
 test("the name of the key is shown before Backblaze is asked to make it", async () => {
   const w = world()
@@ -1193,6 +1279,9 @@ esac
         expect(line).toContain("IdentitiesOnly=yes")
         expect(line).toMatch(/IdentityFile="[^"]*login\.pub"/)
         expect(line).not.toContain(secrets[newId])
+        // No connection outlives its call, so none goes stale while another
+        // program runs.
+        expect(line).not.toMatch(/Control(Master|Persist)/)
       }
       expect(fs.readFileSync(path.join(dir, "writes.log"), "utf8")).toBe(
         "call cloudsync.credentials.update 3 -\n",

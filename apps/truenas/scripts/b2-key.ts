@@ -158,6 +158,9 @@ const b2 = async (
       method: body ? "POST" : "GET",
       headers: {
         Authorization: authorization,
+        // A connection of its own: rclone and op block the process, so a kept
+        // one that Backblaze closed meanwhile would be used again and fail.
+        Connection: "close",
         ...(body && { "Content-Type": "application/json" }),
       },
       body: body && JSON.stringify(body),
@@ -683,7 +686,7 @@ const save = (
 ): void => {
   const unconfirmed = (reason: string) =>
     new Kept(
-      `1Password did not confirm the write of the key ${ending(key.id)}, ${keyName ? `named ${keyName}, ` : ""}and may still make it. Keep that key on Backblaze, even while the truenas item does not name it, and do not run this again until the write has been reconciled: report this message. The item's history has the earlier values.${reason}`,
+      `The NAS is unchanged. 1Password did not confirm the write of the key ${ending(key.id)}, ${keyName ? `named ${keyName}, ` : ""}and may still make it. Keep that key on Backblaze, even while the truenas item does not name it, and do not run this again until the write has been reconciled: report this message. The item's history has the earlier values.${reason}`,
     )
   logger.info(
     `Writing the key ${ending(key.id)}${keyName ? `, named ${keyName},` : ""} to the truenas item.`,
@@ -715,13 +718,13 @@ const removeUnanswered = async (
         await call(ports, parent, "b2_delete_key", {
           applicationKeyId: made.applicationKeyId,
         })
-        return `The key ${ending(made.applicationKeyId)} was made all the same and is deleted again.`
+        return `The key ${ending(made.applicationKeyId)} was made all the same and is deleted again. The NAS is unchanged.`
       }
       start = page.nextApplicationKeyId ?? undefined
     } while (start)
-    return `Backblaze lists no key named ${keyName}, but may still make it. Do not run this again until the request has been reconciled: report this message, and delete a key of that name if one appears.`
+    return `The NAS is unchanged. Backblaze lists no key named ${keyName}, but may still make it. Do not run this again until the request has been reconciled: report this message, and delete a key of that name if one appears.`
   } catch {
-    return `A key named ${keyName} may exist on Backblaze, or may still be made. Do not run this again until the request has been reconciled: report this message, and delete a key of that name if one appears.`
+    return `The NAS is unchanged. A key named ${keyName} may exist on Backblaze, or may still be made. Do not run this again until the request has been reconciled: report this message, and delete a key of that name if one appears.`
   }
 }
 
@@ -776,7 +779,7 @@ const createKey = async (
       await call(ports, parent, "b2_delete_key", { applicationKeyId: key.id })
     } catch {
       throw new Error(
-        `${error.message} The key ${ending(key.id)}, named ${keyName}, could not be confirmed deleted; delete it on Backblaze.`,
+        `${error.message} The NAS is unchanged. The key ${ending(key.id)}, named ${keyName}, could not be confirmed deleted; delete it on Backblaze.`,
       )
     }
     logger.info(
@@ -891,10 +894,26 @@ const run = async (
       `The NAS was not changed. Keep the key ${ending(key.id)} on Backblaze and report this. ${error.message}`,
     )
   }
-  await nas.apply(key)
-  if ((await nas.read()).keyId !== key.id) {
+  // From the write on, a lost connection leaves the NAS either way, so nothing
+  // here is tried again.
+  let applied: string
+  try {
+    await nas.apply(key)
+    applied = (await nas.read()).keyId
+  } catch (error: any) {
     throw new Error(
-      `The NAS credential still is not the key ${ending(key.id)}. 1Password holds the new key; inspect the item again before another run.`,
+      [
+        `1Password holds the key ${ending(key.id)}. Whether the NAS uses it is not known.`,
+        error.message.trim(),
+        "Keep every key on Backblaze, do not run this again and report this message.",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    )
+  }
+  if (applied !== key.id) {
+    throw new Error(
+      `The NAS credential still is not the key ${ending(key.id)}. 1Password holds the new key. Keep every key on Backblaze, do not run this again and report this message.`,
     )
   }
   logger.info(
