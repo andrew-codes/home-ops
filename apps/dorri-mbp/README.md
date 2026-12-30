@@ -146,8 +146,8 @@ Instead `setup.sh` pipes it to [`src/create-admin-user.tcl`](src/create-admin-us
 The result:
 
 - never on a command line, so never in `ps`
-- never written to disk, never committed, and never present in any build output - there is no build
-- never echoed or logged, including under `bash -x setup.sh`
+- never written to disk and never committed, and never present in any build output - there is no build; only a SHA-256 hash of the NAS password is kept, in a root-owned file, so a re-run notices a changed password
+- never echoed or logged: `setup.sh` turns xtrace off around the credential path, so `bash -x setup.sh` does not trace the password
 - stored by macOS as the account's own credential, which is what seeds its login keychain
 
 An empty password is rejected before `sysadminctl` is spawned: macOS refuses it outright on a FileVault machine and silently creates a passwordless account on one without FileVault, and the caller cannot tell those apart afterwards.
@@ -245,8 +245,8 @@ Instead `setup.sh` pipes it to [`src/set-time-machine-destination.tcl`](src/set-
 The result:
 
 - never on a command line, so never in `ps`
-- never written to disk, and never committed
-- never echoed or logged, including under `bash -x setup.sh`
+- never written to disk and never committed; only a SHA-256 hash of the password is kept, in a root-owned file, so a re-run notices a changed password
+- never echoed or logged: `setup.sh` turns xtrace off around the credential path, so `bash -x setup.sh` does not trace the password
 - stored by `tmutil` itself in the **system keychain**, which is what lets `backupd` remount the share unattended
 
 ### Keeping the destination available
