@@ -109,7 +109,7 @@ scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <new-rec
   --job mac-mini:verify-repository --output <new-output-path>
 ```
 
-The verify job prints the repository public-key fingerprint, or `ABSENT`, and SHA-256 readings of the SSH and Git settings outside the managed blocks. It then checks the Mac's key, SSH settings, host pin and Git LFS without changing them. Before the first setup it can report those readings and then fail because the key is absent. Neither job restarts the Mac. The check does not prove the Windows account's permissions or a successful clone; those need the end-to-end checks after both deploys.
+The verify job prints the repository public-key fingerprint, or `ABSENT`, and SHA-256 readings of the SSH and Git settings outside the managed blocks. It then checks the Mac's key, SSH settings, host pin and Git LFS without changing them. Before the first setup it can report those readings and then fail because the key is absent. Neither job restarts the Mac. End-to-end checks after both deploys cover the Windows account's permissions and a clone.
 
 With approval on the operator's Mac, `yarn nx run mac-mini:deploy-part --part=repository --savedHostKeyFile=<file> --windowsHostKeyFile=<file> --windowsUser=<account>` applies and checks this part. `yarn nx run mac-mini:deploy-part --part=verify-repository --windowsUser=<account>` checks it without changing it.
 
