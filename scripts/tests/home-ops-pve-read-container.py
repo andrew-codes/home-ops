@@ -6,6 +6,7 @@ commands are stand-ins that answer from a state file and log what they were aske
 import hashlib
 import io
 import ipaddress
+import itertools
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,11 @@ GIB, MIB = 1024 ** 3, 1024 ** 2
 # What smartctl 7.4 printed for a stand-in drive whose log page mixes refused commands, reads that failed, a status of the
 # maker's own and an unused entry.
 ERROR_LOG = Path(__file__).with_name("nvme-error-log.json")
+# What dmidecode and lspci print for a real ASUS ROG STRIX B550-E GAMING, by command, from the public reports of one
+# (linuxhw/DMI and linuxhw/LsPCI, report 00A67164D5D4). Of each bridge only the lines about its place, its link and its
+# slot are kept, and the drive at 05:00.0 is that of another report of the same board (252B85554F7A). The board has two
+# M.2 slots, each with a drive, and its firmware's table names neither.
+BOARD = Path(__file__).with_name("pve-board.json")
 SNIPPET = hashlib.sha256(b"#cloud-config\n").hexdigest()
 FLAGS = "fpu sse sse2 ssse3 sse4_1 sse4_2 popcnt cx16 movbe aes xsave avx f16c fma abm avx2 bmi1 bmi2"
 
@@ -117,7 +123,7 @@ if name == "pvesh" and args[0] == "get":
         out(state["guests"] + ([] if "--type" in args else
                                [{"type": "node", "node": one["name"], "status": "online"} for one in state["members"]]))
     if len(parts) == 4 and parts[1] == "nodes" and parts[3] == "status":
-        out({"cpuinfo": {"flags": state["flags"]}, "memory": {"total": state["memory_total"]}})
+        out({"cpuinfo": {"flags": state["flags"], "model": state["processor"]}, "memory": {"total": state["memory_total"]}})
     if len(parts) == 4 and parts[3] == "network":
         out([{"iface": b, "type": "bridge", "bridge_ports": p} for b, p in state["bridges"].items()])
     if path == "/storage":
@@ -152,6 +158,8 @@ if name == "smartctl":
     # smartctl's words choose what it prints, so a read without -l has no error log.
     print(json.dumps(state["errors" if "-l" in args else "smart"].get(args[-1], {})))
     sys.exit(state["smart_status"])
+if name in ("dmidecode", "lspci"):
+    out("\n".join(state["board"][" ".join([name] + args)]))
 sys.stderr.write("stand-in has no answer for %s %s\n" % (name, " ".join(args)))
 sys.exit(2)
 '''
@@ -162,8 +170,14 @@ LVM = "--nolocking --config devices/hints=none --devicesfile="
 LISTED = [
     "cat /sys/class/net/{name}/lower_{name}/carrier",
     "date +%s",
+    *("dmidecode -s " + keyword for keyword in (
+        "baseboard-manufacturer", "baseboard-product-name", "baseboard-version", "system-manufacturer",
+        "system-product-name", "bios-version")),
+    "dmidecode -t slot",
     "findmnt -n -o SOURCE --target {path}",
     "lsblk -J --tree -o PATH,TYPE,MAJ:MIN",
+    "lspci -D -PP -vmm",
+    "lspci -D -vv -d ::0604",
     "lvs " + LVM + " --noheadings -o lv_name {name}",
     "lvs " + LVM + " --noheadings --units b --nosuffix -o lv_size,data_percent {name}/{name}",
     "pct config {number} --current 1",
@@ -203,6 +217,7 @@ def healthy():
     return {
         "quorate": True,
         "flags": FLAGS,
+        "processor": "AMD Ryzen 5 5600X 6-Core Processor",
         "memory_total": 126456 * MIB,
         "guests": [qemu(120144, "k8s-main", "pve-next"), qemu(30100, "firstmate", "pve-next", mib=49152),
                    qemu(30000, "windows-dev", "pve-next", mib=32768),
@@ -258,6 +273,7 @@ def healthy():
         },
         "errors": {"/dev/nvme0n1": json.loads(ERROR_LOG.read_text())},
         "smart_status": 4,
+        "board": json.loads(BOARD.read_text()),
     }
 
 
@@ -265,8 +281,8 @@ def setUpModule():
     node_bin = FIXTURE / "node-bin"
     node_bin.mkdir(parents=True)
     Path("/run/sshd").mkdir(exist_ok=True)
-    for name in ("cat", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh", "pvesm", "pvs", "qm", "sha256sum", "smartctl",
-                 "vzdump"):
+    for name in ("cat", "dmidecode", "findmnt", "lsblk", "lspci", "lvs", "pct", "pvecm", "pvesh", "pvesm", "pvs", "qm",
+                 "sha256sum", "smartctl", "vzdump"):
         (node_bin / name).write_text(NODE_COMMAND)
         (node_bin / name).chmod(0o755)
     # Every command a node is asked to run, as its sshd got it, then run as asked. `node-environment` is a test's own.
@@ -481,7 +497,7 @@ class ReadJobs(OnNodes):
 
     # Without the node's name in Proxmox no job can tell which guests and paths are the node's.
     def test_a_job_fails_when_a_node_does_not_say_its_name(self):
-        for what in ("drive", "moved", "move-plan"):
+        for what in ("drive", "board", "moved", "move-plan"):
             with self.subTest(what):
                 status, output = self.job(what, lambda s: s["members"].pop(1))
                 self.assertEqual(status, 1, output)
@@ -604,6 +620,78 @@ class ReadJobs(OnNodes):
         self.assertEqual(status, 0, output)
         self.assertNotIn("not read", output)
 
+    # The job's goal: it "names pve's motherboard model and revision, lists its fitted NVMe and PCIe devices with their
+    # slots and link widths, and reports which M.2 or PCIe slots the board says are empty".
+    def test_board_names_the_board_its_slots_and_what_is_behind_each_port(self):
+        status, output = self.job("board")
+        self.assertEqual(status, 0, output)
+        amd = "Advanced Micro Devices, Inc. [AMD] "
+        for said in (
+                "  board maker: ASUSTeK COMPUTER INC.\n  board model: ROG STRIX B550-E GAMING\n  board revision: Rev X.0x\n",
+                "  processor: AMD Ryzen 5 5600X 6-Core Processor\n",
+                "  PCIEX16_1 (x16 PCI Express x16): The table says In Use, and the PCI bus has there: 0000:08:00.0 PCI bridge, "
+                "Intel Corporation Device 4fa0; ",
+                "  PCIEX16_2 (x8 PCI Express x16): empty by the table alone. The table says Available, and its address "
+                "0000:00:1f.7 is not on the PCI bus\n",
+                # The two drives, one on the processor and one on the chipset, and the port that has nothing.
+                "  0000:00:01.1 PCI bridge, " + amd + "Starship/Matisse GPP Bridge: link x4 at 16GT/s, at most x4 at 16GT/s, "
+                "marked as a slot with a card\n    0000:01:00.0 Non-Volatile memory controller, Seagate Technology PLC "
+                "FireCuda 520/IronWolf 525 SSD\n  0000:00:01.2",
+                "  0000:03:04.0 PCI bridge, " + amd + "Device 43ea: link x4 at 8GT/s, at most x4 at 8GT/s, marked as a slot with "
+                "a card\n    0000:05:00.0 Non-Volatile memory controller, Samsung Electronics Co Ltd NVMe SSD Controller 980\n",
+                "  0000:03:00.0 PCI bridge, " + amd + "Device 43ea: no link, at most x4 at 8GT/s, marked as a slot without a "
+                "card\n    nothing\n",
+                # A card with bridges of its own: what those lead to is not directly behind the slot's port.
+                "at most x16 at 16GT/s, marked as a slot with a card\n    0000:08:00.0 PCI bridge, Intel Corporation Device "
+                "4fa0\n  0000:00:07.1 PCI bridge, ",
+                "Other devices of the processor and the chipset:\n  0000:00:00.2 IOMMU, "):
+            self.assertIn(said, output)
+        self.assertEqual({node for node, *_ in self.calls()}, {"pve-node-2"})
+        self.assertSentOnlyListedReads()
+
+    # Three more tables from the same collection: ASRock X570 boards carry another board's, an ASUS P6T6 gives no
+    # addresses, and other firmware gives no table at all.
+    def test_board_says_where_the_table_and_the_bus_disagree_or_cannot_be_compared(self):
+        def table(*lines):
+            return lambda s: s["board"].update({"dmidecode -t slot": [
+                "# dmidecode 3.6", "Getting SMBIOS data from sysfs.", "SMBIOS 3.2.0 present.", "", *lines]})
+
+        slot = ["Handle 0x0005, DMI type 9, 17 bytes", "System Slot Information"]
+        cases = {
+            "  J6B1 (PCI Express, 1x or x1): The table says In Use, and its address 0000:00:1c.3 is not on the PCI bus\n":
+                table(*slot, "\tDesignation: J6B1", "\tType: PCI Express", "\tData Bus Width: 1x or x1",
+                      "\tCurrent Usage: In Use", "\tBus Address: 0000:00:1c.3"),
+            "  PCIEX16 (32-bit PCI Express): empty by the table alone. The table says Available, and it gives no address to "
+            "check that by\n":
+                table(*slot, "\tDesignation: PCIEX16", "\tType: 32-bit PCI Express", "\tCurrent Usage: Available"),
+            "Slots in the board's own table: none\n": table(),
+            # ASRock fills the revision with spaces.
+            "  board revision: not given\n": lambda s: s["board"].update({"dmidecode -s baseboard-version": [" " * 23]}),
+        }
+        for said, change in cases.items():
+            with self.subTest(said):
+                status, output = self.job("board", change)
+                self.assertEqual(status, 0, output)
+                self.assertIn(said, output)
+
+    def test_board_fails_when_the_model_the_processor_or_every_link_is_not_read(self):
+        def links_denied(state):
+            # As lspci prints a device whose details it may not read.
+            state["board"]["lspci -D -vv -d ::0604"] = [
+                "\tCapabilities: <access denied>" if "Express" in line else line
+                for line in state["board"]["lspci -D -vv -d ::0604"] if not line.startswith("\t\t")]
+
+        cases = {"the board model was not read": lambda s: s["board"].update({"dmidecode -s baseboard-product-name": []}),
+                 "the processor was not read": lambda s: s.update(processor=None),
+                 "the link of no PCIe port was read": links_denied,
+                 "dmidecode -t slot ended with status 1": lambda s: s["board"].pop("dmidecode -t slot")}
+        for said, change in cases.items():
+            with self.subTest(said):
+                status, output = self.job("board", change)
+                self.assertEqual(status, 1, output)
+                self.assertIn(said, output)
+                self.assertNotIn("PASS", output)
+
     def test_memory_guard_stops_as_provision_does_at_the_limit(self):
         # What provision hands pve-prepare.yml, from the constants it hands them from.
         vm = Path("/source/resources/firstmate-vm/scripts/vm.ts").read_text()
@@ -663,16 +751,18 @@ class OnlyReads(unittest.TestCase):
                 "pct": {"set", "start", "stop", "shutdown", "destroy", "create", "resize", "exec"},
                 "pvesh": {"create", "set", "delete"},
                 "pvesm": {"set", "add", "remove", "free", "alloc", "prune-backups"},
-                "pvecm": {"add", "delnode", "expected", "updatecerts"}}
+                "pvecm": {"add", "delnode", "expected", "updatecerts"},
+                "dmidecode": {"--dump-bin"}}
     SEED = 1145
     CASES = 20000
 
     def words(self, random_):
-        programs = [*READS.READS, "vzdump", "lvremove", "rm", "sh", "ssh", "systemctl", "tee", "zfs", "apt-get"]
+        programs = [*READS.READS, "setpci", "vzdump", "lvremove", "rm", "sh", "ssh", "systemctl", "tee", "zfs", "apt-get"]
         arguments = ["get", "config", "list", "status", "/nodes/pve-next", "/cluster/resources", "/cluster/status",
                      "/cluster/config", "120144", "+%s", "--output-format", "json", "--vmid", "local-lvm", "--type", "vm",
                      "-j", "-i", "-H", "-A", "-t", "-s", "-S", "-l", "error,256", "scttemp,1,p", "long", "off",
                      "/dev/nvme0n1", "/dev/sda", "-J", "-o", "PATH,TYPE,MAJ:MIN", "--noheadings",
+                     "slot", "baseboard", "bios-version", "baseboard-serial-number", "-D", "-PP", "-vmm", "-vv", "-d", "::0604",
                      "--set", "--delete", "--noproxy", "--current", "1", "pbs-nas", "/storage",
                      "/nodes/%s/storage/local-lvm/status" % TARGET, "/nodes/pve-next/network", "/nodes/%s/network" % TARGET,
                      "/nodes/pve-node-2/status", "--tree", "lv_name",
@@ -710,6 +800,8 @@ class OnlyReads(unittest.TestCase):
         real = [["qm", "config", "120144", "--current", "1"], ["pvesh", "get", "/storage", "--output-format", "json"],
                 ["pvesh", "get", "/cluster/status", "--output-format", "json"],
                 ["smartctl", "-j", "-l", "error,256", "/dev/nvme0n1"],
+                ["dmidecode", "-t", "slot"], ["dmidecode", "-s", "baseboard-version"], ["lspci", "-D", "-PP", "-vmm"],
+                ["lspci", "-D", "-vv", "-d", "::0604"],
                 ["pvesh", "get", "/nodes/pve-next/status", "--output-format", "json"],
                 ["pvesh", "get", "/nodes/%s/network" % TARGET, "--output-format", "json"],
                 ["pvesh", "--noproxy", "get", "/nodes/%s/status" % TARGET, "--output-format", "json"],
@@ -723,6 +815,8 @@ class OnlyReads(unittest.TestCase):
             "/nodes/%s/storage" % TARGET, "/storage/local/content")]
         unlisted += [["qm", "list"], ["qm", "config", "120144"], ["pct", "list"], ["pvecm", "nodes"], ["date"],
                      ["smartctl", "-j", "-x", "/dev/nvme0n1"], ["smartctl", "-j", "-l", "selftest", "/dev/nvme0n1"],
+                     ["dmidecode"], ["dmidecode", "-t", "baseboard"], ["dmidecode", "-s", "baseboard-serial-number"],
+                     ["dmidecode", "-s", "system-uuid"], ["lspci", "-D", "-vv"], ["lspci", "-vv", "-d", "::0200"],
                      ["sha256sum", "/etc/shadow"], ["cat", "/etc/pve/user.cfg"], ["lsblk", "-J"], ["findmnt", "-J"],
                      ["lvs", *READS.LVM_READ_ONLY.split()], ["pvs", *READS.LVM_READ_ONLY.split()]]
         sent, passed_on, kept_back = 0, 0, 0
@@ -950,6 +1044,84 @@ class NoAddress(unittest.TestCase):
                   "/dev/disk/by-path/pci-0000:01:00.0-nvme-1-part4", "wwn-0x5000c500a1b2c3d4",
                   "status type 0x0 code 0x02: entries 12, error numbers 119 to 134"]
         self.assertEqual([self.shown(line) for line in lines], lines)
+
+
+class BoardReport(unittest.TestCase):
+    """What the board job makes of the two programs' answers."""
+
+    def report(self, answers):
+        """The job's status and output for these answers by command."""
+        def answer(node, words):
+            READS.read_command(words)
+            if words[0] == "pvesh":
+                return json.dumps({"cpuinfo": {"model": "AMD Ryzen 5 5600X 6-Core Processor"}})
+            return "\n".join(answers[" ".join(words)]) + "\n"
+
+        with mock.patch.object(READS, "answer", answer), mock.patch.object(READS, "own_name", OWN_NAMES.get), \
+                redirect_stdout(io.StringIO()) as out:
+            return READS.board(), out.getvalue()
+
+    def test_a_slot_is_empty_only_when_the_table_says_so_and_the_bus_has_nothing_there(self):
+        """Rule: a slot is called empty only when the board's table calls it available and no device is at its address or
+        behind it, and only by the table alone when that address is not on the bus. Every bus of up to four devices."""
+        kinds = {"card": ("Ethernet controller", None), "port": ("PCI bridge", "Express (v2) Root Port (Slot+), MSI 00"),
+                 "switch": ("PCI bridge", "Express (v2) Upstream Port, MSI 00"), "old bridge": ("PCI bridge", None)}
+        seen = {"empty. ": 0, "empty by the table alone. ": 0, "": 0}
+        for size in range(1, 5):
+            for of_kind in itertools.product(kinds, repeat=size):
+                # Each device is at the start of a way, or behind an earlier one that is a bridge.
+                for behind in itertools.product(*([None, *(one for one in range(at) if of_kind[one] != "card")]
+                                                  for at in range(size))):
+                    names = ["%02x:00.0" % at for at in range(size)]
+                    ways = []
+                    for at, one in enumerate(behind):
+                        ways.append((ways[one] if one is not None else []) + [at])
+                    devices = READS.pci_devices("\n\n".join("Slot:\t0000:%s\nClass:\t%s\nVendor:\tIntel Corporation\nDevice:\t4fa4" % (
+                        "/".join(names[one] for one in way), kinds[kind][0]) for way, kind in zip(ways, of_kind)))
+                    ports = READS.pci_ports("\n\n".join("0000:%s PCI bridge: Intel Corporation 4fa4\n\tCapabilities: [40] %s" % (
+                        name, kinds[kind][1] or "Power Management version 3")
+                        for name, kind in zip(names, of_kind) if kind != "card"))
+                    for place in [*range(size), "elsewhere", None]:
+                        on_bus = isinstance(place, int)
+                        # A port at the address is the board's. Anything else there, or behind it, is in the slot.
+                        taken = on_bus and (of_kind[place] != "port" or any(place in way[:-1] for way in ways))
+                        for usage in ("In Use", "Available", "Unknown", "Other", "Unavailable", None):
+                            slot = {"Designation": "M2_2", "Bus Address": place is not None and "0000:" + (
+                                names[place] if on_bus else "00:1f.7"), "Current Usage": usage}
+                            said = READS.slot_state({name: value for name, value in slot.items() if value}, devices, ports)
+                            expected = ("" if usage != "Available" or taken else
+                                        "empty. " if on_bus else "empty by the table alone. ")
+                            self.assertEqual(said.split("The table says")[0], expected, (of_kind, behind, place, usage, said))
+                            seen[expected] += 1
+        self.assertGreater(min(seen.values()), 1000, seen)
+
+    def test_no_other_line_of_the_two_programs_is_printed(self):
+        """Rule: of what dmidecode and lspci say, the job prints only the names, slots and links it lists, so a serial number
+        or an address on any other line stays out. One private line after every line of a real report, one at a time."""
+        # `say` would hide an address. Here a line that is kept out does not need it.
+        self.enterContext(mock.patch.object(READS, "say", print))
+        # The lines these programs have for them: a card's serial number holds its network address.
+        private = {"dmidecode": ("\tSerial Number: S5P2NG0R000001", "\tAsset Tag: S5P2NG0R000001"),
+                   "lspci": ("\tCapabilities: [140 v1] Device Serial Number 02-00-00-ff-ff-5e-00-53",
+                             "\t\t[SN] Serial number: S5P2NG0R000001", "SerialNumber:\tS5P2NG0R000001",
+                             "\t\tAddress: 192.0.2.42  Data: 0020")}
+        real, tried = json.loads(BOARD.read_text()), 0
+        _, untouched = self.report(real)
+        for command, lines in real.items():
+            # Each -s asks for one text by its name, and the answer holds nothing else.
+            if " -s " in command:
+                continue
+            for at in [at for at, line in enumerate(lines, 1) if line]:
+                for line in private[command.split()[0]]:
+                    status, output = self.report({**real, command: lines[:at] + [line] + lines[at:]})
+                    self.assertEqual((status, output), (0, untouched), (command, at, line))
+                    tried += 1
+        self.assertGreater(tried, 1500)
+
+    def test_a_free_text_of_the_board_shows_no_network_address(self):
+        real = json.loads(BOARD.read_text())
+        _, output = self.report({**real, "dmidecode -s baseboard-version": ["Rev 1.02 at 192.0.2.42"]})
+        self.assertIn("board revision: Rev 1.02 at [address]\n", output)
 
 
 class ErrorLogFilter(unittest.TestCase):

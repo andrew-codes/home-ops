@@ -169,6 +169,7 @@ the move stay with Andrew.
 | `k8s-main:iscsi-throughput` | `iscsi/throughput` on the node                                                                                            |
 | `k8s-main:iscsi-verify`     | `iscsi/verify` on the node, over the storage path, with `--input confirmed`                                               |
 | `pve-node-2:drive`          | Each drive of `pve-node-2`: model, serial, hours, health, wear, NVMe error log, and the guests with a disk on it          |
+| `pve-node-2:board`          | The board of `pve-node-2`: model, the slots its firmware lists, and each PCIe port with its link and what is behind it    |
 | `firstmate:memory-guard`    | Whether firstmate still fits in `pve-next`'s memory, by the check `firstmate-vm:provision` makes                          |
 
 The jobs on the Proxmox nodes run [`home-ops-pve-read.py`](home-ops-pve-read.py). It signs in as `root` on each node
@@ -202,6 +203,22 @@ For an NVMe drive it also reads the drive's error log:
 - The status type tells the kind of error: `0x0` generic, `0x1` specific to one command, `0x2` media or data integrity,
   `0x3` the path to the drive, `0x7` the maker's own. Type `0x0` with code `0x02` is a command with a field that the drive
   does not accept.
+
+`pve-node-2:board` helps to find a free M.2 or PCIe slot before you open the computer. It prints three lists:
+
+- The slots that the firmware of the board lists. The job looks for each slot's address on the PCI bus. `empty` means that
+  the firmware calls the slot available and that nothing is behind its port. `empty by the table alone` means that the
+  bus has no such address, so only the firmware says it.
+- Each PCI bridge and port, with its link now, its link at most, and the devices directly behind it. `no link` means that
+  nothing answers there. The firmware can mark the port of a soldered chip, such as a network chip, as a slot too.
+- The other devices of the processor and the chipset.
+
+The firmware's list can leave out M.2 slots or describe another board, and a board can hide a port that nothing uses. Use
+the maker's manual for the board model to find which port each slot has and which slots share lanes. The job also prints the
+processor's model, because some slots get their lanes from the processor.
+
+The job asks the firmware for its texts by name, and asks for the details of PCI bridges only, not of cards. So it does not
+ask for the serial number of the board or of a card.
 
 What these jobs leave on a machine is the record of the sign-in. The `iscsi` checks run Ansible on `k8s-main`, which
 keeps temporary files there while a task runs. `vm-no-change` reads the Terraform state and the Proxmox API, and takes
