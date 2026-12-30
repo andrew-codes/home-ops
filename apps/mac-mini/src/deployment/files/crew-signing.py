@@ -82,7 +82,7 @@ def overrides_signing(text, base, home, folders, signer):
     while pending:
         holding = pending.pop()
         met, effective = set(), dict(signer)
-        if not apply_signing(text, base, home, folders, holding, met, effective) or effective != signer:
+        if not apply_signing(text, base, home, folders, signer, holding, met, effective) or effective != signer:
             return True
         for condition in met - holding:
             if holding | {condition} not in tried:
@@ -94,38 +94,71 @@ def overrides_signing(text, base, home, folders, signer):
     return False
 
 
-def apply_signing(text, base, home, folders, holding, met, effective, depth=0):
-    """Apply config text to `effective`, the signer's settings as they stand, in Git's order, following the
-    conditional includes in `holding` and adding each one a crew checkout can meet to `met`. False when Git would
-    refuse the text."""
+def config_entries(text, home):
+    """The names and values of config text, without the files it includes, or None when Git would refuse the text."""
     # From standard input Git follows includes by itself, and fails on a relative one.
     listed = subprocess.run(["git", "config", "--file", "-", "--no-includes", "--null", "--list"], input=text,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
-    # Git itself refuses includes deeper than ten.
-    if listed.returncode or depth > 10:
-        return False
+    if listed.returncode:
+        return None
+    entries = []
     for entry in filter(None, listed.stdout.decode(errors="surrogateescape").split("\0")):
         name, separator, value = entry.partition("\n")
         if value.startswith("~/"):
             value = str(home) + value[1:]
-        include = re.fullmatch(r"include(?:if\.(.*))?\.path", name, re.DOTALL)
-        if name == "commit.gpgsign":
+        if name == "commit.gpgsign" and (not separator or value.lower() in ("true", "yes", "on", "1")):
             # A name without a value, and each of these words, is true to Git.
-            effective[name] = "true" if not separator or value.lower() in ("true", "yes", "on", "1") else value
-        elif name in effective:
+            value = "true"
+        entries.append((name, value))
+    return entries
+
+
+INCLUDE = re.compile(r"include(?:if\.(.*))?\.path", re.DOTALL)
+
+
+def can_override(path, home, folders, signer, depth=0):
+    """Whether any line of this file, or of a file it can include, gives a setting of `signer` another value."""
+    entries = config_entries(path.read_bytes(), home)
+    # Git itself refuses includes deeper than ten.
+    if entries is None or depth > 10:
+        return True
+    for name, value in entries:
+        if name in signer and value != signer[name]:
+            return True
+        include = INCLUDE.fullmatch(name)
+        if include and (include[1] is None or may_reach_crew(include[1], path.parent, home, folders)):
+            if (path.parent / value).is_file() and can_override(path.parent / value, home, folders, signer, depth + 1):
+                return True
+    return False
+
+
+def apply_signing(text, base, home, folders, signer, holding, met, effective, depth=0):
+    """Apply config text to `effective`, the signer's settings as they stand, in Git's order, following the
+    conditional includes in `holding` and adding each one that can change the verdict to `met`. False when Git
+    would refuse the text."""
+    entries = config_entries(text, home)
+    # Git itself refuses includes deeper than ten.
+    if entries is None or depth > 10:
+        return False
+    for name, value in entries:
+        include = INCLUDE.fullmatch(name)
+        if name in effective:
             effective[name] = value
-        elif include:
+        elif include and (base / value).is_file():
+            path = base / value
             if include[1] is not None:
                 if not may_reach_crew(include[1], base, home, folders):
                     continue
                 # Git reads "./" from the folder of the file that holds the condition.
                 condition = (include[1], str(base) if ":./" in include[1] else "")
-                met.add(condition)
+                # A condition none of whose files gives a setting another value changes no verdict, so it takes no
+                # part in the combinations. One that does brings all of its files.
+                if can_override(path, home, folders, signer):
+                    met.add(condition)
                 if condition not in holding:
                     continue
-            path = base / value
-            if path.is_file() and not apply_signing(path.read_bytes(), path.parent, home, folders, holding, met,
-                                                    effective, depth + 1):
+            if not apply_signing(path.read_bytes(), path.parent, home, folders, signer, holding, met,
+                                 effective, depth + 1):
                 return False
     return True
 

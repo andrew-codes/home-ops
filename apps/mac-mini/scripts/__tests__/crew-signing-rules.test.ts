@@ -205,6 +205,20 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
             '[includeIf "onbranch:apart"]\n\tpath = openpgp\n[core]\n\teditor = vi\n[includeIf "onbranch:apart"]\n\tpath = ssh\n',
           )
         },
+        // More conditions than the check reads combinations of, none of which can change the signer.
+        () => {
+          writeFileSync(path.join(home, "quiet"), "[alias]\n\tci = commit\n")
+          writeFileSync(
+            path.join(home, "restated"),
+            "[commit]\n\tgpgSign = true\n[include]\n\tpath = quiet\n",
+          )
+          for (let branch = 0; branch < 21; branch++) {
+            appendFileSync(
+              local,
+              `[includeIf "onbranch:quiet-${branch}"]\n\tpath = ${["quiet", "absent", "restated"][branch % 3]}\n`,
+            )
+          }
+        },
         // Settings of the other signature format, which the crew signer does not use.
         () => appendFileSync(local, '[gpg "openpgp"]\n\tprogram = gpg2\n'),
         // An include that brings no signing setting, and one with a signer for personal checkouts only.
@@ -247,6 +261,7 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
         "[commit]\n\tgpgSign = false\n",
       )
       writeFileSync(path.join(home, "signed"), "[commit]\n\tgpgSign = true\n")
+      writeFileSync(path.join(home, "outer"), "[include]\n\tpath = unsigned\n")
       appendFileSync(
         local,
         pick([
@@ -257,6 +272,8 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
           "[include]\n\tpath = ~/unsigned\n",
           // A condition that does not hold takes nothing back.
           '[commit]\n\tgpgSign = false\n[includeIf "onbranch:other"]\n\tpath = signed\n',
+          // An override one include deeper.
+          '[includeIf "onbranch:main"]\n\tpath = outer\n',
           // One condition can hold without the other.
           '[includeIf "onbranch:off"]\n\tpath = unsigned\n[includeIf "onbranch:on"]\n\tpath = signed\n',
           // Conditions that a checkout inside Infinitary can meet.
