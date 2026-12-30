@@ -97,7 +97,7 @@ suite("Mac mini repository setup", () => {
         mac_mini_part: "repository",
       }
       writeFileSync(vars, JSON.stringify(values))
-      const play = (name: string) => {
+      const play = (name: string, verbose = false) => {
         const filename = path.join(root, `${name}.yml`)
         writeFileSync(
           filename,
@@ -105,7 +105,16 @@ suite("Mac mini repository setup", () => {
         )
         const result = spawnSync(
           "ansible-playbook",
-          ["-c", "local", "-i", "localhost,", "-e", `@${vars}`, filename],
+          [
+            "-c",
+            "local",
+            "-i",
+            "localhost,",
+            "-e",
+            `@${vars}`,
+            ...(verbose ? ["-v", "--diff"] : []),
+            filename,
+          ],
           {
             encoding: "utf8",
             env: {
@@ -229,7 +238,8 @@ suite("Mac mini repository setup", () => {
       expect(before.status).not.toBe(0)
       expect(before.output).toContain("MAC_REPO_KEY=ABSENT")
       expect(readings(before.output)).toEqual(unchanged)
-      const setup = play("repository")
+      const setup = play("repository", true)
+      expect(setup.output).not.toContain(values.repository_path)
       expect(setup.output).toEqual(expect.stringContaining("failed=0"))
       expect(setup.status).toBe(0)
       const otherAfter = otherSsh()
@@ -336,7 +346,8 @@ suite("Mac mini repository setup", () => {
       expect(
         readFileSync(path.join(home, ".ssh", "config.local"), "utf8"),
       ).toContain("Host another-host\n  User existing")
-      const firstVerify = play("verify-repository")
+      const firstVerify = play("verify-repository", true)
+      expect(firstVerify.output).not.toContain(values.repository_path)
       expect(firstVerify.output).toEqual(expect.stringContaining("failed=0"))
       expect(firstVerify.status).toBe(0)
       expect(readings(firstVerify.output)).toEqual(unchanged)
@@ -428,47 +439,6 @@ suite("Mac mini repository setup", () => {
       )
       const broken = play("verify-repository")
       expect(broken.status).not.toBe(0)
-
-      let privacySeed = 0x9912026
-      for (let index = 0; index < 8; index++) {
-        privacySeed = (Math.imul(privacySeed, 1664525) + 1013904223) >>> 0
-        const privatePath = `git/project-${privacySeed.toString(36)}.git`
-        writeFileSync(
-          vars,
-          JSON.stringify({ ...values, repository_path: privatePath }),
-        )
-        const result = spawnSync(
-          "ansible-playbook",
-          [
-            "-c",
-            "local",
-            "-i",
-            "localhost,",
-            "-e",
-            `@${vars}`,
-            "-v",
-            "--diff",
-            "--start-at-task",
-            "Apply the Git LFS settings only to the repository remote",
-            path.join(root, "repository.yml"),
-          ],
-          {
-            encoding: "utf8",
-            env: {
-              ...process.env,
-              HOME: home,
-              ANSIBLE_NOCOLOR: "1",
-              ANSIBLE_LOCAL_TEMP: path.join(root, "ansible-local"),
-              ANSIBLE_REMOTE_TEMP: path.join(root, "ansible-remote"),
-            },
-          },
-        )
-        expect(result.status).toBe(0)
-        expect(readFileSync(path.join(home, ".gitconfig"), "utf8")).toContain(
-          privatePath,
-        )
-        expect(result.stdout + result.stderr).not.toContain(privatePath)
-      }
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
