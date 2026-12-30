@@ -1189,7 +1189,7 @@ the guest, and the next run changes nothing until it has ended. Both commands ta
 at the same time never change it together: the second one stops and says so.
 
 **Login.** `resize-disk` and `provision` log in to `pve-next` with a key of `proxmox-ssh-key/public`, and only while it
-answers with the host key saved in `pve-next/ssh-host-key`. They ask the SSH agent for a signature first, so approve the
+answers with the host key saved for it in 1Password. They ask the SSH agent for a signature first, so approve the
 1Password prompt when it appears.
 
 **Room in the pool.** The disk is thin, so growing it takes no space by itself. On Dec 27, 2026 `local-lvm` had 923 of
