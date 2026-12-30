@@ -87,7 +87,8 @@ def install(home, private):
                                input=('[includeIf "below"]\n' + below).encode(),
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
         in_place = found and later.returncode == 0 and not re.search(
-            rb"(?m)^(user\.signingkey|commit\.gpgsign|gpg\.|include\.|includeif\.)", later.stdout)
+            rb"(?m)^(user\.signingkey|commit\.gpgsign|gpg\.format|gpg\.ssh\.(program|allowedsignersfile)|include(if)?\..*)$",
+            later.stdout)
         updated = original if in_place else text + block
         local_mode = local.stat().st_mode & 0o777 if local.exists() else 0o600
         local_changed = not local.exists() or local.read_text() != updated

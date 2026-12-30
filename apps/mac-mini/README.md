@@ -119,7 +119,9 @@ The crew signs its commits on the Mac mini with a key of the Mac's own. The `mac
 holds it in `private-key` and its public half in `public-key`, and that public half is registered on GitHub as a signing
 key. The full deploy reads neither field, so after a wipe restore the key with the signing part:
 
-1. Finish the full deploy. It puts firstmate's key back in the Mac's `authorized_keys`.
+1. Finish the full deploy without `--sshPublicKeysFile`. The job logs in with firstmate's key, and only a full deploy
+   that reads the key list from 1Password puts it in the Mac's `authorized_keys`. A deploy given a keys file keeps that
+   line when the Mac already holds it and adds none, which leaves a wiped Mac without it.
 2. A wiped Mac has a new host key, and a job trusts only the one saved in the `host-key` field of
    `mac-mini-firstmate-ssh`. Read the new key at the Mac's own console, compare it with what the Mac's address presents,
    and save it in that field in the 1Password app. Do not turn off the host key check, and do not make a new signing key.

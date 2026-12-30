@@ -1,9 +1,6 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import path from "node:path"
 
 const readCrewSigningKey = async (
   api: ConfigurationApi<Configuration>,
@@ -48,23 +45,23 @@ const checkCrewSigningKey = async (
   } catch {
     saved = ""
   }
-  // ssh-keygen reads a private key from a file only its owner can open.
-  const folder = mkdtempSync(path.join(tmpdir(), "crew-signing-"))
-  try {
-    const file = path.join(folder, "key")
-    writeFileSync(file, `${privateKey}\n`, { mode: 0o600 })
-    const derived = spawnSync("ssh-keygen", ["-y", "-P", "", "-f", file], {
+  // The key goes to ssh-keygen through a pipe and never into a file here: a stopped job is killed
+  // outright, so nothing would remove one. `cat` is there because Node hands a child a socket on Linux,
+  // which ssh-keygen cannot open as /dev/stdin.
+  const derived = spawnSync(
+    "sh",
+    ["-c", 'cat | ssh-keygen -y -P "" -f /dev/stdin'],
+    {
+      input: `${privateKey}\n`,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-    const found = derived.status === 0 ? keyData(derived.stdout) : ""
-    if (!found.startsWith("ssh-ed25519 ") || found !== saved) {
-      throw new Error(
-        "The 1Password crew signing key is not the private half of its saved ed25519 public key; signing was not changed.",
-      )
-    }
-  } finally {
-    rmSync(folder, { recursive: true, force: true })
+      stdio: ["pipe", "pipe", "ignore"],
+    },
+  )
+  const found = derived.status === 0 ? keyData(derived.stdout) : ""
+  if (!found.startsWith("ssh-ed25519 ") || found !== saved) {
+    throw new Error(
+      "The 1Password crew signing key is not the private half of its saved ed25519 public key; signing was not changed.",
+    )
   }
 }
 

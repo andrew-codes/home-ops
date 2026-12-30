@@ -167,16 +167,19 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
         // Sections that hold signing settings elsewhere, with settings that are not signing ones.
         () => appendFileSync(local, "[user]\n\temail = later@example.test\n"),
         () => appendFileSync(local, "[commit]\n\tverbose = true\n"),
+        // Settings of the other signature format, which the crew signer does not use.
+        () => appendFileSync(local, '[gpg "openpgp"]\n\tprogram = gpg2\n'),
       ].filter(chance)
       added.forEach((add) => add())
       const changedSettings = settings()
       const held_files = files(home)
       expect({ index, said: deploy() }).toEqual({ index, said: "UNCHANGED" })
+      const after = files(home)
       expect({
         index,
-        changed: Object.entries(files(home))
-          .filter(([name, content]) => held_files[name] !== content)
-          .map(([name]) => name),
+        changed: Object.keys({ ...held_files, ...after }).filter(
+          (name) => held_files[name] !== after[name],
+        ),
       }).toEqual({ index, changed: [] })
       expect(settings()).toBe(changedSettings)
       expect(existsSync(`${local}.lock`)).toBe(false)

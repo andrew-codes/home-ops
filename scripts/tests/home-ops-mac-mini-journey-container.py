@@ -6,8 +6,10 @@ import re
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import threading
+import time
 import unittest
 
 harness = SourceFileLoader("harness", str(Path(__file__).with_name("home-ops-jobs-container.py"))).load_module()
@@ -17,12 +19,26 @@ CALLS = MAC / "state/calls"
 SSHD_LOG = harness.FIXTURE / "sshd.log"
 ACCOUNT = Path("/root/.ssh")
 STAND_IN = harness.REPO / "apps/mac-mini/scripts/__tests__/fixtures/crew-tools-stand-in.sh"
+# What a job printed, which the launcher throws away for a job that changes something.
+JOB_OUTPUT = harness.FIXTURE / "job-output"
+# A stand-in ssh-keygen says here that it holds the key.
+HELD = harness.FIXTURE / "preflight-held"
 # Ansible and the rest of the container keep the real time.
-LAUNCHER_CLOCK = """
+LAUNCHER_HOOK = """
 import sys, time
 if any(word.endswith("/with-home-ops-secrets") for word in sys.orig_argv):
     time.time = lambda: %d
-""" % harness.NOON
+    if "--run" in sys.orig_argv:
+        real = sys.stdout
+
+        class Kept:
+            def write(self, data):
+                with open("%s", "ab") as copy:
+                    copy.write(data)
+                return real.buffer.write(data)
+
+        sys.stdout = type("Output", (), {"buffer": Kept(), "flush": staticmethod(real.flush)})()
+""" % (harness.NOON, JOB_OUTPUT)
 
 
 def run(*command, **options):
@@ -65,13 +81,13 @@ class SeenInArguments:
 
 
 def files_holding(lines, folders, but):
-    """The files under `folders` that hold one of the lines, leaving out those `but` names."""
+    """The files under `folders` that hold one of the lines, leaving out the files and folders `but` names."""
     found = []
     for folder in folders:
         for root, _, names in os.walk(folder):
             for name in names:
                 path = Path(root) / name
-                if any(str(path).startswith(str(skip)) for skip in but) or path.is_symlink() or not path.is_file():
+                if any(path == skip or skip in path.parents for skip in but) or path.is_symlink() or not path.is_file():
                     continue
                 data = path.read_bytes()
                 if any(line.encode() in data for line in lines):
@@ -113,7 +129,7 @@ class Journey(unittest.TestCase):
                        harness.FIXTURE / "out"):
             folder.mkdir(parents=True, exist_ok=True)
         with open("/etc/python3.12/sitecustomize.py", "a") as site:
-            site.write(LAUNCHER_CLOCK)
+            site.write(LAUNCHER_HOOK)
         shutil.copy("/usr/local/bin/node", harness.NODE_PROGRAM)
         # The launcher starts a tool only from the Nix store.
         for name, text in (("op", harness.OP), ("ansible-playbook", '#!/bin/sh\nexec /usr/bin/ansible-playbook "$@"\n')):
@@ -162,8 +178,9 @@ class Journey(unittest.TestCase):
         let_in(self.job_line, self.account_public)
         SSHD_LOG.write_text("")
 
-    def run_job(self, job, *extra, host_key, signing=None):
-        """`signing` is the signing item's fields, {} for no item; the crew's registered pair without it."""
+    def run_job(self, job, *extra, host_key, signing=None, meanwhile=None):
+        """`signing` is the signing item's fields, {} for no item; the crew's registered pair without it.
+        `meanwhile` is called with the launcher's process while the job runs."""
         if signing is None:
             signing = {"private-key": self.crew_private, "public-key": self.crew_public}
         vault = {"mac-mini": {"ip": "127.0.0.1", "username": "operator"},
@@ -180,15 +197,24 @@ class Journey(unittest.TestCase):
             path.unlink()
         CALLS.write_text("")
         SSHD_LOG.write_text("")
+        JOB_OUTPUT.write_text("")
         receipt = harness.FIXTURE / "out/receipt"
         if job == "mac-mini:deploy-repository":
             extra = (*extra, "--handed", "saved_host_key", str(self.handed),
                      "--handed", "windows_host_key", str(self.handed))
-        done = subprocess.run([str(harness.REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision,
-                               "--receipt", str(receipt), "--job", job, *extra], cwd=harness.REPO,
-                              env={"PATH": "/usr/bin:/bin", "HOME": "/root", "OP_SERVICE_ACCOUNT_TOKEN": harness.TOKEN},
-                              capture_output=True, text=True)
-        self.assertFalse(done.stdout or done.stderr, "the launcher printed something")
+        done = subprocess.Popen([str(harness.REPO / "scripts/bin/with-home-ops-secrets"), "--revision", self.revision,
+                                 "--receipt", str(receipt), "--job", job, *extra], cwd=harness.REPO,
+                                env={"PATH": "/usr/bin:/bin", "HOME": "/root", "OP_SERVICE_ACCOUNT_TOKEN": harness.TOKEN},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            if meanwhile:
+                meanwhile(done)
+            printed = done.communicate(timeout=600)
+        finally:
+            if done.poll() is None:
+                done.kill()
+                done.wait()
+        self.assertFalse(any(printed), "the launcher printed something")
         # "The launcher writes a pinned known_hosts beside its empty job home": the account's own folder gets nothing.
         self.assertEqual({path.name: path.read_text() for path in ACCOUNT.iterdir()}, self.account)
         self.assertEqual(list(Path("/tmp").glob("hop*")), [])
@@ -226,9 +252,15 @@ class Journey(unittest.TestCase):
                 for path in home.rglob("*") if path.is_file() and not path.is_symlink()}
 
     def assert_key_nowhere(self, lines, seen, installed):
+        """`installed` is the one file, in the stand-in Mac's home, that may hold the key."""
         self.assertFalse(seen.found, "a process had the private key in its arguments")
-        self.assertEqual(files_holding(lines, [harness.FIXTURE, "/tmp", "/var/log", "/run", MAC],
+        self.assertEqual(files_holding(lines, [harness.FIXTURE, Path("/tmp"), Path("/var/log"), Path("/run"), MAC],
                                        [harness.VAULT, installed]), [])
+
+    def assert_job_output_without(self, lines):
+        output = JOB_OUTPUT.read_bytes()
+        self.assertIn(b"PLAY RECAP", output, "the job's output was not observed")
+        self.assertFalse(any(line.encode() in output for line in lines), "the job printed the private key")
 
     # The task's goal: "so a rebuild of the Mac mini restores the same crew signing key. A deploy must restore that
     # same key and never make another, and must change nothing when the key is already in place. Never print the key."
@@ -245,10 +277,12 @@ class Journey(unittest.TestCase):
             self.assertTrue(installed.read_text().strip() == self.crew_private.strip(), "another key is installed")
             self.assertEqual(installed.stat().st_mode & 0o777, 0o600)
             self.assert_key_nowhere(lines, seen, installed)
+            self.assert_job_output_without(lines)
+            after = self.held(home)
             if files is not None:
-                self.assertEqual(sorted(name for name, content in self.held(home).items() if files.get(name) != content),
+                self.assertEqual(sorted(name for name in files.keys() | after.keys() if files.get(name) != after.get(name)),
                                  [])
-            files = self.held(home)
+            files = after
 
     # The same goal: "Never print the key", where the run fails with the key already on its way to the Mac.
     def test_requested_a_failed_signing_job_leaves_no_copy_of_the_key(self):
@@ -260,6 +294,33 @@ class Journey(unittest.TestCase):
         self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
         self.assertEqual(len(self.accepted()), 1)
         self.assert_key_nowhere(lines, seen, home / ".ssh/infinitary_crew_signing_ed25519")
+        self.assert_job_output_without(lines)
+
+    # The same goal: "Never print the key". A cancelled job's processes are killed outright, here while the key is
+    # being checked on firstmate, so no cleanup of their own runs.
+    def test_requested_a_cancelled_signing_job_leaves_no_copy_of_the_key(self):
+        home = self.signing_mac()
+        lines = [secret_line(self.crew_private)]
+        keygen, real = Path("/usr/bin/ssh-keygen"), Path("/usr/bin/ssh-keygen.real")
+        HELD.unlink(missing_ok=True)
+        keygen.rename(real)
+        self.addCleanup(real.rename, keygen)
+        keygen.write_text('#!/bin/sh\nif [ "$1 $2" = "-y -P" ]; then : >%s; exec sleep 600; fi\nexec %s "$@"\n'
+                          % (HELD, real))
+        keygen.chmod(0o755)
+
+        def cancel(launcher):
+            deadline = time.monotonic() + 300
+            while not HELD.exists():
+                self.assertTrue(launcher.poll() is None and time.monotonic() < deadline, "the key was never checked")
+                time.sleep(0.1)
+            launcher.send_signal(signal.SIGTERM)
+
+        code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public, meanwhile=cancel)
+        self.assertNotEqual((code, receipt["STAGE"]), (0, "OK"))
+        self.assertNotIn("Connection", SSHD_LOG.read_text())
+        self.assertEqual(files_holding(lines, [harness.FIXTURE, Path("/tmp"), Path("/run"), MAC],
+                                       [harness.VAULT]), [])
 
     # The same goal: "restore that same key and never make another". Without it, the Mac is not even logged in to.
     def test_requested_a_signing_job_without_the_registered_key_never_reaches_the_mac(self):
