@@ -6,11 +6,11 @@ A device on the home network that sets a route through the Kubernetes node (`k8s
 
 [`guard.nft`](guard.nft) is the table `home_guard`, one chain in the `prerouting` hook at priority `raw`:
 
-| Line                                           | Drops                                                                                                      |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `iifname "eth*" fib daddr type unicast`        | a packet from the home network (`eth0`) for any address that is routed and is not the node's own           |
-| `iifname "en*" fib daddr type unicast`         | the same from the storage network (`enp6s19`)                                                              |
-| `iifname "eth*" udp dport 8472`                | Flannel's tunnel port, because a device that speaks it would reach the pod network without an address match |
+| Line                                    | Drops                                                                                                       |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `iifname "eth*" fib daddr type unicast` | a packet from the home network (`eth0`) for any address that is routed and is not the node's own            |
+| `iifname "en*" fib daddr type unicast`  | the same from the storage network (`enp6s19`)                                                               |
+| `iifname "eth*" udp dport 8472`         | Flannel's tunnel port, because a device that speaks it would reach the pod network without an address match |
 
 The rule sits at `raw` because kube-proxy rewrites a Service address to a pod address at `nat` prerouting, after it. A rule in the `forward` hook sees the pod address and also cuts the node ports, MQTT and the log and metric shippers that pods reach through them. Pods arrive on `veth*` and `cni0`, which neither pattern matches. The node's own addresses are `local`, not `unicast`: Home Assistant, the node ports, the Kubernetes API, SSH and iSCSI to the NAS keep working. Broadcast and multicast are not `unicast` either, so mDNS and ARP-adjacent traffic are untouched.
 
@@ -24,7 +24,7 @@ Never restart `nftables.service` or flush the ruleset to change it. Kubernetes k
 1. It tries a TCP connection to `ghcr.io:443`, the registry Flux pulls its artifact from.
    If a container was killed without `TERM`, its table is still loaded. When that first try fails with such a table in place, the guard lifts the table once and tries again, so it can tell a faulty old rule from a registry outage. The node is unfiltered from then until step 2 loads the rule.
 2. It loads `guard.nft`. A rule file that does not load exits with an error and leaves no table.
-3. It tries the connection again, whatever the first answer was. If it answered before and not after, it removes the rule, says whether the removal worked and exits with an error, so a wrong rule cannot cut the node off from the fix. Kubernetes restarts the pod, which does the same again.
+3. It tries the connection again, whatever the first answer was. If it answered before and not after, it tries to remove the rule, says whether that worked and exits with an error. Kubernetes restarts the pod, which does the same again.
 4. It writes `/dev/home-guard-ready`, which means the rule is loaded and the rollback check is done, not that the registry answers. The startup probe waits for that file before the liveness probe starts, and the readiness probe needs it and the table.
 5. On stop (`TERM`), including during either registry check, it removes the rule. Removal is one atomic `nft` step (declare the table, delete it), so it works whether or not the table exists, and it exits non-zero if it fails.
 
@@ -69,5 +69,4 @@ Open UDP port 8472 between the nodes first. See [Adding a worker node](../../../
 ## Not covered
 
 - The router's own routes and firewall rules.
-- Node ports stay open to the home network, including the metrics store.
-- The NAS answers at its own address on the home network; the guard only closes the way through the node.
+- Traffic to the node's own address, and anything that does not go through the node.
