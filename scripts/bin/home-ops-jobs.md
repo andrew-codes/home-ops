@@ -368,8 +368,8 @@ as the system records it, not `HOME`.
 | `windows-ci:probe`                           | yes              | yes          |                                                                                       | no         |
 | `windows-ci:verify`                          | no               | yes          |                                                                                       | yes        |
 | `windows-ci:reset-timing`                    | no               | yes          |                                                                                       | yes        |
-| `mac-mini:deploy-repository`               | yes              | yes          |                                         | no         |
-| `mac-mini:verify-repository`               | no               | yes          |                                         | yes        |
+| `mac-mini:deploy-repository`                 | yes              | yes          |                                                                                       | no         |
+| `mac-mini:verify-repository`                 | no               | yes          |                                                                                       | yes        |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
 setting shorter than four characters (an address, host name or user name) is replaced only where it
