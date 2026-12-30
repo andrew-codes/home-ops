@@ -1,7 +1,7 @@
 # ops-runner
 
 An isolated runner that runs one reviewed home-ops job for any of our computers, so that the
-1Password values it needs stay on the runner: the computer that asked gets back only the sealed result. The only job is sealing the
+1Password values it needs are read on the runner, and the answer to the computer that asked does not include their plaintext. The only job is sealing the
 `mqtt-credentials` Secret.
 
 **Disabled.** `runnerEnabled` in [`scripts/vm.ts`](scripts/vm.ts) is `false`: `provision` and
@@ -84,7 +84,7 @@ look up names through the local resolver. A lookup leaves the machine, so it sta
 Proxmox's nightly backup leaves this VM's disk out. Rebuild the VM; never restore it or roll it back
 to a snapshot, because both bring back the token and revoked grants.
 
-`provision` checks the certificate of the Proxmox API before it sends the password, and no setting turns that off. Before
+`provision` checks the certificate of the configured Proxmox API address before it sends the password; its `provision.tf` fixes that check on. Before
 the first run, the MacBook Pro must trust the cluster's CA for pve-next, as
 [The Proxmox certificate](../k8s/README.md#the-proxmox-certificate) says.
 

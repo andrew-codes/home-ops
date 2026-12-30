@@ -531,9 +531,7 @@ the field after the join. A key only matters while windows-dev is signed out of 
 then missing, expired, already used or revoked, the step stops and says so: save a new key in the field
 and run it again.
 
-The key is not passed on a command line, and the task that runs the join has `no_log`, so the key stays out of
-Ansible's output. Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. On windows-dev the join writes it to
-a file in the deploy user's temporary folder for Tailscale to read, and attempts to remove that file when the join ends.
+The join gives the key to Tailscale through a file in the deploy user's temporary folder, not on a command line. The task that runs the join has `no_log`, which hides its output from Ansible's log. Ansible gets the key in the environment variable `TAILSCALE_AUTH_KEY`. The join attempts to remove that file when it ends.
 
 Generate the key in the Tailscale admin console under Settings, Keys. For windows-dev it needs these
 settings ([Tailscale's documentation](https://tailscale.com/docs/features/access-control/auth-keys)):
@@ -580,8 +578,7 @@ not used), and `tailscale/auth-key` (see [Tailscale](#tailscale)).
 Not from an agent session: see [AGENTS.md](AGENTS.md). Needs `terraform` and `ansible` on
 the machine that runs it, and the host prepared as below.
 
-`plan`, `provision` and `finish-install` check the certificate of the Proxmox API before they send the password, and no
-setting turns that off. **On the MacBook Pro**, trust the cluster's CA for pve-next first, once, as
+`plan`, `provision` and `finish-install` check the certificate of the configured Proxmox API address before they send the password; each `provision.tf` fixes that check on. **On the MacBook Pro**, trust the cluster's CA for pve-next first, once, as
 [The Proxmox certificate](../k8s/README.md#the-proxmox-certificate) says. The
 CI cluster uses the same trust, so a computer that already has it needs no new step.
 
