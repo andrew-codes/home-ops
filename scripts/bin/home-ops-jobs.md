@@ -119,18 +119,22 @@ job but one saved key. The other keys belong to the CI cluster, Windows CI, wind
 the Tailscale exit node, TrueNAS, Pi-hole 2, the gaming PC and PBS. Pi-hole 1 keeps its own key. firstmate itself
 has none. The machine table at the top of `set-up-firstmate-keys` lists the accounts each target gets.
 
-To take a machine's key away, remove its login line from each store that holds it:
+To take a machine's key away, every step below is needed, and a step left out leaves a way back in:
 
-- each account the installer lists for the machine, in that account's login file on the machine. The two Proxmox
-  nodes share root's key file, so both are changed together, and their one saved item goes only when both are taken away;
-- Pi-hole 2: the root login file on Pi-hole 2 itself. Its container files on TrueNAS hold its host key, not a login key;
-- TrueNAS: its account's keys, through the TrueNAS middleware, which owns `authorized_keys` and overwrites a direct edit;
-- Windows CI: its clean snapshot keeps the old line, and a rollback brings it back. Replace the snapshot as described
-  in [the clean snapshot](../../resources/windows-ci/README.md#the-clean-snapshot). Until then Windows CI is not revoked.
-
-A saved key item that still exists is installed again by every routine run of the setup command and by the deploys
-that keep their line, and a missing item is made as a new key. So these steps alone do not stop a machine from being
-installed again: the installer must stop listing that machine first. Report the machine as not revoked until that change is made.
+1. Remove the machine from the setup command's list and from the deploys that keep its line. Until that code change is
+   made, a routine run installs the key again, so the machine is not revoked.
+2. Delete the machine's saved key item in `home-ops`. Both Proxmox nodes share one item, which goes only once both are taken away.
+   While it exists, the setup command and the Mac mini deploy can install the key from it.
+3. Remove its login line from each store that holds it:
+   - each account the installer lists for the machine, in that account's login file on the machine. The two Proxmox
+     nodes share root's key file, so both are changed together;
+   - Pi-hole 2: the root login file on Pi-hole 2 itself. Its container files on TrueNAS hold its host key, not a login key;
+   - TrueNAS: its account's keys, through the TrueNAS middleware, which owns `authorized_keys` and overwrites a direct edit;
+   - Windows CI: remove the line from the live machine first, then rebuild its clean snapshot as described in
+     [the clean snapshot](../../resources/windows-ci/README.md#the-clean-snapshot). A rollback restores whatever the
+     snapshot holds, so the snapshot must be made after the line is gone.
+4. Count the machine as revoked only when steps 1 to 3 are done. For Windows CI, its read job must also fail with the
+   removed key after the new snapshot is made. Until then, it is not revoked.
 
 To replace every key after a suspected leak:
 
