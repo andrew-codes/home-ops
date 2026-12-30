@@ -555,263 +555,90 @@ describe("truenas-health.py", () => {
       }
     })
 
-    it("publishes the error of a failed task, and nothing for tasks that did not fail", () => {
+    // Intent (the captain's choice): a failed task is shown without its reason,
+    // so that no password in a failure message is published.
+    it("says a failed task's reason is withheld, and nothing for tasks that did not fail", () => {
       const samples = collect()
-      expect(
-        valueOf(samples, "truenas_task_error", {
-          ...task("cloudsync", "Documents offsite"),
-          error: "Failed to connect to the remote",
-        }),
-      ).toBe(1)
-      expect(
-        valueOf(samples, "truenas_task_error", {
-          ...task("replication", "tank to backup"),
-          error: "cannot receive: destination is busy",
-        }),
-      ).toBe(1)
+      for (const labels of [
+        task("cloudsync", "Documents offsite"),
+        task("replication", "tank to backup"),
+      ])
+        expect(
+          valueOf(samples, "truenas_task_error", {
+            ...labels,
+            error: "reason withheld.",
+          }),
+        ).toBe(1)
       expect(find(samples, "truenas_task_error")).toHaveLength(2)
     })
 
-    it("scrubs credentials from a task error, keeps it to one line and cuts it short", () => {
+    // Intent (the ask): a password that is quoted, inside a web address or
+    // shaped like a key never reaches the label.
+    it("publishes none of the text of a message that holds a password", () => {
       const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
-      const [leaky] = find(
-        samples,
-        "truenas_task_error",
-        task("cloudsync", "Leaky"),
-      )
-      expect(leaky.labels.error).toBe(
-        "Failed to create file system for b2:bucket/time-machine/mba-13: application_key=<redacted> rejected Authorization=<redacted> and <redacted>",
-      )
-      const [wordy] = find(
-        samples,
-        "truenas_task_error",
-        task("cloudsync", "Wordy"),
-      )
-      expect(wordy.labels.error).toHaveLength(300)
-      expect(wordy.labels.error.endsWith("...")).toBe(true)
-    })
-
-    // Intent (the ask): the scrubber hides passwords inside web addresses and
-    // quoted values.
-    it("hides a quoted password and one inside a web address", () => {
-      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
-      const errorOf = (name: string) =>
-        find(samples, "truenas_task_error", task("cloudsync", name))[0].labels
-          .error
-      expect(errorOf("Quoted")).toBe(
-        'rejected {"username": "tmuser", "password"=<redacted>} by the server',
-      )
-      expect(errorOf("Address")).toBe(
-        "Failed to mount smb://tmuser:<redacted>@nas.example/tm-mbp-14: permission denied",
-      )
-    })
-
-    // Intent (the ask), for any password rather than the two above.
-    it("leaves neither end marker of 5000 made-up quoted or in-address passwords", () => {
-      let seed = 20261230
-      // Park-Miller: the same cases on every run.
-      const below = (n: number) => (seed = (seed * 48271) % 2147483647) % n
-      const pick = <T>(items: T[]) => items[below(items.length)]
-      // Both ends carry the marker, so a password cut in two still shows.
-      const password = (alphabet: string) =>
-        "Zq7" +
-        Array.from({ length: below(16) }, () => pick([...alphabet])).join("") +
-        "Zq7"
-      const inAddress = "abcXYZ019!$&'()*+,;=-._~%:@/?#\"<>[]{}|^`\\"
-      const inQuotes = inAddress + "  "
-      const single = (value: string) => `'${value.replace(/[\\']/g, "\\$&")}'`
-      const key = () =>
-        pick(["password", "passwd", "token", "secret_access_key", "api_key"])
-      const shapes: (() => string)[] = [
-        () =>
-          `${pick(["smb", "https", "ftp", "redis"])}://${pick(["tmuser", "", "me@nas.example"])}:${password(inAddress)}@${pick(["nas.example", "192.0.2.7:445", "[2001:db8::1]"])}/tm-mbp-14`,
-        () =>
-          `{${JSON.stringify(key())}: ${JSON.stringify(password(inQuotes))}}`,
-        () => `{'${key()}': ${single(password(inQuotes))}}`,
-        () => `${key()}=${JSON.stringify(password(inQuotes))}`,
-        () => `${key()}: ${single(password(inQuotes))}`,
-        // JSON carried inside a JSON string.
-        () => JSON.stringify(JSON.stringify({ [key()]: password(inQuotes) })),
-        // Passwords that read like a port and a path, like two words, or like
-        // the start of another setting.
-        () =>
-          `smb://tmuser:${below(9000)}${pick(["/", "?", "#"])}${password("abc019/")}@nas.example/tm`,
-        () => `smb://tmuser:${password("abc 019")}@nas.example/tm`,
-        () =>
-          `smb://tmuser:${password("abc019")}${pick([",", ";", "&"])}${key()}=${password("abc019")}@nas.example/tm`,
-        // Passwords holding an "@" before a space, or longer than any limit.
-        () =>
-          `smb://tmuser:${password("abc")}@ ${password("abc ")}@nas.example/tm`,
-        () =>
-          `smb://tmuser:${password("abc")} ${"a".repeat(300)} Zq7@nas.example/tm`,
-        // A password with "@" and something like a host name before a space.
-        () =>
-          `smb://tmuser:${password("abc")}@nas.example ${password("abc ")}@nas.example/tm`,
-        // A dotted login name, and an address in text before JSON.
-        () =>
-          `smb://svc.backup:${below(9000)} ${password("abc 019")}@nas.example/tm`,
-        () =>
-          `see http://docs.example then {"url":"http://a:","password":${JSON.stringify(password(inQuotes))}}`,
-        // An address and a password in neighbouring objects.
-        () =>
-          JSON.stringify([
-            { url: `smb://tmuser:${password("abc019@/")}@nas.example` },
-            { [key()]: password(inQuotes) },
-          ]),
-        // An address and a quoted setting in neighbouring fields.
-        () =>
-          JSON.stringify({
-            url: `smb://tmuser:${password("abc019@/")}@nas.example/tm`,
-            [key()]: password(inQuotes),
-          }),
-        // rclone's progress report, then a quoted value that runs over lines.
-        () =>
-          `\nElapsed time: 1.2s\nlast error was: ${key()}="${password("abc ")}\nlast error was: ${password("abc ")}"`,
-        // A password that reads like the end of an address and then a reason.
-        () =>
-          `smb://tmuser:${password("abc")}@nas${pick([".example", ""])}${pick([": ", "/x ", ":445 "])}${password("abc ")}@nas.example/tm`,
-        () =>
-          `smb://svc.backup:${below(9000)}/x: ${password("abc ")}@nas.example/tm`,
-        // A port and a closing mark that no quoted field opened.
-        () =>
-          `smb://svc.backup:${below(9000)}${pick(['", ', "', ", '"} ', '"]'])}${password("abc ")}@nas.example/tm`,
-        // The same, in text that only looks like a field.
-        () =>
-          `see: "smb://svc.backup:${below(9000)}", ${password("abc ")}@nas.example/tm`,
-        // A password that runs over lines, with and without an "@" before the
-        // break.
-        () =>
-          `smb://tmuser:${password("abc 019")}\n${password("abc ")}@nas.example/tm`,
-        () =>
-          `\nElapsed time: 1.2s\nretry smb://tmuser:${password("abc")}@nas\n${password("abc ")}@nas.example/tm`,
-        // An unclear address in front of a setting, which it must not eat.
-        () =>
-          `see http://nas: ${key()}${pick([" = ", ": ", "= "])}${JSON.stringify(password(inQuotes))}`,
-        () => `see http://nas: ${key()} = ${single(password(inQuotes))}`,
-        // A message cut off before the closing quote.
-        () => `${key()}="${password("abc XYZ 019")}`,
-      ]
-      const messages = Array.from(
-        { length: 5000 },
-        (_, i) => `rejected ${shapes[i % shapes.length]()}`,
-      )
-
-      const run = spawnSync(
-        "python3",
-        [
-          "-B",
-          "-c",
-          "import json, runpy, sys; scrub = runpy.run_path(sys.argv[1])['scrub_error']; print(json.dumps([scrub(m) for m in json.load(sys.stdin)]))",
-          script,
-        ],
-        { input: JSON.stringify(messages), encoding: "utf8" },
-      )
-      expect(run.stderr).toBe("")
-      const scrubbed: string[] = JSON.parse(run.stdout)
-
-      expect(messages.filter((_, i) => scrubbed[i].includes("Zq7"))).toEqual([])
-      expect(scrubbed.filter((s) => s === "")).toEqual([])
-    })
-
-    // Intent (the ask): only the password goes, so the cause stays readable.
-    it("keeps the cause around the passwords it hides", () => {
-      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
-      const errorOf = (name: string) =>
-        find(samples, "truenas_task_error", task("cloudsync", name))[0].labels
-          .error
-      expect(errorOf("Mixed")).toBe(
-        'mount refused: {"url":"smb://tmuser:<redacted>@nas.example/tm-mbp-14","password"=<redacted>} by the server',
-      )
-      expect(errorOf("Objects")).toBe(
-        'mount refused: [{"url":"smb://tmuser:<redacted>@nas.example"},{"password"=<redacted>}] by the server',
-      )
-      expect(errorOf("Both")).toBe(
-        'see http://docs.example/help then {"url":"http://a:","password"=<redacted>} refused',
-      )
-      expect(errorOf("Setting")).toBe(
-        "mount failed: smb://tmuser:<redacted>@nas.example password=<redacted> permission denied",
-      )
-      expect(errorOf("Eaten")).toBe("see http://nas:<redacted>@ refused")
-      expect(errorOf("Summarized")).toBe(
-        "login refused password=<redacted> for tmuser",
-      )
-      expect(errorOf("Clean")).toBe(
-        'refused: {"url":"https://nas.example:8443","user":"admin@nas.example","reason":"denied"}',
-      )
-      // A one-word host is as clear as a dotted one when its field is.
-      expect(errorOf("Single")).toBe(
-        'refused: {"url":"https://nas:8443","reason":"denied","user":"admin@nas.example"}',
-      )
-    })
-
-    // Intent (the captain's choice): where the job cannot tell a password from
-    // the rest of an address, it hides the text and keeps the failure reason.
-    it("hides ambiguous address text and keeps the reason", () => {
-      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
-      const errorOf = (name: string) =>
-        find(samples, "truenas_task_error", task("cloudsync", name))[0].labels
-          .error
-      const hidden =
-        "mount failed: smb://tmuser:<redacted>@nas.example/tm-mbp-14 permission denied"
-      expect(errorOf("Digits")).toBe(hidden)
-      expect(errorOf("Spaced")).toBe(hidden)
-      // The setting inside the password reads on into the host, so both go.
-      expect(errorOf("Joined")).toBe(
-        "mount failed: smb://tmuser:<redacted>@ permission denied",
-      )
-      expect(errorOf("Embedded")).toBe(hidden)
-      expect(errorOf("Phrase")).toBe(hidden)
-      expect(errorOf("Broken")).toBe(
-        "retry smb://tmuser:<redacted>@nas.example/tm-mbp-14 denied",
-      )
-      expect(errorOf("Dotted")).toBe(
-        "mount failed: smb://svc.backup:<redacted>@nas.example/tm-mbp-14 permission denied",
-      )
-      expect(errorOf("Listed")).toBe(
-        "mount failed: smb://tmuser:<redacted>@nas.example,password=<redacted> permission denied",
-      )
-    })
-
-    // Intent (the captain's choice): where the same words can be a password or
-    // the failure reason, the failed task is shown without the reason.
-    it("withholds a reason it cannot tell from a password", () => {
-      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
-      for (const name of [
-        "Later",
-        "Short",
-        "Plain",
-        "Unquoted",
-        "Prose",
-        "Continued",
-      ])
+      for (const name of ["Leaky", "Wordy", "Quoted", "Address"])
         expect(
-          find(samples, "truenas_task_error", task("cloudsync", name))[0].labels
-            .error,
-        ).toBe("reason withheld: it may hold a password")
+          find(samples, "truenas_task_error", task("cloudsync", name)).map(
+            (sample) => sample.labels.error,
+          ),
+        ).toEqual(["reason withheld."])
     })
 
-    // Intent (the captain's choice): only a reason that may hold a password is
-    // withheld, so a cause rclone reports on its own line stays.
-    it("keeps rclone's cause after a retry line it must withhold", () => {
-      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
-      const [retried] = find(
-        samples,
-        "truenas_task_error",
-        task("cloudsync", "Retried"),
-      )
-      expect(retried.labels.error).toBe("connection refused")
-    })
-
-    it("publishes the cause rclone reports, not the progress block in front of it", () => {
+    // Intent (the captain's choice): no scrubbed part of a reason either.
+    it("publishes none of rclone's output, not even the cause", () => {
       const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
       const [rclone] = find(
         samples,
         "truenas_task_error",
         task("cloudsync", "Rclone"),
       )
-      expect(rclone.labels.error).toBe(
-        'corrupted on transfer: sha1 hashes differ src(Local file system at /mnt/tank/backups/time-machine/mbp-14) "<redacted>" vs dst(B2 bucket <redacted> path tm-mbp-14) "<redacted>"',
+      expect(rclone.labels.error).toBe("reason withheld.")
+    })
+
+    // Intent (the ask), for any password in any shape, whether the message
+    // comes from the task's state or its job.
+    it("gives the same label for 5000 made-up messages that hold a password", () => {
+      let seed = 20261230
+      // Park-Miller: the same cases on every run.
+      const below = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+      const pick = <T>(items: T[]) => items[below(items.length)]
+      const alphabet = [..."abcXYZ019 !$&'()*+,;=-._~%:@/?#\"<>[]{}|^`\\\n"]
+      const password = () =>
+        "Zq7" +
+        Array.from({ length: below(400) }, () => pick(alphabet)).join("") +
+        "Zq7"
+      const shapes: (() => string)[] = [
+        () => `smb://tmuser:${password()}@nas.example/tm-mbp-14 denied`,
+        () => JSON.stringify({ user: "tmuser", password: password() }),
+        () => `login refused password='${password()}'`,
+        () => `last error was: ${password()}`,
+        () => password(),
+      ]
+      const tasks = Array.from({ length: 5000 }, (_, i) => ({
+        [pick(["state", "job"])]: {
+          error: shapes[i % shapes.length](),
+        },
+      }))
+
+      const run = spawnSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          "import json, runpy, sys; read = runpy.run_path(sys.argv[1])['task_error']; print(json.dumps([read(t) for t in json.load(sys.stdin)]))",
+          script,
+        ],
+        {
+          input: JSON.stringify(tasks),
+          encoding: "utf8",
+          maxBuffer: 16 * 1024 * 1024,
+        },
       )
+      expect(run.stderr).toBe("")
+      const labels: string[] = JSON.parse(run.stdout)
+
+      expect(labels).toHaveLength(5000)
+      expect([...new Set(labels)]).toEqual(["reason withheld."])
     })
 
     it("reads replication and snapshot state, and names tasks by dataset or path", () => {

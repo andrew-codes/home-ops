@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import datetime
 import json
-import re
 import subprocess
 import sys
 import time
@@ -366,171 +365,16 @@ def task_status(task: dict) -> tuple[str, float | None]:
     return status or "PENDING", seconds(state.get("datetime"))
 
 
-ERROR_MAX_LENGTH = 300
-# Anything that looks like a credential: the password in a web address,
-# key=value style assignments, bearer or basic auth headers, and long opaque
-# strings (API keys, tokens, hashes).
-# Paths are left alone: "/" is not part of the opaque string pattern.
-SECRET_NAME = r"[\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*"
-# Error messages do not reliably percent-encode a password in an address, not
-# even a line break. The job hides everything from the password's start to the
-# last "@", and withholds the whole of those lines where what it would keep reads as an address end but
-# a later "@" says it may all be password.
-DOTTED_HOST = r"""(?:\[[0-9a-f:.%]*\]|[\w-]+(?:\.[\w-]+)+)"""
-# An address with a port and no password that is a whole string value. Only
-# trusted in text that parses as JSON: prose puts the same punctuation around a
-# quote.
-FIELD_ADDRESS = re.compile(
-    r"""(?i)([:\[,{]\s*)"[a-z][\w+.-]*://(?:\[[0-9a-f:.%]*\]|[\w.-]+)"""
-    r""":\d{1,5}(?:/[^\s@"]*)?"(?=\s*[,}\]])"""
-)
-# What follows the "@" where a password reads as ending: a host, then a port, a
-# path, a colon or a closing mark. A host followed by a bare space may be more of
-# the password.
-ADDRESS_END = r"""(?:$|["',)\]}](?!\S*@))"""
-HOST_AFTER_PASSWORD = (
-    r"(?=(?:" + DOTTED_HOST + r"|[\w-]+)"
-    r"(?::\d{1,5}(?=\s|:|" + ADDRESS_END + r")|(?::\d{1,5})?"
-    r"""(?:[/?#][^\s@"']*(?=\s|""" + ADDRESS_END + r")|(?=:\s|" + ADDRESS_END + r"))))"
-)
-# A credential set after a complete address is left to SECRET_ASSIGNMENT, so the
-# address is hidden only up to the "@" before it.
-NEXT_CREDENTIAL = (
-    r"""[\s,;&{]["']?""" + SECRET_NAME + r"""["']?(?:[:=]|\s*[:=]\s*\\*["'])"""
-)
-# An address that reads as ended, with a password or with only a port, followed by
-# another "@", which the group reaches.
-EITHER_WAY = re.compile(
-    r"(?i)(?:://(?!\[)[^\s/:]*:[^\s@]*@" + HOST_AFTER_PASSWORD
-    + r"|://" + DOTTED_HOST + r""":\d{1,5}(?:/[^\s@"']*:(?=\s)|(?:/[^\s@"']*)?["']))"""
-    r"(?=((?:(?!" + NEXT_CREDENTIAL + r")[\s\S])*@))"
-)
-SECRET_IN_ADDRESS = re.compile(
-    r"(?i)(://(?!\[)[^\s/:]*:)(?:(?:(?!" + NEXT_CREDENTIAL + r")[\s\S])*@|[\s\S]*@)"
-)
-REASON_WITHHELD = "reason withheld: it may hold a password"
-# A quoted value ends at its own closing quote, or at the end of a message that
-# was cut off. The first form is JSON carried inside a JSON string.
-QUOTED_VALUE = "|".join(
-    (
-        r"""\\"(?:\\\\(?:\\"|\\\\|[^\\])|\\[^"\\]|[^\\])*(?:\\"|\\?$)""",
-        r""""(?:\\.|[^"\\])*(?:"|\\?$)""",
-        r"""'(?:\\.|[^'\\])*(?:'|\\?$)""",
-    )
-)
-SECRET_VALUE = QUOTED_VALUE + r"|\S+"
-# A quoted key with a quoted value, as JSON writes them. These are redacted before
-# addresses, so that no address can take one's key with it and leave its value.
-SECRET_FIELD = re.compile(
-    r"""(?is)(\\*["']""" + SECRET_NAME + r"""\\*["'])\s*:\s*(?:""" + QUOTED_VALUE + ")"
-)
-# The quote after the key is the one that closes a quoted key.
-SECRET_ASSIGNMENT = re.compile(
-    r"(?is)\b(" + SECRET_NAME + r"""(?:\\?["'])?)"""
-    r"\s*[=:]\s*(?:(?:bearer|basic)\s+)?(?:" + SECRET_VALUE + ")"
-)
-SECRET_HEADER = re.compile(r"(?i)\b(bearer|basic)\s+\S+")
-SECRET_OPAQUE = re.compile(r"(?<![\w/.-])[A-Za-z0-9_+=-]{20,}(?![\w/.-])")
-
-
-# rclone's progress report, which cloud sync puts in front of the real error.
-RCLONE_PROGRESS = re.compile(
-    r"^(checks|transferred|errors|deleted|renamed|elapsed time|server side \w+)\s*:", re.I
-)
-RCLONE_PREFIX = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d (?:NOTICE|ERROR|CRITICAL)\s*:\s*", re.I)
-RCLONE_CAUSE = re.compile(r"last error was:\s*(.+)", re.I)
-
-
-def error_summary(text: object) -> str:
-    """The part of a failure message that says what went wrong.
-
-    A failed cloud sync reports rclone's whole output: a progress block
-    (Checks, Transferred, Elapsed time) and then the error, so the start of the
-    message says nothing. When that block is there, keep the last line after it
-    without rclone's timestamp, and the cause when rclone summarises ("Failed
-    to sync with 3 errors: last error was: ..."). Other messages are unchanged.
-    """
-    lines = [line.strip() for line in str(text).splitlines() if line.strip()]
-    kept = [line for line in lines if not RCLONE_PROGRESS.match(line)]
-    if not kept or len(kept) == len(lines):
-        return str(text)
-    message = RCLONE_PREFIX.sub("", kept[-1])
-    cause = RCLONE_CAUSE.search(message)
-    return cause.group(1) if cause else message
-
-
-def blank_field_addresses(message: str) -> str:
-    """The message with each address that FIELD_ADDRESS can trust blanked out,
-    every other character where it was."""
-    decoder, end = json.JSONDecoder(), 0
-    for opener in re.finditer(r"[\[{]", message):
-        start = opener.start()
-        if start < end:
-            continue
-        try:
-            end = decoder.raw_decode(message, start)[1]
-        # RecursionError: brackets nested deeper than the parser goes.
-        except (ValueError, RecursionError):
-            continue
-        blanked = FIELD_ADDRESS.sub(
-            lambda m: m[1] + " " * (len(m[0]) - len(m[1])), message[start:end]
-        )
-        message = message[:start] + blanked + message[end:]
-    return message
-
-
-def redact(message: str) -> str:
-    # The value stays quoted, so that SECRET_ASSIGNMENT ends at its quote too.
-    message = SECRET_FIELD.sub(lambda m: m.group(1) + ': "<redacted>"', message)
-    # (start, end, replacement), in offsets of this message. No rule edits it
-    # until all have looked, and what any of them finds is hidden, so that no rule
-    # can take away the name or the "@" that another needs.
-    found = []
-    # An address needs an "@" to hold a password, and without this check a long
-    # line of addresses is rescanned whole for each one.
-    if "@" in message:
-        addresses = blank_field_addresses(message)
-        # Nothing past the last "@" can have a later one.
-        for m in EITHER_WAY.finditer(addresses, 0, addresses.rfind("@") + 1):
-            # Whole lines, so that a cause rclone reports on another line stays.
-            start = message.rfind("\n", 0, m.start()) + 1
-            end = message.find("\n", m.end(1))
-            found.append((start, len(message) if end < 0 else end, REASON_WITHHELD))
-        found += [
-            (m.end(1), m.end(), "<redacted>@")
-            for m in SECRET_IN_ADDRESS.finditer(addresses)
-        ]
-    found += [(m.end(1), m.end(), "=<redacted>") for m in SECRET_ASSIGNMENT.finditer(message)]
-    found += [(m.end(1), m.end(), " <redacted>") for m in SECRET_HEADER.finditer(message)]
-    parts, hidden_to = [], 0
-    for start, end, replacement in sorted(found):
-        if start >= hidden_to:
-            parts += [message[hidden_to:start], replacement]
-        hidden_to = max(hidden_to, end)
-    parts.append(message[hidden_to:])
-    return SECRET_OPAQUE.sub("<redacted>", "".join(parts))
-
-
-def scrub_error(text: object) -> str:
-    """A task's failure message, for a label.
-
-    One line, the credentials the job recognises replaced with <redacted>, cut to
-    ERROR_MAX_LENGTH. A line where it cannot tell a password from the reason
-    reads REASON_WITHHELD.
-    """
-    # Redact first: summarizing cuts lines, and can cut off the quote or key
-    # that marks a value as a secret.
-    message = " ".join(error_summary(redact(str(text))).split())
-    if len(message) > ERROR_MAX_LENGTH:
-        message = message[: ERROR_MAX_LENGTH - 3] + "..."
-    return message
+# A failure message can quote a password in any shape, so none of its text is
+# published. The full message stays in TrueNAS.
+REASON_WITHHELD = "reason withheld."
 
 
 def task_error(task: dict) -> str | None:
-    """The message of the failed last run, from the task's state or its last job."""
+    """REASON_WITHHELD when the failed last run left a message, in the task's state or its last job."""
     for source in (task.get("state") or {}, task.get("job") or {}):
         if isinstance(source, dict) and source.get("error"):
-            return scrub_error(source["error"])
+            return REASON_WITHHELD
     return None
 
 
@@ -544,8 +388,8 @@ def collect_task(out, kind: str, name_fields: tuple[str, ...], task: dict, now: 
     out.add("truenas_task_failed", int(status == "FAILED"), **labels)
     out.add("truenas_task_running", int(status == "RUNNING"), **labels)
     if status == "FAILED":
-        # Only while the task is failed, so the label changes at most once per
-        # failure and the alert can show why it fired.
+        # Only while the task is failed, so a message left over from an earlier
+        # run adds nothing to the alert.
         message = task_error(task)
         if message:
             out.add("truenas_task_error", 1, error=message, **labels)
