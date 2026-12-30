@@ -667,6 +667,15 @@ describe("truenas-health.py", () => {
         // rclone's progress report, then a quoted value that runs over lines.
         () =>
           `\nElapsed time: 1.2s\nlast error was: ${key()}="${password("abc ")}\nlast error was: ${password("abc ")}"`,
+        // A password that reads like the end of an address and then a reason.
+        () =>
+          `smb://tmuser:${password("abc")}@nas${pick([".example", ""])}${pick([": ", "/x ", ":445 "])}${password("abc ")}@nas.example/tm`,
+        () =>
+          `smb://svc.backup:${below(9000)}/x: ${password("abc ")}@nas.example/tm`,
+        // An unclear address in front of a setting, which it must not eat.
+        () =>
+          `see http://nas: ${key()}${pick([" = ", ": ", "= "])}${JSON.stringify(password(inQuotes))}`,
+        () => `see http://nas: ${key()} = ${single(password(inQuotes))}`,
         // A message cut off before the closing quote.
         () => `${key()}="${password("abc XYZ 019")}`,
       ]
@@ -707,9 +716,10 @@ describe("truenas-health.py", () => {
       expect(errorOf("Both")).toBe(
         'see http://docs.example/help then {"url":"http://a:","password"=<redacted>} refused',
       )
-      expect(errorOf("Later")).toBe(
-        "mount failed: smb://tmuser:<redacted>@nas.example/tm-mbp-14: permission denied, contact admin@nas.example",
+      expect(errorOf("Setting")).toBe(
+        "mount failed: smb://tmuser:<redacted>@nas.example password=<redacted> permission denied",
       )
+      expect(errorOf("Eaten")).toBe("see http://nas:<redacted>@ refused")
       expect(errorOf("Summarized")).toBe(
         "login refused password=<redacted> for tmuser",
       )
@@ -729,7 +739,10 @@ describe("truenas-health.py", () => {
         "mount failed: smb://tmuser:<redacted>@nas.example/tm-mbp-14 permission denied"
       expect(errorOf("Digits")).toBe(hidden)
       expect(errorOf("Spaced")).toBe(hidden)
-      expect(errorOf("Joined")).toBe(hidden)
+      // The setting inside the password reads on into the host, so both go.
+      expect(errorOf("Joined")).toBe(
+        "mount failed: smb://tmuser:<redacted>@ permission denied",
+      )
       expect(errorOf("Embedded")).toBe(hidden)
       expect(errorOf("Phrase")).toBe(hidden)
       expect(errorOf("Dotted")).toBe(
@@ -738,9 +751,17 @@ describe("truenas-health.py", () => {
       expect(errorOf("Listed")).toBe(
         "mount failed: smb://tmuser:<redacted>@nas.example,password=<redacted> permission denied",
       )
-      expect(errorOf("Plain")).toBe(
-        "Post https://nas.example:8443/api/v2.0: dial tcp 192.0.2.7:8443: refused for admin@nas.example",
-      )
+    })
+
+    // Intent (the captain's choice): where the same words can be a password or
+    // the failure reason, the failed task is shown without the reason.
+    it("withholds a reason it cannot tell from a password", () => {
+      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
+      for (const name of ["Later", "Short", "Plain"])
+        expect(
+          find(samples, "truenas_task_error", task("cloudsync", name))[0].labels
+            .error,
+        ).toBe("reason withheld: it may hold a password")
     })
 
     it("publishes the cause rclone reports, not the progress block in front of it", () => {

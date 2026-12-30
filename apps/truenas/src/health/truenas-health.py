@@ -372,32 +372,42 @@ ERROR_MAX_LENGTH = 300
 # strings (API keys, tokens, hashes).
 # Paths are left alone: "/" is not part of the opaque string pattern.
 SECRET_NAME = r"[\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*"
-# Error messages do not reliably percent-encode a password in an address, so
-# where the job cannot tell one from the rest of an address, it hides the text up
-# to the last "@" on the line. The forms below are the ones it can tell.
+# Error messages do not reliably percent-encode a password in an address. The job
+# hides everything from the password's start to the last "@" on the line, and
+# withholds the whole reason where what it would keep reads as an address end but
+# a later "@" says it may all be password.
 DOTTED_HOST = r"""(?:\[[0-9a-f:.%]*\]|[\w-]+(?:\.[\w-]+)+)"""
-# No password: a port followed by ": ", or by the closing quote of a JSON value.
+# A whole JSON string that is an address with a port and no password.
 ADDRESS_WITH_PORT = (
-    r"://" + DOTTED_HOST + r""":\d{1,5}(?:/[^\s@"']*:(?=\s)|(?:/[^\s@"']*)?["'](?=\s*(?:[,:}\]]|$)))"""
+    r"://" + DOTTED_HOST + r""":\d{1,5}(?:/[^\s@"']*)?["'](?=\s*(?:[,:}\]]|$))"""
 )
-# What follows the "@" of a password that ends there: a host, then a port, a
+# What follows the "@" where a password reads as ending: a host, then a port, a
 # path, a colon or a closing mark. A host followed by a bare space may be more of
 # the password.
 ADDRESS_END = r"""(?:$|["',)\]}](?!\S*@))"""
 HOST_AFTER_PASSWORD = (
-    r"(?=(?:" + DOTTED_HOST + r"|[\w-]+(?=:\d|/))"
+    r"(?=(?:" + DOTTED_HOST + r"|[\w-]+)"
     r"(?::\d{1,5}(?=\s|:|" + ADDRESS_END + r")|(?::\d{1,5})?"
     r"""(?:[/?#][^\s@"']*(?=\s|""" + ADDRESS_END + r")|(?=:\s|" + ADDRESS_END + r"))))"
 )
 # A credential set after a complete address is left to SECRET_ASSIGNMENT, so the
 # address is hidden only up to the "@" before it.
-NEXT_CREDENTIAL = r"""[\s,;&]["']?""" + SECRET_NAME + r"""["']?[:=]"""
+NEXT_CREDENTIAL = (
+    r"""[\s,;&{]["']?""" + SECRET_NAME + r"""["']?(?:[:=]|\s*[:=]\s*\\*["'])"""
+)
+# An address that reads as ended, with a password or with only a port and a path,
+# followed by another "@".
+EITHER_WAY = re.compile(
+    r"(?i)(?:://(?!\[)[^\s/:]*:[^\s@]*@" + HOST_AFTER_PASSWORD
+    + r"|://" + DOTTED_HOST + r""":\d{1,5}/[^\s@"']*:(?=\s))"""
+    r"(?=(?:(?!" + NEXT_CREDENTIAL + r")[^\n])*@)"
+)
 SECRET_IN_ADDRESS = re.compile(
     r"(?i)(?P<plain>" + ADDRESS_WITH_PORT + ")"
     r"|(?P<user>://(?!\[)[^\s/:]*:)"
-    r"(?:[^\s@]*@" + HOST_AFTER_PASSWORD
-    + r"|(?:(?!" + NEXT_CREDENTIAL + r")[^\n])*@|[^\n]*@)"
+    r"(?:(?:(?!" + NEXT_CREDENTIAL + r")[^\n])*@|[^\n]*@)"
 )
+REASON_WITHHELD = "reason withheld: it may hold a password"
 # A quoted value ends at its own closing quote, or at the end of a message that
 # was cut off. The first form is JSON carried inside a JSON string.
 QUOTED_VALUE = "|".join(
@@ -451,22 +461,38 @@ def error_summary(text: object) -> str:
 def redact(message: str) -> str:
     # The value stays quoted, so that SECRET_ASSIGNMENT ends at its quote too.
     message = SECRET_FIELD.sub(lambda m: m.group(1) + ': "<redacted>"', message)
+    # (start, end, replacement). Every rule reads the same text and what any of
+    # them finds is hidden, so that no rule can take away the name or the "@"
+    # that another needs.
+    found = []
     # An address needs an "@" to hold a password, and without this check a long
     # line of addresses is rescanned whole for each one.
     if "@" in message:
-        message = SECRET_IN_ADDRESS.sub(
-            lambda m: m["plain"] or m["user"] + "<redacted>@", message
-        )
-    message = SECRET_ASSIGNMENT.sub(lambda m: m.group(1) + "=<redacted>", message)
-    message = SECRET_HEADER.sub(lambda m: m.group(1) + " <redacted>", message)
-    return SECRET_OPAQUE.sub("<redacted>", message)
+        # Nothing past the last "@" can have a later one.
+        if EITHER_WAY.search(message, 0, message.rfind("@") + 1):
+            return REASON_WITHHELD
+        found += [
+            (m.end("user"), m.end(), "<redacted>@")
+            for m in SECRET_IN_ADDRESS.finditer(message)
+            if m["user"]
+        ]
+    found += [(m.end(1), m.end(), "=<redacted>") for m in SECRET_ASSIGNMENT.finditer(message)]
+    found += [(m.end(1), m.end(), " <redacted>") for m in SECRET_HEADER.finditer(message)]
+    parts, hidden_to = [], 0
+    for start, end, replacement in sorted(found):
+        if start >= hidden_to:
+            parts += [message[hidden_to:start], replacement]
+        hidden_to = max(hidden_to, end)
+    parts.append(message[hidden_to:])
+    return SECRET_OPAQUE.sub("<redacted>", "".join(parts))
 
 
 def scrub_error(text: object) -> str:
     """A task's failure message, for a label.
 
     One line, the credentials the job recognises replaced with <redacted>, cut to
-    ERROR_MAX_LENGTH.
+    ERROR_MAX_LENGTH. REASON_WITHHELD where it cannot tell a password from the
+    reason.
     """
     # Redact first: summarizing cuts lines, and can cut off the quote or key
     # that marks a value as a secret.
