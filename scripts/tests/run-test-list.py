@@ -16,9 +16,13 @@ import subprocess
 import sys
 
 
-def run(command):
+def run(command, argv=None):
     print(f"+ {command}", flush=True)
-    return subprocess.run(command, shell=True).returncode
+    try:
+        return subprocess.run(argv or command, shell=argv is None).returncode
+    except OSError as error:
+        print(error, file=sys.stderr)
+        return 126
 
 
 def main(argv):
@@ -34,7 +38,7 @@ def main(argv):
             return code
     for path in sorted(pathlib.Path("tests").glob("auto-*")):
         if path.is_file():
-            code = run(f"./{path.as_posix()}")
+            code = run(f"./{path.as_posix()}", argv=[f"./{path.as_posix()}"])
             if code:
                 return code
     return 0

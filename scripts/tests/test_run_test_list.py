@@ -69,6 +69,23 @@ class RunTestList(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(self.log(folder), ["listed", "auto-shell"])
 
+    def test_an_auto_test_file_with_a_space_in_its_name_runs_once_by_its_full_path(self):
+        folder = temp_folder(self)
+        write_step(folder, "auto-spaced name.sh", "spaced")
+        result, folder = self.run_list(["echo listed >> log.txt"], folder)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.log(folder), ["listed", "spaced"])
+
+    def test_a_failing_auto_test_file_stops_the_next_auto_test_from_running(self):
+        folder = temp_folder(self)
+        (folder / "tests").mkdir()
+        (folder / "tests" / "auto-a-fails.sh").write_text("#!/bin/sh\nexit 3\n")
+        (folder / "tests" / "auto-a-fails.sh").chmod(0o755)
+        write_step(folder, "auto-b-after.sh", "after")
+        result, folder = self.run_list(["echo listed >> log.txt"], folder)
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.log(folder), ["listed"])
+
     def test_a_test_file_without_the_auto_prefix_is_not_run_by_the_runner(self):
         folder = temp_folder(self)
         write_step(folder, "test_separate.py", "separate")
