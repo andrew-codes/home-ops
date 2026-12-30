@@ -16,11 +16,8 @@ const tmpDirs: string[] = []
 // The target's name in Proxmox, which is not the title of its 1Password item.
 const TARGET = "node-b"
 const TARGET_ADDRESS = "192.0.2.42"
-// The host key 1Password has for it, and its own RSA one, which Proxmox keeps in the cluster's files.
+// The host key 1Password has for it.
 const SAVED_KEY = "ssh-ed25519 AAAAsaved"
-const OWN_KEY = "ssh-rsa AAAAown"
-// The settings that ssh takes by itself for Proxmox's own connections, as `ssh -G` prints them.
-const SSH_DEFAULTS = ["stricthostkeychecking ask", "verifyhostkeydns false"]
 // The node the VM leaves, as the fields of the second node's item would hold it by mistake.
 const SOURCE_FIELDS = {
   to_node: "pve-next",
@@ -55,30 +52,33 @@ def fail(text, code=2):
     sys.stderr.write(text + "\\n")
     sys.exit(code)
 
-# Each node with its address, the host key saved for it and its own RSA one.
-nodes = {"${TARGET}": ("${TARGET_ADDRESS}", "${SAVED_KEY}", "${OWN_KEY}"),
-         "pve-next": ("${SOURCE_FIELDS.to_address}", "${SOURCE_FIELDS.to_host_key}", "ssh-rsa AAAAsourceown")}
-if name == "ssh" and args[0] == "-G":
-    # The words Proxmox itself gives ssh for a node (PVE/SSHInfo.pm).
-    if args[1:] not in [["-e", "none", "-o", "BatchMode=yes", "-o", "HostKeyAlias=" + one,
-                         "-o", "UserKnownHostsFile=/etc/pve/nodes/%s/ssh_known_hosts" % one,
-                         "-o", "GlobalKnownHostsFile=none", "root@" + address] for one, (address, _, _) in nodes.items()]:
-        fail("not Proxmox's own connection")
-    out("".join(line + "\\n" for line in ["user root", *state["proxmox_ssh"], "userknownhostsfile none"]))
+# A view of the files of its own for the command it starts, in which mount can put a file in another's place.
+if name == "unshare":
+    if args[:3] != ["--mount", "--propagation", "slave"]:
+        fail("the view would not be its own")
+    os.execvp(args[3], args[3:])
+if name == "mount":
+    if state["mount_rc"] != 0:
+        fail("mount: permission denied")
+    state["ssh_in_view"] = open(args[1]).read()
+    save()
+    sys.exit(0)
 
+# Each node with its address and the host key saved for it.
+nodes = {"${TARGET}": ("${TARGET_ADDRESS}", "${SAVED_KEY}"),
+         "pve-next": ("${SOURCE_FIELDS.to_address}", "${SOURCE_FIELDS.to_host_key}")}
 # The node that runs the command: another one when ssh takes it there, under the host key saved for that node.
 node = "pve-next"
 if name == "ssh":
     hop = lambda address, key: ["-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-                                "-o", "UpdateHostKeys=no", "-o", "UserKnownHostsFile=none", "-o", "GlobalKnownHostsFile=none",
+                                "-o", "UpdateHostKeys=no", "-o", "VerifyHostKeyDNS=no", "-o", "ControlPath=none",
+                                "-o", "UserKnownHostsFile=none", "-o", "GlobalKnownHostsFile=none",
                                 "-o", "KnownHostsCommand=/bin/echo %H " + key, "root@" + address]
     end = len(hop("", ""))
-    reached = [one for one, (address, saved, _) in nodes.items() if args[:end] == hop(address, saved)]
+    reached = [one for one, (address, saved) in nodes.items() if args[:end] == hop(address, saved)]
     if not reached:
         fail("Host key verification failed.", 255)
     node, name, args = reached[0], args[end], args[end + 1:]
-    if [name, *args] == ["cat", "/etc/ssh/ssh_host_rsa_key.pub"]:
-        out(nodes[node][2] + " root@node\\n")
     if name == "pvesh" and args[0] != "--noproxy":
         fail("pvesh could ask another node over the cluster's own ssh")
 on_target = node == "${TARGET}"
@@ -113,6 +113,8 @@ if name == "qm":
         save()
         sys.exit(0)
     if cmd == "migrate":
+        if "/bin/echo %H ${SAVED_KEY}" not in state["ssh_in_view"]:
+            fail("the ssh settings of this node choose the key")
         if "--online" in args:
             if state["online_migrate_rc"] != 0:
                 fail("online migration aborted: the VM stays on the source node")
@@ -137,7 +139,8 @@ if name == "pvesh":
         items = [
             {"type": "node", "node": "pve-next", "status": "online"},
             {"type": "node", "node": "${TARGET}", "status": "online" if state["target_online"] else "offline"},
-            {"type": "qemu", "vmid": 120144, "name": "k8s-main", "node": state["vm_node"], "status": state["vm_status"]},
+            {"type": "qemu", "vmid": 120144, "name": "k8s-main", "node": state["vm_node"], "status": state["vm_status"],
+             **state["vm_more"]},
         ]
         out(json.dumps(items))
     if verb == "get" and path == "/cluster/status":
@@ -195,13 +198,6 @@ if name == "lvs":
                     ["data", "vm-30000-disk-0", "snap_vm-120144-disk-0_before", *state["pool_volumes"]]))
     out("%d %s\\n" % (state["disk_virtual_bytes"], state["disk_data_percent"]))
 
-if name == "cat":
-    kept = args[0].split("/")[4]
-    key = state["cluster_key"] if kept == "${TARGET}" else nodes[kept][2]
-    if args != ["/etc/pve/nodes/%s/ssh_known_hosts" % kept] or key is None:
-        fail("cat: No such file or directory", 1)
-    out("%s %s" % (kept, key))
-
 if name == "vzdump":
     state["backups"].append({"volid": "pbs-nas:backup/vm/120144/%d" % int(time.time()),
                              "ctime": int(time.time()), "readable": state["vzdump_readable"]})
@@ -224,10 +220,11 @@ type Cluster = {
   target_carrier: string | null
   pool_volumes: string[]
   target_online: boolean
-  // The host key in the cluster's file of the target, null when that file is missing.
-  cluster_key: string | null
-  // What ssh -G prints for Proxmox's own connection to the target.
-  proxmox_ssh: string[]
+  // What else the cluster says of the VM.
+  vm_more: Record<string, string>
+  mount_rc: number
+  // The program in the place of /usr/bin/ssh for what runs in a view of its own.
+  ssh_in_view: string
   // The snippet on the target: null when missing, "same" for the copy of pve-next's, else another hash.
   target_snippet: string | null
   target_pool_avail: number
@@ -264,8 +261,9 @@ const healthy = (now: number): Cluster => ({
   // The VM's disk and its cloud-init drive, both on the thin pool: the real VM's layout.
   pool_volumes: ["vm-120144-disk-0", "vm-120144-cloudinit"],
   target_online: true,
-  cluster_key: OWN_KEY,
-  proxmox_ssh: SSH_DEFAULTS,
+  vm_more: {},
+  mount_rc: 0,
+  ssh_in_view: "",
   target_snippet: "same",
   target_pool_avail: 3000 * GIB,
   quorate: true,
@@ -310,7 +308,6 @@ const run = (
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin)
   for (const name of [
-    "cat",
     "qm",
     "pvesh",
     "pvesm",
@@ -318,6 +315,8 @@ const run = (
     "lvs",
     "vzdump",
     "ssh",
+    "unshare",
+    "mount",
   ]) {
     fs.writeFileSync(path.join(bin, name), standin, { mode: 0o755 })
   }
@@ -427,60 +426,38 @@ needsAnsible(describe)("move-node plan", () => {
     )
   })
 
-  // HOO-1363: a sign-in uses the key that was compared. qm migrate signs in to the target with the key
-  // the cluster keeps and what the ssh settings of pve-next add, not with the saved key.
-  it.each(
-    (["plan", "backup", "restart", "move", "offline"] as const).flatMap(
-      (mode) => [
-        { mode, keeps: "another key", key: "ssh-rsa AAAAother" },
-        { mode, keeps: "no key", key: null },
-      ],
-    ),
-  )(
-    "refuses in $mode mode when the cluster keeps $keeps for the target, before anything changes",
-    ({ mode, key }) => {
+  // HOO-1363: a sign-in uses the key that was compared. Proxmox HA would make the migration's sign-ins
+  // itself, where the play cannot hold them to that key.
+  it.each(["plan", "move", "offline"] as const)(
+    "refuses in %s mode when Proxmox HA manages the VM, before anything changes",
+    (mode) => {
       const result = run(mode, (state) => {
-        state.cluster_key = key
+        state.vm_more = { hastate: "started" }
       })
       expect(result.status).not.toBe(0)
-      expect(result.output).toContain(
-        `The cluster keeps another host key for ${TARGET}`,
-      )
+      expect(result.output).toContain("Proxmox HA manages k8s-main")
       expect(changed(result.calls)).toEqual([])
     },
   )
 
   it.each([
-    ["accept any key", ["stricthostkeychecking false", SSH_DEFAULTS[1]]],
-    [
-      "accept a key of another type",
-      ["stricthostkeychecking accept-new", SSH_DEFAULTS[1]],
-    ],
-    ["trust a key from DNS", [SSH_DEFAULTS[0], "verifyhostkeydns true"]],
-    [
-      "ask a program for keys",
-      ["knownhostscommand /bin/keys", ...SSH_DEFAULTS],
-    ],
-    ["reuse a connection", ["controlpath /run/open", ...SSH_DEFAULTS]],
-    ["are not read", []],
-  ])(
-    "refuses when the ssh settings that Proxmox's own connections take %s",
-    (_what, settings) => {
-      const result = run("move", (state) => {
-        state.proxmox_ssh = settings
+    ["move", [], "running"],
+    ["offline", ["qm shutdown 120144 --timeout 900"], "stopped"],
+  ] as const)(
+    "copies nothing in %s mode when qm migrate cannot be held to the saved key",
+    (mode, before, status) => {
+      const result = run(mode, (state) => {
+        state.mount_rc = 32
       })
       expect(result.status).not.toBe(0)
-      expect(result.output).toContain("The ssh settings of root on pve-next")
-      expect(changed(result.calls)).toEqual([])
+      expect(result.output).toContain("mount: permission denied")
+      expect(changed(result.calls).map((call) => call.join(" "))).toEqual(
+        before,
+      )
+      expect(result.state.vm_node).toBe("pve-next")
+      expect(result.state.vm_status).toBe(status)
     },
   )
-
-  it("goes on when those settings say yes to strict checking", () => {
-    const result = run("plan", (state) => {
-      state.proxmox_ssh = ["stricthostkeychecking true", SSH_DEFAULTS[1]!]
-    })
-    expect(result.status).toBe(0)
-  })
 
   it("refuses when the target has no bridge the VM's network cards use, before anything stops", () => {
     const result = run("plan", (state) => {
@@ -697,7 +674,7 @@ needsAnsible(describe)("move-node move", () => {
     )
     expect(order).toEqual([
       "qm shutdown 120144 --timeout 900",
-      `qm migrate 120144 ${TARGET} --with-local-disks --targetstorage local-lvm`,
+      `qm migrate 120144 ${TARGET} --with-local-disks --targetstorage local-lvm --migration_type secure`,
       `pvesh --noproxy create /nodes/${TARGET}/qemu/120144/status/start`,
     ])
     expect(result.state.vm_node).toBe(TARGET)
@@ -761,7 +738,7 @@ needsAnsible(describe)("move-node route A", () => {
       `${name} ${args.join(" ")}`.trim(),
     )
     expect(order).toEqual([
-      `qm migrate 120144 ${TARGET} --online --with-local-disks --targetstorage local-lvm`,
+      `qm migrate 120144 ${TARGET} --with-local-disks --targetstorage local-lvm --migration_type secure --online`,
     ])
     expect(result.state.vm_node).toBe(TARGET)
     expect(result.state.vm_status).toBe("running")
@@ -780,7 +757,7 @@ needsAnsible(describe)("move-node route A", () => {
       `${name} ${args.join(" ")}`.trim(),
     )
     expect(order).toEqual([
-      `qm migrate 120144 ${TARGET} --online --with-local-disks --targetstorage local-lvm`,
+      `qm migrate 120144 ${TARGET} --with-local-disks --targetstorage local-lvm --migration_type secure --online`,
     ])
     expect(result.state.vm_node).toBe("pve-next")
     expect(result.state.vm_status).toBe("running")

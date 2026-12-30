@@ -25,12 +25,11 @@ NODES = {'pve-next': 'PVE_NEXT', 'pve-node-2': 'PVE_NODE_2'}
 
 # What may reach a node: the arguments of each command, joined with one space. No argument holds a space or anything
 # a shell reads, so the joined form says exactly what runs.
-ARGUMENT = re.compile(r'[A-Za-z0-9/_.:,=+%@-]+')
+ARGUMENT = re.compile(r'[A-Za-z0-9/_.:,=+%-]+')
 LVM_READ_ONLY = '--nolocking --config devices/hints=none --devicesfile='
 READS = {
-    # lower_<port> exists only while the port is on the running bridge. The other two files are public host keys.
-    'cat': r'/sys/class/net/[A-Za-z0-9_.-]+/lower_[A-Za-z0-9_.-]+/carrier'
-           r'|/etc/pve/nodes/[a-z0-9-]+/ssh_known_hosts|/etc/ssh/ssh_host_rsa_key\.pub',
+    # lower_<port> exists only while the port is on the running bridge.
+    'cat': r'/sys/class/net/[A-Za-z0-9_.-]+/lower_[A-Za-z0-9_.-]+/carrier',
     'date': r'\+%s',
     'findmnt': r'-n -o SOURCE --target /[A-Za-z0-9/_.-]+',
     # Without --tree, lsblk lists a partition beside its drive rather than under it.
@@ -48,9 +47,6 @@ READS = {
     'qm': r'config [0-9]+ --current 1',
     'sha256sum': r'/[A-Za-z0-9/_.-]+/snippets/[A-Za-z0-9_.-]+',
     'smartctl': r'-j (-i -H -A /dev/[a-z0-9]+|-l error,256 /dev/nvme[0-9]+n[0-9]+)',
-    # The settings ssh would take for Proxmox's own hop. With -G it opens no connection.
-    'ssh': r'-G -e none -o BatchMode=yes -o HostKeyAlias=([a-z0-9-]+)'
-           r' -o UserKnownHostsFile=/etc/pve/nodes/\1/ssh_known_hosts -o GlobalKnownHostsFile=none root@[0-9A-Fa-f.:]+',
 }
 # What `board` alone may send. A play is handed the whole answer and can print it, and these can hold a serial number.
 BOARD_READS = {
@@ -184,18 +180,15 @@ def saved_key(node):
 
 def forward_ssh(words):
     """The one hop a play makes itself, from pve-next to pve-node-2 as root, under the saved host key. The job signs in to
-    pve-node-2 directly, under that same key: pve-next has no key of the job's, and no command runs through it. What
-    pve-next's ssh would do on Proxmox's own hop, a play asks there."""
-    if words[:1] == ['-G']:
-        return forward('pve-next', ['ssh', *words])
+    pve-node-2 directly, under that same key: pve-next has no key of the job's, and no command runs through it."""
     hop = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
-           '-o', 'UserKnownHostsFile=none', '-o', 'GlobalKnownHostsFile=none',
-           '-o', 'KnownHostsCommand=/bin/echo %H ' + saved_key('pve-node-2'),
+           '-o', 'VerifyHostKeyDNS=no', '-o', 'ControlPath=none', '-o', 'UserKnownHostsFile=none',
+           '-o', 'GlobalKnownHostsFile=none', '-o', 'KnownHostsCommand=/bin/echo %H ' + saved_key('pve-node-2'),
            'root@' + os.environ['HOME_OPS_PVE_NODE_2_HOST']]
-    if words[:len(hop)] == hop:
-        return forward('pve-node-2', words[len(hop):])
-    print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
-    return 126
+    if words[:len(hop)] != hop:
+        print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
+        return 126
+    return forward('pve-node-2', words[len(hop):])
 
 
 def play_setting(play, name):
@@ -230,7 +223,7 @@ def move_plan():
     """move-node.yml in its plan mode, with pve-next's commands run there and its hop to pve-node-2 made directly."""
     # No backup is read: `pvesm list` activates whatever storage the name then holds, which can mount a share, and
     # no read of the node's configuration before it holds for the listing's own.
-    status = run_play('pve-next', ['cat', 'date', 'lvs', 'pvecm', 'pvesh', 'qm', 'sha256sum'], MOVE_PLAY,
+    status = run_play('pve-next', ['date', 'lvs', 'pvecm', 'pvesh', 'qm', 'sha256sum'], MOVE_PLAY,
                       {'move_mode': 'plan', 'read_backups': False, 'to_node': own_name('pve-node-2'),
                        'to_address': os.environ['HOME_OPS_PVE_NODE_2_HOST'], 'to_host_key': saved_key('pve-node-2')})
     print("PASS  the rehearsal's checks pass. Before the move: the Route line above says whether the restart is still "

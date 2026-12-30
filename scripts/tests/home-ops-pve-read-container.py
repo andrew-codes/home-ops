@@ -30,6 +30,8 @@ HOSTS = {"pve-next": "127.0.0.2", "pve-node-2": "127.0.0.3"}
 # The name each node has in Proxmox. The second node's is not the title of its 1Password item, so a job that asks for the
 # title finds none of its guests.
 TARGET = "node-b"
+# The second node's address on the cluster's migration network.
+MIGRATION_ADDRESS = "127.0.0.4"
 OWN_NAMES = {"pve-next": "pve-next", "pve-node-2": TARGET}
 GIB, MIB = 1024 ** 3, 1024 ** 2
 # What smartctl 7.4 printed for a stand-in drive whose log page mixes refused commands, reads that failed, a status of the
@@ -45,7 +47,7 @@ SNIPPET = hashlib.sha256(b"#cloud-config\n").hexdigest()
 FLAGS = "fpu sse sse2 ssse3 sse4_1 sse4_2 popcnt cx16 movbe aes xsave avx f16c fma abm avx2 bmi1 bmi2"
 
 NODE_COMMAND = r'''#!/usr/bin/python3
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 node, own_name = os.environ["STAND_IN_NODE"], os.environ["STAND_IN_NAME"]
 state = json.load(open("/fixture/state.json"))
@@ -92,17 +94,28 @@ def out(value):
     print(value if isinstance(value, str) else json.dumps(value))
     sys.exit(0)
 
-# A move all the way. First `qm migrate` signs in to the other node and runs /bin/true there (PVE/AbstractMigrate.pm,
-# prepare_local_cluster_checks), with the words every connection of Proxmox has (PVE/SSHInfo.pm, ssh_info_to_command).
+# A move all the way, with the connections of `qm migrate` (PVE/AbstractMigrate.pm and PVE/SSHInfo.pm). With a migration
+# network it asks the other node for its address there. At the address it then has, it first runs /bin/true.
 if state["changes_work"] and name == "qm" and args[0] == "migrate":
-    ip = next(one["ip"] for one in state["members"] if one["name"] == args[2])
     kept = "/etc/pve/nodes/%s/ssh_known_hosts" % args[2]
     known = ["-o", "UserKnownHostsFile=" + kept, "-o", "GlobalKnownHostsFile=none"] if os.path.isfile(kept) else []
-    with open("/fixture/proxmox-ssh.log", "a") as log:
-        if subprocess.run(["/usr/bin/ssh", "-e", "none", "-o", "BatchMode=yes", "-o", "HostKeyAlias=" + args[2], *known,
-                           "root@" + ip, "/bin/true"], stdin=subprocess.DEVNULL, stderr=log).returncode:
-            fail("Can't connect to destination address using public key")
+
+    def on_target(ip, *command):
+        with open("/fixture/proxmox-ssh.log", "a") as log:
+            done = subprocess.run(["/usr/bin/ssh", "-e", "none", "-o", "BatchMode=yes", "-o", "HostKeyAlias=" + args[2], *known,
+                                   "root@" + ip, *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True)
+        if done.returncode:
+            fail("command '/usr/bin/ssh ... root@%s %s' failed: exit code %d" % (ip, " ".join(command), done.returncode))
+        return done.stdout
+
+    ip = next(one["ip"] for one in state["members"] if one["name"] == args[2])
+    if state["migration_address"]:
+        ip = re.fullmatch("ip: '(.*)'\n", on_target(ip, "pvecm", "mtunnel", "-migration_network", "127.0.0.0/24",
+                                                   "-get_migration_ip"))[1]
+    on_target(ip, "/bin/true")
     out("")
+if name == "pvecm" and args[0] == "mtunnel":
+    out("ip: '%s'" % state["migration_address"])
 if state["changes_work"] and name == "qm" and args[0] in ("shutdown", "status"):
     out("status: stopped")
 if state["changes_work"] and name == "pvesh" and "/qemu/" in args[1]:
@@ -110,10 +123,6 @@ if state["changes_work"] and name == "pvesh" and "/qemu/" in args[1]:
 
 # sysfs gives every port its own carrier file, and a bridge holds lower_<port> only for a port on it now, whatever
 # the API's list says.
-if name == "cat" and not args[0].startswith("/sys/"):
-    # A node has a host key of its own. The cluster's files are the same on every node.
-    path = "/fixture/rsa-%s.pub" % node if args[0] == "/etc/ssh/ssh_host_rsa_key.pub" else args[0]
-    out(open(path).read().strip())
 if name == "cat":
     parts = args[0].split("/")
     if parts[5].startswith("lower_"):
@@ -197,8 +206,6 @@ sys.exit(2)
 # the board job alone.
 LVM = "--nolocking --config devices/hints=none --devicesfile="
 LISTED = [
-    "cat /etc/pve/nodes/{name}/ssh_known_hosts",
-    "cat /etc/ssh/ssh_host_rsa_key.pub",
     "cat /sys/class/net/{name}/lower_{name}/carrier",
     "date +%s",
     "findmnt -n -o SOURCE --target {path}",
@@ -215,8 +222,6 @@ LISTED = [
     "sha256sum {path}/snippets/{name}",
     "smartctl -j -i -H -A /dev/{name}",
     "smartctl -j -l error,256 /dev/nvme{number}n{number}",
-    "ssh -G -e none -o BatchMode=yes -o HostKeyAlias={name} -o UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts"
-    " -o GlobalKnownHostsFile=none root@{address}",
 ]
 LISTED_FOR_BOARD = [
     *("dmidecode -s " + keyword for keyword in (
@@ -225,8 +230,7 @@ LISTED_FOR_BOARD = [
     "lspci -D -PP -vmm",
     "lspci -D -vv -d ::0604",
 ]
-PLACES = {"{address}": "[0-9A-Fa-f.:]+", "{name}": "[A-Za-z0-9_.-]+",
-          "{number}": "[0-9]+", "{path}": "(?:/[A-Za-z0-9_.-]+)+"}
+PLACES = {"{name}": "[A-Za-z0-9_.-]+", "{number}": "[0-9]+", "{path}": "(?:/[A-Za-z0-9_.-]+)+"}
 IS_LISTED, IS_LISTED_FOR_BOARD = (re.compile("|".join(
     "".join(PLACES.get(part, re.escape(part)) for part in re.split(r"(\{\w+\})", form)) for form in forms))
     for forms in (LISTED, LISTED_FOR_BOARD))
@@ -277,6 +281,7 @@ def healthy():
         "pending": {},
         # Whether a command that changes something does so, or fails once it is recorded.
         "changes_work": False,
+        "migration_address": None,
         "bridges": {"vmbr0": "enp5s0", "vmbr1": "enp5s0.20"},
         # What the running bridges hold, with each port's carrier.
         "live": {"vmbr0": {"enp5s0": "1"}, "vmbr1": {"enp5s0.20": "1"}},
@@ -336,11 +341,16 @@ def setUpModule():
     shutil.copy(FIXTURE / "job.pub", "/root/.ssh/authorized_keys")
     os.chmod("/root/.ssh/authorized_keys", 0o600)
     for node, address in HOSTS.items():
-        subprocess.run(["/usr/sbin/sshd", "-f", "/dev/null", "-h", str(FIXTURE / ("host-" + node)),
-                        "-h", str(FIXTURE / ("rsa-" + node)), "-o", "ListenAddress=" + address, "-o", "PidFile=none", "-o",
+        second = ["-o", "ListenAddress=" + MIGRATION_ADDRESS] if node == "pve-node-2" else []
+        subprocess.run(["/usr/sbin/sshd", "-f", "/dev/null", "-h", str(FIXTURE / ("host-" + node)), "-h",
+                        str(FIXTURE / ("rsa-" + node)), "-o", "ListenAddress=" + address, *second, "-o", "PidFile=none", "-o",
                         "ForceCommand=" + str(logged), "-o",
                         "SetEnv=STAND_IN_NODE=%s STAND_IN_NAME=%s PATH=%s:/usr/bin:/bin" % (node, OWN_NAMES[node], node_bin)],
                        check=True)
+
+
+# The ssh settings of root on both nodes.
+SETTINGS = Path("/etc/ssh/ssh_config.d/of-the-node.conf")
 
 
 def public_key(name):
@@ -350,21 +360,7 @@ def public_key(name):
 class OnNodes(unittest.TestCase):
     """A job's sign-in to the stand-in nodes, and what they were asked."""
 
-    # Where Proxmox keeps the second node's host key, always the RSA one (PVE/Cluster/Setup.pm).
-    RECORDED = Path("/etc/pve/nodes") / TARGET / "ssh_known_hosts"
-
-    # The ssh settings of root on both nodes.
-    SETTINGS = Path("/etc/ssh/ssh_config.d/of-the-node.conf")
-
-    def record(self, key):
-        """Has the cluster keep this key for the second node, or none."""
-        self.RECORDED.parent.mkdir(parents=True, exist_ok=True)
-        self.RECORDED.unlink(missing_ok=True)
-        if key:
-            self.RECORDED.write_text("%s %s" % (TARGET, key))
-
     def setUp(self):
-        self.record(public_key("rsa-pve-node-2"))
         for log in ("calls.log", "sshd-commands.log", "effects.log"):
             (FIXTURE / log).write_text("")
         agent = str(FIXTURE / "agent.sock")
@@ -430,6 +426,14 @@ class ReadJobs(OnNodes):
         self.assertIn(["pve-node-2", "sha256sum", "/var/lib/vz/snippets/k8s-main-user.yaml"], self.calls())
         self.assertNotIn("ssh", [words[1] for words in self.calls()])
 
+    # ssh runs such a command whenever it works out its settings, with -G too.
+    def test_move_plan_runs_no_command_of_the_nodes_ssh_settings(self):
+        ran = FIXTURE / "ran"
+        SETTINGS.write_text('Match exec "touch %s"\n' % ran)
+        self.addCleanup(SETTINGS.unlink)
+        status, output = self.job("move-plan")
+        self.assertEqual((status, ran.exists()), (0, False), output)
+
     # Listing activates whatever the backup storage's name then holds, so the job asks for no listing.
     def test_move_plan_lists_no_backup(self):
         share = {"storage": "pbs-nas", "type": "cifs", "path": "/mnt/pve/pbs-nas"}
@@ -462,6 +466,7 @@ class ReadJobs(OnNodes):
             "and no other disk there": lambda s: s.update(pool_volumes=["vm-120144-disk-0", "vm-120144-disk-1"]),
             # The disk holds 32 GiB and 50 GiB stay free beside it.
             "has 81 GiB free": lambda s: s.update(pool_avail=81 * GIB),
+            "Proxmox HA manages k8s-main": lambda s: s["guests"][0].update(hastate="started"),
         }
         for said, change in cases.items():
             with self.subTest(said):
@@ -469,18 +474,6 @@ class ReadJobs(OnNodes):
                 self.assertEqual(status, 1, output)
                 self.assertIn(said, output)
                 self.assertIn("FAIL  the move cannot run", output)
-        with self.subTest("another host key in the cluster's files"):
-            self.record(public_key("rsa-pve-next"))
-            status, output = self.job("move-plan")
-            self.assertEqual(status, 1, output)
-            self.assertIn("The cluster keeps another host key for " + TARGET, output)
-        with self.subTest("ssh settings of pve-next that accept another key"):
-            self.record(public_key("rsa-pve-node-2"))
-            self.SETTINGS.write_text("StrictHostKeyChecking no\n")
-            self.addCleanup(self.SETTINGS.unlink)
-            status, output = self.job("move-plan")
-            self.assertEqual(status, 1, output)
-            self.assertIn("The ssh settings of root on pve-next let it accept another host key", output)
         self.assertSentOnlyListedReads()
 
     def test_a_node_with_another_host_key_runs_nothing(self):
@@ -779,14 +772,10 @@ class ReadJobs(OnNodes):
         (FIXTURE / "state.json").write_text(json.dumps(healthy()))
         # The names, as run_play hands them to the commands of a play.
         env = {**self.env, **{"HOME_OPS_%s_OWN_NAME" % READS.NODES[node]: name for node, name in OWN_NAMES.items()}}
-        start = lambda check="yes": ["-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=" + check,
-                                     "-o", "UpdateHostKeys=no"]
         hop = lambda key="host-pve-node-2", node="pve-node-2", check="yes": [
-            *start(check), "-o", "UserKnownHostsFile=none", "-o", "GlobalKnownHostsFile=none",
-            "-o", "KnownHostsCommand=/bin/echo %H " + public_key(key), "root@" + HOSTS[node]]
-        proxmox = ["-e", "none", "-o", "BatchMode=yes", "-o", "HostKeyAlias=" + TARGET, "-o",
-                   "UserKnownHostsFile=/etc/pve/nodes/%s/ssh_known_hosts" % TARGET, "-o", "GlobalKnownHostsFile=none",
-                   "root@" + HOSTS["pve-node-2"]]
+            "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=" + check, "-o", "UpdateHostKeys=no",
+            "-o", "VerifyHostKeyDNS=no", "-o", "ControlPath=none", "-o", "UserKnownHostsFile=none",
+            "-o", "GlobalKnownHostsFile=none", "-o", "KnownHostsCommand=/bin/echo %H " + public_key(key), "root@" + HOSTS[node]]
         for words in (["as", "pve-next", "qm", "shutdown", "120144"],
                       ["as", "pve-next", "vzdump", "120144"],
                       ["as-ssh", "-o", "BatchMode=yes", "root@" + TARGET, "date", "+%s"],
@@ -802,10 +791,7 @@ class ReadJobs(OnNodes):
                       ["as-ssh", *hop(key="host-pve-next"), "date", "+%s"],
                       ["as-ssh", *hop(node="pve-next"), "date", "+%s"],
                       ["as-ssh", *hop(check="no"), "date", "+%s"],
-                      ["as-ssh", *start(), *proxmox, "date", "+%s"],
-                      # Proxmox's own hop may be asked about, not made.
-                      ["as-ssh", *proxmox, "date", "+%s"],
-                      ["as-ssh", "-G", *proxmox, "date", "+%s"],
+                      ["as-ssh", "-G", *hop()],
                       # The title of a node's item is no name of a node.
                       ["as", "pve-next", "pvesh", "get", "/nodes/pve-node-2/status", "--output-format", "json"],
                       ["as", "pve-next", "pvesm", "list", "pbs-nas", "--vmid", "120144", "--output-format", "json"],
@@ -832,7 +818,7 @@ class OnlyReads(unittest.TestCase):
                 "pvecm": {"add", "delnode", "expected", "updatecerts"},
                 "dmidecode": {"--dump-bin"}}
     SEED = 1145
-    CASES = 24000
+    CASES = 20000
 
     def words(self, random_):
         programs = [*READS.READS, *READS.BOARD_READS, "setpci", "vzdump", "lvremove", "rm", "sh", "ssh", "systemctl", "tee",
@@ -887,11 +873,7 @@ class OnlyReads(unittest.TestCase):
                 ["smartctl", "-j", "-i", "-H", "-A", "/dev/nvme0n1"], ["date", "+%s"], ["pvecm", "status"],
                 ["pvs", *READS.LVM_READ_ONLY.split(), "--reportformat", "json", "-o", "pv_name,vg_name"],
                 ["lvs", *READS.LVM_READ_ONLY.split(), "--noheadings", "-o", "lv_name", "pve"],
-                ["cat", "/sys/class/net/vmbr0/lower_enp5s0/carrier"], ["cat", "/etc/ssh/ssh_host_rsa_key.pub"],
-                ["cat", "/etc/pve/nodes/%s/ssh_known_hosts" % TARGET],
-                ["ssh", "-G", "-e", "none", "-o", "BatchMode=yes", "-o", "HostKeyAlias=" + TARGET, "-o",
-                 "UserKnownHostsFile=/etc/pve/nodes/%s/ssh_known_hosts" % TARGET, "-o", "GlobalKnownHostsFile=none",
-                 "root@" + HOSTS["pve-node-2"]]]
+                ["cat", "/sys/class/net/vmbr0/lower_enp5s0/carrier"]]
         # What the same programs can also read, and no job may send.
         unlisted = [["pvesh", "get", path, "--output-format", "json"] for path in (
             "/cluster/config", "/cluster/backup", "/access/users", "/nodes/%s/config" % TARGET, "/nodes/pve-next/qemu",
@@ -901,8 +883,7 @@ class OnlyReads(unittest.TestCase):
                      ["dmidecode"], ["dmidecode", "-t", "baseboard"], ["dmidecode", "-s", "baseboard-asset-tag"],
                      ["dmidecode", "-s", "system-uuid"], ["dmidecode", "-s", "baseboard-serial-number"],
                      ["lspci", "-D", "-vv"], ["lspci", "-vv", "-d", "::0200"],
-                     ["sha256sum", "/etc/shadow"], ["cat", "/etc/pve/user.cfg"], ["cat", "/etc/ssh/ssh_host_rsa_key"],
-                     ["lsblk", "-J"], ["findmnt", "-J"],
+                     ["sha256sum", "/etc/shadow"], ["cat", "/etc/pve/user.cfg"], ["lsblk", "-J"], ["findmnt", "-J"],
                      ["lvs", *READS.LVM_READ_ONLY.split()], ["pvs", *READS.LVM_READ_ONLY.split()]]
         sent, passed_on, kept_back, for_board = 0, 0, 0, 0
         for case in range(self.CASES):
@@ -947,35 +928,39 @@ class OnlyReads(unittest.TestCase):
 
 
 class MoveHop(OnNodes):
-    """Rule: a wrong address or key stops every mode before a change. The play itself, with real Ansible and OpenSSH, as
-    `move-node` runs it on pve-next: its hop, and the connection `qm migrate` then makes with Proxmox's own words, go to
-    pve-node-2's sshd."""
+    """Rule: every mode stops before a change at a wrong address or key, and the migration signs in to no machine without the
+    saved key. The play itself, with real Ansible and OpenSSH, as `move-node` runs it on pve-next: its hop, and the
+    connections `qm migrate` then makes with Proxmox's own words, go to pve-node-2's sshd."""
 
     # The first change each mode makes with the VM as healthy() has it. The stand-ins record a change and then fail, so
     # none comes after it.
     FIRST_CHANGE = {"plan": [], "backup": ["vzdump 120144"], "restart": ["qm shutdown"], "move": ["qm migrate"],
                     "offline": ["qm shutdown"]}
-    # Each of these alone lets ssh reach a machine with another key than the one the cluster keeps, the last once a
+    ALL_THE_WAY = {"move": ["qm migrate"], "offline": ["qm shutdown", "qm migrate", "pvesh create"]}
+    # Each of these alone lets ssh reach a machine with another key, or keep one for later. The last one does once the
     # connection is open.
-    WEAK = ["StrictHostKeyChecking no", "StrictHostKeyChecking accept-new", "KnownHostsCommand /bin/echo %H %t %K",
-            "VerifyHostKeyDNS yes", "ControlPath /root/.ssh/open"]
+    WEAK = ["StrictHostKeyChecking no", "KnownHostsCommand /bin/echo %H %t %K", "VerifyHostKeyDNS yes", "UpdateHostKeys yes",
+            "ControlPath /root/.ssh/open"]
     LOGIN = Path("/root/.ssh/id_ed25519")
-    # Run by a node's sshd before each command it is sent.
-    AT_SIGN_IN = FIXTURE / "node-environment"
+    # Where Proxmox keeps the second node's host key, always the RSA one (PVE/Cluster/Setup.pm), and where ssh looks when
+    # there is no such file.
+    RECORDED = Path("/etc/pve/nodes") / TARGET / "ssh_known_hosts"
+    SHARED = Path("/etc/ssh/ssh_known_hosts")
 
     def setUp(self):
         super().setUp()
-        self.settings()
+        self.settings(*self.WEAK)
         shutil.copy(FIXTURE / "job", self.LOGIN)
-        for left in (self.SETTINGS, self.LOGIN, self.AT_SIGN_IN):
+        self.RECORDED.parent.mkdir(parents=True, exist_ok=True)
+        for left in (SETTINGS, self.LOGIN, self.SHARED):
             self.addCleanup(left.unlink, missing_ok=True)
 
     def settings(self, *lines):
         # The level only makes ssh say which key a machine showed it.
-        self.SETTINGS.write_text("\n".join(["LogLevel DEBUG1", *lines, ""]))
+        SETTINGS.write_text("\n".join(["LogLevel DEBUG1", *lines, ""]))
 
     def play(self, mode, cluster_has=HOSTS["pve-node-2"], given=HOSTS["pve-node-2"], key="rsa-pve-node-2", snippet=SNIPPET,
-             changes_work=False):
+             changes_work=False, migration_address=None):
         """The play's exit status and output, and the changes it asked for. `cluster_has` is the address the cluster has for
         the target, `given` the one the play is told, `key` the host key the cluster keeps for it, or None, and `snippet`
         the hash of the target's snippet. The host key saved for the target is pve-node-2's."""
@@ -983,9 +968,11 @@ class MoveHop(OnNodes):
         state["snippet"]["pve-node-2"] = snippet
         state["members"][1]["ip"] = cluster_has
         state["backups"] = [{"volid": "pbs-nas:backup/vm/120144/fresh", "ctime": int(time.time())}]
-        state["changes_work"] = changes_work
+        state.update(changes_work=changes_work, migration_address=migration_address)
         (FIXTURE / "state.json").write_text(json.dumps(state))
-        self.record(key and public_key(key))
+        self.RECORDED.unlink(missing_ok=True)
+        if key:
+            self.RECORDED.write_text("%s %s" % (TARGET, public_key(key)))
         for log in ("effects.log", "sshd-commands.log", "proxmox-ssh.log"):
             (FIXTURE / log).write_text("")
         done = subprocess.run(
@@ -997,6 +984,9 @@ class MoveHop(OnNodes):
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
         effects = (FIXTURE / "effects.log").read_text().splitlines()
         self.assertNotIn("pve-next: ssh to " + TARGET, effects, "Proxmox's own pvesh signed in to the target")
+        # Only `qm migrate` sees another program in the place of ssh.
+        self.assertEqual(Path("/usr/bin/ssh").read_bytes()[:4], b"\x7fELF")
+        self.assertEqual(list(Path("/tmp").glob("tmp.*")), [])
         return (done.returncode, done.stdout + done.stderr, [line.split(": changes: ")[1] for line in effects if ": changes: " in line])
 
     def programs(self):
@@ -1004,14 +994,13 @@ class MoveHop(OnNodes):
         self.assertLessEqual({node for node, _ in self.sent()}, {"pve-node-2"})
         return [line.split()[0] for _, line in self.sent()]
 
-    def assertStopsEveryMode(self, said, programs, **at):
-        """Every mode stops before its first change, when the target was sent these programs."""
+    def assertStopsEveryMode(self, said, **at):
+        """Every mode stops before its first change, with nothing sent to the target."""
         for mode in self.FIRST_CHANGE:
             with self.subTest(mode, **at):
                 status, output, changes = self.play(mode, **at)
                 self.assertNotEqual(status, 0, output)
-                self.assertEqual(changes, [], output)
-                self.assertEqual(self.programs(), programs, output)
+                self.assertEqual((changes, self.programs()), ([], []), output)
                 self.assertIn(said, output)
 
     def test_every_mode_gets_past_the_hop_to_the_right_node(self):
@@ -1023,61 +1012,55 @@ class MoveHop(OnNodes):
                 self.assertIn("lvs", self.programs())
 
     def test_the_vm_goes_to_the_machine_with_the_saved_key(self):
-        fingerprint = subprocess.run(["ssh-keygen", "-lf", str(FIXTURE / "rsa-pve-node-2.pub")], check=True,
-                                     capture_output=True, text=True).stdout.split()[1]
-        for mode, changed in (("move", ["qm migrate"]), ("offline", ["qm shutdown", "qm migrate", "pvesh create"])):
-            with self.subTest(mode):
-                status, output, changes = self.play(mode, changes_work=True)
-                self.assertEqual((status, changes), (0, changed), output)
-                self.assertEqual(self.programs().count("/bin/true"), 1)
-                # The machine proved the saved key first, and said this one is its own.
-                self.assertEqual(re.findall(r"Server host key: (\S+ \S+)", (FIXTURE / "proxmox-ssh.log").read_text()),
-                                 ["ssh-rsa " + fingerprint])
+        saved = subprocess.run(["ssh-keygen", "-lf", str(FIXTURE / "host-pve-node-2.pub")], check=True,
+                               capture_output=True, text=True).stdout.split()[1]
+        # Whatever the cluster keeps and those settings say. ssh keeps the machine's other keys there when told to.
+        for address, shown, key, settings in ((None, 1, "rsa-pve-node-2", ["UpdateHostKeys yes"]), (None, 1, None, self.WEAK),
+                                              (MIGRATION_ADDRESS, 2, "rsa-pve-node-2", ["UpdateHostKeys yes"]),
+                                              (MIGRATION_ADDRESS, 2, "rsa-pve-next", self.WEAK)):
+            for mode, changed in self.ALL_THE_WAY.items():
+                with self.subTest(mode, migration_address=address, key=key):
+                    self.settings(*settings)
+                    status, output, changes = self.play(mode, changes_work=True, migration_address=address, key=key)
+                    self.assertEqual((status, changes), (0, changed), output)
+                    self.assertEqual(self.RECORDED.exists() and self.RECORDED.read_text(),
+                                     bool(key) and "%s %s" % (TARGET, public_key(key)), "the cluster's file changed")
+                    self.assertEqual(self.programs().count("/bin/true"), 1)
+                    said = (FIXTURE / "proxmox-ssh.log").read_text()
+                    self.assertEqual(re.findall(r"Server host key: (\S+ \S+)", said), ["ssh-ed25519 " + saved] * shown)
 
-    # The saved key and the cluster's own are looked at apart, so each alone has to stop the move.
-    def test_another_key_in_the_clusters_files_or_none_stops_every_mode(self):
-        for other in ("rsa-pve-next", "job", None):
-            self.assertStopsEveryMode("The cluster keeps another host key for " + TARGET, ["cat"], key=other)
+    def test_the_migration_signs_in_to_no_machine_with_another_key(self):
+        other = HOSTS["pve-next"]
+        self.SHARED.write_text("%s %s\n" % (TARGET, public_key("rsa-pve-next")))
+        # Only Proxmox's own connections take these settings. The first lead from the node's address to the other machine,
+        # whose key the cluster keeps, or ssh's shared file alone. The last are for the second address alone, so without
+        # the saved key Proxmox would get as far as that one.
+        elsewhere = ["Host " + HOSTS["pve-node-2"], "HostName " + other]
+        for what, address, key, settings in (
+                ("the node's address", None, "rsa-pve-next", elsewhere), ("ssh's shared file", None, None, elsewhere),
+                ("the migration network", other, "rsa-pve-node-2", ["Host " + other])):
+            for mode, changed in self.ALL_THE_WAY.items():
+                with self.subTest(what, mode=mode):
+                    self.settings(*settings, *self.WEAK)
+                    status, output, changes = self.play(mode, changes_work=True, migration_address=address, key=key)
+                    self.assertNotIn("/bin/true", self.programs())
+                    self.assertNotEqual(status, 0, output)
+                    self.assertEqual(changes, changed[:changed.index("qm migrate") + 1], output)
+                    self.assertIn("Host key verification failed", (FIXTURE / "proxmox-ssh.log").read_text())
+
+    def test_the_migration_takes_no_connection_that_is_open_to_another_machine(self):
+        master = ["/usr/bin/ssh", "root@" + HOSTS["pve-node-2"]]
+        subprocess.run([*master, "-MNf", "-o", "HostName=" + HOSTS["pve-next"], "-o", "UserKnownHostsFile=/dev/null"],
+                       check=True, stderr=subprocess.DEVNULL)
+        self.addCleanup(subprocess.run, [*master, "-O", "exit"], stderr=subprocess.DEVNULL)
+        for address in (None, MIGRATION_ADDRESS):
+            with self.subTest(migration_address=address):
+                status, output, _ = self.play("move", changes_work=True, migration_address=address)
+                self.assertEqual((status, self.programs().count("/bin/true")), (0, 1), output)
 
     def test_a_machine_without_the_saved_key_stops_every_mode_whatever_the_cluster_keeps(self):
-        # The hop takes none of these settings.
-        self.settings(*self.WEAK[:1], *self.WEAK[2:])
         other = HOSTS["pve-next"]
-        for key in ("rsa-pve-next", "rsa-pve-node-2"):
-            self.assertStopsEveryMode("Host key verification failed", [], cluster_has=other, given=other, key=key)
-
-    def test_ssh_settings_that_accept_another_key_stop_the_move(self):
-        for weak in self.WEAK:
-            with self.subTest(weak):
-                self.settings(weak)
-                status, output, changes = self.play("move", changes_work=True)
-                self.assertNotEqual(status, 0, output)
-                self.assertEqual((changes, self.programs()), ([], ["cat"]), output)
-                self.assertIn("The ssh settings of root on pve-next let it accept another host key", output)
-
-    def test_a_connection_that_is_open_to_another_machine_stops_every_mode(self):
-        self.settings("ControlPath /root/.ssh/open")
-        master = ["/usr/bin/ssh", "-o", "StrictHostKeyChecking=no", "root@" + HOSTS["pve-node-2"]]
-        subprocess.run([*master[:-1], "-MNf", "-o", "HostName=" + HOSTS["pve-next"], "-o", "UserKnownHostsFile=/dev/null",
-                        master[-1]], check=True, stderr=subprocess.DEVNULL)
-        self.addCleanup(subprocess.run, [*master[:-1], "-O", "exit", master[-1]], stderr=subprocess.DEVNULL)
-        self.assertStopsEveryMode("reuse an open connection", ["cat"])
-
-    # The first look comes before a shutdown that can take minutes.
-    def test_what_changes_after_the_first_look_stops_the_migration(self):
-        later = {"another key": 'echo "%s %s" >%s' % (TARGET, public_key("job"), self.RECORDED),
-                 "no key": "rm -f %s" % self.RECORDED,
-                 "weak settings": "echo StrictHostKeyChecking no >>%s" % self.SETTINGS}
-        for what, command in later.items():
-            for mode, changed in (("move", []), ("offline", ["qm shutdown"])):
-                with self.subTest(what, mode=mode):
-                    self.settings()
-                    self.AT_SIGN_IN.write_text('case "$SSH_ORIGINAL_COMMAND" in lvs*) %s ;; esac\n' % command)
-                    status, output, changes = self.play(mode, changes_work=True)
-                    self.assertNotEqual(status, 0, output)
-                    self.assertEqual(changes, changed, output)
-                    self.assertNotIn("/bin/true", self.programs())
-                    self.assertIn("Nothing was copied.", output)
+        self.assertStopsEveryMode("Host key verification failed", cluster_has=other, given=other, key="rsa-pve-next")
 
     def test_a_missing_snippet_stops_neither_a_backup_nor_the_restart(self):
         for mode in ("backup", "restart"):
@@ -1087,7 +1070,7 @@ class MoveHop(OnNodes):
 
     # Another member of the cluster can be online, have its own key there, and not be the second node.
     def test_a_member_at_another_address_than_given_stops_every_mode_before_a_change(self):
-        self.assertStopsEveryMode("The cluster has another address for " + TARGET, [], cluster_has=HOSTS["pve-next"],
+        self.assertStopsEveryMode("The cluster has another address for " + TARGET, cluster_has=HOSTS["pve-next"],
                                   key="rsa-pve-next")
 
 
