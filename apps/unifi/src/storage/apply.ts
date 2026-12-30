@@ -19,6 +19,7 @@ import {
 
 import { assignProfile, portGate, releaseProfile } from "../ports"
 import { type PortTarget, normalizeMac } from "./config"
+import { readMade, recordMade } from "./made"
 import type { Observed, Plan } from "./plan"
 import { desiredNetwork, managedProfileFields } from "./plan"
 import { STORAGE } from "./settings"
@@ -32,13 +33,14 @@ const observe = async (session: UnifiSession): Promise<Observed> => ({
 })
 
 /**
- * Creates the network and the profile. Needs no cable. Returns the report
- * lines. Never touches a port.
+ * Creates the network and the profile, and records in `madeFile` the id of each
+ * one it creates. Needs no cable. Returns the report lines. Never touches a port.
  */
 const applyNetworkSteps = async (
   session: UnifiSession,
   plan: Plan,
   observed: Observed,
+  madeFile: string,
 ): Promise<string[]> => {
   const lines: string[] = []
   let networkId = observed.networks.find(
@@ -50,6 +52,7 @@ const applyNetworkSteps = async (
       case "create-network": {
         const created = await createNetwork(session, desiredNetwork)
         networkId = created._id
+        recordMade(madeFile, { networkId })
         break
       }
       case "update-network":
@@ -61,10 +64,11 @@ const applyNetworkSteps = async (
             "The storage network has no id, so the profile cannot point at it.",
           )
         }
-        await createPortProfile(session, {
+        const created = await createPortProfile(session, {
           name: STORAGE.profileName,
           ...managedProfileFields(networkId),
         })
+        recordMade(madeFile, { profileId: created._id })
         break
       }
       case "update-profile":
@@ -228,9 +232,14 @@ const portPhaseGate = (plan: Plan): { open: boolean; lines: string[] } =>
 /**
  * Takes the storage setup out: ports first (back to the default profile, or
  * the override entry dropped when it only carried the profile), then the
- * profile and the network when nothing else uses them.
+ * profile and the network when nothing else uses them. It writes nothing when
+ * `madeFile` does not record that the tool made each of the two that is there:
+ * a name is no proof, since anyone can give an object that name.
  */
-const removeStorage = async (session: UnifiSession): Promise<string[]> => {
+const removeStorage = async (
+  session: UnifiSession,
+  madeFile: string,
+): Promise<{ ok: boolean; lines: string[] }> => {
   const lines: string[] = []
   const observed = await observe(session)
   const network = observed.networks.find(
@@ -242,6 +251,23 @@ const removeStorage = async (session: UnifiSession): Promise<string[]> => {
   const defaultProfile = observed.profiles.find(
     (entry) => entry.name === STORAGE.defaultProfileName,
   )
+  const made = readMade(madeFile)
+  const unrecorded = [
+    network && network._id !== made.networkId
+      ? `network "${STORAGE.networkName}"`
+      : undefined,
+    profile && profile._id !== made.profileId
+      ? `port profile "${STORAGE.profileName}"`
+      : undefined,
+  ].filter((name) => name !== undefined)
+  if (unrecorded.length > 0) {
+    return {
+      ok: false,
+      lines: [
+        `REFUSED: ${madeFile} does not record that this tool made ${unrecorded.join(" or ")}, so nothing was changed. One made before the tool kept that record, by hand, or by a run on another computer carries no mark of who made it. If it is yours to remove, delete it in the UniFi UI, after taking its profile off every port.`,
+      ],
+    }
+  }
   if (profile) {
     for (const device of observed.devices) {
       const overrides = device.port_overrides ?? []
@@ -290,7 +316,7 @@ const removeStorage = async (session: UnifiSession): Promise<string[]> => {
   if (lines.length === 0) {
     lines.push("Nothing to remove.")
   }
-  return lines
+  return { ok: true, lines }
 }
 
 export {

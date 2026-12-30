@@ -16,7 +16,7 @@ The writes run on the captain's machine with his own UniFi login, and no agent r
 
 The addresses (`192.168.20.0/29`, NAS `.1`, k8s-main `.2`) live on the hosts. UniFi only carries the VLAN. Nothing here touches the Default network, the Guests network, the firewall or any port that is not listed.
 
-Everything is found by name or by switch MAC, never by position. Names that are not ours are never changed: a network called `Storage` that is not `vlan-only` on VLAN 20, or another network on VLAN 20, stops the run.
+Everything is found by name or by switch MAC, never by position. A network called `Storage` that is not `vlan-only` on VLAN 20, or another network on VLAN 20, stops the run. A port profile called `Storage access` is taken as this project's own, and apply updates it. `remove` deletes the network and the profile only when the tool [recorded making them](#rollback).
 
 ## Run order
 
@@ -118,6 +118,8 @@ pve-node-2's port 16 stays on `Storage access` after the storage test that ran o
 ```bash
 OP_VAULT=<vault> UNIFI_STORAGE=remove yarn nx run unifi:storage-apply
 ```
+
+`storage-apply` records the id of each network and profile it creates in `~/.local/state/home-ops/unifi-storage-made.json`, on the computer it runs on; the controller keeps no field that could carry that mark. `remove` changes nothing, and says why, when the `Storage` network or the `Storage access` profile is there and that file does not record it. That is so for one made before the tool kept the record, by hand, or by a run on another computer; the setup already in place is one of these. Delete such an object in the UniFi UI, after taking its profile off every port.
 
 It puts every port that has the `Storage access` profile back on `All` (an override that only carried the profile is dropped), deletes the profile, and deletes the network unless something else still uses it. On a controller with no profile named `All`, which the 2026-12-15 probe found, the profile is removed from the port's override instead, and the port keeps its other settings. It reports what it kept. Unplugging a cable needs nothing in UniFi.
 

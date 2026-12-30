@@ -107,6 +107,7 @@ apply_break() {
   backup-snapshotvolumes) sed -i "s/has(object.spec.snapshotVolumes) \&\& object.spec.snapshotVolumes == params.spec.template.snapshotVolumes \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
   backup-hooks) sed -i "s/(!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0))/true)/" "$manifests/admission-policy.yaml" ;;
   read-traefik) sed -i "s/apiGroups: \[traefik.io\]/apiGroups: [traefik.example]/" "$manifests/read-extra.yaml" ;;
+  backup-filters) sed -i "s/k in \['ttl', 'hooks'\]/true || k in ['ttl', 'hooks']/" "$manifests/admission-policy.yaml" ;;
   backup-storage) sed -i "s/has(object.spec.storageLocation) \&\& object.spec.storageLocation == params.spec.template.storageLocation/true/" "$manifests/admission-policy.yaml" ;;
   "") ;;
   *) echo "unknown break $1" >&2; exit 2 ;;
@@ -361,6 +362,35 @@ dry deny "backup other selector" bk "$good_labels" "$(mut '.labelSelector.matchL
 dry deny "backup no selector" bk "$good_labels" "$(mut 'del(.labelSelector)')"
 dry deny "backup other location" bk "$good_labels" "$(mut '.storageLocation="elsewhere"')"
 dry deny "backup no location" bk "$good_labels" "$(mut 'del(.storageLocation)')"
+# Whatever a Backup says beyond the Schedule's template can leave the data out, so
+# every field the installed CRD has is tried with a value the template does not
+# hold. The fields come from the CRD, so a Velero upgrade that adds one is tried too.
+others=$(kubectl get crd backups.velero.io -o json | jq -c --argjson good "$good_spec" '
+  def sample:
+    if .enum then .enum[0]
+    elif .type == "string" then "1s"
+    elif .type == "integer" then 1
+    elif .type == "boolean" then true
+    elif .type == "array" then [.items | sample]
+    elif .properties then .properties | map_values(sample)
+    else {x: (.additionalProperties // {type: "string"} | sample)}
+    end;
+  .spec.versions[] | select(.storage) | .schema.openAPIV3Schema.properties.spec.properties | to_entries[]
+  | .key as $field
+  | (if .value.type == "boolean" then true, false else .value | sample end) as $value
+  | select($good[$field] != $value)
+  | {field: $field, spec: ($good + {($field): $value})}')
+[ -n "$others" ] || { echo "no Backup fields read from the CRD" >&2; exit 1; }
+tried=0
+while read -r other; do
+  field=$(jq -r .field <<<"$other")
+  out=$(bk "$good_labels" "$(jq -c .spec <<<"$other")" --dry-run=server 2>&1 || true)
+  tried=$((tried + 1))
+  # Refused by the policy, not by the CRD schema, which would hide an open field.
+  check "backup with its own $field $(jq -c --arg f "$field" '.spec[$f]' <<<"$other") is refused by the policy" yes \
+    "$(grep -q firstmate-write-limits <<<"$out" && echo yes || echo no)"
+done <<<"$others"
+echo "backup fields: $tried values tried"
 # The real client: the command the README and the policy message name. It copies
 # the Schedule's template whole and needs no Velero controller. The cluster is
 # disposable, so this one creates a Backup.
