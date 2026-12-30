@@ -16,6 +16,7 @@ import http.client
 import json
 import os
 import pathlib
+import ssl
 import sys
 import time
 import urllib.error
@@ -39,6 +40,9 @@ MAX_FILE_BYTES = 32 * 1024 * 1024
 # How often a read is sent when the connection drops or times out, so that one passing fault alerts nobody. Each more
 # try adds up to the timeout to a run that must still finish in time for the next alert.
 READ_ATTEMPTS = 2
+# A connection that was refused, lost or timed out, or an answer cut short. A refused certificate or an answer that is
+# not HTTP would fail the same way again.
+TRANSIENT = (ConnectionError, TimeoutError, http.client.IncompleteRead, ssl.SSLEOFError)
 # Each comment takes a call for its replies, so more than this might never be read within one run.
 MAX_COMMENTS = 300
 # How long a version that failed and was replaced before any run saw it keeps alerting.
@@ -87,9 +91,11 @@ class Confluence:
                 failure = Unchecked(f"{what} failed with status {error.code}")
                 failure.status = error.code
                 raise failure from None
-            except (OSError, http.client.HTTPException):
+            except (OSError, http.client.HTTPException) as error:
+                # urllib wraps what goes wrong while it connects and sends.
+                cause = error.reason if isinstance(error, urllib.error.URLError) else error
                 # Only a read is sent again: a write whose answer was lost may already have happened.
-                if method != "GET" or attempt == READ_ATTEMPTS:
+                if method != "GET" or attempt == READ_ATTEMPTS or not isinstance(cause, TRANSIENT):
                     raise Unchecked(f"{what} failed") from None
             except ValueError:
                 raise Unchecked(f"{what} failed") from None

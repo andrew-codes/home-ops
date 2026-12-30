@@ -17,6 +17,7 @@ import itertools
 import json
 import pathlib
 import random
+import socket
 import sys
 import tempfile
 import threading
@@ -132,7 +133,8 @@ class Site:
                 "spaceId": page.get("space", "100"), "version": {"number": number}, "body": body(document)}
 
     def drop(self, method, path):
-        """How this request's connection drops, if it does: before the answer ("unanswered") or half way through it."""
+        """How this request's connection drops, if it does: before the answer ("unanswered"), half way through it, or
+        after an answer that is not HTTP ("garbled")."""
         for (dropped_method, ending), ways in self.drops.items():
             if method == dropped_method and path.endswith(ending) and ways:
                 return ways.pop(0)
@@ -282,7 +284,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(401, {})
         # A download is dropped at the media host, which its redirect leads to.
         dropped = None if url.path.endswith("/download") else site.drop(self.command, url.path)
-        if dropped == "unanswered":
+        if dropped == "garbled":
+            self.wfile.write(b"gibberish\r\n\r\n")
+        if dropped in ("unanswered", "garbled"):
             self.close_connection = True
             return
         status, answer = site.answer(self.command, url.path, query, json.loads(data) if data else None)
@@ -831,9 +835,10 @@ class Watching(Case):
         self.assertEqual(self.site.failing(), [late])
         self.assertTrue(self.site.can_view("1", FRIEND))
         # A history read that fails is no more read than one cut short.
-        self.site.drops = {("GET", "/pages/1/versions"): ["unanswered"] * docs_watch.READ_ATTEMPTS}
+        self.site.drops = {("GET", "/pages/1/versions"): ["unanswered"] * 3}
         self.run_job(status=1)
         self.assertEqual(self.site.failing(), [late])
+        self.site.drops = {}
         self.run_job()
         self.assertEqual(self.site.failing(), [])
 
@@ -1216,10 +1221,11 @@ class Watching(Case):
     def test_a_read_that_keeps_dropping_fails_the_run(self):
         self.site.add("1", doc(paragraph("Backups.")))
         self.site.add("2", doc(paragraph(ADDRESS)))
-        self.site.drops = {("GET", "/pages/1"): ["unanswered"] * (docs_watch.READ_ATTEMPTS + 1)}
+        self.site.drops = {("GET", "/pages/1"): ["unanswered"] * 3}
         self.run_job(status=1)
         self.assertIn("NOT CHECKED: page 1", self.output)
-        self.assertEqual(self.site.sent("GET", "/pages/1"), docs_watch.READ_ATTEMPTS)
+        # One more try and no third: each adds up to the timeout to a run with a deadline.
+        self.assertEqual(self.site.sent("GET", "/pages/1"), 2)
         self.assertFalse(self.site.can_view("2", FRIEND))
 
     def test_a_write_whose_connection_drops_is_not_sent_again(self):
@@ -1231,6 +1237,22 @@ class Watching(Case):
                 with self.assertRaises(docs_watch.Unchecked):
                     api.call("the write", method, "/wiki/api/v2/pages/1/restriction-state", {})
                 self.assertEqual(self.site.sent(method, "/restriction-state"), 1)
+
+    def test_a_read_answered_with_what_is_not_http_is_not_sent_again(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.drops = {("GET", "/pages/1"): ["garbled"]}
+        self.run_job(status=1)
+        self.assertEqual(self.site.sent("GET", "/pages/1"), 1)
+
+    def test_a_read_that_cannot_connect_is_tried_again(self):
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            # Bound and not listening, so every connection to it is refused.
+            api = docs_watch.Confluence(f"http://127.0.0.1:{unused.getsockname()[1]}", EMAIL, TOKEN)
+            with mock.patch.object(api.opener, "open", wraps=api.opener.open) as opened:
+                with self.assertRaises(docs_watch.Unchecked):
+                    api.get("the read", "/wiki/api/v2/pages/1")
+        self.assertEqual(opened.call_count, 2)
 
     def test_a_refused_read_is_not_sent_again(self):
         self.site.add("1", doc(paragraph("Backups.")))
