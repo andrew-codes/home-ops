@@ -713,6 +713,21 @@ class Jobs(WindowsCiJobs, Harness):
         for prefix, key in (("HOME_OPS_PVE_NEXT", new), ("HOME_OPS_PVE_NODE_2", older["host-key-pve-node-2"])):
             self.assertEqual(child["files"][prefix + "_KNOWN_HOSTS"].split()[1:3], key.split()[:2])
 
+    # The same words: a deploy refuses a saved field that is not one whole key, so a job may not take the key it starts
+    # with, nor fall back to the older copy.
+    def test_requested_a_job_does_not_start_on_a_field_that_is_not_one_key(self):
+        saved, other = key_pair("saved")[1], key_pair("other")[1]
+        for title, field, text in (("pve-next", "ssh-host-key", saved + "\n" + other),
+                                   ("pve-next", "ssh-host-key", saved[:40]),
+                                   ("proxmox-firstmate-ssh", "host-key-pve-node-2", saved + "\n" + other),
+                                   ("proxmox-firstmate-ssh", "public key", saved + "\n" + other)):
+            with self.subTest(field=field, text=text):
+                self.reset(lambda data: data["vaults"]["home-ops"][title].update({field: text}))
+                code, receipt = self.run_job("k8s-main:move-plan", *self.inputs("k8s-main:move-plan"))
+                self.assertEqual((code, receipt["STAGE"], receipt.get("FIELD")),
+                                 (1, "FIELD_FORMAT", title + "/" + field), receipt)
+                self.assertEqual(self.seen(), [])
+
     # HOO-1105: each entry names its "Nx target or script" and the "vault fields and SSH keys it may load".
     def test_requested_pbs_deploy_gets_its_fields_and_no_others(self):
         self.reset(also_read=["op://home-ops/unifi/password", "op://Private/andrew-mbp/public key"])

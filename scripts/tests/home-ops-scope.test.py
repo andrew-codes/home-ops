@@ -1,3 +1,4 @@
+import base64
 import importlib.machinery
 import importlib.util
 import itertools
@@ -6,6 +7,7 @@ import os
 import random
 import stat
 import string
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,12 @@ loader = importlib.machinery.SourceFileLoader(
 spec = importlib.util.spec_from_loader(loader.name, loader)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+
+def made_key(byte):
+    """A public key line that OpenSSH reads, without a private key."""
+    blob = b"".join(struct.pack(">I", len(part)) + part for part in (b"ssh-ed25519", bytes([byte]) * 32))
+    return "ssh-ed25519 " + base64.b64encode(blob).decode()
 
 
 class ScopeTest(unittest.TestCase):
@@ -167,10 +175,12 @@ class ScopeTest(unittest.TestCase):
         pinned = {json.dumps(part): part for job in jobs.values() for part in module.file_parts(job)
                   if "olderHostKey" in part}
         self.assertTrue(pinned)
+        new, old = (made_key(byte) for byte in (1, 2))
+        absent, malformed = ("", "no field", "no item"), ("\n".join((new, old)), new[:40], "no key")
+        states = (*absent, "fails", *malformed)
         for spec in pinned.values():
             # Alone, and as one machine of a file for several.
-            for file, own, older in itertools.product((spec, [spec]), ("new key", "", "no field", "no item", "fails"),
-                                                      ("old key", "", "no field", "no item", "fails")):
+            for file, own, older in itertools.product((spec, [spec]), (new, new + " pve", *states), (old, *states)):
                 fields = {spec["host"]: "192.0.2.7", spec["hostKey"]: own, spec["olderHostKey"]: older}
                 titles = {}
                 for name in fields:
@@ -188,16 +198,16 @@ class ScopeTest(unittest.TestCase):
                         raise module.Stop(stage, absent=value != "fails")
                     return value.encode()
 
-                absent = ("", "no field", "no item")
-                expected = own if own == "new key" else older if own in absent and older == "old key" else None
+                expected = own if own not in states else older if own in absent and older == old else None
                 with self.subTest(host_key=spec["hostKey"], own=own, older=older):
                     try:
                         held = module.read_values({"files": {"known_hosts": file}}, None, op)[spec["hostKey"]]
                     except module.Stop as stop:
                         held = None
-                        # The receipt names the field that save-host-key fills, unless reading the older one failed.
-                        named = "olderHostKey" if own in absent and older == "fails" else "hostKey"
+                        # The receipt names the field that save-host-key fills, unless the older one is the fault.
+                        named = "olderHostKey" if own in absent and older not in absent else "hostKey"
                         self.assertEqual("op://home-ops/" + stop.field, spec[named])
+                        self.assertEqual(stop.stage == "FIELD_FORMAT", (own if named == "hostKey" else older) in malformed)
                     self.assertEqual(held, expected)
 
     # HOO-1105: each entry names "vault fields ... it may load": the job's op reads those and nothing else.
