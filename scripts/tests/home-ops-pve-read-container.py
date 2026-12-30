@@ -15,6 +15,7 @@ import random
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -44,6 +45,37 @@ ERROR_LOG = Path(__file__).with_name("nvme-error-log.json")
 # two M.2 slots, each with a drive, and its firmware's table names neither.
 BOARD = Path(__file__).with_name("pve-board.json")
 SNIPPET = hashlib.sha256(b"#cloud-config\n").hexdigest()
+# Proxmox's Perl on a node, as far as it signs in to another one: the same calls and words as PVE/Cluster.pm and
+# PVE/SSHInfo.pm of libpve-cluster-perl 9.1.18.
+NODE_PERL = {
+    "DataCenterConfig": "package PVE::DataCenterConfig; 1;",
+    "Cluster": r"""package PVE::Cluster;
+my $address;
+sub cfs_update { $address = $ENV{STAND_IN_ADDRESS} }
+sub remote_node_ip { return $address // die "the cluster's members were not read\n" }
+sub cfs_read_file {
+    die "no parser for $_[0]\n" if !$INC{'PVE/DataCenterConfig.pm'};
+    return $ENV{STAND_IN_NETWORK} ? { migration => { network => $ENV{STAND_IN_NETWORK} } } : {};
+}
+1;""",
+    "SSHInfo": r"""package PVE::SSHInfo;
+sub get_ssh_info {
+    my ($name, $network) = @_;
+    my $info = { name => $name, ip => PVE::Cluster::remote_node_ip($name) };
+    return $info if !defined($network);
+    open(my $answer, '-|', @{ssh_info_to_command($info)}, 'pvecm', 'mtunnel', '-migration_network', $network,
+        '-get_migration_ip') or die "no ssh: $!\n";
+    my ($ip) = join('', <$answer>) =~ /^ip: '(.*)'$/;
+    return { name => $name, ip => $ip // die "failed to get ip for node '$name' in network '$network'\n" };
+}
+sub ssh_info_to_command {
+    my ($info) = @_;
+    my $kept = "/etc/pve/nodes/$info->{name}/ssh_known_hosts";
+    return ['/usr/bin/ssh', '-e', 'none', '-o', 'BatchMode=yes', '-o', "HostKeyAlias=$info->{name}",
+        -f $kept ? ('-o', "UserKnownHostsFile=$kept", '-o', 'GlobalKnownHostsFile=none') : (), "root\@$info->{ip}"];
+}
+1;""",
+}
 FLAGS = "fpu sse sse2 ssse3 sse4_1 sse4_2 popcnt cx16 movbe aes xsave avx f16c fma abm avx2 bmi1 bmi2"
 
 NODE_COMMAND = r'''#!/usr/bin/python3
@@ -94,25 +126,15 @@ def out(value):
     print(value if isinstance(value, str) else json.dumps(value))
     sys.exit(0)
 
-# A move all the way, with the connections of `qm migrate` (PVE/AbstractMigrate.pm and PVE/SSHInfo.pm). With a migration
-# network it asks the other node for its address there. At the address it then has, it first runs /bin/true.
+# A move all the way, with the connections of `qm migrate` (PVE/AbstractMigrate.pm). With a migration network it asks the
+# other node for its address there. At the address it then has, it first runs /bin/true.
 if state["changes_work"] and name == "qm" and args[0] == "migrate":
-    kept = "/etc/pve/nodes/%s/ssh_known_hosts" % args[2]
-    known = ["-o", "UserKnownHostsFile=" + kept, "-o", "GlobalKnownHostsFile=none"] if os.path.isfile(kept) else []
-
-    def on_target(ip, *command):
-        with open("/fixture/proxmox-ssh.log", "a") as log:
-            done = subprocess.run(["/usr/bin/ssh", "-e", "none", "-o", "BatchMode=yes", "-o", "HostKeyAlias=" + args[2], *known,
-                                   "root@" + ip, *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True)
-        if done.returncode:
-            fail("command '/usr/bin/ssh ... root@%s %s' failed: exit code %d" % (ip, " ".join(command), done.returncode))
-        return done.stdout
-
-    ip = next(one["ip"] for one in state["members"] if one["name"] == args[2])
-    if state["migration_address"]:
-        ip = re.fullmatch("ip: '(.*)'\n", on_target(ip, "pvecm", "mtunnel", "-migration_network", "127.0.0.0/24",
-                                                   "-get_migration_ip"))[1]
-    on_target(ip, "/bin/true")
+    with open("/fixture/proxmox-ssh.log", "a") as log:
+        done = subprocess.run(["/usr/bin/perl", "-MPVE::Cluster", "-MPVE::SSHInfo", "-e", "PVE::Cluster::cfs_update();"
+                               "exec(@{PVE::SSHInfo::ssh_info_to_command(PVE::SSHInfo::get_ssh_info(@ARGV))}, '/bin/true')",
+                               args[2], *filter(None, [os.environ["STAND_IN_NETWORK"]])], stdin=subprocess.DEVNULL, stderr=log)
+    if done.returncode:
+        fail("Can't connect to destination address using public key authentication")
     out("")
 if name == "pvecm" and args[0] == "mtunnel":
     out("ip: '%s'" % state["migration_address"] if state["migration_address"] else "no ip")
@@ -328,6 +350,10 @@ def setUpModule():
                  "sha256sum", "smartctl", "vzdump"):
         (node_bin / name).write_text(NODE_COMMAND)
         (node_bin / name).chmod(0o755)
+    perl = Path("/etc/perl/PVE")
+    perl.mkdir(parents=True)
+    for name, text in NODE_PERL.items():
+        (perl / (name + ".pm")).write_text(text)
     # Every command a node is asked to run, as its sshd got it, then run as asked. `node-environment` is a test's own.
     logged = FIXTURE / "logged"
     logged.write_text('#!/bin/sh\nprintf "%s %s\\0" "$STAND_IN_NODE" "$SSH_ORIGINAL_COMMAND" >> /fixture/sshd-commands.log\n'
@@ -941,6 +967,9 @@ class MoveHop(OnNodes):
     # connection is open.
     WEAK = ["StrictHostKeyChecking no", "KnownHostsCommand /bin/echo %H %t %K", "VerifyHostKeyDNS yes", "UpdateHostKeys yes",
             "ControlPath /root/.ssh/open"]
+    # Leads only the migration's question for the address to another machine, by the words of that call. OpenSSH 10 has
+    # `Match command` for it, which this image's ssh does not know.
+    LOOKUP = 'Match exec "grep -qa -e -migration_network /proc/$PPID/cmdline"'
     LOGIN = Path("/root/.ssh/id_ed25519")
     # Where Proxmox keeps the second node's host key, always the RSA one (PVE/Cluster/Setup.pm), and where ssh looks when
     # there is no such file.
@@ -960,10 +989,11 @@ class MoveHop(OnNodes):
         SETTINGS.write_text("\n".join(["LogLevel DEBUG1", *lines, ""]))
 
     def play(self, mode, cluster_has=HOSTS["pve-node-2"], given=HOSTS["pve-node-2"], key="rsa-pve-node-2", snippet=SNIPPET,
-             changes_work=False, migration_address=None):
+             changes_work=False, migration_address=None, seconds=60):
         """The play's exit status and output, and the changes it asked for. `cluster_has` is the address the cluster has for
         the target, `given` the one the play is told, `key` the host key the cluster keeps for it, or None, and `snippet`
-        the hash of the target's snippet. The host key saved for the target is pve-node-2's."""
+        the hash of the target's snippet. The host key saved for the target is pve-node-2's. `seconds` is how long the offline
+        mode waits for the sign-ins it makes before the VM stops."""
         state = healthy()
         state["snippet"]["pve-node-2"] = snippet
         state["members"][1]["ip"] = cluster_has
@@ -975,19 +1005,22 @@ class MoveHop(OnNodes):
             self.RECORDED.write_text("%s %s" % (TARGET, public_key(key)))
         for log in ("effects.log", "sshd-commands.log", "proxmox-ssh.log"):
             (FIXTURE / log).write_text("")
-        done = subprocess.run(
-            ["ansible-playbook", "-i", "localhost,", "/source/resources/k8s/src/provision/move-node.yml", "-e", json.dumps({
-                "move_mode": mode, "to_node": TARGET, "to_address": given, "to_host_key": public_key("host-pve-node-2"),
-                "ansible_connection": "local", "ansible_become": False})],
-            env={"PATH": "%s:/usr/bin:/bin" % (FIXTURE / "node-bin"), "HOME": "/root", "LANG": "C.UTF-8",
-                 "STAND_IN_NODE": "pve-next", "STAND_IN_NAME": "pve-next"},
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        # A file, because an ssh that still waits for an answer would hold a pipe open past the time limit.
+        with open(FIXTURE / "play.log", "w") as said:
+            done = subprocess.run(
+                ["ansible-playbook", "-i", "localhost,", "/source/resources/k8s/src/provision/move-node.yml", "-e", json.dumps({
+                    "move_mode": mode, "to_node": TARGET, "to_address": given, "to_host_key": public_key("host-pve-node-2"),
+                    "ansible_connection": "local", "ansible_become": False, "migration_sign_in_seconds": seconds})],
+                env={"PATH": "%s:/usr/bin:/bin" % (FIXTURE / "node-bin"), "HOME": "/root", "LANG": "C.UTF-8",
+                     "STAND_IN_NODE": "pve-next", "STAND_IN_NAME": "pve-next", "STAND_IN_ADDRESS": cluster_has,
+                     "STAND_IN_NETWORK": "127.0.0.0/24" if migration_address else ""},
+                stdin=subprocess.DEVNULL, stdout=said, stderr=subprocess.STDOUT, timeout=seconds + 60)
         effects = (FIXTURE / "effects.log").read_text().splitlines()
         self.assertNotIn("pve-next: ssh to " + TARGET, effects, "Proxmox's own pvesh signed in to the target")
-        # Only `qm migrate` sees another program in the place of ssh.
+        # Only Proxmox's own connections see another program in the place of ssh.
         self.assertEqual(Path("/usr/bin/ssh").read_bytes()[:4], b"\x7fELF")
         self.assertEqual(list(Path("/tmp").glob("tmp.*")), [])
-        return (done.returncode, done.stdout + done.stderr, [line.split(": changes: ")[1] for line in effects if ": changes: " in line])
+        return (done.returncode, (FIXTURE / "play.log").read_text(), [line.split(": changes: ")[1] for line in effects if ": changes: " in line])
 
     def programs(self):
         """What the target was sent, by the name of each program."""
@@ -1041,7 +1074,8 @@ class MoveHop(OnNodes):
         elsewhere = ["Host " + HOSTS["pve-node-2"], "HostName " + other]
         for what, address, key, settings in (
                 ("the node's address", None, "host-pve-next", elsewhere), ("ssh's shared file", None, None, elsewhere),
-                ("the migration network", other, "rsa-pve-node-2", ["Host " + other])):
+                ("the migration network", other, "rsa-pve-node-2", ["Host " + other]),
+                ("the question for the address there", MIGRATION_ADDRESS, "rsa-pve-node-2", [self.LOOKUP, "HostName " + other])):
             # The online mode leaves the VM running, so there qm migrate itself is the first to be refused.
             for mode, changed in (("move", ["qm migrate"]), ("offline", [])):
                 with self.subTest(what, mode=mode):
@@ -1051,6 +1085,32 @@ class MoveHop(OnNodes):
                     self.assertNotEqual(status, 0, output)
                     self.assertEqual(changes, changed, output)
                     self.assertIn("Host key verification failed", output + (FIXTURE / "proxmox-ssh.log").read_text())
+
+    def test_a_machine_that_says_nothing_leaves_the_vm_running(self):
+        silent = "127.0.0.5"
+        # The kernel takes the connections, and nothing ever answers on them.
+        self.addCleanup(socket.create_server((silent, 22)).close)
+        for what, address, settings in (("the migration network", silent, []),
+                                        ("the question for the address there", MIGRATION_ADDRESS, [self.LOOKUP, "HostName " + silent])):
+            with self.subTest(what):
+                self.settings(*settings)
+                status, output, changes = self.play("offline", changes_work=True, migration_address=address, seconds=3)
+                self.assertNotEqual(status, 0, output)
+                self.assertEqual((changes, self.programs().count("/bin/true")), ([], 0), output)
+                self.assertIn('"rc": 124', output)
+
+    def test_another_ssh_on_the_nodes_path_gets_no_sign_in_without_the_saved_key(self):
+        other, log = FIXTURE / "node-bin" / "ssh", FIXTURE / "other-ssh.log"
+        other.write_text('#!/bin/sh\necho "$*" >>%s\nexec /usr/bin/ssh "$@"\n' % log)
+        other.chmod(0o755)
+        self.addCleanup(other.unlink)
+        status, output, changes = self.play("offline", changes_work=True, migration_address=MIGRATION_ADDRESS)
+        self.assertEqual((status, changes), (0, self.ALL_THE_WAY["offline"]), output)
+        # Ansible also asks each ssh what it can do, which names no machine.
+        sign_ins = [call for call in log.read_text().splitlines() if "root@" in call]
+        self.assertTrue(sign_ins)
+        for call in sign_ins:
+            self.assertIn("KnownHostsCommand=/bin/echo %H " + public_key("host-pve-node-2"), call)
 
     def test_the_migration_takes_no_connection_that_is_open_to_another_machine(self):
         master = ["/usr/bin/ssh", "root@" + HOSTS["pve-node-2"]]
