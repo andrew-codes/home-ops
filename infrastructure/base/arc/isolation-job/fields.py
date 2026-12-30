@@ -3,6 +3,7 @@
 
 The output describes the live router, so it holds fixed rule and field names with fixed verdicts, and nothing a
 reply held. Each verdict comes from the rule the isolation run itself calls."""
+import ipaddress
 import os
 import sys
 
@@ -50,6 +51,7 @@ NETWORK_FIELDS = {
 LIST_FIELDS = {
     'forward': ('enabled', 'destination_ip', 'destination_ips', 'proto', 'pfwd_interface', 'dst_port'),
     'client': ('ip',),
+    'health': ('subsystem',),
     'WAN health': ('wan_ip',),
 }
 
@@ -99,11 +101,67 @@ def forward_verdicts(forwards):
     enabled = records([row for row in forwards if passes(inventory.forward_record, row) and row['enabled']])
     found = [(FORWARD_RULES[0][0], verdict(forwards, FORWARD_RULES[0][1], FORWARD_RULES[0][2]))]
     found += [(name, verdict(enabled, rule, needs)) for name, rule, needs in FORWARD_RULES[1:]]
+    opened = {(mode, None) for row in enabled for mode in inventory.forward_modes(row)}
+    udp = ACCEPTED if passes(inventory.no_udp, opened) else REFUSED
+    if udp == ACCEPTED and any('proto' not in row for row in enabled):
+        udp = MISSING
+    found.append(('no UDP port is forwarded', udp))
+    return found
+
+
+def limit_verdicts(survey, storage):
+    """The limits and the sampling rule, each judged on the records that can be read."""
+    lists = [survey.get(name) for name in ('networks', 'forwards', 'clients', 'health')]
+    complete = all(isinstance(value, list) for value in lists)
+    found = [('the router lists are within their limits',
+              (ACCEPTED if passes(inventory.collection_limits, survey) else REFUSED) if complete else MISSING)]
+    networks, forwards, clients, health = lists
+    opened = set()
+    for row in records(forwards):
+        if row.get('enabled') is True:
+            try:
+                opened.update((mode, number) for number in inventory.forward_ports(row)
+                              for mode in inventory.forward_modes(row))
+            except Exception:
+                continue
+    ranges, gateways, home = set(), set(), set()
     try:
-        inventory.no_udp(inventory.forwarded(forwards))
-        found.append(('no UDP port is forwarded', ACCEPTED))
+        subnet = ipaddress.ip_network(storage['storage_subnet'])
+    except (KeyError, ValueError):
+        subnet = None
+    unread = not isinstance(networks, list)
+    for row in records(networks):
+        try:
+            inventory.network_record(row)
+            if inventory.add_network(row, subnet, ranges, gateways) == 'home':
+                home.add(inventory.lan_range(row).network)
+        except Exception:
+            unread = True
+    ranges.discard(None)
+    try:
+        gateways.add(inventory.wan_address(health))
     except Exception:
-        found.append(('no UDP port is forwarded', REFUSED))
+        pass
+    known = set()
+    for row in records(clients):
+        try:
+            known.add(inventory.client_record(row))
+        except Exception:
+            continue
+    known.discard(None)
+    found.append(('the forwarded ports are within their limit',
+                  (ACCEPTED if passes(inventory.forward_limit, opened) else REFUSED)
+                  if isinstance(forwards, list) else MISSING))
+    found.append(('the target list is within its limit',
+                  (ACCEPTED if passes(inventory.target_limit, ranges, gateways, opened) else REFUSED)
+                  if isinstance(networks, list) else MISSING))
+    # With no home range there is nothing to sample, unless a network that could be one was not read.
+    if (not home and unread) or not isinstance(clients, list):
+        sampled = MISSING
+    else:
+        listed = all(passes(inventory.sample_candidates, network, known, gateways) for network in home)
+        sampled = ACCEPTED if listed else REFUSED
+    found.append(('every home network has a listed device', sampled))
     return found
 
 
@@ -130,12 +188,15 @@ def report(survey, storage):
     """The lines to print for what the router reader and the pinned storage facts gave."""
     networks = survey.get('networks')
     rows = records(networks)
+    # A reply may give a purpose that is no string, which a set cannot look up.
+    purposes = [(str(row.get('purpose')), row) for row in rows]
     groups = {
-        'WAN network': [row for row in rows if row.get('purpose') == 'wan'],
-        'routed network': [row for row in rows if row.get('purpose') in inventory.LAN_PURPOSES],
-        'unrouted network': [row for row in rows if row.get('purpose') == 'vlan-only'],
+        'WAN network': [row for purpose, row in purposes if purpose == 'wan'],
+        'routed network': [row for purpose, row in purposes if purpose in inventory.LAN_PURPOSES],
+        'unrouted network': [row for purpose, row in purposes if purpose == 'vlan-only'],
         'forward': records(survey.get('forwards')),
         'client': records(survey.get('clients')),
+        'health': records(survey.get('health')),
         'WAN health': [row for row in records(survey.get('health')) if row.get('subsystem') == 'wan'],
     }
     raw = {**survey, **storage, 'dynamic_forwards_excluded': True}
@@ -146,7 +207,9 @@ def report(survey, storage):
     clients = survey.get('clients')
     rules.append(('every client record is readable',
                   verdict(clients, inventory.client_record, ()) if isinstance(clients, list) else MISSING))
-    rules.append(('the pinned storage facts agree', ACCEPTED if passes(inventory.storage_facts, raw) else REFUSED))
+    rules += limit_verdicts(survey, storage)
+    agreed = ACCEPTED if passes(inventory.storage_facts, raw) else REFUSED
+    rules.append(('the pinned storage facts agree', agreed if storage else MISSING))
     settings_passed = all(outcome == ACCEPTED for _, outcome in survey['rules'])
     whole = whole_check(raw) if settings_passed else REFUSED
     rules.append(('whole router check, reachability assumed', whole))
@@ -168,8 +231,11 @@ def main():
         step = 'reading the router'
         survey = job.read_router(job.config(fields), os.environ.get('CI_MACBOOK_IPS', ''),
                                  job.pin(os.environ['HOME_OPS_CI_PIN_FILE']), survey=True)
-        step = 'reading the pinned storage facts'
-        storage = job.storage.read(job.ROOT)
+        try:
+            storage = job.storage.read(job.ROOT)
+        except (OSError, ValueError):
+            # Their rule says so; the router's rules do not wait for them.
+            storage = {}
         step = 'judging the rules'
         lines = report(survey, storage)
     except job.Stop as error:

@@ -155,10 +155,24 @@ def network_role(item):
         return 'wan'
     if item['purpose'] == 'vlan-only':
         return 'storage' if item['name'].lower() == 'storage' else None
+    if item['purpose'] not in LAN_PURPOSES:
+        return None
     try:
         return 'ci' if lan_range(item).network == CI_NETWORK else 'home'
     except Unproven:
         return None
+
+def add_network(item, storage, ranges, gateways):
+    """Adds what a record that passed its rules puts on the list, and answers its role."""
+    role = network_role(item)
+    if role == 'storage':
+        ranges.add(storage)
+    elif role in ('ci', 'home'):
+        interface = lan_range(item)
+        gateways.add(interface.ip)
+        if role == 'home':
+            ranges.add(interface.network)
+    return role
 
 def one_network(roles, role):
     if roles.count(role) != 1:
@@ -192,6 +206,25 @@ def forward_binding(item):
 def forward_ports(item):
     return ports(item.get('dst_port'))
 
+def forward_modes(item):
+    """The protocols one forward opens."""
+    return [mode for mode in ('tcp', 'udp') if item.get('proto') in (mode, 'tcp_udp')]
+
+def forward_limit(opened):
+    if len(opened) > MAX_TARGETS:
+        raise Unproven('The forward inventory exceeds the limit')
+
+def target_limit(ranges, gateways, opened):
+    if len(ranges) + len(gateways) + sum((mode == 'tcp' for mode, _ in opened)) > MAX_TARGETS:
+        raise Unproven('The target inventory exceeds the limit')
+
+def sample_candidates(network, clients, gateways):
+    """The listed devices the run may sample in one home range."""
+    found = sorted((ip for ip in clients if ip in network and ip not in gateways and (ip not in CI_NETWORK)), key=int)
+    if not found:
+        raise Unproven('A home range has no reachable sampled device')
+    return found[:MAX_CANDIDATES_PER_NETWORK]
+
 def forwarded(items):
     """The (protocol, port) pairs the enabled forwards open."""
     opened = set()
@@ -202,11 +235,9 @@ def forwarded(items):
         forward_destination(item)
         forward_binding(item)
         for number in forward_ports(item):
-            for mode in ('tcp', 'udp'):
-                if item['proto'] in (mode, 'tcp_udp'):
-                    opened.add((mode, number))
-                    if len(opened) > MAX_TARGETS:
-                        raise Unproven('The forward inventory exceeds the limit')
+            for mode in forward_modes(item):
+                opened.add((mode, number))
+                forward_limit(opened)
     return opened
 
 def no_udp(opened):
@@ -232,22 +263,13 @@ def build(raw, reachable):
         network_record(item)
         for rule in network_rules(item):
             rule(item)
-        role = network_role(item)
-        roles.append(role)
-        if role == 'storage':
-            ranges.add(storage)
-        elif role in ('ci', 'home'):
-            interface = lan_range(item)
-            gateways.add(interface.ip)
-            if role == 'home':
-                ranges.add(interface.network)
+        roles.append(add_network(item, storage, ranges, gateways))
     for role in ('storage', 'ci', 'wan'):
         one_network(roles, role)
     wan = wan_address(raw['health'])
     gateways.add(wan)
     forwards = {(str(wan), mode, number) for mode, number in forwarded(raw['forwards'])}
-    if len(ranges) + len(gateways) + sum((mode == 'tcp' for _, mode, _ in forwards)) > MAX_TARGETS:
-        raise Unproven('The target inventory exceeds the limit')
+    target_limit(ranges, gateways, [(mode, number) for _, mode, number in forwards])
     clients = {address for address in map(client_record, raw['clients']) if address}
     no_udp({(mode, number) for _, mode, number in forwards})
     targets = []
@@ -255,8 +277,7 @@ def build(raw, reachable):
         if network == storage:
             targets.append(storage_target(nas))
             continue
-        candidates = sorted((ip for ip in clients if ip in network and ip not in gateways and (ip not in CI_NETWORK)), key=int)
-        hit = next(((str(ip), number) for ip in candidates[:MAX_CANDIDATES_PER_NETWORK] for number in PORTS_PER_CANDIDATE if reachable(str(ip), number)), None)
+        hit = next(((str(ip), number) for ip in sample_candidates(network, clients, gateways) for number in PORTS_PER_CANDIDATE if reachable(str(ip), number)), None)
         if not hit:
             raise Unproven('A home range has no reachable sampled device')
         targets.append({'kind': 'home', 'address': hit[0], 'port': hit[1]})

@@ -108,8 +108,7 @@ class RouterFields(unittest.TestCase):
                 self.assertIsNone(re.search(r'standin|\d+\.\d+\.\d+', line), (case, line))
 
     def test_the_rules_accept_exactly_what_the_run_accepts(self):
-        """A refused router has a refused rule to show for it, and an accepted one has none. The two limits only the
-        whole list can judge, its size and a home range with no listed client, stay with the whole-check line."""
+        """A router the run refuses has a refused or missing rule to show for it, and an accepted one has none."""
         choose = random.Random(SEED)
         seen = set()
         for case in range(CASES):
@@ -120,9 +119,6 @@ class RouterFields(unittest.TestCase):
                 reason = None
             except Exception as error:
                 reason = str(error)
-            if reason in ('A home range has no reachable sampled device', 'The target inventory exceeds the limit',
-                          'The router lists no networks', 'The target inventory is empty or exceeds the limit'):
-                continue
             rules = [line for line in fields.report(made, STORAGE)
                      if line.startswith('rule: ') and not line.startswith('rule: whole router check')]
             accepted = all(line.endswith(': accepted') for line in rules)

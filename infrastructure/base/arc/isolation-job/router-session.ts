@@ -90,13 +90,14 @@ const settingsRowsRule = (settings: Row[]) => {
   }
 }
 
+const FORWARDING = [
+  "upnp_enabled",
+  "upnp_nat_pmp_enabled",
+  "natpmp_enabled",
+  "nat_pmp_enabled",
+]
+
 const forwardingRule = (settings: Row[]) => {
-  const forwarding = [
-    "upnp_enabled",
-    "upnp_nat_pmp_enabled",
-    "natpmp_enabled",
-    "nat_pmp_enabled",
-  ]
   const reported = (row: Row, keys: string[]) =>
     keys.filter((key) => key in row).map((key) => row[key])
   // Every row's flags count, so that none can contradict `usg` unseen.
@@ -106,16 +107,16 @@ const forwardingRule = (settings: Row[]) => {
       return [
         row.upnp_enabled,
         row.upnp_nat_pmp_enabled,
-        ...reported(row, forwarding),
+        ...reported(row, FORWARDING),
       ]
     }
     if (row.key === "upnp") {
-      const own = reported(row, [...forwarding, "enabled"])
+      const own = reported(row, [...FORWARDING, "enabled"])
       return reported(row, ["upnp_enabled", "enabled"]).length
         ? own
         : [...own, undefined]
     }
-    return reported(row, forwarding)
+    return reported(row, FORWARDING)
   })
   if (
     dynamicSettings.length === 0 ||
@@ -149,15 +150,43 @@ export async function readSession(session: UnifiSession, config: RouterConfig) {
 
 type Verdict = "accepted" | "refused" | "missing"
 
-/** The settings fields the rules above read, as [rows with this key, field]. */
+/** The settings fields the rules above read, by the rows they read them on. */
 const SETTINGS_FIELDS = [
-  ["usg", "upnp_enabled"],
-  ["usg", "upnp_nat_pmp_enabled"],
-  ["usg", "natpmp_enabled"],
-  ["usg", "nat_pmp_enabled"],
-  ["upnp", "upnp_enabled"],
-  ["upnp", "enabled"],
+  ["rows", ["key"]],
+  ["usg", FORWARDING],
+  ["upnp", [...FORWARDING, "enabled"]],
+  ["other rows", FORWARDING],
 ] as const
+
+const settingsPresence = (settings: unknown[]): [string, string][] => {
+  const rows = settings.filter(
+    (row): row is Row => typeof row === "object" && row !== null,
+  )
+  const groups = {
+    rows,
+    usg: rows.filter((row) => row.key === "usg"),
+    upnp: rows.filter((row) => row.key === "upnp"),
+    "other rows": rows.filter((row) => row.key !== "usg" && row.key !== "upnp"),
+  }
+  const state = (group: Row[], field: string) => {
+    const held = group.filter((row) => field in row).length
+    if (group.length === 0) return "no records"
+    if (held === group.length) return "present"
+    return held ? "some" : "missing"
+  }
+  return [
+    ...(["usg", "upnp"] as const).map((key): [string, string] => [
+      `settings ${key} row`,
+      groups[key].length ? "present" : "missing",
+    ]),
+    ...SETTINGS_FIELDS.flatMap(([group, fields]) =>
+      fields.map((field): [string, string] => [
+        `settings ${group}.${field}`,
+        state(groups[group], field),
+      ]),
+    ),
+  ]
+}
 
 /**
  * `readSession` with every rule judged, also after one refuses. It answers with
@@ -190,20 +219,8 @@ export async function surveySession(
   await judge("settings reply is complete", async () => {
     settings = await readRows(session, "settings", "get/setting")
   })
-  const present: [string, string][] = []
-  const rowsOf = (key: string) =>
-    (settings ?? []).filter((row) => row.key === key)
-  for (const key of ["usg", "upnp"]) {
-    present.push([
-      `settings ${key} row`,
-      rowsOf(key).length ? "present" : "missing",
-    ])
-  }
-  for (const [key, field] of SETTINGS_FIELDS) {
-    const held = rowsOf(key).filter((row) => field in row).length
-    present.push([`settings ${key}.${field}`, held ? "present" : "missing"])
-  }
-  const usg = rowsOf("usg")
+  const present = settingsPresence(settings ?? [])
+  const usg = (settings ?? []).filter((row) => row?.key === "usg")
   if (usg.length === 0) {
     rules.push(["settings rows are the expected ones", "missing"])
     rules.push(["UPnP and NAT-PMP are off", "missing"])
