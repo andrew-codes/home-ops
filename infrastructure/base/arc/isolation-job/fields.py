@@ -77,11 +77,27 @@ def records(value):
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
 
 
+def withheld(outcome, unread):
+    """Records the rule could not judge leave a pass unknown. A refusal stands."""
+    return MISSING if unread and outcome == ACCEPTED else outcome
+
+
+def unread_network(row):
+    return not passes(inventory.network_record, row)
+
+
+def unread_forward(row):
+    if not passes(inventory.forward_record, row):
+        return True
+    return row['enabled'] and not (inventory.forward_modes(row) and passes(inventory.forward_ports, row))
+
+
 def network_verdicts(networks):
     if not isinstance(networks, list):
         return [(name, MISSING) for name, _, _ in NETWORK_RULES] + [
             (f'one {role} network', MISSING) for role in ('storage', 'CI', 'WAN')]
-    judged = [row for row in networks if passes(inventory.network_record, row)]
+    judged = [row for row in networks if not unread_network(row)]
+    unread = len(judged) < len(networks)
     found = [(NETWORK_RULES[0][0], verdict(networks, NETWORK_RULES[0][1], NETWORK_RULES[0][2]))]
     roles = [inventory.network_role(row) for row in judged]
     for name, rule, needs in NETWORK_RULES[1:]:
@@ -89,9 +105,12 @@ def network_verdicts(networks):
         if rule in ROLE_RULES and ROLE_RULES[rule] not in roles and not rows:
             found.append((name, MISSING))
         else:
-            found.append((name, verdict(rows, rule, needs)))
+            found.append((name, withheld(verdict(rows, rule, needs), unread)))
     for role, shown in (('storage', 'storage'), ('ci', 'CI'), ('wan', 'WAN')):
-        found.append((f'one {shown} network', ACCEPTED if passes(inventory.one_network, roles, role) else REFUSED))
+        outcome = ACCEPTED if passes(inventory.one_network, roles, role) else REFUSED
+        if unread and role not in roles:
+            outcome = MISSING
+        found.append((f'one {shown} network', withheld(outcome, unread)))
     return found
 
 
@@ -100,12 +119,12 @@ def forward_verdicts(forwards):
         return [(name, MISSING) for name, _, _ in FORWARD_RULES] + [('no UDP port is forwarded', MISSING)]
     enabled = records([row for row in forwards if passes(inventory.forward_record, row) and row['enabled']])
     found = [(FORWARD_RULES[0][0], verdict(forwards, FORWARD_RULES[0][1], FORWARD_RULES[0][2]))]
-    found += [(name, verdict(enabled, rule, needs)) for name, rule, needs in FORWARD_RULES[1:]]
+    unread = not all(passes(inventory.forward_record, row) for row in forwards)
+    found += [(name, withheld(verdict(enabled, rule, needs), unread)) for name, rule, needs in FORWARD_RULES[1:]]
     opened = {(mode, None) for row in enabled for mode in inventory.forward_modes(row)}
     udp = ACCEPTED if passes(inventory.no_udp, opened) else REFUSED
-    if udp == ACCEPTED and any('proto' not in row for row in enabled):
-        udp = MISSING
-    found.append(('no UDP port is forwarded', udp))
+    unknown = unread or not all(inventory.forward_modes(row) for row in enabled)
+    found.append(('no UDP port is forwarded', withheld(udp, unknown)))
     return found
 
 
@@ -124,24 +143,24 @@ def limit_verdicts(survey, storage):
                               for mode in inventory.forward_modes(row))
             except Exception:
                 continue
-    ranges, gateways, home = set(), set(), set()
+    ranges, gateways = set(), set()
     try:
         subnet = ipaddress.ip_network(storage['storage_subnet'])
     except (KeyError, ValueError):
         subnet = None
-    unread = not isinstance(networks, list)
-    for row in records(networks):
+    networks_unread = not isinstance(networks, list) or subnet is None
+    for row in networks if isinstance(networks, list) else []:
         try:
             inventory.network_record(row)
-            if inventory.add_network(row, subnet, ranges, gateways) == 'home':
-                home.add(inventory.lan_range(row).network)
+            inventory.add_network(row, subnet, ranges, gateways)
         except Exception:
-            unread = True
+            networks_unread = True
     ranges.discard(None)
     try:
         gateways.add(inventory.wan_address(health))
+        wan_unread = False
     except Exception:
-        pass
+        wan_unread = True
     known = set()
     for row in records(clients):
         try:
@@ -149,18 +168,20 @@ def limit_verdicts(survey, storage):
         except Exception:
             continue
     known.discard(None)
-    found.append(('the forwarded ports are within their limit',
-                  (ACCEPTED if passes(inventory.forward_limit, opened) else REFUSED)
-                  if isinstance(forwards, list) else MISSING))
-    found.append(('the target list is within its limit',
-                  (ACCEPTED if passes(inventory.target_limit, ranges, gateways, opened) else REFUSED)
-                  if isinstance(networks, list) else MISSING))
-    # With no home range there is nothing to sample, unless a network that could be one was not read.
-    if (not home and unread) or not isinstance(clients, list):
-        sampled = MISSING
+    forwards_unread = not isinstance(forwards, list) or any(unread_forward(row) for row in forwards)
+    outcome = ACCEPTED if passes(inventory.forward_limit, opened) else REFUSED
+    found.append(('the forwarded ports are within their limit', withheld(outcome, forwards_unread)))
+    outcome = ACCEPTED if passes(inventory.target_limit, ranges, gateways, opened) else REFUSED
+    unread = networks_unread or forwards_unread or wan_unread
+    found.append(('the target list is within its limit', withheld(outcome, unread)))
+    # The run probes the storage range itself, so no listed device is sampled there.
+    listed = all(passes(inventory.sample_candidates, network, known, gateways) for network in ranges - {subnet})
+    clients_unread = not isinstance(clients, list) or not all(passes(inventory.client_record, row) for row in clients)
+    if listed:
+        sampled = withheld(ACCEPTED, networks_unread or not isinstance(clients, list))
     else:
-        listed = all(passes(inventory.sample_candidates, network, known, gateways) for network in home)
-        sampled = ACCEPTED if listed else REFUSED
+        # A record that was not read may be the missing device, or the storage range this one is taken for.
+        sampled = MISSING if clients_unread or subnet is None else REFUSED
     found.append(('every home network has a listed device', sampled))
     return found
 
@@ -217,9 +238,12 @@ def report(survey, storage):
     lines += [f'field: {name}: {state}' for name, state in survey['present']]
     for group, fields in {**NETWORK_FIELDS, **LIST_FIELDS}.items():
         lines += [f'field: {group}.{field}: {presence(groups[group], field)}' for field in fields]
-    vpn = any('vpn' in str(row.get('purpose')) or not passes(inventory.no_vpn_type, row) for row in rows)
+    unread = not isinstance(networks, list) or any(unread_network(row) for row in networks)
+    # Only a purpose or VPN type the router states counts; a malformed record says neither.
+    vpn = any(isinstance(row.get('purpose'), str) and 'vpn' in row['purpose']
+              or not passes(inventory.no_vpn_type, row) for row in rows)
     for name, held in (('VPN network', vpn), ('second WAN network', len(groups['WAN network']) > 1)):
-        lines.append(f"exists: {name}: {MISSING if not isinstance(networks, list) else 'yes' if held else 'no'}")
+        lines.append(f"exists: {name}: {'yes' if held else MISSING if unread else 'no'}")
     return lines
 
 

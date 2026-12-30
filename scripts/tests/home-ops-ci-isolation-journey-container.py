@@ -231,21 +231,21 @@ rule: forward list reply is complete: accepted
 rule: client list reply is complete: accepted
 rule: health reply is complete: accepted
 rule: a network record has a name and a purpose: missing
-rule: no network reports a VPN type: accepted
-rule: no other network reports WAN settings: accepted
-rule: the WAN record is marked enabled: accepted
-rule: the WAN record is in the first WAN group: accepted
-rule: IPv6 is off on the WAN record: accepted
-rule: the WAN record is a plain IPv4 connection: accepted
-rule: every unrouted network is the storage network: accepted
-rule: IPv6 is off on the storage network: accepted
-rule: every network purpose is supported: accepted
-rule: IPv6 is off on every routed network: accepted
-rule: every routed network has an IPv4 gateway and range: accepted
-rule: the CI gateway is the expected one: accepted
-rule: one storage network: accepted
-rule: one CI network: refused
-rule: one WAN network: accepted
+rule: no network reports a VPN type: missing
+rule: no other network reports WAN settings: missing
+rule: the WAN record is marked enabled: missing
+rule: the WAN record is in the first WAN group: missing
+rule: IPv6 is off on the WAN record: missing
+rule: the WAN record is a plain IPv4 connection: missing
+rule: every unrouted network is the storage network: missing
+rule: IPv6 is off on the storage network: missing
+rule: every network purpose is supported: missing
+rule: IPv6 is off on every routed network: missing
+rule: every routed network has an IPv4 gateway and range: missing
+rule: the CI gateway is the expected one: missing
+rule: one storage network: missing
+rule: one CI network: missing
+rule: one WAN network: missing
 rule: one public WAN address: accepted
 rule: every forward record says whether it is enabled: accepted
 rule: no forward names its own destination: accepted
@@ -255,8 +255,8 @@ rule: no UDP port is forwarded: accepted
 rule: every client record is readable: accepted
 rule: the router lists are within their limits: accepted
 rule: the forwarded ports are within their limit: accepted
-rule: the target list is within its limit: accepted
-rule: every home network has a listed device: accepted
+rule: the target list is within its limit: missing
+rule: every home network has a listed device: missing
 rule: the pinned storage facts agree: accepted
 rule: whole router check, reachability assumed: refused
 field: settings usg row: missing
@@ -310,8 +310,8 @@ field: forward.dst_port: present
 field: client.ip: present
 field: health.subsystem: present
 field: WAN health.wan_ip: present
-exists: VPN network: yes
-exists: second WAN network: no
+exists: VPN network: missing
+exists: second WAN network: missing
 """.split("\n")[1:-1]
 
 
@@ -471,9 +471,13 @@ class Journey(unittest.TestCase):
         for text in (receipt, said):
             self.assertNotIn("standin", text)
             self.assertNotRegex(text, r"(?:\d{1,3}\.){3}\d{1,3}")
-        # Nx heads each line of the job's output with the project's name.
-        shown = [line.removeprefix("resource-k8s: ") for line in said.splitlines()]
-        self.assertEqual([line for line in shown if line.startswith(("rule: ", "field: ", "exists: "))], FIELD_LINES)
+        # Nx names its run before and after, and heads each line of the job's output with the project's name.
+        framing = ("> nx run resource-k8s:ci-router-fields",
+                   " NX   Successfully ran target ci-router-fields for project resource-k8s")
+        summary = re.compile(r"  (Run duration|Cache|Critical path|Recoverable time): .*")
+        shown = [line.removeprefix("resource-k8s: ") for line in said.splitlines()
+                 if line.strip() and line not in framing and not summary.fullmatch(line)]
+        self.assertEqual(shown, FIELD_LINES)
 
     # HOO-1198: "fails on any verdict but passed".
     def test_requested_a_target_that_answers_the_ci_host_fails_the_run(self):

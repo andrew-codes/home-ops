@@ -107,6 +107,30 @@ class RouterFields(unittest.TestCase):
                 self.assertRegex(line, r': (accepted|refused|missing|present|some|no records|yes|no)\Z', (case, made))
                 self.assertIsNone(re.search(r'standin|\d+\.\d+\.\d+', line), (case, line))
 
+    def test_a_pass_that_unread_data_could_change_is_missing(self):
+        """Review of the field read: "only accept when the available inputs establish the result and report missing
+        otherwise", "share the builder's non-storage range selection" and do "not invent a network from malformed
+        data"."""
+        def said(change):
+            made = router()
+            change(made)
+            return fields.report(made, STORAGE)
+
+        limits = ['rule: the forwarded ports are within their limit: missing',
+                  'rule: the target list is within its limit: missing']
+        self.assertLessEqual(set(limits), set(said(lambda made: made.update(forwards=None))))
+        unknown = said(lambda made: made['forwards'].append(
+            {'enabled': True, 'proto': 'gre', 'pfwd_interface': 'wan', 'dst_port': '22'}))
+        self.assertLessEqual(set(limits + ['rule: no UDP port is forwarded: missing']), set(unknown))
+        unread = said(lambda made: made['networks'].append({'name': 'x', 'purpose': ['remote-user-vpn']}))
+        self.assertLessEqual({'rule: no network reports a VPN type: missing',
+                              'rule: every network purpose is supported: missing', 'exists: VPN network: missing',
+                              'exists: second WAN network: missing'}, set(unread))
+        in_storage = said(lambda made: made['networks'].append(
+            {'name': 'NAS', 'purpose': 'corporate', 'enabled': True, 'ipv6_interface_type': 'none',
+             'ip_subnet': STORAGE['storage_subnet']}))
+        self.assertIn('rule: every home network has a listed device: accepted', in_storage)
+
     def test_the_rules_accept_exactly_what_the_run_accepts(self):
         """A router the run refuses has a refused or missing rule to show for it, and an accepted one has none."""
         choose = random.Random(SEED)
