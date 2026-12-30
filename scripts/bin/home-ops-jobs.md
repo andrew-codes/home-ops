@@ -184,9 +184,14 @@ Proxmox lists the node's guests under that name only. The jobs on the Proxmox no
 first, and fail when a node does not say it. The Terraform target and the play take the name from the `hostname` field.
 The play also takes the address from the `host` field, and stops when the cluster has another address for that name.
 
-`pve-node-2:drive` fails when it finds no guest of the node, because nothing then shows which guests share the drive. It
-prints `[address]` in place of an IP address, because the name of a guest's disk can hold its server's. For an NVMe drive
-it also reads the drive's error log:
+`pve-node-2:drive` fails when it finds no guest of the node, because nothing then shows which guests share the drive.
+
+It prints `[address]` in place of all text that can be read as an IP address, because the name of a guest's disk can hold
+its server's. Some names can be read as an IPv6 address too, and nothing in the line tells which it is. The job hides
+those as well, so `/srv/std::cache` becomes `/srv/st[address]he`. The drive, the guest, the disk's slot (`scsi0`) and the
+rest of the path stay. A longer row of numbers, such as `disk-300.1.2.3`, is no address and stays too.
+
+For an NVMe drive it also reads the drive's error log:
 
 - It prints how many entries the log has. For each status it prints how many entries have it, the lowest and the highest
   error number, and how many errors came from admin commands and how many from I/O commands (reads, writes and trims).

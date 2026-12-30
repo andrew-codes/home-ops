@@ -65,26 +65,22 @@ LONGEST_ADDRESS = len('ffff:' * 6 + '255.255.255.255')
 
 
 def is_network_address(text, start, end):
-    """Whether this part of the text is an address, and not only a part of a longer number or of a name."""
-    part, before, after = text[start:end], text[max(start - 2, 0):start], text[end:end + 2]
+    """Whether this part of the text can be read as an address. A part of a longer row of numbers is no IPv4 address:
+    disk-300.1.2.3 and 1.2.3.4.5 only hold the text of one."""
     try:
-        version = ipaddress.ip_address(part).version
+        version = ipaddress.ip_address(text[start:end]).version
     except ValueError:
         return False
-    if version == 4:
-        # disk-300.1.2.3 and 1.2.3.4.5 hold the text of one.
-        return not (re.search(r'[0-9]\.?$', before) or re.match(r'\.?[0-9]', after))
-    # An IPv6 address can be letters only, and then d::cac in std::cache is one too.
-    in_a_word = before[-1:].isalnum() and after[:1].isalnum()
-    return not in_a_word or bool(re.search('[0-9]', part))
+    return version == 6 or not (re.search(r'[0-9]\.?$', text[max(start - 2, 0):start])
+                                or re.match(r'\.?[0-9]', text[end:end + 2]))
 
 
 def say(text):
-    """Prints a line with [address] in place of each network address, because the name of a guest's disk or of a mount can
-    hold its server's. ipaddress decides, so a PCI address (0000:01:00.0), which only looks like one, stays.
+    """Prints a line with [address] in place of each part that can be read as a network address, because the name of a
+    guest's disk or of a mount can hold its server's. ipaddress decides, so a PCI address (0000:01:00.0) stays.
 
-    Where an address touches a word, the letters a to f can belong to either. All that can be the address's are hidden, so
-    in cache:2001:db8::1 the e goes with it."""
+    The letters a to f can belong to a word or to an IPv6 address, and nothing in a path tells which. They are hidden, so
+    cache:2001:db8::1 becomes cach[address] and std::cache becomes st[address]he."""
     shown, done = '', 0
     for run in re.finditer('[0-9A-Fa-f:.]+', text):
         for start in range(*run.span()):

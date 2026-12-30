@@ -561,19 +561,27 @@ class ReadJobs(OnNodes):
         self.assertNotIn("5B2QGXA7", output)
 
     def test_drive_prints_no_network_address_and_keeps_which_disk_it_is(self):
-        def over_the_network(state):
+        def mounted(state):
             state["guests"].append({"type": "lxc", "vmid": 30500, "name": "ci-cache", "node": TARGET, "status": "running"})
             state["configs"]["30500"] = ["rootfs: local-lvm:vm-30500-disk-0,size=8G",
-                                         "mp0: local-lvm:vm-30500-disk-1,mp=/srv/2001:db8::42/cache,size=64G"]
+                                         "mp0: local-lvm:vm-30500-disk-1,mp=/srv/2001:db8::42/cache,size=64G",
+                                         "mp1: local-lvm:vm-30500-disk-2,mp=/srv/shareabcd::fcache/ci,size=64G"]
+
+        status, output = self.job("drive", mounted)
+        self.assertEqual(status, 0, output)
+        nvme = output[output.index("pve-node-2 /dev/nvme0n1"):]
+        self.assertIn("serial: S5P2NG0R000001", nvme)
+        for disk in ("mp0: local-lvm:vm-30500-disk-1,mp=/srv/[address]/cache,size=64G",
+                     "mp1: local-lvm:vm-30500-disk-2,mp=/srv/share[address]he/ci,size=64G"):
+            self.assertIn("lxc 30500 (ci-cache, running): " + disk + "\n", nvme)
+
+        def over_the_network(state):
             state["configs"]["30400"].append(
                 "scsi1: /dev/disk/by-path/ip-192.0.2.42:3260-iscsi-iqn.2005-10.org.freenas.ctl:ci-lun-0,size=32G")
             state["configs"]["30200"].append("scsi1: /dev/disk/by-path/pci-0000:01:00.0-nvme-2,size=32G")
 
         status, output = self.job("drive", over_the_network)
         self.assertEqual(status, 1, output)
-        nvme = output[output.index("pve-node-2 /dev/nvme0n1"):]
-        self.assertIn("lxc 30500 (ci-cache, running): mp0: local-lvm:vm-30500-disk-1,mp=/srv/[address]/cache,size=64G", nvme)
-        self.assertIn("serial: S5P2NG0R000001", nvme)
         self.assertIn("FAIL  the drive of qemu 30400 (windows-ci, running): scsi1: /dev/disk/by-path/ip-[address]:3260-iscsi-"
                       "iqn.2005-10.org.freenas.ctl:ci-lun-0,size=32G could not be told", output)
         self.assertIn("scsi1: /dev/disk/by-path/pci-0000:01:00.0-nvme-2,size=32G could not be told", output)
@@ -851,7 +859,8 @@ class MoveHop(OnNodes):
 
 
 class NoAddress(unittest.TestCase):
-    """Rule: no line the drive job prints holds a network address, and what is no address stays as it was."""
+    """Rule: the drive job hides each part of a line that can be read as a network address, also where it can be a name, and
+    the rest of the line stays as it was. A part of a longer row of numbers is no address."""
 
     SEED = 1501
     CASES = 3000
@@ -861,7 +870,7 @@ class NoAddress(unittest.TestCase):
               "scsi2: local:30400/%s.raw,size=8G")
     # What stands next to the address here can be a part of an IPv6 address too: the e of share, the cac of cache, a colon.
     TOUCHING = ("mp2: cache:%s/ci,mp=/ci", "mp3: /mnt/pve/%s:/export,mp=/ci", "scsi3: /srv/share%s/cache,size=8G",
-                "scsi4: local:30400/%scache.raw,size=8G")
+                "scsi4: local:30400/%scache.raw,size=8G", "mp4: local-lvm:vm-30500-disk-2,mp=/srv/share%scache,size=8G")
 
     def shown(self, line):
         with redirect_stdout(io.StringIO()) as out:
@@ -898,7 +907,12 @@ class NoAddress(unittest.TestCase):
                             ("/srv/share2001:db8::1/cache", "/srv/share[address]/cache"),
                             ("/srv/share192.0.2.42/cache", "/srv/share[address]/cache"),
                             ("/srv/192.0.2.42cache", "/srv/[address]cache"), ("/srv/abcd::123cache", "/srv/[address]ache"),
-                            ("/srv/share2001:db8::42cache", "/srv/share[address]che")):
+                            ("/srv/share2001:db8::42cache", "/srv/share[address]che"),
+                            # Letters only, so each can be a name too.
+                            ("mp0: local-lvm:vm-30500-disk-1,mp=/srv/shareabcd::fcache,size=64G",
+                             "mp0: local-lvm:vm-30500-disk-1,mp=/srv/share[address]he,size=64G"),
+                            ("mp0: local-lvm:vm-30500-disk-1,mp=/srv/std::cache,size=64G",
+                             "mp0: local-lvm:vm-30500-disk-1,mp=/srv/st[address]he,size=64G")):
             with self.subTest(line):
                 self.assertEqual(self.shown(line), shown)
 
@@ -920,8 +934,7 @@ class NoAddress(unittest.TestCase):
         too_high[random_.randrange(4)] = random_.randrange(256, 1000)
         return random_.choice((
             dotted(too_high), dotted([*numbers, random_.randrange(256)]), dotted(numbers[:3]),
-            "%04x:%02x:%02x.%d" % (*numbers[:3], numbers[3] % 8), ":".join("%02X" % one for one in numbers * 2)[:17],
-            "ci::cache", "std::cache"))
+            "%04x:%02x:%02x.%d" % (*numbers[:3], numbers[3] % 8), ":".join("%02X" % one for one in numbers * 2)[:17]))
 
     def test_a_name_that_only_holds_the_text_of_one_stays(self):
         random_ = random.Random(self.SEED)
