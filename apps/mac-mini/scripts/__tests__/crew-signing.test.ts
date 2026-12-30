@@ -2,6 +2,7 @@ import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import { once } from "node:events"
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -245,6 +246,36 @@ it("signs in both Infinitary folders while personal repositories keep their sign
         ]).trim(),
       ).toBe(signer)
     }
+    // A linked checkout inside Infinitary keeps its .git directory with its personal main repository, so a later
+    // include for that directory would sign it with the personal key.
+    const linked = path.join(home, ".config/infinitary/work/inside-checkout")
+    const personalInclude = path.join(home, "personal-repository-signer")
+    writeFileSync(
+      personalInclude,
+      `[user]\n\tsigningKey = ${JSON.stringify(personalKey)}\n`,
+    )
+    appendFileSync(
+      path.join(home, ".gitconfig.local"),
+      '[includeIf "gitdir:~/personal/"]\n\tpath = personal-repository-signer\n',
+    )
+    expect(run("python3", [script, home], privateKey).trim()).toBe("SETTINGS")
+    const signerIn = (repository: string) =>
+      run("git", [
+        "-C",
+        repository,
+        "config",
+        "--get",
+        "user.signingkey",
+      ]).trim()
+    expect(signerIn(linked)).toBe(
+      path.join(realpathSync(home), ".ssh/infinitary_crew_signing_ed25519"),
+    )
+    expect(signerIn(personalMain)).toBe(personalKey)
+    expect(run("python3", [script, home], privateKey).trim()).toBe("UNCHANGED")
+    writeFileSync(
+      personalInclude,
+      `[user]\n\tsigningKey = ${JSON.stringify(nextPersonalKey)}\n`,
+    )
     // Seeded path variants check that sibling names do not inherit the crew signer.
     let seed = 0x5eed
     for (let i = 0; i < 24; i++) {

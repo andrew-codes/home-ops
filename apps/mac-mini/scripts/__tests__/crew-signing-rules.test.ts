@@ -167,6 +167,9 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
         // Sections that hold signing settings elsewhere, with settings that are not signing ones.
         () => appendFileSync(local, "[user]\n\temail = later@example.test\n"),
         () => appendFileSync(local, "[commit]\n\tverbose = true\n"),
+        // Signing settings that already hold.
+        () => appendFileSync(local, "[commit]\n\tgpgSign = yes\n"),
+        () => appendFileSync(local, "[gpg]\n\tformat = ssh\n"),
         // Settings of the other signature format, which the crew signer does not use.
         () => appendFileSync(local, '[gpg "openpgp"]\n\tprogram = gpg2\n'),
         // An include that brings no signing setting, and one with a signer for personal checkouts only.
@@ -216,6 +219,10 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
           "[COMMIT]\n\tgpgSign = false\n",
           "[include]\n\tpath = unsigned\n",
           "[include]\n\tpath = ~/unsigned\n",
+          // Conditions that a checkout inside Infinitary can meet.
+          '[includeIf "gitdir:~/personal/"]\n\tpath = unsigned\n',
+          '[includeIf "onbranch:main"]\n\tpath = unsigned\n',
+          '[includeIf "worktree:~/.config/infinitary/worktrees/"]\n\tpath = unsigned\n',
         ]),
       )
       expect({ index, said: deploy() }).toEqual({ index, said: "SETTINGS" })

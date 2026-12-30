@@ -56,26 +56,53 @@ def git_scopes_by_checkout():
         return read.stdout.strip() == b"read"
 
 
-def overrides_signing(lines, home, folders):
-    """Whether these lines of ~/.gitconfig.local change the signer of a crew checkout, as Git itself reads them
-    there, with the files they include."""
-    with tempfile.NamedTemporaryFile("w", prefix=".crew-signing-below-", dir=home) as below:
-        # Beside ~/.gitconfig.local, so that a relative include names the file it names there.
-        below.write(lines)
-        below.flush()
-        # A folder that is not there holds no checkout.
-        for folder in filter(pathlib.Path.is_dir, folders):
-            with tempfile.TemporaryDirectory(prefix=".crew-signing-probe-", dir=folder) as checkout:
-                subprocess.run(["git", "-c", "init.templateDir=", "init", "-q", checkout],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-                read = subprocess.run(["git", "-C", checkout, "config", "--file", below.name, "--includes",
-                                       "--name-only", "--list"],
-                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
-                if read.returncode or re.search(
-                        rb"(?m)^(user\.signingkey|commit\.gpgsign|gpg\.format|gpg\.ssh\.(program|allowedsignersfile))$",
-                        read.stdout):
-                    return True
-    return False
+def may_reach_crew(condition, base, home, folders):
+    """Whether an includeIf condition can hold in a checkout under one of these folders. Only "worktree:" is about
+    the checkout's folder: a linked checkout there can have its .git directory and its branch's rules anywhere."""
+    kind, _, pattern = condition.partition(":")
+    if kind not in ("worktree", "worktree/i"):
+        return True
+    if pattern.startswith("~/"):
+        pattern = str(home) + pattern[1:]
+    elif pattern.startswith("./"):
+        pattern = str(base) + pattern[1:]
+    fixed = re.split(r"[*?[]", pattern)[0]
+    # Git matches a pattern that is no full path at any depth.
+    if not fixed.startswith("/"):
+        return True
+    if kind == "worktree/i":
+        fixed, folders = fixed.lower(), [folder.lower() for folder in folders]
+    return any(folder.startswith(fixed) or fixed.startswith(folder) for folder in folders)
+
+
+def overrides_signing(text, base, home, folders, signer, depth=0):
+    """Whether config text, with the files it includes that a crew checkout could read, leaves a setting of `signer`
+    with another value. A conditional include may not apply, so any other value in one counts."""
+    # From standard input Git follows includes by itself, and fails on a relative one.
+    listed = subprocess.run(["git", "config", "--file", "-", "--no-includes", "--null", "--list"], input=text,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    # Git itself refuses includes deeper than ten.
+    if listed.returncode or depth > 10:
+        return True
+    effective = {}
+    for entry in filter(None, listed.stdout.decode(errors="surrogateescape").split("\0")):
+        name, separator, value = entry.partition("\n")
+        if value.startswith("~/"):
+            value = str(home) + value[1:]
+        include = re.fullmatch(r"include(?:if\.(.*))?\.path", name, re.DOTALL)
+        if name == "commit.gpgsign":
+            # A name without a value, and each of these words, is true to Git.
+            effective[name] = "true" if not separator or value.lower() in ("true", "yes", "on", "1") else value
+        elif name in signer:
+            effective[name] = value
+        elif include and (include[1] is None or may_reach_crew(include[1], base, home, folders)):
+            path = base / value
+            if not path.is_file():
+                continue
+            # An included file is judged by itself, so a value another line takes back still counts.
+            if overrides_signing(path.read_bytes(), path.parent, home, folders, signer, depth + 1):
+                return True
+    return any(signer[name] != value for name, value in effective.items())
 
 
 def install(home, private):
@@ -126,7 +153,10 @@ def install(home, private):
         # no file after unrelated settings and includes are added. Lines right after the block still belong
         # to its last section, so they are read under that header.
         _, found, below = original.partition(block)
-        in_place = found and not overrides_signing(header + below, home, folders)
+        signer = {"commit.gpgsign": "true", "gpg.format": "ssh", "user.signingkey": str(key),
+                  "gpg.ssh.program": "/usr/bin/ssh-keygen", "gpg.ssh.allowedsignersfile": str(signers)}
+        in_place = found and not overrides_signing(
+            (header + below).encode(), home, home, [str(folder.resolve()) + "/" for folder in folders], signer)
         updated = original if in_place else text + block
         local_mode = local.stat().st_mode & 0o777 if local.exists() else 0o600
         local_changed = not local.exists() or local.read_text() != updated
