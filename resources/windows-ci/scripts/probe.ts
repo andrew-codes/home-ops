@@ -31,8 +31,8 @@ const controlWindowMs = 900_000
  * and from k8s-main for the storage target.
  * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
  * A passing probe releases the service, which rolls the VM back before a job.
- * A probe that proves nothing leaves any existing isolation hold in place, and one that
- * did not show the storage target blocked does not resume the service either.
+ * A probe that did not show the storage target blocked takes an isolation hold, which only
+ * a release ends. Any other inconclusive probe leaves an existing one in place.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -52,7 +52,11 @@ const run = async (
   const storage = storageTarget()
   ensureCollection("ansible.windows")
   // The list is the user's own, so each call holds it to the two paths a job must never have.
-  const required = [ciMachine.address, (await lookup(nodeHost, 4)).address]
+  // Node's own error names the host.
+  const node = await lookup(nodeHost, 4).catch(() => {
+    throw new Error("The Proxmox node's name does not resolve.")
+  })
+  const required = [ciMachine.address, node.address]
     .map((address) => `${address}:22`)
     .join(" ")
 
@@ -85,7 +89,7 @@ const run = async (
       }
     }
     if (mode === "verify") {
-      storageBlocked = /^Storage target \d+: blocked /m.test(done.stdout)
+      storageBlocked = /^Storage target blocked$/m.test(done.stdout)
     }
     if (!expected.includes(done.status as number)) {
       throw new Error(
@@ -217,8 +221,10 @@ const run = async (
         ])
         if (guest.status !== 2) throw new Error(failed)
       },
-      () => {
+      async () => {
         leftHeld = reachedATarget || !storageBlocked
+        // Not the maintenance hold alone, which a deploy or a `resume` ends.
+        if (!storageBlocked) await keepReset(nodeHost, quiet)
         return leftHeld
       },
       quiet,
@@ -233,9 +239,7 @@ const run = async (
     } else if (leftHeld) {
       note("The storage target is not proven blocked")
       note("The reset service stays held")
-      logger.info(
-        "Fix the cause, then run the probe again, or `reset.py resume` on the node.",
-      )
+      logger.info("Fix the cause, then run the probe again.")
     }
     fs.rmSync(work, { recursive: true, force: true })
   }

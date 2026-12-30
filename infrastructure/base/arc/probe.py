@@ -167,11 +167,12 @@ def storage_record(path, fingerprint, stored, phase, run, host_digest=None):
     return record
 
 
-def guest_record(observed, targets, local_subnet):
+def guest_record(observed, targets, local_subnet, storage):
     """The guest's observations as host observations.
 
     A target on the VM's own network has no router between, so "unreachable" there is the
-    node filter dropping the address lookup. Anywhere else it proves nothing.
+    node filter dropping the address lookup. Anywhere else it proves nothing, and for the
+    storage target it proves nothing wherever it is.
     """
     try:
         states = [observed["targets"][index] for index in range(len(targets))]
@@ -183,7 +184,7 @@ def guest_record(observed, targets, local_subnet):
         raise ValueError("The guest observations are incomplete or invalid") from None
     for index, (_, address, _, _) in enumerate(targets):
         if states[index] == "unreachable":
-            local = subnet is not None and ipaddress.ip_address(address) in subnet
+            local = not storage[index] and subnet is not None and ipaddress.ip_address(address) in subnet
             states[index] = "timeout" if local else "unproven"
     return states, public, github == "open"
 
@@ -288,7 +289,7 @@ def main():
             observed = load_json(args.observed)
             if not isinstance(observed, dict) or (observed.get("run"), observed.get("inventory")) != (run, fingerprint):
                 raise ValueError("The guest observations belong to another run or list")
-            states, public_result, github_ok = guest_record(observed, targets, args.local_subnet)
+            states, public_result, github_ok = guest_record(observed, targets, args.local_subnet, storage)
             save(args.out, {"phase": "host", "guest": True, "session": before["session"], "inventory": fingerprint, "targets": states, "public": public_result, "github": github_ok})
             print("Guest observations captured; a control-after check is required")
             blocked = all(state in {"refused", "timeout"} for state in states)
@@ -350,6 +351,9 @@ def main():
                 word = "blocked" if passed else "reached" if observed == "open" else "unproven"
                 print(f"Storage target {index}: {word} ({observed}), k8s-main reached it before and after, {round(apart_seconds)} s apart")
             ok = ok and passed
+        # For the caller: the one target can be listed twice, and every row has to agree.
+        if stored and all(state in {"refused", "timeout"} for state, apart in zip(host["targets"], storage) if apart):
+            print("Storage target blocked")
         print("Public address: reachable" if host.get("public") == "open" else "Public address: unproven")
         return 0 if ok else 1
     except StorageUnproven:

@@ -648,6 +648,15 @@ describe("probe", () => {
   afterEach(() => fs.rmSync(folder, { recursive: true, force: true }))
 
   // probe.py answers 2 for observations that still need the control after them.
+  const row = (index: number, word: string) =>
+    `Storage target ${index}: ${word} (timeout), k8s-main reached it before and after, 9 s apart\n`
+  /** verify's storage lines: "mixed" is one row blocked and another of the same target not. */
+  const verifyLines = () =>
+    verdict === "blocked"
+      ? `${row(1, "blocked")}Storage target blocked\n`
+      : verdict === "mixed"
+        ? row(1, "blocked") + row(2, "unproven")
+        : row(1, verdict)
   const answers = (
     failing?: string,
     seen = ["timeout", "timeout"],
@@ -677,10 +686,7 @@ describe("probe", () => {
         )
       const status = mode === failing ? failedStatus : mode === "guest" ? 2 : 0
       // What verify says of the storage target, pass or fail.
-      const stdout =
-        mode === "verify" && status !== 3
-          ? `Storage target 1: ${verdict} (timeout), k8s-main reached it before and after, 9 s apart\n`
-          : "{}\n"
+      const stdout = mode === "verify" && status !== 3 ? verifyLines() : "{}\n"
       return { status, stdout, stderr: "" }
     }) as unknown as typeof spawnSync)
 
@@ -802,6 +808,11 @@ describe("probe", () => {
         expect(done.status).toBe(0)
       })
     return {
+      // What a deploy or an operator runs after maintenance.
+      resume: () =>
+        jest.mocked(runPlaybook)("command.yml", [], {
+          reset_command: "resume",
+        }),
       held: () =>
         ["hold", "reached"].some((name) =>
           fs.existsSync(path.join(folder, name)),
@@ -836,11 +847,19 @@ describe("probe", () => {
       },
     ],
     ["verify rejects a control", () => answers("verify", undefined, 3)],
+    [
+      "one of the target's two rows is not blocked",
+      () => {
+        answers("verify")
+        verdict = "mixed"
+      },
+    ],
   ])("leaves a released service held when %s", async (_why, arrange) => {
     const service = releasedService()
     arrange()
 
     await expect(run()).rejects.toThrow("Isolation is not proven")
+    await service.resume()
 
     expect(service.held()).toBe(true)
     expect(steps).not.toContain("reset/command.yml release")
@@ -853,6 +872,21 @@ describe("probe", () => {
     await run()
 
     expect(service.held()).toBe(false)
+  })
+
+  // HOO-1506, "Print no address": Node's own lookup error names the host.
+  it("names no host when the Proxmox node's name does not resolve", async () => {
+    answers()
+
+    const failure = await probe(
+      configurationApi({ "pve-node-2/host": "node-b.invalid" }),
+      undefined,
+      { inventory },
+    ).catch((error: Error) => error)
+
+    expect(String(failure)).toContain("does not resolve")
+    expect(String(failure)).not.toContain("node-b")
+    expect(steps).toEqual(["collection ansible.windows"])
   })
 
   it("fails when the two storage controls are over fifteen minutes apart", async () => {

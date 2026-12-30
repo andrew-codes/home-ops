@@ -54,14 +54,14 @@ const releaseReset = (
 const whileResetIsHeld = async <T>(
   nodeHost: string,
   work: () => Promise<T>,
-  keepHeld: () => boolean = () => false,
+  keepHeld: () => boolean | Promise<boolean> = () => false,
   options?: PlaybookOptions,
 ): Promise<T> => {
   await holdReset(nodeHost, options)
   try {
     return await work()
   } finally {
-    if (!keepHeld()) await tellReset(nodeHost, "resume", options)
+    if (!(await keepHeld())) await tellReset(nodeHost, "resume", options)
   }
 }
 

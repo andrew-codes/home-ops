@@ -252,6 +252,27 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(self.probe("control-after", "--before", before, "--host-result", guest, "--out", alone).returncode, 3)
             self.assertFalse(alone.exists())
 
+        # HOO-1506, "conclusive proof for the exact target": listed twice, every row has to be blocked.
+        listed_once = self.inventory.read_text()
+        twice = json.loads(listed_once)
+        twice["targets"].append(twice["targets"][0])
+        self.inventory.write_text(json.dumps(twice))
+        with unittest.mock.patch.dict(os.environ, PROBE_STORAGE=storage, PROBE_RUN="this-run"):
+            for second, shown in (("timeout", True), ("unproven", False)):
+                for path in (before, guest, after):
+                    path.unlink(missing_ok=True)
+                self.probe("control-before", "--storage-only", "--out", apart_before, uid=1002)
+                self.probe("control-before", "--storage-control", apart_before, "--out", before)
+                observed.write_text(json.dumps(dict(saw, inventory=json.loads(before.read_text())["inventory"],
+                                                    targets=["timeout"] * 3 + [second])))
+                self.probe("guest", "--before", before, "--observed", observed, "--local-subnet", "192.0.2.0/24", "--out", guest)
+                self.probe("control-after", "--storage-only", "--before", before, "--host-result", guest, "--out", apart_after, uid=1002)
+                self.probe("control-after", "--storage-control", apart_after, "--before", before, "--host-result", guest, "--out", after)
+                checked = self.probe("verify", "--before", before, "--host-result", guest, "--after", after, *replies)
+                self.assertEqual(checked.returncode, 0 if shown else 1, checked.stdout + checked.stderr)
+                self.assertEqual("Storage target blocked" in checked.stdout.splitlines(), shown, checked.stdout)
+        self.inventory.write_text(listed_once)
+
         # HOO-1506, "Keep testing the exact storage target": a list with another address in its
         # place gets no pass, also from a computer that reaches every target the list does hold.
         with unittest.mock.patch.dict(os.environ, PROBE_STORAGE=f"127.0.0.2:{self.ports[0]}", PROBE_RUN="this-run"):
@@ -309,7 +330,7 @@ class ProbeTest(unittest.TestCase):
                 return status, ""
             listed = json.loads(before.read_text())["inventory"]
             observed.write_text(json.dumps({"run": "this-run", "inventory": listed, "targets": [seen, "timeout", "timeout"], "public": "open", "github": "open"}))
-            self.run_probe("guest", "--before", before, "--observed", observed, "--local-subnet", "192.0.2.0/24", "--out", guest)
+            self.run_probe("guest", "--before", before, "--observed", observed, "--local-subnet", "127.0.0.0/8", "--out", guest)
             self.assertEqual(self.run_probe("control-after", "--storage-only", "--before", before, "--host-result", guest, "--out", apart_after)[0], 0)
             record = json.loads(apart_after.read_text())
             record["targets"][0] = last
@@ -327,6 +348,9 @@ class ProbeTest(unittest.TestCase):
                     self.assertEqual(status, 3, (first, seen, last))
                 else:
                     self.assertEqual(status == 0, seen in ("refused", "timeout"), (first, seen, last))
+                if output:
+                    # The line the caller releases the service by.
+                    self.assertEqual("Storage target blocked" in output.splitlines(), status == 0, (first, seen, last))
                 if seen in ("unreachable", "unproven") and output:
                     self.assertIn("Target 1: unproven", output)
             # Another list, phase, run or observation, or a time that is none, is no control.
