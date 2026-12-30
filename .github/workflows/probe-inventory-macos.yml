@@ -1,0 +1,31 @@
+# scripts/bin/build-probe-inventory on macOS's own Python, which runs it in Terminal. The Linux runs cannot show
+# that. Stand-ins only: nothing of the home is reached.
+name: Probe inventory on macOS
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/probe-inventory-macos.yml
+      - scripts/bin/build-probe-inventory
+      - scripts/bin/save-probe-inventory
+      - scripts/bin/set-up-firstmate-keys
+      - scripts/tests/auto-build-probe-inventory.test.py
+      - scripts/tests/save-probe-inventory.test.py
+      - infrastructure/base/arc/probe.py
+      - infrastructure/base/arc/isolation-job/*.py
+
+permissions:
+  contents: read
+
+jobs:
+  probe_inventory:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the command's tests with macOS's Python
+        run: |
+          /usr/bin/python3 --version
+          /usr/bin/python3 scripts/tests/auto-build-probe-inventory.test.py
+          /usr/bin/python3 scripts/tests/save-probe-inventory.test.py

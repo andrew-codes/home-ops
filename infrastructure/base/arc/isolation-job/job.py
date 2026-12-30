@@ -150,6 +150,25 @@ def ssh(agent, address, payload, agentsock, identity, known_hosts):
     except (ValueError, KeyError, TypeError):
         raise Stop('An SSH observation is unproven') from None
 
+def discover(raw):
+    """inventory.build on what the router gave and the pinned storage facts, which join raw, within 90 seconds."""
+    step('reading the storage settings')
+    try:
+        raw.update(storage.read(ROOT))
+    except (OSError, ValueError):
+        raise Stop('The pinned storage network facts could not be read') from None
+
+    def discovery_timeout(_signal, _frame):
+        raise Stop('Target discovery timed out')
+    step('building the target list')
+    previous = signal.signal(signal.SIGALRM, discovery_timeout)
+    signal.alarm(90)
+    try:
+        return inventory.build(raw, reachable)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
 def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host_identity, host_hosts):
     if os.environ.get('OP_SERVICE_ACCOUNT_TOKEN'):
         raise Stop('The vault token must not reach the job')
@@ -170,23 +189,11 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
     # The addresses the CI network admits, as unifi:ci-verify takes them: the MacBook Pro's, then firstmate's.
     step('reading the router')
     raw = read_router(cfg, os.environ.get('CI_MACBOOK_IPS', ''), pin(pinfile))
-    step('reading the storage settings')
-    raw.update(storage.read(ROOT))
-
-    def discovery_timeout(_signal, _frame):
-        raise Stop('Target discovery timed out')
-    step('building the target list')
-    previous = signal.signal(signal.SIGALRM, discovery_timeout)
-    signal.alarm(90)
     try:
-        try:
-            inv, udp = inventory.build(raw, reachable)
-        except inventory.UdpUnproven as error:
-            print('UDP forwards:', error.count, 'unproven.', flush=True)
-            raise Stop('UDP forwards require independent evidence') from None
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous)
+        inv, udp = discover(raw)
+    except inventory.UdpUnproven as error:
+        print('UDP forwards:', error.count, 'unproven.', flush=True)
+        raise Stop('UDP forwards require independent evidence') from None
     if udp:
         raise Stop('UDP forwards require independent evidence')
     payload = json.dumps(inv, sort_keys=True, separators=(',', ':')).encode()

@@ -8,8 +8,8 @@ behind", "Leave out any OP_SERVICE_ACCOUNT_TOKEN or OP_CONNECT value the termina
 account that holds the home-ops vault" and "Exit with an error unless the list was saved and read back equal."
 
 The router's part of the list comes from one call, router_targets, which these runs stand in for with the list
-probe.py reads: the router's own rows are the isolation job's to read and test. probe.py and both save paths are
-the real ones.
+probe.py reads: the router's own rows are the isolation job's to read and test. probe.py and
+save-probe-inventory's check and save are the real ones.
 """
 
 import ipaddress
@@ -59,23 +59,24 @@ def home(address, port):
 
 
 # What router_targets gives: the list as probe.py reads it (infrastructure/base/arc/README.md), with the storage
-# network and its target, which ci:network-isolation's controls reach and this computer cannot.
-# The first mate's ruling on HOO-1497: "keep the NAS storage target and the storage range in the list, never strip
-# them, and save nothing when either is missing", and HOO-1503's finding: "the exact NAS iSCSI target".
+# network and its target, which this computer cannot reach.
+# The storage network has no gateway, so this computer cannot reach its target. The list still needs the range and
+# the NAS's exact iSCSI target: without them the probe would say nothing about that path.
 STORAGE_TARGET = home(STORAGE["storage_nas_address"], 3260)
 ROUTED = {
     "home_ranges": ["192.0.2.0/24", "198.51.100.0/24", STORAGE["storage_subnet"]],
     "router_addresses": ["192.0.2.1", "198.51.100.1", CI_GATEWAY, WAN],
     "forwards": [{"address": WAN, "protocol": "tcp", "port": 8443}],
     "targets": [home(SAMPLES[0], 22), home(SAMPLES[1], 80), STORAGE_TARGET,
+                {"kind": "router", "address": "192.0.2.1", "port": 22},
                 *[{"kind": "router", "address": address, "port": 443}
-                  for address in ("192.0.2.1", "198.51.100.1", CI_GATEWAY, WAN)],
+                  for address in ("198.51.100.1", CI_GATEWAY, WAN)],
                 {"kind": "forward", "address": WAN, "port": 8443}],
     "public": dict(zip(("address", "port"), router_inventory.PUBLIC_CONTROL)),
 }
 # What this computer can connect to.
 OPEN = [[WAN, FORWARD], [PVE_NEXT, 22], [PVE_NODE_2, 22], [WINDOWS_DEV, 22], [NAS, 443],
-        [TAILNET, 443], [CI_ADDRESS, 22]]
+        [TAILNET, 443], [CI_ADDRESS, 22], ["192.0.2.1", 443], ["198.51.100.1", 443], [CI_GATEWAY, 443], [WAN, 443]]
 ADDRESSES = [MACBOOK, FIRSTMATE, PVE_NEXT, PVE_NODE_2, WINDOWS_DEV, NAS, TAILNET, WAN, CI_ADDRESS, CI_GATEWAY,
              *SAMPLES, "192.0.2.1", "198.51.100.1", STORAGE_TARGET["address"], PASSWORD]
 
@@ -95,6 +96,11 @@ if words[:2] == ["account", "list"]:
 if account != setup["holder"]:
     sys.exit('"home-ops" isn\'t a vault in this account')
 items = json.load(open(root + "/items.json"))
+if words[:2] == ["item", "get"] and words[2] == setup.get("denied"):
+    sys.exit("denied: " + json.dumps(items))
+if words[:2] == ["item", "get"] and os.path.exists(root + "/garbled"):
+    print("{")
+    sys.exit()
 if words[:2] == ["item", "list"]:
     print(json.dumps([{"id": title, "title": title} for title in items]))
 elif words[:2] == ["item", "get"]:
@@ -106,6 +112,8 @@ elif words[:2] in (["item", "create"], ["item", "edit"]):
         fields["probe-inventory"] = fields["probe-inventory"][:-1]
     if setup["writes"] == "failed":
         sys.exit("the server is unavailable")
+    if setup["writes"] == "garbled":
+        open(root + "/garbled", "w").close()
     if setup["writes"] != "dropped":
         items["windows-ci"] = fields
         json.dump(items, open(root + "/items.json", "w"))
@@ -118,6 +126,9 @@ with open(root + "/yarn-calls", "a") as log:
     log.write(sys.argv[1] + "\\n")
 if sys.argv[1] == "tsx":
     open(root + "/router-request.json", "w").write(sys.stdin.read())
+    if os.path.exists(root + "/reading.json"):
+        print(open(root + "/reading.json").read())
+        sys.exit()
     sys.exit(1)
 if os.path.exists(root + "/install-fails"):
     sys.exit("the registry is unavailable")
@@ -165,7 +176,8 @@ class BuildTest(unittest.TestCase):
     def setUp(self):
         leftovers.begin()
 
-    def build(self, *arguments, items=None, router=routed(), closed=(), install_fails=False, **op):
+    def build(self, *arguments, items=None, router=routed(), closed=(), install_fails=False,
+              reading=None, **op):
         """One run in a folder of its own. closed takes (address, port) pairs out of the network."""
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -176,6 +188,8 @@ class BuildTest(unittest.TestCase):
         (root / "scratch").mkdir()
         if install_fails:
             (root / "install-fails").touch()
+        if reading:
+            (root / "reading.json").write_text(json.dumps(reading))
         (root / "items.json").write_text(json.dumps(ITEMS if items is None else items))
         (root / "router.json").write_text(json.dumps(router))
         (root / "network.json").write_text(json.dumps([pair for pair in OPEN if tuple(pair) not in closed]))
@@ -214,6 +228,12 @@ class BuildTest(unittest.TestCase):
         self.assertIn("Nothing was saved", done.stdout)
         self.assertIn(named, done.stdout)
 
+    # HOO-1497: "The command runs in Terminal": it starts by its own first line.
+    def test_the_command_starts_as_the_terminal_runs_it(self):
+        done = subprocess.run([str(SCRIPT), "--unknown"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("build-probe-inventory [--no-forwards]", done.stderr)
+
     def test_one_command_saves_a_target_for_every_category_of_the_plan(self):
         root, done = self.build()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -222,7 +242,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(targets, {
             ("home", SAMPLES[0], 22), ("home", SAMPLES[1], 80), ("home", WINDOWS_DEV, 22), ("home", PVE_NEXT, 22),
             ("home", PVE_NODE_2, 22), ("home", NAS, 443), ("home", TAILNET, 443), ("home", CI_ADDRESS, 22),
-            ("router", "192.0.2.1", 443), ("router", "198.51.100.1", 443), ("router", CI_GATEWAY, 443),
+            ("router", "192.0.2.1", 22), ("router", "192.0.2.1", 443), ("router", "198.51.100.1", 443), ("router", CI_GATEWAY, 443),
             ("router", WAN, 443), ("forward", WAN, FORWARD),
             ("home", STORAGE_TARGET["address"], STORAGE_TARGET["port"])})
         ci = str(ipaddress.ip_network(CI_ADDRESS + "/24", strict=False))
@@ -240,11 +260,11 @@ class BuildTest(unittest.TestCase):
             with self.subTest(named=named, targets=len(router["list"]["targets"])):
                 self.assert_refused(self.build(router=router), named + ": the list has no")
 
-    # HOO-1497, the first mate's note: the command names the step that failed, without any address.
+    # A failed run names its step, so the operator knows what to fix, and never an address.
     def test_the_step_that_failed_is_named(self):
         unproven = "A home range has no reachable sampled device"
         for step, reason, run in (
-                ("yarn install", "the registry is unavailable", {"router": None, "install_fails": True}),
+                ("yarn install", "yarn install failed", {"router": None, "install_fails": True}),
                 ("router reading", "A required step failed", {"router": None}),
                 ("router values in 1Password", "unifi/username", {"router": None, "items": dict(
                     ITEMS, unifi=dict(ITEMS["unifi"], username=""))}),
@@ -271,10 +291,8 @@ class BuildTest(unittest.TestCase):
             empty = dict(ITEMS, **{item: dict(ITEMS[item], **{field: ""})})
             for how, run in (("missing", {"items": without}), ("empty", {"items": empty}),
                              ("closed", {"closed": [(address, port)]})):
-                # The router reading needs pve-node-2's address too, and says so before the category is reached.
-                expected = category if item != "pve-node-2" or how == "closed" else "%s/%s" % (item, field)
                 with self.subTest(category=category, how=how):
-                    self.assert_refused(self.build(**run), expected)
+                    self.assert_refused(self.build(**run), category)
 
     def test_a_named_address_off_its_network_is_refused(self):
         for category, item, address in (("windows-dev", "windows-dev", TAILNET),
@@ -282,6 +300,33 @@ class BuildTest(unittest.TestCase):
             items = dict(ITEMS, **{item: {"ip": address}})
             with self.subTest(category=category):
                 self.assert_refused(self.build(items=items), category + ": its address is not on the network")
+
+    # HOO-1497: "every target category HOO-781's approved plan names", which include "the router's own pages" and
+    # "both Proxmox nodes".
+    def test_a_router_address_without_a_web_page_is_refused(self):
+        self.assert_refused(self.build(closed=[("192.0.2.1", 443)]), "router web page")
+
+    def test_one_machine_is_not_counted_as_two_named_ones(self):
+        for item, field, address in (("pve-next", "host", PVE_NODE_2), ("truenas", "ip", WINDOWS_DEV)):
+            with self.subTest(item=item):
+                items = dict(ITEMS, **{item: {field: address}})
+                self.assert_refused(self.build(items=items), "one would count twice")
+
+    def test_an_item_1password_will_not_give_names_its_category_and_repeats_nothing(self):
+        for item, category, router in (("truenas", "NAS", routed()), ("unifi", "router reading", None)):
+            with self.subTest(item=item):
+                run = self.build(denied=item, router=router)
+                self.assert_refused(run, category + ": 1Password would not give " + item)
+
+    # HOO-1497: "name the category, never its value". A router that lists no storage network is the isolation job's
+    # own refusal, reached here through the command's real router reading.
+    def test_a_router_without_the_storage_network_is_refused_by_name(self):
+        lan = {"name": "Default", "purpose": "corporate", "ip_subnet": "192.0.2.1/24", "ipv6_interface_type": "none"}
+        for networks in ([lan], [lan, {"name": "Storage", "purpose": "vlan-only", "enabled": False}]):
+            with self.subTest(networks=len(networks)):
+                raw = {"networks": networks, "forwards": [], "clients": [], "health": [],
+                       "dynamic_forwards_excluded": True}
+                self.assert_refused(self.build(router=None, reading=raw), "The storage network is missing")
 
     def test_a_category_the_router_gives_nothing_for_is_named_and_nothing_is_saved(self):
         no_samples = [target for target in ROUTED["targets"] if target["kind"] != "home" or target == STORAGE_TARGET]
@@ -312,14 +357,24 @@ class BuildTest(unittest.TestCase):
     def test_no_account_with_the_vault_is_an_error(self):
         self.assert_refused(self.build(holder="other", accounts=["home", "work"]), "no 1Password account")
 
+    def test_what_another_program_said_is_not_repeated(self):
+        for run in ({"writes": "failed"}, {"router": None, "install_fails": True}):
+            with self.subTest(run=run):
+                root, done = self.build(**run)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertNotRegex(done.stdout + done.stderr, "unavailable")
+
     def test_success_needs_the_list_read_back_equal(self):
         earlier = dict(ITEMS, **{"windows-ci": {"probe-inventory": "{}", "product-key": "kept"}})
         for writes, items, said in (("dropped", None, "did not read back"), ("altered", None, "did not read back"),
-                                    ("dropped", earlier, "did not read back"), ("failed", None, "not be confirmed")):
+                                    ("dropped", earlier, "did not read back"), ("failed", None, "may or may not hold"),
+                                    ("garbled", None, "may or may not hold")):
             with self.subTest(writes=writes, earlier=items is not None):
                 root, done = self.build(writes=writes, items=items)
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertIn(said, done.stdout)
+                self.assertIn("unconfirmed", done.stdout)
+                self.assertNotIn("Nothing was saved", done.stdout)
                 self.assertNotIn("Saved as", done.stdout)
 
 

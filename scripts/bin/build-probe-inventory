@@ -7,8 +7,9 @@ windows-ci:probe job and again after a change to the home network:
     scripts/bin/build-probe-inventory [--no-forwards]
 
 It saves windows-ci/probe-inventory only when the list holds every target the probe must show Windows
-cannot reach, and this computer reached each one outside the storage network. Otherwise it names the step that failed and what is
-missing, never an address, and saves nothing.
+cannot reach, and this computer reached each one outside the storage network. Otherwise it names the step that
+failed and what is missing, never an address. A list it could not build is not saved; a save it could not read
+back is reported as unconfirmed.
 --no-forwards says that the router is meant to forward no TCP port; without it, finding none is an error.
 
 The list holds home addresses, so it is never printed, never an argument and never written to a file.
@@ -20,7 +21,6 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import signal
 import socket
 import subprocess
 import sys
@@ -39,7 +39,7 @@ NAMED = (
     ('NAS', 'truenas/ip', (22, 443, 80)),
     ('tailnet addresses', 'home-gateway/ip', (443, 80)),
 )
-ISCSI_PORT = 3260
+WEB_PORTS = (443, 80)
 # job.py's six fields, by the values the reviewed job reads them from.
 ROUTER = {'host': 'unifi/ip', 'username': 'unifi/username', 'password': 'unifi/password', 'k8s': 'k8s/ip',
           'nodeHost': 'pve-node-2/host', 'nodeName': 'pve-node-2/hostname'}
@@ -57,7 +57,11 @@ def load(name, path):
 
 
 def value(vault, name, category):
-    found = vault.get(name)
+    try:
+        found = vault.get(name)
+    except Exception:
+        # What `op` said could repeat a value.
+        raise Missing(f'{category}: 1Password would not give {name}') from None
     if not found:
         raise Missing(f'{category}: 1Password holds no {name}')
     return found
@@ -75,32 +79,19 @@ def read_router(module, job, vault, at):
     installed = subprocess.run(['yarn', 'install', '--immutable'], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
     if installed.returncode:
-        raise Missing(f'yarn install failed: {module.last_words(installed.stdout)}')
+        raise Missing('yarn install failed. Run `yarn install --immutable` in this clone to see why.')
     at('router reading (router-session.ts: sign-in, CI rules and router lists)')
     return job.read_router(fields, ','.join(admitted), fingerprint)
 
 
 def router_targets(module, job, vault, at):
     """The one call for the router's part of the list, so that it stays what ci:network-isolation builds: the list
-    probe.py reads, and the pinned facts of the storage network, which that list holds too."""
+    probe.py reads, and what it was built from, which holds the storage network's pinned facts."""
     raw = read_router(module, job, vault, at)
     at('router target discovery')
-    storage = job.storage.read(ROOT)
-    raw.update(storage)
-
-    def timed_out(_signal, _frame):
-        raise Missing('it took more than 90 seconds')
-
-    previous = signal.signal(signal.SIGALRM, timed_out)
-    signal.alarm(90)
-    try:
-        found, udp = job.inventory.build(raw, job.reachable)
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous)
-    if udp:
-        raise Missing('UDP forwards: the probe cannot show that one is closed')
-    return found, storage
+    # A UDP forward ends this as job.inventory.UdpUnproven, so the second value is always empty.
+    found, _ = job.discover(raw)
+    return found, raw
 
 
 def assemble(job, vault, found, storage, no_forwards, at):
@@ -113,7 +104,7 @@ def assemble(job, vault, found, storage, no_forwards, at):
         raise Missing('storage network: the list has no range for it')
     ranges.remove(subnet)
     targets = list(found['targets'])
-    if {'kind': 'home', 'address': storage['storage_nas_address'], 'port': ISCSI_PORT} not in targets:
+    if job.inventory.storage_target(storage['storage_nas_address']) not in targets:
         raise Missing("storage target: the list has no target for the NAS's iSCSI port on the storage network")
     if all(ipaddress.ip_address(target['address']) in subnet for target in targets if target['kind'] == 'home'):
         raise Missing('home samples: the router gave none')
@@ -125,9 +116,24 @@ def assemble(job, vault, found, storage, no_forwards, at):
         if not job.reachable(target['address'], target['port']):
             raise Missing('forwarded TCP ports: this computer cannot reach every one')
 
+    # Windows must not reach the router's pages, and a closed SSH port says nothing about them.
+    for address in found['router_addresses']:
+        port = next((number for number in WEB_PORTS if job.reachable(address, number)), None)
+        if port is None:
+            raise Missing('router web page: this computer cannot reach it on every router address')
+        target = {'kind': 'router', 'address': address, 'port': port}
+        if target not in targets:
+            targets.append(target)
+
+    # One address under two names is one machine, and the plan's two would be checked as one.
+    named = set()
+
     def add(category, address, ports, networks):
         if not any(ipaddress.ip_address(address) in network for network in networks):
             raise Missing(f'{category}: its address is not on the network it should be on')
+        if address in named:
+            raise Missing(f'{category}: it has the address of another named machine, so one would count twice')
+        named.add(address)
         port = next((number for number in ports if job.reachable(address, number)), None)
         if port is None:
             raise Missing(f'{category}: this computer cannot reach it')
@@ -176,8 +182,11 @@ def main(arguments):
         if not saver.check_and_save(module, vault, json.dumps(found).encode()):
             print(f'Failed step: {step[0]}.')
             return 1
-    except (Missing, job.inventory.Unproven, job.Stop, module.Failed, OSError) as error:
+    except (Missing, job.inventory.Unproven, job.Stop) as error:
+        # Only fixed words and the names of 1Password values are raised as these.
         return failed(error)
+    except module.Failed as error:
+        return failed(saver.fixed(error))
     except Exception as error:
         # Its words or traceback could hold a value that was read.
         return failed(f'An unexpected {type(error).__name__}.')

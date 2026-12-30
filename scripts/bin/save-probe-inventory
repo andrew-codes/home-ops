@@ -26,16 +26,27 @@ HERE = Path(__file__).resolve().parent
 PROBE = HERE.parent.parent / 'infrastructure/base/arc/probe.py'
 ITEM = 'windows-ci'
 FIELD = 'probe-inventory'
-# The CI machine's SSH (resources/k8s-ci/scripts/vm.ts), which the list must hold beside its node's.
-CI_SSH = '192.168.50.10:22'
+JOB = HERE.parent.parent / 'infrastructure/base/arc/isolation-job/job.py'
+
+
+def load(name, path):
+    loader = SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
 
 
 def vault_module():
     """set-up-firstmate-keys, for its way of using Andrew's own 1Password session."""
-    loader = SourceFileLoader('set_up_firstmate_keys', str(HERE / 'set-up-firstmate-keys'))
-    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
+    return load('set_up_firstmate_keys', HERE / 'set-up-firstmate-keys')
+
+
+def fixed(error):
+    """An error's words without what `op` itself said, which could repeat a value it was sent."""
+    words = str(error)
+    if words.startswith('1Password ('):
+        return words.split(' failed: ')[0] + ' failed.'
+    return words
 
 
 def save(vault, text):
@@ -82,12 +93,15 @@ def check_and_save(module, vault, content):
         raise module.Failed('the vault holds no address for pve-node-2')
     # The probe's own reading of the list, so a list it would refuse is never saved. Its answer holds
     # the addresses, and is dropped.
-    required = '%s %s:22' % (CI_SSH, socket.gethostbyname(node))
+    required = '%s:22 %s:22' % (load('ci_job', JOB).ci_address(), socket.gethostbyname(node))
     checked = subprocess.run(
         [sys.executable, '-I', str(PROBE), 'guest-targets', '--inventory', '/dev/stdin'], input=content,
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=dict(os.environ, PROBE_REQUIRE=required))
     if checked.returncode:
-        print(checked.stderr.decode(errors='replace').strip() or 'The probe cannot read the list.')
+        # Only words of this file: a traceback of the probe's could quote the list.
+        print('The target list lacks a required SSH target of the CI machine or of its Proxmox node.'
+              if b'lacks a required SSH target' in checked.stderr
+              else 'The probe cannot read the list: it is incomplete or invalid.')
         print('Nothing was saved.')
         return False
     text = json.dumps(json.loads(content), separators=(',', ':'))
@@ -95,12 +109,14 @@ def check_and_save(module, vault, content):
         save(vault, text)
         vault.changed(ITEM)
         kept = (vault.fields(ITEM) or {}).get(FIELD)
-    except module.Failed as error:
+    except Exception as error:
         # A write that failed or timed out may still have reached the vault.
-        print(f'The save of {ITEM}/{FIELD} could not be confirmed: {error}')
+        words = fixed(error) if isinstance(error, module.Failed) else f'An unexpected {type(error).__name__}.'
+        print(f'The save of {ITEM}/{FIELD} is unconfirmed: the vault may or may not hold the new list. {words}')
         return False
     if kept != text:
-        print(f'{ITEM}/{FIELD} did not read back as it was saved. Save it again before the probe runs.')
+        print(f'The save of {ITEM}/{FIELD} is unconfirmed: it did not read back as it was sent. Save it again before '
+              'the probe runs.')
         return False
     return True
 
@@ -117,7 +133,7 @@ def main(arguments):
         if not check_and_save(module, open_vault(module), content):
             return 1
     except (module.Failed, OSError) as error:
-        print(f'Nothing was saved: {error}')
+        print(f'Nothing was saved: {fixed(error)}')
         return 1
     print(f'Saved as {ITEM}/{FIELD}. Delete {path} if you do not keep it elsewhere.')
     return 0

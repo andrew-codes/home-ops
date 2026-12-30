@@ -149,9 +149,9 @@ against those rules.
 
 It takes, and checks that this computer reaches:
 
-- a sample device on each home network the router lists, the router's address on each network and on the internet side,
-  and each TCP port the router forwards;
-- `windows-dev`, both Proxmox nodes and the NAS, at `windows-dev/ip`, `pve-next/host`, `pve-node-2/host` and
+- a sample device on each home network the router lists, and each TCP port the router forwards;
+- the router's web page, port 443 or 80, on each network and on the internet side;
+- `windows-dev`, both Proxmox nodes, which must be at two addresses, and the NAS, at `windows-dev/ip`, `pve-next/host`, `pve-node-2/host` and
   `truenas/ip`;
 - the home gateway's tailnet address, `home-gateway/ip`;
 - `k8s-ci`'s SSH port, on the CI network.
@@ -218,7 +218,8 @@ those machines' provision or deploy targets prerequisites. The steps below are s
    `<MAC>` is the router's hardware address on the CI network. On `k8s-ci`, run
    `ping -c1 192.168.50.1` and then `ip neigh show 192.168.50.1`.
 8. Build [the probe's target list](#the-probes-target-list), then run the `windows-ci:probe` job while the reset
-   service is held. If it fails, fix the cause and run it again.
+   service is held. If it fails, fix the cause and run it again. The job is held for now:
+   [Windows CI jobs](../../scripts/bin/home-ops-jobs.md#windows-ci) says why.
 9. After the probe passes and starts the reset service, run
    `OP_VAULT=home-ops yarn nx run resource-windows-ci:verify`. Send no jobs until both checks pass.
 

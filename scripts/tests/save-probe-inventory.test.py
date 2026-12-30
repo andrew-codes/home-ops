@@ -35,7 +35,9 @@ data = sys.stdin.read() if words[:2] in (["item", "create"], ["item", "edit"]) e
 with open(root + "/calls", "a") as log:
     log.write(json.dumps({"words": words, "data": data, "token": os.environ.get("OP_SERVICE_ACCOUNT_TOKEN")}) + "\n")
 item = json.load(open(root + "/item.json")) if os.path.exists(root + "/item.json") else None
-if words[:2] == ["item", "list"]:
+if words[:2] == ["item", "get"] and words[2] != "node" and os.path.exists(root + "/garbled"):
+    print("{")
+elif words[:2] == ["item", "list"]:
     node = [{"id": "node", "title": "pve-node-2"}]
     print(json.dumps(node + ([{"id": "one", "title": "windows-ci"}] if item else [])))
 elif words[:3] == ["item", "get", "node"]:
@@ -128,6 +130,17 @@ class SaveTest(unittest.TestCase):
                 done, calls = self.save(dict(INVENTORY, targets=targets, home_ranges=ranges))
                 self.assert_refused(done, calls)
                 self.assertIn("lacks a required SSH target", done.stdout)
+
+    # HOO-1497: "Exit with an error unless the list was saved and read back equal." The write was sent, so the
+    # answer may not say that nothing was saved.
+    def test_a_save_that_cannot_be_read_back_is_unconfirmed(self):
+        (self.root / "garbled").touch()
+        done, calls = self.save(INVENTORY)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn("unconfirmed", done.stdout)
+        self.assertNotIn("Nothing was saved", done.stdout)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assert_private(done, calls)
 
     def assert_refused(self, done, calls):
         self.assertEqual((done.returncode, [call for call in calls if call["data"]]), (1, []),
