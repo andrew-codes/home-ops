@@ -735,7 +735,8 @@ test("a connection Backblaze closes while a program runs does not stop the switc
         response.end("{}", () => setTimeout(() => request.socket.end(), 50)),
       )
     })
-    server.listen(0, "127.0.0.1", () => console.log(server.address().port))`,
+    // Not console.log, which colors a number under nx's FORCE_COLOR.
+    server.listen(0, "127.0.0.1", () => process.stdout.write(String(server.address().port)))`,
     // Names the run's temporary folder, so that the next run stops a server a
     // killed one leaves (packages/test-leftovers).
     path.join(os.tmpdir(), "backblaze-stand-in"),
