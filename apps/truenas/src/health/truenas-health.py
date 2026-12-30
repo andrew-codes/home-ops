@@ -367,11 +367,28 @@ def task_status(task: dict) -> tuple[str, float | None]:
 
 
 ERROR_MAX_LENGTH = 300
-# Anything that looks like a credential: key=value style assignments, bearer
-# or basic auth headers, and long opaque strings (API keys, tokens, hashes).
+# Anything that looks like a credential: the password in a web address,
+# key=value style assignments, bearer or basic auth headers, and long opaque
+# strings (API keys, tokens, hashes).
 # Paths are left alone: "/" is not part of the opaque string pattern.
+# The password runs to the last "@" before a space, because error messages do
+# not reliably percent-encode "@" or "/" in it. Digits alone before "/", "?" or
+# "#" are read as a port, so that an address without a password stays readable.
+SECRET_IN_ADDRESS = re.compile(r"""(://[^\s/:]*:)(?!\d+(?:[/?#"'\s,)\]}]|$))\S*@""")
+# A quoted value ends at its own closing quote, or at the end of a message that
+# was cut off. The first form is JSON carried inside a JSON string.
+SECRET_VALUE = "|".join(
+    (
+        r"""\\"(?:\\\\(?:\\"|\\\\|[^\\])|\\[^"\\]|[^\\])*(?:\\"|\\?$)""",
+        r""""(?:\\.|[^"\\])*(?:"|\\?$)""",
+        r"""'(?:\\.|[^'\\])*(?:'|\\?$)""",
+        r"\S+",
+    )
+)
+# The quote after the key is the one that closes a quoted key.
 SECRET_ASSIGNMENT = re.compile(
-    r"(?i)\b([\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*)\s*[=:]\s*(?:(?:bearer|basic)\s+)?\S+"
+    r"""(?i)\b([\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*(?:\\?["'])?)"""
+    r"\s*[=:]\s*(?:(?:bearer|basic)\s+)?(?:" + SECRET_VALUE + ")"
 )
 SECRET_HEADER = re.compile(r"(?i)\b(bearer|basic)\s+\S+")
 SECRET_OPAQUE = re.compile(r"(?<![\w/.-])[A-Za-z0-9_+=-]{20,}(?![\w/.-])")
@@ -409,6 +426,7 @@ def scrub_error(text: object) -> str:
     One line, credentials replaced with <redacted> and cut to ERROR_MAX_LENGTH.
     """
     message = " ".join(error_summary(text).split())
+    message = SECRET_IN_ADDRESS.sub(lambda m: m.group(1) + "<redacted>@", message)
     message = SECRET_ASSIGNMENT.sub(lambda m: m.group(1) + "=<redacted>", message)
     message = SECRET_HEADER.sub(lambda m: m.group(1) + " <redacted>", message)
     message = SECRET_OPAQUE.sub("<redacted>", message)

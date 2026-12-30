@@ -127,7 +127,7 @@ The result:
 
 - never on a command line, so never in `ps`
 - never written to disk, and never committed
-- never echoed or logged; `xtrace` is turned off around the whole credential path, so `bash -x setup.sh` cannot leak it either
+- never echoed or logged; the startup check only asks whether it is set, and `xtrace` is turned off wherever its value is used, so `bash -x setup.sh` cannot leak it either
 - stored by `tmutil` itself in the **system keychain**, which is what lets `backupd` remount the share unattended
 
 ### Keeping the destination available
@@ -150,7 +150,7 @@ Every key written here was read off a live macOS 26.5.2 system (`defaults read /
 
 The configuration has **never been applied on a machine** - see [AGENTS.md](AGENTS.md). The real `tmutil` calls were deliberately not executed.
 
-What _is_ covered is committed and repeatable, in [`tests/time-machine-step.test.sh`](tests/time-machine-step.test.sh) (`yarn nx run andrew-mbp:test`): the `NAS_*` validation failing closed before anything changes, the idempotency check reconfiguring on a changed host, user or share rather than keeping a stale destination, reconfiguring when the NAS password has rotated even though the destination URL is unchanged, the destination list being replaced rather than appended to (`-a` is asserted absent, so reintroducing it fails the tests), the Full Disk Access remedy being named at the point of failure when `tmutil` cannot set the destination, the password never appearing under `bash -x`, and the expect script's prompt handling, guards and exit-code propagation - including both the timeout and the pre-prompt-exit paths surfacing whatever `tmutil` printed instead of swallowing it - all against stubs and a fake `tmutil`. It skips on anything but Apple Silicon macOS, so CI reports a skip rather than a false pass.
+What _is_ covered is committed and repeatable, in [`tests/time-machine-step.test.sh`](tests/time-machine-step.test.sh) (`yarn nx run andrew-mbp:test`): the `NAS_*` validation failing closed before anything changes, the idempotency check reconfiguring on a changed host, user or share rather than keeping a stale destination, reconfiguring when the NAS password has rotated even though the destination URL is unchanged, the destination list being replaced rather than appended to (`-a` is asserted absent, so reintroducing it fails the tests), the Full Disk Access remedy being named at the point of failure when `tmutil` cannot set the destination, the password never appearing under `bash -x`, and the expect script's prompt handling, guards and exit-code propagation - including both the timeout and the pre-prompt-exit paths surfacing whatever `tmutil` printed instead of swallowing it - all against stubs and a fake `tmutil`. The startup checks' trace case runs on any system; everything else skips on anything but Apple Silicon macOS, so CI reports a skip rather than a false pass.
 
 ### Re-running and `devtools-rebuild`
 

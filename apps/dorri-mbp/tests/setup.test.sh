@@ -24,14 +24,6 @@
 
 set -uo pipefail
 
-# setup.sh refuses to run anywhere but macOS on Apple Silicon, and the cases
-# below drive its real code paths, so there is nothing meaningful to assert
-# elsewhere. CI runs on ubuntu-latest, so skip cleanly rather than fail.
-if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
-  echo "SKIP  dorri-mbp setup tests: macOS on Apple Silicon only (this is $(uname -s)/$(uname -m))"
-  exit 0
-fi
-
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "$TESTS_DIR/../src" && pwd)"
 . "$TESTS_DIR/../../../packages/test-leftovers/leftovers.sh"
@@ -81,6 +73,38 @@ preflight() {
   awk '/^echo "==> Step 1: Nix/{print "echo REACHED_STEP_1"; exit} {print}' \
     "$SRC_DIR/setup.sh"
 }
+
+# Intent (the ask): `bash -x setup.sh` keeps every password out of the trace.
+# The startup checks are plain bash, so this runs on any system, with the
+# platform check answered by stand-ins.
+echo "== no password is traced by the startup checks"
+{ echo 'OSTYPE=darwin; uname() { echo arm64; }'; preflight; } > "$WORK/traced.sh"
+printf '%s\n' "$ME" > "$WORK/primary-user.txt"
+RANDOM=20261230
+chars='abcXYZ019 !"#$%&*()[]{}<>?|;:,./~^=+-_@`'"\\'"
+leaked=""
+stopped=""
+for case_number in $(seq 1 200); do
+  pw=Zq7
+  for _ in $(seq 1 $((RANDOM % 24))); do
+    pw="$pw${chars:$((RANDOM % ${#chars})):1}"
+  done
+  out="$(ADMIN_USERNAME=someone NAS_HOST=nas.example NAS_USERNAME=tmuser ADMIN_PASSWORD="$pw" NAS_PASSWORD="$pw" bash -x "$WORK/traced.sh" 2>&1)"
+  # Every password starts with the marker, which xtrace's quoting leaves whole.
+  case "$out" in *Zq7*) leaked="$leaked $case_number" ;; esac
+  case "$out" in *REACHED_STEP_1*) ;; *) stopped="$stopped $case_number" ;; esac
+done
+check "200 made-up passwords: every traced run reaches step 1" "" "$stopped"
+check "200 made-up passwords: none appears in the trace" "" "${leaked:+leaked in cases$leaked}"
+
+# The cases below drive setup.sh's macOS-only steps, so there is nothing
+# meaningful to assert elsewhere. CI runs on ubuntu-latest.
+if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
+  echo "SKIP  dorri-mbp setup tests: macOS on Apple Silicon only (this is $(uname -s)/$(uname -m))"
+  echo "$passes passed, $failures failed"
+  [ "$failures" -eq 0 ]
+  exit
+fi
 
 # The stub preamble every harness below shares: the constants at the top of
 # setup.sh, plus a shell function for each privileged command. $1 is the body of

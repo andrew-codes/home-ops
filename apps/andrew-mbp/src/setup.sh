@@ -51,10 +51,12 @@ fi
 #
 # Deliberately no arrays: /bin/bash on macOS is still 3.2, and `set -u` with an
 # empty array is an unbound-variable error there.
+# The password check expands to "set", never the value: `bash -x` prints every
+# test with its expansions.
 missing=""
 [ -n "${NAS_HOST:-}" ] || missing="$missing NAS_HOST"
 [ -n "${NAS_USERNAME:-}" ] || missing="$missing NAS_USERNAME"
-[ -n "${NAS_PASSWORD:-}" ] || missing="$missing NAS_PASSWORD"
+[ -n "${NAS_PASSWORD:+set}" ] || missing="$missing NAS_PASSWORD"
 if [ -n "$missing" ]; then
   echo "Error: Time Machine needs the NAS credentials, but these environment" >&2
   echo "variables are not set:" >&2

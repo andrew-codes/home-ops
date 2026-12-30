@@ -591,6 +591,90 @@ describe("truenas-health.py", () => {
       expect(wordy.labels.error.endsWith("...")).toBe(true)
     })
 
+    // Intent (the ask): the scrubber hides passwords inside web addresses and
+    // quoted values.
+    it("hides a quoted password and one inside a web address", () => {
+      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
+      const errorOf = (name: string) =>
+        find(samples, "truenas_task_error", task("cloudsync", name))[0].labels
+          .error
+      expect(errorOf("Quoted")).toBe(
+        'rejected {"username": "tmuser", "password"=<redacted>} by the server',
+      )
+      expect(errorOf("Address")).toBe(
+        "Failed to mount smb://tmuser:<redacted>@nas.example/tm-mbp-14: permission denied",
+      )
+    })
+
+    // Intent (the ask), for any password rather than the two above.
+    it("leaves no part of any quoted or in-address password, over 5000 made-up ones", () => {
+      let seed = 20261230
+      // Park-Miller: the same cases on every run.
+      const below = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+      const pick = <T>(items: T[]) => items[below(items.length)]
+      // Both ends carry the marker, so a password cut in two still shows.
+      const password = (alphabet: string) =>
+        "Zq7" +
+        Array.from({ length: below(16) }, () => pick([...alphabet])).join("") +
+        "Zq7"
+      const inAddress = "abcXYZ019!$&'()*+,;=-._~%:@/?#\"<>[]{}|^`\\"
+      const inQuotes = inAddress + "  "
+      const single = (value: string) => `'${value.replace(/[\\']/g, "\\$&")}'`
+      const key = () =>
+        pick(["password", "passwd", "token", "secret_access_key", "api_key"])
+      const shapes: (() => string)[] = [
+        () =>
+          `${pick(["smb", "https", "ftp", "redis"])}://${pick(["tmuser", "", "me@nas.example"])}:${password(inAddress)}@${pick(["nas.example", "192.0.2.7:445", "[2001:db8::1]"])}/tm-mbp-14`,
+        () =>
+          `{${JSON.stringify(key())}: ${JSON.stringify(password(inQuotes))}}`,
+        () => `{'${key()}': ${single(password(inQuotes))}}`,
+        () => `${key()}=${JSON.stringify(password(inQuotes))}`,
+        () => `${key()}: ${single(password(inQuotes))}`,
+        // JSON carried inside a JSON string.
+        () => JSON.stringify(JSON.stringify({ [key()]: password(inQuotes) })),
+        // A message cut off before the closing quote.
+        () => `${key()}="${password("abc XYZ 019")}`,
+      ]
+      const messages = Array.from(
+        { length: 5000 },
+        (_, i) => `rejected ${shapes[i % shapes.length]()}`,
+      )
+
+      const run = spawnSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          "import json, runpy, sys; scrub = runpy.run_path(sys.argv[1])['scrub_error']; print(json.dumps([scrub(m) for m in json.load(sys.stdin)]))",
+          script,
+        ],
+        { input: JSON.stringify(messages), encoding: "utf8" },
+      )
+      expect(run.stderr).toBe("")
+      const scrubbed: string[] = JSON.parse(run.stdout)
+
+      expect(messages.filter((_, i) => scrubbed[i].includes("Zq7"))).toEqual([])
+      expect(scrubbed.filter((s) => !s.startsWith("rejected "))).toEqual([])
+    })
+
+    // Intent (the ask): only the password goes, so the cause stays readable.
+    it("keeps an address that carries no password", () => {
+      const run = spawnSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          "import runpy, sys; print(runpy.run_path(sys.argv[1])['scrub_error'](sys.argv[2]))",
+          script,
+          "Post https://nas.example:8443/api/v2.0: dial tcp 192.0.2.7:8443: refused for admin@nas.example",
+        ],
+        { encoding: "utf8" },
+      )
+      expect(run.stdout.trim()).toBe(
+        "Post https://nas.example:8443/api/v2.0: dial tcp 192.0.2.7:8443: refused for admin@nas.example",
+      )
+    })
+
     it("publishes the cause rclone reports, not the progress block in front of it", () => {
       const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
       const [rclone] = find(

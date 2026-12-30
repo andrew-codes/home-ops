@@ -75,12 +75,14 @@ fi
 #
 # Deliberately no arrays: /bin/bash on macOS is still 3.2, and `set -u` with an
 # empty array is an unbound-variable error there.
+# The password checks expand to "set", never the value: `bash -x` prints every
+# test with its expansions.
 missing=""
 [ -n "${ADMIN_USERNAME:-}" ] || missing="$missing ADMIN_USERNAME"
-[ -n "${ADMIN_PASSWORD:-}" ] || missing="$missing ADMIN_PASSWORD"
+[ -n "${ADMIN_PASSWORD:+set}" ] || missing="$missing ADMIN_PASSWORD"
 [ -n "${NAS_HOST:-}" ] || missing="$missing NAS_HOST"
 [ -n "${NAS_USERNAME:-}" ] || missing="$missing NAS_USERNAME"
-[ -n "${NAS_PASSWORD:-}" ] || missing="$missing NAS_PASSWORD"
+[ -n "${NAS_PASSWORD:+set}" ] || missing="$missing NAS_PASSWORD"
 if [ -n "$missing" ]; then
   echo "Error: this setup needs credentials for the second administrator" >&2
   echo "account and for the NAS that Time Machine backs up to, but these" >&2

@@ -147,7 +147,7 @@ The result:
 
 - never on a command line, so never in `ps`
 - never written to disk, never committed, and never present in any build output - there is no build
-- never echoed or logged; `xtrace` is turned off around the whole credential path, so `bash -x setup.sh` cannot leak it either
+- never echoed or logged; the startup check only asks whether it is set, and `xtrace` is turned off wherever its value is used, so `bash -x setup.sh` cannot leak it either
 - stored by macOS as the account's own credential, which is what seeds its login keychain
 
 An empty password is rejected before `sysadminctl` is spawned: macOS refuses it outright on a FileVault machine and silently creates a passwordless account on one without FileVault, and the caller cannot tell those apart afterwards.
@@ -246,7 +246,7 @@ The result:
 
 - never on a command line, so never in `ps`
 - never written to disk, and never committed
-- never echoed or logged; `xtrace` is turned off around the whole credential path, so `bash -x setup.sh` cannot leak it either
+- never echoed or logged; the startup check only asks whether it is set, and `xtrace` is turned off wherever its value is used, so `bash -x setup.sh` cannot leak it either
 - stored by `tmutil` itself in the **system keychain**, which is what lets `backupd` remount the share unattended
 
 ### Keeping the destination available
@@ -348,7 +348,7 @@ Verified without mutating anything:
 - `AutoBackupInterval` (seconds, `3600` for hourly) and `RequiresACPower` (`false` to keep backing up on battery), read off a live macOS 26.5.2 system with `defaults read /Library/Preferences/com.apple.TimeMachine` rather than recalled, because these keys have moved between releases
 - the flake evaluating: `nix flake check`, and `nix eval` of the cask list, `system.primaryUser`, `homebrew.user` and the module assertions
 
-Covered by [`tests/setup.test.sh`](tests/setup.test.sh) (`yarn nx run dorri-mbp:test`), against stubs and fake `sysadminctl` / `tmutil` binaries: the `ADMIN_*` and `NAS_*` validation failing closed before anything changes and naming every missing variable at once across both, the username bound to a short name, `primary-user.txt` mismatches failing closed, an existing account never being re-created or having its password reset, the admin group being repaired only when needed, the root account never being touched, neither password appearing in argv or under `bash -x`, cmd+space being released from Spotlight before Raycast claims it for both accounts, the Time Machine idempotency check reconfiguring on a changed host, user or share rather than keeping a stale destination, reconfiguring when the NAS password has rotated even though the destination URL is unchanged, the destination list being replaced rather than appended to (`-a` is asserted absent, so reintroducing it fails the tests), the schedule being hourly and not AC-only with no exclusions of our own, and both expect scripts' prompt handling, guards and exit-code propagation. No real `tmutil` is invoked, not even for its read-only subcommands. It skips on anything but Apple Silicon macOS, so CI reports a skip rather than a false pass.
+Covered by [`tests/setup.test.sh`](tests/setup.test.sh) (`yarn nx run dorri-mbp:test`), against stubs and fake `sysadminctl` / `tmutil` binaries: the `ADMIN_*` and `NAS_*` validation failing closed before anything changes and naming every missing variable at once across both, the username bound to a short name, `primary-user.txt` mismatches failing closed, an existing account never being re-created or having its password reset, the admin group being repaired only when needed, the root account never being touched, neither password appearing in argv or under `bash -x`, cmd+space being released from Spotlight before Raycast claims it for both accounts, the Time Machine idempotency check reconfiguring on a changed host, user or share rather than keeping a stale destination, reconfiguring when the NAS password has rotated even though the destination URL is unchanged, the destination list being replaced rather than appended to (`-a` is asserted absent, so reintroducing it fails the tests), the schedule being hourly and not AC-only with no exclusions of our own, and both expect scripts' prompt handling, guards and exit-code propagation. No real `tmutil` is invoked, not even for its read-only subcommands. The startup checks' trace case runs on any system; everything else skips on anything but Apple Silicon macOS, so CI reports a skip rather than a false pass.
 
 Not verified, because it cannot be without a real machine:
 
