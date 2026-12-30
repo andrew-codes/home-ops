@@ -1,0 +1,13 @@
+---
+# rclone for the reviewed job truenas:b2-restore (scripts/bin/home-ops-jobs.md). No profile holds it, because the job's
+# launcher runs this store path itself, so the link is all that keeps Nix's garbage collection from removing it.
+- name: Read the link to the pinned rclone
+  become: false
+  ansible.builtin.stat:
+    path: "{{ rclone_link }}"
+  register: rclone_linked
+
+- name: Keep the pinned rclone in the Nix store
+  become: false
+  ansible.builtin.command: "{{ nix_binary | dirname }}/nix-store --realise {{ rclone_store_path }} --add-root {{ rclone_link }}"
+  changed_when: rclone_linked.stat.lnk_target | default('') != rclone_store_path

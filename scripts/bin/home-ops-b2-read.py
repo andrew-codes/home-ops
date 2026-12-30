@@ -1,25 +1,31 @@
 #!/usr/bin/python3 -I
 """Reads the TrueNAS Backblaze bucket with a read-only key kept in Infinitary Secrets, to check the backups. Run by
-the job `truenas:b2-read` of scripts/bin/with-home-ops-secrets, so it has no mode that writes or deletes and prints
-no key. HOME_OPS_B2_REQUEST is one of
+the jobs `truenas:b2-read` and `truenas:b2-restore` of scripts/bin/with-home-ops-secrets, so it has no mode that
+writes or deletes and prints no key. HOME_OPS_B2_REQUEST is one of
 
   rule                     the bucket's lifecycle rules
   list:<folder>            every version in one folder, first part
   list:<folder>:<cursor>   the next part, as the `more:` line of the one before names it
   download:<file id>       downloads this version, keeps none of it, and compares its SHA-1 with the listed one
+  restore                  restores one small older version with rclone, as of a time when it was the current one, keeps
+                           none of it, and compares its SHA-1 with the listed one
 """
 
 import base64
 import gzip
 import hashlib
+import itertools
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
 BUCKET = 'smith-simms-family-truenas'
 # The job's entry names these; the launcher hands them over.
@@ -42,6 +48,12 @@ PAGE = 5000
 # A file to compare, not a restore. Above the Home Assistant database dumps, the smallest files of their folder and
 # over 500 MB each.
 DOWNLOAD_LIMIT = 1000 * 1000 * 1000
+# `restore` looks here alone: each night's sync replaces small files that describe the Mac's disk image, and they are
+# listed before its content.
+RESTORE_FOLDERS = ('tm-mba-13', 'tm-mbp-14')
+RESTORE_LIMIT = 1000 * 1000
+# The bucket keeps every version at least this long after it was replaced.
+KEPT_FOR = 3 * 24 * 60 * 60 * 1000
 
 
 class Refused(Exception):
@@ -103,9 +115,12 @@ def listed_sha1(version):
     return listed.removeprefix('unverified:') if listed else None
 
 
+def utc(milliseconds):
+    return datetime.fromtimestamp(milliseconds // 1000, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
 def time_of(version):
-    moment = datetime.fromtimestamp(version['uploadTimestamp'] / 1000, timezone.utc)
-    return moment.strftime('%Y-%m-%dT%H:%M:%SZ')
+    return utc(version['uploadTimestamp'])
 
 
 def folder_of(name):
@@ -208,16 +223,82 @@ def print_download(bucket, file_id):
         raise Refused('The downloaded SHA-1 is not the listed one')
 
 
+def versions_in(bucket, folder):
+    start = {}
+    while True:
+        page = bucket.call('b2_list_file_versions', bucketId=bucket.id, prefix=folder + '/', maxFileCount=PAGE, **start)
+        yield from page['files']
+        if not page['nextFileName']:
+            return
+        start = start_of(cursor_of(page))
+
+
+def replaced_lately(versions):
+    """A small version replaced in the last 3 days, the version that replaced it, and the last whole second, in
+    milliseconds, at which it was the current one. No other version of the file has its content, so a restore of
+    another one cannot pass for it. Nothing when there is none."""
+    for _, same_name in itertools.groupby(versions, key=lambda version: version['fileName']):
+        # Newest first, as Backblaze lists them. An unfinished upload (start) replaces nothing.
+        known = [version for version in same_name if version['action'] in ('upload', 'hide')]
+        contents = [listed_sha1(version) for version in known]
+        for newer, older in zip(known, known[1:]):
+            # rclone counts a version uploaded at the very time it is given.
+            moment = (newer['uploadTimestamp'] - 1) // 1000 * 1000
+            if (older['action'] == 'upload' and older['contentLength'] <= RESTORE_LIMIT
+                    and listed_sha1(older) and contents.count(listed_sha1(older)) == 1
+                    and older['uploadTimestamp'] <= moment
+                    and time.time() * 1000 - newer['uploadTimestamp'] < KEPT_FOR):
+                return older, newer, moment
+    return None
+
+
+def print_restore(bucket):
+    for folder in RESTORE_FOLDERS:
+        found = replaced_lately(versions_in(bucket, folder))
+        if found:
+            break
+    else:
+        raise Refused('No small version in %s was replaced in the last 3 days' % ' or '.join(RESTORE_FOLDERS))
+    version, newer, moment = found
+    name, listed = version['fileName'], listed_sha1(version)
+    print('key capabilities: %s' % ', '.join(bucket.capabilities))
+    print('file: %s' % name)
+    print('version: %s, %d bytes, %s' % (time_of(version), version['contentLength'], version['fileId']))
+    print('replaced: %s' % time_of(newer))
+    print('restored as of: %s' % utc(moment), flush=True)
+
+    # The same command a person restores a file with, so that the run proves it. The remote `b2` is in the environment,
+    # because a command line can be read by other accounts.
+    remote = {'RCLONE_CONFIG': os.devnull, 'RCLONE_CONFIG_B2_TYPE': 'b2',
+              'RCLONE_CONFIG_B2_ACCOUNT': os.environ[KEY_ID], 'RCLONE_CONFIG_B2_KEY': os.environ[KEY]}
+    # The job's own HOME, which the launcher removes even after a run that was killed.
+    with tempfile.TemporaryDirectory(dir=os.environ['HOME']) as folder:
+        copied = subprocess.run(['rclone', '--b2-version-at', utc(moment), 'copy', 'b2:%s/%s' % (BUCKET, name), folder],
+                                env={**os.environ, **remote})
+        file = Path(folder, name.rsplit('/', 1)[-1])
+        if copied.returncode or not file.is_file():
+            raise Refused('rclone did not restore the file: exit %d' % copied.returncode)
+        restored = hashlib.sha1(file.read_bytes()).hexdigest()
+
+    print('listed SHA-1:   %s' % listed)
+    print('restored SHA-1: %s' % restored)
+    print('match: %s' % ('yes' if restored == listed else 'NO'))
+    if restored != listed:
+        raise Refused('The restored SHA-1 is not the listed one')
+
+
 def run(request):
     mode, *rest = request.split(':')
-    if not (mode == 'rule' and not rest
+    if not (mode in ('rule', 'restore') and not rest
             or mode == 'list' and len(rest) in (1, 2) and rest[0] in FOLDERS
             or mode == 'download' and len(rest) == 1 and rest[0]):
-        raise Refused('HOME_OPS_B2_REQUEST is rule, list:<folder>[:<cursor>] or download:<file id>; the folders are '
-                      + ', '.join(FOLDERS))
+        raise Refused('HOME_OPS_B2_REQUEST is rule, restore, list:<folder>[:<cursor>] or download:<file id>; the '
+                      'folders are ' + ', '.join(FOLDERS))
     bucket = Bucket(os.environ[KEY_ID], os.environ[KEY])
     if mode == 'rule':
         print_rule(bucket)
+    elif mode == 'restore':
+        print_restore(bucket)
     elif mode == 'list':
         print_list(bucket, rest[0], rest[1] if len(rest) == 2 else None)
     else:

@@ -37,6 +37,7 @@
         "{workspaceRoot}/resources/k8s/src/deployment/vars/storage-network.yml",
         "{workspaceRoot}/apps/unifi/src/ci/settings.ts",
         "{workspaceRoot}/resources/firstmate-vm/src/deployment/files/infinitary-update.timer",
+        "{workspaceRoot}/resources/firstmate-vm/src/deployment/vars/main.yml",
         "{workspaceRoot}/apps/andrew-mbp/src/setup.sh",
         "{workspaceRoot}/apps/dorri-mbp/src/setup.sh",
         "{workspaceRoot}/**/project.json",

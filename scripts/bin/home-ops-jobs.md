@@ -301,14 +301,19 @@ never on `PATH`, and refuses one that others can write or that leads elsewhere.
 [The Pi-hole README](../../apps/pihole/README.md#phone-approved-service-status) lists them and how to
 put Node 26.15.1 in place. A job that needs more than macOS ships names it in `tools`:
 
-| Program                                                            | macOS                                  | Linux (firstmate)    |
-| ------------------------------------------------------------------ | -------------------------------------- | -------------------- |
-| `op`                                                               | `/opt/homebrew/bin`                    | `~/.nix-profile/bin` |
-| `ansible-playbook`, `ansible-galaxy`, `go`, `kubectl`, `terraform` | `/etc/profiles/per-user/<account>/bin` | `~/.nix-profile/bin` |
-| `sshpass` tool                                                     | `/opt/homebrew/bin`                    | not available        |
+| Program                                                            | macOS                                  | Linux (firstmate)     |
+| ------------------------------------------------------------------ | -------------------------------------- | --------------------- |
+| `op`                                                               | `/opt/homebrew/bin`                    | `~/.nix-profile/bin`  |
+| `ansible-playbook`, `ansible-galaxy`, `go`, `kubectl`, `terraform` | `/etc/profiles/per-user/<account>/bin` | `~/.nix-profile/bin`  |
+| `sshpass` tool                                                     | `/opt/homebrew/bin`                    | not available         |
+| `rclone`                                                           | not available                          | one `/nix/store` path |
 
 The programs of a Nix profile must lead into `/nix/store`. `~` is the account's home folder
 as the system records it, not `HOME`.
+
+`rclone` is in no profile: its version is pinned by its store path, `STORE_TOOLS` in the launcher, and firstmate's
+`deploy` keeps that path ([rclone](../../resources/firstmate-vm/README.md#rclone)). When a run stops with `TOOL=rclone`,
+`nix-store --realise <path>` as the admin user fetches the same signed build again.
 
 | Job                                          | Changes anything | On firstmate | `--input`                                                                             | `--output` |
 | -------------------------------------------- | ---------------- | ------------ | ------------------------------------------------------------------------------------- | ---------- |
@@ -319,6 +324,7 @@ as the system records it, not `HOME`.
 | `stream-token:check`                         | no               | yes          |                                                                                       | yes        |
 | `cluster:status`                             | no               | yes          |                                                                                       | yes        |
 | `truenas:b2-read`                            | no               | yes          | a request, such as `rule` (required)                                                  | yes        |
+| `truenas:b2-restore`                         | no               | yes          |                                                                                       | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
@@ -334,6 +340,12 @@ as the system records it, not `HOME`.
 | `windows-ci:probe`                           | yes              | yes          |                                                                                       | no         |
 | `windows-ci:verify`                          | no               | yes          |                                                                                       | yes        |
 | `windows-ci:reset-timing`                    | no               | yes          |                                                                                       | yes        |
+
+`truenas:b2-restore` shows that an older version in the TrueNAS bucket can be restored with rclone as of a point in time.
+It takes the two kept values of `truenas:b2-read` and refuses the same keys, so it runs only with a key that can read this
+bucket and nothing else. It picks a file of at most 1 MB in a Mac's Time Machine folder that was replaced in the last 3
+days, restores the version from before, compares its SHA-1 with the listed one and keeps nothing. Without `match: yes`
+the job fails.
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
 setting shorter than four characters (an address, host name or user name) is replaced only where it

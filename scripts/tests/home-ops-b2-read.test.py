@@ -1,6 +1,9 @@
 # Source: the ask for a reviewed job that reads with a read-only key kept in Infinitary Secrets, is fixed to
 # smith-simms-family-truenas and has read modes alone: the lifecycle rule, every version of the five folders, a current
-# file and an older version downloaded with their SHA-1 compared; it prints no key.
+# file and an older version downloaded with their SHA-1 compared; it prints no key. The restore's source: the ask for a
+# read-only job that restores one small older version with rclone as of a point in time, picked when the job runs from
+# the versions replaced less than 3 days before, compares its SHA-1 with the listing, keeps nothing, and cannot write
+# to, hide or delete anything in the bucket.
 import base64
 import contextlib
 import gzip
@@ -11,13 +14,21 @@ import io
 import itertools
 import json
 import re
+import sys
+import tempfile
 import unittest
 import urllib.error
 import urllib.parse
 from pathlib import Path
 from unittest import mock
 
-BIN = Path(__file__).resolve().parents[1] / 'bin'
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'packages/test-leftovers'))
+import leftovers  # noqa: E402
+
+leftovers.begin()
+
+BIN = ROOT / 'scripts/bin'
 loader = importlib.machinery.SourceFileLoader('b2_read', str(BIN / 'home-ops-b2-read.py'))
 module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(module)
@@ -28,6 +39,12 @@ READ_ONLY = ['listBuckets', 'listFiles', 'readFiles']
 # As Backblaze's key list showed the key its website made as Read Only for this bucket.
 WEBSITE_KEY = ['listBuckets', 'listFiles', 'readBucketEncryption', 'readBucketLifecycleRules', 'readBucketLogging',
                'readBucketNotifications', 'readBucketReplications', 'readBuckets', 'readFiles', 'shareFiles']
+# Backblaze's application key capabilities that no Read Only key on one bucket has.
+FURTHER_RIGHTS = ['listAllBucketNames', 'listKeys', 'readBucketRetentions', 'readFileLegalHolds',
+                  'readFileRetentions', 'bypassGovernance', 'deleteBuckets', 'deleteFiles', 'deleteKeys',
+                  'writeBuckets', 'writeBucketEncryption', 'writeBucketLifecycleRules', 'writeBucketLogging',
+                  'writeBucketNotifications', 'writeBucketReplications', 'writeBucketRetentions', 'writeFiles',
+                  'writeFileLegalHolds', 'writeFileRetentions', 'writeKeys']
 SECRET = 'K004standInStandInStandInSta01'
 TOKEN = '4_0089ce10183189_standInToken'
 # The kept values the job is handed, under the names its entry gives them.
@@ -62,6 +79,27 @@ REMOVED = version('gaming-pc/Documents/notes.txt', 'notes', NIGHT - DAY)
 # A large upload of the same name that never finished.
 UNFINISHED = version('tm-mba-13/mba-13.sparsebundle/bands/1a2', '', NIGHT + DAY, 'start')
 LICENSE = version('license-db/dump.sql', 'rows', NIGHT)
+# A file that each night's sync replaces, by its last two uploads: 09:00:14.250 UTC on each day.
+INFO = 'tm-mba-13/mba-13.sparsebundle/Info.plist'
+TONIGHT, LAST_NIGHT = NIGHT - DAY + 14_250, NIGHT - 2 * DAY + 14_250
+REPLACED = [version(INFO, 'tonight', TONIGHT), version(INFO, 'last night', LAST_NIGHT)]
+# rclone, as far as the job uses it: copies the version that was the newest at the time it is given, and records how
+# it was called.
+RCLONE = """#!%s -I
+import datetime, json, os, pathlib, sys
+here = pathlib.Path(__file__).parent
+bucket = json.loads((here / 'bucket.json').read_text())
+(here / 'called.json').write_text(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}))
+if bucket['exit'] is not None:
+    sys.exit(bucket['exit'])
+option, moment, copy, source, folder = sys.argv[1:]
+assert (option, copy) == ('--b2-version-at', 'copy')
+moment = datetime.datetime.strptime(moment + '+0000', '%%Y-%%m-%%dT%%H:%%M:%%SZ%%z').timestamp() * 1000
+name = source.removeprefix('b2:' + bucket['name'] + '/')
+then = [one for one in bucket['versions'] if one['fileName'] == name and one['uploadTimestamp'] <= moment]
+if then and then[0]['action'] == 'upload':
+    pathlib.Path(folder, name.rsplit('/', 1)[-1]).write_text(bucket['served'] or then[0]['content'])
+""" % sys.executable
 
 
 class World:
@@ -124,12 +162,21 @@ class World:
 
 
 class ReadTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        # The job's HOME, and the only folder on its PATH.
+        self.home, self.programs = Path(folder.name, 'home'), Path(folder.name, 'bin')
+        self.home.mkdir()
+        self.programs.mkdir()
+
     def run_job(self, world, request):
         """The job's output, and why it failed if it did."""
         printed, failure = io.StringIO(), None
         with mock.patch.object(module.urllib.request, 'urlopen', world.urlopen), \
                 mock.patch.object(module.time, 'time', return_value=NIGHT / 1000), \
-                mock.patch.dict(module.os.environ, {**VALUES, 'HOME_OPS_B2_REQUEST': request}), \
+                mock.patch.dict(module.os.environ, {**VALUES, 'HOME_OPS_B2_REQUEST': request, 'HOME': str(self.home),
+                                                     'PATH': str(self.programs)}), \
                 contextlib.redirect_stdout(printed):
             try:
                 module.main()
@@ -139,6 +186,19 @@ class ReadTest(unittest.TestCase):
         for secret in (SECRET, TOKEN):
             self.assertNotIn(secret, output + str(failure))
         return output, failure
+
+    def restore(self, world, exits=None):
+        """The restore's output, why it failed if it did, and how it called rclone, if it did. With `exits`, rclone
+        restores nothing and exits so."""
+        (self.programs / 'rclone').write_text(RCLONE)
+        (self.programs / 'rclone').chmod(0o755)
+        (self.programs / 'bucket.json').write_text(json.dumps(
+            {'name': BUCKET, 'versions': world.versions, 'served': world.served, 'exit': exits}))
+        output, failure = self.run_job(world, 'restore')
+        # "keeps nothing"
+        self.assertEqual(list(self.home.iterdir()), [])
+        called = self.programs / 'called.json'
+        return output, failure, json.loads(called.read_text()) if called.exists() else None
 
     def rows(self, output):
         # As `sed -n 's/^gz://p' | base64 -d | gunzip` reads the saved output.
@@ -264,18 +324,13 @@ class ReadTest(unittest.TestCase):
         # no right beyond those of a Read Only key on one bucket, and is limited to this bucket alone, with no name
         # prefix.
         reads = ['listBuckets', 'listFiles', 'readFiles']
-        # Backblaze's other application key capabilities: what a Read Only key on one bucket also holds, then the rest.
+        # What a Read Only key on one bucket also holds.
         further = ['readBuckets', 'readBucketEncryption', 'readBucketLifecycleRules', 'readBucketLogging',
                    'readBucketNotifications', 'readBucketReplications', 'shareFiles']
-        others = ['listAllBucketNames', 'listKeys', 'readBucketRetentions', 'readFileLegalHolds',
-                  'readFileRetentions', 'bypassGovernance', 'deleteBuckets', 'deleteFiles', 'deleteKeys',
-                  'writeBuckets', 'writeBucketEncryption', 'writeBucketLifecycleRules', 'writeBucketLogging',
-                  'writeBucketNotifications', 'writeBucketReplications', 'writeBucketRetentions', 'writeFiles',
-                  'writeFileLegalHolds', 'writeFileRetentions', 'writeKeys']
         own, other = {'id': BUCKET_ID, 'name': BUCKET}, {'id': '1' * 24, 'name': 'smith-simms-family-pbs'}
         scopes = [None, [], [own], [other], [own, other]]
         held = [list(some) for size in range(len(reads) + 1) for some in itertools.combinations(reads, size)]
-        for rights, extra, buckets, prefix in itertools.product(held, [None, *further, *others], scopes, (None, 'license-db/')):
+        for rights, extra, buckets, prefix in itertools.product(held, [None, *further, *FURTHER_RIGHTS], scopes, (None, 'license-db/')):
             world = World()
             world.capabilities = rights + ([extra] if extra else [])
             world.scope, world.prefix = buckets, prefix
@@ -286,11 +341,95 @@ class ReadTest(unittest.TestCase):
                     used = True
                 except module.Refused:
                     used = False
-            self.assertEqual(used, rights == reads and extra not in others and buckets == [own] and prefix is None,
+            self.assertEqual(used, rights == reads and extra not in FURTHER_RIGHTS and buckets == [own] and prefix is None,
                              (world.capabilities, buckets, prefix))
 
+    def test_restores_a_replaced_version_as_of_the_last_second_it_was_the_current_one(self):
+        output, failure, called = self.restore(World(REPLACED))
+        self.assertIsNone(failure)
+        self.assertIn('restored as of: 2026-11-30T09:00:14Z\n', output)
+        self.assertIn('restored SHA-1: %s\nmatch: yes\n' % sha1('last night'), output)
+        self.assertEqual(called['argv'][:4],
+                         ['--b2-version-at', '2026-11-30T09:00:14Z', 'copy', 'b2:%s/%s' % (BUCKET, INFO)])
+        # The remote gets the kept key without a command line or a settings file that holds it.
+        self.assertNotIn(SECRET, ' '.join(called['argv']))
+        self.assertEqual({name: value for name, value in called['env'].items() if name.startswith('RCLONE_')},
+                         {'RCLONE_CONFIG': '/dev/null', 'RCLONE_CONFIG_B2_TYPE': 'b2',
+                          'RCLONE_CONFIG_B2_ACCOUNT': VALUES[KEPT[0]], 'RCLONE_CONFIG_B2_KEY': SECRET})
+
+    def test_looks_for_the_version_to_restore_past_a_full_page_and_an_unchanged_folder(self):
+        unchanged = [version('tm-mbp-14/a/%04x' % i, 'band %d' % i, NIGHT) for i in range(module.PAGE)]
+        later = [version('tm-mbp-14/b', 'tonight', TONIGHT), version('tm-mbp-14/b', 'last night', LAST_NIGHT)]
+        output, failure, _ = self.restore(World([version(INFO, 'tonight', TONIGHT), *unchanged, *later]))
+        self.assertIsNone(failure)
+        self.assertIn('file: tm-mbp-14/b\n', output)
+
+    def test_fails_when_the_restore_is_not_the_older_version(self):
+        other = World(REPLACED)
+        other.served = 'tonight'
+        # rclone exits 0 when it finds no version from before the time.
+        for reason, world, exits in (('is not the listed one', other, None),
+                                     ('did not restore the file: exit 1', World(REPLACED), 1),
+                                     ('did not restore the file: exit 0', World(REPLACED), 0),
+                                     ('was replaced in the last 3 days', World(REPLACED[:1]), None)):
+            with self.subTest(reason=reason):
+                output, failure, _ = self.restore(world, exits)
+                self.assertIn(reason, failure)
+                self.assertNotIn('match: yes', output)
+
+    def test_picks_only_a_version_whose_restore_proves_something(self):
+        # The rule, for every history below: the version picked was the file's newest at the time named, was replaced
+        # less than 3 days before, is small, and has a listed SHA-1 that no other version of the file has. When a
+        # version of the history is so, one is picked.
+        # Histories: each of one to four versions of a file, at eight times around the 3-day limit and the edges of a
+        # second, where a version is one of two contents, too large, without a SHA-1, a hide marker or unfinished.
+        times = [NIGHT - 3 * DAY - 5000, NIGHT - 3 * DAY, NIGHT - 3 * DAY + 1, NIGHT - DAY - 1, NIGHT - DAY,
+                 NIGHT - DAY + 1, NIGHT - DAY + 1000, NIGHT - 1]
+        kinds = {'a': {}, 'b': {}, 'large': {'contentLength': module.RESTORE_LIMIT + 1}, 'none': {'contentSha1': 'none'},
+                 'hide': None, 'start': None}
+        made = {(kind, at): {**version(INFO, kind, at, kind if more is None else 'upload'), **(more or {})}
+                for kind, more in kinds.items() for at in times}
+        before, after = version(INFO[:-1], 'a', NIGHT - DAY), version(INFO + 'x', 'b', NIGHT - 2 * DAY)
+        tried = 0
+        with mock.patch.object(module.time, 'time', return_value=NIGHT / 1000):
+            for size in range(1, 5):
+                for when in itertools.combinations(reversed(times), size):
+                    # Every whole second at which one of them can be the newest.
+                    seconds = {at // 1000 * 1000 + more for at in when for more in (-1000, 0, 1000)}
+                    for which in itertools.product(kinds, repeat=size):
+                        history = [made[one] for one in zip(which, when)]
+                        done = [(kind, at) for kind, at in zip(which, when) if kind != 'start']
+                        right = {}
+                        for second in seconds:
+                            until = [one for one in done if one[1] <= second]
+                            since = [one for one in done if one[1] > second]
+                            if (until and since and until[0][0] in ('a', 'b') and since[-1][1] > NIGHT - 3 * DAY
+                                    and [kind for kind, _ in done].count(until[0][0]) == 1):
+                                right.setdefault(until[0], set()).add(second)
+                        found = module.replaced_lately([before, *history, after])
+                        tried += 1
+                        if not right:
+                            self.assertIsNone(found, history)
+                            continue
+                        self.assertIsNotNone(found, history)
+                        older, newer, moment = found
+                        picked = next(one for one in done if made[one] is older)
+                        self.assertIn(picked, right, history)
+                        self.assertIs(newer, made[done[done.index(picked) - 1]], history)
+                        self.assertEqual(moment, max(right[picked]), history)
+        self.assertEqual(tried, 8 * 6 + 28 * 6**2 + 56 * 6**3 + 70 * 6**4)
+
+    def test_starts_no_rclone_with_a_key_that_can_do_more_than_read(self):
+        for right in FURTHER_RIGHTS:
+            with self.subTest(right=right):
+                world = World(REPLACED)
+                world.capabilities = [*WEBSITE_KEY, right]
+                _, failure, called = self.restore(world)
+                self.assertIn('Nothing was read', failure)
+                self.assertIsNone(called)
+
     def test_refuses_another_request_before_signing_in(self):
-        for request in ('', 'delete:4_z0', 'list:license-db', 'rule:all', 'list:gaming-pc:a:b'):
+        for request in ('', 'delete:4_z0', 'list:license-db', 'rule:all', 'restore:all', 'list:gaming-pc:a:b'):
             with self.subTest(request=request):
                 world = World()
                 _, failure = self.run_job(world, request)

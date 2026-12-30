@@ -266,6 +266,13 @@ class ScopeTest(unittest.TestCase):
                 start = int((day + timedelta(hours=hour - 4)).replace(tzinfo=zone).timestamp())
                 self.assertEqual(list(itertools.islice(wrong(range(start, start + 5 * 3600), lengths), 5)), [])
 
+    # The ask for the restore job: "rclone at one pinned version, installed by firstmate-vm's scripted deployment". The
+    # launcher runs one store path, so the deploy must keep that very path.
+    def test_requested_the_deploy_keeps_the_rclone_the_launcher_runs(self):
+        kept = re.search(r"(?m)^rclone_store_path: (\S+)$",
+                         (ROOT / "resources/firstmate-vm/src/deployment/vars/main.yml").read_text()).group(1)
+        self.assertEqual(str(module.STORE_TOOLS["rclone"]), kept + "/bin/rclone")
+
     # HOO-1144, the captain's answer on the review's time budget: "Give deploy three hours and reset setup 45
     # minutes". Every other name keeps the 30 minutes.
     def test_requested_only_deploy_and_deploy_reset_may_run_past_30_minutes(self):
