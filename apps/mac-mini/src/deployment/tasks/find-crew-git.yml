@@ -2,6 +2,7 @@
 # A crew shell on this Mac runs Infinitary's own Git: the app puts git-bin/ first on the shell's search path and names
 # that Git's tree in INFINITARY_GIT_DIR. Both are looked up in the installed app at each run. The login shell and a
 # play's own PATH find the Git Apple ships, which is older and skips the condition that scopes the crew signer.
+# CREW_GIT names the launcher in full for the installer and the verifier, which Apple's python3 runs.
 - name: Find the Git a crew shell runs
   ansible.builtin.command:
     argv:
@@ -36,3 +37,4 @@
     crew_git_environment:
       PATH: "{{ infinitary_app }}/Contents/Resources/git-bin:/usr/bin:/bin:/usr/sbin:/sbin"
       INFINITARY_GIT_DIR: "{{ crew_git_tree.stdout }}"
+      CREW_GIT: "{{ infinitary_app }}/Contents/Resources/git-bin/git"

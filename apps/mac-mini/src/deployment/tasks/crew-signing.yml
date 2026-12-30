@@ -24,16 +24,23 @@
   ansible.builtin.set_fact:
     crew_signing_noted: >-
       {{ lookup('ansible.builtin.pipe',
-                'echo ' ~ ('crew signing needs a newer Git on the Mac and was not changed' | quote)
+                'printf "%s\\n" '
+                ~ ('crew signing needs a newer Git on the Mac and was not changed' | quote) ~ ' '
+                ~ (('Git seen was ' ~ (crew_signing_setup.stdout_lines[1] | replace('.', '-')) ~ ' in '
+                    ~ (crew_signing_setup.stdout_lines[3] | regex_replace('/lib(exec)?/git-core$', '')
+                       | regex_replace('[^A-Za-z0-9_()-]+', ' ') | trim))[:100] | quote)
                 ~ ' >> "$HOME_OPS_NOTES"') }}
-  when: lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0 and crew_signing_setup.stdout | default('') == 'OLD GIT'
+  when: >-
+    lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0
+    and (crew_signing_setup.stdout | default('')).startswith('OLD GIT')
 
 - name: Stop when the crew's Git cannot scope the signer by checkout folder
   ansible.builtin.fail:
     msg: >-
-      Infinitary's Git on this Mac is older than Git 2.56, so it cannot scope the crew signer by checkout folder.
-      Update Infinitary. Crew signing was not changed.
-  when: crew_signing_setup.stdout | default('') == 'OLD GIT'
+      Git {{ crew_signing_setup.stdout_lines[1] }} at {{ crew_signing_setup.stdout_lines[2] }}, running from
+      {{ crew_signing_setup.stdout_lines[3] }}, is older than Git 2.56, so it cannot scope the crew signer by checkout
+      folder. When that folder is inside Infinitary, update Infinitary. Crew signing was not changed.
+  when: (crew_signing_setup.stdout | default('')).startswith('OLD GIT')
 
 - name: Report that the optional crew signing key is missing
   ansible.builtin.debug:

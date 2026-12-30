@@ -8,6 +8,10 @@ import sys
 import tempfile
 
 
+# The deploy names the Git by its full path, since Apple's /usr/bin/python3 does not keep the search path it is given.
+GIT = os.environ.get("CREW_GIT", "git")
+
+
 class VerificationFailure(Exception):
     pass
 
@@ -31,8 +35,8 @@ def verify(home):
     if len(derived) < 2 or derived[:2] != published[:2]:
         raise VerificationFailure("The public key does not match the signing key")
     with tempfile.TemporaryDirectory(prefix='.crew-signing-personal-', dir=home) as personal_repo:
-        run(['git', '-c', 'init.templateDir=', 'init', '-q', personal_repo], env)
-        personal = run(['git', '-C', personal_repo, 'config', '--get', 'user.signingkey'],
+        run([GIT, '-c', 'init.templateDir=', 'init', '-q', personal_repo], env)
+        personal = run([GIT, '-C', personal_repo, 'config', '--get', 'user.signingkey'],
                        env, allowed=(0, 1))
         if personal == str(key):
             raise VerificationFailure("The personal Git configuration selects the crew key")
@@ -41,40 +45,40 @@ def verify(home):
         with tempfile.TemporaryDirectory(prefix='.crew-signing-verify-', dir=parent) as temporary:
             repo = str(pathlib.Path(temporary) / 'repo')
             worktree = str(pathlib.Path(temporary) / 'worktree')
-            run(['git', '-c', 'init.templateDir=', 'init', '-q', repo], env)
-            selected = run(['git', '-C', repo, 'config', '--get', 'user.signingkey'], env)
+            run([GIT, '-c', 'init.templateDir=', 'init', '-q', repo], env)
+            selected = run([GIT, '-C', repo, 'config', '--get', 'user.signingkey'], env)
             if selected != str(key):
                 raise VerificationFailure("An Infinitary repository does not select the crew key")
             commit = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Infinitary verification',
                       '-c', 'user.email=infinitary@localhost', 'commit', '--allow-empty',
                       '-qm', 'Verify signing']
-            run(['git', '-C', repo] + commit, env)
-            run(['git', '-C', repo, 'verify-commit', 'HEAD'], env)
-            run(['git', '-C', repo, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add',
+            run([GIT, '-C', repo] + commit, env)
+            run([GIT, '-C', repo, 'verify-commit', 'HEAD'], env)
+            run([GIT, '-C', repo, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add',
                  '-q', '-b', 'verify-worktree', worktree], env)
-            run(['git', '-C', worktree] + commit, env)
-            run(['git', '-C', worktree, 'verify-commit', 'HEAD'], env)
+            run([GIT, '-C', worktree] + commit, env)
+            run([GIT, '-C', worktree, 'verify-commit', 'HEAD'], env)
 
             # The checkout's folder decides, not the folder of its main repository, in both directions.
             unsigned = ['-c', 'commit.gpgsign=false'] + commit
             with tempfile.TemporaryDirectory(prefix='.crew-signing-outside-', dir=home) as outside:
                 checkout = str(pathlib.Path(outside) / 'checkout')
-                run(['git', '-C', repo, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add',
+                run([GIT, '-C', repo, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add',
                      '-q', '-b', 'verify-outside', checkout], env)
-                if run(['git', '-C', checkout, 'config', '--get', 'user.signingkey'],
+                if run([GIT, '-C', checkout, 'config', '--get', 'user.signingkey'],
                        env, allowed=(0, 1)) == str(key):
                     raise VerificationFailure("A checkout outside Infinitary selects the crew key")
                 personal = str(pathlib.Path(outside) / 'repo')
                 inside = str(pathlib.Path(temporary) / 'inside')
-                run(['git', '-c', 'init.templateDir=', 'init', '-q', personal], env)
-                run(['git', '-C', personal] + unsigned, env)
-                run(['git', '-C', personal, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add',
+                run([GIT, '-c', 'init.templateDir=', 'init', '-q', personal], env)
+                run([GIT, '-C', personal] + unsigned, env)
+                run([GIT, '-C', personal, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add',
                      '-q', '-b', 'verify-inside', inside], env)
-                if run(['git', '-C', inside, 'config', '--get', 'user.signingkey'],
+                if run([GIT, '-C', inside, 'config', '--get', 'user.signingkey'],
                        env, allowed=(0, 1)) != str(key):
                     raise VerificationFailure("A checkout inside Infinitary does not select the crew key")
-                run(['git', '-C', inside] + commit, env)
-                run(['git', '-C', inside, 'verify-commit', 'HEAD'], env)
+                run([GIT, '-C', inside] + commit, env)
+                run([GIT, '-C', inside, 'verify-commit', 'HEAD'], env)
 
 
 if __name__ == '__main__':

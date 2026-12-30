@@ -264,7 +264,9 @@ class Journey(unittest.TestCase):
         # As on the Mac: a play's own PATH and the login shell find Apple's Git, and a play that runs it fails here and
         # leaves a record. A crew shell's Git is the one inside the app.
         OLD_GIT_USED.unlink(missing_ok=True)
-        old = '#!/bin/sh\necho "$*" >>%s\nexit 1\n' % OLD_GIT_USED
+        # It works but reads no condition it does not know, as Git before 2.56.
+        old = ('#!/bin/sh\necho "$*" >>%s\ncase "$*" in *crew.probe) exit 1 ;; esac\nexec /usr/bin/git "$@"\n'
+               % OLD_GIT_USED)
         self.stand_in_git(MAC / "bin/git", old)
         self.stand_in_git(home / ".local/bin/git", old)
         # The app's launcher runs the tree INFINITARY_GIT_DIR names, and without it the next Git on the search path.
@@ -272,7 +274,19 @@ class Journey(unittest.TestCase):
                           '#!/bin/sh\n[ -n "$INFINITARY_GIT_DIR" ] && exec "$INFINITARY_GIT_DIR/bin/git" "$@"\n'
                           'exec %s "$@"\n' % (MAC / "bin/git"))
         self.stand_in_git(APP_GIT, '#!/bin/sh\nexec /usr/bin/git "$@"\n')
+        self.stand_in_apple_python(MAC / "bin")
         return home
+
+    def stand_in_apple_python(self, tools):
+        """Apple's /usr/bin/python3 as taken to behave on the Mac: its developer tools' folder, with the older Git, ends
+        up ahead of the search path the program was given."""
+        python = Path("/usr/bin/python3")
+        real = python.resolve()
+        python.unlink()
+        self.addCleanup(python.symlink_to, real)
+        self.addCleanup(python.unlink, missing_ok=True)
+        python.write_text('#!/bin/sh\n[ "$(id -un)" = operator ] && PATH=%s:$PATH\nexec %s "$@"\n' % (tools, real))
+        python.chmod(0o755)
 
     def stand_in_git(self, path, script):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -383,11 +397,17 @@ class Journey(unittest.TestCase):
         home = self.signing_mac()
         # The app's Git: 2.43 reads no value through a condition it does not know.
         self.stand_in_git(APP_GIT,
-                          '#!/bin/sh\ncase "$*" in *crew.probe) exit 1 ;; esac\nexec /usr/bin/git "$@"\n')
+                          '#!/bin/sh\ncase "$*" in\n--version) echo "git version 2.43.0"; exit ;;\n'
+                          '--exec-path) echo %s/libexec/git-core; exit ;;\n*crew.probe) exit 1 ;;\nesac\n'
+                          'exec /usr/bin/git "$@"\n' % APP_GIT.parents[1])
         before = self.held(home)
         code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
         self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
-                         (1, "JOB", "crew signing needs a newer Git on the Mac and was not changed"), SSHD_LOG.read_text())
+                         (1, "JOB", "Git seen was 2-43-0 in Applications Infinitary app Contents Resources git "
+                          + APP_GIT.parents[1].name), SSHD_LOG.read_text())
+        self.assertIn("NOTE=crew signing needs a newer Git on the Mac and was not changed\n",
+                      (harness.FIXTURE / "out/receipt").read_text())
+        self.assertIn(b"is older than Git 2.56", JOB_OUTPUT.read_bytes())
         self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
 
     # The first mate's steer on this task: "have the verifier fail clearly if an app update moves or removes it". The

@@ -4,6 +4,7 @@
 import os
 import pathlib
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -12,6 +13,9 @@ import tempfile
 
 BEGIN = "# home-ops begin: Infinitary crew commit signing"
 END = "# home-ops end: Infinitary crew commit signing"
+# The deploy names the Git by its full path: on a Mac the search path this program is given is not the one it keeps,
+# since Apple's /usr/bin/python3 may put the folder of its own older Git ahead.
+GIT = os.environ.get("CREW_GIT", "git")
 
 
 def quote(value):
@@ -39,7 +43,7 @@ def write(path, content, mode):
 
 
 def git_scopes_by_checkout():
-    """Whether the Git on PATH reads an includeIf "worktree:" condition, new in Git 2.56. An older Git skips it
+    """Whether that Git reads an includeIf "worktree:" condition, new in Git 2.56. An older Git skips it
     without a word, which would leave every crew commit unsigned."""
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder).resolve()
@@ -49,9 +53,9 @@ def git_scopes_by_checkout():
         probe.write_text('[includeIf ' + quote('worktree:' + str(folder) + '/') + ']\n\tpath = '
                          + quote(included) + '\n')
         env = dict(os.environ, GIT_CONFIG_GLOBAL=str(probe), GIT_CONFIG_NOSYSTEM="1")
-        subprocess.run(["git", "-c", "init.templateDir=", "init", "-q", str(repository)], env=env,
+        subprocess.run([GIT, "-c", "init.templateDir=", "init", "-q", str(repository)], env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        read = subprocess.run(["git", "-C", str(repository), "config", "--get", "crew.probe"], env=env,
+        read = subprocess.run([GIT, "-C", str(repository), "config", "--get", "crew.probe"], env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
         return read.stdout.strip() == b"read"
 
@@ -94,10 +98,22 @@ def overrides_signing(text, base, home, folders, signer):
     return False
 
 
+def git_seen(home):
+    """The version, path and program folder of the Git that ran, for a failure to say. The folder tells which installed
+    Git answered, whatever path was called."""
+    def ask(flag):
+        answer = subprocess.run([GIT, flag], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        return answer.stdout.decode(errors="replace").strip()
+
+    version = re.search(r"\d+\.\d+\.\d+", ask("--version"))
+    folder = ask("--exec-path").replace(str(home), "home")
+    return [version[0] if version else "unknown", shutil.which(GIT) or GIT, folder]
+
+
 def config_entries(text, home):
     """The names and values of config text, without the files it includes, or None when Git would refuse the text."""
     # From standard input Git follows includes by itself, and fails on a relative one.
-    listed = subprocess.run(["git", "config", "--file", "-", "--no-includes", "--null", "--list"], input=text,
+    listed = subprocess.run([GIT, "config", "--file", "-", "--no-includes", "--null", "--list"], input=text,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
     if listed.returncode:
         return None
@@ -287,7 +303,7 @@ def main():
         print("SKIPPED")
         return
     if not git_scopes_by_checkout():
-        print("OLD GIT")
+        print("\n".join(["OLD GIT", *git_seen(sys.argv[1])]))
         return
     print(install(sys.argv[1], private.strip() + b'\n'))
 

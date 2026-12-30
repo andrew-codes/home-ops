@@ -358,7 +358,7 @@ it("writes nothing when Git cannot scope the signer by checkout folder", () => {
     // Git 2.43 reads no value through the condition it does not know: exit 1 and no output.
     writeFileSync(
       path.join(bin, "git"),
-      `#!/bin/sh\ncase "$*" in *crew.probe) exit 1 ;; esac\nexec ${JSON.stringify(realGit)} "$@"\n`,
+      `#!/bin/sh\ncase "$*" in\n--version) echo "git version 2.43.0"; exit ;;\n--exec-path) echo /usr/lib/git-core; exit ;;\n*crew.probe) exit 1 ;;\nesac\nexec ${JSON.stringify(realGit)} "$@"\n`,
       { mode: 0o755 },
     )
     const result = spawnSync("python3", [script, home], {
@@ -366,7 +366,12 @@ it("writes nothing when Git cannot scope the signer by checkout folder", () => {
       encoding: "utf8",
       env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` },
     })
-    expect(result.stdout.trim()).toBe("OLD GIT")
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "OLD GIT",
+      "2.43.0",
+      path.join(bin, "git"),
+      "/usr/lib/git-core",
+    ])
     expect(readdirSync(home)).toEqual([])
   } finally {
     rmSync(root, { recursive: true, force: true })
