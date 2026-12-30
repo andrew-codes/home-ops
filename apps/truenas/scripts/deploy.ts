@@ -57,6 +57,13 @@ const run = async (
     logger.warn(error)
     return
   }
+  const playbook = path.join(deployDir, "index.yml")
+  // The storage guard is the one change made on its own, so a run of its tag
+  // alone reads no other item and signs in to nothing it does not use.
+  if (process.env.ANSIBLE_RUN_TAGS === "storage-guard") {
+    await runPlaybook(playbook, [truenasIp], { ansible_user: truenasUsername })
+    return
+  }
   const observabilityHost = await configurationApi.get("k8s/ip")
   // The Proxmox host, the only host the isos NFS export is open to
   // (tasks/isos-nfs.yml). Not a secret; the same item apps/pve deploys to.
@@ -137,7 +144,6 @@ const run = async (
     delete process.env.TRUENAS_NUT_PASSWORD
   }
 
-  const playbook = path.join(deployDir, "index.yml")
   await runPlaybook(playbook, [truenasIp], {
     ansible_user: truenasUsername,
     observability_host: observabilityHost,

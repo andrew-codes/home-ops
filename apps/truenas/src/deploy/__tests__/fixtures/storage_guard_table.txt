@@ -1,0 +1,7 @@
+table inet storage_guard {
+	comment "home-ops storage-guard"
+	chain prerouting {
+		type filter hook prerouting priority raw; policy accept;
+		iifname != "enp3s0f0np0" iifname != "lo" ip daddr 192.168.20.1 counter drop
+	}
+}

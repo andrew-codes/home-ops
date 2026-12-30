@@ -1,0 +1,64 @@
+---
+# Reads the guard's table and start-up command and says whose each one is. Writes
+# nothing, and fails on nothing, so the caller decides what an unreadable state
+# means. Needs storage-guard-desired.yml first.
+- name: List the nftables tables
+  ansible.builtin.command: nft list tables
+  register: truenas_storage_guard_tables
+  become: true
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the loaded table
+  ansible.builtin.command: nft -s list table inet storage_guard
+  register: truenas_storage_guard_table
+  become: true
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read whose the loaded table is
+  ansible.builtin.command: nft -j list table inet storage_guard
+  register: truenas_storage_guard_table_record
+  become: true
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# A reply that is not a list of commands fails the filter, so it reads as
+# unreadable and never as "no command".
+- name: Read the start-up commands that concern the guard
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail; midclt call initshutdownscript.query
+      | python3 -c {{ truenas_storage_guard_filter | quote }} {{ truenas_storage_guard_entry_comment | quote }}
+    executable: /bin/bash
+  register: truenas_storage_guard_scripts
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the table lines
+  ansible.builtin.set_fact:
+    truenas_storage_guard_table_lines: "{{ truenas_storage_guard_table.stdout_lines | default([]) | map('trim') | list }}"
+
+- name: Say whose the table and the start-up command are
+  ansible.builtin.set_fact:
+    truenas_storage_guard_table_state: >-
+      {{ 'unreadable' if truenas_storage_guard_tables.rc != 0
+         else 'absent' if 'table inet storage_guard' not in truenas_storage_guard_tables.stdout_lines
+         else 'unreadable' if truenas_storage_guard_table.rc != 0 or truenas_storage_guard_table_record.rc != 0
+         else 'ours' if (truenas_storage_guard_table_record.stdout | from_json).nftables
+                        | selectattr('table', 'defined') | map(attribute='table')
+                        | selectattr('comment', 'defined')
+                        | selectattr('comment', 'equalto', truenas_storage_guard_table_marker) | list | length == 1
+         else 'not ours' }}
+    truenas_storage_guard_entry_state: >-
+      {{ 'not ours' if truenas_storage_guard_scripts.rc == 3
+         else 'unreadable' if truenas_storage_guard_scripts.rc != 0
+         else 'absent' if truenas_storage_guard_scripts.stdout | from_json | length == 0
+         else 'ours' }}
+    truenas_storage_guard_current: >-
+      {{ truenas_storage_guard_scripts.stdout | from_json | first | default({})
+         if truenas_storage_guard_scripts.rc == 0 else {} }}

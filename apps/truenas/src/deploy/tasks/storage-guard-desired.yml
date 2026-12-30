@@ -1,0 +1,98 @@
+---
+# What the storage guard should be, shared by the task that sets it and by
+# storage-verify. Needs truenas_storage_guard_interfaces, the output of
+# interface.query as a list.
+- name: Name what marks the storage guard as ours
+  ansible.builtin.set_fact:
+    # The table comment tells the guard's table from another table of the same
+    # name. Compare it as `nft -j` gives it: the text listing prints a comment
+    # unescaped, so one with a line break can show a line that reads as this one.
+    truenas_storage_guard_table_marker: home-ops storage-guard
+    truenas_storage_guard_entry_comment: "storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)"
+    # Reads initshutdownscript.query and prints the commands that concern the
+    # guard: the ones with its name or that act on its table. Exits 0 when there
+    # is none or only ours, 3 when another one is among them, and 1 when the
+    # reply cannot be read, which includes a command without the id, comment and
+    # command it is judged and changed by. The play and the start-up command both
+    # judge by it.
+    truenas_storage_guard_filter: >-
+      import json, sys; a = json.load(sys.stdin); assert isinstance(a, list);
+      assert all(type(e["id"]) is int and isinstance(e["comment"], str) and isinstance(e["command"], (str, type(None))) for e in a);
+      f = [e for e in a if e["comment"].startswith("storage-guard") or "inet storage_guard" in (e["command"] or "")];
+      print(json.dumps(f)); sys.exit(3 if [e["comment"] for e in f] not in ([], [sys.argv[1]]) else 0)
+
+- name: Name how the start-up command reads the table
+  ansible.builtin.set_fact:
+    truenas_storage_guard_table_comment: 'comment "{{ truenas_storage_guard_table_marker }}"'
+    # Reads `nft -j list table` and prints the table's handle when its comment is
+    # the marker. Exits 3 when it is not.
+    truenas_storage_guard_handle_filter: >-
+      import json, sys; [t] = [o["table"] for o in json.load(sys.stdin)["nftables"] if "table" in o];
+      print(t["handle"]) if t.get("comment") == sys.argv[1] else sys.exit(3)
+
+- name: Find the addresses of the storage side
+  ansible.builtin.set_fact:
+    # What the NIC holds now, not only what is configured for it.
+    truenas_storage_guard_live_addresses: >-
+      {{ truenas_storage_guard_interfaces | selectattr('name', 'equalto', truenas_storage_nic)
+         | map(attribute='state') | map(attribute='aliases') | flatten }}
+
+# A link-local IPv6 address answers only on its own link, so it needs no rule.
+- name: Work out the rules of the storage guard
+  ansible.builtin.set_fact:
+    truenas_storage_guard_holds_address: >-
+      {{ truenas_storage_address in (truenas_storage_guard_live_addresses | map(attribute='address') | list) }}
+    truenas_storage_guard_destinations: >-
+      {{ ['ip daddr ' ~ truenas_storage_address]
+         + (truenas_storage_guard_live_addresses | selectattr('type', 'equalto', 'INET6')
+            | map(attribute='address') | reject('match', '(?i)fe[89ab]') | sort
+            | map('regex_replace', '^', 'ip6 daddr ') | list) }}
+
+- name: Write each rule
+  ansible.builtin.set_fact:
+    truenas_storage_guard_rules: >-
+      {{ truenas_storage_guard_destinations
+         | map('regex_replace', '^(.*)$',
+               'iifname != "' ~ truenas_storage_nic ~ '" iifname != "lo" \1 counter drop')
+         | list }}
+
+# The chain hooks prerouting ahead of address translation: a published container
+# port rewrites the destination there, and such traffic never reaches `input`.
+#
+# The listing is what `nft -s list table inet storage_guard` prints, line by
+# line, so it is compared with the live table as it is.
+#
+# The command is what TrueNAS runs at start-up, and it checks for itself what the
+# deploy checks, because the NAS may have changed since: it loads nothing over a
+# table that is not ours, beside a start-up command that is not ours, or when the
+# storage NIC does not hold the address. The table it read can be replaced before
+# it writes, so it never names that table again: `create` fails when a table
+# appeared, and the delete takes the handle of the table it read, which nft never
+# gives to another one. nft applies the whole batch or none of it.
+- name: Write the start-up command and the listing it should give
+  ansible.builtin.set_fact:
+    truenas_storage_guard_listing: >-
+      {{ ['table inet storage_guard {', truenas_storage_guard_table_comment, 'chain prerouting {',
+          'type filter hook prerouting priority raw; policy accept;']
+         + truenas_storage_guard_rules + ['}', '}'] }}
+    truenas_storage_guard_entry:
+      type: COMMAND
+      command: >-
+        entries=$(midclt call initshutdownscript.query) || exit 1;
+        printf '%s\n' "$entries" | python3 -c {{ truenas_storage_guard_filter | quote }} {{ truenas_storage_guard_entry_comment | quote }}
+        >/dev/null || exit 1;
+        tables=$(/usr/sbin/nft list tables) || exit 1; old=;
+        if echo "$tables" | grep -qx 'table inet storage_guard';
+        then table=$(/usr/sbin/nft -j list table inet storage_guard) || exit 1;
+        handle=$(printf '%s\n' "$table"
+        | python3 -c {{ truenas_storage_guard_handle_filter | quote }} {{ truenas_storage_guard_table_marker | quote }})
+        || exit 1;
+        old="delete table inet handle $handle; "; fi;
+        ip -o addr show dev {{ truenas_storage_nic }} to {{ truenas_storage_address }}/32 | grep -q . || exit 1;
+        /usr/sbin/nft "$old"'create table inet storage_guard { {{ truenas_storage_guard_table_comment }};
+        chain prerouting { type filter hook prerouting priority raw; policy accept;
+        {{ truenas_storage_guard_rules | join('; ') }}; }; }'
+      when: POSTINIT
+      enabled: true
+      timeout: 10
+      comment: "{{ truenas_storage_guard_entry_comment }}"

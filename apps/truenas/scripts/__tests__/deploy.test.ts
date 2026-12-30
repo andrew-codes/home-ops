@@ -74,12 +74,15 @@ needsAnsible(describe)("the Backblaze key of a deploy", () => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  // The real script and playbook, limited to the cloud sync tasks. Stand-ins: ssh
-  // runs what it is given on this computer, and midclt is a NAS whose first sync
-  // task is switched off.
+  // The real script and playbook, limited to `tags`. Stand-ins: ssh runs what it
+  // is given on this computer, and midclt is a NAS whose first sync task is
+  // switched off. It refuses interface.query, the storage guard's first read, so
+  // a run of the guard stops before any task can reach nft or need root.
   const deploy = async (
     answers: typeof fetch,
     items: Record<string, string> = {},
+    tags = "cloudsync",
+    read: string[] = [],
   ) => {
     const tasks = JSON.parse(
       fs.readFileSync(path.join(fixtures, "cloudsync_converged.json"), "utf8"),
@@ -103,6 +106,7 @@ exec sh -c "$last"
 ${takeCall(`${dir}/calls.log`, `${dir}/command-lines.log`)}
 case "$1" in
   system.version) echo TrueNAS-27.0.0 ;;
+  interface.query) exit 1 ;;
   pool.dataset.query) cat '${fixtures}/datasets_all.json' ;;
   cloudsync.query) cat '${dir}/tasks.json' ;;
   cloudsync.credentials.query) cat '${fixtures}/cloudsync_credentials_b2.json' ;;
@@ -118,7 +122,7 @@ esac
       TRUENAS_B2_KEY: "stale-key-do-not-print",
       ANSIBLE_HOME: path.join(dir, "ansible"),
       ANSIBLE_REMOTE_TMP: path.join(dir, "remote"),
-      ANSIBLE_RUN_TAGS: "cloudsync",
+      ANSIBLE_RUN_TAGS: tags,
       ANSIBLE_SSH_TRANSFER_METHOD: "piped",
     }
     global.fetch = answers
@@ -133,6 +137,7 @@ esac
     }
     await run({
       get: async (name: string) => {
+        read.push(name)
         if (!(name in values)) throw new Error(`no ${name}`)
         return values[name]
       },
@@ -205,5 +210,20 @@ esac
     expect(warnings).toEqual([])
     expect(commandLines).toContain("cloudsync.credentials.update 3 -")
     expect(commandLines).not.toContain(stored["truenas/b2-key"])
+  }, 60_000)
+
+  // Source: the NAS deploy of the storage guard is approved for that tag alone,
+  // so it may reach nothing else.
+  it("reads only the NAS address and user, and asks Backblaze nothing, for the storage guard alone", async () => {
+    const answers = jest.fn(backblaze(stored["truenas/b2-key"], syncBucket))
+    const read: string[] = []
+
+    await expect(deploy(answers, {}, "storage-guard", read)).rejects.toThrow()
+
+    expect(read).toEqual(["truenas/ip", "truenas/username"])
+    expect(answers).not.toHaveBeenCalled()
+    expect(
+      fs.readFileSync(path.join(dir, "calls.log"), "utf8").trim().split("\n"),
+    ).toEqual(["system.version", "interface.query"])
   }, 60_000)
 })

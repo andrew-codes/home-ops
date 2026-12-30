@@ -15,6 +15,16 @@
   changed_when: false
   check_mode: false
 
+- name: Work out what the storage guard should be
+  ansible.builtin.set_fact:
+    truenas_storage_guard_interfaces: "{{ truenas_verify_reads.results[0].stdout | from_json }}"
+
+- name: Build the storage guard rules
+  ansible.builtin.import_tasks: storage-guard-desired.yml
+
+- name: Read the storage guard that is there
+  ansible.builtin.import_tasks: storage-guard-state.yml
+
 - name: Work out what the iSCSI path should be
   ansible.builtin.import_tasks: iscsi-desired.yml
 
@@ -47,9 +57,16 @@
         ok: >-
           {{ truenas_verify_nics | length == 1
              and (truenas_verify_nics[0].aliases | default([]) | map(attribute='address') | list) == [truenas_storage_address] }}
+      - name: "storage guard for {{ truenas_storage_address }}: table loaded and start-up command configured (read: table {{ truenas_storage_guard_table_state }}, command {{ truenas_storage_guard_entry_state }})"
+        ok: >-
+          {{ truenas_storage_guard_holds_address | bool
+             and truenas_storage_guard_table_state == 'ours'
+             and truenas_storage_guard_table_lines == truenas_storage_guard_listing
+             and truenas_storage_guard_entry_state == 'ours'
+             and truenas_storage_guard_current | combine(truenas_storage_guard_entry) == truenas_storage_guard_current }}
       - name: "{{ truenas_storage_nic }} link is up (needs the cable; link is {{ ((truenas_verify_nics | first | default({})).state | default({})).link_state | default('unknown') }}, {{ ((truenas_verify_nics | first | default({})).state | default({})).active_media_subtype | default('speed unknown') }})"
         ok: "{{ truenas_verify_nics | length == 1 and truenas_verify_nics[0].state.link_state | default('') == 'LINK_STATE_UP' }}"
-      - name: "every portal listens on exactly {{ truenas_iscsi_desired_portal_ips | join(', ') }}"
+      - name: "every portal is configured with exactly {{ truenas_iscsi_desired_portal_ips | join(', ') }}"
         ok: >-
           {{ truenas_verify_portals | length > 0
              and (truenas_verify_portals | map(attribute='listen') | map('map', attribute='ip') | map('sort') | map('list') | unique | list)

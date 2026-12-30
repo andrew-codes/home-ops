@@ -1,0 +1,64 @@
+{
+  "nftables": [
+    {
+      "metainfo": {
+        "version": "1.1.3",
+        "release_name": "Commodore Bullmoose #4",
+        "json_schema_version": 1
+      }
+    },
+    {
+      "table": {
+        "family": "inet",
+        "name": "storage_guard",
+        "handle": 2,
+        "comment": "home-ops storage-guard"
+      }
+    },
+    {
+      "chain": {
+        "family": "inet",
+        "table": "storage_guard",
+        "name": "prerouting",
+        "handle": 1,
+        "type": "filter",
+        "hook": "prerouting",
+        "prio": -300,
+        "policy": "accept"
+      }
+    },
+    {
+      "rule": {
+        "family": "inet",
+        "table": "storage_guard",
+        "chain": "prerouting",
+        "handle": 2,
+        "expr": [
+          {
+            "match": {
+              "op": "!=",
+              "left": { "meta": { "key": "iifname" } },
+              "right": "enp3s0f0np0"
+            }
+          },
+          {
+            "match": {
+              "op": "!=",
+              "left": { "meta": { "key": "iifname" } },
+              "right": "lo"
+            }
+          },
+          {
+            "match": {
+              "op": "==",
+              "left": { "payload": { "protocol": "ip", "field": "daddr" } },
+              "right": "192.168.20.1"
+            }
+          },
+          { "counter": { "packets": 0, "bytes": 0 } },
+          { "drop": null }
+        ]
+      }
+    }
+  ]
+}

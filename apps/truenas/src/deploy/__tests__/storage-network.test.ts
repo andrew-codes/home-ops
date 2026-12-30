@@ -5,6 +5,15 @@ import os from "node:os"
 import path from "node:path"
 
 const deploy = path.join(__dirname, "..")
+// What nft and the middleware held after storage-guard.yml ran in its lab, for
+// the storage-verify tests here. storage-guard.test.ts owns the guard.
+const guardTable = path.join(__dirname, "fixtures", "storage_guard_table.txt")
+const guardRecord = path.join(__dirname, "fixtures", "storage_guard_table.json")
+const guardStartup = path.join(
+  __dirname,
+  "fixtures",
+  "storage_guard_startup.json",
+)
 const tmpDirs: string[] = []
 
 afterAll(() => {
@@ -89,8 +98,20 @@ case "$1" in
   iscsi.portal.query) cat '${dir}/portals.json' ;;
   iscsi.target.query) cat '${dir}/targets.json' ;;
   iscsi.global.sessions) cat '${dir}/sessions.json' ;;
+  initshutdownscript.query) cat '${guardStartup}' ;;
   interface.update|interface.commit|interface.checkin) echo "$*" >> '${log}'; echo '{}' ;;
   *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
+esac
+`,
+    { mode: 0o755 },
+  )
+  fs.writeFileSync(
+    path.join(bin, "nft"),
+    `#!/bin/sh
+case "$*" in
+  "list tables") echo 'table inet storage_guard' ;;
+  "-j "*) cat '${guardRecord}' ;;
+  *) cat '${guardTable}' ;;
 esac
 `,
     { mode: 0o755 },
@@ -117,6 +138,8 @@ esac
       JSON.stringify({
         observability_host: NODE,
         truenas_iscsi_portal_ip: NAS,
+        // The stand-ins need no root, and sudo would leave them off the PATH.
+        ansible_become: false,
         ...vars,
       }),
     ],
@@ -354,7 +377,9 @@ needsAnsible(describe)("storage network verify", () => {
     )
 
     expect(result.status).not.toBe(0)
-    expect(result.output).toContain("FAIL - every portal listens on exactly")
+    expect(result.output).toContain(
+      "FAIL - every portal is configured with exactly",
+    )
   })
 
   it("says so when the sessions do not report their address", () => {

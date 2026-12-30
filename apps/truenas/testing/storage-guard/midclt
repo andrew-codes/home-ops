@@ -1,0 +1,85 @@
+#!/usr/bin/python3
+"""The NAS middleware as far as the storage guard and storage-verify ask it.
+
+interface.query reports what the ports of this network namespace really hold, in
+the middleware's shape. The start-up commands are kept in a file, and every
+change to them is logged. A file /tmp/refuse-writes or /tmp/refuse-reads makes
+the start-up command calls of that kind fail, as a middleware that refuses does.
+What /tmp/garbled-reads holds is printed in place of the start-up commands, with
+success, or with failure beside /tmp/refuse-reads.
+"""
+
+import json
+import pathlib
+import subprocess
+import sys
+
+STATE = pathlib.Path("/tmp/startup.json")
+WRITES = pathlib.Path("/tmp/writes.log")
+
+
+def interfaces():
+    out = json.loads(subprocess.check_output(["ip", "-j", "addr"]))
+    nics = []
+    for link in out:
+        if link["ifname"] == "lo":
+            continue
+        aliases = [
+            {"type": "INET6" if a["family"] == "inet6" else "INET", "address": a["local"], "netmask": a["prefixlen"]}
+            for a in link["addr_info"]
+        ]
+        # The repo allows the storage port one configured address, so an IPv6 one there
+        # is one the NAS gave itself, which only its state shows.
+        configured = [a for a in aliases if a["type"] == "INET"]
+        live = aliases + [{"type": "LINK", "address": link["address"]}]
+        state = {"link_state": "LINK_STATE_UP" if "LOWER_UP" in link["flags"] else "LINK_STATE_DOWN", "aliases": live}
+        nics.append({"id": link["ifname"], "name": link["ifname"], "aliases": configured, "state": state})
+    return nics
+
+
+assert sys.argv[1] == "call"
+method, args = sys.argv[2], sys.argv[3:]
+entries = json.loads(STATE.read_text()) if STATE.exists() else []
+storage = {"ip": "192.168.20.1", "port": 3260}
+
+kind = "reads" if method.endswith(".query") else "writes"
+refused = pathlib.Path(f"/tmp/refuse-{kind}").exists()
+garbled = pathlib.Path("/tmp/garbled-reads")
+if method == "initshutdownscript.query" and garbled.exists():
+    print(garbled.read_text())
+    sys.exit(f"[EFAULT] {method} refused" if refused else 0)
+if method.startswith("initshutdownscript.") and refused:
+    sys.exit(f"[EFAULT] {method} refused")
+
+if method == "system.version":
+    print("TrueNAS-27.0.0")
+    sys.exit()
+if method == "interface.query":
+    answer = interfaces()
+elif method == "iscsi.portal.query":
+    answer = [{"id": 1, "listen": [storage]}]
+elif method == "iscsi.target.query":
+    answer = [{"id": 4, "name": "csi-fast-k8s-pvc-4", "auth_networks": ["192.168.20.2/32"]}]
+elif method == "iscsi.global.sessions":
+    answer = [{"initiator_addr": "192.168.20.2"}]
+elif method == "initshutdownscript.query":
+    answer = entries
+elif method in ("initshutdownscript.create", "initshutdownscript.update"):
+    with WRITES.open("a") as log:
+        log.write(" ".join([method, *args]) + "\n")
+    data = json.loads(args[-1])
+    if method.endswith("create"):
+        answer = {"script": "", "id": max([e["id"] for e in entries], default=0) + 1, **data}
+        entries.append(answer)
+    else:
+        answer = next(e for e in entries if e["id"] == int(args[0]))
+        answer.update(data)
+    STATE.write_text(json.dumps(entries))
+elif method == "initshutdownscript.delete":
+    with WRITES.open("a") as log:
+        log.write(" ".join([method, *args]) + "\n")
+    STATE.write_text(json.dumps([e for e in entries if e["id"] != int(args[0])]))
+    answer = None
+else:
+    sys.exit(f"unexpected midclt call: {method}")
+print(json.dumps(answer))
