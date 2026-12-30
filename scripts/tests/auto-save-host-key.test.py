@@ -76,14 +76,16 @@ def vault_with(values):
 
 
 class Saving(unittest.TestCase):
-    def run_command(self, name, own, copy, answers=NEW, typed=None, holder=None):
-        """One run as (writes, output, whether it ended well). `answers` is the key read, or None for no answer."""
+    def run_command(self, name, own, copy, answers=NEW, typed=None, holder=None, op=None):
+        """One run as (writes, output, whether it ended well). `answers` is the key read, or None for no answer, and
+        `op` wraps the program of the vault."""
         place = PLACES[name]
         values = {**VALUES, **{split_place['address']: VALUES.get(split_place['address'], '192.0.2.9')
                                for split_place in PLACES.values()}}
         values.update({place['hostKey']: own} if own else {})
         values.update({place['olderHostKey']: copy} if copy else {})
         vault, writes = vault_with(values)
+        vault.op = op(vault.op) if op else vault.op
 
         def read(*_):
             if answers is None:
@@ -127,6 +129,30 @@ class Saving(unittest.TestCase):
                 self.assertEqual(writes, [(place['hostKey'], NEW)] if trusted and not saved else [])
                 self.assertEqual(ended, bool(answers and (saved or trusted)))
                 self.assertEqual(asked, bool(answers and not saved and name not in GUESTS))
+
+    # An unread vault may hold a key, so nothing is compared with, or saved over, what it did not say.
+    def test_a_vault_that_cannot_be_read_stops_the_command(self):
+        for name in PLACES:
+            for failing in itertools.count():
+                calls = []
+
+                def breaking(op):
+                    def broken(*words, **more):
+                        calls.append(words)
+                        if len(calls) == failing + 1:
+                            raise set_up.Failed(f'1Password (item {words[1]}) failed: no connection')
+                        return op(*words, **more)
+                    return broken
+
+                writes, _, ended, asked = self.run_command(name, OLD, None, typed='yes', op=breaking)
+                if len(calls) <= failing:
+                    self.assertTrue(ended)
+                    break
+                with self.subTest(name=name, call=calls[failing]):
+                    self.assertFalse(ended)
+                    if not any(words[1] in ('create', 'edit') for words in calls):
+                        self.assertEqual((writes, asked), ([], False))
+            self.assertGreater(failing, 1)
 
     # The Proxmox host fields may hold a host name. What ssh could take for an option or a pattern is asked nothing.
     def test_a_machine_is_asked_at_its_address_or_host_name_and_nothing_else(self):

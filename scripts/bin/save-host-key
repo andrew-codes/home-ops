@@ -148,7 +148,7 @@ def update(setup, name, wait, holder=None):
     vault, place = setup.vault, set_up.PLACES[name]
     try:
         saved = setup.deployed_host_key(name)
-    except Failed as error:
+    except set_up.NoKey as error:
         # No key at all as far as this machine goes, so the new one is read or compared like a first one.
         print(f'{name}: {error}', flush=True)
         saved = None

@@ -116,6 +116,10 @@ class Failed(Exception):
     """A step that should have worked did not."""
 
 
+class NoKey(Failed):
+    """The vault was read, and what it holds in place of a host key is not one."""
+
+
 def last_words(data):
     lines = [line.strip() for line in data.decode(errors='replace').splitlines() if line.strip()]
     return lines[-1][:200] if lines else 'no message'
@@ -375,12 +379,15 @@ class Ssh:
 
     def reach(self, target, options, what):
         """Ask the host for its key over the route, offering it none, so that nothing is signed."""
+        # A jump host's own ssh writes to the same error stream, and not to this file.
+        log = self.temporary('')
         done = run(options + ['-o', 'BatchMode=yes', '-o', 'PubkeyAuthentication=no',
                               '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no',
-                              target, 'exit'])
-        if b'Host key verification failed' in done.stderr:
+                              '-E', str(log), target, 'exit'])
+        said = log.read_text(errors='replace')
+        if 'Host key verification failed' in said:
             raise Failed(f'{target} did not present the host key saved for it')
-        if done.returncode and b'Permission denied (' not in done.stderr:
+        if done.returncode and 'Permission denied (' not in said:
             raise Skip(f'{what} is off or unreachable')
 
     def signs_in(self, route, environment, session):
@@ -796,7 +803,7 @@ class Setup:
 
         A rebuild replaces the one in the machine's ordinary item, since 1Password's CLI edits no SSH Key item. The
         copy beside the login key is the older of the two, so it counts only where the ordinary item has none. A field
-        that holds something else than a key is a Failed: deploys refuse it, and the older copy does not stand in.
+        that holds something else than a key is a NoKey: deploys refuse it, and the older copy does not stand in.
         """
         for place in ('hostKey', 'olderHostKey'):
             field = PLACES[name].get(place)
@@ -804,8 +811,8 @@ class Setup:
             if text and text.strip():
                 key = saved_key(text)
                 if not key:
-                    raise Failed(f'{field} holds something else than one public host key, so deploys refuse it; save '
-                                 f'the key again: scripts/bin/save-host-key {name}')
+                    raise NoKey(f'{field} holds something else than one public host key, so deploys refuse it; save '
+                                f'the key again: scripts/bin/save-host-key {name}')
                 return key
         return None
 

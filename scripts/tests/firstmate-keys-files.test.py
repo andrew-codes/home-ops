@@ -4,6 +4,7 @@ The set-up command keeps old logins and Andrew's own signing: installing a key a
 block may touch nothing else. A write sent again after a lost answer changes nothing more, and Pi-hole 2's
 host key is trusted only when its container's own files hold the one it presents.
 """
+import functools
 import importlib.machinery
 import importlib.util
 import itertools
@@ -457,6 +458,28 @@ class LostGuestAnswers(unittest.TestCase):
                 mock.patch.object(set_up.time, 'sleep'), mock.patch('builtins.print'):
             setup.step('CI cluster', lambda: (setup.look(write), setup.write_all([write])))
         self.assertIn('check the keys of root on CI cluster', ' '.join(setup.failed))
+
+
+class AskingAHostForItsKey(unittest.TestCase):
+    """What ssh said counts for the host that was asked, and not for a jump host on the way there."""
+
+    # HOO-1363: a key is saved only once the machine at its address has shown it. The jump host's own ssh writes to the
+    # error stream, and the one that asks to the file it is given.
+    def test_every_answer_of_the_host_and_of_a_jump_host(self):
+        refused, taken = 'Host key verification failed.\n', 'root@192.0.2.7: Permission denied (publickey).\n'
+        lost = 'Connection closed by UNKNOWN port 65535\n'
+        for host, jump in itertools.product((refused, taken, lost), (refused, taken, '')):
+            def run(command, **_):
+                Path(command[command.index('-E') + 1]).write_text(host)
+                return subprocess.CompletedProcess(command, 255, b'', jump.encode())
+
+            with self.subTest(host=host, jump=jump), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(set_up, 'run', run):
+                ask = functools.partial(set_up.Ssh(folder, None).reach, 'root@192.0.2.7', ['ssh'], 'it')
+                if host == taken:
+                    ask()
+                else:
+                    self.assertRaises(set_up.Failed if host == refused else set_up.Skip, ask)
 
 
 def vault_over(items, writes, fault=lambda *_: None):
