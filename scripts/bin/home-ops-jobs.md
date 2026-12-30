@@ -14,7 +14,8 @@ names the job and needs Andrew's `Allow for this task`.
 On Linux the launcher runs only an entry that is marked `"firstmate": true` and whose route is the one in the
 launcher's own table, `FIRSTMATE_ROUTES`: its target or command, its arguments and input, whether it changes
 anything, and the names of the variables it sets. Any other entry stops with `NOT_ON_FIRSTMATE`, before the
-launcher looks for a tool or asks 1Password for anything.
+launcher looks for a tool or asks 1Password for anything. The isolated test
+`scripts/tests/home-ops-jobs.test.sh` checks both refusals with a stand-in `op` that records every call: none is made.
 
 An entry with `"changes": true` runs inside a systemd user unit of a fixed name, `home-ops-changing-job.service`.
 The unit keeps two rules, also when the launcher or any other process that watches the job is killed or hangs:
@@ -105,8 +106,7 @@ The Mac mini deploy and the Windows CI `deploy` and `refresh` keep their machine
 rebuilt gets it back from a rerun of the command, except Windows CI while it has a clean snapshot, as above.
 To replace a key on purpose, delete its item and rerun: this gives firstmate a new login key there, and it
 cannot sign in to that machine until a run has installed the new one, so do it only when the rerun can reach
-the machine. To take one machine away, remove the line ending in `home-ops-firstmate:<machine>` there and
-delete the item.
+the machine. To take a machine away, follow the revocation steps below, not this one.
 
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host
 key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`,
@@ -119,26 +119,30 @@ job but one saved key. The other keys belong to the CI cluster, Windows CI, wind
 the Tailscale exit node, TrueNAS, Pi-hole 2, the gaming PC and PBS. Pi-hole 1 keeps its own key. firstmate itself
 has none. The machine table at the top of `set-up-firstmate-keys` lists the accounts each target gets.
 
-To take a key away from a machine, remove it from every store the installer writes it to. These are the stores:
+To take a machine's key away, remove its login line from each store that holds it:
 
-- each account the installer lists for the machine, in its login file, for both Proxmox nodes (they share one root
-  key file, so both are changed together);
-- Windows CI's clean snapshot, which keeps the old line until it is refreshed;
-- TrueNAS's own key store, for TrueNAS itself and for Pi-hole 2, whose container files are on TrueNAS.
+- each account the installer lists for the machine, in that account's login file on the machine. The two Proxmox
+  nodes share root's key file, so both are changed together, and their one saved item goes only when both are taken away;
+- Pi-hole 2: the root login file on Pi-hole 2 itself. Its container files on TrueNAS hold its host key, not a login key;
+- TrueNAS: its account's keys, through the TrueNAS middleware, which owns `authorized_keys` and overwrites a direct edit;
+- Windows CI: its clean snapshot keeps the old line, and a rollback brings it back. Replace the snapshot as described
+  in [the clean snapshot](../../resources/windows-ci/README.md#the-clean-snapshot). Until then Windows CI is not revoked.
 
-Deleting the saved key item does not remove access. Do not delete the shared Proxmox key item while one node still
-needs it.
+A saved key item that still exists is installed again by every routine run of the setup command and by the deploys
+that keep their line, and a missing item is made as a new key. So these steps alone do not stop a machine from being
+installed again: the installer must stop listing that machine first. Report the machine as not revoked until that change is made.
 
 To replace every key after a suspected leak:
 
-1. Revoke the suspected exposed 1Password service account token first, and make a new one for the home-ops vault.
-   This is for the captain to do.
-2. Run the setup command from a fresh clone, as above, with Infinitary quit on the MacBook Pro. It replaces each key
-   with its own routine. Do not delete the saved key items by hand: a deleted item can remove the new key.
+1. The captain revokes the suspected exposed 1Password service account token and makes a new one with the scope the
+   launcher already requires (its vault check, `VAULT_SCOPE`), then replaces the kept token with it. Never put the token
+   or its account in a commit or a report.
+2. For each machine, delete its saved key item (both Proxmox nodes share one item, so delete it once, in the same pass
+   as both nodes), then run the setup command from a fresh clone, as above, with Infinitary quit on the MacBook Pro. Setup
+   makes a new key for each deleted item and replaces the marked line on each machine it reaches.
 3. Run `yarn nx run resource-windows-ci:refresh`, so Windows CI's clean snapshot holds the new key.
-4. Run each machine's read job. A machine whose job fails keeps its old login. Name it and leave it until it answers.
-5. For each machine whose read job answered, remove the old key from every store listed above. Leave out any
-   machine that did not answer, so no line that may hold the new key is deleted.
+4. Run each machine's read job. A job that fails or is skipped is unverified: name the machine and leave it. Do not read a
+   failed login as proof that its old key still works or that it is gone.
 
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host key, and runs
 `hostname`. The job list above has all of them.
