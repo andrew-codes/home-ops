@@ -64,14 +64,14 @@ The deploy installs Andrew's public key as an `authorized_key` for the account t
 | `pbs/backup-username`              | infra vault (`OP_VAULT`) | always                                   |
 | `pbs/backup-password`              | infra vault (`OP_VAULT`) | always                                   |
 | `k8s/ip`                           | infra vault (`OP_VAULT`) | always (the observability node)          |
-| `pbs/ssh-host-key`                 | infra vault (`OP_VAULT`) | `deploy-qdevice`, `deploy-offsite-prune` |
+| `pbs/ssh-host-key`                 | infra vault (`OP_VAULT`) | always                                   |
 | `pve-next/host`, `pve-node-2/host` | infra vault (`OP_VAULT`) | only for `deploy-qdevice`                |
 | `andrew-mbp/public-key`            | infra vault (`OP_VAULT`) | always                                   |
 | `truenas/ip`                       | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`             |
 | `nut/monitor-username`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`             |
 | `nut/monitor-password`             | infra vault (`OP_VAULT`) | only with `PBS_ENABLE_NUT=1`             |
 
-A default deploy needs `andrew-mbp/public-key` saved in `OP_VAULT` (see above). Save `pbs/ssh-host-key` before the first `deploy-qdevice` or `deploy-offsite-prune`: run `cat /etc/ssh/ssh_host_ed25519_key.pub` at the VM's console and save that line.
+A default deploy needs `andrew-mbp/public-key` and `pbs/ssh-host-key` saved in `OP_VAULT` (see above). Save the host key with `scripts/bin/save-host-key pbs` before the first command here.
 
 `pbs/backup-username` and `pbs/backup-password` are the credentials the PBS-side backup user is created with and the ones any client (`pve`, or a manual `proxmox-backup-client`) authenticates as against the `main` datastore. The play creates the user only when it is missing, and never changes the password of an existing one.
 
