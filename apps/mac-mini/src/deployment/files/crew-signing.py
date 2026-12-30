@@ -76,15 +76,28 @@ def may_reach_crew(condition, base, home, folders):
 
 
 def overrides_signing(text, base, home, folders, signer):
-    """Whether config text read after the signer, with the files it includes, leaves a setting of it with another
-    value in a crew checkout."""
-    effective = dict(signer)
-    return not apply_signing(text, base, home, folders, signer, effective) or effective != signer
+    """Whether config text read after the signer, with the files it includes, can leave a setting of it with another
+    value in a crew checkout. A condition may hold or not, so every combination is read."""
+    pending, tried = [frozenset()], set()
+    while pending:
+        holding = pending.pop()
+        met, effective = set(), dict(signer)
+        if not apply_signing(text, base, home, folders, holding, met, effective) or effective != signer:
+            return True
+        for condition in met - holding:
+            if holding | {condition} not in tried:
+                tried.add(holding | {condition})
+                pending.append(holding | {condition})
+        # Moving the block is always safe, so too many combinations to read count as an override.
+        if len(tried) > 64:
+            return True
+    return False
 
 
-def apply_signing(text, base, home, folders, signer, effective, depth=0):
-    """Apply config text to `effective`, the signer's settings as they stand, in Git's order. False when the text
-    cannot be judged because Git would refuse it."""
+def apply_signing(text, base, home, folders, holding, met, effective, depth=0):
+    """Apply config text to `effective`, the signer's settings as they stand, in Git's order, following the
+    conditional includes in `holding` and adding each one a crew checkout can meet to `met`. False when Git would
+    refuse the text."""
     # From standard input Git follows includes by itself, and fails on a relative one.
     listed = subprocess.run(["git", "config", "--file", "-", "--no-includes", "--null", "--list"], input=text,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
@@ -101,17 +114,19 @@ def apply_signing(text, base, home, folders, signer, effective, depth=0):
             effective[name] = "true" if not separator or value.lower() in ("true", "yes", "on", "1") else value
         elif name in effective:
             effective[name] = value
-        elif include and (include[1] is None or may_reach_crew(include[1], base, home, folders)):
-            path = base / value
-            if not path.is_file():
-                continue
-            applied = dict(effective)
-            if not apply_signing(path.read_bytes(), path.parent, home, folders, signer, applied, depth + 1):
-                return False
+        elif include:
             if include[1] is not None:
-                # A condition may not hold, so its file can override a setting but never restore one.
-                applied = {name: value for name, value in applied.items() if value != signer[name]}
-            effective.update(applied)
+                if not may_reach_crew(include[1], base, home, folders):
+                    continue
+                # Git reads "./" from the folder of the file that holds the condition.
+                condition = (include[1], str(base) if ":./" in include[1] else "")
+                met.add(condition)
+                if condition not in holding:
+                    continue
+            path = base / value
+            if path.is_file() and not apply_signing(path.read_bytes(), path.parent, home, folders, holding, met,
+                                                    effective, depth + 1):
+                return False
     return True
 
 

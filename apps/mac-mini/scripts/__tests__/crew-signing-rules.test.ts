@@ -185,6 +185,26 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
             "[gpg]\n\tformat = openpgp\n[include]\n\tpath = ssh\n",
           )
         },
+        // One condition holds for both of its files or neither, side by side or in separate sections.
+        () => {
+          writeFileSync(path.join(home, "off"), "[commit]\n\tgpgSign = false\n")
+          writeFileSync(path.join(home, "on"), "[commit]\n\tgpgSign = true\n")
+          appendFileSync(
+            local,
+            '[includeIf "onbranch:side"]\n\tpath = off\n\tpath = on\n',
+          )
+        },
+        () => {
+          writeFileSync(
+            path.join(home, "openpgp"),
+            "[gpg]\n\tformat = openpgp\n",
+          )
+          writeFileSync(path.join(home, "ssh"), "[gpg]\n\tformat = ssh\n")
+          appendFileSync(
+            local,
+            '[includeIf "onbranch:apart"]\n\tpath = openpgp\n[core]\n\teditor = vi\n[includeIf "onbranch:apart"]\n\tpath = ssh\n',
+          )
+        },
         // Settings of the other signature format, which the crew signer does not use.
         () => appendFileSync(local, '[gpg "openpgp"]\n\tprogram = gpg2\n'),
         // An include that brings no signing setting, and one with a signer for personal checkouts only.
@@ -237,6 +257,8 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
           "[include]\n\tpath = ~/unsigned\n",
           // A condition that does not hold takes nothing back.
           '[commit]\n\tgpgSign = false\n[includeIf "onbranch:other"]\n\tpath = signed\n',
+          // One condition can hold without the other.
+          '[includeIf "onbranch:off"]\n\tpath = unsigned\n[includeIf "onbranch:on"]\n\tpath = signed\n',
           // Conditions that a checkout inside Infinitary can meet.
           '[includeIf "gitdir:~/personal/"]\n\tpath = unsigned\n',
           '[includeIf "onbranch:main"]\n\tpath = unsigned\n',
