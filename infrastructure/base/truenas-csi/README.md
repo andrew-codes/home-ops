@@ -198,7 +198,7 @@ The replication task copies the zvols to `tank/replicas/fast-k8s` as ZFS volumes
 
 ## TLS
 
-The driver connects with `wss://10.5.90.74`. `truenas.insecureSkipTLS` and `truenas.caBundle` set how it checks the certificate. The certificate TrueNAS ships with is self-signed and issued for `localhost` only, so a CA bundle cannot make it verify against the IP.
+The driver connects with `wss://10.5.90.74`. `truenas.insecureSkipTLS` and `truenas.caBundle` set how it checks the certificate.
 
 To verify the certificate, issue one for `10.5.90.74` in TrueNAS under Credentials, Certificates. Then set `insecureSkipTLS` to `false` and put its CA in `truenas.caBundle`. With verification on and a certificate that does not match, the pods stay un-Ready with no obvious error.
 

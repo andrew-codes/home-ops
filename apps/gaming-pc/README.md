@@ -121,9 +121,9 @@ above - see there for why a mismatch stops the run before anything is changed.
 
 ### One setting to change by hand
 
-`pre-deploy` checks one Windows Security setting that only a person can change,
-and says which when it needs changing. The steps and the reason are on the
-Gaming PC page in the private Home Ops space.
+Before you deploy, change one Windows Security setting that only a person can
+change. The steps and the reason are on the Gaming PC page in the private Home
+Ops space.
 
 ### On the Mac
 

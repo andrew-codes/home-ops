@@ -146,8 +146,8 @@ this is the order to do them in.
    [On the Windows machine](../README.md#on-the-windows-machine-once-from-an-administrator-powershell)).
    Re-run `pre-deploy`; it must exit 0.
 
-4. **Change the one Windows Security setting `pre-deploy` asks for.** It says
-   which; the steps are on the Gaming PC page in the private Home Ops space.
+4. **Change one Windows Security setting by hand before you deploy.** The steps
+   are on the Gaming PC page in the private Home Ops space.
 5. **The inputs the deploy reads.** `scripts/deploy.ts` reads these through
    `configurationApi` from the 1Password vault (key `<item>/<field>`), so the Mac
    must be signed in to 1Password:

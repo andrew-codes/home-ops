@@ -32,8 +32,13 @@ def command():
 
 
 def show(contents):
+    # Both streams reach the terminal, so a key on either one is printed.
     result = subprocess.run(
-        ["sh", "-c", command()], input=base64.b64encode(contents.encode()), capture_output=True, check=True
+        ["sh", "-c", command()],
+        input=base64.b64encode(contents.encode()),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=True,
     )
     return result.stdout.decode()
 
@@ -69,6 +74,15 @@ class VeleroSecretCheck(unittest.TestCase):
         for _ in range(CASES // 10):
             keys = (secret(rng, 25), secret(rng, 31))
             self.assertEqual(show(credentials(*keys)), HEALTHY)
+
+    def test_a_blank_key_is_shown_as_empty(self):
+        rng = random.Random(SEED)
+        for blank in ("", " ", "  ", "\t", "\r"):
+            for index in range(2):
+                fields = [secret(rng, 25), secret(rng, 31)]
+                fields[index] = blank
+                expected = HEALTHY.replace(f"{NAMES[index]}=<hidden>", f"{NAMES[index]}=<empty>")
+                self.assertEqual(show(credentials(*fields)), expected)
 
     def test_no_file_makes_the_command_print_a_key(self):
         rng = random.Random(SEED)

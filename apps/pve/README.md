@@ -966,16 +966,15 @@ The deploy does not run a trim itself, so the first one is the next Sunday slot.
 ### 11. Metrics ([`metrics.yml`](src/deploy/metrics.yml))
 
 A separate playbook, `yarn nx run pve:deploy-metrics`, points the Proxmox metric server
-at the VictoriaMetrics on the k8s-main VM. The entry is the cluster's: `pve-next` manages it, and a node selected with `PVE_NODE` only while it is on its own (no `corosync.conf`), so a joined node never takes it over. It is separate from `deploy` because k8s-main
+at the configured metrics service. The entry is the cluster's: `pve-next` manages it, and a node selected with `PVE_NODE` only while it is on its own (no `corosync.conf`), so a joined node never takes it over. It is separate from `deploy` because k8s-main
 is restored onto pve-next after the host is set up, so VictoriaMetrics is not there yet
 when `deploy` runs.
 
 - It reuses [`tasks/metrics-server.yml`](src/deploy/tasks/metrics-server.yml), the same
   tasks the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) bundle runs: an
-  InfluxDB metric server `victoriametrics` to `k8s/ip` (the
-  `vmsingle` NodePort), reconciled only on drift. The tasks were moved out of
+  InfluxDB metric server `victoriametrics`, reconciled only on drift. The tasks were moved out of
   `observability.yml` unchanged.
-- Before it saves anything it checks `http://<k8s/ip>:30080/health` from the selected node, so it
+- Before it saves anything it checks from the selected node that the service answers, so it
   stops with a clear message while k8s-main is not up, instead of saving a metric server
   that sends nothing.
 - It connects as the admin user `andrew` (`pve_admin_user`), which the `deploy` target creates, with the operator's SSH key and sudo,

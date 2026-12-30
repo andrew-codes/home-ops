@@ -14,7 +14,7 @@ Only `scripts/deploy.ts` reads `firstmate-vm/password`. It reaches the guest thr
 
 # The Keyring Password Is Not The Admin Password
 
-`firstmate-vm/keyring-password` is the Default keyring's own password. Only `scripts/provision.ts` reads it and hands it to `pve-prepare.yml` in `secretVars`; keep the task there that writes it on the pipelined `secret_file` module (`copy` and `template` leave a copy in Ansible's temporary files, which a killed run keeps). Keep it out of `scripts/settings.ts`, Terraform variables, the snippet and command lines, and keep `no_log: true`. Never run `unlock-keyring` against the real keyring ([README](README.md#the-keyring-opens-by-itself)).
+`firstmate-vm/keyring-password` is the Default keyring's own password. Only `scripts/provision.ts` reads it, and hands it to its playbook in `secretVars`; keep every task that writes it on the pipelined `secret_file` module (`copy` and `template` leave a copy in Ansible's temporary files, which a killed run keeps). Keep it out of `scripts/settings.ts`, Terraform variables, the snippet and command lines, and keep `no_log: true`. Never run `unlock-keyring` against the real keyring ([README](README.md#the-keyring-opens-by-itself)).
 
 # The TrueNAS Login For The Home Assistant Share Stays Out Of Terraform, The Snippet And Command Lines
 

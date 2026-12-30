@@ -93,7 +93,7 @@ To enable it, run `PBS_ENABLE_NUT=1 OP_VAULT=<vault-name> yarn nx run pbs:deploy
 
 Change `nut_ups_name` in [`scripts/deploy.yml`](scripts/deploy.yml) if the server names the UPS something other than `ups`.
 
-The play converges to what the run asks for, so pass `PBS_ENABLE_NUT=1` on every run of a host that monitors the UPS.
+The play converges to what the run asks for: a run without `PBS_ENABLE_NUT=1` removes an existing UPS monitor. Pass it on every deploy that must keep one.
 
 ## Third vote of the Proxmox cluster
 
@@ -129,8 +129,8 @@ Sends this host's logs and metrics to the Kubernetes node (`k8s/ip`, which
   whole configuration (`/etc/rsyslog.conf` plus `/etc/rsyslog.d`). A config that fails is rolled
   back (the previous file is restored, or the new one removed) and the play fails before rsyslog
   restarts. The `restart rsyslog` handler runs only when the config changed.
-- Adds a `victoriametrics` InfluxDB (HTTP) metric server pointed at port `30080` with
-  `proxmox-backup-debug api create /config/metrics/influxdb-http`, and reconciles it with
+- Adds a `victoriametrics` InfluxDB (HTTP) metric server for the configured metrics service with
+  `proxmox-backup-debug api`, and reconciles it with
   `api set` when the URL, organization, bucket or enabled flag drifted. PBS has no
   `proxmox-backup-manager` subcommand for metric servers, so this calls the API locally.
 
@@ -163,7 +163,7 @@ count by (__name__) ({__name__=~"(cpustat|memory|nics|blockstat)_.*"})
 
 ## Backup and task health
 
-PBS's metric server carries no task results, so a failed backup, verify, prune or garbage collection is invisible to it. [`scripts/files/pbs-health.py`](scripts/files/pbs-health.py) fills the gap. A systemd timer (`pbs-health.timer`, every 5 minutes, [`scripts/files/pbs-health.timer`](scripts/files/pbs-health.timer) and [`scripts/templates/pbs-health.service.j2`](scripts/templates/pbs-health.service.j2)) runs it and POSTs Prometheus text to VictoriaMetrics' `/api/v1/import/prometheus`, the same door the [TrueNAS health job](../../apps/truenas/README.md#pool-and-disk-health) uses. The script is installed as a file at `/usr/local/lib/pbs-health/pbs-health.py`, not inlined in a command. It needs only `python3` (which Ansible requires anyway) and `proxmox-backup-debug`, which calls the local PBS API as root and keeps working while the `proxmox-backup` service is stopped. Every task is tagged `observability` and `health`, and a change to the script or the service runs it once at the end of the deploy, so a script that does not work fails the deploy.
+PBS's metric server carries no task results, so a failed backup, verify, prune or garbage collection is invisible to it. [`scripts/files/pbs-health.py`](scripts/files/pbs-health.py) fills the gap. A systemd timer (`pbs-health.timer`, every 5 minutes, [`scripts/files/pbs-health.timer`](scripts/files/pbs-health.timer) and [`scripts/templates/pbs-health.service.j2`](scripts/templates/pbs-health.service.j2)) runs it and sends Prometheus text to the configured metrics service, as the [TrueNAS health job](../../apps/truenas/README.md#pool-and-disk-health) does. The script is installed as a file at `/usr/local/lib/pbs-health/pbs-health.py`, not inlined in a command. It needs only `python3` (which Ansible requires anyway) and `proxmox-backup-debug`, which calls the local PBS API as root and keeps working while the `proxmox-backup` service is stopped. Every task is tagged `observability` and `health`, and a change to the script or the service runs it once at the end of the deploy, so a script that does not work fails the deploy.
 
 | Series                                                                                                | Labels                                               | Meaning                                                                                                                           |
 | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |

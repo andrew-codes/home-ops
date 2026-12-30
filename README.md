@@ -25,7 +25,7 @@ Everything else is tailnet-only, including the license service's owner page at `
 - That address is the Tailscale operator proxy in front of the Traefik gateway (`infrastructure/production/gateway`), tagged `tag:home-gateway`. Traefik terminates TLS with a Let's Encrypt wildcard certificate for `*.smith-simms.family` and routes by host name. The gateway's Service has no node ports, because those would answer on the home network too.
 - In the Tailscale admin console, `tag:home-gateway` needs a tag owner (`tag:k8s-operator`), and a grant must let the owner's users or devices reach `tag:home-gateway` on ports 443 and 80. Devices away from home also need split DNS for `smith-simms.family` to both Pi-holes.
 - A device that is off the tailnet or does not use Pi-hole cannot reach these names. They no longer resolve in public DNS.
-- The [home guard](infrastructure/base/home-guard/README.md) closes the routed path into the cluster; its README says what it covers.
+- The [home guard](infrastructure/base/home-guard/README.md) filters traffic on the cluster node; its README says what it drops.
 
 Break-glass, when the gateway, Tailscale or Pi-hole is down: the direct addresses are on the break-glass page in the Home Ops Private docs space.
 

@@ -38,7 +38,7 @@ Accounts are on only when all three are set. The pod reads the token only at sta
 
 **Free plan.** Cloudflare sends only to verified destination addresses (Email Service, Email Routing, Destination addresses), each confirmed by a link mailed to it. Sending to anyone needs Workers Paid. Add an address there before adding it on the owner page, or its codes never arrive.
 
-**HTTPS.** The Cloudflare redirect rule "Account HTTP to HTTPS" on the `andrew.codes` zone sends `http://drivers.andrew.codes/account` and the paths below `/account/` to HTTPS with a 301, as the calendar rule does for `/calendar`. Like it, it is kept in Cloudflare and drops the query string. Keep the rule in place. The rule matches the path `/account` or a path starting with `/account/`, so `/accounting` is not redirected.
+**HTTPS.** The Cloudflare redirect rule "Account HTTP to HTTPS" on the `andrew.codes` zone sends requests for the account pages to HTTPS. It is kept in Cloudflare. Keep the rule in place.
 
 **Registration.** Add the addresses that may sign in on the owner page. Read HOO-450 before changing Anyone may register. The owner page stays on the tailnet: `/owner` answers 404 at the public address.
 
@@ -71,7 +71,7 @@ To change the Google secret:
 3. Keep only the new `google-client-secret` line in `infrastructure/production/secrets/control4-licenses-sealed.yaml`. Restore everything else the command rewrote (`git checkout -p`, or `git checkout -- <file>` for whole files), commit and merge.
 4. Run `kubectl rollout restart deploy/control4-licenses`: the pod reads the secret only at start, and this change does not touch the pod template.
 
-Before a provider is named in `CALENDAR_PROVIDERS`, check that the Cloudflare redirect rule "Calendar HTTP to HTTPS" on the `andrew.codes` zone is in place. Change it there, and do not turn on a zone-wide setting for it.
+Before a provider is named in `CALENDAR_PROVIDERS`, check that the Cloudflare redirect rule "Calendar HTTP to HTTPS" on the `andrew.codes` zone is in place. Change it there.
 
 The service holds a sign-in in progress in memory and never writes it to `/data`, so the nightly backup of the volume holds none. A restart of the pod ends the sign-ins in progress, and the controller then asks for a new code.
 
