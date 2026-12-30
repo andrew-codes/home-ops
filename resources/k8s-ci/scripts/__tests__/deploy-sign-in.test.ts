@@ -1,3 +1,4 @@
+import { endGroup } from "@ha/ansible"
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import {
   sshdAvailable,
@@ -40,9 +41,6 @@ jest.mock("node:child_process", () => {
       mockRun.signal?.throwIfAborted()
       // The play leads a process group, so that one signal ends the shell and Ansible.
       const play = actual.spawn(command, args, { ...options, detached: true })
-      const end = () => process.kill(-play.pid, "SIGTERM")
-      mockRun.signal?.addEventListener("abort", end)
-      play.once("exit", () => mockRun.signal?.removeEventListener("abort", end))
       mockRun.plays.push(play)
       return play
     },
@@ -55,8 +53,9 @@ jest.mock("../paths", () => ({
   kubeconfigPath: "/dev/null",
 }))
 jest.mock("@ha/ansible", () => {
-  const { buildPlaybookCommand } = jest.requireActual("@ha/ansible")
+  const { buildPlaybookCommand, endGroup } = jest.requireActual("@ha/ansible")
   return {
+    endGroup,
     buildPlaybookCommand: (
       playbook: string,
       hosts: string[],
@@ -120,6 +119,14 @@ const withCiMachine = (
         servers.alongside(async (signal) => {
           mockRun.signal = signal
           mockRun.plays = []
+          let stopped: Promise<unknown> | undefined
+          const stop = () => {
+            const going = mockRun.plays.filter(
+              ({ exitCode, signalCode }) => exitCode === null && !signalCode,
+            )
+            stopped = Promise.all(going.map(({ pid }) => endGroup(pid!)))
+          }
+          signal.addEventListener("abort", stop, { once: true })
           mockRun.vars = {
             known_hosts_file: knownHosts,
             ansible_user: servers.user,
@@ -129,6 +136,8 @@ const withCiMachine = (
             () => "",
             (error: Error) => error.message,
           )
+          // The servers go once this has ended, and a play's shell can end before Ansible does.
+          await stopped
           const statuses = mockRun.plays.map(({ exitCode }) => exitCode)
           return { failure, output: printed(), written, statuses }
         }),

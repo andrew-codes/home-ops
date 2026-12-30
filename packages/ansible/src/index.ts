@@ -95,13 +95,22 @@ const buildPlaybookCommand = (
 // to begin within them.
 const interruptGraceMs = 3_000
 
-const groupRuns = (group: number): boolean => {
+/** Says whether the group was there to take the signal; 0 only asks. */
+const signalGroup = (group: number, signal: NodeJS.Signals | 0): boolean => {
   try {
-    process.kill(-group, 0)
+    process.kill(-group, signal)
     return true
   } catch {
     return false
   }
+}
+
+/** Interrupts the process group and settles once it is gone, by a kill when the interrupt does not end it. */
+const endGroup = async (group: number): Promise<void> => {
+  if (!signalGroup(group, "SIGINT")) return
+  const deadline = Date.now() + interruptGraceMs
+  while (signalGroup(group, 0) && Date.now() < deadline) await sleep(100)
+  while (signalGroup(group, "SIGKILL")) await sleep(100)
 }
 
 /**
@@ -123,18 +132,9 @@ const runInterruptible = async (
     stdio: ["ignore", "inherit", "inherit"],
   })
   const ended = once(child, "close") as Promise<[number | null, string | null]>
-  const group = child.pid
-  const interrupt = async (): Promise<void> => {
-    if (group === undefined || !groupRuns(group)) return
-    process.kill(-group, "SIGINT")
-    const deadline = Date.now() + interruptGraceMs
-    while (groupRuns(group) && Date.now() < deadline) await sleep(100)
-    if (groupRuns(group)) process.kill(-group, "SIGKILL")
-    while (groupRuns(group)) await sleep(100)
-  }
   let interrupted: Promise<void> | undefined
   const onAbort = () => {
-    interrupted = interrupt()
+    if (child.pid !== undefined) interrupted = endGroup(child.pid)
   }
   signal.addEventListener("abort", onAbort, { once: true })
   try {
@@ -401,4 +401,4 @@ const ensureCollection = (name: string): string => {
 }
 
 export type { PlaybookHosts, PlaybookOptions }
-export { buildPlaybookCommand, ensureCollection, runPlaybook }
+export { buildPlaybookCommand, endGroup, ensureCollection, runPlaybook }
