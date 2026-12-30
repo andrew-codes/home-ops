@@ -152,9 +152,9 @@ because its own play may wait for a restart; ssh still accepts only the saved ke
 take back work it finished before a machine lost its connection halfway.
 
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host
-key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`,
-`k8s-main`, `tailscale`, `truenas`, `pihole2`, `gaming-pc` and `pbs`. The storage check's key has none: it
-runs no `hostname`.
+key, runs `hostname` and prints the fingerprint of that host key, which is no secret: `pve-next`,
+`pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`, `k8s-main`, `tailscale`, `truenas`,
+`pihole2`, `gaming-pc` and `pbs`. The storage check's key has none: it runs no `hostname`.
 
 ## Which machines have a firstmate key, and replacing them
 

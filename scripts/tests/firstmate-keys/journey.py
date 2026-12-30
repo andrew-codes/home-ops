@@ -913,7 +913,9 @@ cd /fixture/repo && git init -q . && git add -A && git -c user.name=test -c user
   --receipt /tmp/{job}.receipt --output /tmp/{job}.output; echo "exit $?"; cat /tmp/{job}.receipt /tmp/{job}.output''',
                   check=False)
         machine = job.split(':')[0]
-        expect(f'{job} signs in', 'exit 0' in done.stdout and f'PASS  {machine}' in done.stdout,
+        fingerprint = sh(machine, f'ssh-keygen -lf {HOST_KEY}').stdout.split()[1]
+        expect(f'{job} signs in and names the host key the machine holds',
+               'exit 0' in done.stdout and f'PASS  {machine}' in done.stdout and fingerprint in done.stdout,
                done.stdout + done.stderr)
     expect('the checks change nothing on any machine', key_files() == files)
     # The key installed here works from this address alone and the deploy stays Andrew's own command.
