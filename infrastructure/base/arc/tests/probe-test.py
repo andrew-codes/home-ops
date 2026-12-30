@@ -270,7 +270,6 @@ class ProbeTest(unittest.TestCase):
                 self.probe("control-after", "--storage-control", apart_after, "--before", before, "--host-result", guest, "--out", after)
                 checked = self.probe("verify", "--before", before, "--host-result", guest, "--after", after, *replies)
                 self.assertEqual(checked.returncode, 0 if shown else 1, checked.stdout + checked.stderr)
-                self.assertEqual("Storage target blocked" in checked.stdout.splitlines(), shown, checked.stdout)
         self.inventory.write_text(listed_once)
 
         # HOO-1506, "Keep testing the exact storage target": a list with another address in its
@@ -348,9 +347,6 @@ class ProbeTest(unittest.TestCase):
                     self.assertEqual(status, 3, (first, seen, last))
                 else:
                     self.assertEqual(status == 0, seen in ("refused", "timeout"), (first, seen, last))
-                if output:
-                    # The line the caller releases the service by.
-                    self.assertEqual("Storage target blocked" in output.splitlines(), status == 0, (first, seen, last))
                 if seen in ("unreachable", "unproven") and output:
                     self.assertIn("Target 1: unproven", output)
             # Another list, phase, run or observation, or a time that is none, is no control.
@@ -372,7 +368,7 @@ class ProbeTest(unittest.TestCase):
                 path.write_text(json.dumps(record))
                 status, output = self.run_probe("verify", "--before", before, "--host-result", guest, "--after", after, *replies)
                 self.assertEqual(status, 1, path.name)
-                self.assertNotIn("Storage target blocked", output.splitlines())
+                self.assertIn("Storage target 1: unproven", output)
                 path.write_text(agreed)
             # A whole earlier run, its two replies and its merged records, replayed.
             self.assertEqual(verdict()[0], 0)

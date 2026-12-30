@@ -628,7 +628,6 @@ describe("probe", () => {
   let inventory: string
   let failingControl: string | undefined
   let requests: Record<string, string>[]
-  let verdict: string
   const nas: string = parse(
     fs.readFileSync(
       path.join(
@@ -645,20 +644,10 @@ describe("probe", () => {
     fs.writeFileSync(inventory, "{}")
     failingControl = undefined
     requests = []
-    verdict = "blocked"
   })
   afterEach(() => fs.rmSync(folder, { recursive: true, force: true }))
 
   // probe.py answers 2 for observations that still need the control after them.
-  const row = (index: number, word: string) =>
-    `Storage target ${index}: ${word} (timeout), k8s-main reached it before and after, 9 s apart\n`
-  /** verify's storage lines: "mixed" is one row blocked and another of the same target not. */
-  const verifyLines = () =>
-    verdict === "blocked"
-      ? `${row(1, "blocked")}Storage target blocked\n`
-      : verdict === "mixed"
-        ? row(1, "blocked") + row(2, "unproven")
-        : row(1, verdict)
   const answers = (
     failing?: string,
     seen = ["timeout", "timeout"],
@@ -687,9 +676,7 @@ describe("probe", () => {
           JSON.stringify(mode === "guest" ? { targets: seen } : {}),
         )
       const status = mode === failing ? failedStatus : mode === "guest" ? 2 : 0
-      // What verify says of the storage target, pass or fail.
-      const stdout = mode === "verify" && status !== 3 ? verifyLines() : "{}\n"
-      return { status, stdout, stderr: "" }
+      return { status, stdout: "{}\n", stderr: "" }
     }) as unknown as typeof spawnSync)
 
   const run = () => probe(configurationApi(), undefined, { inventory })
@@ -765,14 +752,17 @@ describe("probe", () => {
     )
   })
 
-  it("fails and clears only maintenance when verify fails and the target was blocked", async () => {
-    answers("verify")
+  it.each(["control-before", "guest", "control-after", "verify"])(
+    "fails and clears only maintenance when %s fails",
+    async (mode) => {
+      answers(mode)
 
-    await expect(run()).rejects.toThrow("Isolation is not proven")
+      await expect(run()).rejects.toThrow("Isolation is not proven")
 
-    expect(steps.at(-1)).toBe("reset/command.yml resume")
-    expect(steps).not.toContain("reset/command.yml release")
-  })
+      expect(steps.at(-1)).toBe("reset/command.yml resume")
+      expect(steps).not.toContain("reset/command.yml release")
+    },
+  )
 
   // The node's reset service, already released: reset.py holds it and lets it go.
   const releasedService = () => {
@@ -810,21 +800,18 @@ describe("probe", () => {
         expect(done.status).toBe(0)
       })
     return {
-      // What a deploy or an operator runs after maintenance.
-      resume: () =>
-        jest.mocked(runPlaybook)("command.yml", [], {
-          reset_command: "resume",
-        }),
+      // As reset.py's `held`.
       held: () =>
+        !fs.existsSync(path.join(folder, "released")) ||
         ["hold", "reached"].some((name) =>
           fs.existsSync(path.join(folder, name)),
         ),
     }
   }
 
-  // HOO-1506, "fail closed": a released service gets no job after a run that did not show the
-  // storage target blocked.
-  it.each([
+  // The user's choice on a failed isolation check: "Stop jobs only when Windows reached
+  // something it should not". The first release still takes a probe that passes.
+  const provesNothing: [string, () => void][] = [
     [
       "the storage control-before fails",
       () => {
@@ -841,30 +828,43 @@ describe("probe", () => {
     ],
     ["the list is refused", () => answers("control-before")],
     ["Windows gives no result", () => answers("guest-targets")],
-    [
-      "Windows could not show the target blocked",
-      () => {
-        answers("verify")
-        verdict = "unproven"
-      },
-    ],
     ["verify rejects a control", () => answers("verify", undefined, 3)],
-    [
-      "one of the target's two rows is not blocked",
-      () => {
-        answers("verify")
-        verdict = "mixed"
-      },
-    ],
-  ])("leaves a released service held when %s", async (_why, arrange) => {
+  ]
+
+  it.each(provesNothing)(
+    "leaves a released service running when %s",
+    async (_why, arrange) => {
+      const service = releasedService()
+      arrange()
+
+      await expect(run()).rejects.toThrow("Isolation is not proven")
+
+      expect(service.held()).toBe(false)
+      expect(steps).not.toContain("reset/command.yml release")
+    },
+  )
+
+  it.each(provesNothing)(
+    "keeps a service that no probe has released held when %s",
+    async (_why, arrange) => {
+      const service = releasedService()
+      fs.rmSync(path.join(folder, "released"))
+      arrange()
+
+      await expect(run()).rejects.toThrow("Isolation is not proven")
+
+      expect(service.held()).toBe(true)
+    },
+  )
+
+  it("keeps an earlier probe's isolation hold when this one proves nothing", async () => {
     const service = releasedService()
-    arrange()
+    fs.writeFileSync(path.join(folder, "reached"), "")
+    answers("guest-targets")
 
     await expect(run()).rejects.toThrow("Isolation is not proven")
-    await service.resume()
 
     expect(service.held()).toBe(true)
-    expect(steps).not.toContain("reset/command.yml release")
   })
 
   it("leaves a released service running after a probe that passed", async () => {
@@ -876,9 +876,9 @@ describe("probe", () => {
     expect(service.held()).toBe(false)
   })
 
-  // HOO-1506, "fail closed": no receipt claims a hold the node did not take.
-  it("claims no hold when the node does not take the isolation hold", async () => {
-    answers("guest-targets")
+  // HOO-1506, "fail closed": a lost reply leaves it unknown whether the node took the hold.
+  it("claims no hold when the node does not confirm the isolation hold", async () => {
+    answers(undefined, ["open", "timeout"])
     jest.mocked(logger.info).mockClear()
     jest
       .mocked(runPlaybook)
@@ -890,7 +890,9 @@ describe("probe", () => {
     await expect(run()).rejects.toThrow("unreachable")
 
     const notes = jest.mocked(logger.info).mock.calls.map(([line]) => line)
-    expect(notes).toContain("The isolation hold is not set on the node")
+    expect(notes).toContain(
+      "The isolation hold on the node could not be confirmed",
+    )
     expect(notes.join()).not.toContain("stays held")
     expect(steps).not.toContain("reset/command.yml resume")
   })
@@ -930,7 +932,7 @@ describe("probe", () => {
     await expect(run()).rejects.toThrow("more than 15 minutes")
 
     expect(steps).not.toContain("probe.py verify")
-    expect(steps).not.toContain("reset/command.yml resume")
+    expect(steps).not.toContain("reset/command.yml release")
     clock.mockRestore()
   })
 
@@ -979,7 +981,7 @@ describe("probe", () => {
     await expect(run()).rejects.toThrow("none")
 
     expect(steps).not.toContain("start.yml")
-    expect(steps).not.toContain("reset/command.yml resume")
+    expect(steps.at(-1)).toBe("reset/command.yml resume")
   })
 })
 

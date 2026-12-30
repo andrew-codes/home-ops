@@ -340,7 +340,6 @@ def main():
             pod_ok = pod.get("github") is True and all(result == "refused" for result in pod["targets"])
             print("Runner pod: passed" if pod_ok else "Runner pod: unproven")
             inside, ok = "the CI host", host.get("public") == "open" and pod_ok
-        storage_rows = []
         for index, (first, observed, last) in enumerate(zip(before["targets"], host["targets"], after["targets"]), 1):
             passed = first == last == "open" and observed in {"refused", "timeout"}
             verdict = "blocked from " + inside if passed else "unproven"
@@ -348,14 +347,10 @@ def main():
                 verdict = "reached from " + inside
             print(f"Target {index}: {verdict}")
             if storage[index - 1]:
-                storage_rows.append(passed)
                 # One line with no address, short enough and plain enough for a job's receipt.
                 word = "blocked" if passed else "reached" if observed == "open" else "unproven"
                 print(f"Storage target {index}: {word} ({observed}), k8s-main reached it before and after, {round(apart_seconds)} s apart")
             ok = ok and passed
-        # For the caller: the one target can be listed twice, and every row has to agree.
-        if storage_rows and all(storage_rows):
-            print("Storage target blocked")
         print("Public address: reachable" if host.get("public") == "open" else "Public address: unproven")
         return 0 if ok else 1
     except StorageUnproven:

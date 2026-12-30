@@ -31,8 +31,7 @@ const controlWindowMs = 900_000
  * and from k8s-main for the storage target.
  * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
  * A passing probe releases the service, which rolls the VM back before a job.
- * A probe that did not show the storage target blocked takes an isolation hold, which only
- * a release ends. Any other inconclusive probe leaves an existing one in place.
+ * A probe that proves nothing leaves any existing isolation hold in place.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -66,8 +65,6 @@ const run = async (
   // Every step reads this copy, so that a list saved during the run changes none of them.
   const targets = file("targets.json")
   const runId = randomUUID()
-  // Set by verify's verdict alone, so that a run that stops anywhere before it leaves the hold.
-  let storageBlocked = false
   const probe = (mode: string, args: string[], expected = [0]) => {
     const done = spawnSync(
       "python3",
@@ -87,9 +84,6 @@ const run = async (
       for (const line of `${done.stdout}${done.stderr}`.split("\n")) {
         if (line) note(line)
       }
-    }
-    if (mode === "verify") {
-      storageBlocked = /^Storage target blocked$/m.test(done.stdout)
     }
     if (!expected.includes(done.status as number)) {
       throw new Error(
@@ -123,14 +117,8 @@ const run = async (
     })
 
   let reachedATarget = false
-  let leftHeld = false
-  // Until the node takes it, only the maintenance hold stands, which a `resume` ends.
-  let holdMissing = false
-  const isolate = async () => {
-    holdMissing = true
-    await keepReset(nodeHost, quiet)
-    holdMissing = false
-  }
+  // A `keep` that fails may still have reached the node.
+  let holdConfirmed = false
   try {
     fs.copyFileSync(inventory, targets)
     await whileResetIsHeld(
@@ -192,7 +180,10 @@ const run = async (
           fs.readFileSync(file("guest.json"), "utf8"),
         )
         reachedATarget = seen.targets.includes("open")
-        if (reachedATarget) await isolate()
+        if (reachedATarget) {
+          await keepReset(nodeHost, quiet)
+          holdConfirmed = true
+        }
         const records = [
           "--before",
           file("before.json"),
@@ -228,28 +219,21 @@ const run = async (
         ])
         if (guest.status !== 2) throw new Error(failed)
       },
-      async () => {
-        leftHeld = reachedATarget || !storageBlocked
-        // Not the maintenance hold alone, which a deploy or a `resume` ends.
-        if (!storageBlocked) await isolate()
-        return leftHeld
-      },
+      () => reachedATarget,
       quiet,
     )
     // Only a probe that passed gets here. It ends the hold an earlier one left.
     await releaseReset(nodeHost, quiet)
   } finally {
-    if (reachedATarget) note("Windows reached a target it should not")
-    else if (leftHeld) note("The storage target is not proven blocked")
-    if (holdMissing) {
-      note("The isolation hold is not set on the node")
-      logger.info("Run the probe again before any resume or deploy.")
-    } else if (reachedATarget) {
-      note("The reset service stays held and gives no job")
-      logger.info("Close that hole, then run the probe again.")
-    } else if (leftHeld) {
-      note("The reset service stays held")
-      logger.info("Fix the cause, then run the probe again.")
+    if (reachedATarget) {
+      note("Windows reached a target it should not")
+      if (holdConfirmed) {
+        note("The reset service stays held and gives no job")
+        logger.info("Close that hole, then run the probe again.")
+      } else {
+        note("The isolation hold on the node could not be confirmed")
+        logger.info("Do not resume or deploy before you have checked the node.")
+      }
     }
     fs.rmSync(work, { recursive: true, force: true })
   }

@@ -7,8 +7,7 @@ deploys it, with a config file, the GitHub App's private key and the node filter
     reset.py run             the service: roll back, start, hand over one runner
                              configuration, watch the job, and again
     reset.py hold            wait for the job, stop the service and keep it stopped
-    reset.py keep            hold the service until a release, after a probe reached a target or did not
-                             show the storage target blocked
+    reset.py keep            hold the service until a release, after a probe reached a target
     reset.py resume          let the service run again, unless held for isolation
     reset.py release         record the release and let the service run
     reset.py report <url>    POST the readings to VictoriaMetrics
@@ -616,7 +615,7 @@ def resume(config: dict) -> int:
     except FileNotFoundError:
         pass
     if os.path.exists(os.path.join(state_dir, "reached")):
-        log("The service stays held: the last isolation probe did not prove it safe. A probe that passes releases it.")
+        log("The service stays held: a probe saw Windows reach a target. A probe that passes releases it.")
         return 0
     if awaiting_initial_probe(state_dir):
         log("The service stays held until the first isolation probe passes or an operator releases it.")
