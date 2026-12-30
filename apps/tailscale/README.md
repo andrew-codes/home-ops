@@ -19,7 +19,7 @@ for it already has them:
 
 Terraform signs in with the `pve-next/host` and `pve-next/password` fields.
 
-The join hands the key to `tailscale up` on its standard input, and its task runs with pipelining and `no_log`, which hide its values from Ansible's output. Never deploy with `ANSIBLE_KEEP_REMOTE_FILES` on. Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. If the join fails,
+The join hands the key to `tailscale up` on its standard input. The task enables pipelining, a transport setting, and uses `no_log`, which keeps its task output out of Ansible's log. Never deploy with `ANSIBLE_KEEP_REMOTE_FILES` on. Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. If the join fails,
 provision stops with Tailscale's reason.
 
 The new container accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before Terraform runs, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)). The keys are set when the container is created; a key added later reaches the live exit node only by adding it to `/root/.ssh/authorized_keys` in place.

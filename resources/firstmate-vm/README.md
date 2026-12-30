@@ -266,7 +266,7 @@ hostname `firstmate` ([`tasks/tailscale.yml`](src/deployment/tasks/tailscale.yml
   example `tag:firstmate`, which must exist in the tailnet policy), and a short expiry such as 1 day,
   since the key only matters for the first join. A tagged node has key expiry disabled; an untagged one
   would need re-authenticating in the console after the node key expires.
-- **The key reaches `tailscale up` on its standard input.** The join task runs with `no_log` and pipelining, which hide its values from Ansible's output. Ansible gets the key in the environment variable `TAILSCALE_AUTH_KEY`. If you stop the run during the join, the guest can still finish joining.
+- **The key reaches `tailscale up` on its standard input.** The join task enables pipelining, a transport setting, and uses `no_log`, which keeps its task output out of Ansible's log. Ansible gets the key in the environment variable `TAILSCALE_AUTH_KEY`. If you stop the run during the join, the guest can still finish joining.
 - **Idempotent.** When `tailscale status` says the node is `Running`, the join is skipped and the key is
   not needed or read by the play. A revoked or expired key does no harm. A later deploy can still
   upgrade the package or enable automatic updates. The field can be deleted after the first join. A fresh
