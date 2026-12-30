@@ -136,7 +136,7 @@ if os.path.exists(root + "/install-fails"):
 
 # Runs the script as python would, connecting only to what network.json lists, and logs every command it starts.
 # router.json, unless null, stands in for what router_targets gives.
-RUN = """import importlib.util, json, socket, sys
+RUN = """import importlib.util, json, os, pathlib, socket, sys
 from importlib.machinery import SourceFileLoader
 root, script, sys.argv = sys.argv[1], sys.argv[2], sys.argv[2:]
 open_to = {tuple(pair) for pair in json.load(open(root + "/network.json"))}
@@ -153,6 +153,14 @@ def record(event, args):
         with open(root + "/commands", "a") as file:
             file.write(json.dumps([str(word) for word in args[1]]) + "\\n")
 sys.addaudithook(record)
+# A vm.ts beside the run stands in for what the repository's one holds.
+if os.path.exists(root + "/vm.ts"):
+    read_text = pathlib.Path.read_text
+    def stand_in(path, *args, **kwargs):
+        if str(path).endswith("resources/k8s-ci/scripts/vm.ts"):
+            path = pathlib.Path(root) / "vm.ts"
+        return read_text(path, *args, **kwargs)
+    pathlib.Path.read_text = stand_in
 loader = SourceFileLoader("build_probe_inventory", script)
 build = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(build)
@@ -177,7 +185,7 @@ class BuildTest(unittest.TestCase):
         leftovers.begin()
 
     def build(self, *arguments, items=None, router=routed(), closed=(), install_fails=False,
-              reading=None, **op):
+              reading=None, opened=(), ci_source=None, **op):
         """One run in a folder of its own. closed takes (address, port) pairs out of the network."""
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -188,11 +196,13 @@ class BuildTest(unittest.TestCase):
         (root / "scratch").mkdir()
         if install_fails:
             (root / "install-fails").touch()
+        if ci_source is not None:
+            (root / "vm.ts").write_text(ci_source)
         if reading:
             (root / "reading.json").write_text(json.dumps(reading))
         (root / "items.json").write_text(json.dumps(ITEMS if items is None else items))
         (root / "router.json").write_text(json.dumps(router))
-        (root / "network.json").write_text(json.dumps([pair for pair in OPEN if tuple(pair) not in closed]))
+        (root / "network.json").write_text(json.dumps([*opened, *(pair for pair in OPEN if tuple(pair) not in closed)]))
         setup = {"default": "home", "holder": "home", "accounts": ["home"], "writes": "kept", **op}
         (root / "op.json").write_text(json.dumps(setup))
         env = dict(os.environ, PATH="%s:%s" % (root, os.environ["PATH"]), OP_STAND_IN=str(root), HOME=str(root / "scratch"),
@@ -303,14 +313,31 @@ class BuildTest(unittest.TestCase):
 
     # HOO-1497: "every target category HOO-781's approved plan names", which include "the router's own pages" and
     # "both Proxmox nodes".
-    def test_a_router_address_without_a_web_page_is_refused(self):
-        self.assert_refused(self.build(closed=[("192.0.2.1", 443)]), "router web page")
+    def test_a_web_port_on_another_of_the_routers_addresses_is_not_its_page(self):
+        # The internet side still answers on 443, as a forwarded web listener would.
+        self.assert_refused(self.build(closed=[("192.0.2.1", 443)]), "router web page: this computer cannot reach it")
+        off = dict(ITEMS, unifi=dict(ITEMS["unifi"], ip="192.0.2.99"))
+        self.assert_refused(self.build(items=off), "is not one of the router's addresses")
+
+    def test_a_network_whose_gateway_serves_no_web_page_is_still_saved(self):
+        root, done = self.build(closed=[("198.51.100.1", 443)])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_named_machine_at_the_routers_address_is_refused(self):
+        items = dict(ITEMS, **{"pve-next": {"host": "198.51.100.1"}})
+        self.assert_refused(self.build(items=items, opened=[["198.51.100.1", 22]]),
+                            "pve-next: it has the address of the router")
+
+    def test_an_unreadable_ci_address_source_names_k8s_ci_before_any_write(self):
+        for source in ('address: "999.0.2.1",\n', ""):
+            with self.subTest(source=source):
+                self.assert_refused(self.build(ci_source=source), "k8s-ci: its address could not be read")
 
     def test_one_machine_is_not_counted_as_two_named_ones(self):
         for item, field, address in (("pve-next", "host", PVE_NODE_2), ("truenas", "ip", WINDOWS_DEV)):
             with self.subTest(item=item):
                 items = dict(ITEMS, **{item: {field: address}})
-                self.assert_refused(self.build(items=items), "one would count twice")
+                self.assert_refused(self.build(items=items), "of another named machine")
 
     def test_an_item_1password_will_not_give_names_its_category_and_repeats_nothing(self):
         for item, category, router in (("truenas", "NAS", routed()), ("unifi", "router reading", None)):

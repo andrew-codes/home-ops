@@ -39,7 +39,6 @@ NAMED = (
     ('NAS', 'truenas/ip', (22, 443, 80)),
     ('tailnet addresses', 'home-gateway/ip', (443, 80)),
 )
-WEB_PORTS = (443, 80)
 # job.py's six fields, by the values the reviewed job reads them from.
 ROUTER = {'host': 'unifi/ip', 'username': 'unifi/username', 'password': 'unifi/password', 'k8s': 'k8s/ip',
           'nodeHost': 'pve-node-2/host', 'nodeName': 'pve-node-2/hostname'}
@@ -94,7 +93,7 @@ def router_targets(module, job, vault, at):
     return found, raw
 
 
-def assemble(job, vault, found, storage, no_forwards, at):
+def assemble(saver, module, job, vault, found, storage, no_forwards, at):
     at('what the router gave')
     # ci:network-isolation is what reaches the storage network. This computer may not, so the storage range and
     # target stay as the router reading gives them, and a list without either is never saved.
@@ -116,23 +115,30 @@ def assemble(job, vault, found, storage, no_forwards, at):
         if not job.reachable(target['address'], target['port']):
             raise Missing('forwarded TCP ports: this computer cannot reach every one')
 
-    # Windows must not reach the router's pages, and a closed SSH port says nothing about them.
-    for address in found['router_addresses']:
-        port = next((number for number in WEB_PORTS if job.reachable(address, number)), None)
-        if port is None:
-            raise Missing('router web page: this computer cannot reach it on every router address')
-        target = {'kind': 'router', 'address': address, 'port': port}
-        if target not in targets:
-            targets.append(target)
+    at('router web page')
+    # The router's own page is where the pinned HTTPS read goes. A web port answering on another of the router's
+    # addresses may be a forwarded service.
+    try:
+        router = socket.gethostbyname(value(vault, ROUTER['host'], 'router web page'))
+    except OSError:
+        raise Missing(f"router web page: the address in {ROUTER['host']} could not be resolved") from None
+    if router not in found['router_addresses']:
+        raise Missing(f"router web page: {ROUTER['host']} is not one of the router's addresses")
+    if not job.reachable(router, 443):
+        raise Missing('router web page: this computer cannot reach it')
+    target = {'kind': 'router', 'address': router, 'port': 443}
+    if target not in targets:
+        targets.append(target)
 
-    # One address under two names is one machine, and the plan's two would be checked as one.
-    named = set()
+    # One address under two names is one machine, and the plan's two would be checked as one. The router is
+    # listed on its own, so a machine's name must not point at it either.
+    named = set(found['router_addresses'])
 
     def add(category, address, ports, networks):
         if not any(ipaddress.ip_address(address) in network for network in networks):
             raise Missing(f'{category}: its address is not on the network it should be on')
         if address in named:
-            raise Missing(f'{category}: it has the address of another named machine, so one would count twice')
+            raise Missing(f'{category}: it has the address of the router or of another named machine')
         named.add(address)
         port = next((number for number in ports if job.reachable(address, number)), None)
         if port is None:
@@ -149,7 +155,7 @@ def assemble(job, vault, found, storage, no_forwards, at):
             raise Missing(f'{category}: the address in {name} could not be resolved') from None
         add(category, address, ports, [TAILNET] if category == 'tailnet addresses' else ranges)
     ci = job.inventory.CI_NETWORK
-    add('k8s-ci', job.ci_address(), (22,), [ci])
+    add('k8s-ci', saver.ci_address(module, job), (22,), [ci])
     found['home_ranges'] = [str(network) for network in [*ranges, subnet, ci, TAILNET]]
     found['targets'] = targets
     return found
@@ -177,7 +183,7 @@ def main(arguments):
         at('1Password account')
         vault = saver.open_vault(module)
         found, storage = router_targets(module, job, vault, at)
-        found = assemble(job, vault, found, storage, bool(arguments), at)
+        found = assemble(saver, module, job, vault, found, storage, bool(arguments), at)
         at('probe check and save')
         if not saver.check_and_save(module, vault, json.dumps(found).encode()):
             print(f'Failed step: {step[0]}.')

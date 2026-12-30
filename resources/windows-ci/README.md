@@ -150,7 +150,7 @@ against those rules.
 It takes, and checks that this computer reaches:
 
 - a sample device on each home network the router lists, and each TCP port the router forwards;
-- the router's web page, port 443 or 80, on each network and on the internet side;
+- the router's address on each network and on the internet side, and its web page, port 443 at `unifi/ip`;
 - `windows-dev`, both Proxmox nodes, which must be at two addresses, and the NAS, at `windows-dev/ip`, `pve-next/host`, `pve-node-2/host` and
   `truenas/ip`;
 - the home gateway's tailnet address, `home-gateway/ip`;
