@@ -1097,20 +1097,19 @@ def add_fields(title, **fields):
 
 
 def rebuilt_exit_node(guests):
-    """The exit node's own provision and deploy, whose plays only say where they ran, on a host that no search of the
-    two nodes would ask: pve-next holds another guest under the same number."""
+    """The exit node's own provision and deploy, whose plays only say where they ran. The other node holds another guest
+    under the same number."""
     print('\n=== a rebuild, from the provision to the next deploy ===')
     vmid = ''.join(address['tailscale'].split('.')[1:])
-    guests['pve-next'][vmid] = {'host': address['k8s-main'], 'status': 'running', 'tool': 'pct'}
-    guests['pve-node-2'][vmid] = {'host': address['tailscale'], 'status': 'running', 'tool': 'pct'}
+    guests['pve-next'][vmid] = {'host': address['tailscale'], 'status': 'running', 'tool': 'pct'}
+    guests['pve-node-2'][vmid] = {'host': address['k8s-main'], 'status': 'running', 'tool': 'pct'}
     place_guests(guests)
-    write('tailscale', '/etc/agent-channel.pub', read('pve-node-2', '/etc/stand-in/channel.pub'))
+    write('tailscale', '/etc/agent-channel.pub', read('pve-next', '/etc/stand-in/channel.pub'))
     old = public_key('tailscale', HOST_KEY)
     agent = read('mac', '/root/agent_key.pub').strip()
     add_fields('tailscale', ip=address['tailscale'], ssh_host_key=old, auth_key='stand-in-key', subnet_routes='192.0.2.0/24')
-    add_fields('proxmox', ip=address['pve-node-2'], username='root@pam', password='stand-in-password',
-               ssh_host_key=public_key('pve-node-2', HOST_KEY))
-    for title, fields in (('proxmox-host', {'pve': address['pve-node-2']}), ('proxmox-ssh-key', {'public': agent}),
+    add_fields('pve-next', password='stand-in-password')
+    for title, fields in (('proxmox-ssh-key', {'public': agent}),
                           ('dev-ssh-key', {'public': agent}), ('pihole', {'ip': '192.0.2.3'}),
                           ('terraform-state', {'bucket': 'stand-in-states', 'key-id': 'stand-in-id', 'application-key': 'stand-in-key',
                                                's3-url': 'https://s3.us-west-004.backblazeb2.com'})):
@@ -1133,7 +1132,7 @@ def rebuilt_exit_node(guests):
            code != 0 and len(ran('tailscale')) == 1 and 'scripts/bin/save-host-key tailscale' in output, output)
     code, output = nx('tailscale:provision')
     expect("the provision saves the new key, read on the host it made the container on, and its deploy goes on",
-           code == 0 and new != old and field('tailscale', 'ssh-host-key') == new and ran('pve-node-2') == ['provision']
+           code == 0 and new != old and field('tailscale', 'ssh-host-key') == new and ran('pve-next') == ['provision']
            and ran('tailscale') == ['observability', 'deployment', 'observability'], output)
     code, output = nx('tailscale:deploy-observability')
     expect('the next deploy signs in', code == 0 and len(ran('tailscale')) == 4, output)
