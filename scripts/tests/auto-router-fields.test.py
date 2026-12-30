@@ -126,6 +126,24 @@ class RouterFields(unittest.TestCase):
         self.assertLessEqual({'rule: no network reports a VPN type: missing',
                               'rule: every network purpose is supported: missing', 'exists: VPN network: missing',
                               'exists: second WAN network: missing'}, set(unread))
+        no_range = said(lambda made: made['networks'].append(
+            {'name': 'IoT', 'purpose': 'corporate', 'enabled': True, 'ipv6_interface_type': 'none'}))
+        self.assertLessEqual({'rule: one CI network: missing', 'rule: the target list is within its limit: missing',
+                              'rule: every home network has a listed device: missing'}, set(no_range))
+        self.assertIn('rule: every home network has a listed device: missing',
+                      said(lambda made: made.update(health=[])))
+        typed = said(lambda made: made['networks'][0].update(vpn_type=['standin-private-name']))
+        self.assertLessEqual({'rule: no network reports a VPN type: refused', 'exists: VPN network: missing'},
+                             set(typed))
+        # A refusal the records state stands beside what other records lack.
+        wan = router()['networks'][3]
+        unmarked = {key: value for key, value in wan.items() if key != 'enabled'}
+        self.assertIn('rule: the WAN record is marked enabled: refused',
+                      said(lambda made: made['networks'].extend([{**wan, 'enabled': False}, unmarked])))
+        self.assertIn('rule: one public WAN address: refused',
+                      said(lambda made: made['health'].append({'subsystem': 'wan'})))
+        self.assertIn('rule: the router lists are within their limits: refused',
+                      said(lambda made: made.update(clients=None, health=[{}] * 9)))
         in_storage = said(lambda made: made['networks'].append(
             {'name': 'NAS', 'purpose': 'corporate', 'enabled': True, 'ipv6_interface_type': 'none',
              'ip_subnet': STORAGE['storage_subnet']}))

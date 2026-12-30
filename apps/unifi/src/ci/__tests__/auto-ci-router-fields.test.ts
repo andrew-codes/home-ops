@@ -154,6 +154,11 @@ test("judges every rule in one read and repeats nothing the router said", async 
   for (const line of [...goodLines, ...lines]) {
     expect(line).not.toMatch(/standin|\d+\.\d+\.\d+\.\d+/)
   }
+  // A flag stated on keeps its refusal although `usg` leaves a field out.
+  settings = [{ key: "usg", upnp_enabled: true }]
+  expect((await surveySession(session, config)).rules).toEqual(
+    expect.arrayContaining([["UPnP and NAT-PMP are off", "refused"]]),
+  )
   expect(requests.every((method) => method === "GET")).toBe(true)
   expect(controller.state.writes).toHaveLength(writes)
 })

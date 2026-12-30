@@ -225,12 +225,12 @@ rule: router plan has nothing to change: refused
 rule: router verification passes: refused
 rule: settings reply is complete: accepted
 rule: settings rows are the expected ones: missing
-rule: UPnP and NAT-PMP are off: missing
+rule: UPnP and NAT-PMP are off: refused
 rule: network list reply is complete: accepted
 rule: forward list reply is complete: accepted
 rule: client list reply is complete: accepted
 rule: health reply is complete: accepted
-rule: a network record has a name and a purpose: missing
+rule: a network record has a name and a purpose: refused
 rule: no network reports a VPN type: missing
 rule: no other network reports WAN settings: missing
 rule: the WAN record is marked enabled: missing

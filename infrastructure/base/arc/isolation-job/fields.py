@@ -68,9 +68,10 @@ def passes(rule, *args):
 def verdict(rows, rule, needs):
     """One verdict for a rule over every record it judges."""
     refused = [row for row in rows if not passes(rule, row)]
-    if any(not isinstance(row, dict) or any(name not in row for name in needs) for row in refused):
-        return MISSING
-    return REFUSED if refused else ACCEPTED
+    # One record refused for what it states is a known refusal, whatever another one lacks.
+    if any(isinstance(row, dict) and all(name in row for name in needs) for row in refused):
+        return REFUSED
+    return MISSING if refused else ACCEPTED
 
 
 def records(value):
@@ -84,6 +85,12 @@ def withheld(outcome, unread):
 
 def unread_network(row):
     return not passes(inventory.network_record, row)
+
+
+def unread_range(row):
+    """A routed network the run would list, whose range cannot be read."""
+    return (not unread_network(row) and row['purpose'] in inventory.LAN_PURPOSES and not inventory.skipped(row)
+            and not passes(inventory.lan_range, row))
 
 
 def unread_forward(row):
@@ -107,10 +114,12 @@ def network_verdicts(networks):
         else:
             found.append((name, withheld(verdict(rows, rule, needs), unread)))
     for role, shown in (('storage', 'storage'), ('ci', 'CI'), ('wan', 'WAN')):
+        # A network with no readable range may be a second CI network.
+        unknown = unread or role == 'ci' and any(map(unread_range, judged))
         outcome = ACCEPTED if passes(inventory.one_network, roles, role) else REFUSED
-        if unread and role not in roles:
+        if unknown and role not in roles:
             outcome = MISSING
-        found.append((f'one {shown} network', withheld(outcome, unread)))
+        found.append((f'one {shown} network', withheld(outcome, unknown)))
     return found
 
 
@@ -132,8 +141,11 @@ def limit_verdicts(survey, storage):
     """The limits and the sampling rule, each judged on the records that can be read."""
     lists = [survey.get(name) for name in ('networks', 'forwards', 'clients', 'health')]
     complete = all(isinstance(value, list) for value in lists)
-    found = [('the router lists are within their limits',
-              (ACCEPTED if passes(inventory.collection_limits, survey) else REFUSED) if complete else MISSING)]
+    # A list that did not arrive counts as within its limit, so that one past its limit still refuses.
+    read = {name: rows if isinstance(rows, list) else [None] if name == 'networks' else []
+            for name, rows in zip(('networks', 'forwards', 'clients', 'health'), lists)}
+    outcome = ACCEPTED if passes(inventory.collection_limits, read) else REFUSED
+    found = [('the router lists are within their limits', withheld(outcome, not complete))]
     networks, forwards, clients, health = lists
     opened = set()
     for row in records(forwards):
@@ -153,6 +165,7 @@ def limit_verdicts(survey, storage):
         try:
             inventory.network_record(row)
             inventory.add_network(row, subnet, ranges, gateways)
+            networks_unread = networks_unread or unread_range(row)
         except Exception:
             networks_unread = True
     ranges.discard(None)
@@ -178,7 +191,8 @@ def limit_verdicts(survey, storage):
     listed = all(passes(inventory.sample_candidates, network, known, gateways) for network in ranges - {subnet})
     clients_unread = not isinstance(clients, list) or not all(passes(inventory.client_record, row) for row in clients)
     if listed:
-        sampled = withheld(ACCEPTED, networks_unread or not isinstance(clients, list))
+        # The WAN address is never sampled, so an unread one may be a range's only listed device.
+        sampled = withheld(ACCEPTED, networks_unread or wan_unread or not isinstance(clients, list))
     else:
         # A record that was not read may be the missing device, or the storage range this one is taken for.
         sampled = MISSING if clients_unread or subnet is None else REFUSED
@@ -190,6 +204,8 @@ def health_verdict(health):
     wan = [row for row in records(health) if row.get('subsystem') == 'wan']
     if passes(inventory.wan_address, health if isinstance(health, list) else None):
         return ACCEPTED
+    if len(wan) > 1 or any('wan_ip' in row and not passes(inventory.wan_address, [row]) for row in wan):
+        return REFUSED
     return MISSING if not wan or any('wan_ip' not in row for row in wan) else REFUSED
 
 
@@ -241,9 +257,11 @@ def report(survey, storage):
     unread = not isinstance(networks, list) or any(unread_network(row) for row in networks)
     # Only a purpose or VPN type the router states counts; a malformed record says neither.
     vpn = any(isinstance(row.get('purpose'), str) and 'vpn' in row['purpose']
-              or not passes(inventory.no_vpn_type, row) for row in rows)
-    for name, held in (('VPN network', vpn), ('second WAN network', len(groups['WAN network']) > 1)):
-        lines.append(f"exists: {name}: {'yes' if held else MISSING if unread else 'no'}")
+              or isinstance(row.get('vpn_type'), str) and not passes(inventory.no_vpn_type, row) for row in rows)
+    vpn_unread = unread or any(not isinstance(row.get('vpn_type'), (str, type(None))) for row in rows)
+    for name, held, unknown in (('VPN network', vpn, vpn_unread),
+                                ('second WAN network', len(groups['WAN network']) > 1, unread)):
+        lines.append(f"exists: {name}: {'yes' if held else MISSING if unknown else 'no'}")
     return lines
 
 

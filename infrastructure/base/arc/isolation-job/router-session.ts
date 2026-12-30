@@ -97,9 +97,10 @@ const FORWARDING = [
   "nat_pmp_enabled",
 ]
 
+const reported = (row: Row, keys: string[]) =>
+  keys.filter((key) => key in row).map((key) => row[key])
+
 const forwardingRule = (settings: Row[]) => {
-  const reported = (row: Row, keys: string[]) =>
-    keys.filter((key) => key in row).map((key) => row[key])
   // Every row's flags count, so that none can contradict `usg` unseen.
   const dynamicSettings = settings.flatMap((row) => {
     // `usg` must say both are off: a flag it leaves out is not an off one.
@@ -220,10 +221,24 @@ export async function surveySession(
     settings = await readRows(session, "settings", "get/setting")
   })
   const present = settingsPresence(settings ?? [])
-  const usg = (settings ?? []).filter((row) => row?.key === "usg")
+  const readable = (settings ?? []).filter(
+    (row): row is Row => typeof row === "object" && row !== null,
+  )
+  const usg = readable.filter((row) => row.key === "usg")
+  // A flag stated as anything but off refuses, whatever else is absent.
+  const flagged = readable.some((row) =>
+    reported(
+      row,
+      row.key === "upnp" ? [...FORWARDING, "enabled"] : FORWARDING,
+    ).some((value) => value !== false),
+  )
   if (usg.length === 0) {
-    rules.push(["settings rows are the expected ones", "missing"])
-    rules.push(["UPnP and NAT-PMP are off", "missing"])
+    const repeated = readable.filter((row) => row.key === "upnp").length > 1
+    rules.push([
+      "settings rows are the expected ones",
+      repeated ? "refused" : "missing",
+    ])
+    rules.push(["UPnP and NAT-PMP are off", flagged ? "refused" : "missing"])
   } else {
     await judge("settings rows are the expected ones", () =>
       settingsRowsRule(settings as Row[]),
@@ -234,7 +249,7 @@ export async function surveySession(
     const absent = usg.some(
       (row) => !("upnp_enabled" in row) || !("upnp_nat_pmp_enabled" in row),
     )
-    if (!off && absent) {
+    if (!off && absent && !flagged) {
       rules[rules.length - 1] = ["UPnP and NAT-PMP are off", "missing"]
     }
   }
