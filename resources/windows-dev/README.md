@@ -107,8 +107,7 @@ running maximum rather than increasing it to the un-applied 48 GiB declaration f
 ### Room on `pve-next`
 
 `pve-next` has 123.5 GiB and 8 GiB of swap. The measurements below are from Grafana on Dec 20 to Dec 30,
-while windows-dev ran with 32 GiB and 16 cores. The host used 98.8 GiB most of the time and 107.6 GiB at its busiest. Its memory target was 80% then; pve-next's target was changed to 85% at about 4:29 PM New York time on Dec 30, 2026.
-From 4:30 to 5:11 PM, used memory was above 80% in all 42 one-minute readings and peaked at 83%, while Proxmox continued giving memory out. firstmate grew from 33.5 GiB at 4:29 PM to 47.9 GiB of its 48 GiB maximum at 4:56 PM, and windows-dev reached 32 GiB. At least 21.0 GiB remained available, swap did not grow, and guest memory pressure was 0. These readings show a limit above 83%, not the exact 85%; no memory return at 85% was observed.
+while windows-dev ran with 32 GiB and 16 cores. The host used 98.8 GiB most of the time and 107.6 GiB at its busiest. Its memory target was 80% for the earlier measurements; the target was changed to 85% on Dec 30. In the 42 one-minute readings after the change, used memory stayed above 80% and peaked at 83%, while Proxmox continued giving memory out. firstmate grew from 33.5 GiB to 47.9 GiB of its 48 GiB maximum, and windows-dev reached 32 GiB. At least 21.0 GiB remained available, swap did not grow, and guest memory pressure was 0. These readings show a limit above 83%, not the exact 85%; no memory return at 85% was observed.
 
 The windows-dev guest's memory stayed pinned at about 32.3 GiB on the host even while Proxmox requested up to
 8 GiB from Windows. That request only reduced guest free memory; it did not give memory back to `pve-next`.
