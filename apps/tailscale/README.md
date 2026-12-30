@@ -11,19 +11,15 @@ joins with the same field, and a one-off key works once.
 Before the first run, the computer that runs it needs two things for pve-next. The CI cluster uses both, so a computer set up
 for it already has them:
 
-- It trusts the cluster's CA for pve-next, because Terraform checks the API's certificate before it sends the password
+- It trusts the cluster's CA for pve-next, because Terraform checks the configured API address's certificate before it sends the password
   ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)).
 - It knows the SSH host key of pve-next and holds a key that logs in as root there
-  ([Trust the machines](../../resources/k8s-ci/README.md#trust-the-machines)). Ansible sets up the new container over that login, and stops at a host key that `~/.ssh/known_hosts` does
-  not hold. When your SSH agent holds a key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it
+  ([Trust the machines](../../resources/k8s-ci/README.md#trust-the-machines)). The Proxmox step's SSH login to pve-next stops at a host key that `~/.ssh/known_hosts` does not hold. When your SSH agent holds a key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it
   plans anything.
 
-Terraform signs in with `pve-next/host` and `pve-next/password` as `root@pam`.
+Terraform signs in with the `pve-next/host` and `pve-next/password` fields.
 
-With Ansible's default settings the auth key is never on a command line, in a log or in a file, so a run
-that you stop or that is killed leaves no copy of it. Never deploy with `ANSIBLE_KEEP_REMOTE_FILES` on.
-Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. Only your account and an administrator can read it there, until
-the run and its ssh connection end. On the new container, `tailscale up` reads the key from its standard input. If the join fails,
+The join hands the key to `tailscale up` on its standard input. The task enables pipelining, a transport setting, and uses `no_log`, which keeps its task output out of Ansible's log. Never deploy with `ANSIBLE_KEEP_REMOTE_FILES` on. Ansible gets it in the environment variable `TAILSCALE_AUTH_KEY`. If the join fails,
 provision stops with Tailscale's reason.
 
 The new container accepts every public key in `proxmox/ssh-key/public` and `dev/ssh-key/public` (one key per line, checked before Terraform runs, see [`@ha/ssh-public-keys`](../../packages/ssh-public-keys/README.md)). The keys are set when the container is created; a key added later reaches the live exit node only by adding it to `/root/.ssh/authorized_keys` in place.

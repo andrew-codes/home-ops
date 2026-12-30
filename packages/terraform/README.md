@@ -5,15 +5,12 @@ resources/firstmate-vm, apps/pihole, apps/tailscale).
 
 ## The Proxmox certificate
 
-Each of these projects, and `resources/ops-runner`, checks the certificate of the Proxmox API before it sends the password.
+Each of these projects, and `resources/ops-runner`, checks the certificate of the configured Proxmox API address before it sends the password.
 [`test-certificate.sh`](test-certificate.sh) shows it with the real provider for `resources/k8s`, `resources/windows-dev`,
 `resources/firstmate-vm`, `resources/ops-runner`, `apps/pihole` and `apps/tailscale`: the `scripts/test-terraform.sh` of
-each calls it with stand-in variables. `resources/k8s-ci` has a check of its own. A run that stops at the certificate adds
-where the trust step is to Terraform's error.
+each calls it with stand-in variables. `resources/k8s-ci` has a check of its own. A run that stops at the certificate fails with a certificate verification error; the trust steps are in [The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate).
 
-The check does not cover a redirect. The Proxmox provider follows one from a server whose certificate it accepted, and can
-send the password on to the new address, over plain HTTP too. Point the API address straight at Proxmox, with no proxy in
-front that redirects.
+Point the API address straight at Proxmox, with no proxy in front that redirects.
 
 ## Where the states live
 
@@ -57,8 +54,7 @@ Things that are easy to get wrong:
   for a guest that exists reads the state with `statePull` first and stops: `provision` of resources/k8s, windows-dev
   (also `finish-install`), firstmate-vm and k8s-ci, and `vm-plan` and `vm-apply` of resources/k8s.
 - Do not import a lost state. For a cloned VM an import plans a replacement, and for a container Terraform follows the old
-  container id and plans to replace the running one. For windows-dev, which is installed from an ISO, an import has not
-  been tried.
+  container id and plans to replace the running one.
 - `yarn nx run <project>:clean/provision` deletes the clone's local state files. Run it only once `statePull` shows that the
   bucket holds that VM, and never in a clone whose local state file is the only copy.
 - The bucket's lifecycle rule must keep all versions. A bad write is then rolled back by restoring the previous version in

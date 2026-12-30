@@ -147,7 +147,7 @@ The result:
 
 - never on a command line, so never in `ps`
 - never written to disk, never committed, and never present in any build output - there is no build
-- never echoed or logged, including under `bash -x setup.sh`
+- the setup script disables shell tracing around the credential handoff, so `bash -x setup.sh` does not trace the password
 - stored by macOS as the account's own credential, which is what seeds its login keychain
 
 An empty password is rejected before `sysadminctl` is spawned: macOS refuses it outright on a FileVault machine and silently creates a passwordless account on one without FileVault, and the caller cannot tell those apart afterwards.
@@ -245,8 +245,8 @@ Instead `setup.sh` pipes it to [`src/set-time-machine-destination.tcl`](src/set-
 The result:
 
 - never on a command line, so never in `ps`
-- never written to disk, and never committed
-- never echoed or logged, including under `bash -x setup.sh`
+- the script keeps only a SHA-256 hash of the password, to notice a changed password on a re-run; the keychain step below stores the password itself
+- the setup script disables shell tracing around the credential handoff, so `bash -x setup.sh` does not trace the password
 - stored by `tmutil` itself in the **system keychain**, which is what lets `backupd` remount the share unattended
 
 ### Keeping the destination available
