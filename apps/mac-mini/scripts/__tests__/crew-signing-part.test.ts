@@ -230,7 +230,7 @@ needsAnsible(it)("loads only the signing part's tasks", () => {
   expect(names).toEqual([
     ...findCrewGit,
     "Restore the Infinitary crew signing key",
-    "Note in the job's receipt that Git is too old",
+    "Note in the job's receipt that Git did not read the checkout condition",
     "Stop when the crew's Git cannot scope the signer by checkout folder",
     "Report that the optional crew signing key is missing",
     "Note in the job's receipt whether crew signing changed",

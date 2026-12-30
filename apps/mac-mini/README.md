@@ -147,9 +147,9 @@ personal signing settings.
 
 The crew's Git must be 2.56 or later, the first with this condition. A crew shell on this Mac runs the Git inside
 Infinitary, so the part looks that one up in the installed app at each run, and stops without changing anything when it
-is missing or older. A failure for an older Git says the version and folder of the Git it saw. An older Git on the same
-Mac, such as the one Apple ships in `/usr/bin`, skips the condition, so commits made with it follow your own signing
-settings: signed with your key, or not signed. To run the check without
+is missing or does not read the condition. A failure for the latter says the version and folder of the Git it saw. An
+older Git on the same Mac, such as the one Apple ships in `/usr/bin`, skips the condition, so commits made with it
+follow your own signing settings: signed with your key, or not signed. To run the check without
 restoring a key, use `yarn nx run mac-mini:deploy-part --part=crew-signing-verify`.
 
 The part holds Git's `.gitconfig.local.lock` while it writes. If an interrupted run leaves that lock, check that no

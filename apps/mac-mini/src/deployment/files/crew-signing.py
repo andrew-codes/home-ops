@@ -13,8 +13,7 @@ import tempfile
 
 BEGIN = "# home-ops begin: Infinitary crew commit signing"
 END = "# home-ops end: Infinitary crew commit signing"
-# The deploy names the Git by its full path: on a Mac the search path this program is given is not the one it keeps,
-# since Apple's /usr/bin/python3 may put the folder of its own older Git ahead.
+# The deploy names the Git by its full path, so which Git runs here does not depend on the order of the search path.
 GIT = os.environ.get("CREW_GIT", "git")
 
 
@@ -43,8 +42,8 @@ def write(path, content, mode):
 
 
 def git_scopes_by_checkout():
-    """Whether that Git reads an includeIf "worktree:" condition, new in Git 2.56. An older Git skips it
-    without a word, which would leave every crew commit unsigned."""
+    """Whether that Git reads an includeIf "worktree:" condition, new in Git 2.56. A Git that does not read it skips
+    it without a word, so crew commits would follow whatever signing settings are already there."""
     with tempfile.TemporaryDirectory() as folder:
         folder = pathlib.Path(folder).resolve()
         repository, included, probe = folder / "repository", folder / "included", folder / "config"
@@ -303,7 +302,7 @@ def main():
         print("SKIPPED")
         return
     if not git_scopes_by_checkout():
-        print("\n".join(["OLD GIT", *git_seen(sys.argv[1])]))
+        print("\n".join(["NO SCOPE", *git_seen(sys.argv[1])]))
         return
     print(install(sys.argv[1], private.strip() + b'\n'))
 

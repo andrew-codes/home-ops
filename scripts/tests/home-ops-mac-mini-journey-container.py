@@ -278,8 +278,8 @@ class Journey(unittest.TestCase):
         return home
 
     def stand_in_apple_python(self, tools):
-        """Apple's /usr/bin/python3 as taken to behave on the Mac: its developer tools' folder, with the older Git, ends
-        up ahead of the search path the program was given."""
+        """Injects one way the Mac could run another Git than the one asked for: a /usr/bin/python3 that puts its own
+        tools' folder, holding an older Git, ahead of the search path it was given."""
         python = Path("/usr/bin/python3")
         real = python.resolve()
         python.unlink()
@@ -391,24 +391,27 @@ class Journey(unittest.TestCase):
                 self.assertNotIn("Connection", SSHD_LOG.read_text())
                 self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
 
-    # The captain's choice on review may need a newer Git. An older one skips the condition without a word, so the job
-    # says so and leaves signing as it was.
-    def test_requested_a_signing_job_stops_when_the_crews_git_is_too_old(self):
+    # The captain's choice on review may need a newer Git. One that does not read the condition skips it without a word,
+    # so the job says which Git that was and leaves signing as it was. It asks for an update only of a Git below 2.56.
+    def test_requested_a_signing_job_stops_when_the_crews_git_does_not_read_the_condition(self):
         home = self.signing_mac()
-        # The app's Git: 2.43 reads no value through a condition it does not know.
-        self.stand_in_git(APP_GIT,
-                          '#!/bin/sh\ncase "$*" in\n--version) echo "git version 2.43.0"; exit ;;\n'
-                          '--exec-path) echo %s/libexec/git-core; exit ;;\n*crew.probe) exit 1 ;;\nesac\n'
-                          'exec /usr/bin/git "$@"\n' % APP_GIT.parents[1])
-        before = self.held(home)
-        code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
-        self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
-                         (1, "JOB", "Git seen was 2-43-0 in Applications Infinitary app Contents Resources git "
-                          + APP_GIT.parents[1].name), SSHD_LOG.read_text())
-        self.assertIn("NOTE=crew signing needs a newer Git on the Mac and was not changed\n",
-                      (harness.FIXTURE / "out/receipt").read_text())
-        self.assertIn(b"is older than Git 2.56", JOB_OUTPUT.read_bytes())
-        self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
+        for version, older in (("2.43.0", True), ("2.56.1", False)):
+            with self.subTest(version):
+                self.stand_in_git(APP_GIT,
+                                  '#!/bin/sh\ncase "$*" in\n--version) echo "git version %s"; exit ;;\n'
+                                  '--exec-path) echo %s/libexec/git-core; exit ;;\n*crew.probe) exit 1 ;;\nesac\n'
+                                  'exec /usr/bin/git "$@"\n' % (version, APP_GIT.parents[1]))
+                before = self.held(home)
+                code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
+                self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
+                                 (1, "JOB", "Git seen was %s in Applications Infinitary app Contents Resources git %s"
+                                  % (version.replace(".", "-"), APP_GIT.parents[1].name)), SSHD_LOG.read_text())
+                self.assertIn("NOTE=Git on the Mac did not read the checkout condition and crew signing was not "
+                              "changed\n", (harness.FIXTURE / "out/receipt").read_text())
+                said = JOB_OUTPUT.read_bytes()
+                self.assertIn(b"did not read the checkout condition", said)
+                self.assertEqual(b"update Infinitary" in said, older)
+                self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
 
     # The first mate's steer on this task: "have the verifier fail clearly if an app update moves or removes it". The
     # deploy and the verifier share the one lookup.

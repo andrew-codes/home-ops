@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-# The deploy names the Git by its full path, since Apple's /usr/bin/python3 does not keep the search path it is given.
+# The deploy names the Git by its full path, so which Git runs here does not depend on the order of the search path.
 GIT = os.environ.get("CREW_GIT", "git")
 
 

@@ -367,7 +367,7 @@ it("writes nothing when Git cannot scope the signer by checkout folder", () => {
       env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` },
     })
     expect(result.stdout.trim().split("\n")).toEqual([
-      "OLD GIT",
+      "NO SCOPE",
       "2.43.0",
       path.join(bin, "git"),
       "/usr/lib/git-core",
