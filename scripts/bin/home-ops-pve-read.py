@@ -28,8 +28,9 @@ NODES = {'pve-next': 'PVE_NEXT', 'pve-node-2': 'PVE_NODE_2'}
 ARGUMENT = re.compile(r'[A-Za-z0-9/_.:,=+%-]+')
 LVM_READ_ONLY = '--nolocking --config devices/hints=none --devicesfile='
 READS = {
-    # lower_<port> exists only while the port is on the running bridge.
-    'cat': r'/sys/class/net/[A-Za-z0-9_.-]+/lower_[A-Za-z0-9_.-]+/carrier',
+    # lower_<port> exists only while the port is on the running bridge. The other two files are public host keys.
+    'cat': r'/sys/class/net/[A-Za-z0-9_.-]+/lower_[A-Za-z0-9_.-]+/carrier'
+           r'|/etc/pve/nodes/[a-z0-9-]+/ssh_known_hosts|/etc/ssh/ssh_host_rsa_key\.pub',
     'date': r'\+%s',
     'findmnt': r'-n -o SOURCE --target /[A-Za-z0-9/_.-]+',
     # Without --tree, lsblk lists a partition beside its drive rather than under it.
@@ -173,17 +174,26 @@ def forward(node, words):
     return done.returncode
 
 
+def saved_key(node):
+    """The host key the job was handed for a node, as `type blob`."""
+    return ' '.join(Path(os.environ['HOME_OPS_' + NODES[node] + '_KNOWN_HOSTS']).read_text().split()[1:3])
+
+
 def forward_ssh(words):
-    """The one hop a play makes itself, from pve-next to pve-node-2 as root. The job signs in to pve-node-2 directly:
-    pve-next has no key of the job's, and no command runs through it."""
+    """The one hop a play makes itself, from pve-next to pve-node-2 as root, under the saved host key or the one the
+    cluster keeps. The job signs in to pve-node-2 directly, under the saved one: pve-next has no key of the job's, and no
+    command runs through it."""
     name = own_name('pve-node-2')
-    hop = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
-           '-o', f'HostKeyAlias={name}', '-o', f'UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts',
-           '-o', 'GlobalKnownHostsFile=none', 'root@' + os.environ['HOME_OPS_PVE_NODE_2_HOST']]
-    if words[:len(hop)] != hop:
-        print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
-        return 126
-    return forward('pve-node-2', words[len(hop):])
+    for keys in (['-o', f'HostKeyAlias={name}', '-o', f'UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts',
+                  '-o', 'GlobalKnownHostsFile=none'],
+                 ['-o', 'UserKnownHostsFile=none', '-o', 'GlobalKnownHostsFile=none',
+                  '-o', 'KnownHostsCommand=/bin/echo %H ' + saved_key('pve-node-2')]):
+        hop = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
+               *keys, 'root@' + os.environ['HOME_OPS_PVE_NODE_2_HOST']]
+        if words[:len(hop)] == hop:
+            return forward('pve-node-2', words[len(hop):])
+    print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
+    return 126
 
 
 def play_setting(play, name):
@@ -218,9 +228,9 @@ def move_plan():
     """move-node.yml in its plan mode, with pve-next's commands run there and its hop to pve-node-2 made directly."""
     # No backup is read: `pvesm list` activates whatever storage the name then holds, which can mount a share, and
     # no read of the node's configuration before it holds for the listing's own.
-    status = run_play('pve-next', ['date', 'lvs', 'pvecm', 'pvesh', 'qm', 'sha256sum'], MOVE_PLAY,
+    status = run_play('pve-next', ['cat', 'date', 'lvs', 'pvecm', 'pvesh', 'qm', 'sha256sum'], MOVE_PLAY,
                       {'move_mode': 'plan', 'read_backups': False, 'to_node': own_name('pve-node-2'),
-                       'to_address': os.environ['HOME_OPS_PVE_NODE_2_HOST']})
+                       'to_address': os.environ['HOME_OPS_PVE_NODE_2_HOST'], 'to_host_key': saved_key('pve-node-2')})
     print("PASS  the rehearsal's checks pass. Before the move: the Route line above says whether the restart is still "
           'to come, and the move needs a backup under two hours old, which this job does not list, make or check'
           if status == 0 else 'FAIL  the move cannot run: see the task that failed')

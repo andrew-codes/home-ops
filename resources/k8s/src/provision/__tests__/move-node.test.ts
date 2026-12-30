@@ -16,6 +16,15 @@ const tmpDirs: string[] = []
 // The target's name in Proxmox, which is not the title of its 1Password item.
 const TARGET = "node-b"
 const TARGET_ADDRESS = "192.0.2.42"
+// The host key 1Password has for it, and the RSA one Proxmox keeps in the cluster's files.
+const SAVED_KEY = "ssh-ed25519 AAAAsaved"
+const OWN_KEY = "ssh-rsa AAAAown"
+// The node the VM leaves, as the fields of the second node's item would hold it by mistake.
+const SOURCE_FIELDS = {
+  to_node: "pve-next",
+  to_address: "192.0.2.41",
+  to_host_key: "ssh-ed25519 AAAAsource",
+}
 
 afterAll(() => {
   tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
@@ -136,11 +145,24 @@ if name == "lvs":
                     ["data", "vm-30000-disk-0", "snap_vm-120144-disk-0_before", *state["pool_volumes"]]))
     out("%d %s\\n" % (state["disk_virtual_bytes"], state["disk_data_percent"]))
 
+if name == "cat":
+    node = args[0].split("/")[4]
+    key = state["cluster_key"] if node == "${TARGET}" else "ssh-rsa AAAAsourceown"
+    if args != ["/etc/pve/nodes/%s/ssh_known_hosts" % node] or key is None:
+        fail("cat: No such file or directory", 1)
+    out("%s %s" % (node, key))
+
 if name == "ssh":
+    start = ["-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no"]
+    for address, saved, own in (("${TARGET_ADDRESS}", "${SAVED_KEY}", "${OWN_KEY}"),
+                                ("${SOURCE_FIELDS.to_address}", "${SOURCE_FIELDS.to_host_key}", "ssh-rsa AAAAsourceown")):
+        if args == start + ["-o", "UserKnownHostsFile=none", "-o", "GlobalKnownHostsFile=none",
+                            "-o", "KnownHostsCommand=/bin/echo %H " + saved, "root@" + address,
+                            "cat", "/etc/ssh/ssh_host_rsa_key.pub"]:
+            out(own + " root@node\\n")
     # Proxmox keeps a node's host key in the node's own file, under its name. A node with another name has no file.
-    hop = ["-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
-           "-o", "HostKeyAlias=${TARGET}", "-o", "UserKnownHostsFile=/etc/pve/nodes/${TARGET}/ssh_known_hosts",
-           "-o", "GlobalKnownHostsFile=none", "root@${TARGET_ADDRESS}"]
+    hop = start + ["-o", "HostKeyAlias=${TARGET}", "-o", "UserKnownHostsFile=/etc/pve/nodes/${TARGET}/ssh_known_hosts",
+                   "-o", "GlobalKnownHostsFile=none", "root@${TARGET_ADDRESS}"]
     if args[:len(hop)] != hop:
         fail("Host key verification failed.", 255)
     # lvs --noheadings ... pve/data, a 4000 GiB pool
@@ -185,6 +207,8 @@ type Cluster = {
   target_carrier: string | null
   pool_volumes: string[]
   target_online: boolean
+  // The host key in the cluster's file of the target, null when that file is missing.
+  cluster_key: string | null
   // The snippet on the target: null when missing, "same" for the copy of pve-next's, else another hash.
   target_snippet: string | null
   target_pool_avail: number
@@ -221,6 +245,7 @@ const healthy = (now: number): Cluster => ({
   // The VM's disk and its cloud-init drive, both on the thin pool: the real VM's layout.
   pool_volumes: ["vm-120144-disk-0", "vm-120144-cloudinit"],
   target_online: true,
+  cluster_key: OWN_KEY,
   target_snippet: "same",
   target_pool_avail: 3000 * GIB,
   quorate: true,
@@ -265,6 +290,7 @@ const run = (
   const bin = path.join(dir, "bin")
   fs.mkdirSync(bin)
   for (const name of [
+    "cat",
     "qm",
     "pvesh",
     "pvesm",
@@ -303,6 +329,7 @@ const run = (
         move_mode: mode,
         to_node: TARGET,
         to_address: TARGET_ADDRESS,
+        to_host_key: SAVED_KEY,
         ansible_connection: "local",
         ansible_become: false,
         start_delay_seconds: 0,
@@ -371,6 +398,38 @@ needsAnsible(describe)("move-node plan", () => {
       "Backup and restore (restore writes the used part, drops every write since the newest backup): 5 min",
     )
   })
+
+  // HOO-1363: a sign-in uses the key that was compared. pvesh, for the target's API, and qm migrate
+  // sign in to the target with the key the cluster keeps, not with the saved one.
+  it.each(
+    (["plan", "backup", "restart", "move", "offline"] as const).flatMap(
+      (mode) => [
+        { mode, keeps: "another key", key: "ssh-rsa AAAAother" },
+        { mode, keeps: "no key", key: null },
+      ],
+    ),
+  )(
+    "refuses in $mode mode when the cluster keeps $keeps for the target, before a sign-in that trusts it",
+    ({ mode, key }) => {
+      const result = run(mode, (state) => {
+        state.cluster_key = key
+      })
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain(
+        key
+          ? `The cluster keeps another host key for ${TARGET}`
+          : "No such file or directory",
+      )
+      expect(
+        result.calls.filter((call) =>
+          call.some((word) =>
+            /^(HostKeyAlias=.*|\/nodes\/.*|migrate)$/.test(word),
+          ),
+        ),
+      ).toEqual([])
+      expect(changed(result.calls)).toEqual([])
+    },
+  )
 
   it("refuses when the target has no bridge the VM's network cards use, before anything stops", () => {
     const result = run("plan", (state) => {
@@ -465,12 +524,7 @@ needsAnsible(describe)("move-node plan", () => {
       { to_node: undefined },
       "must be the target node's name in Proxmox",
     ],
-    // Both fields of the item, name and address, hold those of the wrong node.
-    [
-      "the node the VM leaves",
-      { to_node: "pve-next", to_address: "192.0.2.41" },
-      "is already on pve-next",
-    ],
+    ["the node the VM leaves", SOURCE_FIELDS, "is already on pve-next"],
   ])(
     "refuses to move when it is given %s for the target",
     (_what, target, said) => {

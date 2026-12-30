@@ -88,6 +88,10 @@ def out(value):
 
 # sysfs gives every port its own carrier file, and a bridge holds lower_<port> only for a port on it now, whatever
 # the API's list says.
+if name == "cat" and not args[0].startswith("/sys/"):
+    # A node has a host key of its own. The cluster's files are the same on every node.
+    path = "/fixture/rsa-%s.pub" % node if args[0] == "/etc/ssh/ssh_host_rsa_key.pub" else args[0]
+    out(open(path).read().strip())
 if name == "cat":
     parts = args[0].split("/")
     if parts[5].startswith("lower_"):
@@ -171,6 +175,8 @@ sys.exit(2)
 # the board job alone.
 LVM = "--nolocking --config devices/hints=none --devicesfile="
 LISTED = [
+    "cat /etc/pve/nodes/{name}/ssh_known_hosts",
+    "cat /etc/ssh/ssh_host_rsa_key.pub",
     "cat /sys/class/net/{name}/lower_{name}/carrier",
     "date +%s",
     "findmnt -n -o SOURCE --target {path}",
@@ -296,14 +302,15 @@ def setUpModule():
                       '[ ! -e /fixture/node-environment ] || . /fixture/node-environment\n'
                       'exec sh -c "$SSH_ORIGINAL_COMMAND"\n')
     logged.chmod(0o755)
-    for key in ("job", *("host-" + node for node in HOSTS)):
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(FIXTURE / key)], check=True)
+    for kind, key in (("ed25519", "job"), *((kind, name + node) for node in HOSTS
+                                            for kind, name in (("ed25519", "host-"), ("rsa", "rsa-")))):
+        subprocess.run(["ssh-keygen", "-q", "-t", kind, "-N", "", "-f", str(FIXTURE / key)], check=True)
     Path("/root/.ssh").mkdir(mode=0o700, exist_ok=True)
     shutil.copy(FIXTURE / "job.pub", "/root/.ssh/authorized_keys")
     os.chmod("/root/.ssh/authorized_keys", 0o600)
     for node, address in HOSTS.items():
-        subprocess.run(["/usr/sbin/sshd", "-f", "/dev/null", "-h", str(FIXTURE / ("host-" + node)), "-o",
-                        "ListenAddress=" + address, "-o", "PidFile=none", "-o",
+        subprocess.run(["/usr/sbin/sshd", "-f", "/dev/null", "-h", str(FIXTURE / ("host-" + node)),
+                        "-h", str(FIXTURE / ("rsa-" + node)), "-o", "ListenAddress=" + address, "-o", "PidFile=none", "-o",
                         "ForceCommand=" + str(logged), "-o",
                         "SetEnv=STAND_IN_NODE=%s STAND_IN_NAME=%s PATH=%s:/usr/bin:/bin" % (node, OWN_NAMES[node], node_bin)],
                        check=True)
@@ -316,7 +323,15 @@ def public_key(name):
 class OnNodes(unittest.TestCase):
     """A job's sign-in to the stand-in nodes, and what they were asked."""
 
+    # Where Proxmox keeps the second node's host key, always the RSA one (PVE/Cluster/Setup.pm).
+    RECORDED = Path("/etc/pve/nodes") / TARGET / "ssh_known_hosts"
+
+    def record(self, key):
+        self.RECORDED.parent.mkdir(parents=True, exist_ok=True)
+        self.RECORDED.write_text("%s %s\n" % (TARGET, key))
+
     def setUp(self):
+        self.record(public_key("rsa-pve-node-2"))
         for log in ("calls.log", "sshd-commands.log", "effects.log"):
             (FIXTURE / log).write_text("")
         agent = str(FIXTURE / "agent.sock")
@@ -421,6 +436,11 @@ class ReadJobs(OnNodes):
                 self.assertEqual(status, 1, output)
                 self.assertIn(said, output)
                 self.assertIn("FAIL  the move cannot run", output)
+        with self.subTest("another host key in the cluster's files"):
+            self.record(public_key("rsa-pve-next"))
+            status, output = self.job("move-plan")
+            self.assertEqual(status, 1, output)
+            self.assertIn("The cluster keeps another host key for " + TARGET, output)
         self.assertSentOnlyListedReads()
 
     def test_a_node_with_another_host_key_runs_nothing(self):
@@ -723,6 +743,10 @@ class ReadJobs(OnNodes):
             "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=" + check, "-o", "UpdateHostKeys=no",
             "-o", "HostKeyAlias=" + name, "-o", "UserKnownHostsFile=/etc/pve/nodes/%s/ssh_known_hosts" % name,
             "-o", "GlobalKnownHostsFile=none", "root@" + address]
+        saved = lambda key: [
+            "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
+            "-o", "UserKnownHostsFile=none", "-o", "GlobalKnownHostsFile=none",
+            "-o", "KnownHostsCommand=/bin/echo %H " + public_key(key), "root@" + HOSTS["pve-node-2"]]
         for words in (["as", "pve-next", "qm", "shutdown", "120144"],
                       ["as", "pve-next", "vzdump", "120144"],
                       ["as-ssh", "-o", "BatchMode=yes", "root@" + TARGET, "date", "+%s"],
@@ -737,6 +761,8 @@ class ReadJobs(OnNodes):
                       ["as-ssh", *hop(TARGET), "dmidecode", "-t", "slot"],
                       ["as", "pve-node-2", "dmidecode", "-s", "system-serial-number"],
                       ["as-ssh", *hop(TARGET), "dmidecode", "-s", "baseboard-serial-number"],
+                      ["as-ssh", *saved("host-pve-next"), "cat", "/etc/ssh/ssh_host_rsa_key.pub"],
+                      ["as-ssh", *saved("host-pve-node-2"), "cat", "/etc/ssh/ssh_host_rsa_key"],
                       # The title of a node's item is no name of a node.
                       ["as", "pve-next", "pvesh", "get", "/nodes/pve-node-2/status", "--output-format", "json"],
                       ["as", "pve-next", "pvesm", "list", "pbs-nas", "--vmid", "120144", "--output-format", "json"],
@@ -818,7 +844,8 @@ class OnlyReads(unittest.TestCase):
                 ["smartctl", "-j", "-i", "-H", "-A", "/dev/nvme0n1"], ["date", "+%s"], ["pvecm", "status"],
                 ["pvs", *READS.LVM_READ_ONLY.split(), "--reportformat", "json", "-o", "pv_name,vg_name"],
                 ["lvs", *READS.LVM_READ_ONLY.split(), "--noheadings", "-o", "lv_name", "pve"],
-                ["cat", "/sys/class/net/vmbr0/lower_enp5s0/carrier"]]
+                ["cat", "/sys/class/net/vmbr0/lower_enp5s0/carrier"], ["cat", "/etc/ssh/ssh_host_rsa_key.pub"],
+                ["cat", "/etc/pve/nodes/%s/ssh_known_hosts" % TARGET]]
         # What the same programs can also read, and no job may send.
         unlisted = [["pvesh", "get", path, "--output-format", "json"] for path in (
             "/cluster/config", "/cluster/backup", "/access/users", "/nodes/%s/config" % TARGET, "/nodes/pve-next/qemu",
@@ -828,7 +855,8 @@ class OnlyReads(unittest.TestCase):
                      ["dmidecode"], ["dmidecode", "-t", "baseboard"], ["dmidecode", "-s", "baseboard-asset-tag"],
                      ["dmidecode", "-s", "system-uuid"], ["dmidecode", "-s", "baseboard-serial-number"],
                      ["lspci", "-D", "-vv"], ["lspci", "-vv", "-d", "::0200"],
-                     ["sha256sum", "/etc/shadow"], ["cat", "/etc/pve/user.cfg"], ["lsblk", "-J"], ["findmnt", "-J"],
+                     ["sha256sum", "/etc/shadow"], ["cat", "/etc/pve/user.cfg"], ["cat", "/etc/ssh/ssh_host_rsa_key"],
+                     ["lsblk", "-J"], ["findmnt", "-J"],
                      ["lvs", *READS.LVM_READ_ONLY.split()], ["pvs", *READS.LVM_READ_ONLY.split()]]
         sent, passed_on, kept_back, for_board = 0, 0, 0, 0
         for case in range(self.CASES):
@@ -882,7 +910,6 @@ class MoveHop(OnNodes):
     FIRST_CHANGE = {"plan": [], "backup": ["vzdump 120144"], "restart": ["qm shutdown"], "move": ["qm migrate"],
                     "offline": ["qm shutdown"]}
     SETTINGS = Path("/etc/ssh/ssh_config.d/any-key.conf")
-    RECORDED = Path("/etc/pve/nodes") / TARGET / "ssh_known_hosts"
     LOGIN = Path("/root/.ssh/id_ed25519")
     # Run by a node's sshd before each command it is sent.
     AT_SIGN_IN = FIXTURE / "node-environment"
@@ -893,26 +920,25 @@ class MoveHop(OnNodes):
         self.SETTINGS.write_text("StrictHostKeyChecking no\nKnownHostsCommand /bin/echo %H %t %K\n"
                                  "ControlMaster auto\nControlPath /root/.ssh/shared-%C\nControlPersist 5\n")
         shutil.copy(FIXTURE / "job", self.LOGIN)
-        self.RECORDED.parent.mkdir(parents=True, exist_ok=True)
         for left in (self.SETTINGS, self.LOGIN, self.AT_SIGN_IN):
             self.addCleanup(left.unlink, missing_ok=True)
 
     def play(self, mode, cluster_has, given, key, snippet=SNIPPET):
         """The play's exit status and output, and the changes it asked pve-next for. `cluster_has` is the address the cluster
         has for the target, `given` the one the play is told, `key` the host key the cluster keeps for it, and `snippet`
-        the hash of the target's snippet."""
+        the hash of the target's snippet. The host key saved for the target is pve-node-2's."""
         state = healthy()
         state["snippet"]["pve-node-2"] = snippet
         state["members"][1]["ip"] = cluster_has
         state["backups"] = [{"volid": "pbs-nas:backup/vm/120144/fresh", "ctime": int(time.time())}]
         (FIXTURE / "state.json").write_text(json.dumps(state))
-        self.RECORDED.write_text("%s %s\n" % (TARGET, key))
+        self.record(key)
         for log in ("effects.log", "sshd-commands.log"):
             (FIXTURE / log).write_text("")
         done = subprocess.run(
             ["ansible-playbook", "-i", "localhost,", "/source/resources/k8s/src/provision/move-node.yml", "-e", json.dumps({
-                "move_mode": mode, "to_node": TARGET, "to_address": given, "ansible_connection": "local",
-                "ansible_become": False})],
+                "move_mode": mode, "to_node": TARGET, "to_address": given, "to_host_key": public_key("host-pve-node-2"),
+                "ansible_connection": "local", "ansible_become": False})],
             env={"PATH": "%s:/usr/bin:/bin" % (FIXTURE / "node-bin"), "HOME": "/root", "LANG": "C.UTF-8",
                  "STAND_IN_NODE": "pve-next", "STAND_IN_NAME": "pve-next"},
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
@@ -934,39 +960,47 @@ class MoveHop(OnNodes):
         second = HOSTS["pve-node-2"]
         for mode, change in self.FIRST_CHANGE.items():
             with self.subTest(mode):
-                status, output, changes = self.play(mode, second, second, public_key("host-pve-node-2"))
+                status, output, changes = self.play(mode, second, second, public_key("rsa-pve-node-2"))
                 self.assertEqual(changes, change, output)
                 self.assertEqual(status == 0, mode == "plan", output)
                 self.assertEqual({node for node, _ in self.sent()}, {"pve-node-2"})
 
-    def test_a_wrong_key_stops_every_mode_before_a_change(self):
+    # The saved key and the cluster's own are looked at apart, so each alone has to stop the move.
+    def test_another_key_in_the_clusters_files_stops_every_mode_before_it_is_trusted(self):
         second = HOSTS["pve-node-2"]
-        self.assertStopsEveryMode("Host key verification failed", cluster_has=second, given=second, key=public_key("job"))
+        for other in ("rsa-pve-next", "job"):
+            self.assertStopsEveryMode("The cluster keeps another host key for " + TARGET, last_read="cat",
+                                      cluster_has=second, given=second, key=public_key(other))
+
+    def test_a_machine_without_the_saved_key_stops_every_mode_though_the_cluster_keeps_its_key(self):
+        other = HOSTS["pve-next"]
+        self.assertStopsEveryMode("Host key verification failed", cluster_has=other, given=other,
+                                  key=public_key("rsa-pve-next"))
 
     def test_a_key_that_is_wrong_from_the_last_read_on_stops_every_mode_before_a_change(self):
         second = HOSTS["pve-node-2"]
         self.AT_SIGN_IN.write_text('case "$SSH_ORIGINAL_COMMAND" in lvs*) echo "%s %s" >%s ;; esac\n' % (
             TARGET, public_key("job"), self.RECORDED))
         self.assertStopsEveryMode("Host key verification failed", last_read="lvs", cluster_has=second, given=second,
-                                  key=public_key("host-pve-node-2"))
+                                  key=public_key("rsa-pve-node-2"))
 
     def test_a_missing_snippet_stops_neither_a_backup_nor_the_restart(self):
         second = HOSTS["pve-node-2"]
         for mode in ("backup", "restart"):
             with self.subTest(mode):
-                _, output, changes = self.play(mode, second, second, public_key("host-pve-node-2"), snippet=None)
+                _, output, changes = self.play(mode, second, second, public_key("rsa-pve-node-2"), snippet=None)
                 self.assertEqual(changes, self.FIRST_CHANGE[mode], output)
 
     def test_another_machine_at_the_address_stops_every_mode_before_a_change(self):
         other = HOSTS["pve-next"]
         self.assertStopsEveryMode("Host key verification failed", cluster_has=other, given=other,
-                                  key=public_key("host-pve-node-2"))
+                                  key=public_key("rsa-pve-node-2"))
 
     # Another member of the cluster can be online, have its own key there, and not be the second node.
     def test_a_member_at_another_address_than_given_stops_every_mode_before_a_change(self):
         other = HOSTS["pve-next"]
         self.assertStopsEveryMode("The cluster has another address for " + TARGET, cluster_has=other,
-                                  given=HOSTS["pve-node-2"], key=public_key("host-pve-next"))
+                                  given=HOSTS["pve-node-2"], key=public_key("rsa-pve-next"))
 
 
 class NoAddress(unittest.TestCase):

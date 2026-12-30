@@ -53,7 +53,8 @@
     from_node: pve-next
     # to_node is the target's name in Proxmox and to_address its address, which scripts/move-node.ts reads from the
     # `hostname` and `host` fields of the pve-node-2 item. Neither has a default here: the title of that item is not
-    # the name, and only both together tell the second node from another member.
+    # the name, and only both together tell the second node from another member. to_host_key is the host key saved
+    # for it, from the `ssh-host-key` field, which is not the one the cluster keeps.
     move_mode: plan
     vg_name: pve
     disk_storage: local-lvm
@@ -79,6 +80,11 @@
       ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
       -o HostKeyAlias={{ to_node }} -o UserKnownHostsFile=/etc/pve/nodes/{{ to_node }}/ssh_known_hosts
       -o GlobalKnownHostsFile=none root@{{ to_address }}
+    # The same under the saved host key alone, for the one sign-in that comes before target_ssh may be trusted.
+    saved_key_ssh: >-
+      ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
+      -o UserKnownHostsFile=none -o GlobalKnownHostsFile=none
+      -o "KnownHostsCommand=/bin/echo %H {{ to_host_key }}" root@{{ to_address }}
     # The CPU flags of x86-64-v3 (what QEMU's x86-64-v3 model needs), as /proc/cpuinfo names them.
     shared_cpu_flags: [avx, avx2, bmi1, bmi2, f16c, fma, abm, movbe, xsave]
     shutdown_timeout_seconds: 900
@@ -136,6 +142,29 @@
         fail_msg: >-
           The cluster has another address for {{ to_node }} than the one the move was given, so it is not known to be the
           second node. Compare the hostname and host fields of the pve-node-2 item with the cluster. Nothing was changed.
+        quiet: true
+
+    - name: Read the host key the cluster keeps for the target node
+      ansible.builtin.command: cat /etc/pve/nodes/{{ to_node }}/ssh_known_hosts
+      register: cluster_host_key
+      changed_when: false
+
+    # Proxmox keeps a node's RSA key there (PVE/Cluster/Setup.pm) and the saved one is an ED25519 key, so the two texts
+    # always differ. The machine that proves it holds the saved key says which RSA key is its own.
+    - name: Read that key from the machine that holds the saved one
+      ansible.builtin.command: "{{ saved_key_ssh }} cat /etc/ssh/ssh_host_rsa_key.pub"
+      register: own_host_key
+      changed_when: false
+
+    # Before the first pvesh of the target's own API: like target_ssh and qm migrate, it signs in there with the key
+    # the cluster keeps.
+    - name: Require the cluster to keep the host key of the machine that holds the saved one
+      ansible.builtin.assert:
+        that: cluster_host_key.stdout.split() == [to_node] + own_host_key.stdout.split()[:2]
+        fail_msg: >-
+          The cluster keeps another host key for {{ to_node }} than the machine with the saved key has, so a sign-in from
+          {{ from_node }} could reach another machine. `pvecm updatecerts` on {{ to_node }} writes the node's own key there.
+          Nothing was changed.
         quiet: true
 
     - name: Read the CPU flags of both nodes

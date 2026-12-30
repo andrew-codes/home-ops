@@ -18,6 +18,13 @@ import reset from "../reset"
 import { terraformSettings, vmSettings } from "../vm"
 import { runningNode } from "../vm-node"
 
+// After its play, a move that a broken guard let through would wait for the live cluster.
+jest.mock("node:child_process", () => ({
+  ...jest.requireActual("node:child_process"),
+  spawn: () => {
+    throw new Error("These tests start no program")
+  },
+}))
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
 // What the check and the saving do on real machines is tested in @ha/ssh-public-keys and scripts/tests.
 jest.mock("@ha/ssh-public-keys", () => ({
@@ -254,18 +261,34 @@ describe("k8s scripts read configuration values as strings", () => {
         move_mode: "plan",
         to_node: "node-b",
         to_address: "pve-node-2.local",
+        to_host_key: PVE_NODE_2.hostKey,
       },
     )
   })
 
   // HOO-1363: "compares each machine's SSH host key with the saved one before it signs in". The play
   // signs in to both nodes, to the second one from pve-next.
-  it("move-node starts no play when either node's saved key is refused", async () => {
-    ;(checkHostKeys as jest.Mock).mockRejectedValueOnce(new Error("refused"))
+  it("move-node starts no play before both nodes showed their saved keys, and none when one is refused", async () => {
+    let refuse = (_: Error): void => {}
+    const asked = new Promise<void>((resolve) =>
+      (checkHostKeys as jest.Mock).mockImplementationOnce(() => {
+        resolve()
+        return new Promise((_, reject) => (refuse = reject))
+      }),
+    )
+    const ended = runMove(createApi(), "move").then(
+      () => "the move went on",
+      (error: Error) => error.message,
+    )
 
-    await expect(runMove(createApi(), "move")).rejects.toThrow("refused")
-
+    // A move that never asks ends first.
+    await Promise.race([asked, ended])
     expect(checkHostKeys).toHaveBeenCalledWith([PVE_NEXT, PVE_NODE_2])
+    await new Promise(setImmediate)
+    expect(runPlaybook).not.toHaveBeenCalled()
+
+    refuse(new Error("refused"))
+    expect(await ended).toBe("refused")
     expect(runPlaybook).not.toHaveBeenCalled()
   })
 

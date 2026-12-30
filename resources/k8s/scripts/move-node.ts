@@ -56,12 +56,14 @@ const runMove = async (
     configurationApi,
     { installKeys: false },
   )
-  // The play signs in to the second node from pve-next, where runPlaybook cannot compare its key.
+  // The play signs in to the second node from pve-next, where runPlaybook cannot compare its key. The
+  // play does it there, with the saved key it is given.
   await checkHostKeys([pveNextHost, vmNodeHost])
   await runPlaybook(path.join(provisionDir, "move-node.yml"), [pveNextHost], {
     move_mode: mode,
     to_node: terraformVars.targetNode,
     to_address: vmNodeHost.address,
+    to_host_key: vmNodeHost.hostKey,
   })
   if (mode === "move" || mode === "restart" || mode === "offline") {
     await waitForNodeReady()
