@@ -873,6 +873,59 @@ class Watching(Case):
         self.run_job()
         self.assertEqual(self.site.failing(), [])
 
+    # Source: the alerts say they stay until what failed or is owed has been read, or has left the space.
+    def test_an_alert_is_sent_again_though_the_run_cannot_start(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.add("2", doc(paragraph(ADDRESS)))
+        self.run_job()
+        for text in ("Backups run nightly.", "Backups."):
+            self.site.edit("1", doc(paragraph(text)))
+        self.killed_at("/pages/1/versions?limit=50")
+        # The first is owed by the run just stopped and was never sent; the second has been up since the first run.
+        owed = [key("1", "", "history not read before a run's deadline"), key("2", 1, "internal address in body")]
+        for ending in ("/user/current", "/api/v2/spaces", "/api/v2/pages", "/spaces/100/pages"):
+            with self.subTest(ending):
+                sent = len(self.site.metrics)
+                self.site.drops = {("GET", ending): ["unanswered"] * 3}
+                self.run_job(status=1)
+                for series in owed:
+                    self.assertIn(f"{series} 1", self.site.metrics[sent:])
+
+    # Source: the same alerts.
+    def test_what_left_the_space_is_no_longer_alerted_though_another_page_cannot_be_read(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.run_job()
+        for text in ("Backups run nightly.", "Backups."):
+            self.site.edit("1", doc(paragraph(text)))
+        self.killed_at("/pages/1/versions?limit=50")
+        self.site.edit("1", doc(paragraph("Backups run.")))
+        for _ in range(2):
+            self.killed_at("/pages/1?body-format=atlas_doc_format")
+        self.assertEqual(len(self.site.failing()), 2)
+        self.site.add("2", doc(paragraph("Backups.")))
+        self.site.broken = {"2"}
+        self.site.pages["1"]["status"] = "trashed"
+        self.site.unlisted = {"1"}
+        self.run_job(status=1)
+        self.assertEqual(self.site.failing(), [])
+
+    # Source: the project's rule that an alert never holds a value: what a listing says is checked before it is kept.
+    def test_what_a_listing_says_reaches_no_alert_unless_it_is_an_id_a_type_or_a_number(self):
+        for part, content_id, change in (("id", f"7 {WORD}", {}), ("type", "7", {"kind": WORD}),
+                                         ("version", "7", {"version": WORD})):
+            with self.subTest(part):
+                self.setUp()
+                self.site.add_other(content_id, "whiteboard").update(change)
+                # The second run is the one that would send what the first kept. Both stop as soon as the item is
+                # taken up, before anything about it is refused.
+                for _ in range(2):
+                    with mock.patch.object(docs_watch.Watch, "other", side_effect=Stopped()), \
+                            mock.patch.object(docs_watch.Watch, "error", side_effect=Stopped()), \
+                            contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Stopped):
+                        docs_watch.main(self.environment())
+                self.assertNotIn(WORD, "\n".join(self.site.metrics))
+            self.doCleanups()
+
     def test_a_comment_or_attachment_that_fails_is_named_with_its_own_version(self):
         self.site.add("1", doc(paragraph("Backups.")))
         comment = {"id": "7", "parent": None, "surface": "footer-comments", "document": doc(paragraph(ADDRESS)),

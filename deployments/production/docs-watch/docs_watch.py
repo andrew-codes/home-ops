@@ -35,6 +35,7 @@ READABLE = ("page", "blogpost")
 UNREADABLE = ("whiteboard", "database", "embed")
 # The API gives no viewing settings for these, so a failing one can only be alerted.
 UNHIDEABLE = ("embed",)
+KINDS = (*READABLE, *UNREADABLE, "folder")
 # The most of one attachment that is read, so one large file cannot run the pod out of memory.
 MAX_FILE_BYTES = 32 * 1024 * 1024
 # How often a read is sent when the connection drops or times out, so that one passing fault alerts nobody. Each more
@@ -701,10 +702,12 @@ class Watch:
 
     def run(self, metrics_url):
         self.failing, self.closed, self.metrics_url, self.history, self.late = set(), set(), metrics_url, [], {}
+        self.removed = set()
         # Saved before any call: a first run stopped early still marks where history starts.
         if self.state["since"] is None:
             self.state["since"] = time.time()
             self._save()
+        self.refresh()
         self.me = self.api.get("the token's account", "/wiki/rest/api/user/current")["accountId"]
         self.space = self.space_id(self.space_key)
         self.recover()
@@ -717,11 +720,6 @@ class Watch:
         self.state["void_gone"] = sorted((set(self.state["void_gone"]) | listed) & gone)
         self._save()
         self.read_all = True
-        # What a run did not finish is alerted before anything is read, as this run may be stopped too.
-        for name, what in PENDING:
-            for content_id, (_, kind, version) in self.state[name].items():
-                late = self.late[name, content_id] = (content_id, kind, version, f"{what} before a run's deadline")
-                self.alert(late)
         unfinished = self.state["unfinished"]
         # What a killed run was reading goes last, the more often it was the later, so that it keeps neither the others
         # nor their history from being read.
@@ -736,12 +734,27 @@ class Watch:
         self.report(self.read_all)
         return 1 if self.failed else 0
 
+    def refresh(self):
+        """Sends again what is alerted or owed before anything is read, so that no alert runs out while Confluence
+        cannot be read, and what a stopped run left is alerted though this run is stopped too."""
+        for name, what in PENDING:
+            for content_id, (_, kind, version) in self.state[name].items():
+                self.late[name, content_id] = (content_id, kind, version, f"{what} before a run's deadline")
+        series = {*map(tuple, self.state["reported"]), *self.late.values()}
+        if series and self.send([(one, 1) for one in sorted(series)]):
+            self.state["reported"] = sorted(series)
+            self._save()
+
     def check_current(self, items):
         unfinished = self.state["unfinished"]
         for kind, item in items:
             content_id = str(item.get("id"))
             before = unfinished.get(content_id, [0])[0]
-            unfinished[content_id] = [before + 1, str(kind), str((item.get("version") or {}).get("number") or 1)]
+            # A later run sends this in an alert, so only digits and a known type are kept.
+            if content_id.isdigit() and kind in KINDS:
+                version = item.get("version") or {}
+                number = str(version.get("number") or 1) if isinstance(version, dict) else ""
+                unfinished[content_id] = [before + 1, kind, number if number.isdigit() else ""]
             # Also keeps what the items before added, so a run stopped at its deadline gets further next time.
             self._save()
             try:
@@ -752,15 +765,15 @@ class Watch:
                 else:
                     raise Unchecked("the space holds content of an unknown type")
                 self.late.pop(("unfinished", content_id), None)
-                del unfinished[content_id]
+                unfinished.pop(content_id, None)
             except (Unchecked, KeyError, TypeError, ValueError) as error:
                 self.read_all = False
                 # Only Unchecked carries text written here.
                 reason = error if isinstance(error, Unchecked) else type(error).__name__
                 self.error(f"{kind} {item.get('id') if str(item.get('id')).isdigit() else ''}: {reason}")
                 # What a stopped run left stays owed until a read succeeds.
-                if not before or not content_id.isdigit():
-                    del unfinished[content_id]
+                if not before:
+                    unfinished.pop(content_id, None)
 
     def check_history(self, stopped_before):
         """After the current edits, so that however long history takes, it delays none of them and no restore. History
@@ -790,9 +803,16 @@ class Watch:
         while readers still have it, so the job forgets it only once Confluence or a person says it left the space."""
         confirmed = {one.removeprefix("gone@") for one in self.accepted if one.startswith("gone@")}
         confirmed -= set(self.state["void_gone"])
+        places = {}
+
+        def place(kind, content_id):
+            if content_id not in places:
+                places[content_id] = self.whereabouts(kind, content_id)
+            return places[content_id]
+
         for content_id in sorted((set(self.state["items"]) | set(self.state["hidden"])) - listed):
             record = self.state["hidden"].get(content_id)
-            found = self.whereabouts((record or self.state["items"][content_id])["type"], content_id)
+            found = place((record or self.state["items"][content_id])["type"], content_id)
             # A person's word counts where Confluence cannot show the content, never against it, nor on a failed call.
             if content_id not in confirmed or found not in ("gone", "unseen"):
                 if record is None:
@@ -809,6 +829,7 @@ class Watch:
                     self.error(f"{record['type']} {content_id} is hidden but no longer listed; its earlier settings "
                                "are kept")
                     continue
+            self.removed.add(content_id)
             self.state["items"].pop(content_id, None)
             self.state["hidden"].pop(content_id, None)
             self.state["covered"].pop(content_id, None)
@@ -817,8 +838,9 @@ class Watch:
             for content_id, (_, kind, _) in list(self.state[name].items()):
                 if content_id in listed:
                     continue
-                found = self.whereabouts(kind, content_id)
+                found = place(kind, content_id)
                 if found == "gone" or found == "unseen" and content_id in confirmed:
+                    self.removed.add(content_id)
                     del self.state[name][content_id]
                     self.late.pop((name, content_id), None)
 
@@ -861,7 +883,8 @@ class Watch:
         before = {tuple(one) for one in self.state["reported"]}
         if not read_all:
             # A page this run could not read may still fail, so its series stays up.
-            active |= {one for one in before if one[0] not in self.state["items"] or one[0] in self.state["hidden"]}
+            active |= {one for one in before if one[0] not in self.removed
+                       and (one[0] not in self.state["items"] or one[0] in self.state["hidden"])}
         series = [(one, value) for value, group in ((1, active), (0, before - active)) for one in sorted(group)]
         if series and self.send(series):
             self.state["reported"] = sorted(active)
