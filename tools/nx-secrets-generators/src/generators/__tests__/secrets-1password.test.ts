@@ -131,7 +131,12 @@ describe("secrets-1password generator", () => {
   })
 
   test("Adds a field to an existing item when the item exists but field does not.", async () => {
-    const writes = useVault({ k8s: [{ label: "ip", value: "192.0.2.10" }] })
+    const writes = useVault({
+      k8s: [
+        { label: "ip", value: "192.0.2.10" },
+        { label: "ssh-host-key", value: "a" },
+      ],
+    })
 
     await secrets1passwordGenerator(tree, {})
 
@@ -145,6 +150,7 @@ describe("secrets-1password generator", () => {
       k8s: [
         { section: "Network", label: "ip", value: "192.0.2.10" },
         { section: "Network", label: "pod-network-cidr", value: "" },
+        { section: "Network", label: "ssh-host-key", value: "a" },
       ],
       tsauthkey: [
         { section: "Old", label: "credential", value: "a" },
