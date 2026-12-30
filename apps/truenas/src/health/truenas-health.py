@@ -372,22 +372,29 @@ ERROR_MAX_LENGTH = 300
 # strings (API keys, tokens, hashes).
 # Paths are left alone: "/" is not part of the opaque string pattern.
 SECRET_NAME = r"[\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*"
-# Error messages do not reliably percent-encode a password in an address, and
-# compact JSON puts no space between fields. Where the job cannot tell a password
-# from the rest of an address, it hides the text.
-# The closing quote of one field and the key of the next, never part of an address.
-NEXT_KEY = r"""\\*["'],\\*["'][\w.-]+\\*["']:"""
-NEXT_CREDENTIAL = r"""[,;&]""" + SECRET_NAME + r"""[:=]"""
+# JSON that opens before the first address. Only then is JSON_BREAK applied, so
+# that punctuation in a password cannot pass for the end of a string.
+JSON_START = re.compile(r'[\[{]\s*\\*"')
+# Where one JSON string ends and the next begins: the quote and the punctuation
+# after it. An address never runs past one.
+JSON_BREAK = re.compile(
+    r"""(\\*"\s*(?:,\s*(?=[\[{"\\]|(?:-?[\d.]+|true|false|null)\s*[,}\]])"""
+    r"""|:\s*(?=[\[{]*\s*\\*")|[}\]]+(?=$|\s|,)))"""
+)
+# Error messages do not reliably percent-encode a password in an address, so
+# where the job cannot tell one from the rest of an address, it hides the text up
+# to the last "@" on the line. Only a dotted or IPv6 host with a port, and no "@"
+# before the next space, is read as an address with no password.
+ADDRESS_WITH_PORT = (
+    r"""://(?:\[[0-9a-f:.%]*\]|[^\s/:@]*\.[^\s/:@]*):\d{1,5}(?=[/?#\s"',)\]}]|$)(?!\S*@)"""
+)
+# A credential set after a complete address is left to SECRET_ASSIGNMENT, so the
+# address is hidden only up to the "@" before it.
+NEXT_CREDENTIAL = r"""[\s,;&]["']?""" + SECRET_NAME + r"""["']?[:=]"""
 SECRET_IN_ADDRESS = re.compile(
-    # The user, but not the start of an IPv6 host or a quoted field's end.
-    r"""(?i)(://(?!\[[0-9a-f]*:)(?:(?!["'][,}\]])[^\s/:])*:)"""
-    # The password, up to the last "@" before a space or another field.
-    r"(?:(?:(?!" + NEXT_KEY + "|" + NEXT_CREDENTIAL + r")\S)*@"
-    # A credential name comes before the "@": either may be the password.
-    r"|(?P<unclear>(?=(?:(?!" + NEXT_KEY + r")\S)*@)(?:(?!" + NEXT_KEY + r")\S)+)"
-    # A password with spaces. Digits followed by the end of the address are a port.
-    # The length limit keeps a long line of addresses from being rescanned whole.
-    r"""|(?!\d*(?:[\s/?#,)\]}]|["'](?:[\s,;&)\]}]|$)|$))(?:(?!""" + NEXT_KEY + r""")[^\n@]){0,256}@)"""
+    r"(?i)(?P<plain>" + ADDRESS_WITH_PORT + ")"
+    r"|(?P<user>://(?!\[)[^\s/:]*:)"
+    r"(?:(?:(?!" + NEXT_CREDENTIAL + r")[^\n])*@|[^\n]*@)"
 )
 # A quoted value ends at its own closing quote, or at the end of a message that
 # was cut off. The first form is JSON carried inside a JSON string.
@@ -434,20 +441,29 @@ def error_summary(text: object) -> str:
     return cause.group(1) if cause else message
 
 
+def redact_address(text: str) -> str:
+    if "@" not in text:
+        return text
+    return SECRET_IN_ADDRESS.sub(lambda m: m["plain"] or m["user"] + "<redacted>@", text)
+
+
 def redact(message: str) -> str:
-    message = SECRET_IN_ADDRESS.sub(
-        lambda m: m.group(1) + ("<redacted>" if m["unclear"] else "<redacted>@"),
-        message,
-    )
+    # The odd parts are the breaks themselves.
+    address = message.find("://")
+    in_json = JSON_START.search(message, 0, max(address, 0))
+    parts = JSON_BREAK.split(message) if in_json else [message]
+    parts[::2] = map(redact_address, parts[::2])
+    message = "".join(parts)
     message = SECRET_ASSIGNMENT.sub(lambda m: m.group(1) + "=<redacted>", message)
     message = SECRET_HEADER.sub(lambda m: m.group(1) + " <redacted>", message)
     return SECRET_OPAQUE.sub("<redacted>", message)
 
 
 def scrub_error(text: object) -> str:
-    """A task's failure message, safe to publish as a label.
+    """A task's failure message, for a label.
 
-    One line, credentials replaced with <redacted> and cut to ERROR_MAX_LENGTH.
+    One line, the credentials the job recognises replaced with <redacted>, cut to
+    ERROR_MAX_LENGTH.
     """
     # Redact first: summarizing cuts lines, and can cut off the quote or key
     # that marks a value as a secret.

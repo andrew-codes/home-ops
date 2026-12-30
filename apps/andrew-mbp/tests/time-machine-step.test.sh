@@ -22,14 +22,6 @@ set -uo pipefail
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "$TESTS_DIR/../src" && pwd)"
-# The extractors below copy setup.sh up to these lines. Without one, the copy
-# would be the whole script, run with its platform check answered by stand-ins.
-for marker in '^echo "==> Step 1: devtools'; do
-  if ! grep -q "$marker" "$SRC_DIR/setup.sh"; then
-    echo "  FAIL  setup.sh has no line matching $marker; nothing was run"
-    exit 1
-  fi
-done
 . "$TESTS_DIR/../../../packages/test-leftovers/leftovers.sh"
 WORK="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
 
@@ -60,10 +52,25 @@ check() { # description, expected, actual
   if [ "$2" = "$3" ]; then ok "$1"; else fail "$1" "expected '$2', got '$3'"; fi
 }
 
+# Prints setup.sh up to the line matching $1, then $2. Without that line it
+# prints only a refusal: a whole copy would run every step, with the platform
+# check answered by stand-ins.
+cut_before() {
+  cut_at="$1" cut_then="$2" awk '
+    $0 ~ ENVIRON["cut_at"] { printf "%s", copy; print ENVIRON["cut_then"]; found = 1; exit }
+    { copy = copy $0 "\n" }
+    END {
+      if (!found) {
+        print "echo \"setup.sh has no line matching its cutoff; nothing was run\" >&2"
+        print "exit 1"
+      }
+    }
+  ' "$SRC_DIR/setup.sh"
+}
+
 # Everything before step 1 - the platform check and the NAS_* validation.
 preflight() {
-  awk '/^echo "==> Step 1: devtools/{print "echo REACHED_STEP_1"; exit} {print}' \
-    "$SRC_DIR/setup.sh"
+  cut_before '^echo "==> Step 1: devtools' 'echo REACHED_STEP_1'
 }
 
 # Intent (the ask): `bash -x setup.sh` keeps every password out of the trace.

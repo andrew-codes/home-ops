@@ -607,7 +607,7 @@ describe("truenas-health.py", () => {
     })
 
     // Intent (the ask), for any password rather than the two above.
-    it("leaves no part of any quoted or in-address password, over 5000 made-up ones", () => {
+    it("leaves neither end marker of 5000 made-up quoted or in-address passwords", () => {
       let seed = 20261230
       // Park-Miller: the same cases on every run.
       const below = (n: number) => (seed = (seed * 48271) % 2147483647) % n
@@ -639,6 +639,17 @@ describe("truenas-health.py", () => {
         () => `smb://tmuser:${password("abc 019")}@nas.example/tm`,
         () =>
           `smb://tmuser:${password("abc019")}${pick([",", ";", "&"])}${key()}=${password("abc019")}@nas.example/tm`,
+        // Passwords holding an "@" before a space, or longer than any limit.
+        () =>
+          `smb://tmuser:${password("abc")}@ ${password("abc ")}@nas.example/tm`,
+        () =>
+          `smb://tmuser:${password("abc")} ${"a".repeat(300)} Zq7@nas.example/tm`,
+        // An address and a password in neighbouring objects.
+        () =>
+          JSON.stringify([
+            { url: `smb://tmuser:${password("abc019@/")}@nas.example` },
+            { [key()]: password(inQuotes) },
+          ]),
         // An address and a quoted setting in neighbouring fields.
         () =>
           JSON.stringify({
@@ -682,6 +693,9 @@ describe("truenas-health.py", () => {
       expect(errorOf("Mixed")).toBe(
         'mount refused: {"url":"smb://tmuser:<redacted>@nas.example/tm-mbp-14","password"=<redacted>} by the server',
       )
+      expect(errorOf("Objects")).toBe(
+        'mount refused: [{"url":"smb://tmuser:<redacted>@nas.example"},{"password"=<redacted>}] by the server',
+      )
       expect(errorOf("Summarized")).toBe(
         "login refused password=<redacted> for tmuser",
       )
@@ -701,9 +715,8 @@ describe("truenas-health.py", () => {
         "mount failed: smb://tmuser:<redacted>@nas.example/tm-mbp-14 permission denied"
       expect(errorOf("Digits")).toBe(hidden)
       expect(errorOf("Spaced")).toBe(hidden)
-      expect(errorOf("Joined")).toBe(
-        "mount failed: smb://tmuser:<redacted> permission denied",
-      )
+      expect(errorOf("Joined")).toBe(hidden)
+      expect(errorOf("Embedded")).toBe(hidden)
       expect(errorOf("Listed")).toBe(
         "mount failed: smb://tmuser:<redacted>@nas.example,password=<redacted> permission denied",
       )
