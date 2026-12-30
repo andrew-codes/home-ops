@@ -206,19 +206,28 @@ For an NVMe drive it also reads the drive's error log:
 
 `pve-node-2:board` helps to find a free M.2 or PCIe slot before you open the computer. It prints three lists:
 
-- The slots that the firmware of the board lists. The job looks for each slot's address on the PCI bus. `empty` means that
-  the firmware calls the slot available and that nothing is behind its port. `empty by the table alone` means that the
-  bus has no such address, so only the firmware says it.
+- The slots that the firmware of the board lists. The job looks for each address of a slot on the PCI bus. The word `empty`
+  means that the firmware calls the slot available, and that its port shows no device, no link and no card.
+  `empty by the table alone` means that the job could not look at the port, so only the firmware says it. A slot that the
+  firmware calls available gets neither word when a device, a link or a card shows there.
 - Each PCI bridge and port, with its link now, its link at most, and the devices directly behind it. `no link` means that
-  nothing answers there. The firmware can mark the port of a soldered chip, such as a network chip, as a slot too.
+  nothing answers there, and `link not read` that the node did not say. The firmware can mark the port of a soldered chip,
+  such as a network chip, as a slot too.
 - The other devices of the processor and the chipset.
 
 The firmware's list can leave out M.2 slots or describe another board, and a board can hide a port that nothing uses. Use
 the maker's manual for the board model to find which port each slot has and which slots share lanes. The job also prints the
 processor's model, because some slots get their lanes from the processor.
 
-The job asks the firmware for its texts by name, and asks for the details of PCI bridges only, not of cards. So it does not
-ask for the serial number of the board or of a card.
+The job fails when a part of the answer is missing, and a `FAIL` line names each part: the maker, model or revision of the
+board, the processor, the name or use of a slot, a link or a card of a port, or the port of the NVMe drive. The rest of
+what it prints still holds.
+
+A maker can put a serial number or a hardware address into any text of the firmware. The job prints `withheld` in place of
+a text that can hold one: a text with a long row of letters and digits, with 12 hexadecimal digits, or with one of the
+node's own serial numbers. It reads the serial numbers of the system, the board and the case for that, and never prints
+them. A few real names are withheld too. It also reads the details of every PCI bridge, also of one on a card, and prints
+only their links and slots.
 
 What these jobs leave on a machine is the record of the sign-in. The `iscsi` checks run Ansible on `k8s-main`, which
 keeps temporary files there while a task runs. `vm-no-change` reads the Terraform state and the Proxmox API, and takes

@@ -30,14 +30,14 @@ READS = {
     # lower_<port> exists only while the port is on the running bridge.
     'cat': r'/sys/class/net/[A-Za-z0-9_.-]+/lower_[A-Za-z0-9_.-]+/carrier',
     'date': r'\+%s',
-    # Only texts that are asked for by name: a whole board or system record also holds serial numbers.
+    # Only texts that are asked for by name. `board` reads the serial numbers to know one in another text, and prints none.
     'dmidecode': r'-t slot|-s (baseboard-(manufacturer|product-name|version)|system-(manufacturer|product-name)'
-                 r'|bios-version)',
+                 r'|bios-version|(system|baseboard|chassis)-serial-number)',
     'findmnt': r'-n -o SOURCE --target /[A-Za-z0-9/_.-]+',
     # Without --tree, lsblk lists a partition beside its drive rather than under it.
     'lsblk': r'-J --tree -o PATH,TYPE,MAJ:MIN',
-    # The details of the PCI bridges alone (class 0604): those of a card hold its serial number, which is often its
-    # network address.
+    # The details of the PCI bridges alone (class 0604), also of one on a card. Those of a network card hold its hardware
+    # address.
     'lspci': r'-D -PP -vmm|-D -vv -d ::0604',
     # Without LVM_READ_ONLY's words, an LVM report writes on the node: a hint file, lock files, and, where it finds the
     # devices file out of date, a new one and a backup of the old. An empty --devicesfile turns that file off.
@@ -468,6 +468,35 @@ def board_text(node, keyword):
     return ', '.join(line for line in lines if line and not line.startswith('#')) or None
 
 
+def own_serials(node):
+    """The rows of letters and digits in the serial numbers of the node's system, board and case. A maker can leave a
+    placeholder there, such as 0 or Default string, which is in other texts too, so a short row or one without a digit
+    does not count."""
+    found = set()
+    for part in ('system', 'baseboard', 'chassis'):
+        rows = re.findall('[A-Za-z0-9]+', board_text(node, part + '-serial-number') or '')
+        found.update(row.lower() for row in (*rows, ''.join(rows)) if len(row) >= 5 and re.search('[0-9]', row))
+    return found
+
+
+WITHHELD = 'withheld, because it can hold a private value'
+
+
+def named(text, serials):
+    """A text that the maker or the firmware filled in, when it can only be a name, and WITHHELD when it can hold a serial
+    number or a hardware address, which nothing marks there. A name has no row of letters and digits that is longer than
+    NUC10i7FNH or has more digits than 13900K, and no 12 hexadecimal digits, whatever stands between them. A short
+    serial number looks like a model, so the node's own are compared too."""
+    if not text:
+        return None
+    rows = re.findall('[A-Za-z0-9]+', text)
+    joined = ''.join(rows).lower()
+    only_a_name = (re.fullmatch('[A-Za-z0-9 .,()/+&#@<>_-]+', text)
+                   and all(len(row) <= 10 and len(re.findall('[0-9]', row)) <= 5 for row in rows if re.search('[0-9]', row))
+                   and not re.search('[0-9a-f]{12}', joined) and not any(serial in joined for serial in serials))
+    return text if only_a_name else WITHHELD
+
+
 def pci_devices(text):
     """Each device of `lspci -D -PP -vmm` by its address, with its way: the addresses of the bridges it is behind, then
     its own. lspci names the domain only at the start of a way."""
@@ -481,89 +510,129 @@ def pci_devices(text):
 
 
 def pci_ports(text):
-    """What `lspci -D -vv -d ::0604` says of each bridge's link, and of the slot when the bridge leads to one."""
+    """What `lspci -D -vv -d ::0604` says of each bridge's link, and of the slot when the bridge leads to one. What it does
+    not say is None, so that it does not pass for no link or no card."""
     ports = {}
     for entry in filter(str.strip, text.split('\n\n')):
         kind = re.search(r'Express (?:\(v\d+\) )?(Root|Downstream) Port \(Slot([+-])\)', entry)
         most, now = (re.search(r'\t%s:.*?Speed ([0-9.]+GT/s|unknown).*?Width x([0-9]+)' % name, entry)
                      for name in ('LnkCap', 'LnkSta'))
         card = re.search(r'\tSltSta:.*PresDet([+-])', entry)
-        ports[entry.split(maxsplit=1)[0]] = {
-            'port': bool(kind), 'slot': bool(kind) and kind[2] == '+', 'card': bool(card) and card[1] == '+',
-            'most': most and most.groups(), 'now': now and now.groups()}
+        port = {'port': bool(kind), 'slot': bool(kind) and kind[2] == '+', 'card': card and card[1] == '+',
+                'most': most and most.groups(), 'now': now and now.groups(),
+                # A bridge of the older PCI has no Express among its capabilities, or no capabilities at all.
+                'older': bool(re.search(r'\tCapabilities: \[|\tStatus: Cap-', entry))
+                and 'Express' not in entry and '<access denied>' not in entry}
+        port['read'] = port['older'] or bool(most and now and (card or not port['slot']))
+        ports[entry.split(maxsplit=1)[0]] = port
     return ports
 
 
 def pci_name(device):
+    """A device by the names that lspci has for its numbers in the public list of PCI IDs."""
     return '%s %s, %s %s' % (device['way'][-1], device.get('Class'), device.get('Vendor'), device.get('Device'))
 
 
-def slot_state(slot, devices, ports):
-    """What the board's own table says of a slot, beside what the PCI bus has at the address the table gives. A maker can
-    leave another board's table in, or an address that is none, so the two can disagree. A slot is called empty only when
-    the table calls it available and the bus has nothing there, and the words tell whether the bus could show it."""
-    said, address = slot.get('Current Usage', 'nothing of its use'), slot.get('Bus Address')
-    # The address can be the port's own or that of the card behind it. A port is part of the board, not in the slot.
-    there = [pci_name(one) for at, one in devices.items()
-             if address in one['way'] and not (at == address and ports.get(at, {}).get('port'))]
+def slot_state(said, addresses, devices, ports):
+    """What the board's own table says of a slot, beside what the PCI bus has at the addresses the table gives, None for
+    one it leaves out. A maker can leave another board's table in, or an address that is none, so the two can disagree. A
+    slot is called empty only when the table calls it available and no address shows a device, a link or a card. The words
+    tell whether the bus could show it."""
+    there, taken, unseen, clear = {}, [], [], []
+    for address in addresses:
+        port = ports.get(address)
+        if address not in devices:
+            unseen.append(f'its address {address} is not on the PCI bus' if address else
+                          'it leaves out an address to check that by')
+            continue
+        # The address can be the port's own or that of the card behind it. A port is part of the board, not in the slot.
+        is_port = bool(port) and port['port']
+        found = {at: one for at, one in devices.items() if address in one['way'] and not (at == address and is_port)}
+        there.update(found)
+        if found:
+            continue
+        # A card that does not answer is not on the bus, but its port can still show it.
+        if port['card'] and port['slot']:
+            taken.append(f'its port {address} detects a card that is not on the PCI bus')
+        if port['now'] and port['now'][1] != '0':
+            taken.append(f'its port {address} has a link to something that is not on the PCI bus')
+        if not port['read']:
+            unseen.append(f'the link or the card of its port {address} was not read')
+        clear.append(f'the PCI bus has nothing behind its port {address}')
     if there:
-        found, empty = 'the PCI bus has there: ' + '; '.join(there), ''
-    elif address in devices:
-        found, empty = f'the PCI bus has nothing behind its port {address}', 'empty. '
-    else:
-        found = f'its address {address} is not on the PCI bus' if address else 'it gives no address to check that by'
-        empty = 'empty by the table alone. '
-    return (empty if said == 'Available' else '') + f'The table says {said}, and {found}'
+        taken.insert(0, 'the PCI bus has there: ' + '; '.join(pci_name(one) for one in there.values()))
+    empty = '' if taken or said != 'Available' else 'empty by the table alone. ' if unseen else 'empty. '
+    return f'{empty}The table says {said or "nothing of its use"}, and ' + ', and '.join(taken + unseen or clear)
 
 
 def port_state(port):
     """A port's link and slot in words. A link of no lanes means that nothing answers behind the port."""
-    if not port['most'] or not port['now']:
+    if port and port['older']:
         return 'no PCIe link'
+    if not port or not port['most'] or not port['now']:
+        return 'link not read'
     (most_speed, most), (speed, width) = port['most'], port['now']
     link = f'link x{width} at {speed}' if width != '0' else 'no link'
     # Firmware can mark the port of a soldered chip as a slot too.
-    slot = ', marked as a slot %s a card' % ('with' if port['card'] else 'without') if port['slot'] else ''
-    return f'{link}, at most x{most} at {most_speed}{slot}'
+    slot = {True: ' with a card', False: ' without a card', None: ', its card not read'}[port['card']]
+    return f'{link}, at most x{most} at {most_speed}' + (', marked as a slot' + slot if port['slot'] else '')
 
 
 def board():
     """pve-node-2's board: its model, the slots of its firmware's table, and its PCIe ports with what is behind each."""
     node = 'pve-node-2'
+    serials = own_serials(node)
     facts = {name: board_text(node, keyword) for name, keyword in (
         ('board maker', 'baseboard-manufacturer'), ('board model', 'baseboard-product-name'),
         ('board revision', 'baseboard-version'), ('system maker', 'system-manufacturer'),
         ('system model', 'system-product-name'), ('firmware version', 'bios-version'))}
     # The processor decides how many lanes some slots get.
     facts['processor'] = api(node, f'/nodes/{own_name(node)}/status').get('cpuinfo', {}).get('model')
-    slots = [dict(re.findall(r'(?m)^\t([^\t:]+): *(.*\S)', entry))
-             for entry in answer(node, ['dmidecode', '-t', 'slot']).split('\n\n') if 'System Slot Information' in entry]
+    facts = {name: named(value, serials) for name, value in facts.items()}
+    slots = [entry for entry in answer(node, ['dmidecode', '-t', 'slot']).split('\n\n') if 'System Slot Information' in entry]
     devices = pci_devices(answer(node, ['lspci', '-D', '-PP', '-vmm']))
     ports = pci_ports(answer(node, ['lspci', '-D', '-vv', '-d', '::0604']))
+    problems = [f'the {name} was ' + ('withheld' if facts[name] else 'not read')
+                for name in ('board maker', 'board model', 'board revision', 'processor') if facts[name] in (None, WITHHELD)]
 
     say(node)
     for name, value in facts.items():
         say(f'  {name}: {value or "not given"}')
     say("Slots in the board's own table:" + ('' if slots else ' none'))
-    for slot in slots:
-        kind = ', '.join(slot[name] for name in ('Type', 'Data Bus Width') if name in slot)
-        say(f'  {slot.get("Designation")} ({kind}): {slot_state(slot, devices, ports)}')
+    for number, entry in enumerate(slots, 1):
+        fields = dict(re.findall(r'(?m)^\t([^\t:]+): *(.*\S)', entry))
+        name, *kind, said = (named(fields.get(field), serials)
+                             for field in ('Designation', 'Type', 'Data Bus Width', 'Current Usage'))
+        # A slot whose lanes are split has an address for each part: its own, and those of its peers.
+        addresses = re.findall(r'(?m)^\t(?:Bus Address|Peer Device [0-9]+): ([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])\b', entry)
+        addresses += [None] * (1 + int(fields.get('Peer Devices', 0)) - len(addresses))
+        say(f'  {name or "no name given"} ({", ".join(filter(None, kind))}): {slot_state(said, addresses, devices, ports)}')
+        if {name, said} & {None, WITHHELD}:
+            problems.append(f'the name or the use of slot {number} of the table was not read or was withheld')
+    bridges = [*ports, *(at for at, one in devices.items() if one.get('Class') == 'PCI bridge' and at not in ports)]
     say('PCI bridges and ports, and what is directly behind each:')
-    for at, port in ports.items():
+    for at in bridges:
         behind = [one for one in devices.values() if one['way'][-2:-1] == [at]]
-        say(f'  {pci_name(devices[at])}: {port_state(port)}')
+        say(f'  {pci_name(devices[at])}: {port_state(ports.get(at))}')
         for one in behind:
             say('    ' + pci_name(one))
         if not behind:
             say('    nothing')
+        if at not in ports or not ports[at]['read']:
+            problems.append(f'the link or the card of {at} was not read')
     say('Other devices of the processor and the chipset:')
     for at, one in devices.items():
-        if len(one['way']) == 1 and at not in ports and one.get('Class') != 'Host bridge':
+        if len(one['way']) == 1 and at not in bridges and one.get('Class') != 'Host bridge':
             say('  ' + pci_name(one))
 
-    problems = [f'the {name} was not read' for name in ('board maker', 'board model', 'processor') if not facts[name]]
-    if not any(port['most'] and port['now'] for port in ports.values()):
-        problems.append('the link of no PCIe port was read')
+    # Which port the fitted drive has tells which M.2 slot is taken.
+    drives = [one for one in devices.values() if one.get('Class') == 'Non-Volatile memory controller']
+    for one in drives:
+        port = ports.get(one['way'][-2]) if len(one['way']) > 1 else None
+        if not port or not port['now'] or port['now'][1] == '0':
+            problems.append(f'the port of the NVMe drive {one["way"][-1]} and its link were not read')
+    if not drives:
+        problems.append('no NVMe drive was found on the PCI bus')
     for problem in problems:
         say('FAIL  ' + problem)
     if not problems:
