@@ -223,7 +223,10 @@ class BuildTest(unittest.TestCase):
         for value in ADDRESSES:
             self.assertNotRegex(said, r"(?<![\d.])%s(?![\d.])" % re.escape(value))
         self.assertNotRegex(said, r"\b%d\b" % FORWARD)
-        self.assertEqual([path for path in (root / "scratch").rglob("*") if path.is_file()], [])
+        # macOS's own Python keeps each module it compiles under HOME/Library/Caches/com.apple.python: source, never
+        # anything a run read.
+        self.assertEqual([path for path in (root / "scratch").rglob("*") if path.is_file()
+                          and not (path.suffix == ".pyc" and "com.apple.python" in path.parts)], [])
         self.assertEqual({tuple(call["token"]) for call in self.lines(root, "calls")} - {()}, set())
 
     def writes(self, root):
