@@ -1084,7 +1084,7 @@
         },
         {
           "host": "op://home-ops/k8s/ip",
-          "hostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
+          "hostKey": "op://home-ops/k8s-main-storage-firstmate-ssh/host-key"
         }
       ],
       "identity": {
@@ -1094,7 +1094,7 @@
         "publicKey": "op://home-ops/windows-ci-firstmate-ssh/public key"
       },
       "control_identity": {
-        "publicKey": "op://home-ops/k8s-main-firstmate-ssh/public key"
+        "publicKey": "op://home-ops/k8s-main-storage-firstmate-ssh/public key"
       },
       "inventory": {
         "private": "op://home-ops/windows-ci/probe-inventory"
@@ -1103,7 +1103,7 @@
     "sshKeys": [
       "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh",
       "op://home-ops/windows-ci-firstmate-ssh/private key?ssh-format=openssh",
-      "op://home-ops/k8s-main-firstmate-ssh/private key?ssh-format=openssh"
+      "op://home-ops/k8s-main-storage-firstmate-ssh/private key?ssh-format=openssh"
     ],
     "args": ["--inventory={file:inventory}"]
   },

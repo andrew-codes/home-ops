@@ -30,8 +30,8 @@ The CI host must not have an outbound firewall that blocks these targets: that w
 
 The [Windows CI VM](../../../resources/windows-ci/README.md#network) is checked with the same
 inventory and controls, from inside Windows: `resource-windows-ci:probe` runs them. It takes the storage
-target's controls from `k8s-main`: `--storage-only` there, `--storage-control` on the computer running it,
-with `PROBE_STORAGE` naming the target on both.
+target's controls from `k8s-main`: `--storage-only` there, `--storage-control` and, at `verify`, both records on
+the computer running it, with `PROBE_STORAGE` naming the target on both and `PROBE_RUN` the run.
 
 ## Monitoring and activation
 

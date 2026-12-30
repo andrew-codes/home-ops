@@ -7,9 +7,9 @@ const probeScript = path.join(
   __dirname,
   "../../../infrastructure/base/arc/probe.py",
 )
-const controlAgent = path.join(
+const storageControlScript = path.join(
   __dirname,
-  "../../../infrastructure/base/arc/isolation-job/control_agent.py",
+  "../../../infrastructure/base/arc/isolation-job/storage_control.py",
 )
 const storageVars = path.join(
   __dirname,
@@ -18,11 +18,11 @@ const storageVars = path.join(
 const terraformDataDir = path.join(__dirname, "..", ".terraform")
 
 export {
-  controlAgent,
   deploymentDir,
   probeScript,
   provisionDir,
   resetDir,
+  storageControlScript,
   storageVars,
   terraformDataDir,
 }

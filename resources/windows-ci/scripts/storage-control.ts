@@ -1,8 +1,7 @@
-import { runPlaybook } from "@ha/ansible"
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
-import path from "node:path"
 import { parse } from "yaml"
-import { controlAgent, probeScript, resetDir, storageVars } from "./paths"
+import { storageControlScript, storageVars } from "./paths"
 
 /** The storage network's iSCSI target, from the file the node and the router follow. */
 const storageTarget = (): string => {
@@ -17,7 +16,8 @@ const storageTarget = (): string => {
 
 type Control = {
   phase: "control-before" | "control-after"
-  storage: string
+  /** The name of this run, which the record must carry. */
+  run: string
   /** Files: the private target list, and for the control after, what it is after. */
   inventory: string
   before?: string
@@ -29,47 +29,32 @@ const encoded = (file: string): string =>
   fs.readFileSync(file).toString("base64")
 
 /**
- * Connects to the storage target from k8s-main, which is on that network, the way
- * ci:network-isolation takes its controls: control_agent.py runs probe.py from memory
- * there. `vars` are more Ansible variables.
+ * Asks k8s-main, which is on that network, to connect to the storage target: a login there
+ * that runs this one check, installed by set-up-firstmate-keys. Nothing printed holds its
+ * address.
  */
-const storageControl = async (
-  host: string,
-  { phase, storage, inventory, before, host: observation, out }: Control,
-  vars: Record<string, string> = {},
-): Promise<void> => {
-  const answer = `${out}.answer`
-  const request = {
-    phase,
-    storage,
-    inventory: encoded(inventory),
-    ...(before && { before: encoded(before) }),
-    ...(observation && { host: encoded(observation) }),
-  }
-  await runPlaybook(
-    path.join(resetDir, "storage-control.yml"),
-    [host],
-    {
-      // src/ssh.yml signs in with this key. A job has one of its own for k8s-main.
-      job_identity: process.env.HOME_OPS_CONTROL_IDENTITY ?? "",
-      answer_file: answer,
-      ...vars,
-    },
-    undefined,
-    {
-      control_agent: fs
-        .readFileSync(controlAgent, "utf8")
-        .replace("__FIXED_PROBE_BASE64__", encoded(probeScript)),
-      control_request: `${JSON.stringify(request)}\n`,
-    },
-  )
-  const { ok, result } = JSON.parse(fs.readFileSync(answer, "utf8"))
-  if (ok !== true) {
+const storageControl = (
+  address: string,
+  { phase, run, inventory, before, host, out }: Control,
+): void => {
+  const done = spawnSync("python3", ["-B", storageControlScript], {
+    input: JSON.stringify({
+      address,
+      phase,
+      run,
+      inventory: encoded(inventory),
+      ...(before && { before: encoded(before) }),
+      ...(host && { host: encoded(host) }),
+    }),
+    encoding: "utf8",
+    env: process.env,
+  })
+  if (done.status !== 0) {
     throw new Error(
       `The storage ${phase} from k8s-main failed. Isolation is not proven.`,
     )
   }
-  fs.writeFileSync(out, Buffer.from(result, "base64"), { mode: 0o600 })
+  fs.writeFileSync(out, done.stdout, { mode: 0o600 })
 }
 
-export { storageControl, storageTarget }
+export { storageControl, storageTarget, type Control }

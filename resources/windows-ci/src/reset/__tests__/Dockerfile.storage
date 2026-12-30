@@ -1,0 +1,4 @@
+# Stands in for k8s-main: a real sshd, and Python for the one command the storage check's key runs.
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends iproute2 openssh-server python3 && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /run/sshd && rm -f /etc/ssh/ssh_host_* && ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key

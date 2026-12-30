@@ -3,6 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import { spawnSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { lookup } from "node:dns/promises"
 import fs from "node:fs"
 import os from "node:os"
@@ -15,8 +16,11 @@ import { deploymentDir, probeScript, resetDir } from "./paths"
 import { keepReset, releaseReset, whileResetIsHeld } from "./reset"
 import { loadNode } from "./settings"
 import { guestConnection } from "./snapshot"
-import { storageControl, storageTarget } from "./storage-control"
+import { storageControl, storageTarget, type Control } from "./storage-control"
 import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
+
+// probe.py's CONTROL_WINDOW_SECONDS.
+const controlWindowMs = 900_000
 
 /**
  * Proves the VM reaches GitHub and nothing at home. HOO-711's probe runs inside Windows
@@ -24,7 +28,8 @@ import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
  * and from k8s-main for the storage target.
  * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
  * A passing probe releases the service, which rolls the VM back before a job.
- * A probe that proves nothing leaves any existing isolation hold in place.
+ * A probe that proves nothing leaves any existing isolation hold in place, and one whose
+ * storage controls prove nothing does not resume the service either.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -51,16 +56,22 @@ const run = async (
   // Only this run reads it, and it goes when the run ends: the guest's targets are addresses.
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "windows-ci-probe-"))
   const file = (name: string) => path.join(work, name)
+  // Every step reads this copy, so that a list saved during the run changes none of them.
+  const targets = file("targets.json")
+  const runId = randomUUID()
+  // Until the storage controls are in, or once one of them is found wanting.
+  let storageUnproven = false
   const probe = (mode: string, args: string[], expected = [0]) => {
     const done = spawnSync(
       "python3",
-      [probeScript, mode, "--inventory", inventory, ...args],
+      [probeScript, mode, "--inventory", targets, ...args],
       {
         encoding: "utf8",
         env: {
           ...process.env,
           PROBE_REQUIRE: required,
           PROBE_STORAGE: storage,
+          PROBE_RUN: runId,
         },
       },
     )
@@ -70,6 +81,8 @@ const run = async (
         if (line) note(line)
       }
     }
+    // probe.py's status for a storage control that is missing, invalid or out of time.
+    if (done.status === 3) storageUnproven = true
     if (!expected.includes(done.status as number)) {
       throw new Error(
         `The probe's ${mode} step failed. Isolation is not proven.`,
@@ -85,15 +98,31 @@ const run = async (
       ...vars,
     })
 
+  const fromControlHost = (
+    control: Pick<Control, "phase" | "before" | "host" | "out">,
+  ) => {
+    try {
+      storageControl(controlHost, {
+        ...control,
+        run: runId,
+        inventory: targets,
+      })
+    } catch (error) {
+      storageUnproven = true
+      throw error
+    }
+  }
+
   let reachedATarget = false
   try {
+    fs.copyFileSync(inventory, targets)
     await whileResetIsHeld(
       nodeHost,
       async () => {
-        await storageControl(controlHost, {
+        // One clock around both controls, whatever the two computers' clocks say.
+        const started = performance.now()
+        fromControlHost({
           phase: "control-before",
-          storage,
-          inventory,
           out: file("storage-before.json"),
         })
         probe("control-before", [
@@ -152,14 +181,18 @@ const run = async (
           "--host-result",
           file("guest.json"),
         ]
-        await storageControl(controlHost, {
+        fromControlHost({
           phase: "control-after",
-          storage,
-          inventory,
           before: file("before.json"),
           host: file("guest.json"),
           out: file("storage-after.json"),
         })
+        if (performance.now() - started > controlWindowMs) {
+          storageUnproven = true
+          throw new Error(
+            "The storage controls took more than 15 minutes. Isolation is not proven.",
+          )
+        }
         probe("control-after", [
           ...records,
           "--storage-control",
@@ -167,10 +200,18 @@ const run = async (
           "--out",
           file("after.json"),
         ])
-        probe("verify", [...records, "--after", file("after.json")])
+        probe("verify", [
+          ...records,
+          "--after",
+          file("after.json"),
+          "--storage-before",
+          file("storage-before.json"),
+          "--storage-after",
+          file("storage-after.json"),
+        ])
         if (guest.status !== 2) throw new Error(failed)
       },
-      () => reachedATarget,
+      () => reachedATarget || storageUnproven,
     )
     // Only a probe that passed gets here. It ends the hold an earlier one left.
     await releaseReset(nodeHost)
@@ -179,6 +220,12 @@ const run = async (
       note("Windows reached a target it should not")
       note("The reset service stays held and gives no job")
       logger.info("Close that hole, then run the probe again.")
+    } else if (storageUnproven) {
+      note("The storage control proved nothing")
+      note("The reset service stays held")
+      logger.info(
+        "Fix the cause, then run the probe again, or `reset.py resume` on the node.",
+      )
     }
     fs.rmSync(work, { recursive: true, force: true })
   }

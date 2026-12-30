@@ -7,6 +7,10 @@ import subprocess
 import sys
 
 PROBE_BASE64 = '__FIXED_PROBE_BASE64__'
+# set-up-firstmate-keys fills in both and installs the result as the one command of k8s-main's
+# storage-check login, which then connects to this target alone, whatever it is sent. The CI
+# network isolation job sends this file with the target left as it is.
+STORAGE_TARGET = '__FIXED_STORAGE_TARGET__'
 
 def main():
     line = sys.stdin.buffer.readline(1024 * 1024 + 1)
@@ -16,10 +20,10 @@ def main():
     phase = data['phase']
     if phase not in ('control-before', 'control-after'):
         raise ValueError('invalid phase')
-    fields = {'phase', 'inventory'} | ({'before', 'host'} if phase == 'control-after' else set())
-    # The Windows CI probe asks for its storage targets alone (resources/windows-ci).
-    storage = data.get('storage')
-    if set(data) - {'storage'} != fields:
+    storage_only = not STORAGE_TARGET.startswith('__')
+    # The storage control is for one run of the Windows CI probe (resources/windows-ci).
+    fields = {'phase', 'inventory'} | ({'before', 'host'} if phase == 'control-after' else set()) | ({'run'} if storage_only else set())
+    if set(data) != fields:
         raise ValueError('invalid input fields')
     names = ['probe', 'inventory'] + (['before', 'host'] if phase == 'control-after' else []) + ['result']
     descriptors = []
@@ -36,9 +40,10 @@ def main():
         if phase == 'control-after':
             command += ['--before', paths['before'], '--host-result', paths['host']]
         env = dict(os.environ)
-        if storage is not None:
+        if storage_only:
             command.append('--storage-only')
-            env['PROBE_STORAGE'] = storage
+            env['PROBE_STORAGE'] = STORAGE_TARGET
+            env['PROBE_RUN'] = data['run']
         result = subprocess.run(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, pass_fds=tuple(descriptors))
         if result.returncode:
             print(json.dumps({'ok': False}))

@@ -104,7 +104,7 @@ def items():
                           ("pihole2", {"ip": "192.0.2.64"}), ("gaming-pc", {"ip": "192.0.2.65", "username": "gamer"}),
                           ("pbs", {})):
         found.setdefault(title, {}).update(fields)
-    for machine in ("proxmox", "k8s-ci", "windows-ci", "windows-dev", "k8s-main", "tailscale", "truenas",
+    for machine in ("proxmox", "k8s-ci", "windows-ci", "windows-dev", "k8s-main", "k8s-main-storage", "tailscale", "truenas",
                     "pihole2", "gaming-pc", "pbs"):
         found[machine + "-firstmate-ssh"] = {"public key": machine_public, "private key": machine_private,
                                              "host-key": machine_public}
@@ -119,7 +119,7 @@ def items():
     found["windows-ci-firstmate-ssh"]["address"] = "192.0.2.67"
     # The second key of a two-key job is a pair of its own: an agent holds a repeated key once, and would not show
     # whether both were loaded.
-    for second in ("windows-ci", "k8s-ci", "k8s-main"):
+    for second in ("windows-ci", "k8s-ci", "k8s-main-storage"):
         second_private, second_public = key_pair(second)
         found[second + "-firstmate-ssh"].update({"public key": second_public, "private key": second_private})
     found["arc-github-app"] = {"github_app_id": "400400", "github_app_installation_id": "50050050",
@@ -552,8 +552,8 @@ class WindowsCiJobs:
         public = {name: self.items["home-ops"][name]["public key"].rsplit(" ", 1)[0]
                   for name in ("proxmox-firstmate-ssh", "windows-ci-firstmate-ssh")}
         # HOO-1506: the probe alone also signs in on k8s-main, for the storage target's controls.
-        control = self.line("192.0.2.30", "k8s-main-firstmate-ssh")
-        control_public = self.items["home-ops"]["k8s-main-firstmate-ssh"]["public key"].rsplit(" ", 1)[0]
+        control = self.line("192.0.2.30", "k8s-main-storage-firstmate-ssh")
+        control_public = self.items["home-ops"]["k8s-main-storage-firstmate-ssh"]["public key"].rsplit(" ", 1)[0]
         for job in self.NODE_JOBS + self.GUEST_JOBS:
             with self.subTest(job=job):
                 self.reset()
