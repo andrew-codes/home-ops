@@ -641,8 +641,9 @@ settings above.
 
 A job that logs in to the Mac mini, windows-dev, a Proxmox node or the Windows CI guest sets `HOME_OPS_KNOWN_HOSTS` to its `host` and `hostKey` file
 and `HOME_OPS_IDENTITY` to its `publicKey` file. With both set, those targets check the machine's host key in that
-file alone, offer that key alone, and never learn a host key or repair SSH. With neither, they use the account's own
-files as before. A guest connection (`ansible_shell_type` `powershell`) takes `HOME_OPS_GUEST_IDENTITY`
+file alone, offer that key alone, and never learn a host key or repair SSH. With neither, they offer the
+account's own keys. A deploy then takes the host key saved in 1Password, or for the Mac mini and the Windows CI
+guest the one in the account's own file. A guest connection (`ansible_shell_type` `powershell`) takes `HOME_OPS_GUEST_IDENTITY`
 instead.
 
 ## Tests

@@ -679,7 +679,7 @@ const openConnection = async (
 /**
  * What a job of the reviewed list (scripts/bin/home-ops-jobs.json) is given to log in to its one
  * machine: the known_hosts file the launcher wrote from 1Password, and the public half of the only
- * key in the job's agent. Undefined in every other run, which keeps to the account's own files.
+ * key in the job's agent. Undefined in every other run, which offers the account's own keys.
  */
 const jobLogin = (): { knownHostsFile: string; keys: string[] } | undefined => {
   const knownHostsFile = process.env.HOME_OPS_KNOWN_HOSTS
