@@ -48,6 +48,7 @@ const files = (folder: string): Record<string, string> =>
 // another, and must change nothing when the key is already in place", and the personal signer stays as it was.
 it("restores the vault's key, changes nothing once it is in place, and leaves the personal signer alone", () => {
   const root = mkdtempSync(path.join(tmpdir(), "crew-signing-rules-"))
+  const locked = path.join(root, "locked")
   try {
     const random = generator(SEED)
     const chance = () => random() < 0.5
@@ -72,6 +73,8 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
         return file
       },
     )
+    // Stands for a personal folder that the deploy's user may not look into.
+    mkdirSync(locked, { mode: 0o000 })
     for (let index = 0; index < CASES; index++) {
       const home = path.join(root, `home-${index}`)
       mkdirSync(path.join(home, ".ssh"), { recursive: true, mode: 0o700 })
@@ -219,6 +222,12 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
             )
           }
         },
+        // A personal checkout's include that only that checkout can read.
+        () =>
+          appendFileSync(
+            local,
+            `[includeIf "worktree:~/private/"]\n\tpath = ${path.join(locked, "signer")}\n`,
+          ),
         // Settings of the other signature format, which the crew signer does not use.
         () => appendFileSync(local, '[gpg "openpgp"]\n\tprogram = gpg2\n'),
         // An include that brings no signing setting, and one with a signer for personal checkouts only.
@@ -290,6 +299,7 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
       )
     }
   } finally {
+    if (existsSync(locked)) chmodSync(locked, 0o700)
     rmSync(root, { recursive: true, force: true })
   }
 }, 120_000)

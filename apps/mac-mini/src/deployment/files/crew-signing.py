@@ -144,11 +144,14 @@ def apply_signing(text, base, home, folders, signer, holding, met, effective, de
         include = INCLUDE.fullmatch(name)
         if name in effective:
             effective[name] = value
-        elif include and (base / value).is_file():
+        elif include:
+            # Scope comes before the file: a personal include may name a path this user cannot even look up.
+            if include[1] is not None and not may_reach_crew(include[1], base, home, folders):
+                continue
             path = base / value
+            if not path.is_file():
+                continue
             if include[1] is not None:
-                if not may_reach_crew(include[1], base, home, folders):
-                    continue
                 # Git reads "./" from the folder of the file that holds the condition.
                 condition = (include[1], str(base) if ":./" in include[1] else "")
                 # A condition none of whose files gives a setting another value changes no verdict, so it takes no
