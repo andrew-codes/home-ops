@@ -5,6 +5,7 @@ import json
 import re
 import os
 import platform
+import plistlib
 from pathlib import Path
 import shutil
 import signal
@@ -26,8 +27,14 @@ JOB_OUTPUT = harness.FIXTURE / "job-output"
 HELD = harness.FIXTURE / "preflight-held"
 # The stand-in Git of a task's own PATH writes here what it was asked.
 OLD_GIT_USED = MAC / "state/old-git-used"
-APP = Path("/Applications/Infinitary.app/Contents/Resources")
-APP_GIT = APP / "git/darwin-{}/bin/git".format("x64" if platform.machine() == "x86_64" else platform.machine())
+ARCH = "x64" if platform.machine() == "x86_64" else platform.machine()
+# The Mac runs work for a first mate elsewhere, so it holds two copies of the app: the one devtools installed, and the
+# one the first mate keeps at its own version in the work's data folder, which the background agent starts.
+INSTALLED_APP = Path("/Applications/Infinitary.app/Contents/Resources")
+WORK_APP = MAC / "home/Library/Application Support/infinitary/work/app/Infinitary.app"
+APP = WORK_APP / "Contents/Resources"
+APP_GIT = APP / "git/darwin-{}/bin/git".format(ARCH)
+AGENT = MAC / "home/Library/LaunchAgents/com.getinfinitary.infinitary.work.plist"
 # Ansible and the rest of the container keep the real time.
 LAUNCHER_HOOK = """
 import sys, time
@@ -270,10 +277,24 @@ class Journey(unittest.TestCase):
         self.stand_in_git(MAC / "bin/git", old)
         self.stand_in_git(home / ".local/bin/git", old)
         # The app's launcher runs the tree INFINITARY_GIT_DIR names, and without it the next Git on the search path.
-        self.stand_in_git(APP / "git-bin/git",
-                          '#!/bin/sh\n[ -n "$INFINITARY_GIT_DIR" ] && exec "$INFINITARY_GIT_DIR/bin/git" "$@"\n'
-                          'exec %s "$@"\n' % (MAC / "bin/git"))
-        self.stand_in_git(APP_GIT, '#!/bin/sh\nexec /usr/bin/git "$@"\n')
+        launcher = ('#!/bin/sh\n[ -n "$INFINITARY_GIT_DIR" ] && exec "$INFINITARY_GIT_DIR/bin/git" "$@"\n'
+                    'exec "%s" "$@"\n' % (MAC / "bin/git"))
+        for app, version in ((INSTALLED_APP, "2.53.0"), (APP, "2.56.1")):
+            tree = app / "git/darwin-{}".format(ARCH)
+            self.stand_in_git(app / "git-bin/git", launcher)
+            # Before 2.56, Git reads no value through the checkout condition.
+            unread = "*crew.probe) exit 1 ;;\n" if version < "2.56" else ""
+            self.stand_in_git(tree / "bin/git",
+                              '#!/bin/sh\ncase "$*" in\n--version) echo "git version %s"; exit ;;\n'
+                              '--exec-path) echo "%s/libexec/git-core"; exit ;;\n%sesac\nexec /usr/bin/git "$@"\n'
+                              % (version, tree, unread))
+        # As Infinitary writes its agent.
+        AGENT.parent.mkdir(parents=True, exist_ok=True)
+        AGENT.write_bytes(plistlib.dumps({
+            "Label": AGENT.stem, "RunAtLoad": True, "ProcessType": "Interactive",
+            "ProgramArguments": [str(WORK_APP / "Contents/MacOS/Infinitary"), "work", "run", "--background"]}))
+        self.addCleanup(AGENT.unlink, missing_ok=True)
+        run("chown", "-R", "operator", str(home / "Library"))
         self.stand_in_apple_python(MAC / "bin")
         return home
 
@@ -404,8 +425,8 @@ class Journey(unittest.TestCase):
                 before = self.held(home)
                 code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
                 self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
-                                 (1, "JOB", "Git seen was %s in Applications Infinitary app Contents Resources git %s"
-                                  % (version.replace(".", "-"), APP_GIT.parents[1].name)), SSHD_LOG.read_text())
+                                 (1, "JOB", "Git seen was %s in mac home Library Application Support infinitary work "
+                                  "app Infinitary app" % version.replace(".", "-")), SSHD_LOG.read_text())
                 self.assertIn("NOTE=Git on the Mac did not read the checkout condition and crew signing was not "
                               "changed\n", (harness.FIXTURE / "out/receipt").read_text())
                 said = JOB_OUTPUT.read_bytes()
@@ -426,6 +447,15 @@ class Journey(unittest.TestCase):
         self.assertIn(b"An Infinitary update may have moved or removed it", JOB_OUTPUT.read_bytes())
         self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
         self.assertFalse(OLD_GIT_USED.exists(), "a play fell back to another Git")
+        # A Mac that has not joined Infinitary runs no crew shell, whatever app is installed on it.
+        AGENT.unlink()
+        before = self.held(home)
+        code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
+                         (1, "JOB", "The Mac has not joined Infinitary and crew signing was not changed"),
+                         SSHD_LOG.read_text())
+        self.assertIn(b"join the Mac to Infinitary first", JOB_OUTPUT.read_bytes())
+        self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
 
     # "Without ... weakening an SSH check".
     def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):

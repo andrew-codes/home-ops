@@ -27,7 +27,8 @@
                 'printf "%s\\n" '
                 ~ ('Git on the Mac did not read the checkout condition and crew signing was not changed' | quote) ~ ' '
                 ~ (('Git seen was ' ~ (crew_signing_setup.stdout_lines[1] | replace('.', '-')) ~ ' in '
-                    ~ (crew_signing_setup.stdout_lines[3] | regex_replace('/lib(exec)?/git-core$', '')
+                    ~ (crew_signing_setup.stdout_lines[3]
+                       | regex_replace('(/Contents/Resources/git/[^/]+)?(/lib(exec)?/git-core)?$', '')
                        | regex_replace('[^A-Za-z0-9_()-]+', ' ') | trim))[:100] | quote)
                 ~ ' >> "$HOME_OPS_NOTES"') }}
   when: >-

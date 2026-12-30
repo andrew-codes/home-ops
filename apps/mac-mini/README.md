@@ -125,7 +125,9 @@ key. The full deploy reads neither field, so after a wipe restore the key with t
 2. A wiped Mac has a new host key, and a job trusts only the one saved in the `host-key` field of
    `mac-mini-firstmate-ssh`. Read the new key at the Mac's own console, compare it with what the Mac's address presents,
    and save it in that field in the 1Password app. Do not turn off the host key check, and do not make a new signing key.
-3. Restore the signing key:
+3. Join the Mac to Infinitary again. The part takes the crew's Git from the app that joining sets up, and stops
+   without it.
+4. Restore the signing key:
    - On firstmate, run the reviewed job `mac-mini:deploy-crew-signing` ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)).
      Its receipt says `crew signing was already in place`, `crew signing was changed` when the key was written, or
      `crew signing key was already in place and its Git settings changed`. A Mac set up before the signer followed the
@@ -145,11 +147,14 @@ devtools sets up. Git loads the crew signer for checkouts under `~/Library/Appli
 wherever its main repository is, and one outside them signs as your own settings say. Other repositories keep their
 personal signing settings.
 
-The crew's Git must be 2.56 or later, the first with this condition. A crew shell on this Mac runs the Git inside
-Infinitary, so the part looks that one up in the installed app at each run, and stops without changing anything when it
-is missing or does not read the condition. A failure for the latter says the version and folder of the Git it saw. An
-older Git on the same Mac, such as the one Apple ships in `/usr/bin`, skips the condition, so commits made with it
-follow your own signing settings: signed with your key, or not signed. To run the check without
+The crew's Git must be 2.56 or later, the first with this condition. A crew shell on this Mac runs the Git inside the
+copy of Infinitary that the Mac's background agent starts, which a first mate on another computer keeps in Infinitary's
+own folder, apart from the app in `/Applications`. So at each run the part reads the agent file,
+`~/Library/LaunchAgents/com.getinfinitary.infinitary.work.plist`, and looks that copy's Git up. It stops without
+changing anything when there is no agent, or that Git is missing or does not read the condition. A failure for the
+last says the version and folder of the Git it saw. An older Git on the same Mac, such as the one Apple ships in
+`/usr/bin`, skips the condition, so commits made with it follow your own signing settings: signed with your key, or not
+signed. To run the check without
 restoring a key, use `yarn nx run mac-mini:deploy-part --part=crew-signing-verify`.
 
 The part holds Git's `.gitconfig.local.lock` while it writes. If an interrupted run leaves that lock, check that no

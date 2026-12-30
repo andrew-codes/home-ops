@@ -1,19 +1,32 @@
 ---
-# A crew shell on this Mac runs Infinitary's own Git: the app puts git-bin/ first on the shell's search path and names
-# that Git's tree in INFINITARY_GIT_DIR. Both are looked up in the installed app at each run. The login shell and a
-# play's own PATH find the Git Apple ships, which is older and skips the condition that scopes the crew signer.
-# CREW_GIT names the launcher in full for the installer and the verifier, so their Git does not depend on that order.
+# A crew shell on this Mac runs the Git inside the copy of Infinitary that the background agent starts: that copy puts
+# its git-bin/ first on the shell's search path and names its Git's tree in INFINITARY_GIT_DIR. The agent file is where
+# the Mac records which copy that is. A first mate on another computer keeps its own copy here and replaces it in place,
+# so the app in /Applications can be older. The login shell and a play's own PATH find the Git Apple ships, which skips
+# the condition that scopes the crew signer. CREW_GIT names the launcher in full for the installer and the verifier, so
+# their Git does not depend on the search order.
 - name: Find the Git a crew shell runs
   ansible.builtin.command:
     argv:
-      - /bin/sh
+      - /usr/bin/python3
       - -c
-      - >-
-        arch=$(uname -m); if [ "$arch" = x86_64 ]; then arch=x64; fi;
-        test -x "$0/git-bin/git" && test -x "$0/git/darwin-$arch/bin/git" && echo "$0/git/darwin-$arch"
-      - "{{ infinitary_app }}/Contents/Resources"
+      - |
+        import os, platform, plistlib, sys
+        try:
+            with open(sys.argv[1], "rb") as agent:
+                program = plistlib.load(agent)["ProgramArguments"][0]
+        except FileNotFoundError:
+            sys.exit(3)
+        resources = os.path.join(os.path.dirname(os.path.dirname(program)), "Resources")
+        arch = platform.machine()
+        tree = os.path.join(resources, "git", "darwin-" + ("x64" if arch == "x86_64" else arch))
+        print(resources)
+        print(tree)
+        found = (os.path.join(resources, "git-bin", "git"), os.path.join(tree, "bin", "git"))
+        sys.exit(0 if all(os.access(path, os.X_OK) for path in found) else 1)
+      - "{{ admin_home }}/Library/LaunchAgents/com.getinfinitary.infinitary.work.plist"
   become: false
-  register: crew_git_tree
+  register: crew_git
   changed_when: false
   failed_when: false
 
@@ -21,20 +34,25 @@
   ansible.builtin.set_fact:
     crew_git_noted: >-
       {{ lookup('ansible.builtin.pipe',
-                'echo ' ~ ('Infinitary git was not found on the Mac and crew signing was not changed' | quote)
+                'echo ' ~ (('The Mac has not joined Infinitary and crew signing was not changed' if crew_git.rc == 3
+                            else 'Infinitary git was not found on the Mac and crew signing was not changed') | quote)
                 ~ ' >> "$HOME_OPS_NOTES"') }}
-  when: lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0 and crew_git_tree.rc != 0
+  when: lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0 and crew_git.rc != 0
 
 - name: Stop when the crew's Git is not where a crew shell takes it from
   ansible.builtin.fail:
     msg: >-
-      No Git at {{ infinitary_app }}/Contents/Resources: git-bin/git or its tree under git/ is missing. An Infinitary
-      update may have moved or removed it. Crew signing was not changed.
-  when: crew_git_tree.rc != 0
+      {{ 'This Mac has no Infinitary background agent, so no crew shell runs here: join the Mac to Infinitary first.'
+         if crew_git.rc == 3
+         else 'No Git in the copy of Infinitary that the background agent starts'
+              ~ ((', at ' ~ crew_git.stdout_lines[0]) if crew_git.stdout_lines else '')
+              ~ '. An Infinitary update may have moved or removed it.' }}
+      Crew signing was not changed.
+  when: crew_git.rc != 0
 
 - name: Run Git as a crew shell does
   ansible.builtin.set_fact:
     crew_git_environment:
-      PATH: "{{ infinitary_app }}/Contents/Resources/git-bin:/usr/bin:/bin:/usr/sbin:/sbin"
-      INFINITARY_GIT_DIR: "{{ crew_git_tree.stdout }}"
-      CREW_GIT: "{{ infinitary_app }}/Contents/Resources/git-bin/git"
+      PATH: "{{ crew_git.stdout_lines[0] }}/git-bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      INFINITARY_GIT_DIR: "{{ crew_git.stdout_lines[1] }}"
+      CREW_GIT: "{{ crew_git.stdout_lines[0] }}/git-bin/git"

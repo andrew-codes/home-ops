@@ -511,8 +511,11 @@ it("leaves the existing signing configuration in place when the key is absent or
   }
 })
 
-/** The installed app's Git, as far as the part reads it: a launcher that runs only the tree INFINITARY_GIT_DIR names. */
-const standInApp = (app: string) => {
+/**
+ * The joined Mac as far as the part reads it: the agent file that names the app's copy, and that copy's Git, a launcher
+ * that runs only the tree INFINITARY_GIT_DIR names.
+ */
+const standInJoinedApp = (home: string, app: string) => {
   const resources = path.join(app, "Contents/Resources")
   const arch = machine() === "x86_64" ? "x64" : machine()
   const git = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" })
@@ -524,7 +527,15 @@ const standInApp = (app: string) => {
     mkdirSync(path.dirname(target), { recursive: true })
     writeFileSync(target, `#!/bin/sh\nexec ${run} "$@"\n`, { mode: 0o755 })
   }
-  return app
+  const agent = path.join(
+    home,
+    "Library/LaunchAgents/com.getinfinitary.infinitary.work.plist",
+  )
+  mkdirSync(path.dirname(agent), { recursive: true })
+  writeFileSync(
+    agent,
+    `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>${path.join(app, "Contents/MacOS/Infinitary")}</string></array></dict></plist>`,
+  )
 }
 
 // Intent: the named part restores and verifies a signing key without printing it, and a second run
@@ -557,7 +568,7 @@ needsAnsible(it)(
         path.join(home, ".gitconfig.local"),
         "[user]\n signingkey = personal-key\n",
       )
-      const app = standInApp(path.join(root, "Infinitary.app"))
+      standInJoinedApp(home, path.join(root, "Infinitary.app"))
       const installed = path.join(home, ".ssh/infinitary_crew_signing_ed25519")
       for (const changed of [1, 0]) {
         const result = spawnSync(
@@ -568,11 +579,10 @@ needsAnsible(it)(
             require("./playbook").runPlaybook(
               require("node:path").resolve("../src/deployment/part.yml"),
               "localhost",
-              { ansible_connection: "local", mac_mini_part: "crew-signing", admin_home: process.env.HOME, infinitary_app: process.argv[2] },
+              { ansible_connection: "local", mac_mini_part: "crew-signing", admin_home: process.env.HOME },
               { crew_signing_key: require("node:fs").readFileSync(process.argv[1], "utf8").trim() },
             ).catch((error) => { console.log(error.message); process.exit(1) })`,
             key,
-            app,
           ],
           {
             cwd: path.join(__dirname, ".."),
