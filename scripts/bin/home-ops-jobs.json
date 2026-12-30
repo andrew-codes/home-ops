@@ -235,8 +235,6 @@
     "reads": [
       "op://home-ops/mac-mini/ip",
       "op://home-ops/mac-mini/username",
-      "op://home-ops/firstmate-vm/public",
-      "op://home-ops/firstmate-vm/ip",
       "op://home-ops/mac-mini-firstmate-ssh/public key"
     ],
     "env": {
@@ -266,10 +264,9 @@
     "reads": [
       "op://home-ops/mac-mini/ip",
       "op://home-ops/mac-mini/username",
-      "op://home-ops/firstmate-vm/public",
-      "op://home-ops/firstmate-vm/ip",
       "op://home-ops/mac-mini-firstmate-ssh/public key",
-      "op://home-ops/mac-mini-crew-signing/private-key"
+      "op://home-ops/mac-mini-crew-signing/private-key",
+      "op://home-ops/mac-mini-crew-signing/public-key"
     ],
     "notes": true,
     "env": {

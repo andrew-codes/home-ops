@@ -295,6 +295,7 @@ const secretNames = [
   "mac-mini/username",
   // A separate item avoids editing unrelated credentials when storing the crew key.
   "mac-mini-crew-signing/private-key",
+  "mac-mini-crew-signing/public-key",
   // A Tailscale auth key for joining the VM to the tailnet. Optional: only read
   // while the node is not connected yet, never by verify, and never passed to
   // Terraform or a command line (resources/firstmate-vm).

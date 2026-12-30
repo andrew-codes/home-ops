@@ -115,22 +115,31 @@ With approval on the operator's Mac, `yarn nx run mac-mini:deploy-part --part=re
 
 ## Crew commit signing
 
-The crew signs its commits on the Mac mini with a key of the Mac's own. The key is kept in the `private-key` field of
-the `mac-mini-crew-signing` 1Password item, and its public half is registered on GitHub as a signing key. The full
-deploy does not read it, so after a wipe restore it with the signing part once the deploy has finished:
+The crew signs its commits on the Mac mini with a key of the Mac's own. The `mac-mini-crew-signing` 1Password item
+holds it in `private-key` and its public half in `public-key`, and that public half is registered on GitHub as a signing
+key. The full deploy reads neither field, so after a wipe restore the key with the signing part:
 
-- On firstmate, run the reviewed job `mac-mini:deploy-crew-signing` ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)).
-  Its receipt says whether crew signing was `already in place` or `changed`.
-- Elsewhere, run `yarn nx run mac-mini:deploy-part --part=crew-signing`. If the item or field is missing or empty, the
-  part says so and leaves signing as it is. Any other 1Password failure stops it.
+1. Finish the full deploy. It puts firstmate's key back in the Mac's `authorized_keys`.
+2. A wiped Mac has a new host key, and a job trusts only the one saved in the `host-key` field of
+   `mac-mini-firstmate-ssh`. Read the new key at the Mac's own console, compare it with what the Mac's address presents,
+   and save it in that field in the 1Password app. Do not turn off the host key check, and do not make a new signing key.
+3. Restore the signing key:
+   - On firstmate, run the reviewed job `mac-mini:deploy-crew-signing` ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)).
+     Its receipt says whether crew signing was `already in place` or `changed`. A job stops before it starts when the item
+     or a field of it is missing or empty.
+   - Elsewhere, run `yarn nx run mac-mini:deploy-part --part=crew-signing`.
 
-The part never makes a key. It reads it from the `home-ops` vault only and rejects another `OP_VAULT`. The key goes to
-the Mac over the deploy's secret pipe and is written with mode 600. The part then makes and verifies commits in
-disposable repositories under both of Infinitary's folders, and removes them.
+The part never makes a key. It reads the item from the `home-ops` vault only and rejects another `OP_VAULT`. Before it
+reaches the Mac, it checks that the private key is the half of `public-key`. It stops there for a key that cannot be
+read, another key, or a missing `public-key`. Run outside a job, the part says so and leaves signing as it is when the
+item or `private-key` is missing or empty. The key goes to the Mac over the deploy's secret pipe and is written with mode 600. The part
+then makes and verifies commits in disposable repositories under both of Infinitary's folders, and removes them.
 
-Git loads the crew signer only for repositories under `~/Library/Application Support/infinitary` and
-`~/.config/infinitary`. Other repositories keep their personal signing settings. To run the check without restoring a
-key, use `yarn nx run mac-mini:deploy-part --part=crew-signing-verify`.
+The signer is a block in `~/.gitconfig.local`, so Git reads it only while `~/.gitconfig` includes that file, which
+devtools sets up. Git loads the crew signer for repositories whose `.git` directory is under
+`~/Library/Application Support/infinitary` or `~/.config/infinitary`. A linked worktree follows its main repository,
+wherever the worktree itself is. Other repositories keep their personal signing settings. To run the check without
+restoring a key, use `yarn nx run mac-mini:deploy-part --part=crew-signing-verify`.
 
 The part holds Git's `.gitconfig.local.lock` while it writes. If an interrupted run leaves that lock, check that no
 Git config writer is active before removing it. A later run safely replaces the restricted

@@ -39,7 +39,8 @@ const files = (folder: string): Record<string, string> =>
       .filter((file) => statSync(file).isFile())
       .map((file) => [
         path.relative(folder, file),
-        `${statSync(file).mode & 0o777} ${readFileSync(file, "base64")}`,
+        // The inode shows a file that was replaced with the same bytes.
+        `${statSync(file).mode & 0o777} ${statSync(file).ino} ${readFileSync(file, "base64")}`,
       ]),
   )
 
@@ -137,7 +138,11 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
       }
 
       deploy()
-      expect(readFileSync(installed, "utf8")).toBe(readFileSync(vault, "utf8"))
+      // Compared as a boolean, so that a failure prints no key bytes.
+      expect({
+        index,
+        installed: readFileSync(installed).equals(readFileSync(vault)),
+      }).toEqual({ index, installed: true })
       expect(statSync(installed).mode & 0o777).toBe(0o600)
       expect(
         readdirSync(path.join(home, ".ssh"))
@@ -159,12 +164,20 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
         () => git("config", "--file", local, "init.defaultBranch", "main"),
         () =>
           git("config", "--file", local, "user.signingkey", `later-${index}`),
+        // Sections that hold signing settings elsewhere, with settings that are not signing ones.
+        () => appendFileSync(local, "[user]\n\temail = later@example.test\n"),
+        () => appendFileSync(local, "[commit]\n\tverbose = true\n"),
       ].filter(chance)
       added.forEach((add) => add())
       const changedSettings = settings()
       const held_files = files(home)
       expect({ index, said: deploy() }).toEqual({ index, said: "UNCHANGED" })
-      expect(files(home)).toEqual(held_files)
+      expect({
+        index,
+        changed: Object.entries(files(home))
+          .filter(([name, content]) => held_files[name] !== content)
+          .map(([name]) => name),
+      }).toEqual({ index, changed: [] })
       expect(settings()).toBe(changedSettings)
       expect(existsSync(`${local}.lock`)).toBe(false)
 

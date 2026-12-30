@@ -38,7 +38,8 @@ it("signs in both Infinitary folders while personal repositories keep their sign
     const run = (program: string, args: string[], input?: string) => {
       const result = spawnSync(program, args, { encoding: "utf8", env, input })
       expect(result.status).toBe(0)
-      if (input) expect(result.stdout + result.stderr).not.toContain(input)
+      if (input)
+        expect((result.stdout + result.stderr).includes(input)).toBe(false)
       return result.stdout
     }
     const key = path.join(root, "key")
@@ -482,15 +483,15 @@ needsAnsible(it)(
             timeout: 40_000,
           },
         )
-        expect(result.stdout + result.stderr).not.toContain(
-          privateKey.split("\n")[1],
-        )
+        expect(
+          (result.stdout + result.stderr).includes(privateKey.split("\n")[1]),
+        ).toBe(false)
         expect(result.status).toBe(0)
         expect(result.stdout).toContain(
           "Verify the Infinitary crew signing key",
         )
         expect(result.stdout).toMatch(new RegExp(`changed=${changed}\\b`))
-        expect(readFileSync(installed, "utf8")).toBe(privateKey)
+        expect(readFileSync(installed, "utf8") === privateKey).toBe(true)
       }
     } finally {
       rmSync(root, { recursive: true, force: true })

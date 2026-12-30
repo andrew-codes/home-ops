@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The signing cases of the Mac mini journey, which run with every scripts test: they guard the crew's signing key.
+set -euo pipefail
+exec "$(dirname "${BASH_SOURCE[0]}")/home-ops-mac-mini-journey.sh" -k signing

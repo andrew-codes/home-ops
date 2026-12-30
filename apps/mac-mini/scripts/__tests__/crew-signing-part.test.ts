@@ -1,27 +1,70 @@
 import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { readCrewSigningKey } from "../crew-signing-secret"
 import { runPlaybook } from "../playbook"
-import { tailnetJoined } from "../host"
+import { tailnetJoined, withHost } from "../host"
 
 jest.mock("../playbook", () => ({ runPlaybook: jest.fn() }))
 jest.mock("../host", () => ({
   tailnetJoined: jest.fn().mockResolvedValue(true),
   devtoolsGate: () => ({}),
-  withHost: async (_api: unknown, _options: unknown, use: any) =>
-    use({
-      ip: "192.0.2.10",
-      hostVars: { admin_username: "admin" },
-      secretVars: {},
-    }),
+  withHost: jest.fn(),
 }))
+
+/** A disposable key pair, as the two fields of the 1Password item hold them. */
+const keyPair = () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "crew-signing-part-"))
+  try {
+    const file = path.join(folder, "key")
+    const made = spawnSync("ssh-keygen", [
+      "-q",
+      "-t",
+      "ed25519",
+      "-N",
+      "",
+      "-f",
+      file,
+    ])
+    expect(made.status).toBe(0)
+    return {
+      private: readFileSync(file, "utf8").trim(),
+      public: readFileSync(`${file}.pub`, "utf8").trim(),
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+}
+
+/** 1Password with these two fields of the signing item; an absent one answers as `op` does. */
+const signingItem = (fields: { private?: string; public?: string }) => ({
+  get: jest.fn(async (name: string) => {
+    const value = name.endsWith("/private-key") ? fields.private : fields.public
+    if (value === undefined)
+      throw new Error(
+        '[ERROR] "mac-mini-crew-signing" isn\'t an item in the "home-ops" vault.',
+      )
+    return value
+  }),
+})
 
 const originalVault = process.env.OP_VAULT
 
 beforeEach(() => {
   process.env.OP_VAULT = "home-ops"
   jest.mocked(runPlaybook).mockClear()
+  jest
+    .mocked(withHost)
+    .mockReset()
+    .mockImplementation(async (_api, _options, use: any) =>
+      use({
+        ip: "192.0.2.10",
+        hostVars: { admin_username: "admin" },
+        secretVars: {},
+      }),
+    )
   jest.mocked(tailnetJoined).mockResolvedValue(true)
 })
 
@@ -67,19 +110,53 @@ it("stops the signing part before the playbook for an alternate vault", async ()
   expect(runPlaybook).not.toHaveBeenCalled()
 })
 
-// Intent: the signing item remains optional in the intended vault.
-it("runs the signing part without a key when the item is absent", async () => {
+// Intent: the signing item remains optional, and without a key the Mac is left as it is.
+it("never reaches the Mac when the item or its key is absent or empty", async () => {
   const { default: deployPart } = await import("../deploy-part")
-  const get = jest
-    .fn()
-    .mockRejectedValue(
-      new Error(
-        '[ERROR] "mac-mini-crew-signing" isn\'t an item in the "home-ops" vault.',
-      ),
+  for (const fields of [{}, { private: "" }, { private: "\n" }]) {
+    await deployPart(signingItem(fields) as any, undefined, {
+      part: "crew-signing",
+    })
+  }
+  expect(withHost).not.toHaveBeenCalled()
+  expect(runPlaybook).not.toHaveBeenCalled()
+})
+
+// Intent: "A deploy must restore that same key and never make another" - only the registered signer, whose
+// public half is saved beside it, reaches the Mac.
+it("never reaches the Mac with a malformed key or another signer", async () => {
+  const { default: deployPart } = await import("../deploy-part")
+  const registered = keyPair()
+  const other = keyPair()
+  const rejected = {
+    "another valid key": {
+      private: other.private,
+      public: registered.public,
+    },
+    "text that is no key": {
+      private: "not a key",
+      public: registered.public,
+    },
+    "a cut key": {
+      private: registered.private.slice(0, 120),
+      public: registered.public,
+    },
+    "no saved public half": { private: registered.private },
+  }
+  for (const [what, fields] of Object.entries(rejected)) {
+    const failure = await deployPart(signingItem(fields) as any, undefined, {
+      part: "crew-signing",
+    }).then(
+      () => "accepted",
+      (error: Error) => error.message,
     )
-  await deployPart({ get } as any, undefined, { part: "crew-signing" })
-  expect(runPlaybook).toHaveBeenCalledTimes(1)
-  expect(jest.mocked(runPlaybook).mock.calls[0][3]).toEqual({})
+    expect({ what, failure }).toEqual({
+      what,
+      failure: expect.stringContaining("signing was not changed"),
+    })
+  }
+  expect(withHost).not.toHaveBeenCalled()
+  expect(runPlaybook).not.toHaveBeenCalled()
 })
 
 // Intent: the signing-vault boundary must not change the other parts.
@@ -94,18 +171,22 @@ it("retains an alternate vault for a non-signing part", async () => {
 // Intent: the dedicated private key reaches the signing part only through the secret pipe.
 it("passes the optional signing key as a secret, not a plain variable", async () => {
   const { default: deployPart } = await import("../deploy-part")
-  const privateKey = "fixture signing key"
-  await deployPart(
-    { get: jest.fn().mockResolvedValue(privateKey) } as any,
-    undefined,
-    { part: "crew-signing" },
-  )
+  const registered = keyPair()
+  // GitHub and 1Password keep a public key with or without its comment.
+  const fields = {
+    private: registered.private,
+    public: `${registered.public} mac-mini-crew-signing`,
+  }
+  await deployPart(signingItem(fields) as any, undefined, {
+    part: "crew-signing",
+  })
   const [, , variables, secrets] = jest.mocked(runPlaybook).mock.calls[0]
   expect(variables).toEqual({
     admin_username: "admin",
     mac_mini_part: "crew-signing",
   })
-  expect(secrets).toEqual({ crew_signing_key: privateKey })
+  expect(Object.keys(secrets as object)).toEqual(["crew_signing_key"])
+  expect((secrets as any).crew_signing_key === registered.private).toBe(true)
 })
 
 // Intent: the ordinary Mac mini deploy must not depend on the optional crew signing field.

@@ -445,7 +445,8 @@ left out. Nx's cache of a run is kept in a folder that goes with it, and
 the copy of the task's output that Nx writes there is left empty.
 
 `mac-mini:deploy-crew-signing` puts the crew's commit-signing key from the `mac-mini-crew-signing` item on the
-Mac mini, and never makes a key. Its receipt says whether crew signing was `already in place` or `changed`
+Mac mini, and never makes a key. It stops before reaching the Mac when the item's private key is not the half of its
+saved public key. Its receipt says whether crew signing was `already in place` or `changed`
 ([Mac mini README](../../apps/mac-mini/README.md#crew-commit-signing)).
 
 `ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. It keeps its
@@ -667,7 +668,8 @@ packages for Linux x64.
 Four journeys run on demand. `scripts/tests/home-ops-launcher-journey.sh` checks the real Yarn and Nx path; run
 it when the launcher or its coverage changes. `scripts/tests/home-ops-mac-mini-journey.sh` runs the Mac mini's
 jobs with the real Ansible and OpenSSH against a stand-in Mac; run it when the launcher, those jobs or the Mac
-mini's targets change. `scripts/tests/home-ops-ci-isolation-journey.sh` runs `ci:network-isolation` with the real
+mini's targets change. Its signing cases also run with every scripts test, through
+`scripts/tests/auto-mac-mini-signing-journey`. `scripts/tests/home-ops-ci-isolation-journey.sh` runs `ci:network-isolation` with the real
 OpenSSH against a stand-in router, cluster and CI host; run it when the launcher, that job or its code changes.
 `scripts/tests/home-ops-disk-sync-journey.sh` runs `pve-node-2:disk-sync` at its full length against a stand-in node;
 run it when the launcher, that job or its code changes.

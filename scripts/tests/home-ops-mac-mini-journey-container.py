@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 import unittest
 
 harness = SourceFileLoader("harness", str(Path(__file__).with_name("home-ops-jobs-container.py"))).load_module()
@@ -30,6 +31,52 @@ def run(*command, **options):
 
 def let_in(*public_keys):
     (MAC / "home/.ssh/authorized_keys").write_text("".join(key + "\n" for key in public_keys))
+
+
+def secret_line(private_key):
+    """A line of an OpenSSH private key that holds private bytes: its first lines are the same in every key."""
+    return private_key.strip().splitlines()[-3]
+
+
+class SeenInArguments:
+    """Reads every process's arguments for as long as the block runs, and says whether any held one of the lines."""
+
+    def __init__(self, lines):
+        self.lines = [line.encode() for line in lines]
+        self.found, self.done = False, threading.Event()
+
+    def watch(self):
+        while not self.done.is_set():
+            for path in Path("/proc").glob("[0-9]*/cmdline"):
+                try:
+                    words = path.read_bytes()
+                except OSError:
+                    continue
+                self.found = self.found or any(line in words for line in self.lines)
+
+    def __enter__(self):
+        self.thread = threading.Thread(target=self.watch)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *error):
+        self.done.set()
+        self.thread.join()
+
+
+def files_holding(lines, folders, but):
+    """The files under `folders` that hold one of the lines, leaving out those `but` names."""
+    found = []
+    for folder in folders:
+        for root, _, names in os.walk(folder):
+            for name in names:
+                path = Path(root) / name
+                if any(str(path).startswith(str(skip)) for skip in but) or path.is_symlink() or not path.is_file():
+                    continue
+                data = path.read_bytes()
+                if any(line.encode() in data for line in lines):
+                    found.append(str(path))
+    return found
 
 
 def start_mac(host_key):
@@ -77,7 +124,7 @@ class Journey(unittest.TestCase):
         cls.job_private, cls.job_public = harness.key_pair("job")
         cls.other_public = harness.key_pair("another machine")[1]
         cls.operator_public = harness.key_pair("operator")[1].strip()
-        cls.crew_private = harness.key_pair("crew signing")[0]
+        cls.crew_private, cls.crew_public = harness.key_pair("crew signing")
         # The line set-up-firstmate-keys installs for the job's key: no terminal, and only from firstmate's address.
         cls.job_line = 'restrict,from="127.0.0.1" %s home-ops-firstmate:mac-mini' % " ".join(cls.job_public.split()[:2])
         start_mac(cls.host_private)
@@ -113,14 +160,19 @@ class Journey(unittest.TestCase):
 
     def setUp(self):
         let_in(self.job_line, self.account_public)
+        SSHD_LOG.write_text("")
 
-    def run_job(self, job, *extra, host_key):
+    def run_job(self, job, *extra, host_key, signing=None):
+        """`signing` is the signing item's fields, {} for no item; the crew's registered pair without it."""
+        if signing is None:
+            signing = {"private-key": self.crew_private, "public-key": self.crew_public}
         vault = {"mac-mini": {"ip": "127.0.0.1", "username": "operator"},
                  "windows-dev": {"ip": "192.0.2.70", "repository-path": "git/design-project.git"},
                  "mac-mini-firstmate-ssh": {"host-key": host_key, "public key": self.job_public,
                                             "private key": self.job_private},
-                 "mac-mini-crew-signing": {"private-key": self.crew_private},
                  "firstmate-vm": {"public": self.operator_public, "ip": "127.0.0.1"}}
+        if signing:
+            vault["mac-mini-crew-signing"] = signing
         vaults = {"home-ops": vault, "agents": {}}
         (harness.VAULT / "items.json").write_text(json.dumps(
             {"token": harness.TOKEN, "vaults": vaults, "titles": {name: list(found) for name, found in vaults.items()}}))
@@ -136,7 +188,7 @@ class Journey(unittest.TestCase):
                                "--receipt", str(receipt), "--job", job, *extra], cwd=harness.REPO,
                               env={"PATH": "/usr/bin:/bin", "HOME": "/root", "OP_SERVICE_ACCOUNT_TOKEN": harness.TOKEN},
                               capture_output=True, text=True)
-        self.assertEqual(done.stdout + done.stderr, "")
+        self.assertFalse(done.stdout or done.stderr, "the launcher printed something")
         # "The launcher writes a pinned known_hosts beside its empty job home": the account's own folder gets nothing.
         self.assertEqual({path.name: path.read_text() for path in ACCOUNT.iterdir()}, self.account)
         self.assertEqual(list(Path("/tmp").glob("hop*")), [])
@@ -157,36 +209,82 @@ class Journey(unittest.TestCase):
         fingerprint = run("ssh-keygen", "-lf", "-", input=self.job_public).split()[1]
         self.assertEqual(self.accepted(), {fingerprint})
 
-    # The task's goal: "so a rebuild of the Mac mini restores the same crew signing key. A deploy must restore that
-    # same key and never make another, and must change nothing when the key is already in place. Never print the key."
-    def test_requested_the_signing_job_restores_the_vaults_key_and_then_changes_nothing(self):
+    def signing_mac(self):
+        """The stand-in's home with the include devtools writes, and no crew signing from an earlier test."""
         home = MAC / "home"
+        for path in (home / ".gitconfig.local", home / ".gitconfig.local.lock", *(home / ".ssh").glob("*crew_signing*")):
+            path.unlink(missing_ok=True)
+        shutil.rmtree(home / ".config/infinitary", ignore_errors=True)
         (home / ".gitconfig").write_text("[user]\n\tname = Operator\n\temail = operator@example.invalid\n"
                                          "[include]\n\tpath = ~/.gitconfig.local\n")
         shutil.chown(home / ".gitconfig", "operator")
+        return home
+
+    def held(self, home):
+        """Everything in the stand-in Mac's home, with what shows a file that was written again."""
+        return {str(path.relative_to(home)): (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
+                for path in home.rglob("*") if path.is_file() and not path.is_symlink()}
+
+    def assert_key_nowhere(self, lines, seen, installed):
+        self.assertFalse(seen.found, "a process had the private key in its arguments")
+        self.assertEqual(files_holding(lines, [harness.FIXTURE, "/tmp", "/var/log", "/run", MAC],
+                                       [harness.VAULT, installed]), [])
+
+    # The task's goal: "so a rebuild of the Mac mini restores the same crew signing key. A deploy must restore that
+    # same key and never make another, and must change nothing when the key is already in place. Never print the key."
+    def test_requested_the_signing_job_restores_the_vaults_key_and_then_changes_nothing(self):
+        home = self.signing_mac()
         installed = home / ".ssh/infinitary_crew_signing_ed25519"
-
-        def held():
-            return {str(path.relative_to(home)): (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
-                    for path in [home / ".gitconfig.local", *(home / ".ssh").glob("*crew_signing*"),
-                                 *(home / ".config/infinitary").iterdir()] if path.is_file()}
-
+        lines = [secret_line(self.crew_private)]
         files = None
         for said in ("changed", "already in place"):
-            code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
+            with SeenInArguments(lines) as seen:
+                code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
             self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")), (0, "OK", "crew signing was " + said),
                              SSHD_LOG.read_text())
-            self.assertEqual(installed.read_text().strip(), self.crew_private.strip())
+            self.assertTrue(installed.read_text().strip() == self.crew_private.strip(), "another key is installed")
             self.assertEqual(installed.stat().st_mode & 0o777, 0o600)
-            self.assertNotIn(self.crew_private.splitlines()[1], (harness.FIXTURE / "out/receipt").read_text())
+            self.assert_key_nowhere(lines, seen, installed)
             if files is not None:
-                self.assertEqual(held(), files)
-            files = held()
+                self.assertEqual(sorted(name for name, content in self.held(home).items() if files.get(name) != content),
+                                 [])
+            files = self.held(home)
+
+    # The same goal: "Never print the key", where the run fails with the key already on its way to the Mac.
+    def test_requested_a_failed_signing_job_leaves_no_copy_of_the_key(self):
+        home = self.signing_mac()
+        (home / ".gitconfig.local.lock").write_text("another Git writer")
+        lines = [secret_line(self.crew_private)]
+        with SeenInArguments(lines) as seen:
+            code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
+        self.assertEqual(len(self.accepted()), 1)
+        self.assert_key_nowhere(lines, seen, home / ".ssh/infinitary_crew_signing_ed25519")
+
+    # The same goal: "restore that same key and never make another". Without it, the Mac is not even logged in to.
+    def test_requested_a_signing_job_without_the_registered_key_never_reaches_the_mac(self):
+        home = self.signing_mac()
+        other = harness.key_pair("another signer")[0]
+        # The launcher itself stops a job whose item or field is not there; the part judges a key it was given.
+        cases = {
+            "no item": ({}, "ITEM_LOOKUP"),
+            "an empty field": ({"private-key": "", "public-key": self.crew_public}, "VAULT_READ"),
+            "no key in the field": ({"private-key": "not a key", "public-key": self.crew_public}, "JOB"),
+            "another signer": ({"private-key": other, "public-key": self.crew_public}, "JOB"),
+        }
+        before = self.held(home)
+        for what, (signing, stage) in cases.items():
+            with self.subTest(what):
+                code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public,
+                                             signing=signing)
+                self.assertEqual((code, receipt["STAGE"]), (1, stage))
+                self.assertNotIn("Connection", SSHD_LOG.read_text())
+                self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
 
     # "Without ... weakening an SSH check".
     def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):
-        for job, extra in (("mac-mini:deploy-crew-tools", []), ("mac-mini:verify", []),
-                           ("mac-mini:deploy-repository", []), ("mac-mini:verify-repository", [])):
+        for job, extra in (("mac-mini:deploy-crew-tools", []), ("mac-mini:deploy-crew-signing", []),
+                           ("mac-mini:verify", []), ("mac-mini:deploy-repository", []), ("mac-mini:verify-repository", [])):
             with self.subTest(job=job):
                 code, receipt = self.run_job(job, *extra, host_key=self.other_public)
                 self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
@@ -200,8 +298,8 @@ class Journey(unittest.TestCase):
         run("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
             "operator@127.0.0.1", "true")
         self.assertEqual(len(self.accepted()), 1)
-        for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify", "mac-mini:deploy-repository",
-                    "mac-mini:verify-repository"):
+        for job in ("mac-mini:deploy-crew-tools", "mac-mini:deploy-crew-signing", "mac-mini:verify",
+                    "mac-mini:deploy-repository", "mac-mini:verify-repository"):
             with self.subTest(job=job):
                 code, receipt = self.run_job(job, host_key=self.host_public)
                 self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))

@@ -86,7 +86,7 @@ def items():
             "mac-mini": {"ip": "192.0.2.60", "username": "operator"},
             "windows-dev": {"ip": "192.0.2.70", "repository-path": "git/design-project.git"},
             "mac-mini-firstmate-ssh": {"host-key": mac_public, "public key": mac_public, "private key": mac_private},
-            "mac-mini-crew-signing": {"private-key": mac_private},
+            "mac-mini-crew-signing": {"private-key": mac_private, "public-key": mac_public},
             "firstmate-vm": {"public": public, "ip": "192.0.2.5"},
             # What vm-plan reads.
             "proxmox": {"nameserver": "192.0.2.1"},
@@ -883,9 +883,12 @@ class Jobs(WindowsCiJobs, Harness):
         parts = {"mac-mini:deploy-crew-tools": "--part=crew-tools",
                  "mac-mini:deploy-crew-signing": "--part=crew-signing", "mac-mini:deploy-repository": "--part=repository",
                  "mac-mini:verify-repository": "--part=verify-repository", "mac-mini:verify": None}
+        crew = "op://home-ops/mac-mini-crew-signing/"
+        unlisted = "op://home-ops/unifi/password"
         for job, part in parts.items():
             with self.subTest(job=job):
-                self.reset()
+                # Each job asks for both halves of the signer and a field of another system, whatever it lists.
+                data = self.reset(also_read=[crew + "private-key", crew + "public-key", unlisted])
                 code, receipt = self.run_job(job, *self.inputs(job))
                 self.assertEqual(code, 0, receipt)
                 [child] = self.seen()
@@ -895,8 +898,11 @@ class Jobs(WindowsCiJobs, Harness):
                 self.assertEqual([word for word in child["argv"] if word.startswith("--part=")],
                                  [part] if part else [])
                 # The crew's signing key goes to the signing job alone.
-                self.assertEqual("op://home-ops/mac-mini-crew-signing/private-key" in child["reads"],
-                                 job == "mac-mini:deploy-crew-signing")
+                for field in ("private-key", "public-key"):
+                    held = data["vaults"]["home-ops"]["mac-mini-crew-signing"][field]
+                    self.assertTrue(child["reads"][crew + field] ==
+                                    (held if job == "mac-mini:deploy-crew-signing" else None), field)
+                self.assertIsNone(child["reads"][unlisted])
 
     # HOO-1197: "A job cannot use files another crew task handed over ... Pin each to a reviewed checksum and refuse
     # the job when one is absent or differs."

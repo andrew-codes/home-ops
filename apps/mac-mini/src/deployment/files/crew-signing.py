@@ -79,10 +79,15 @@ def install(home, private):
         for directory in (home / "Library" / "Application Support" / "infinitary", crew):
             block += '[includeIf ' + quote('gitdir:' + str(directory) + '/') + ']\n\tpath = ' + quote(config) + '\n'
         block += END + "\n"
-        # The block stays where it is while nothing below it can override it, so that a repeat run
-        # changes no file after `git config` has added an unrelated section at the end.
+        # The block stays where it is unless a line below it overrides it, so that a repeat run changes
+        # no file after unrelated settings are added. Git names the settings in those lines; the header
+        # stands for the block's last section, which lines right after the block still belong to.
         _, found, below = original.partition(block)
-        in_place = found and not re.search(r"(?im)^[ \t]*\[[ \t]*(user|commit|gpg|include|includeif)\b", below)
+        later = subprocess.run(["git", "config", "--file", "-", "--name-only", "--list"],
+                               input=('[includeIf "below"]\n' + below).encode(),
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        in_place = found and later.returncode == 0 and not re.search(
+            rb"(?m)^(user\.signingkey|commit\.gpgsign|gpg\.|include\.|includeif\.)", later.stdout)
         updated = original if in_place else text + block
         local_mode = local.stat().st_mode & 0o777 if local.exists() else 0o600
         local_changed = not local.exists() or local.read_text() != updated

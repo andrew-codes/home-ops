@@ -8,7 +8,7 @@ import {
 } from "./repository-host-key"
 import { withHost } from "./host"
 import { runPlaybook } from "./playbook"
-import { readCrewSigningKey } from "./crew-signing-secret"
+import { checkCrewSigningKey, readCrewSigningKey } from "./crew-signing-secret"
 
 const parts = [
   "op",
@@ -45,6 +45,15 @@ const run = async (
   process.env.OP_VAULT ||= defaultOnePasswordVault
   const signingKey =
     part === "crew-signing" ? await readCrewSigningKey(configurationApi) : ""
+  if (part === "crew-signing") {
+    if (!signingKey) {
+      console.log(
+        "crew signing was not changed as the 1Password key is missing",
+      )
+      return
+    }
+    await checkCrewSigningKey(configurationApi, signingKey)
+  }
   let repositoryVars: Record<string, string> = {}
   let repositorySecrets: Record<string, string> = {}
   if (part === "repository" || part === "verify-repository") {
