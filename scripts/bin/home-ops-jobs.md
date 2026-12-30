@@ -458,11 +458,19 @@ Then the jobs, in this order, each with
 | 5     | `--job windows-ci:deploy`                                     | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
 | 6     | `--job windows-ci:deploy-reset --input <MAC>`                 | a `NOTE=The reset service is installed` line                                                |
 | 7     | `--job windows-ci:filter-check --input <MAC> --output <path>` | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
-| 8     | `--job windows-ci:probe`                                      | a `NOTE=The probe passed` line                                                              |
-| 9     | `--job windows-ci:verify --output <path>`                     | `PASS` for every check in the output, and no `FAIL`                                         |
-| 10    | `--job windows-ci:reset-timing --output <path>`               | a `total` line in the output                                                                |
+| 8     | `--job k8s-main:iscsi-verify --input confirmed`               | `OK` alone. The storage cables must be in                                                   |
+| 9     | `--job windows-ci:probe`                                      | a `NOTE=The probe passed` line                                                              |
+| 10    | `--job k8s-main:iscsi-verify --input confirmed`               | `OK` alone                                                                                  |
+| 11    | `--job windows-ci:verify --output <path>`                     | `PASS` for every check in the output, and no `FAIL`                                         |
+| 12    | `--job windows-ci:reset-timing --output <path>`               | a `total` line in the output                                                                |
 
 The session that runs the jobs reads the address from step 4's output and passes it as `<MAC>`; nobody types it.
+
+Steps 8 and 10 are the probe's positive control for the storage network: each shows that the NAS's iSCSI port answers
+`k8s-main` over the storage path ([what it needs](#the-k8s-main-moves-reads)). Run one right before the probe and one right after it, and
+finish the second within 15 minutes of starting the first. The probe's own controls still ask for every listed
+target, the storage one too, from the computer it runs on, which has no way onto the storage network. Until that
+changes, step 9 ends at its first control, before it starts Windows.
 
 Send no job to the runner until `probe` and `verify` pass. Anything short of the row above stops the run, a job
 that ended before it printed a `FAIL` too: do not run the job again, report it. That goes for a port 22 block on

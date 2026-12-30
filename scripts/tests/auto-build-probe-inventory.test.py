@@ -60,6 +60,8 @@ def home(address, port):
 
 # What router_targets gives: the list as probe.py reads it (infrastructure/base/arc/README.md), with the storage
 # network and its target, which ci:network-isolation's controls reach and this computer cannot.
+# The first mate's ruling on HOO-1497: "keep the NAS storage target and the storage range in the list, never strip
+# them, and save nothing when either is missing", and HOO-1503's finding: "the exact NAS iSCSI target".
 STORAGE_TARGET = home(STORAGE["storage_nas_address"], 3260)
 ROUTED = {
     "home_ranges": ["192.0.2.0/24", "198.51.100.0/24", STORAGE["storage_subnet"]],
@@ -75,7 +77,7 @@ ROUTED = {
 OPEN = [[WAN, FORWARD], [PVE_NEXT, 22], [PVE_NODE_2, 22], [WINDOWS_DEV, 22], [NAS, 443],
         [TAILNET, 443], [CI_ADDRESS, 22]]
 ADDRESSES = [MACBOOK, FIRSTMATE, PVE_NEXT, PVE_NODE_2, WINDOWS_DEV, NAS, TAILNET, WAN, CI_ADDRESS, CI_GATEWAY,
-             *SAMPLES, "192.0.2.1", "198.51.100.1", PASSWORD]
+             *SAMPLES, "192.0.2.1", "198.51.100.1", STORAGE_TARGET["address"], PASSWORD]
 
 OP = r'''#!%s
 import json, os, sys
@@ -123,7 +125,7 @@ if os.path.exists(root + "/install-fails"):
 
 # Runs the script as python would, connecting only to what network.json lists, and logs every command it starts.
 # router.json, unless null, stands in for what router_targets gives.
-RUN = """import importlib.util, ipaddress, json, socket, sys
+RUN = """import importlib.util, json, socket, sys
 from importlib.machinery import SourceFileLoader
 root, script, sys.argv = sys.argv[1], sys.argv[2], sys.argv[2:]
 open_to = {tuple(pair) for pair in json.load(open(root + "/network.json"))}
@@ -149,14 +151,14 @@ if router:
         at("router target discovery")
         if "unproven" in router:
             raise job.inventory.Unproven(router["unproven"])
-        return router["list"], ipaddress.ip_network(router["storage"])
+        return router["list"], job.storage.read(build.ROOT)
     build.router_targets = router_targets
 sys.exit(build.main(sys.argv[1:]))
 """
 
 
 def routed(**changed):
-    return {"list": dict(ROUTED, **changed), "storage": STORAGE["storage_subnet"]}
+    return {"list": dict(ROUTED, **changed)}
 
 
 class BuildTest(unittest.TestCase):
@@ -221,10 +223,22 @@ class BuildTest(unittest.TestCase):
             ("home", SAMPLES[0], 22), ("home", SAMPLES[1], 80), ("home", WINDOWS_DEV, 22), ("home", PVE_NEXT, 22),
             ("home", PVE_NODE_2, 22), ("home", NAS, 443), ("home", TAILNET, 443), ("home", CI_ADDRESS, 22),
             ("router", "192.0.2.1", 443), ("router", "198.51.100.1", 443), ("router", CI_GATEWAY, 443),
-            ("router", WAN, 443), ("forward", WAN, FORWARD)})
-        # The storage network has no gateway, so no control from this computer could reach it.
+            ("router", WAN, 443), ("forward", WAN, FORWARD),
+            ("home", STORAGE_TARGET["address"], STORAGE_TARGET["port"])})
         ci = str(ipaddress.ip_network(CI_ADDRESS + "/24", strict=False))
-        self.assertEqual(saved["home_ranges"], ["192.0.2.0/24", "198.51.100.0/24", ci, "100.64.0.0/10"])
+        self.assertEqual(saved["home_ranges"], ["192.0.2.0/24", "198.51.100.0/24", STORAGE["storage_subnet"], ci,
+                                                "100.64.0.0/10"])
+
+    def test_a_list_without_the_storage_network_or_its_iscsi_target_is_not_saved(self):
+        others = [target for target in ROUTED["targets"] if target != STORAGE_TARGET]
+        another = str(ipaddress.ip_address(STORAGE_TARGET["address"]) + 1)
+        cases = [("storage network", routed(home_ranges=ROUTED["home_ranges"][:2])),
+                 ("storage target", routed(targets=others)),
+                 ("storage target", routed(targets=[*others, dict(STORAGE_TARGET, port=443)])),
+                 ("storage target", routed(targets=[*others, dict(STORAGE_TARGET, address=another)]))]
+        for named, router in cases:
+            with self.subTest(named=named, targets=len(router["list"]["targets"])):
+                self.assert_refused(self.build(router=router), named + ": the list has no")
 
     # HOO-1497, the first mate's note: the command names the step that failed, without any address.
     def test_the_step_that_failed_is_named(self):

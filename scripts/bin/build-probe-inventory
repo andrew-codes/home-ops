@@ -7,7 +7,7 @@ windows-ci:probe job and again after a change to the home network:
     scripts/bin/build-probe-inventory [--no-forwards]
 
 It saves windows-ci/probe-inventory only when the list holds every target the probe must show Windows
-cannot reach, and this computer reached each one. Otherwise it names the step that failed and what is
+cannot reach, and this computer reached each one outside the storage network. Otherwise it names the step that failed and what is
 missing, never an address, and saves nothing.
 --no-forwards says that the router is meant to forward no TCP port; without it, finding none is an error.
 
@@ -39,6 +39,7 @@ NAMED = (
     ('NAS', 'truenas/ip', (22, 443, 80)),
     ('tailnet addresses', 'home-gateway/ip', (443, 80)),
 )
+ISCSI_PORT = 3260
 # job.py's six fields, by the values the reviewed job reads them from.
 ROUTER = {'host': 'unifi/ip', 'username': 'unifi/username', 'password': 'unifi/password', 'k8s': 'k8s/ip',
           'nodeHost': 'pve-node-2/host', 'nodeName': 'pve-node-2/hostname'}
@@ -81,10 +82,11 @@ def read_router(module, job, vault, at):
 
 def router_targets(module, job, vault, at):
     """The one call for the router's part of the list, so that it stays what ci:network-isolation builds: the list
-    probe.py reads, and the storage network, which that list holds too."""
+    probe.py reads, and the pinned facts of the storage network, which that list holds too."""
     raw = read_router(module, job, vault, at)
     at('router target discovery')
-    raw.update(job.storage.read(ROOT))
+    storage = job.storage.read(ROOT)
+    raw.update(storage)
 
     def timed_out(_signal, _frame):
         raise Missing('it took more than 90 seconds')
@@ -98,16 +100,22 @@ def router_targets(module, job, vault, at):
         signal.signal(signal.SIGALRM, previous)
     if udp:
         raise Missing('UDP forwards: the probe cannot show that one is closed')
-    return found, ipaddress.ip_network(raw['storage_subnet'])
+    return found, storage
 
 
 def assemble(job, vault, found, storage, no_forwards, at):
     at('what the router gave')
-    # The storage network has no gateway, so this computer cannot reach it to prove a target on it open.
-    ranges = [network for network in map(ipaddress.ip_network, found['home_ranges']) if network != storage]
-    targets = [target for target in found['targets']
-               if target['kind'] != 'home' or ipaddress.ip_address(target['address']) not in storage]
-    if not any(target['kind'] == 'home' for target in targets):
+    # ci:network-isolation is what reaches the storage network. This computer may not, so the storage range and
+    # target stay as the router reading gives them, and a list without either is never saved.
+    subnet = ipaddress.ip_network(storage['storage_subnet'])
+    ranges = list(map(ipaddress.ip_network, found['home_ranges']))
+    if subnet not in ranges:
+        raise Missing('storage network: the list has no range for it')
+    ranges.remove(subnet)
+    targets = list(found['targets'])
+    if {'kind': 'home', 'address': storage['storage_nas_address'], 'port': ISCSI_PORT} not in targets:
+        raise Missing("storage target: the list has no target for the NAS's iSCSI port on the storage network")
+    if all(ipaddress.ip_address(target['address']) in subnet for target in targets if target['kind'] == 'home'):
         raise Missing('home samples: the router gave none')
     forwards = [target for target in targets if target['kind'] == 'forward']
     if not forwards and not no_forwards:
@@ -136,7 +144,7 @@ def assemble(job, vault, found, storage, no_forwards, at):
         add(category, address, ports, [TAILNET] if category == 'tailnet addresses' else ranges)
     ci = job.inventory.CI_NETWORK
     add('k8s-ci', job.ci_address(), (22,), [ci])
-    found['home_ranges'] = [str(network) for network in [*ranges, ci, TAILNET]]
+    found['home_ranges'] = [str(network) for network in [*ranges, subnet, ci, TAILNET]]
     found['targets'] = targets
     return found
 
