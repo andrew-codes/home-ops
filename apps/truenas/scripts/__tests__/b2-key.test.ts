@@ -736,6 +736,9 @@ test("a connection Backblaze closes while a program runs does not stop the switc
       )
     })
     server.listen(0, "127.0.0.1", () => console.log(server.address().port))`,
+    // Names the run's temporary folder, so that the next run stops a server a
+    // killed one leaves (packages/test-leftovers).
+    path.join(os.tmpdir(), "backblaze-stand-in"),
   ])
   try {
     const port = await new Promise<string>((resolve) =>
@@ -801,20 +804,25 @@ test("a create answered without the key is found by its name and deleted", async
   expectUnchanged(w)
 })
 
-// Source: HOO-1328, a run cut off after the save has to say what is known, what
-// is not and what to do, and must not write the NAS again.
+// Source: HOO-1328, a run cut off after the save says only what it knows, and
+// does not write the NAS again.
+const said = `The last 1Password check showed this key, ...0021. This run cannot confirm that the NAS uses it. Keep every key and do not run the switch again.`
 test.each([
   [
-    "during the write",
+    "a connection lost during the write",
+    said,
     (w: World): Partial<Ports> => ({
       playbook: async () => {
         applied.push({ id: process.env.TRUENAS_B2_KEY_ID })
-        throw new Error("ansible-playbook ended with status 4")
+        // 1Password can change under the run after its last check.
+        w.item.fields.find((f) => f.label === "b2-key-id")!.value = madeId(1)
+        throw new Error("ansible-playbook printed K000do-not-print-new")
       },
     }),
   ],
   [
-    "during the read after it",
+    "a connection lost during the read after the write",
+    said,
     (w: World): Partial<Ports> => {
       const commands = fakeRun(w)
       return {
@@ -825,19 +833,95 @@ test.each([
       }
     },
   ],
-])(
-  "a connection to the NAS lost %s is reported as unknown",
-  async (_, lost) => {
-    const w = world()
-    const failure = await failureOf(w, lost(w))
+  [
+    "a NAS that reports another key",
+    `The NAS did not report the expected key. ${said}`,
+    (w: World): Partial<Ports> => ({
+      playbook: async () => {
+        applied.push({ id: process.env.TRUENAS_B2_KEY_ID })
+      },
+    }),
+  ],
+])("%s is reported as unconfirmed", async (_, message, lost) => {
+  const w = world()
+  const failure = await failureOf(w, lost(w))
 
-    expect(failure).toContain("1Password holds the key ...0021.")
-    expect(failure).toContain("Whether the NAS uses it is not known")
-    expect(failure).toContain("do not run this again and report this message")
+  expect(failure).toBe(message)
+  expect(applied).toHaveLength(1)
+  expect(w.keys.has(newId)).toBe(true)
+})
+
+// Source: HOO-1328, a Backblaze call that only reads is asked once more when no
+// answer comes, and nothing that changes something is ever sent twice.
+const losing = (w: World, name: string, times: number) => {
+  const backblaze = fakeFetch(w)
+  const sent: string[] = []
+  const fetch: Ports["fetch"] = async (input, init) => {
+    const url = String(input)
+    // Who asks is part of the request: the cleanup deletes the version the trial
+    // was refused, with another key.
+    const { Authorization } = init?.headers as Record<string, string>
+    sent.push(`${url} ${Authorization} ${init?.body ?? ""}`)
+    if (url.endsWith(name) && times-- > 0) throw new TypeError("fetch failed")
+    return backblaze(input, init)
+  }
+  return { sent, fetch }
+}
+
+test.each(["b2_authorize_account", "b2_list_buckets", "b2_list_file_versions"])(
+  "%s is asked once more when it gets no answer",
+  async (name) => {
+    const w = world()
+    await command(w, { fetch: losing(w, name, 1).fetch })
+
     expect(applied).toHaveLength(1)
-    expect(w.keys.has(newId)).toBe(true)
-    expect(field(w, "b2-key-id")).toBe(newId)
-    expectNoSecretShown(w, failure)
+  },
+)
+
+test("a read that gets no answer twice stops the run", async () => {
+  const w = world()
+  const { sent, fetch } = losing(w, "b2_list_buckets", 2)
+
+  expect(await failureOf(w, { fetch })).toContain("could not be reached")
+  expect(sent.filter((s) => s.includes("b2_list_buckets"))).toHaveLength(2)
+  expectUnchanged(w)
+})
+
+test("the list of keys is asked once more after a create with no answer", async () => {
+  const w = world()
+  const lists = losing(w, "b2_list_keys", 1)
+  const failure = await failureOf(w, {
+    fetch: async (input, init) => {
+      const response = await lists.fetch(input, init)
+      if (String(input).endsWith("b2_create_key")) {
+        throw new TypeError("fetch failed")
+      }
+      return response
+    },
+  })
+
+  expect(failure).toContain("...0021 was made all the same and is deleted")
+  expectUnchanged(w)
+})
+
+test.each(["b2_create_key", "b2_delete_file_version", "b2_delete_key"])(
+  "%s is not sent again when it gets no answer",
+  async (name) => {
+    const w = world()
+    const { sent, fetch } = losing(w, name, 1)
+    // A key is deleted only after a failed step.
+    const commands = fakeRun(w)
+    await failureOf(w, {
+      fetch,
+      run: (program, args, options) =>
+        program === "rclone" && args[0] === "sync" && name === "b2_delete_key"
+          ? { status: 1, stdout: "", stderr: "" }
+          : commands(program, args, options),
+    })
+
+    const calls = sent.filter((s) => s.includes(name))
+    expect(calls.length).toBeGreaterThan(0)
+    expect(new Set(calls).size).toBe(calls.length)
   },
 )
 

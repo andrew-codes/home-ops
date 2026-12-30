@@ -145,21 +145,33 @@ const parsed = (what: string, text: string): any => {
 /** A failure that must not delete the key: 1Password may hold it. */
 class Kept extends Error {}
 
+// Sent again when no answer comes, since a second one changes nothing. Any other
+// request may have taken effect.
+const readOnlyCalls = [
+  "b2_authorize_account",
+  "b2_list_buckets",
+  "b2_list_file_versions",
+  "b2_list_keys",
+]
+
 const b2 = async (
   ports: Ports,
   url: string,
   authorization: string,
   body?: Record<string, unknown>,
 ): Promise<{ status: number; body: any }> => {
-  let status: number
-  let text: string
-  try {
-    const response = await ports.fetch(url, {
+  const unreached = (error: any) =>
+    // Never its message, which can quote a header.
+    new Error(
+      `Backblaze could not be reached (${error?.cause?.code ?? error?.name}).`,
+    )
+  const send = () =>
+    ports.fetch(url, {
       method: body ? "POST" : "GET",
       headers: {
         Authorization: authorization,
         // A connection of its own: rclone and op block the process, so a kept
-        // one that Backblaze closed meanwhile would be used again and fail.
+        // one that Backblaze closed meanwhile can be used again and fail.
         Connection: "close",
         ...(body && { "Content-Type": "application/json" }),
       },
@@ -167,16 +179,25 @@ const b2 = async (
       signal: AbortSignal.timeout(60_000),
       redirect: "manual",
     })
-    status = response.status
+  let response: Response
+  try {
+    response = await send().catch((error) => {
+      if (!readOnlyCalls.includes(url.slice(url.lastIndexOf("/") + 1))) {
+        throw error
+      }
+      return send()
+    })
+  } catch (error) {
+    throw unreached(error)
+  }
+  let text: string
+  try {
     text = await response.text()
-  } catch (error: any) {
-    // Never its message, which can quote a header.
-    throw new Error(
-      `Backblaze could not be reached (${error?.cause?.code ?? error?.name}).`,
-    )
+  } catch (error) {
+    throw unreached(error)
   }
   // A parse error would quote the answer, which holds a token.
-  return { status, body: parsed("Backblaze", text) }
+  return { status: response.status, body: parsed("Backblaze", text) }
 }
 
 const call = async (
@@ -895,26 +916,18 @@ const run = async (
     )
   }
   // From the write on, a lost connection leaves the NAS either way, so nothing
-  // here is tried again.
+  // here is tried again. Neither error carries what the play or ssh printed: the
+  // message is what gets shared.
+  const unconfirmed = `The last 1Password check showed this key, ${ending(key.id)}. This run cannot confirm that the NAS uses it. Keep every key and do not run the switch again.`
   let applied: string
   try {
     await nas.apply(key)
     applied = (await nas.read()).keyId
-  } catch (error: any) {
-    throw new Error(
-      [
-        `1Password holds the key ${ending(key.id)}. Whether the NAS uses it is not known.`,
-        error.message.trim(),
-        "Keep every key on Backblaze, do not run this again and report this message.",
-      ]
-        .filter(Boolean)
-        .join(" "),
-    )
+  } catch {
+    throw new Error(unconfirmed)
   }
   if (applied !== key.id) {
-    throw new Error(
-      `The NAS credential still is not the key ${ending(key.id)}. 1Password holds the new key. Keep every key on Backblaze, do not run this again and report this message.`,
-    )
+    throw new Error(`The NAS did not report the expected key. ${unconfirmed}`)
   }
   logger.info(
     `Done. The NAS credential "${credentialName}" uses the key ${ending(key.id)}. No old key was revoked.`,
