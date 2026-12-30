@@ -1183,7 +1183,10 @@
       "op://home-ops/mac-mini/ip",
       "op://home-ops/mac-mini/username",
       "op://home-ops/firstmate-vm/public",
-      "op://home-ops/windows-dev/ip"
+      "op://home-ops/firstmate-vm/ip",
+      "op://home-ops/mac-mini-firstmate-ssh/public key",
+      "op://home-ops/windows-dev/ip",
+      "op://home-ops/windows-dev/repository-path"
     ],
     "env": {
       "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
@@ -1225,7 +1228,10 @@
       "op://home-ops/mac-mini/ip",
       "op://home-ops/mac-mini/username",
       "op://home-ops/firstmate-vm/public",
-      "op://home-ops/windows-dev/ip"
+      "op://home-ops/firstmate-vm/ip",
+      "op://home-ops/mac-mini-firstmate-ssh/public key",
+      "op://home-ops/windows-dev/ip",
+      "op://home-ops/windows-dev/repository-path"
     ],
     "env": {
       "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",

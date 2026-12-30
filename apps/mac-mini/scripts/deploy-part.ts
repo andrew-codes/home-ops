@@ -40,6 +40,20 @@ const run = async (
         ? options.windowsHost
         : undefined,
     )
+    const repositoryPath = await requireValue(
+      configurationApi,
+      "windows-dev/repository-path",
+      undefined,
+    )
+    if (
+      !/^git\/[A-Za-z0-9_-][A-Za-z0-9._-]*\.git$/.test(repositoryPath) ||
+      repositoryPath.includes("..")
+    ) {
+      throw new Error(
+        "The private repository path is not a valid Git repository path.",
+      )
+    }
+    repositorySecrets = { repository_path: repositoryPath }
     repositoryVars = {
       repository_windows_host: host,
       repository_windows_user: user,
@@ -54,7 +68,7 @@ const run = async (
         )
       }
       const knownHost = await readRepositoryHostKey(savedFile, windowsFile)
-      repositorySecrets = { repository_known_host: knownHost }
+      repositorySecrets.repository_known_host = knownHost
     }
   }
   await withHost(

@@ -31,7 +31,8 @@ beforeEach(() => {
       secretVars: {},
     }),
   )
-  api.get.mockClear()
+  api.get.mockReset()
+  api.get.mockResolvedValue("git/design-project.git")
 })
 
 describe("repository deploy entry", () => {
@@ -52,7 +53,7 @@ describe("repository deploy entry", () => {
         repository_host_fingerprint:
           "SHA256:7MDa3tsE+51YHgDiBAerrg8NnAFTRuasQ5ZBSgKDDAc",
       }),
-      {},
+      { repository_path: "git/design-project.git" },
     )
     expect(withHost).toHaveBeenCalledWith(
       api,
@@ -60,8 +61,29 @@ describe("repository deploy entry", () => {
       expect.any(Function),
       { knownHostOnly: true },
     )
-    expect(api.get).not.toHaveBeenCalled()
+    expect(api.get).toHaveBeenCalledWith("windows-dev/repository-path")
   })
+
+  it.each([
+    "git/../other.git",
+    "git/*.git",
+    "git/example.git\n[include]",
+    "other/example.git",
+  ])(
+    "refuses an unsafe private repository path before connecting",
+    async (value) => {
+      api.get.mockResolvedValue(value)
+      const { default: run } = await import("../deploy-part")
+      await expect(
+        run(api, undefined, {
+          part: "verify-repository",
+          windowsHost: "192.0.2.20",
+          windowsUser: "repoaccess",
+        }),
+      ).rejects.toThrow("not a valid Git repository path")
+      expect(withHost).not.toHaveBeenCalled()
+    },
+  )
 
   it("refuses a different Windows host key before connecting to the Mac", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "mac-host-input-"))

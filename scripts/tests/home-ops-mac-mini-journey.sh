@@ -13,7 +13,7 @@ printf '%s\n' "FROM $image" \
 # others, and the folders this journey is about as they stand.
 tree="$HOME_OPS_TEST_FOLDER/tree"
 git -C "$root" checkout-index --all --prefix="$tree/"
-for folder in scripts apps/mac-mini packages/ssh-public-keys; do
+for folder in scripts apps/mac-mini packages/configuration-1password packages/ssh-public-keys; do
   (cd "$root" && git ls-files -z --cached --others --exclude-standard -- "$folder" | xargs -0 cp --parents -t "$tree")
 done
 tar -C "$tree" -cf - . |

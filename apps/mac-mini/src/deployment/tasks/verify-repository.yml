@@ -151,7 +151,7 @@
     d=$(mktemp -d)
     trap 'rm -rf "$d"' EXIT
     git -C "$d" init -q
-    git -C "$d" config remote.origin.url 'windows-dev:git/repository.git'
+    git -C "$d" config remote.origin.url {{ ('windows-dev:' ~ repository_path) | quote }}
     git -C "$d" config --get lfs.sshtransfer
     git -C "$d" config --get lfs.ssh.automultiplex
     git -C "$d" config --get filter.lfs.process
@@ -161,6 +161,7 @@
     GIT_CONFIG_NOSYSTEM: "1"
     GIT_CONFIG_COUNT: "0"
   register: repository_verify_git_config
+  no_log: true
   changed_when: false
   become: false
 

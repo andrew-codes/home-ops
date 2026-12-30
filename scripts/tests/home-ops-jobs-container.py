@@ -84,7 +84,7 @@ def items():
             "nut": {"monitor-username": "monitor", "monitor-password": "ups-watcher-9931"},
             "k8s-firstmate-readonly": {"kubeconfig": KUBECONFIG},
             "mac-mini": {"ip": "192.0.2.60", "username": "operator"},
-            "windows-dev": {"ip": "192.0.2.70"},
+            "windows-dev": {"ip": "192.0.2.70", "repository-path": "git/design-project.git"},
             "mac-mini-firstmate-ssh": {"host-key": mac_public, "public key": mac_public, "private key": mac_private},
             "firstmate-vm": {"public": public, "ip": "192.0.2.5"},
             # What vm-plan reads.

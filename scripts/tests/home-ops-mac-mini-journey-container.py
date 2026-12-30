@@ -114,7 +114,7 @@ class Journey(unittest.TestCase):
 
     def run_job(self, job, *extra, host_key):
         vault = {"mac-mini": {"ip": "127.0.0.1", "username": "operator"},
-                 "windows-dev": {"ip": "192.0.2.70"},
+                 "windows-dev": {"ip": "192.0.2.70", "repository-path": "git/design-project.git"},
                  "mac-mini-firstmate-ssh": {"host-key": host_key, "public key": self.job_public,
                                             "private key": self.job_private},
                  "firstmate-vm": {"public": self.operator_public, "ip": "127.0.0.1"}}

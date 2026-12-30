@@ -4,6 +4,8 @@
     that:
       - repository_windows_host is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
       - repository_windows_user is match('^[a-z][a-z0-9_-]{0,30}$')
+      - repository_path is match('^git/[A-Za-z0-9_-][A-Za-z0-9._-]*[.]git$')
+      - "'..' not in repository_path"
       - repository_known_host is match('^windows-dev ssh-ed25519 [A-Za-z0-9+/=]+$')
       - repository_host_fingerprint is match('^SHA256:[A-Za-z0-9+/]+$')
       - admin_home is match('^/[^"\n\r]*$')
@@ -257,6 +259,6 @@
     mode: "0600"
     marker: "# {mark} home-ops repository"
     block: |
-      [includeIf "hasconfig:remote.*.url:windows-dev:git/repository.git"]
+      [includeIf "hasconfig:remote.*.url:windows-dev:{{ repository_path }}"]
         path = "{{ admin_home }}/.config/mac-mini/repository.gitconfig"
   become: false

@@ -43,11 +43,22 @@ suite("Mac mini repository setup", () => {
         path.join(home, ".ssh", "config.local"),
         "ServerAliveInterval 45\nHost another-host\n  User existing\n",
       )
-      writeFileSync(path.join(home, ".gitconfig"), "[user]\n\tname = Repository Test\n")
-      const unchanged = [".ssh/config", ".ssh/config.local", ".gitconfig"].map((file) =>
-        createHash("sha256").update(readFileSync(path.join(home, file))).digest("hex"),
+      writeFileSync(
+        path.join(home, ".gitconfig"),
+        "[user]\n\tname = Repository Test\n",
       )
-      const otherSsh = () => spawnSync("ssh", ["-G", "-F", path.join(home, ".ssh", "config"), "another-host"], { encoding: "utf8" })
+      const unchanged = [".ssh/config", ".ssh/config.local", ".gitconfig"].map(
+        (file) =>
+          createHash("sha256")
+            .update(readFileSync(path.join(home, file)))
+            .digest("hex"),
+      )
+      const otherSsh = () =>
+        spawnSync(
+          "ssh",
+          ["-G", "-F", path.join(home, ".ssh", "config"), "another-host"],
+          { encoding: "utf8" },
+        )
       const otherBefore = otherSsh()
       expect(otherBefore.status).toBe(0)
       const key = path.join(root, "host-key")
@@ -84,6 +95,7 @@ suite("Mac mini repository setup", () => {
         devtools_homebrew: brew,
         repository_windows_host: "192.0.2.20",
         repository_windows_user: "repoaccess",
+        repository_path: "git/design-project.git",
         repository_known_host: `windows-dev ${publicKey}`,
         repository_host_fingerprint: fingerprint,
         mac_mini_part: "repository",
@@ -210,7 +222,9 @@ suite("Mac mini repository setup", () => {
       const readings = (output: string) => {
         const names = ["SSH_CONFIG", "SSH_LOCAL", "GIT_CONFIG"]
         return names.map((name) => {
-          const match = output.match(new RegExp(`${name}_UNMANAGED_SHA256=([0-9a-f]{64})`))
+          const match = output.match(
+            new RegExp(`${name}_UNMANAGED_SHA256=([0-9a-f]{64})`),
+          )
           expect(match).not.toBeNull()
           return match?.[1]
         })
@@ -315,9 +329,9 @@ suite("Mac mini repository setup", () => {
         "config",
         "--global",
         `url.${pathToFileURL(bare).href}.insteadOf`,
-        "windows-dev:git/repository.git",
+        "windows-dev:git/design-project.git",
       )
-      git(root, "clone", "-q", "windows-dev:git/repository.git", clone)
+      git(root, "clone", "-q", "windows-dev:git/design-project.git", clone)
       writeFileSync(path.join(home, ".gitconfig"), configuredGit)
       expect(
         Buffer.compare(readFileSync(path.join(clone, "asset.bin")), asset),
@@ -330,8 +344,14 @@ suite("Mac mini repository setup", () => {
       expect(firstVerify.output).toEqual(expect.stringContaining("failed=0"))
       expect(firstVerify.status).toBe(0)
       expect(readings(firstVerify.output)).toEqual(unchanged)
-      const repositoryFingerprint = spawnSync("ssh-keygen", ["-lf", path.join(home, ".ssh", "repository_ed25519.pub")], { encoding: "utf8" }).stdout.split(" ")[1]
-      expect(firstVerify.output).toContain(`MAC_REPO_KEY=${repositoryFingerprint}`)
+      const repositoryFingerprint = spawnSync(
+        "ssh-keygen",
+        ["-lf", path.join(home, ".ssh", "repository_ed25519.pub")],
+        { encoding: "utf8" },
+      ).stdout.split(" ")[1]
+      expect(firstVerify.output).toContain(
+        `MAC_REPO_KEY=${repositoryFingerprint}`,
+      )
       // The repository key must stay on the Mac, including when a public-file path is a link.
       for (const name of ["repository_ed25519.pub", "repository_known_hosts"]) {
         const file = path.join(home, ".ssh", name)
@@ -360,7 +380,9 @@ suite("Mac mini repository setup", () => {
       ).toEqual(firstKey)
       const secondVerify = play("verify-repository")
       expect(secondVerify.status).toBe(0)
-      expect(secondVerify.output).toContain(`MAC_REPO_KEY=${repositoryFingerprint}`)
+      expect(secondVerify.output).toContain(
+        `MAC_REPO_KEY=${repositoryFingerprint}`,
+      )
       expect(readings(secondVerify.output)).toEqual(unchanged)
       expect(
         compareHostKeys(
