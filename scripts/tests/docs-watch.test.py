@@ -1204,10 +1204,14 @@ class Watching(Case):
         self.assertFalse(self.site.can_view("2", FRIEND))
 
     def test_a_write_whose_connection_drops_is_not_sent_again(self):
-        self.site.add("1", doc(paragraph(ADDRESS)))
-        self.site.drops = {("PUT", "/restriction-state"): ["unanswered"]}
-        self.run_job(status=1)
-        self.assertEqual(self.site.sent("PUT", "/restriction-state"), 1)
+        api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN)
+        for method in ("PUT", "DELETE", "POST"):
+            with self.subTest(method):
+                self.site.requests.clear()
+                self.site.drops = {(method, "/restriction-state"): ["unanswered"]}
+                with self.assertRaises(docs_watch.Unchecked):
+                    api.call("the write", method, "/wiki/api/v2/pages/1/restriction-state", {})
+                self.assertEqual(self.site.sent(method, "/restriction-state"), 1)
 
     def test_a_refused_read_is_not_sent_again(self):
         self.site.add("1", doc(paragraph("Backups.")))
