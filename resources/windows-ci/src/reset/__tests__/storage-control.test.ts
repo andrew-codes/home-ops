@@ -191,16 +191,6 @@ afterAll(cleanUp)
       expect(said.stderr).not.toContain(nas)
     }
 
-    control()
-    expect(JSON.parse(fs.readFileSync(file("record.json"), "utf8"))).toEqual(
-      expect.objectContaining({
-        phase: "storage-before",
-        session: "this-run",
-        // Only the storage target: the other computer cannot speak for the rest.
-        targets: ["open", null],
-      }),
-    )
-
     // Another command gets the check's own answer to no request, never its output.
     const asked = run("ssh", [
       "-F",
@@ -217,6 +207,16 @@ afterAll(cleanUp)
       "cat /etc/passwd",
     ])
     expect(asked.stdout).toBe('{"ok": false}\n')
+
+    control()
+    expect(JSON.parse(fs.readFileSync(file("record.json"), "utf8"))).toEqual(
+      expect.objectContaining({
+        phase: "storage-before",
+        session: "this-run",
+        // Only the storage target: the other computer cannot speak for the rest.
+        targets: ["open", null],
+      }),
+    )
 
     process.env.HOME_OPS_CONTROL_IDENTITY = file("other.pub")
     refused() // a key the account does not take
