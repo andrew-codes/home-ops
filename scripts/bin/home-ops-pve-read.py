@@ -60,6 +60,28 @@ class Unread(Exception):
     """A read that did not answer."""
 
 
+def is_network_address(text):
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def say(text):
+    """Prints a line with [address] in place of each network address, because the name of a guest's disk or of a mount can
+    hold its server's. ipaddress decides, so a PCI address (0000:01:00.0), which only looks like one, stays."""
+    def hide(found):
+        run, shown, start = found[0], '', 0
+        while start < len(run):
+            end = next((end for end in range(len(run), start, -1) if is_network_address(run[start:end])), None)
+            shown += '[address]' if end else run[start]
+            start = end or start + 1
+        return shown
+
+    print(re.sub('[0-9A-Fa-f:.]+', hide, text))
+
+
 def read_command(words):
     """The words as one line for the node's shell, when they are one of READS."""
     name, arguments = words[0] if words else '', words[1:]
@@ -265,17 +287,27 @@ def smartctl(node, *words):
     return said if isinstance(said, dict) else {}
 
 
+def whole(value):
+    """A count as a drive gives it, or None when something else stands in its place."""
+    return value if type(value) is int and value >= 0 else None
+
+
 def error_log(said):
-    """An NVMe drive's error log as lines of counts, error numbers and status codes, or None when it was not read. Nothing
-    else of an entry is printed: it also holds the block address and bytes of the maker's own."""
+    """An NVMe drive's error log as lines of counts, error numbers and status codes, None when it was not read, and whether
+    all of it was read. Nothing else of an entry is printed: it also holds the block address and bytes of the maker's
+    own."""
     def number(value, end):
-        if type(value) is not int or not 0 <= value < end:
+        if whole(value) is None or value >= end:
             raise ValueError
         return value
 
     log, groups = said.get('nvme_error_information_log'), {}
     try:
-        unread = number(log['unread'], 257)
+        size, read, unread = (number(log[field], 257) for field in ('size', 'read', 'unread'))
+        # smartctl also says 0 unread when it read only a part and that part ends in an unused entry.
+        missing = size - read
+        if read < 1 or missing < 0 or unread not in (0, missing):
+            raise ValueError
         for entry in log.get('table', []):
             # smartctl keeps the place of an entry the drive has not used.
             if entry is None:
@@ -289,13 +321,14 @@ def error_log(said):
             queue = number(entry.get('submission_queue_id', 65535), 65536)
             groups.setdefault(kind, []).append((number(entry['error_count'], 2 ** 64), queue))
     except (AttributeError, KeyError, TypeError, ValueError):
-        return None
-    lines = ['%d entries%s' % (sum(map(len, groups.values())), ', and %d more were not read' % unread if unread else '')]
+        return None, False
+    lines = ['%d entries%s' % (sum(map(len, groups.values())),
+                               ', from the %d of its %d places that were read' % (read, size) if missing else '')]
     for kind, found in sorted(groups.items(), key=lambda item: -len(item[1])):
         numbers, queues = zip(*found)
         lines.append('%s: entries %d, error numbers %d to %d, admin commands %d, I/O commands %d' % (
             kind, len(found), min(numbers), max(numbers), queues.count(0), sum(0 < one < 65535 for one in queues)))
-    return lines
+    return lines, not missing
 
 
 def smart(node, disk):
@@ -306,19 +339,21 @@ def smart(node, disk):
     facts = {
         'model': said.get('model_name'),
         'serial': said.get('serial_number'),
-        'powered on, hours': said.get('power_on_time', {}).get('hours'),
+        'powered on, hours': whole(said.get('power_on_time', {}).get('hours')),
         'health': None if health is None else 'passed' if health else 'FAILED',
     }
     if disk.startswith('/dev/nvme'):
         # smartctl reads the 16 newest entries unless told how many. No drive keeps more than 256.
-        errors = error_log(smartctl(node, '-l', 'error,256', disk))
-        facts['NVMe errors counted since new'] = nvme.get('num_err_log_entries')
+        errors, complete = error_log(smartctl(node, '-l', 'error,256', disk))
+        facts['NVMe errors counted since new'] = whole(nvme.get('num_err_log_entries'))
         facts['NVMe error log, which holds no times'] = errors and '\n    '.join(errors)
+        if errors and not complete:
+            facts['the rest of the NVMe error log'] = None
     wear = {
-        'NVMe wear used, percent': nvme.get('percentage_used'),
-        'NVMe spare left, percent': nvme.get('available_spare'),
-        'NVMe media errors': nvme.get('media_errors'),
-        'NVMe critical warning': nvme.get('critical_warning'),
+        'NVMe wear used, percent': whole(nvme.get('percentage_used')),
+        'NVMe spare left, percent': whole(nvme.get('available_spare')),
+        'NVMe media errors': whole(nvme.get('media_errors')),
+        'NVMe critical warning': whole(nvme.get('critical_warning')),
     }
     # A SATA drive reports wear as attributes whose names and scales are the maker's own, so they are shown as read.
     for attribute in said.get('ata_smart_attributes', {}).get('table', []):
@@ -392,18 +427,18 @@ def drive():
 
     for disk in disks:
         facts, wear = smart(node, disk)
-        print(f'{node} {disk}')
+        say(f'{node} {disk}')
         for name, value in {**facts, **wear}.items():
-            print(f'  {name}: {"not read" if value is None else value}')
+            say(f'  {name}: {"not read" if value is None else value}')
         problems += [f'{disk}: {name} was not read' for name, value in facts.items() if value is None]
-        print('  storages on it: ' + (', '.join(sorted(name for name, found in used.items() if disk in found)) or 'none'))
-        print('  guest disks on it:' + ('' if disk in users else ' none' if guests else ' not known'))
+        say('  storages on it: ' + (', '.join(sorted(name for name, found in used.items() if disk in found)) or 'none'))
+        say('  guest disks on it:' + ('' if disk in users else ' none' if guests else ' not known'))
         for said in users.get(disk, []):
-            print('    ' + said)
+            say('    ' + said)
     for problem in problems:
-        print('FAIL  ' + problem)
+        say('FAIL  ' + problem)
     if not problems:
-        print(f"PASS  read every drive of {node}. A drive's health and wear are its own report, not a speed test")
+        say(f"PASS  read every drive of {node}. A drive's health and wear are its own report, not a speed test")
     return 1 if problems else 0
 
 
@@ -420,7 +455,7 @@ def main(argv):
     except (KeyError, ValueError, OSError, Refused, Unread, subprocess.TimeoutExpired) as error:
         # The type and, for a read, which one failed: an error's own text can carry what a node or a tool said.
         detail = f': {error}' if isinstance(error, (Refused, Unread)) else ''
-        print(f'FAIL  {type(error).__name__}{detail}')
+        say(f'FAIL  {type(error).__name__}{detail}')
         return 1
 
 

@@ -4,6 +4,8 @@ HOO-1145's goal: the k8s-main move's "live read-only rehearsal and the after-mov
 and "No job may change pve-next, settings both Proxmox nodes share". The nodes are two real sshds; their Proxmox
 commands are stand-ins that answer from a state file and log what they were asked."""
 import hashlib
+import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,7 @@ import subprocess
 import sys
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from importlib.machinery import SourceFileLoader
 
 SCRIPT = "/source/scripts/bin/home-ops-pve-read.py"
@@ -518,6 +521,52 @@ class ReadJobs(OnNodes):
         self.assertEqual(status, 0, output)
         self.assertIn("NVMe error log, which holds no times: 0 entries\n", output)
 
+    # HOO-1501's review: "check the read and size fields, retain safe counts from any partial read, and fail it". For a drive
+    # with 128 places that refused the second half, smartctl 7.4 printed these three counts and ended with status 0.
+    def test_drive_fails_on_a_part_of_the_error_log_and_shows_its_counts(self):
+        status, output = self.job("drive", lambda s: (s.update(smart_status=0), s["errors"]["/dev/nvme0n1"][
+            "nvme_error_information_log"].update(size=128, read=64, unread=0)))
+        self.assertEqual(status, 1, output)
+        self.assertIn("NVMe error log, which holds no times: 15 entries, from the 64 of its 128 places that were read\n"
+                      "    status type 0x0 code 0x02: entries 12, error numbers 119 to 134", output)
+        self.assertIn("FAIL  /dev/nvme0n1: the rest of the NVMe error log was not read", output)
+
+    # The first mate's limit in HOO-1501, "print counts, status codes and times or hour counts, never addresses or serials",
+    # for the count that the health report holds.
+    def test_drive_prints_no_text_in_the_place_of_the_error_count(self):
+        status, output = self.job("drive", lambda s: s["smart"]["/dev/nvme0n1"][
+            "nvme_smart_health_information_log"].update(num_err_log_entries="at 192.0.2.42, 5B2QGXA7"))
+        self.assertEqual(status, 1, output)
+        self.assertIn("FAIL  /dev/nvme0n1: NVMe errors counted since new was not read", output)
+        self.assertNotIn("5B2QGXA7", output)
+
+    # HOO-1501's review: "redact address literals ... while preserving the disk mapping and existing drive identification".
+    def test_drive_prints_no_network_address_and_keeps_which_disk_it_is(self):
+        def over_the_network(state):
+            state["guests"].append({"type": "lxc", "vmid": 30500, "name": "ci-cache", "node": TARGET, "status": "running"})
+            state["configs"]["30500"] = ["rootfs: local-lvm:vm-30500-disk-0,size=8G",
+                                         "mp0: local-lvm:vm-30500-disk-1,mp=/srv/2001:db8::42/cache,size=64G"]
+            state["configs"]["30400"].append(
+                "scsi1: /dev/disk/by-path/ip-192.0.2.42:3260-iscsi-iqn.2005-10.org.freenas.ctl:ci-lun-0,size=32G")
+            state["configs"]["30200"].append("scsi1: /dev/disk/by-path/pci-0000:01:00.0-nvme-2,size=32G")
+
+        status, output = self.job("drive", over_the_network)
+        self.assertEqual(status, 1, output)
+        nvme = output[output.index("pve-node-2 /dev/nvme0n1"):]
+        self.assertIn("lxc 30500 (ci-cache, running): mp0: local-lvm:vm-30500-disk-1,mp=/srv/[address]/cache,size=64G", nvme)
+        self.assertIn("serial: S5P2NG0R000001", nvme)
+        self.assertIn("FAIL  the drive of qemu 30400 (windows-ci, running): scsi1: /dev/disk/by-path/ip-[address]:3260-iscsi-"
+                      "iqn.2005-10.org.freenas.ctl:ci-lun-0,size=32G could not be told", output)
+        self.assertIn("scsi1: /dev/disk/by-path/pci-0000:01:00.0-nvme-2,size=32G could not be told", output)
+
+        def mount_gone(state):
+            state["storages"].append({"storage": "scratch", "type": "dir", "path": "/mnt/192.0.2.42"})
+            state["gone"] = ["/mnt/192.0.2.42"]
+
+        status, output = self.job("drive", mount_gone)
+        self.assertEqual(status, 1, output)
+        self.assertIn("FAIL  Unread: pve-node-2: findmnt -n -o SOURCE --target /mnt/[address] ended with status 1", output)
+
     # A spinning drive has no flash to wear out.
     def test_drive_passes_a_spinning_drive_that_reports_no_wear(self):
         def spinning(state):
@@ -735,15 +784,57 @@ class MoveHop(OnNodes):
                                   given=HOSTS["pve-node-2"], key=public_key("host-pve-next"))
 
 
+class NoAddress(unittest.TestCase):
+    """Rule: no line the drive job prints holds a network address, and the rest of the line stays as it was."""
+
+    SEED = 1501
+    CASES = 3000
+    AROUND = ("scsi1: /dev/disk/by-path/ip-%s-iscsi-iqn.2005-10.org.freenas.ctl:ci-lun-0,size=32G",
+              "mp0: local-lvm:vm-30500-disk-1,mp=/srv/%s/cache", "  storages on it: local, nas-%s",
+              "FAIL  Unread: pve-node-2: findmnt -n -o SOURCE --target /mnt/%s ended with status 1", "mp1: //%s/ci,mp=/ci")
+
+    def shown(self, line):
+        with redirect_stdout(io.StringIO()) as out:
+            READS.say(line)
+        return out.getvalue().removesuffix("\n")
+
+    def written(self, random_):
+        """One address in one of the ways it is written."""
+        if random_.random() < 0.4:
+            four = str(ipaddress.IPv4Address(random_.getrandbits(32)))
+            return random_.choice((four, four + ":3260", "::ffff:" + four)), four
+        # Groups of zeros, so that the short form leaves some out at the start, in the middle and at the end.
+        groups = [random_.choice((0, 0, random_.getrandbits(16))) for _ in range(8)]
+        six = ipaddress.IPv6Address(sum(group << 16 * at for at, group in enumerate(groups)))
+        return random_.choice((str(six), six.exploded, str(six).upper(), "[%s]:3260" % six)), str(six)
+
+    def test_an_address_is_replaced_and_the_rest_stays(self):
+        random_ = random.Random(self.SEED)
+        for _ in range(self.CASES):
+            text, address = self.written(random_)
+            line = random_.choice(self.AROUND)
+            hidden = {address + ":3260": "[address]:3260", "[%s]:3260" % address: "[[address]]:3260"}.get(text, "[address]")
+            with self.subTest(text=text, line=line):
+                self.assertEqual(self.shown(line % text), line % hidden)
+
+    def test_a_line_without_one_stays(self):
+        state = healthy()
+        lines = [line for config in state["configs"].values() for line in config]
+        lines += ["serial: S5P2NG0R000001", "/dev/disk/by-path/pci-0000:01:00.0-nvme-1-part4", "wwn-0x5000c500a1b2c3d4",
+                  "status type 0x0 code 0x02: entries 12, error numbers 119 to 134"]
+        self.assertEqual([self.shown(line) for line in lines], lines)
+
+
 class ErrorLogFilter(unittest.TestCase):
     """Rule: whatever a drive's error log holds, the job prints only how many errors there are, their numbers and their
-    status codes, never an address, a serial or another field of an entry."""
+    status codes, never an address, a serial or another field of an entry, and a log that was read in part never counts as a
+    whole one."""
 
     SEED = 1501
     CASES = 20000
     LINE = re.compile(r"(?:no status|status type 0x([0-7]) code 0x([0-9a-f]{2})): entries (\d+), "
                       r"error numbers (\d+) to (\d+), admin commands (\d+), I/O commands (\d+)")
-    FIRST = re.compile(r"(\d+) entries(?:, and (\d+) more were not read)?")
+    FIRST = re.compile(r"(\d+) entries(?:, from the (\d+) of its (\d+) places that were read)?")
 
     def entry(self, random_, number):
         """An entry as smartctl prints it, each field left out where the drive gave none."""
@@ -769,10 +860,12 @@ class ErrorLogFilter(unittest.TestCase):
         """Puts something else where the job reads a number."""
         used = [entry for entry in log["table"] if entry]
         value = random_.choice(["S5P2NG0R000001", "192.0.2.42", None, True, -1, 1.5, [], {"value": 7}, 2 ** 70])
-        place = random_.choice(["unread", "table", *(["status_code", "status_code_type", "submission_queue_id",
+        # Counts that do not fit each other.
+        counts = {"unread": log["size"] - log["read"] + 1, "read": log["size"] + 1, "size": log["read"] - 1}
+        place = random_.choice([*counts, "table", *(["status_code", "status_code_type", "submission_queue_id",
                                                       "error_count", "entry", "status_field"] if used else [])])
         if place in log:
-            log[place] = value
+            log[place] = random_.choice([value, counts.get(place, value)])
         elif place == "entry":
             log["table"][log["table"].index(random_.choice(used))] = value
         elif place in ("status_code", "status_code_type"):
@@ -781,27 +874,33 @@ class ErrorLogFilter(unittest.TestCase):
             random_.choice(used)[place] = value
 
     def test_only_counts_error_numbers_and_status_codes_are_printed(self):
-        random_, printed, refused = random.Random(self.SEED), 0, 0
+        random_, whole, parts, refused = random.Random(self.SEED), 0, 0, 0
         for case in range(self.CASES):
-            newest, size = random_.randint(1, 9999), random_.choice([4, 16, 64])
+            newest, size = random_.randint(1, 9999), random_.choice([4, 16, 64, 128])
+            read = random_.choice([size, size, size // 2])
             table = [None if random_.random() < 0.05 else self.entry(random_, newest - at)
-                     for at in range(random_.randint(0, min(size, newest, 12)))]
-            log = {"size": size, "read": size, "unread": random_.choice([0, 0, 192]), "table": table}
+                     for at in range(random_.randint(0, min(read, newest, 12)))]
+            while table and table[-1] is None:
+                table.pop()
+            # As smartctl 7.4 counts: what it could not read, but 0 when the last entry it did read is an unused one.
+            log = {"size": size, "read": read, "unread": size - read if len(table) == read else 0, "table": table}
             spoiled = case % 4 == 0
             if spoiled:
                 self.spoil(random_, log)
-            lines = READS.error_log({"nvme_error_information_log": log, "serial_number": "S5P2NG0R000001"})
+            lines, complete = READS.error_log({"nvme_error_information_log": log, "serial_number": "S5P2NG0R000001"})
             with self.subTest(log=log):
                 if lines is None:
                     self.assertTrue(spoiled, "a log as smartctl prints it was not read")
                     refused += 1
                     continue
-                printed += 1
+                self.assertIn(log["unread"], (0, log["size"] - log["read"]), "counts that do not fit were taken")
+                self.assertIs(complete, read == size)
+                whole, parts = whole + complete, parts + (not complete)
                 used = [entry for entry in log["table"] if entry]
                 first = self.FIRST.fullmatch(lines[0])
                 self.assertTrue(first, lines[0])
                 self.assertEqual(int(first[1]), len(used))
-                self.assertIn(first[2], (None, "192"))
+                self.assertEqual(first.groups()[1:], (None, None) if complete else (str(read), str(size)))
                 counted = 0
                 for line in lines[1:]:
                     found = self.LINE.fullmatch(line)
@@ -816,8 +915,9 @@ class ErrorLogFilter(unittest.TestCase):
                         len(same), min(numbers), max(numbers), queues.count(0), sum(bool(one) for one in queues)])
                     counted += len(same)
                 self.assertEqual(counted, len(used))
-        # Enough of both, so that each half of the cases had something to look at.
-        self.assertGreater(printed, 10000)
+        # Enough of each, so that every kind of case had something to look at.
+        self.assertGreater(whole, 5000)
+        self.assertGreater(parts, 3000)
         self.assertGreater(refused, 2000)
 
 
