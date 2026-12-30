@@ -1232,20 +1232,40 @@ class BoardReport(unittest.TestCase):
         # Service tags of letters alone, of digits alone and mixed, a drive's and a board's serial number, and a hardware address.
         private = ["JXKQPLM", "48213077", "7XK2M13", "7xk2m13", "S5P2NG0R000001", "1234-5678-9012",
                    "/PF0ABCDE/CN00000000000A/", "02:00:00:5e:00:53", "02-00-00-5E-00-53", "0200005E0053"]
-        # A public name, then made-up texts that only look like one.
-        for field, name, *alike in (
-                ("dmidecode -s baseboard-manufacturer", "ASRock", "ASRock-Rack-Inc"),
-                ("dmidecode -s baseboard-product-name", "B450-A PRO MAX (MS-7B86)", "NUC99QXZ", "OptiPlex 4821 SFF", "B550M-Q (MS-7FFF)"),
-                ("dmidecode -s baseboard-version", "1.0", "Z99", "48.21"),
-                ("processor", "AMD Ryzen 7 5800X 8-Core Processor", "AMD Ryzen 7 4821X 8-Core Processor"),
-                ("Designation", "PCIEX16_1", "J4821", "PCIEX16_4.8")):
-            self.assertEqual(self.with_text(real, field, name)[0], 0)
+        said = "withheld, because it is not on the list of public names"
+        # A public name, then texts that are none for this field: made-up ones that only look like one, and from real firmware
+        # a maker or a chipset where the model belongs, and a stray text where a slot's name does.
+        for field, shown, failed, name, *alike in (
+                ("dmidecode -s baseboard-manufacturer", "\n  board maker: %s\n", "FAIL  the board maker was withheld\n",
+                 "ASRock", "ASRock-Rack-Inc"),
+                ("dmidecode -s baseboard-product-name", "\n  board model: %s\n", "FAIL  the board model was withheld\n",
+                 "B450-A PRO MAX (MS-7B86)", "NUC99QXZ", "OptiPlex 4821 SFF", "B550M-Q (MS-7FFF)", "LENOVO", "GMKtec", "X99"),
+                ("dmidecode -s baseboard-version", "\n  board revision: %s\n", "FAIL  the board revision was withheld\n",
+                 "1.0", "Z99", "48.21"),
+                ("processor", "\n  processor: %s\n", "FAIL  the processor was withheld\n",
+                 "AMD Ryzen 7 5800X 8-Core Processor", "AMD Ryzen 7 4821X 8-Core Processor"),
+                ("Designation", "\n  %s (x16 PCI Express x16): ",
+                 "FAIL  the name or the use of slot 1 of the table was not read or was withheld\n",
+                 "PCIEX16_1", "J4821", "PCIEX16_4.8", ".l.}")):
+            status, output = self.with_text(real, field, name)
+            self.assertEqual(status, 0, output)
+            self.assertIn(shown % name, output)
             withheld = self.with_text(real, field, "qq")
-            self.assertEqual(withheld[0], 1)
-            self.assertIn("withheld, because it is not on the list of public names", withheld[1])
-            for text in (*alike, *private, *(name + between + value for between in (" ", "") for value in private)):
+            for text, value in (*((one, one) for one in (*alike, *private)),
+                                *((name + between + value, value) for between in (" ", "") for value in private)):
                 with self.subTest(field=field, text=text):
-                    self.assertEqual(self.with_text(real, field, text), withheld)
+                    status, output = self.with_text(real, field, text)
+                    self.assertEqual(status, 1)
+                    self.assertIn(shown % said, output)
+                    self.assertIn(failed, output)
+                    self.assertNotIn("PASS", output)
+                    self.assertNotIn(value, output.replace(said, ""))
+                    self.assertEqual((status, output), withheld)
+        for maker in READS.public_names()["board maker"]:
+            with self.subTest(maker=maker):
+                status, output = self.with_text(real, "dmidecode -s baseboard-product-name", maker)
+                self.assertEqual(status, 1)
+                self.assertIn("\n  board model: %s\n" % said, output)
 
     def test_a_public_name_is_printed_as_the_firmware_gives_it(self):
         real = json.loads(BOARD.read_text())
@@ -1300,6 +1320,8 @@ class BoardReport(unittest.TestCase):
             for at in [at for at, line in enumerate(lines, 1) if line]:
                 for line in private[command.split()[0]]:
                     status, output = self.report({**real, command: lines[:at] + [line] + lines[at:]})
+                    for value in ("S5P2NG0R000001", "02-00-00-ff-ff-5e-00-53", "192.0.2.42"):
+                        self.assertNotIn(value, output, (command, at, line))
                     self.assertEqual((status, output), (0, untouched), (command, at, line))
                     tried += 1
         self.assertGreater(tried, 1500)
