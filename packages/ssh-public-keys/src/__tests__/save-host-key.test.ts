@@ -18,7 +18,7 @@ const holder = {
   hostKey: standInHostKey("pve-next"),
 }
 
-// The command itself runs against real SSH servers in scripts/tests/save-host-key.test.sh.
+// The command itself runs against real SSH servers in scripts/tests/auto-save-host-key.test.sh.
 test("the key is read through the host this run checked, and no other", async () => {
   ended(0)
   await saveRebuiltHostKey("windows-dev", holder, 900)
