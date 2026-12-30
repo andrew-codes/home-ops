@@ -354,6 +354,7 @@ as the system records it, not `HOME`.
 | `truenas:b2-read`                            | no               | yes          | a request, such as `rule` (required)                                                  | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
+| `ci:router-fields`                           | no               | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | yes        |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
 | `<machine>:ssh-check`                        | no               | yes          |                                                                                       | yes        |
 | `k8s-main:iscsi-verify`                      | no               | yes          | `confirmed`, the cables are in (required)                                             | yes        |

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""The router field read against routers generated from a fixed seed.
+
+Asked for: print "no value, network name, address or raw error text", and take "each verdict by calling the same
+shared rule code the isolation run uses". Record and field names are the ones the public go-unifi client lists.
+"""
+import copy
+import pathlib
+import random
+import re
+import sys
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'infrastructure/base/arc/isolation-job'))
+import fields
+
+SEED = 1492
+CASES = 3000
+STORAGE = fields.job.storage.read(ROOT)
+ABSENT = object()
+
+
+def router():
+    """A router every rule accepts."""
+    def lan(name, subnet):
+        return {'name': name, 'purpose': 'corporate', 'enabled': True, 'ip_subnet': subnet,
+                'ipv6_interface_type': 'none'}
+    return {
+        'rules': [['UPnP and NAT-PMP are off', 'accepted']],
+        'present': [['settings usg.upnp_enabled', 'present']],
+        'networks': [
+            lan('Home', '10.0.0.1/24'), lan('CI', '192.168.50.1/24'),
+            {'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True},
+            {'name': 'WAN', 'purpose': 'wan', 'enabled': True, 'wan_networkgroup': 'WAN', 'wan_type': 'dhcp',
+             'wan_type_v6': 'disabled'},
+        ],
+        'forwards': [{'enabled': True, 'proto': 'tcp', 'pfwd_interface': 'wan', 'dst_port': '443'}],
+        'clients': [{'ip': '10.0.0.42'}],
+        'health': [{'subsystem': 'wan', 'wan_ip': '8.8.8.8'}],
+    }
+
+
+# Every field a rule reads, with values it takes and refuses, private words among them.
+VALUES = {
+    'name': ['standin-private-name', 'Storage', 'CI', 'Home'],
+    'purpose': ['corporate', 'guest', 'vlan-only', 'wan', 'remote-user-vpn', 'standin-private-name'],
+    'enabled': [True, False, 'standin-private-name'],
+    'ip_subnet': ['10.0.0.1/24', '192.168.50.1/24', '192.168.50.2/24', '2001:db8::1/64', 'standin-private-name'],
+    'ipv6_interface_type': ['none', 'disabled', 'static', 'standin-private-name'],
+    'vpn_type': ['', 'none', 'standin-private-name'],
+    'wan_networkgroup': ['WAN', 'WAN2', 'standin-private-name'],
+    'networkgroup': ['WAN', 'LAN'],
+    'wan_type': ['dhcp', 'pppoe', 'dslite', 'disabled', 'standin-private-name'],
+    'wan_type_v6': ['disabled', 'dhcpv6', 'standin-private-name'],
+    'destination_ip': ['any', '192.0.2.7'],
+    'destination_ips': [[], ['192.0.2.7']],
+    'proto': ['tcp', 'udp', 'tcp_udp', 'standin-private-name', {'standin-private-name': 1}],
+    'pfwd_interface': ['wan', 'wan2', 'standin-private-name'],
+    'dst_port': ['443', '1-500', 'standin-private-name', 0],
+    'ip': ['10.0.0.43', 'standin-private-name'],
+    'wan_ip': ['8.8.8.8', '192.0.2.9', 'standin-private-name'],
+    'subsystem': ['wan', 'lan'],
+}
+SHAPES = {
+    'networks': ['name', 'purpose', 'enabled', 'ip_subnet', 'ipv6_interface_type', 'vpn_type', 'wan_networkgroup',
+                 'networkgroup', 'wan_type', 'wan_type_v6'],
+    'forwards': ['enabled', 'destination_ip', 'destination_ips', 'proto', 'pfwd_interface', 'dst_port'],
+    'clients': ['ip'],
+    'health': ['subsystem', 'wan_ip'],
+}
+
+
+def changed(choose):
+    """The passing router with up to four changes: a field replaced or removed, or a row added or removed."""
+    made = copy.deepcopy(router())
+    for _ in range(choose.randint(0, 4)):
+        collection = choose.choice(list(SHAPES))
+        rows = made[collection]
+        operation = choose.choice(['field', 'field', 'field', 'add', 'drop'])
+        if operation == 'add' and rows:
+            rows.append(copy.deepcopy(choose.choice(rows)))
+        elif operation == 'drop' and rows:
+            rows.remove(choose.choice(rows))
+        elif rows:
+            row = choose.choice(rows)
+            field = choose.choice(SHAPES[collection])
+            value = choose.choice(VALUES[field] + [ABSENT])
+            if value is ABSENT:
+                row.pop(field, None)
+            else:
+                row[field] = value
+    return made
+
+
+class RouterFields(unittest.TestCase):
+    def test_lines_hold_only_fixed_names_and_verdicts(self):
+        good = fields.report(router(), STORAGE)
+        names = {line.rsplit(': ', 1)[0] for line in good}
+        self.assertEqual({line.rsplit(': ', 1)[1] for line in good if line.startswith('rule: ')}, {'accepted'})
+        choose = random.Random(SEED)
+        for case in range(CASES):
+            made = changed(choose)
+            lines = fields.report(made, STORAGE)
+            self.assertEqual({line.rsplit(': ', 1)[0] for line in lines}, names, (case, made))
+            for line in lines:
+                self.assertRegex(line, r': (accepted|refused|missing|present|some|no records|yes|no)\Z', (case, made))
+                self.assertIsNone(re.search(r'standin|\d+\.\d+\.\d+', line), (case, line))
+
+    def test_the_rules_accept_exactly_what_the_run_accepts(self):
+        """A refused router has a refused rule to show for it, and an accepted one has none. The two limits only the
+        whole list can judge, its size and a home range with no listed client, stay with the whole-check line."""
+        choose = random.Random(SEED)
+        seen = set()
+        for case in range(CASES):
+            made = changed(choose)
+            raw = {**made, **STORAGE, 'dynamic_forwards_excluded': True}
+            try:
+                fields.inventory.build(raw, lambda _address, _port: True)
+                reason = None
+            except Exception as error:
+                reason = str(error)
+            if reason in ('A home range has no reachable sampled device', 'The target inventory exceeds the limit',
+                          'The router lists no networks', 'The target inventory is empty or exceeds the limit'):
+                continue
+            rules = [line for line in fields.report(made, STORAGE)
+                     if line.startswith('rule: ') and not line.startswith('rule: whole router check')]
+            accepted = all(line.endswith(': accepted') for line in rules)
+            self.assertEqual(accepted, reason is None, (case, reason, made, rules))
+            seen.add(accepted)
+        self.assertEqual(seen, {True, False})
+
+
+if __name__ == '__main__':
+    unittest.main()

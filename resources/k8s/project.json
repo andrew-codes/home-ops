@@ -59,6 +59,13 @@
         "cwd": "{workspaceRoot}"
       }
     },
+    "ci-router-fields": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "python3 -B infrastructure/base/arc/isolation-job/fields.py",
+        "cwd": "{workspaceRoot}"
+      }
+    },
     "iscsi": {
       "executor": "@ha/nx-executors:invoke",
       "options": {

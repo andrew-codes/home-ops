@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Say which router fields the isolation check can read and which of its rules the router passes.
+
+The output describes the live router, so it holds fixed rule and field names with fixed verdicts, and nothing a
+reply held. Each verdict comes from the rule the isolation run itself calls."""
+import os
+import sys
+
+import job
+# The read signs in with the same values as the isolation run.
+from phone import FIELDS
+
+inventory = job.inventory
+
+ACCEPTED, REFUSED, MISSING = 'accepted', 'refused', 'missing'
+
+# (rule's name, rule, the fields it needs). A refused row that lacks one of them is reported as missing.
+NETWORK_RULES = (
+    ('a network record has a name and a purpose', inventory.network_record, ('name', 'purpose')),
+    ('no network reports a VPN type', inventory.no_vpn_type, ()),
+    ('no other network reports WAN settings', inventory.no_wan_settings_off_wan, ()),
+    ('the WAN record is marked enabled', inventory.wan_enabled, ('enabled',)),
+    ('the WAN record is in the first WAN group', inventory.wan_first_group, ('wan_networkgroup',)),
+    ('IPv6 is off on the WAN record', inventory.wan_ipv6_off, ('wan_type_v6',)),
+    ('the WAN record is a plain IPv4 connection', inventory.wan_plain_ipv4, ('wan_type',)),
+    ('every unrouted network is the storage network', inventory.unrouted_is_storage, ('name',)),
+    ('IPv6 is off on the storage network', inventory.storage_ipv6_off, ()),
+    ('every network purpose is supported', inventory.supported_purpose, ('purpose',)),
+    ('IPv6 is off on every routed network', inventory.lan_ipv6_off, ('ipv6_interface_type',)),
+    ('every routed network has an IPv4 gateway and range', inventory.lan_range, ('ip_subnet',)),
+    ('the CI gateway is the expected one', inventory.ci_gateway, ('ip_subnet',)),
+)
+# Rules that say nothing without a record of this role.
+ROLE_RULES = {inventory.wan_enabled: 'wan', inventory.wan_first_group: 'wan', inventory.wan_ipv6_off: 'wan',
+              inventory.wan_plain_ipv4: 'wan', inventory.storage_ipv6_off: 'storage'}
+FORWARD_RULES = (
+    ('every forward record says whether it is enabled', inventory.forward_record, ('enabled',)),
+    ('no forward names its own destination', inventory.forward_destination, ()),
+    ('every forward has a supported protocol and WAN binding', inventory.forward_binding, ('proto', 'pfwd_interface')),
+    ('every forwarded port is readable', inventory.forward_ports, ('dst_port',)),
+)
+NETWORK_FIELDS = {
+    'WAN network': ('name', 'purpose', 'enabled', 'wan_networkgroup', 'networkgroup', 'wan_type', 'wan_type_v6',
+                    'ipv6_interface_type', 'vpn_type'),
+    'routed network': ('name', 'purpose', 'enabled', 'ip_subnet', 'ipv6_interface_type', 'vpn_type',
+                       'wan_networkgroup', 'wan_type', 'wan_type_v6'),
+    'unrouted network': ('name', 'purpose', 'enabled', 'ipv6_interface_type', 'vpn_type', 'wan_networkgroup',
+                         'wan_type', 'wan_type_v6'),
+}
+LIST_FIELDS = {
+    'forward': ('enabled', 'destination_ip', 'destination_ips', 'proto', 'pfwd_interface', 'dst_port'),
+    'client': ('ip',),
+    'WAN health': ('wan_ip',),
+}
+
+
+def passes(rule, *args):
+    try:
+        rule(*args)
+        return True
+    except Exception:
+        # The exception's words can quote the record.
+        return False
+
+
+def verdict(rows, rule, needs):
+    """One verdict for a rule over every record it judges."""
+    refused = [row for row in rows if not passes(rule, row)]
+    if any(not isinstance(row, dict) or any(name not in row for name in needs) for row in refused):
+        return MISSING
+    return REFUSED if refused else ACCEPTED
+
+
+def records(value):
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+def network_verdicts(networks):
+    if not isinstance(networks, list):
+        return [(name, MISSING) for name, _, _ in NETWORK_RULES] + [
+            (f'one {role} network', MISSING) for role in ('storage', 'CI', 'WAN')]
+    judged = [row for row in networks if passes(inventory.network_record, row)]
+    found = [(NETWORK_RULES[0][0], verdict(networks, NETWORK_RULES[0][1], NETWORK_RULES[0][2]))]
+    roles = [inventory.network_role(row) for row in judged]
+    for name, rule, needs in NETWORK_RULES[1:]:
+        rows = [row for row in judged if rule in inventory.network_rules(row)]
+        if rule in ROLE_RULES and ROLE_RULES[rule] not in roles and not rows:
+            found.append((name, MISSING))
+        else:
+            found.append((name, verdict(rows, rule, needs)))
+    for role, shown in (('storage', 'storage'), ('ci', 'CI'), ('wan', 'WAN')):
+        found.append((f'one {shown} network', ACCEPTED if passes(inventory.one_network, roles, role) else REFUSED))
+    return found
+
+
+def forward_verdicts(forwards):
+    if not isinstance(forwards, list):
+        return [(name, MISSING) for name, _, _ in FORWARD_RULES] + [('no UDP port is forwarded', MISSING)]
+    enabled = records([row for row in forwards if passes(inventory.forward_record, row) and row['enabled']])
+    found = [(FORWARD_RULES[0][0], verdict(forwards, FORWARD_RULES[0][1], FORWARD_RULES[0][2]))]
+    found += [(name, verdict(enabled, rule, needs)) for name, rule, needs in FORWARD_RULES[1:]]
+    try:
+        inventory.no_udp(inventory.forwarded(forwards))
+        found.append(('no UDP port is forwarded', ACCEPTED))
+    except Exception:
+        found.append(('no UDP port is forwarded', REFUSED))
+    return found
+
+
+def health_verdict(health):
+    wan = [row for row in records(health) if row.get('subsystem') == 'wan']
+    if passes(inventory.wan_address, health if isinstance(health, list) else None):
+        return ACCEPTED
+    return MISSING if not wan or any('wan_ip' not in row for row in wan) else REFUSED
+
+
+def whole_check(raw):
+    """Every rule together, as the run applies them, taking each sampled connection as answered."""
+    return ACCEPTED if passes(inventory.build, raw, lambda _address, _port: True) else REFUSED
+
+
+def presence(rows, field):
+    held = sum(field in row for row in rows)
+    if not rows:
+        return 'no records'
+    return 'present' if held == len(rows) else 'some' if held else MISSING
+
+
+def report(survey, storage):
+    """The lines to print for what the router reader and the pinned storage facts gave."""
+    networks = survey.get('networks')
+    rows = records(networks)
+    groups = {
+        'WAN network': [row for row in rows if row.get('purpose') == 'wan'],
+        'routed network': [row for row in rows if row.get('purpose') in inventory.LAN_PURPOSES],
+        'unrouted network': [row for row in rows if row.get('purpose') == 'vlan-only'],
+        'forward': records(survey.get('forwards')),
+        'client': records(survey.get('clients')),
+        'WAN health': [row for row in records(survey.get('health')) if row.get('subsystem') == 'wan'],
+    }
+    raw = {**survey, **storage, 'dynamic_forwards_excluded': True}
+    rules = [(name, outcome) for name, outcome in survey['rules']]
+    rules += network_verdicts(networks)
+    rules.append(('one public WAN address', health_verdict(survey.get('health'))))
+    rules += forward_verdicts(survey.get('forwards'))
+    clients = survey.get('clients')
+    rules.append(('every client record is readable',
+                  verdict(clients, inventory.client_record, ()) if isinstance(clients, list) else MISSING))
+    rules.append(('the pinned storage facts agree', ACCEPTED if passes(inventory.storage_facts, raw) else REFUSED))
+    settings_passed = all(outcome == ACCEPTED for _, outcome in survey['rules'])
+    whole = whole_check(raw) if settings_passed else REFUSED
+    rules.append(('whole router check, reachability assumed', whole))
+    lines = [f'rule: {name}: {outcome}' for name, outcome in rules]
+    lines += [f'field: {name}: {state}' for name, state in survey['present']]
+    for group, fields in {**NETWORK_FIELDS, **LIST_FIELDS}.items():
+        lines += [f'field: {group}.{field}: {presence(groups[group], field)}' for field in fields]
+    vpn = any('vpn' in str(row.get('purpose')) or not passes(inventory.no_vpn_type, row) for row in rows)
+    for name, held in (('VPN network', vpn), ('second WAN network', len(groups['WAN network']) > 1)):
+        lines.append(f"exists: {name}: {MISSING if not isinstance(networks, list) else 'yes' if held else 'no'}")
+    return lines
+
+
+def main():
+    step = 'loading the router fields'
+    try:
+        fields = {name: job.invoke(['op', 'read', '--no-newline', reference]).decode()
+                  for name, reference in FIELDS.items()}
+        step = 'reading the router'
+        survey = job.read_router(job.config(fields), os.environ.get('CI_MACBOOK_IPS', ''),
+                                 job.pin(os.environ['HOME_OPS_CI_PIN_FILE']), survey=True)
+        step = 'reading the pinned storage facts'
+        storage = job.storage.read(job.ROOT)
+        step = 'judging the rules'
+        lines = report(survey, storage)
+    except job.Stop as error:
+        # A Stop holds fixed words only.
+        print(f'The field read did not complete; it failed while {step}: {error}.')
+        return 1
+    except Exception:
+        print(f'The field read did not complete; it failed while {step}.')
+        return 1
+    print('\n'.join(lines))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
