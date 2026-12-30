@@ -13,7 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
+import { machine, tmpdir } from "node:os"
 import path from "node:path"
 
 const script = path.join(
@@ -506,6 +506,22 @@ it("leaves the existing signing configuration in place when the key is absent or
   }
 })
 
+/** The installed app's Git, as far as the part reads it: a launcher that runs only the tree INFINITARY_GIT_DIR names. */
+const standInApp = (app: string) => {
+  const resources = path.join(app, "Contents/Resources")
+  const arch = machine() === "x86_64" ? "x64" : machine()
+  const git = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" })
+  for (const [file, run] of [
+    ["git-bin/git", '"${INFINITARY_GIT_DIR:?}/bin/git"'],
+    [`git/darwin-${arch}/bin/git`, `"${git.stdout.trim()}"`],
+  ]) {
+    const target = path.join(resources, file)
+    mkdirSync(path.dirname(target), { recursive: true })
+    writeFileSync(target, `#!/bin/sh\nexec ${run} "$@"\n`, { mode: 0o755 })
+  }
+  return app
+}
+
 // Intent: the named part restores and verifies a signing key without printing it, and a second run
 // with the key already in place changes nothing. The key takes main's own route to Ansible
 // (runPlaybook, a descriptor on Linux), in a Node process of its own so that its output can be read.
@@ -536,6 +552,7 @@ needsAnsible(it)(
         path.join(home, ".gitconfig.local"),
         "[user]\n signingkey = personal-key\n",
       )
+      const app = standInApp(path.join(root, "Infinitary.app"))
       const installed = path.join(home, ".ssh/infinitary_crew_signing_ed25519")
       for (const changed of [1, 0]) {
         const result = spawnSync(
@@ -546,10 +563,11 @@ needsAnsible(it)(
             require("./playbook").runPlaybook(
               require("node:path").resolve("../src/deployment/part.yml"),
               "localhost",
-              { ansible_connection: "local", mac_mini_part: "crew-signing", admin_home: process.env.HOME },
+              { ansible_connection: "local", mac_mini_part: "crew-signing", admin_home: process.env.HOME, infinitary_app: process.argv[2] },
               { crew_signing_key: require("node:fs").readFileSync(process.argv[1], "utf8").trim() },
             ).catch((error) => { console.log(error.message); process.exit(1) })`,
             key,
+            app,
           ],
           {
             cwd: path.join(__dirname, ".."),

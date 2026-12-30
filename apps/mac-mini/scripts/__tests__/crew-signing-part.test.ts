@@ -200,6 +200,13 @@ it("does not read the signing key during the ordinary deploy", async () => {
   expect(runPlaybook).toHaveBeenCalledTimes(1)
 })
 
+const findCrewGit = [
+  "Find the Git a crew shell runs",
+  "Note in the job's receipt that the crew's Git was not found",
+  "Stop when the crew's Git is not where a crew shell takes it from",
+  "Run Git as a crew shell does",
+]
+
 // Intent: the narrow signing part must never load the update or restart tasks.
 needsAnsible(it)("loads only the signing part's tasks", () => {
   const play = path.join(__dirname, "../../src/deployment/part.yml")
@@ -221,13 +228,13 @@ needsAnsible(it)("loads only the signing part's tasks", () => {
     return match ? [match[1]] : []
   })
   expect(names).toEqual([
-    "Find the Git the crew's shell runs",
+    ...findCrewGit,
     "Restore the Infinitary crew signing key",
     "Note in the job's receipt that Git is too old",
     "Stop when the crew's Git cannot scope the signer by checkout folder",
     "Report that the optional crew signing key is missing",
     "Note in the job's receipt whether crew signing changed",
-    "Find the Git the crew's shell runs",
+    ...findCrewGit,
     "Verify the Infinitary crew signing key",
   ])
   const verify = spawnSync(
@@ -248,7 +255,7 @@ needsAnsible(it)("loads only the signing part's tasks", () => {
     return match ? [match[1]] : []
   })
   expect(verifyNames).toEqual([
-    "Find the Git the crew's shell runs",
+    ...findCrewGit,
     "Verify the Infinitary crew signing key",
   ])
 })
