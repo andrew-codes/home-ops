@@ -56,6 +56,28 @@ def git_scopes_by_checkout():
         return read.stdout.strip() == b"read"
 
 
+def overrides_signing(lines, home, folders):
+    """Whether these lines of ~/.gitconfig.local change the signer of a crew checkout, as Git itself reads them
+    there, with the files they include."""
+    with tempfile.NamedTemporaryFile("w", prefix=".crew-signing-below-", dir=home) as below:
+        # Beside ~/.gitconfig.local, so that a relative include names the file it names there.
+        below.write(lines)
+        below.flush()
+        # A folder that is not there holds no checkout.
+        for folder in filter(pathlib.Path.is_dir, folders):
+            with tempfile.TemporaryDirectory(prefix=".crew-signing-probe-", dir=folder) as checkout:
+                subprocess.run(["git", "-c", "init.templateDir=", "init", "-q", checkout],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                read = subprocess.run(["git", "-C", checkout, "config", "--file", below.name, "--includes",
+                                       "--name-only", "--list"],
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+                if read.returncode or re.search(
+                        rb"(?m)^(user\.signingkey|commit\.gpgsign|gpg\.format|gpg\.ssh\.(program|allowedsignersfile))$",
+                        read.stdout):
+                    return True
+    return False
+
+
 def install(home, private):
     home = pathlib.Path(home).resolve()
     ssh = home / ".ssh"
@@ -93,22 +115,18 @@ def install(home, private):
         for section in ('[user]', '[commit]', '[gpg]', '[gpg "ssh"]'):
             if not re.search(r"(?m)^" + re.escape(section) + r"[ \t]*$", text):
                 text += section + "\n"
+        folders = [home / "Library" / "Application Support" / "infinitary", crew]
         block = BEGIN + "\n"
-        for directory in (home / "Library" / "Application Support" / "infinitary", crew):
+        for directory in folders:
             # Git matches the condition against the checkout's real path only.
-            block += ('[includeIf ' + quote('worktree:' + str(directory.resolve()) + '/') + ']\n\tpath = '
-                      + quote(config) + '\n')
+            header = '[includeIf ' + quote('worktree:' + str(directory.resolve()) + '/') + ']\n'
+            block += header + '\tpath = ' + quote(config) + '\n'
         block += END + "\n"
         # The block stays where it is unless a line below it overrides it, so that a repeat run changes
-        # no file after unrelated settings are added. Git names the settings in those lines; the header
-        # stands for the block's last section, which lines right after the block still belong to.
+        # no file after unrelated settings and includes are added. Lines right after the block still belong
+        # to its last section, so they are read under that header.
         _, found, below = original.partition(block)
-        later = subprocess.run(["git", "config", "--file", "-", "--name-only", "--list"],
-                               input=('[includeIf "below"]\n' + below).encode(),
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
-        in_place = found and later.returncode == 0 and not re.search(
-            rb"(?m)^(user\.signingkey|commit\.gpgsign|gpg\.format|gpg\.ssh\.(program|allowedsignersfile)|include(if)?\..*)$",
-            later.stdout)
+        in_place = found and not overrides_signing(header + below, home, folders)
         updated = original if in_place else text + block
         local_mode = local.stat().st_mode & 0o777 if local.exists() else 0o600
         local_changed = not local.exists() or local.read_text() != updated

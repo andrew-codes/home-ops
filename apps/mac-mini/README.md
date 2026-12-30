@@ -127,8 +127,10 @@ key. The full deploy reads neither field, so after a wipe restore the key with t
    and save it in that field in the 1Password app. Do not turn off the host key check, and do not make a new signing key.
 3. Restore the signing key:
    - On firstmate, run the reviewed job `mac-mini:deploy-crew-signing` ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)).
-     Its receipt says whether crew signing was `already in place` or `changed`. A job stops before it starts when the item
-     or a field of it is missing or empty.
+     Its receipt says `crew signing was already in place`, `crew signing was changed` when the key was written, or
+     `crew signing key was already in place and its Git settings changed`. A Mac set up before the signer followed the
+     checkout folder gets the last one on its first run. A job stops before it starts when the item or a field of it is
+     missing or empty.
    - Elsewhere, run `yarn nx run mac-mini:deploy-part --part=crew-signing`.
 
 The part never makes a key. It reads the item from the `home-ops` vault only and rejects another `OP_VAULT`. Before it
@@ -145,7 +147,8 @@ personal signing settings.
 
 The crew's Git must be 2.56 or later, the first with this condition. The part checks the Git that the admin's login
 shell finds, and stops without changing anything when it is older. An older Git on the same Mac, such as the one Apple
-ships in `/usr/bin`, skips the condition, so commits made with it are not signed. To run the check without
+ships in `/usr/bin`, skips the condition, so commits made with it follow your own signing settings: signed with your
+key, or not signed. To run the check without
 restoring a key, use `yarn nx run mac-mini:deploy-part --part=crew-signing-verify`.
 
 The part holds Git's `.gitconfig.local.lock` while it writes. If an interrupted run leaves that lock, check that no

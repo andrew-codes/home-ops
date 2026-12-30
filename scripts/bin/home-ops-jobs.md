@@ -446,7 +446,7 @@ the copy of the task's output that Nx writes there is left empty.
 
 `mac-mini:deploy-crew-signing` puts the crew's commit-signing key from the `mac-mini-crew-signing` item on the
 Mac mini, and never makes a key. It stops before reaching the Mac when the item's private key is not the half of its
-saved public key. Its receipt says whether crew signing was `already in place` or `changed`
+saved public key. Its receipt says whether crew signing was `already in place`, was `changed`, or kept the key and `changed` its Git settings
 ([Mac mini README](../../apps/mac-mini/README.md#crew-commit-signing)).
 
 `ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. It keeps its

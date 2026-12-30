@@ -169,6 +169,24 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
         () => appendFileSync(local, "[commit]\n\tverbose = true\n"),
         // Settings of the other signature format, which the crew signer does not use.
         () => appendFileSync(local, '[gpg "openpgp"]\n\tprogram = gpg2\n'),
+        // An include that brings no signing setting, and one with a signer for personal checkouts only.
+        () => {
+          writeFileSync(
+            path.join(home, "aliases"),
+            "[alias]\n\tco = checkout\n",
+          )
+          appendFileSync(local, "[include]\n\tpath = aliases\n")
+        },
+        () => {
+          writeFileSync(
+            path.join(home, "work-signer"),
+            "[user]\n\tsigningKey = work\n",
+          )
+          appendFileSync(
+            local,
+            '[includeIf "worktree:~/work/"]\n\tpath = work-signer\n',
+          )
+        },
       ].filter(chance)
       added.forEach((add) => add())
       const changedSettings = settings()
@@ -186,9 +204,19 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
 
       // A signing section added below the block would override it, so the next deploy puts the block
       // after it again.
+      writeFileSync(
+        path.join(home, "unsigned"),
+        "[commit]\n\tgpgSign = false\n",
+      )
       appendFileSync(
         local,
-        pick(["[commit]", "[Commit]", "[COMMIT]"]) + "\n\tgpgSign = false\n",
+        pick([
+          "[commit]\n\tgpgSign = false\n",
+          "[Commit]\n\tgpgSign = false\n",
+          "[COMMIT]\n\tgpgSign = false\n",
+          "[include]\n\tpath = unsigned\n",
+          "[include]\n\tpath = ~/unsigned\n",
+        ]),
       )
       expect({ index, said: deploy() }).toEqual({ index, said: "SETTINGS" })
       const crew = path.join(home, ".config/infinitary/work")

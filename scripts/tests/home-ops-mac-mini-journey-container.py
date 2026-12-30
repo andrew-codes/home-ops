@@ -23,21 +23,35 @@ STAND_IN = harness.REPO / "apps/mac-mini/scripts/__tests__/fixtures/crew-tools-s
 JOB_OUTPUT = harness.FIXTURE / "job-output"
 # A stand-in ssh-keygen says here that it holds the key.
 HELD = harness.FIXTURE / "preflight-held"
+# The stand-in Git of a task's own PATH writes here what it was asked.
+OLD_GIT_USED = MAC / "state/old-git-used"
 # Ansible and the rest of the container keep the real time.
 LAUNCHER_HOOK = """
 import sys, time
 if any(word.endswith("/with-home-ops-secrets") for word in sys.orig_argv):
     time.time = lambda: %d
     if "--run" in sys.orig_argv:
-        real = sys.stdout
+        import subprocess
 
-        class Kept:
-            def write(self, data):
+        class Copied:
+            # Read before the launcher cuts a long output down to its end.
+            def __init__(self, source):
+                self.source = source
+
+            def read(self, size):
+                data = self.source.read(size)
                 with open("%s", "ab") as copy:
                     copy.write(data)
-                return real.buffer.write(data)
+                return data
 
-        sys.stdout = type("Output", (), {"buffer": Kept(), "flush": staticmethod(real.flush)})()
+        class Popen(subprocess.Popen):
+            def __init__(self, *args, **options):
+                super().__init__(*args, **options)
+                # Only the job's own program has its errors joined to its output.
+                if options.get("stderr") == subprocess.STDOUT:
+                    self.stdout = Copied(self.stdout)
+
+        subprocess.Popen = Popen
 """ % (harness.NOON, JOB_OUTPUT)
 
 
@@ -49,9 +63,9 @@ def let_in(*public_keys):
     (MAC / "home/.ssh/authorized_keys").write_text("".join(key + "\n" for key in public_keys))
 
 
-def secret_line(private_key):
-    """A line of an OpenSSH private key that holds private bytes: its first lines are the same in every key."""
-    return private_key.strip().splitlines()[-3]
+def secret_lines(private_key, another_key):
+    """The lines of an OpenSSH private key that are its own: its first are the same in every key."""
+    return [line for line in private_key.strip().splitlines()[1:-1] if line not in another_key]
 
 
 class SeenInArguments:
@@ -244,7 +258,17 @@ class Journey(unittest.TestCase):
         (home / ".gitconfig").write_text("[user]\n\tname = Operator\n\temail = operator@example.invalid\n"
                                          "[include]\n\tpath = ~/.gitconfig.local\n")
         shutil.chown(home / ".gitconfig", "operator")
+        # As on the Mac: a task's own PATH finds an older Git than the login shell does, and a play that runs it
+        # fails here and leaves a record.
+        OLD_GIT_USED.unlink(missing_ok=True)
+        self.stand_in_git(MAC / "bin/git", '#!/bin/sh\necho "$*" >>%s\nexit 1\n' % OLD_GIT_USED)
+        self.stand_in_git(home / ".local/bin/git", '#!/bin/sh\nexec /usr/bin/git "$@"\n')
         return home
+
+    def stand_in_git(self, path, script):
+        path.write_text(script)
+        path.chmod(0o755)
+        self.addCleanup(path.unlink, missing_ok=True)
 
     def held(self, home):
         """Everything in the stand-in Mac's home, with what shows a file that was written again."""
@@ -267,7 +291,7 @@ class Journey(unittest.TestCase):
     def test_requested_the_signing_job_restores_the_vaults_key_and_then_changes_nothing(self):
         home = self.signing_mac()
         installed = home / ".ssh/infinitary_crew_signing_ed25519"
-        lines = [secret_line(self.crew_private)]
+        lines = secret_lines(self.crew_private, self.job_private)
         files = None
         for said in ("changed", "already in place"):
             with SeenInArguments(lines) as seen:
@@ -283,12 +307,13 @@ class Journey(unittest.TestCase):
                 self.assertEqual(sorted(name for name in files.keys() | after.keys() if files.get(name) != after.get(name)),
                                  [])
             files = after
+            self.assertFalse(OLD_GIT_USED.exists(), "a play ran the Git of a task's own PATH")
 
     # The same goal: "Never print the key", where the run fails with the key already on its way to the Mac.
     def test_requested_a_failed_signing_job_leaves_no_copy_of_the_key(self):
         home = self.signing_mac()
         (home / ".gitconfig.local.lock").write_text("another Git writer")
-        lines = [secret_line(self.crew_private)]
+        lines = secret_lines(self.crew_private, self.job_private)
         with SeenInArguments(lines) as seen:
             code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
         self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
@@ -300,7 +325,7 @@ class Journey(unittest.TestCase):
     # being checked on firstmate, so no cleanup of their own runs.
     def test_requested_a_cancelled_signing_job_leaves_no_copy_of_the_key(self):
         home = self.signing_mac()
-        lines = [secret_line(self.crew_private)]
+        lines = secret_lines(self.crew_private, self.job_private)
         keygen, real = Path("/usr/bin/ssh-keygen"), Path("/usr/bin/ssh-keygen.real")
         HELD.unlink(missing_ok=True)
         keygen.rename(real)
@@ -347,10 +372,8 @@ class Journey(unittest.TestCase):
     def test_requested_a_signing_job_stops_when_the_crews_git_is_too_old(self):
         home = self.signing_mac()
         # The Git the crew's login shell finds: 2.43 reads no value through a condition it does not know.
-        old = MAC / "bin/git"
-        old.write_text('#!/bin/sh\ncase "$*" in *crew.probe) exit 1 ;; esac\nexec /usr/bin/git "$@"\n')
-        old.chmod(0o755)
-        self.addCleanup(old.unlink)
+        self.stand_in_git(home / ".local/bin/git",
+                          '#!/bin/sh\ncase "$*" in *crew.probe) exit 1 ;; esac\nexec /usr/bin/git "$@"\n')
         before = self.held(home)
         code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
         self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
