@@ -74,9 +74,10 @@ needsAnsible(describe)("the Backblaze key of a deploy", () => {
     fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  // The real script and playbook, limited to the cloud sync tasks. Stand-ins: ssh
-  // runs what it is given on this computer, and midclt is a NAS whose first sync
-  // task is switched off.
+  // The real script and playbook, limited to `tags`. Stand-ins: ssh runs what it
+  // is given on this computer, and midclt is a NAS whose first sync task is
+  // switched off. It refuses interface.query, the storage guard's first read, so
+  // a run of the guard stops before any task can reach nft or need root.
   const deploy = async (
     answers: typeof fetch,
     items: Record<string, string> = {},
@@ -217,8 +218,6 @@ esac
     const answers = jest.fn(backblaze(stored["truenas/b2-key"], syncBucket))
     const read: string[] = []
 
-    // This midclt refuses the guard's first read, so the play stops there, before
-    // it would need nft and root.
     await expect(deploy(answers, {}, "storage-guard", read)).rejects.toThrow()
 
     expect(read).toEqual(["truenas/ip", "truenas/username"])

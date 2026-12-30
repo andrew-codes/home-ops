@@ -130,7 +130,8 @@ const linkLocal = () =>
   )
 
 const others = 'iifname != "enp3s0f0np0" iifname != "lo"'
-const tableComment = 'comment "home-ops storage-guard"'
+const marker = "home-ops storage-guard"
+const tableComment = `comment "${marker}"`
 const entryComment =
   "storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)"
 const entry = {
@@ -145,9 +146,12 @@ const entry = {
     `'${entryComment}' >/dev/null || exit 1; ` +
     "tables=$(/usr/sbin/nft list tables) || exit 1; old=; " +
     "if echo \"$tables\" | grep -qx 'table inet storage_guard'; " +
-    "then own=$(/usr/sbin/nft -a list table inet storage_guard) || exit 1; " +
-    `echo "$own" | sed -n '2s/^[[:space:]]*//p' | grep -qxF '${tableComment}' || exit 1; ` +
-    'old="delete table inet handle $(echo "$own" | sed -n \'1s/.*# handle //p\'); "; fi; ' +
+    "then table=$(/usr/sbin/nft -j list table inet storage_guard) || exit 1; " +
+    "handle=$(printf '%s\\n' \"$table\" | python3 -c " +
+    '\'import json, sys; [t] = [o["table"] for o in json.load(sys.stdin)["nftables"] if "table" in o]; ' +
+    'print(t["handle"]) if t.get("comment") == sys.argv[1] else sys.exit(3)\' ' +
+    `'${marker}') || exit 1; ` +
+    'old="delete table inet handle $handle; "; fi; ' +
     `ip -o addr show dev enp3s0f0np0 to ${storage}/32 | grep -q . || exit 1; ` +
     `/usr/sbin/nft "$old"'create table inet storage_guard { ${tableComment}; ` +
     "chain prerouting { type filter hook prerouting priority raw; policy accept; " +
@@ -205,6 +209,13 @@ const boot = (
 const dropTable = () =>
   must("ip netns exec nas nft delete table inet storage_guard")
 
+const tableRecord = (): { comment?: string; handle: number } =>
+  (
+    JSON.parse(
+      must("ip netns exec nas nft -j list table inet storage_guard"),
+    ) as { nftables: { table?: { comment?: string; handle: number } }[] }
+  ).nftables.find((o) => o.table)!.table!
+
 // The steps of "Storage guard" in the README, "To undo it": read both, stop
 // when either is not the guard's, then delete whichever is there.
 const undo = () => {
@@ -219,13 +230,11 @@ const undo = () => {
     found.length ? [entryComment] : [],
   )
   const tables = must("ip netns exec nas nft list tables").split("\n")
-  let handle = ""
+  let handle: number | undefined
   if (tables.includes("table inet storage_guard")) {
-    const listing = must(
-      "ip netns exec nas nft -a list table inet storage_guard",
-    ).split("\n")
-    expect(listing[1].trim()).toBe(tableComment)
-    handle = listing[0].split("# handle ")[1]
+    const table = tableRecord()
+    expect(table.comment).toBe(marker)
+    handle = table.handle
   }
   if (found.length) midclt("initshutdownscript.delete", String(found[0].id))
   if (handle) must(`ip netns exec nas nft delete table inet handle ${handle}`)
@@ -532,6 +541,38 @@ needsAnsible(describe, "docker")("storage guard", () => {
     dropTable()
   }, 120_000)
 
+  // nft prints a comment unescaped, so this table's listing has a line that
+  // reads exactly as the guard's own comment does.
+  it("leaves a table whose comment only shows the guard's on a line of its own", () => {
+    const comment = `${marker}"\nand more`
+    const load = JSON.stringify({
+      nftables: [
+        {
+          add: {
+            table: { family: "inet", name: "storage_guard", comment },
+          },
+        },
+      ],
+    })
+    must(`cat >/tmp/theirs.json <<'EOF'\n${load}\nEOF`)
+    must("ip netns exec nas nft -j -f /tmp/theirs.json")
+    const theirs = guardTable().stdout
+    expect(theirs.split("\n")[1].trim()).toBe(tableComment)
+    const before = tableRecord()
+
+    const result = deploy()
+    const booted = boot()
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("uses its name")
+    expect(writes()).toEqual([])
+    expect(booted.status).not.toBe(0)
+    expect(tableRecord()).toEqual(before)
+    expect(guardTable().stdout).toBe(theirs)
+    expect(verify().output).toContain(`FAIL ${verifyLine("not ours", "ours")}`)
+    dropTable()
+  }, 120_000)
+
   it.each([
     ["has the guard's name", { comment: "storage-guard: an older one" }],
     [
@@ -600,9 +641,10 @@ needsAnsible(describe, "docker")("storage guard", () => {
   )
 
   it("loads nothing at start-up when the query fails, whatever it printed", () => {
+    const saved = entries().find((e) => e.comment === entryComment)!
     must("echo '[]' >/tmp/garbled-reads; touch /tmp/refuse-reads")
 
-    const booted = boot(entry.command)
+    const booted = boot(saved.command as string)
     must("mv /tmp/garbled-reads /tmp/garbled-done; rm /tmp/refuse-reads")
 
     expect(booted.status).not.toBe(0)
@@ -613,7 +655,7 @@ needsAnsible(describe, "docker")("storage guard", () => {
   // takes the name in between was never read, so it must survive.
   it.each([
     ["appeared", "list tables", false],
-    ["was replaced", "-a list table inet storage_guard", true],
+    ["was replaced", "-j list table inet storage_guard", true],
   ])(
     "keeps another's table that %s after the guard read the name",
     (_, after, loaded) => {

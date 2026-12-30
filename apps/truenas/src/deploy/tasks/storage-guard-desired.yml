@@ -4,8 +4,10 @@
 # interface.query as a list.
 - name: Name what marks the storage guard as ours
   ansible.builtin.set_fact:
-    # The table comment tells the guard's table from another table of the same name.
-    truenas_storage_guard_table_comment: 'comment "home-ops storage-guard"'
+    # The table comment tells the guard's table from another table of the same
+    # name. Compare it as `nft -j` gives it: the text listing prints a comment
+    # unescaped, so one with a line break can show a line that reads as this one.
+    truenas_storage_guard_table_marker: home-ops storage-guard
     truenas_storage_guard_entry_comment: "storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)"
     # Reads initshutdownscript.query and prints the commands that concern the
     # guard: the ones with its name or that act on its table. Exits 0 when there
@@ -18,6 +20,15 @@
       assert all(type(e["id"]) is int and isinstance(e["comment"], str) and isinstance(e["command"], (str, type(None))) for e in a);
       f = [e for e in a if e["comment"].startswith("storage-guard") or "inet storage_guard" in (e["command"] or "")];
       print(json.dumps(f)); sys.exit(3 if [e["comment"] for e in f] not in ([], [sys.argv[1]]) else 0)
+
+- name: Name how the start-up command reads the table
+  ansible.builtin.set_fact:
+    truenas_storage_guard_table_comment: 'comment "{{ truenas_storage_guard_table_marker }}"'
+    # Reads `nft -j list table` and prints the table's handle when its comment is
+    # the marker. Exits 3 when it is not.
+    truenas_storage_guard_handle_filter: >-
+      import json, sys; [t] = [o["table"] for o in json.load(sys.stdin)["nftables"] if "table" in o];
+      print(t["handle"]) if t.get("comment") == sys.argv[1] else sys.exit(3)
 
 - name: Find the addresses of the storage side
   ansible.builtin.set_fact:
@@ -72,9 +83,11 @@
         >/dev/null || exit 1;
         tables=$(/usr/sbin/nft list tables) || exit 1; old=;
         if echo "$tables" | grep -qx 'table inet storage_guard';
-        then own=$(/usr/sbin/nft -a list table inet storage_guard) || exit 1;
-        echo "$own" | sed -n '2s/^[[:space:]]*//p' | grep -qxF '{{ truenas_storage_guard_table_comment }}' || exit 1;
-        old="delete table inet handle $(echo "$own" | sed -n '1s/.*# handle //p'); "; fi;
+        then table=$(/usr/sbin/nft -j list table inet storage_guard) || exit 1;
+        handle=$(printf '%s\n' "$table"
+        | python3 -c {{ truenas_storage_guard_handle_filter | quote }} {{ truenas_storage_guard_table_marker | quote }})
+        || exit 1;
+        old="delete table inet handle $handle; "; fi;
         ip -o addr show dev {{ truenas_storage_nic }} to {{ truenas_storage_address }}/32 | grep -q . || exit 1;
         /usr/sbin/nft "$old"'create table inet storage_guard { {{ truenas_storage_guard_table_comment }};
         chain prerouting { type filter hook prerouting priority raw; policy accept;

@@ -18,6 +18,14 @@
   failed_when: false
   check_mode: false
 
+- name: Read whose the loaded table is
+  ansible.builtin.command: nft -j list table inet storage_guard
+  register: truenas_storage_guard_table_record
+  become: true
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
 # A reply that is not a list of commands fails the filter, so it reads as
 # unreadable and never as "no command".
 - name: Read the start-up commands that concern the guard
@@ -40,8 +48,11 @@
     truenas_storage_guard_table_state: >-
       {{ 'unreadable' if truenas_storage_guard_tables.rc != 0
          else 'absent' if 'table inet storage_guard' not in truenas_storage_guard_tables.stdout_lines
-         else 'unreadable' if truenas_storage_guard_table.rc != 0
-         else 'ours' if truenas_storage_guard_table_lines[1:2] == [truenas_storage_guard_table_comment]
+         else 'unreadable' if truenas_storage_guard_table.rc != 0 or truenas_storage_guard_table_record.rc != 0
+         else 'ours' if (truenas_storage_guard_table_record.stdout | from_json).nftables
+                        | selectattr('table', 'defined') | map(attribute='table')
+                        | selectattr('comment', 'defined')
+                        | selectattr('comment', 'equalto', truenas_storage_guard_table_marker) | list | length == 1
          else 'not ours' }}
     truenas_storage_guard_entry_state: >-
       {{ 'not ours' if truenas_storage_guard_scripts.rc == 3

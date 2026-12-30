@@ -265,7 +265,7 @@ Do not rename the storage port while the guard is loaded. The guard then drops t
 To undo it, run these on the NAS as root. Do not run the deploy with the `storage-guard` tag afterwards, or it sets the guard again. A failed registration or boot can leave only the table or only the start-up command, so read both before you delete either. A command that fails is not an absence: stop there.
 
 1. Run `midclt call initshutdownscript.query`. Look for each entry whose comment starts with `storage-guard` or whose command names `inet storage_guard`. There must be none, or only the one whose comment is `storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)`. Note its `id`. Otherwise stop and find out why.
-2. Run `nft list tables`. When it lists `table inet storage_guard`, run `nft -a list table inet storage_guard`. The second line must be `comment "home-ops storage-guard"`. Note the handle at the end of the first line. Otherwise stop.
+2. Run `nft list tables`. When it lists `table inet storage_guard`, run `nft -j list table inet storage_guard`. Its `table` record must hold `"comment": "home-ops storage-guard"`, with nothing more inside the quotes. Note the `handle` in that record. Otherwise stop. Do not judge by the text listing: it prints a comment unescaped.
 3. When step 1 found the entry, run `midclt call initshutdownscript.delete <id>`.
 4. When step 2 found the table, run `nft delete table inet handle <handle>`.
 5. Repeat steps 1 and 2. Both must find nothing.
