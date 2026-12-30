@@ -3,6 +3,7 @@
 HOO-1145's goal: the k8s-main move's "live read-only rehearsal and the after-move checks" run as jobs on firstmate,
 and "No job may change pve-next, settings both Proxmox nodes share". The nodes are two real sshds; their Proxmox
 commands are stand-ins that answer from a state file and log what they were asked."""
+import functools
 import hashlib
 import io
 import ipaddress
@@ -36,9 +37,9 @@ GIB, MIB = 1024 ** 3, 1024 ** 2
 ERROR_LOG = Path(__file__).with_name("nvme-error-log.json")
 # What dmidecode and lspci print for a real ASUS ROG STRIX B550-E GAMING, by command, from the public reports of one
 # (linuxhw/DMI and linuxhw/LsPCI, report 00A67164D5D4). Of each bridge only the lines about its place, its link and its
-# slot are kept, and the drive at 05:00.0 is that of another report of the same board (252B85554F7A). The board has two
-# M.2 slots, each with a drive, and its firmware's table names neither. The reports leave the serial numbers out, so those
-# are made up.
+# slot are kept, and the drive at 05:00.0 is that of another report of the same board (252B85554F7A). The board's firmware
+# gives Rev X.0x for a revision, which names none, so the revision is that of an ASUS GL10DH (ADBCE64F802C). The board has
+# two M.2 slots, each with a drive, and its firmware's table names neither.
 BOARD = Path(__file__).with_name("pve-board.json")
 SNIPPET = hashlib.sha256(b"#cloud-config\n").hexdigest()
 FLAGS = "fpu sse sse2 ssse3 sse4_1 sse4_2 popcnt cx16 movbe aes xsave avx f16c fma abm avx2 bmi1 bmi2"
@@ -166,19 +167,14 @@ sys.exit(2)
 '''
 
 
-# Every form of command that may reach a node, written down apart from the job's own patterns.
+# Every form of command that may reach a node, written down apart from the job's own patterns: for any job or play, and for
+# the board job alone.
 LVM = "--nolocking --config devices/hints=none --devicesfile="
 LISTED = [
     "cat /sys/class/net/{name}/lower_{name}/carrier",
     "date +%s",
-    *("dmidecode -s " + keyword for keyword in (
-        "baseboard-manufacturer", "baseboard-product-name", "baseboard-version", "system-manufacturer",
-        "system-product-name", "bios-version", "system-serial-number", "baseboard-serial-number", "chassis-serial-number")),
-    "dmidecode -t slot",
     "findmnt -n -o SOURCE --target {path}",
     "lsblk -J --tree -o PATH,TYPE,MAJ:MIN",
-    "lspci -D -PP -vmm",
-    "lspci -D -vv -d ::0604",
     "lvs " + LVM + " --noheadings -o lv_name {name}",
     "lvs " + LVM + " --noheadings --units b --nosuffix -o lv_size,data_percent {name}/{name}",
     "pct config {number} --current 1",
@@ -192,9 +188,17 @@ LISTED = [
     "smartctl -j -i -H -A /dev/{name}",
     "smartctl -j -l error,256 /dev/nvme{number}n{number}",
 ]
+LISTED_FOR_BOARD = [
+    *("dmidecode -s " + keyword for keyword in (
+        "baseboard-manufacturer", "baseboard-product-name", "baseboard-version", "system-product-name")),
+    "dmidecode -t slot",
+    "lspci -D -PP -vmm",
+    "lspci -D -vv -d ::0604",
+]
 PLACES = {"{name}": "[A-Za-z0-9_.-]+", "{number}": "[0-9]+", "{path}": "(?:/[A-Za-z0-9_.-]+)+"}
-IS_LISTED = re.compile("|".join(
-    "".join(PLACES.get(part, re.escape(part)) for part in re.split(r"(\{\w+\})", form)) for form in LISTED))
+IS_LISTED, IS_LISTED_FOR_BOARD = (re.compile("|".join(
+    "".join(PLACES.get(part, re.escape(part)) for part in re.split(r"(\{\w+\})", form)) for form in forms))
+    for forms in (LISTED, LISTED_FOR_BOARD))
 
 
 def qemu(vmid, name, node, status="running", mib=24576):
@@ -356,11 +360,11 @@ class ReadJobs(OnNodes):
     def calls(self):
         return [json.loads(line) for line in (FIXTURE / "calls.log").read_text().splitlines()]
 
-    def assertSentOnlyListedReads(self):
+    def assertSentOnlyListedReads(self, *also):
         # What the sshds were asked to run, so a module Ansible sent or a command around run_on would show.
         self.assertTrue(self.sent(), "no command reached a node")
         for _, line in self.sent():
-            self.assertTrue(IS_LISTED.fullmatch(line), "no read on the list: " + line)
+            self.assertTrue(any(listed.fullmatch(line) for listed in (IS_LISTED, *also)), "no read on the list: " + line)
         self.assertNodesUntouched()
 
     def after_move(self, state):
@@ -628,7 +632,7 @@ class ReadJobs(OnNodes):
         self.assertEqual(status, 0, output)
         amd = "Advanced Micro Devices, Inc. [AMD] "
         for said in (
-                "  board maker: ASUSTeK COMPUTER INC.\n  board model: ROG STRIX B550-E GAMING\n  board revision: Rev X.0x\n",
+                "  board maker: ASUSTeK COMPUTER INC.\n  board model: ROG STRIX B550-E GAMING\n  board revision: 1.0\n",
                 "  processor: AMD Ryzen 5 5600X 6-Core Processor\n",
                 "  PCIEX16_1 (x16 PCI Express x16): The table says In Use, and the PCI bus has there: 0000:08:00.0 PCI bridge, "
                 "Intel Corporation Device 4fa0; ",
@@ -648,7 +652,7 @@ class ReadJobs(OnNodes):
                 "Other devices of the processor and the chipset:\n  0000:00:00.2 IOMMU, "):
             self.assertIn(said, output)
         self.assertEqual({node for node, *_ in self.calls()}, {"pve-node-2"})
-        self.assertSentOnlyListedReads()
+        self.assertSentOnlyListedReads(IS_LISTED_FOR_BOARD)
 
     # Three more tables from the same collection: ASRock X570 boards carry another board's, an ASUS P6T6 gives no
     # addresses, and other firmware gives no table at all.
@@ -727,6 +731,12 @@ class ReadJobs(OnNodes):
                       ["as-ssh", *hop("pve-next"), "date", "+%s"],
                       ["as-ssh", *hop(TARGET, HOSTS["pve-next"]), "date", "+%s"],
                       ["as-ssh", *hop(TARGET, check="no"), "date", "+%s"],
+                      # Reads of the board job alone. A play would print their whole answer.
+                      ["as", "pve-node-2", "dmidecode", "-s", "baseboard-product-name"],
+                      ["as", "pve-node-2", "lspci", "-D", "-vv", "-d", "::0604"],
+                      ["as-ssh", *hop(TARGET), "dmidecode", "-t", "slot"],
+                      ["as", "pve-node-2", "dmidecode", "-s", "system-serial-number"],
+                      ["as-ssh", *hop(TARGET), "dmidecode", "-s", "baseboard-serial-number"],
                       # The title of a node's item is no name of a node.
                       ["as", "pve-next", "pvesh", "get", "/nodes/pve-node-2/status", "--output-format", "json"],
                       ["as", "pve-next", "pvesm", "list", "pbs-nas", "--vmid", "120144", "--output-format", "json"],
@@ -741,9 +751,9 @@ class ReadJobs(OnNodes):
 
 
 class OnlyReads(unittest.TestCase):
-    """Rule: a node is sent only a command of the forms listed as reads, whatever the words are, and a read of one node's
-    API goes to that node alone. This checks the words that ssh gets, not what a node does with them: the stand-ins above
-    record the effects known from Proxmox's and LVM's behavior."""
+    """Rule: a node is sent only a command of the forms listed as reads, whatever the words are, those of the board only by
+    the board job, and a read of one node's API goes to that node alone. This checks the words that ssh gets, not what a
+    node does with them: the stand-ins above record the effects known from Proxmox's and LVM's behavior."""
 
     # Forms of these programs, from their manuals, that change a node.
     CHANGING = {"qm": {"set", "start", "stop", "shutdown", "reboot", "migrate", "destroy", "create", "resize", "unlock"},
@@ -756,12 +766,13 @@ class OnlyReads(unittest.TestCase):
     CASES = 20000
 
     def words(self, random_):
-        programs = [*READS.READS, "setpci", "vzdump", "lvremove", "rm", "sh", "ssh", "systemctl", "tee", "zfs", "apt-get"]
+        programs = [*READS.READS, *READS.BOARD_READS, "setpci", "vzdump", "lvremove", "rm", "sh", "ssh", "systemctl", "tee",
+                    "zfs", "apt-get"]
         arguments = ["get", "config", "list", "status", "/nodes/pve-next", "/cluster/resources", "/cluster/status",
                      "/cluster/config", "120144", "+%s", "--output-format", "json", "--vmid", "local-lvm", "--type", "vm",
                      "-j", "-i", "-H", "-A", "-t", "-s", "-S", "-l", "error,256", "scttemp,1,p", "long", "off",
                      "/dev/nvme0n1", "/dev/sda", "-J", "-o", "PATH,TYPE,MAJ:MIN", "--noheadings",
-                     "slot", "baseboard", "bios-version", "baseboard-serial-number", "-D", "-PP", "-vmm", "-vv", "-d", "::0604",
+                     "slot", "baseboard", "baseboard-version", "baseboard-serial-number", "-D", "-PP", "-vmm", "-vv", "-d", "::0604",
                      "--set", "--delete", "--noproxy", "--current", "1", "pbs-nas", "/storage",
                      "/nodes/%s/storage/local-lvm/status" % TARGET, "/nodes/pve-next/network", "/nodes/%s/network" % TARGET,
                      "/nodes/pve-node-2/status", "--tree", "lv_name",
@@ -799,7 +810,7 @@ class OnlyReads(unittest.TestCase):
         real = [["qm", "config", "120144", "--current", "1"], ["pvesh", "get", "/storage", "--output-format", "json"],
                 ["pvesh", "get", "/cluster/status", "--output-format", "json"],
                 ["smartctl", "-j", "-l", "error,256", "/dev/nvme0n1"],
-                ["dmidecode", "-t", "slot"], ["dmidecode", "-s", "baseboard-serial-number"], ["lspci", "-D", "-PP", "-vmm"],
+                ["dmidecode", "-t", "slot"], ["dmidecode", "-s", "baseboard-version"], ["lspci", "-D", "-PP", "-vmm"],
                 ["lspci", "-D", "-vv", "-d", "::0604"],
                 ["pvesh", "get", "/nodes/pve-next/status", "--output-format", "json"],
                 ["pvesh", "get", "/nodes/%s/network" % TARGET, "--output-format", "json"],
@@ -815,10 +826,11 @@ class OnlyReads(unittest.TestCase):
         unlisted += [["qm", "list"], ["qm", "config", "120144"], ["pct", "list"], ["pvecm", "nodes"], ["date"],
                      ["smartctl", "-j", "-x", "/dev/nvme0n1"], ["smartctl", "-j", "-l", "selftest", "/dev/nvme0n1"],
                      ["dmidecode"], ["dmidecode", "-t", "baseboard"], ["dmidecode", "-s", "baseboard-asset-tag"],
-                     ["dmidecode", "-s", "system-uuid"], ["lspci", "-D", "-vv"], ["lspci", "-vv", "-d", "::0200"],
+                     ["dmidecode", "-s", "system-uuid"], ["dmidecode", "-s", "baseboard-serial-number"],
+                     ["lspci", "-D", "-vv"], ["lspci", "-vv", "-d", "::0200"],
                      ["sha256sum", "/etc/shadow"], ["cat", "/etc/pve/user.cfg"], ["lsblk", "-J"], ["findmnt", "-J"],
                      ["lvs", *READS.LVM_READ_ONLY.split()], ["pvs", *READS.LVM_READ_ONLY.split()]]
-        sent, passed_on, kept_back = 0, 0, 0
+        sent, passed_on, kept_back, for_board = 0, 0, 0, 0
         for case in range(self.CASES):
             if case % 2:
                 words = self.words(random_)
@@ -828,15 +840,19 @@ class OnlyReads(unittest.TestCase):
                 for _ in range(random_.randint(0, 2)):
                     at = random_.randrange(len(words) + 1)
                     words[at:at + random_.randint(0, 1)] = self.words(random_)[1:2]
-            # `run_on` is the way of the jobs themselves, and `forward` the way of a play's commands.
+            # `run_on` is the way of the jobs themselves, with a list of its own for the board, and `forward` the way of a
+            # play's commands.
             node, by_play = random_.choice(list(HOSTS)), random_.random() < 0.5
-            argv = self.reached(READS.forward if by_play else READS.run_on, node, words)
+            board = not by_play and random_.random() < 0.5
+            argv = self.reached(READS.forward if by_play else functools.partial(READS.run_on, reads=READS.BOARD_READS) if board
+                                else READS.run_on, node, words)
             about = next((word.split("/")[2] for word in words if word.startswith("/nodes/")), OWN_NAMES[node])
             if argv is None:
                 kept_back += about != OWN_NAMES[node]
                 continue
             sent += 1
-            with self.subTest(node=node, by_play=by_play, words=words):
+            for_board += board
+            with self.subTest(node=node, by_play=by_play, board=board, words=words):
                 [recipient] = [one for one, name in OWN_NAMES.items() if name == about]
                 if not by_play:
                     self.assertEqual(recipient, node)
@@ -847,11 +863,13 @@ class OnlyReads(unittest.TestCase):
                 if words[0] == "pvesh" and words[1] != "--noproxy":
                     words = ["pvesh", "--noproxy", *words[1:]]
                 self.assertEqual(argv[-1], " ".join(words))
-                self.assertTrue(IS_LISTED.fullmatch(argv[-1]), "no read on the list: " + argv[-1])
+                self.assertTrue((IS_LISTED_FOR_BOARD if board else IS_LISTED).fullmatch(argv[-1]),
+                                "no read on the list: " + argv[-1])
         # Enough of each kind for the assertions to have looked at something.
         self.assertGreater(sent, 500)
         self.assertGreater(passed_on, 100)
         self.assertGreater(kept_back, 100)
+        self.assertGreater(for_board, 100)
 
 
 class MoveHop(OnNodes):
@@ -1051,15 +1069,15 @@ class BoardReport(unittest.TestCase):
 
     def report(self, answers, processor="AMD Ryzen 5 5600X 6-Core Processor"):
         """The job's status and output for these answers by command."""
-        def answer(node, words):
-            READS.read_command(words)
+        def answer(node, words, reads=READS.READS):
+            READS.read_command(words, reads)
             if words[0] == "pvesh":
                 return json.dumps({"cpuinfo": {"model": processor}})
             return "\n".join(answers[" ".join(words)]) + "\n"
 
         with mock.patch.object(READS, "answer", answer), mock.patch.object(READS, "own_name", OWN_NAMES.get), \
                 redirect_stdout(io.StringIO()) as out:
-            return READS.board(), out.getvalue()
+            return READS.main(["board"]), out.getvalue()
 
     def test_a_slot_is_empty_only_when_the_table_says_so_and_no_address_shows_a_card(self):
         """Rule: a slot is called empty only when the board's table calls it available and none of its addresses shows a
@@ -1157,8 +1175,6 @@ class BoardReport(unittest.TestCase):
                  "FAIL  the link or the card of 0000:03:08.0 was not read\n"),
                 (without(ports, network, "SltSta:"), ", marked as a slot, its card not read\n    0000:06:00.0 ",
                  "FAIL  the link or the card of 0000:03:08.0 was not read\n"),
-                (without(ports, network), ": link not read\n    0000:06:00.0 ",
-                 "FAIL  the link or the card of 0000:03:08.0 was not read\n"),
                 ({**real, ports: [line.replace("Width x4", "Width x0") if "LnkSta:" in line else line for line in real[ports]]},
                  "FAIL  the port of the NVMe drive 0000:01:00.0 and its link were not read\n"),
                 ({**real, tree: [line.replace("0000:00:01.1/01:00.0", "0000:01:00.0") for line in real[tree]]},
@@ -1175,51 +1191,112 @@ class BoardReport(unittest.TestCase):
                 for one in said:
                     self.assertIn(one, output)
 
-    def test_no_text_of_the_firmware_is_printed_with_a_private_value_in_it(self):
-        """Rule: a serial number or a hardware address inside a text that the job prints is not printed, wherever in the text
-        it is. Every value below, in every place, in each text that the maker or the firmware fills in."""
+    def test_two_reads_of_the_bus_that_do_not_agree_say_nothing_of_a_slot(self):
+        """Rule: when only one of the two reads names a bridge, no slot is called empty. Every bridge of a real report, left out
+        of either read, with a slot that the table calls available there."""
+        real = json.loads(BOARD.read_text())
+        tree, ports = "lspci -D -PP -vmm", "lspci -D -vv -d ::0604"
+        bridges = [line.split()[0] for line in real[ports] if line.startswith("0000:")]
+        self.assertGreater(len(bridges), 10)
+        for at, command in itertools.product(bridges, (tree, ports)):
+            entries = "\n".join(real[command]).split("\n\n")
+            # The tree gives a bridge by its way, which has the domain only at its start.
+            named = re.compile(r"Slot:\t0000:(\S+/)?%s\n" % re.escape(at[5:]) if command == tree else re.escape(at) + " ")
+            kept = [one for one in entries if not named.match(one)]
+            self.assertEqual(len(kept), len(entries) - 1, (at, command))
+            with self.subTest(at=at, without=command):
+                status, output = self.report({**real, command: "\n\n".join(kept).split("\n"), "dmidecode -t slot": [
+                    "", "System Slot Information", "\tDesignation: M2_2", "\tCurrent Usage: Available", "\tBus Address: " + at]})
+                self.assertEqual(status, 1, output)
+                self.assertNotIn("empty", output)
+                self.assertIn("board model: ROG STRIX B550-E GAMING\n", output)
+                self.assertEqual(output.splitlines()[-1], "FAIL  Unread: the two reads of the PCI bus of pve-node-2 name different "
+                                 "bridges, so nothing is said of its slots")
+
+    def with_text(self, real, field, text):
+        """The report when the firmware, or the processor, gives this text for the field. The Designation is the first slot's."""
+        if field == "processor":
+            return self.report(real, text)
+        if field.startswith("dmidecode"):
+            return self.report({**real, field: [text]})
+        table = real["dmidecode -t slot"]
+        at = next(at for at, line in enumerate(table) if line.startswith("\t%s: " % field))
+        return self.report({**real, "dmidecode -t slot": [*table[:at], "\t%s: %s" % (field, text), *table[at + 1:]]})
+
+    def test_a_text_of_the_firmware_that_is_no_known_name_is_withheld(self):
+        """Rule: the job prints a text of the firmware only when the whole of it is a public name that the job knows. So a
+        serial number, a service tag or a hardware address in it is not printed, wherever in the text it is. Every value
+        below, in every place, in each text."""
         # `say` would hide a part of some of these. Here the whole text is kept out before it.
         self.enterContext(mock.patch.object(READS, "say", print))
         real = json.loads(BOARD.read_text())
-        # Serial numbers of the node itself, as short as a model's name, one with the slashes that Dell puts around it.
-        real.update({"dmidecode -s system-serial-number": ["7XK2M13"], "dmidecode -s chassis-serial-number": ["CZC12345AB"],
-                     "dmidecode -s baseboard-serial-number": ["/PF0ABCDE/CN00000000000A/"]})
-        private = ["7XK2M13", "7XK-2M13", "7xk2m13", "CZC12345AB", "PF0ABCDE",
-                   # Another part's serial number: a drive's, a board's and one in groups.
-                   "S5P2NG0R000001", "200100000000001", "1234-5678-9012",
+        # Service tags of letters alone, of digits alone and mixed, a drive's serial number, a board's and one in groups.
+        private = ["JXKQPLM", "BHCMRTZ", "48213077", "7XK2M13", "7XK-2M13", "7xk2m13", "CZC12345AB", "PF0ABCDE", "0HY9JP",
+                   "S5P2NG0R000001", "200100000000001", "1234-5678-9012", "/PF0ABCDE/CN00000000000A/",
                    # A hardware address in the forms that programs give it.
                    *("5e".join(("02%s00%s00%s" % (by, by, by), "%s00%s53" % (by, by))) for by in (":", "-", ".", " ", "_", "")),
-                   "0200.005e.0053", "02005E-000053", "0200005E0053"]
-        places = ["%s", "B550M %s", "%s B550M", "B550M (%s)", "B550M-%s Rev 1.02", "B550M%s", "%sB550M", "S/N %s", "SN:%s"]
-        fields = [command for command in real if " -s " in command and "serial" not in command]
-        table = real["dmidecode -t slot"]
-        lines = [at for at, line in enumerate(table) if re.match("\t(Designation|Type|Current Usage): ", line)]
+                   "0200.005e.0053", "02005E-000053", "0200005E0053", "02-00-50-00-53-11"]
+        # Around it, real names of that field, so that the value is all that keeps the text from being one.
+        board = ["B550M %s", "%s B550M", "B550M (%s)", "B550M-%s", "B550M%s", "%sB550M", "B450-A PRO %s (MS-7B86)",
+                 "OptiPlex %s SFF", "OptiPlex 7050 %s"]
+        around = {"dmidecode -s baseboard-manufacturer": ["ASRock %s", "%s ASRock", "ASRock%s"],
+                  "dmidecode -s baseboard-product-name": board, "dmidecode -s system-product-name": board,
+                  "dmidecode -s baseboard-version": ["Rev %s", "1.0 %s", "%s 1.0", "1.0%s", "A00%s"],
+                  "processor": ["AMD Ryzen 5 %s 6-Core Processor", "AMD Ryzen 5 5600X 6-Core Processor %s",
+                                "Intel(R) Core(TM) i7-%s CPU @ 3.20GHz", "%s Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz"],
+                  # Of a slot dmidecode takes only the name from the firmware, and writes its kind and use from its own lists.
+                  "Designation": ["PCIEX16_%s", "%s SLOT1", "SLOT %s", "M2_1 (%s)", "M2_%s", "PCI Express %s x16"]}
         tried = 0
-        for value, place in itertools.product(private, places):
-            text = place % value
-            reports = [(command, self.report({**real, command: [text]})) for command in fields]
-            reports += [("processor", self.report(real, text))]
-            reports += [(table[at], self.report({**real, "dmidecode -t slot": [
-                *table[:at], table[at].split(":")[0] + ": " + text, *table[at + 1:]]})) for at in lines]
-            for field, (_, output) in reports:
-                self.assertIn("withheld, because it can hold a private value", output, (field, text))
+        for field, places in around.items():
+            for value, place in itertools.product(private, ["%s", "S/N %s", "SN:%s", *places]):
+                _, output = self.with_text(real, field, place % value)
+                self.assertIn("withheld, because this job does not know it", output, (field, place % value))
                 # Without what stands between the letters and digits, so that no form of the value passes for another text.
                 printed = [re.sub("[^0-9a-z]", "", line.lower()) for line in output.splitlines()]
-                for one in (value, "7XK2M13", "CZC12345AB", "PF0ABCDE", "CN00000000000A"):
-                    self.assertFalse([line for line in printed if re.sub("[^0-9a-z]", "", one.lower()) in line], (field, text))
+                self.assertFalse([line for line in printed if re.sub("[^0-9a-z]", "", value.lower()) in line], (field, place % value))
                 tried += 1
-        self.assertGreater(tried, 3000)
+        self.assertGreater(tried, 1000)
 
-    def test_a_name_is_printed_as_the_firmware_gives_it(self):
+    # From the public reports of 164 computers in linuxhw/DMI, and the processors as Linux names them.
+    def test_a_known_name_is_printed_as_the_firmware_gives_it(self):
         real = json.loads(BOARD.read_text())
-        # A placeholder is no serial number, so another text can hold the same one.
-        real.update({"dmidecode -s system-serial-number": ["To Be Filled By O.E.M."], "dmidecode -s chassis-serial-number": ["0"]})
-        for name in ("MAG B550 TOMAHAWK (MS-7C91)", "NUC10i7FNH", "X570D4U-2L2T", "TUF GAMING X570-PLUS (WI-FI)", "S2600WTT",
-                     "PowerEdge R730", "To Be Filled By O.E.M.", "CPU1 SLOT6 PCI-E 4.0 X8(IN X16)"):
+        for field, shown, *names in (
+                ("dmidecode -s baseboard-manufacturer", "board maker", "Gigabyte Technology Co., Ltd.", "ASRock", "Dell Inc.",
+                 "Micro-Star International Co., Ltd", "Hewlett-Packard", "LENOVO", "Intel Corporation"),
+                ("dmidecode -s baseboard-product-name", "board model", "ROG STRIX B550-F GAMING (WI-FI)", "PRIME B350-PLUS",
+                 "B450-A PRO MAX (MS-7B86)", "X470 AORUS ULTRA GAMING-CF", "Z97X-Gaming 5", "X370M-HDV R4.0",
+                 "X670E Steel Legend", "B560M AORUS ELITE", "A520M DS3H", "NUC10i7FNH", "X570D4U-2L2T"),
+                ("dmidecode -s system-product-name", "computer model", "OptiPlex 7050", "Precision Tower 5810",
+                 "EliteDesk 800 G1 SFF", "ProLiant DL360 Gen9"),
+                ("dmidecode -s baseboard-version", "board revision", "1.0", "6.5", "V1.00", "A00", "D"),
+                ("processor", "processor", "13th Gen Intel(R) Core(TM) i9-13900K", "Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz",
+                 "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz", "AMD EPYC 7302P 16-Core Processor",
+                 "AMD Ryzen 7 5700G with Radeon Graphics")):
+            for name in names:
+                with self.subTest(name):
+                    status, output = self.with_text(real, field, name)
+                    self.assertEqual(status, 0, output)
+                    self.assertIn("  %s: %s\n" % (shown, name), output)
+        for name in ("M2_1", "PCIEX16_1", "PCIE16X_1", "J6B1", "SLOT2_M.2", "PCI EXPRESS x1 SLOT 1 (PCIEx1 1)", "M2_WIFI WLAN/BT",
+                     "J3708 PCIE x4 slot from Promontory"):
             with self.subTest(name):
-                self.assertIn("  board model: %s\n" % name, self.report({**real, "dmidecode -s baseboard-product-name": [name]})[1])
-        processor = "13th Gen Intel(R) Core(TM) i9-13900K"
-        self.assertIn("  processor: %s\n" % processor, self.report(real, processor)[1])
+                self.assertIn("\n  %s (x16 PCI Express x16): " % name, self.with_text(real, "Designation", name)[1])
+
+    # What the same reports have where a maker filled in nothing.
+    def test_a_placeholder_is_no_maker_model_or_revision(self):
+        real = json.loads(BOARD.read_text())
+        for field, shown, *texts in (
+                ("baseboard-manufacturer", "board maker", "Default string", "To Be Filled By O.E.M."),
+                ("baseboard-product-name", "board model", "Default string", "INVALID", "To be filled by O.E.M."),
+                ("baseboard-version", "board revision", "Rev X.0x", "x.x", "Rev 1.xx", "1.XX", "00", "Not Specified",
+                 "Default string", "To be filled by O.E.M.")):
+            for text in texts:
+                with self.subTest(field=field, text=text):
+                    status, output = self.with_text(real, "dmidecode -s " + field, text)
+                    self.assertEqual(status, 1, output)
+                    self.assertIn("  %s: not given\n" % shown, output)
+                    self.assertIn("FAIL  the %s was not read\n" % shown, output)
+                    self.assertNotIn("PASS", output)
 
     def test_no_other_line_of_the_two_programs_is_printed(self):
         """Rule: of what dmidecode and lspci say, the job prints only the names, slots and links it lists, so a serial number
@@ -1243,11 +1320,6 @@ class BoardReport(unittest.TestCase):
                     self.assertEqual((status, output), (0, untouched), (command, at, line))
                     tried += 1
         self.assertGreater(tried, 1500)
-
-    def test_a_free_text_of_the_board_shows_no_network_address(self):
-        real = json.loads(BOARD.read_text())
-        _, output = self.report({**real, "dmidecode -s baseboard-version": ["Rev 1.02 at 192.0.2.42"]})
-        self.assertIn("board revision: Rev 1.02 at [address]\n", output)
 
 
 class ErrorLogFilter(unittest.TestCase):

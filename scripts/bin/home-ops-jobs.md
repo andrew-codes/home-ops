@@ -221,13 +221,20 @@ processor's model, because some slots get their lanes from the processor.
 
 The job fails when a part of the answer is missing, and a `FAIL` line names each part: the maker, model or revision of the
 board, the processor, the name or use of a slot, a link or a card of a port, or the port of the NVMe drive. The rest of
-what it prints still holds.
+what it prints still holds. A placeholder that the maker left, such as `To Be Filled By O.E.M.` or `Rev X.0x`, counts as
+missing and shows as `not given`. The firmware of most boards gives no revision, so expect that line. The revision is then
+only on the board itself.
 
-A maker can put a serial number or a hardware address into any text of the firmware. The job prints `withheld` in place of
-a text that can hold one: a text with a long row of letters and digits, with 12 hexadecimal digits, or with one of the
-node's own serial numbers. It reads the serial numbers of the system, the board and the case for that, and never prints
-them. A few real names are withheld too. It also reads the details of every PCI bridge, also of one on a card, and prints
-only their links and slots.
+The job reads the PCI bus twice, once for the devices and once for the ports. When the two reads name different bridges, it
+fails and says nothing of any slot. Run it again.
+
+A maker can put a serial number or a hardware address into any text of the firmware. The job prints a text only when the
+whole of it is a public name on its own lists: makers, the names of boards and computers, and the usual names of slots. It
+prints `withheld` in place of any other text, and fails when that text was needed. The lists hold the names of most retail
+boards since 2013. For a board that is not on them, look for the model on its box or its invoice. The job asks for no serial
+number. It reads the details of every PCI bridge, also of one on a card, and prints only their links and slots.
+
+Only this job can ask for these reads. A play that asks for one is refused.
 
 What these jobs leave on a machine is the record of the sign-in. The `iscsi` checks run Ansible on `k8s-main`, which
 keeps temporary files there while a task runs. `vm-no-change` reads the Terraform state and the Proxmox API, and takes

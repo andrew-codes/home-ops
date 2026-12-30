@@ -1,13 +1,8 @@
 {
   "dmidecode -s baseboard-manufacturer": ["ASUSTeK COMPUTER INC."],
   "dmidecode -s baseboard-product-name": ["ROG STRIX B550-E GAMING"],
-  "dmidecode -s baseboard-version": ["Rev X.0x"],
-  "dmidecode -s system-manufacturer": ["ASUS"],
+  "dmidecode -s baseboard-version": ["1.0"],
   "dmidecode -s system-product-name": ["System Product Name"],
-  "dmidecode -s bios-version": ["3404"],
-  "dmidecode -s system-serial-number": ["System Serial Number"],
-  "dmidecode -s baseboard-serial-number": ["200100000000001"],
-  "dmidecode -s chassis-serial-number": ["Default string"],
   "dmidecode -t slot": [
     "# dmidecode 3.4",
     "Getting SMBIOS data from sysfs.",
