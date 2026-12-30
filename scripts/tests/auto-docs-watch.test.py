@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """deployments/production/docs-watch, run over a stand-in Confluence and metrics store served on this computer. The
 stand-in answers in the shapes of the Confluence Cloud REST API's OpenAPI description, keeps viewing settings as
 Confluence applies them, and refuses the lockout Confluence refuses. Every value here is made up.

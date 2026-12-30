@@ -36,6 +36,8 @@ import urllib.request
 
 _DOCS = importlib.util.spec_from_file_location("docs_check", pathlib.Path(__file__).with_name("docs-check.py"))
 docs = importlib.util.module_from_spec(_DOCS)
+# Only the installed hook passes this, and it must check with origin/main's patterns, not the checkout's.
+docs.RULES_FROM_MAIN = "--pre-push" in sys.argv[1:]
 _DOCS.loader.exec_module(docs)
 Unchecked = docs.Unchecked
 

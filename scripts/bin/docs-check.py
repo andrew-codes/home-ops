@@ -47,13 +47,11 @@ def _shared_rules():
     """The patterns, shared with the job that checks every published edit.
 
     The pre-push hook runs this file alone, copied from origin/main, and a hook already installed in a clone copies no
-    other. They are then read from origin/main too, never from the branch being pushed, so that a branch cannot weaken
-    the check of its own push.
+    other. push-check.py then sets RULES_FROM_MAIN, and they are read from origin/main too, never from a file: the
+    temporary copy may sit anywhere, the checkout included, and a branch must not weaken the check of its own push.
     """
-    here = pathlib.Path(__file__).resolve()
-    beside = here.parent.parent.parent / SHARED_RULES
-    if beside.is_file():
-        source = beside.read_text(encoding="utf-8")
+    if not globals().get("RULES_FROM_MAIN"):
+        source = (pathlib.Path(__file__).resolve().parents[2] / SHARED_RULES).read_text(encoding="utf-8")
     else:
         try:
             source = subprocess.run(["git", "--no-replace-objects", "show", f"refs/remotes/origin/main:{SHARED_RULES}"],

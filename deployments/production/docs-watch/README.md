@@ -59,4 +59,4 @@ The volume `docs-watch-state` keeps what passed and the earlier viewing settings
 
 ## Tests
 
-`python3 scripts/tests/docs-watch.test.py` runs the job against a stand-in Confluence and metrics store on this computer.
+`python3 scripts/tests/auto-docs-watch.test.py` runs the job against a stand-in Confluence and metrics store on this computer.

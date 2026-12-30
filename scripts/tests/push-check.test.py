@@ -392,7 +392,12 @@ class Pushes(Repository):
         self.write("notes.md", f"near {STREET}\n")
         self.commit("chore: change the check")
         self.assertEqual(self.install().returncode, 0)
-        self.assert_refused("private word", r"notes\.md:1 ", STREET)
+        # The hook's copy of the check goes where TMPDIR says, and inside the checkout it sits beside the branch's files.
+        (self.clone / "tmp").mkdir()
+        for temporary in (self.folder, self.clone / "tmp"):
+            with self.subTest(temporary=temporary.name):
+                self.env["TMPDIR"] = str(temporary)
+                self.assert_refused("private word", r"notes\.md:1 ", STREET)
 
 
 class BeforePublishing(Repository):
