@@ -2,10 +2,7 @@ import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
 import fs from "node:fs"
 import path from "node:path"
-import {
-  storageControl,
-  storageTarget,
-} from "../../../scripts/storage-control"
+import { storageControl, storageTarget } from "../../../scripts/storage-control"
 import { cleanUp, temporaryDirectory } from "../../test-support/proxmox"
 
 // HOO-1506: "require matching, timed k8s-main storage controls around its own observation before

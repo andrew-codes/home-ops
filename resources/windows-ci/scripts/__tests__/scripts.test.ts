@@ -671,8 +671,7 @@ describe("probe", () => {
           args[args.indexOf("--out") + 1],
           JSON.stringify(mode === "guest" ? { targets: seen } : {}),
         )
-      const status =
-        mode === failing ? failedStatus : mode === "guest" ? 2 : 0
+      const status = mode === failing ? failedStatus : mode === "guest" ? 2 : 0
       return { status, stdout: "{}\n", stderr: "" }
     }) as unknown as typeof spawnSync)
 
@@ -718,7 +717,9 @@ describe("probe", () => {
       expect(options?.env?.PROBE_REQUIRE).toBe("192.168.50.10:22 192.0.2.12:22")
       expect(options?.env?.PROBE_STORAGE).toBe(`${nas}:3260`)
       runs.add(options?.env?.PROBE_RUN)
-      lists.add((args as string[])[(args as string[]).indexOf("--inventory") + 1])
+      lists.add(
+        (args as string[])[(args as string[]).indexOf("--inventory") + 1],
+      )
     }
     // HOO-1506: the storage controls come from k8s-main, tied to this run and to one copy of
     // the list, which no save during the run changes.
