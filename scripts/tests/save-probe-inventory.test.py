@@ -42,6 +42,8 @@ elif words[:3] == ["item", "get", "node"]:
     print(json.dumps({"fields": [{"label": "host", "value": "%s"}]}))
 elif words[:2] == ["item", "get"]:
     print(json.dumps(item))
+elif data:
+    json.dump(dict(json.loads(data), id="one"), open(root + "/item.json", "w"))
 ''' % (sys.executable, NODE_ADDRESS)
 
 

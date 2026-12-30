@@ -1011,12 +1011,9 @@ class Setup:
         return done
 
 
-def router(setup, source):
-    """unifi:ci-apply with this computer's address and firstmate's, once the first is known to be right."""
-    host = setup.vault.get('unifi/ip')
-    fingerprint = setup.vault.get('unifi/tls-fingerprint')
-    if not host or not fingerprint:
-        raise Failed('the vault has no unifi/ip or unifi/tls-fingerprint')
+def macbook_addresses(host, source):
+    """This computer's addresses as the CI network admits them: CI_MACBOOK_IPS, else the one that reaches the
+    router at host. source is firstmate's, which is admitted beside them."""
     given = os.environ.get('CI_MACBOOK_IPS', '')
     if given:
         own = [str(ipaddress.ip_address(part.strip())) for part in given.split(',') if part.strip()]
@@ -1031,6 +1028,16 @@ def router(setup, source):
     macbook = [address for address in own if address != source]
     if not macbook:
         raise Failed('CI_MACBOOK_IPS names no address of this computer, only firstmate\'s')
+    return macbook
+
+
+def router(setup, source):
+    """unifi:ci-apply with this computer's address and firstmate's, once the first is known to be right."""
+    host = setup.vault.get('unifi/ip')
+    fingerprint = setup.vault.get('unifi/tls-fingerprint')
+    if not host or not fingerprint:
+        raise Failed('the vault has no unifi/ip or unifi/tls-fingerprint')
+    macbook = macbook_addresses(host, source)
     both = macbook + [source]
     environment = {**os.environ, 'OP_VAULT': VAULT, 'UNIFI_TLS_FINGERPRINT': fingerprint, 'NX_DAEMON': 'false',
                    'NX_TUI': 'false'}

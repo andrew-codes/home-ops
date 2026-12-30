@@ -441,10 +441,13 @@ through `pve-next`, so it stays there too, as do two steps after it:
 1. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`.
 2. [`set-up-firstmate-keys`](#firstmates-own-keys), so that `windows-ci-firstmate-ssh` holds the VM's key.
    Run it before the first `deploy`: it skips the VM once a clean snapshot exists.
-3. [`save-probe-inventory <targets.json>`](save-probe-inventory) saves the probe's private target list as
-   `windows-ci/probe-inventory`. The script reads the list as the probe does first, and saves nothing the
-   probe would refuse, a list without the SSH target of `k8s-ci` or of the VM's node included. The list is never printed, never an argument and never in the repository. Run it again
-   after a change to the list.
+3. [`build-probe-inventory`](build-probe-inventory) builds the probe's target list and saves it as
+   `windows-ci/probe-inventory`. Run it from a clone of `main`, after step 2, because it reads the router as
+   [`ci:network-isolation`](../../infrastructure/base/arc/isolation-job/README.md) does, and the router's rules admit
+   firstmate only once `set-up-firstmate-keys` has run. It needs `yarn`, and `CI_MACBOOK_IPS` where this computer
+   reaches the router over Tailscale. Run it again after a change to the home network.
+   [What the list holds](../../resources/windows-ci/README.md#the-probes-target-list) says which targets it takes
+   and when it saves nothing.
 
 Then the jobs, in this order, each with
 `scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-new-receipt-path>` and:
