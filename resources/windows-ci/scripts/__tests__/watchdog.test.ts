@@ -202,8 +202,13 @@ const withServer = sshdAvailable ? it : it.skip
 withServer(
   "starts no work and signs in to nothing when the node shows another key",
   () =>
-    withSshServers(async ({ serve }) => {
+    withSshServers(async ({ serve, accountKnownHosts }) => {
       const server = await serve(host.machine, host.address)
+      // The operator's own settings trust the key it shows, so only the saved one can refuse it.
+      fs.writeFileSync(
+        accountKnownHosts,
+        `${host.address} ${server.host.hostKey}\n`,
+      )
       const work = jest.fn()
 
       await expect(
