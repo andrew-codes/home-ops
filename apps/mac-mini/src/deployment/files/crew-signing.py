@@ -75,16 +75,22 @@ def may_reach_crew(condition, base, home, folders):
     return any(folder.startswith(fixed) or fixed.startswith(folder) for folder in folders)
 
 
-def overrides_signing(text, base, home, folders, signer, depth=0):
-    """Whether config text, with the files it includes that a crew checkout could read, leaves a setting of `signer`
-    with another value. A conditional include may not apply, so any other value in one counts."""
+def overrides_signing(text, base, home, folders, signer):
+    """Whether config text read after the signer, with the files it includes, leaves a setting of it with another
+    value in a crew checkout."""
+    effective = dict(signer)
+    return not apply_signing(text, base, home, folders, signer, effective) or effective != signer
+
+
+def apply_signing(text, base, home, folders, signer, effective, depth=0):
+    """Apply config text to `effective`, the signer's settings as they stand, in Git's order. False when the text
+    cannot be judged because Git would refuse it."""
     # From standard input Git follows includes by itself, and fails on a relative one.
     listed = subprocess.run(["git", "config", "--file", "-", "--no-includes", "--null", "--list"], input=text,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
     # Git itself refuses includes deeper than ten.
     if listed.returncode or depth > 10:
-        return True
-    effective = {}
+        return False
     for entry in filter(None, listed.stdout.decode(errors="surrogateescape").split("\0")):
         name, separator, value = entry.partition("\n")
         if value.startswith("~/"):
@@ -93,16 +99,20 @@ def overrides_signing(text, base, home, folders, signer, depth=0):
         if name == "commit.gpgsign":
             # A name without a value, and each of these words, is true to Git.
             effective[name] = "true" if not separator or value.lower() in ("true", "yes", "on", "1") else value
-        elif name in signer:
+        elif name in effective:
             effective[name] = value
         elif include and (include[1] is None or may_reach_crew(include[1], base, home, folders)):
             path = base / value
             if not path.is_file():
                 continue
-            # An included file is judged by itself, so a value another line takes back still counts.
-            if overrides_signing(path.read_bytes(), path.parent, home, folders, signer, depth + 1):
-                return True
-    return any(signer[name] != value for name, value in effective.items())
+            applied = dict(effective)
+            if not apply_signing(path.read_bytes(), path.parent, home, folders, signer, applied, depth + 1):
+                return False
+            if include[1] is not None:
+                # A condition may not hold, so its file can override a setting but never restore one.
+                applied = {name: value for name, value in applied.items() if value != signer[name]}
+            effective.update(applied)
+    return True
 
 
 def install(home, private):

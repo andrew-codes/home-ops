@@ -170,6 +170,21 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
         // Signing settings that already hold.
         () => appendFileSync(local, "[commit]\n\tgpgSign = yes\n"),
         () => appendFileSync(local, "[gpg]\n\tformat = ssh\n"),
+        // Signing settings that an include changes and a later line, or a later include, takes back.
+        () => {
+          writeFileSync(path.join(home, "off"), "[commit]\n\tgpgSign = false\n")
+          appendFileSync(
+            local,
+            "[include]\n\tpath = off\n[commit]\n\tgpgSign = true\n",
+          )
+        },
+        () => {
+          writeFileSync(path.join(home, "ssh"), "[gpg]\n\tformat = ssh\n")
+          appendFileSync(
+            local,
+            "[gpg]\n\tformat = openpgp\n[include]\n\tpath = ssh\n",
+          )
+        },
         // Settings of the other signature format, which the crew signer does not use.
         () => appendFileSync(local, '[gpg "openpgp"]\n\tprogram = gpg2\n'),
         // An include that brings no signing setting, and one with a signer for personal checkouts only.
@@ -211,6 +226,7 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
         path.join(home, "unsigned"),
         "[commit]\n\tgpgSign = false\n",
       )
+      writeFileSync(path.join(home, "signed"), "[commit]\n\tgpgSign = true\n")
       appendFileSync(
         local,
         pick([
@@ -219,6 +235,8 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
           "[COMMIT]\n\tgpgSign = false\n",
           "[include]\n\tpath = unsigned\n",
           "[include]\n\tpath = ~/unsigned\n",
+          // A condition that does not hold takes nothing back.
+          '[commit]\n\tgpgSign = false\n[includeIf "onbranch:other"]\n\tpath = signed\n',
           // Conditions that a checkout inside Infinitary can meet.
           '[includeIf "gitdir:~/personal/"]\n\tpath = unsigned\n',
           '[includeIf "onbranch:main"]\n\tpath = unsigned\n',
