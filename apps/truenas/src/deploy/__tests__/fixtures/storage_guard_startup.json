@@ -3,7 +3,7 @@
     "script": "",
     "id": 1,
     "type": "COMMAND",
-    "command": "/usr/sbin/nft 'table inet storage_guard; delete table inet storage_guard; table inet storage_guard { chain input { type filter hook input priority filter; policy accept; iifname != \"enp3s0f0np0\" iifname != \"lo\" ip daddr 192.168.20.1 counter drop; }; }'",
+    "command": "tables=$(/usr/sbin/nft list tables) || exit 1; if echo \"$tables\" | grep -qx 'table inet storage_guard'; then /usr/sbin/nft list table inet storage_guard | sed -n 2p | grep -qF 'comment \"home-ops storage-guard\"' || exit 1; fi; ip -o addr show dev enp3s0f0np0 to 192.168.20.1/32 | grep -q . || exit 1; /usr/sbin/nft 'table inet storage_guard; delete table inet storage_guard; table inet storage_guard { comment \"home-ops storage-guard\"; chain prerouting { type filter hook prerouting priority raw; policy accept; iifname != \"enp3s0f0np0\" iifname != \"lo\" ip daddr 192.168.20.1 counter drop; }; }'",
     "when": "POSTINIT",
     "enabled": true,
     "timeout": 10,

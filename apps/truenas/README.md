@@ -217,14 +217,14 @@ Not managed here: the API user and key for the driver, the iSCSI service (the po
 
 ## Network exposure
 
-Three tasks narrow who can reach the NAS. Tag: `exposure`.
+Two tasks narrow who can reach the NAS. Tag: `exposure`. The [storage guard](#storage-guard) does the same for the storage address, under its own tag, and runs only when named.
 
 **The `isos` NFS export** ([`tasks/isos-nfs.yml`](src/deploy/tasks/isos-nfs.yml), tag `isos-nfs`). The play limits the `hosts` of the `/mnt/tank/isos` export to the Proxmox host (`pve-next/host` in 1Password, passed as `truenas_isos_nfs_hosts`) and clears `networks`. Proxmox mounts the dataset over SMB (`nas-iso` in [apps/pve](../pve/README.md)), and a read of the NFS clients on the NAS showed no mounter of this export (only `k8s-main`, on other shares), so the restriction locks nobody out. The play fails when the host list is empty, and leaves a missing export alone. Use an address the NAS can resolve; TrueNAS also accepts a hostname.
 
 **iSCSI exposure** ([`tasks/iscsi-exposure.yml`](src/deploy/tasks/iscsi-exposure.yml), tag `iscsi-exposure`). Two changes, which the captain applies with `TRUENAS_ISCSI_EXPOSURE=apply STORAGE_LINKS_CABLED=confirmed OP_VAULT=<vault> yarn nx run truenas:deploy`. That command needs no `TRUENAS_ISCSI_PATH`: the default is `storage`, the path the cluster uses. A normal deploy only prints what differs, because changing a portal or target makes the iSCSI daemon reload and that may drop the live sessions of the cluster.
 
 - Every CSI target (name starting `csi-`) gets `auth_networks` set to the Kubernetes node address(es) of the chosen path (see [Storage network](#storage-network)), so only that source can log in. The play replaces `auth_networks` with exactly the wanted list. On the `mgmt` and `both` paths that list is `truenas_iscsi_allowed_networks`, so every cluster node address must be in it before the `TRUENAS_ISCSI_EXPOSURE=apply` run, or that node can no longer log in and its pods fail to attach. On the `storage` path the targets accept only `truenas_storage_node_address`. It holds one address, so a second node needs a code change first. The play still reads the list there, to refuse while a session comes from an old node address. The driver creates targets without it, so the play also corrects targets the driver creates later; rerun it with the same path after new volumes. The live sessions use the node's storage address, so the storage path is the one to apply.
-- The portal names the NAS address(es) of the chosen path instead of `0.0.0.0`. The play checks that each address belongs to an interface of the NAS first. A portal is an access rule for each disk, not a listen address. The [storage guard](#storage-guard) keeps the storage address to the storage network.
+- The portal names the NAS address(es) of the chosen path instead of `0.0.0.0`. The play checks that each address belongs to an interface of the NAS first. A portal is an access rule for each disk, not a listen address. The [storage guard](#storage-guard) is what drops traffic that arrives for the storage address from another network.
 
 The [storage network](#storage-network) keeps iSCSI traffic between the node and the NAS apart.
 
@@ -232,25 +232,31 @@ The [storage network](#storage-network) keeps iSCSI traffic between the node and
 
 ### Storage guard
 
-[`tasks/storage-guard.yml`](src/deploy/tasks/storage-guard.yml), tag `storage-guard`. Linux accepts packets for any of its addresses on every port. The guard keeps the storage address to the storage port. It is an nftables table of its own, `inet storage_guard`, whose `input` chain drops packets for the storage address on every interface except `truenas_storage_nic` and `lo`. It also covers an IPv6 address of the storage port. A link-local IPv6 address needs no rule, because it answers on its own link only. The guard touches no other table, interface, portal or target.
+[`tasks/storage-guard.yml`](src/deploy/tasks/storage-guard.yml), tag `storage-guard`. Linux accepts packets for any of its addresses on every port. The guard is an nftables table of its own, `inet storage_guard`, marked by the comment `home-ops storage-guard`. Its `prerouting` chain drops packets for the storage address on every interface except `truenas_storage_nic` and `lo`. It drops them before address translation, so a published container port at the storage address is covered too. It also covers an IPv6 address of the storage port. A link-local IPv6 address needs no rule, because it answers on its own link only. The guard touches no other table, interface, portal or target.
 
-TrueNAS keeps no nftables rules across a reboot. The play registers the rules as a `POSTINIT` start-up command (`initshutdownscript.create`), and loads them with that same command, so no reboot is necessary. It reads the loaded table and the start-up command first, and writes only when one differs. It stops and changes nothing when the storage port does not hold the storage address. [`storage-verify`](#storage-network) prints one PASS or FAIL line for the guard.
-
-To run only the guard, as the captain:
+It runs only when the deploy names its tag, so a normal deploy and the `exposure` tag leave it as it is. As the captain:
 
 ```bash
 ANSIBLE_RUN_TAGS=storage-guard OP_VAULT=<vault-name> yarn nx run truenas:deploy --output-style=stream
 ```
 
-- The rules load at `POSTINIT`, late in the boot.
-- The play covers the IPv6 addresses that the port holds when it runs. Run it again after the port gets a new one.
-- Do not rename the storage port while the guard is loaded. The guard then drops the cluster's traffic too. Undo the guard first.
+TrueNAS keeps no nftables rules across a reboot. The play registers the rules as a `POSTINIT` start-up command (`initshutdownscript.create`), and loads them with that same command, so no reboot is necessary. The command loads nothing when the storage port does not hold the storage address, or when another table has the guard's name.
 
-To undo it, run these on the NAS as root. Then revert the change that added the guard, or the next deploy sets it again.
+The play reads the interfaces, the table and the start-up commands before it writes. It stops and changes nothing when it cannot read one of them, when the table or a start-up command with the guard's name is not the guard's, or when the storage port does not hold the storage address. A guard from an earlier run then stays in place. When the rules load but the start-up command cannot be set, the play says so: run it again. [`storage-verify`](#storage-network) prints one PASS or FAIL line with what it read of the table and the start-up command. The line fails until the guard was run.
 
-1. Run `midclt call initshutdownscript.query` and note the `id` of the entry whose comment starts with `storage-guard`.
+What it does not cover:
+
+- After a reboot, the storage address answers on every port until the start-up command has run, late in the boot (`POSTINIT`).
+- An IPv6 address that the port gets after a run of the guard is not covered until the guard runs again.
+
+Do not rename the storage port while the guard is loaded. The guard then drops the cluster's traffic too. Undo the guard first.
+
+To undo it, run these on the NAS as root. Do not run the deploy with the `storage-guard` tag afterwards, or it sets the guard again.
+
+1. Run `midclt call initshutdownscript.query`. Note the `id` of the entry whose comment is `storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)`. If more than one comment starts with `storage-guard`, stop and find out why.
 2. Run `midclt call initshutdownscript.delete <id>`.
-3. Run `nft delete table inet storage_guard`.
+3. Run `nft list table inet storage_guard`. Its second line must be `comment "home-ops storage-guard"`.
+4. Run `nft delete table inet storage_guard`.
 
 ## Storage network
 

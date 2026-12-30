@@ -5,6 +5,7 @@
 // The real playbooks run with the real nft in a container that has no outside
 // network (testing/storage-guard). Only midclt is a stand-in. Needs Docker. The
 // steps build on each other, in order.
+import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
 import path from "node:path"
 
@@ -50,9 +51,14 @@ const writes = (): string[] =>
     .stdout.split("\n")
     .filter(Boolean)
 
-const connect = (from: string, protocol: string, address: string) =>
+const connect = (
+  from: string,
+  protocol: string,
+  address: string,
+  port = 3260,
+) =>
   must(
-    `ip netns exec ${from} python3 -I ${lab}/connect.py ${protocol} ${address}`,
+    `ip netns exec ${from} python3 -I ${lab}/connect.py ${protocol} ${address} ${port}`,
   )
 
 // A main-network device that asks which port holds the storage address, as any
@@ -104,17 +110,36 @@ const guarded = allOpen.map((line) =>
     : line,
 )
 
+// The app container's port 3260, published on every address of the NAS.
+const published = () =>
+  [
+    ["main network", "probe"],
+    ["storage network", "node"],
+  ].flatMap(([sender, namespace]) =>
+    [storage, storage6, main].map(
+      (address) =>
+        `${sender} to ${address}: ${connect(namespace, "tcp", address, 8080)}`,
+    ),
+  )
+
 const linkLocal = () =>
   must(
     "ip -n nas -6 -o addr show dev enp3s0f0np0 scope link | awk '{print $4}' | cut -d/ -f1",
   )
 
 const others = 'iifname != "enp3s0f0np0" iifname != "lo"'
+const tableComment = 'comment "home-ops storage-guard"'
 const entry = {
   type: "COMMAND",
   command:
+    "tables=$(/usr/sbin/nft list tables) || exit 1; " +
+    "if echo \"$tables\" | grep -qx 'table inet storage_guard'; " +
+    "then /usr/sbin/nft list table inet storage_guard | sed -n 2p " +
+    `| grep -qF '${tableComment}' || exit 1; fi; ` +
+    `ip -o addr show dev enp3s0f0np0 to ${storage}/32 | grep -q . || exit 1; ` +
     "/usr/sbin/nft 'table inet storage_guard; delete table inet storage_guard; " +
-    "table inet storage_guard { chain input { type filter hook input priority filter; policy accept; " +
+    `table inet storage_guard { ${tableComment}; ` +
+    "chain prerouting { type filter hook prerouting priority raw; policy accept; " +
     `${others} ip daddr ${storage} counter drop; ${others} ip6 daddr ${storage6} counter drop; }; }'`,
   when: "POSTINIT",
   enabled: true,
@@ -128,9 +153,68 @@ const otherTables = () => must("ip netns exec nas nft -s list table inet other")
 const guardTable = () =>
   run("ip netns exec nas nft -s list table inet storage_guard")
 
-const passLine = `- only enp3s0f0np0 and lo reach ${storage} (storage guard loaded and run at start-up)`
+const verifyLine = (table: string, command: string) =>
+  `- storage guard for ${storage}: table loaded and start-up command configured (read: table ${table}, command ${command})`
+const verify = () => playbook("storage-verify.yml")
 
-describe("storage guard", () => {
+type Entry = Record<string, unknown> & { id: number; comment: string }
+const entries = (): Entry[] =>
+  JSON.parse(must("cat /tmp/startup.json 2>/dev/null || echo '[]'"))
+const midclt = (method: string, ...args: string[]) =>
+  docker(
+    "exec",
+    container,
+    "ip",
+    "netns",
+    "exec",
+    "nas",
+    `${lab}/midclt`,
+    "call",
+    method,
+    ...args,
+  )
+const addEntry = (comment: string) =>
+  midclt(
+    "initshutdownscript.create",
+    JSON.stringify({
+      type: "COMMAND",
+      command: "true",
+      when: "POSTINIT",
+      enabled: true,
+      timeout: 10,
+      comment,
+    }),
+  )
+
+// What TrueNAS does at start-up: run the stored command with `sh -c`.
+const boot = () => {
+  const command = entries().find((e) => e.comment === entry.comment)!.command
+  return docker(
+    "exec",
+    container,
+    "ip",
+    "netns",
+    "exec",
+    "nas",
+    "sh",
+    "-c",
+    command as string,
+  )
+}
+const dropTable = () =>
+  must("ip netns exec nas nft delete table inet storage_guard")
+
+// The steps of "Storage guard" in the README, "To undo it".
+const undo = () => {
+  const found = JSON.parse(midclt("initshutdownscript.query").stdout) as Entry[]
+  const ours = found.filter((e) => e.comment === entry.comment)
+  expect(ours).toHaveLength(1)
+  midclt("initshutdownscript.delete", String(ours[0].id))
+  expect(guardTable().output).toContain(tableComment)
+  dropTable()
+}
+
+needsAnsible(describe, "docker")("storage guard", () => {
   let untouched = ""
 
   beforeAll(() => {
@@ -153,19 +237,26 @@ describe("storage guard", () => {
       "NET_ADMIN",
       "--cap-add",
       "SYS_ADMIN",
+      // The lab turns on forwarding inside its own namespaces.
+      "--security-opt",
+      "systempaths=unconfined",
       "--security-opt",
       "apparmor=unconfined",
       "--volume",
       `${app}:/truenas:ro`,
       image,
       "sleep",
-      "900",
+      "1800",
     )
     if (start.status !== 0) throw new Error(start.output)
     container = start.stdout
     must(`${lab}/lab.sh`)
     must(
       `ip netns exec nas python3 ${lab}/listen.py 3260 445 >/dev/null 2>&1 &`,
+    )
+    must(`ip netns exec app python3 ${lab}/listen.py 3260 >/dev/null 2>&1 &`)
+    must(
+      `until ip netns exec app python3 -I ${lab}/connect.py tcp 198.51.100.2 3260 | grep -qx answer; do :; done`,
     )
     must(
       `until ip netns exec nas python3 -I ${lab}/connect.py tcp ${storage} | grep -qx answer; do :; done`,
@@ -180,6 +271,20 @@ describe("storage guard", () => {
   afterAll(() => {
     if (container) docker("rm", "--force", container)
   })
+
+  // The NAS deploy is held, so no run that did not ask for the guard writes it.
+  it("is left out of a normal deploy and of the exposure tag", () => {
+    const listed = (options: string) =>
+      playbook("index.yml", `--list-tasks ${options}`).output
+
+    expect(listed("")).not.toContain("Register the start-up command")
+    expect(listed("--tags exposure")).not.toContain(
+      "Register the start-up command",
+    )
+    expect(listed("--tags storage-guard")).toContain(
+      "Register the start-up command",
+    )
+  }, 120_000)
 
   it("closes the storage address to all but the storage network and the NAS, in one deploy", () => {
     expect(reach()).toEqual(allOpen)
@@ -214,26 +319,33 @@ describe("storage guard", () => {
     expect(writes()).toEqual([])
   }, 120_000)
 
-  // TrueNAS keeps no nftables rules across a reboot, and runs a start-up
-  // command with `sh -c`.
+  // A port that a container publishes rewrites the destination and forwards the
+  // packet, as Docker does, so it never reaches the NAS's own input.
+  it("keeps a published container port at the storage address to the storage network", () => {
+    expect(published()).toEqual([
+      `main network to ${storage}: no answer`,
+      `main network to ${storage6}: no answer`,
+      `main network to ${main}: answer`,
+      `storage network to ${storage}: answer`,
+      `storage network to ${storage6}: answer`,
+      `storage network to ${main}: answer`,
+    ])
+    dropTable()
+    expect(published()).toEqual(
+      expect.arrayContaining([`main network to ${storage}: answer`]),
+    )
+    expect(published()).toEqual(
+      expect.arrayContaining([`main network to ${storage6}: answer`]),
+    )
+    expect(boot().status).toBe(0)
+  }, 120_000)
+
+  // TrueNAS keeps no nftables rules across a reboot.
   it("is set again by the start-up command after a reboot", () => {
-    must("ip netns exec nas nft delete table inet storage_guard")
+    dropTable()
     expect(reach()).toEqual(allOpen)
 
-    const [{ command }] = JSON.parse(must("cat /tmp/startup.json"))
-    const boot = docker(
-      "exec",
-      container,
-      "ip",
-      "netns",
-      "exec",
-      "nas",
-      "sh",
-      "-c",
-      command,
-    )
-
-    expect(boot.output).toBe("")
+    expect(boot().output).toBe("")
     expect(reach()).toEqual(guarded)
   }, 120_000)
 
@@ -248,37 +360,144 @@ describe("storage guard", () => {
     expect(writes()).toEqual([
       expect.stringMatching(/^initshutdownscript\.update 1 /),
     ])
-    expect(JSON.parse(must("cat /tmp/startup.json"))[0].enabled).toBe(true)
+    expect(entries()[0].enabled).toBe(true)
   }, 120_000)
 
   it("passes storage-verify while the guard holds", () => {
-    const result = playbook("storage-verify.yml")
+    const result = verify()
 
-    expect(result.output).toContain(`PASS ${passLine}`)
+    expect(result.output).toContain(`PASS ${verifyLine("ours", "ours")}`)
     expect(result.output).not.toContain("FAIL - ")
     expect(result.status).toBe(0)
   }, 120_000)
 
-  it("fails storage-verify after the documented undo, which opens the address again", () => {
-    must("ip netns exec nas nft delete table inet storage_guard")
-    must("rm /tmp/startup.json")
+  it("is removed by the documented undo, which leaves every other entry and table", () => {
+    addEntry("someone else's start-up command")
 
-    const result = playbook("storage-verify.yml")
+    undo()
 
-    expect(result.output).toContain(`FAIL ${passLine}`)
-    expect(result.status).not.toBe(0)
+    expect(entries().map((e) => e.comment)).toEqual([
+      "someone else's start-up command",
+    ])
+    expect(otherTables()).toBe(untouched)
     expect(reach()).toEqual(allOpen)
+    const result = verify()
+    expect(result.output).toContain(`FAIL ${verifyLine("absent", "absent")}`)
+    expect(result.status).not.toBe(0)
+    writes()
   }, 120_000)
 
-  it("refuses, and changes nothing, when the storage port does not hold the address", () => {
-    must(`ip -n nas addr del ${storage}/29 dev enp3s0f0np0`)
+  it("says the rules are live only when the start-up command cannot be set, and a second run finishes", () => {
+    must("touch /tmp/refuse-writes")
+
+    const failed = deploy()
+
+    expect(failed.status).not.toBe(0)
+    expect(failed.output).toContain(
+      "rules are loaded, but its start-up command could not be set",
+    )
+    expect(reach()).toEqual(guarded)
+    expect(entries()).toHaveLength(1)
+    expect(verify().output).toContain(`FAIL ${verifyLine("ours", "absent")}`)
+
+    must("rm /tmp/refuse-writes")
+    const retried = deploy()
+
+    expect(retried.output).toContain(
+      "storage guard: rules already loaded, start-up command registered",
+    )
+    expect(entries().map((e) => e.comment)).toContain(entry.comment)
+    writes()
+  }, 180_000)
+
+  it("fails storage-verify when only the table is gone", () => {
+    dropTable()
+
+    const result = verify()
+
+    expect(result.output).toContain(`FAIL ${verifyLine("absent", "ours")}`)
+    expect(result.status).not.toBe(0)
+  }, 120_000)
+
+  it("writes nothing when the start-up commands cannot be read", () => {
+    must("touch /tmp/refuse-reads")
+
+    const result = deploy()
+    const verified = verify()
+    must("rm /tmp/refuse-reads")
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("its state could not be read")
+    expect(writes()).toEqual([])
+    expect(guardTable().status).not.toBe(0)
+    expect(verified.output).toContain(
+      `FAIL ${verifyLine("absent", "unreadable")}`,
+    )
+  }, 120_000)
+
+  // An extra variable outranks the one the play computes, so this is the real
+  // play with a start-up command that fails when it runs.
+  it("never registers a command that did not load", () => {
+    const failing = JSON.stringify({
+      truenas_storage_guard_entry: { ...entry, command: "false" },
+    })
+    const before = entries()
+
+    const result = playbook(
+      "index.yml",
+      `--tags storage-guard -e '${failing.replace(/'/g, `'\\''`)}'`,
+    )
+
+    expect(result.status).not.toBe(0)
+    expect(writes()).toEqual([])
+    expect(entries()).toEqual(before)
+  }, 120_000)
+
+  it("leaves a table of the same name that is not the guard's", () => {
+    must(
+      "ip netns exec nas nft 'add table inet storage_guard; add chain inet storage_guard theirs; add rule inet storage_guard theirs tcp dport 9 drop'",
+    )
+    const theirs = guardTable().stdout
+
+    const result = deploy()
+    const booted = boot()
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("uses its name")
+    expect(writes()).toEqual([])
+    expect(booted.status).not.toBe(0)
+    expect(guardTable().stdout).toBe(theirs)
+    expect(verify().output).toContain(`FAIL ${verifyLine("not ours", "ours")}`)
+    dropTable()
+  }, 120_000)
+
+  it("writes nothing when a second start-up command uses the guard's name", () => {
+    addEntry("storage-guard: an older one")
+    writes()
 
     const result = deploy()
 
     expect(result.status).not.toBe(0)
+    expect(result.output).toContain("uses its name")
+    expect(writes()).toEqual([])
+    expect(guardTable().status).not.toBe(0)
+    expect(entries()).toHaveLength(3)
+    midclt("initshutdownscript.delete", String(entries()[2].id))
+    writes()
+  }, 120_000)
+
+  it("loads nothing, at start-up or by deploy, when the storage port does not hold the address", () => {
+    must(`ip -n nas addr del ${storage}/29 dev enp3s0f0np0`)
+
+    const booted = boot()
+    const result = deploy()
+
+    expect(booted.status).not.toBe(0)
+    expect(result.status).not.toBe(0)
     expect(result.output).toContain(
       `'enp3s0f0np0' does not hold ${storage}, so the storage guard was not set`,
     )
+    expect(result.output).toContain("An earlier guard is left in place")
     expect(writes()).toEqual([])
     expect(guardTable().status).not.toBe(0)
   }, 120_000)

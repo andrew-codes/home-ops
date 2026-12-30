@@ -1,6 +1,6 @@
 #!/bin/sh
 # Namespaces: probe - main bridge - nas - storage cable - node, and app, a
-# container on the NAS with a port of its own. The NAS ports carry the names they
+# container on the NAS with a port of its own, which the NAS publishes. The NAS ports carry the names they
 # have on the NAS. 192.0.2.0/24 stands for the main network.
 set -e
 for n in sw probe nas node app; do ip netns add $n; ip -n $n link set lo up; done
@@ -15,6 +15,9 @@ main() {
 main probe eth0 192.0.2.5/24
 main nas enp3s0f1np1 192.0.2.1/24
 main node eth0 192.0.2.2/24
+# A forwarded IPv6 packet needs a source that is more than link-local.
+ip -n probe addr add 2001:db8:40::5/64 dev eth0 nodad
+ip -n nas addr add 2001:db8:40::1/64 dev enp3s0f1np1 nodad
 ip link add enp3s0f0np0 netns nas type veth peer name st0 netns node
 ip -n nas link set enp3s0f0np0 up
 ip -n node link set st0 up
@@ -43,6 +46,20 @@ by_hand() {
 by_hand probe eth0 enp3s0f1np1
 by_hand node st0 enp3s0f0np0
 by_hand app eth0 veth-app
+
+# Port 8080 of the NAS is published to the app container's port 3260, by
+# translating the destination in prerouting, as Docker publishes a port.
+ip -n app route add default via 198.51.100.1
+ip -n app -6 route add default via 2001:db8:30::1
+ip netns exec nas sh -c 'echo 1 >/proc/sys/net/ipv4/ip_forward; echo 1 >/proc/sys/net/ipv6/conf/all/forwarding'
+ip netns exec nas nft '
+table inet publish {
+  chain prerouting {
+    type nat hook prerouting priority dstnat;
+    tcp dport 8080 dnat ip to 198.51.100.2:3260
+    tcp dport 8080 dnat ip6 to [2001:db8:30::2]:3260
+  }
+}'
 
 # A new IPv6 address cannot be used until the kernel has seen that no other port
 # holds it. A probe sent before that goes unanswered whatever the guard does.

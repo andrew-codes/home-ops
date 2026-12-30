@@ -3,7 +3,8 @@
 
 interface.query reports what the ports of this network namespace really hold, in
 the middleware's shape. The start-up commands are kept in a file, and every
-change to them is logged.
+change to them is logged. A file /tmp/refuse-writes or /tmp/refuse-reads makes
+the start-up command calls of that kind fail, as a middleware that refuses does.
 """
 
 import json
@@ -39,6 +40,10 @@ method, args = sys.argv[2], sys.argv[3:]
 entries = json.loads(STATE.read_text()) if STATE.exists() else []
 storage = {"ip": "192.168.20.1", "port": 3260}
 
+kind = "reads" if method.endswith(".query") else "writes"
+if method.startswith("initshutdownscript.") and pathlib.Path(f"/tmp/refuse-{kind}").exists():
+    sys.exit(f"[EFAULT] {method} refused")
+
 if method == "system.version":
     print("TrueNAS-27.0.0")
     sys.exit()
@@ -57,12 +62,17 @@ elif method in ("initshutdownscript.create", "initshutdownscript.update"):
         log.write(" ".join([method, *args]) + "\n")
     data = json.loads(args[-1])
     if method.endswith("create"):
-        answer = {"script": "", "id": len(entries) + 1, **data}
+        answer = {"script": "", "id": max([e["id"] for e in entries], default=0) + 1, **data}
         entries.append(answer)
     else:
         answer = next(e for e in entries if e["id"] == int(args[0]))
         answer.update(data)
     STATE.write_text(json.dumps(entries))
+elif method == "initshutdownscript.delete":
+    with WRITES.open("a") as log:
+        log.write(" ".join([method, *args]) + "\n")
+    STATE.write_text(json.dumps([e for e in entries if e["id"] != int(args[0])]))
+    answer = None
 else:
     sys.exit(f"unexpected midclt call: {method}")
 print(json.dumps(answer))

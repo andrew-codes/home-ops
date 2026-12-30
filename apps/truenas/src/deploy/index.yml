@@ -101,8 +101,7 @@
       ansible.builtin.import_tasks: tasks/replication.yml
       tags: [replication, k8s-volumes]
 
-    # After everything else: it refuses, and so fails the play, on a NAS whose
-    # storage NIC has no address yet.
+    # Runs only when named (`never`), so no other deploy of the NAS writes it.
     - name: Storage guard (only the storage port reaches the storage address)
       ansible.builtin.import_tasks: tasks/storage-guard.yml
-      tags: [storage-guard, exposure]
+      tags: [storage-guard, never]

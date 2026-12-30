@@ -6,6 +6,10 @@
 # touches no other table, interface, portal or target. TrueNAS keeps no
 # firewall rules of its own across a reboot, hence the start-up command.
 #
+# Order: nothing is written until the interface, the table and the start-up
+# commands are all read, and a start-up command is set only once the live table
+# lists exactly the rules it loads.
+#
 # To undo it: see "Storage guard" in the README.
 - name: Read the interfaces
   ansible.builtin.command: midclt call interface.query
@@ -20,6 +24,26 @@
 - name: Build the rules
   ansible.builtin.import_tasks: storage-guard-desired.yml
 
+- name: Read the storage guard that is there
+  ansible.builtin.import_tasks: storage-guard-state.yml
+
+- name: Refuse when the storage guard's state cannot be read
+  ansible.builtin.assert:
+    that: "'unreadable' not in [truenas_storage_guard_table_state, truenas_storage_guard_entry_state]"
+    fail_msg: >-
+      The storage guard was not set, and nothing changed: its state could not be read
+      (table {{ truenas_storage_guard_table_state }}, start-up command {{ truenas_storage_guard_entry_state }}).
+    quiet: true
+
+- name: Refuse when the table or a start-up command is not ours
+  ansible.builtin.assert:
+    that: "'not ours' not in [truenas_storage_guard_table_state, truenas_storage_guard_entry_state]"
+    fail_msg: >-
+      The storage guard was not set, and nothing changed: something that is not the guard's uses its name
+      (table {{ truenas_storage_guard_table_state }}, start-up command {{ truenas_storage_guard_entry_state }}).
+      Read `nft list table inet storage_guard` and `midclt call initshutdownscript.query` on the NAS.
+    quiet: true
+
 # The rule lets the storage address in on this NIC only, so on a NIC that does
 # not hold it the rule would cut the cluster off from its disks.
 - name: Refuse when the storage NIC does not hold the storage address
@@ -27,61 +51,59 @@
     that: truenas_storage_guard_holds_address | bool
     fail_msg: >-
       '{{ truenas_storage_nic }}' does not hold {{ truenas_storage_address }}, so the storage guard was not
-      set. Nothing changed. Set the address first (TRUENAS_STORAGE_NETWORK=apply) or correct
-      vars/storage-network.yml.
+      set. Nothing changed.{% if 'ours' in [truenas_storage_guard_table_state, truenas_storage_guard_entry_state] %}
+      An earlier guard is left in place (table {{ truenas_storage_guard_table_state }}, start-up command
+      {{ truenas_storage_guard_entry_state }}); if the storage port was renamed, undo it (README).{% endif %}
+      Set the address first (TRUENAS_STORAGE_NETWORK=apply) or correct vars/storage-network.yml.
     quiet: true
 
-- name: Read the loaded table
-  ansible.builtin.command: nft -s list table inet storage_guard
-  register: truenas_storage_guard_table
-  become: true
-  changed_when: false
-  failed_when: false
-  check_mode: false
-
-# Loaded before it is registered, and by the command TrueNAS will run at boot,
-# so a command that does not work never becomes the start-up command.
+# Loaded by the command TrueNAS will run at boot, so rules that do not load
+# never become the start-up command.
 - name: Load the rules
   ansible.builtin.command:
     argv: [sh, -c, "{{ truenas_storage_guard_entry.command }}"]
   register: truenas_storage_guard_load
   become: true
-  when: truenas_storage_guard_table.stdout_lines | map('trim') | list != truenas_storage_guard_listing
+  when: truenas_storage_guard_table_lines != truenas_storage_guard_listing
 
-- name: List the start-up commands
-  ansible.builtin.command: midclt call initshutdownscript.query
-  register: truenas_storage_guard_scripts
+- name: Read back the loaded rules
+  ansible.builtin.command: nft -s list table inet storage_guard
+  register: truenas_storage_guard_loaded
+  become: true
   changed_when: false
-  check_mode: false
+  failed_when: truenas_storage_guard_loaded.stdout_lines | map('trim') | list != truenas_storage_guard_listing
+  when: truenas_storage_guard_load is changed
 
-- name: Find the storage guard start-up command
-  ansible.builtin.set_fact:
-    truenas_storage_guard_current: >-
-      {{ truenas_storage_guard_scripts.stdout | from_json
-         | selectattr('comment', 'equalto', truenas_storage_guard_entry.comment) | list | first | default({}) }}
+- name: Set the start-up command
+  block:
+    - name: Register the start-up command
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - initshutdownscript.create
+          - "{{ truenas_storage_guard_entry | to_json }}"
+      register: truenas_storage_guard_create
+      when: truenas_storage_guard_entry_state == 'absent'
 
-- name: Register the start-up command
-  ansible.builtin.command:
-    argv:
-      - midclt
-      - call
-      - initshutdownscript.create
-      - "{{ truenas_storage_guard_entry | to_json }}"
-  register: truenas_storage_guard_create
-  when: truenas_storage_guard_current | length == 0
-
-- name: Correct the start-up command when it differs
-  ansible.builtin.command:
-    argv:
-      - midclt
-      - call
-      - initshutdownscript.update
-      - "{{ truenas_storage_guard_current.id }}"
-      - "{{ truenas_storage_guard_entry | to_json }}"
-  register: truenas_storage_guard_update
-  when:
-    - truenas_storage_guard_current | length > 0
-    - truenas_storage_guard_current | combine(truenas_storage_guard_entry) != truenas_storage_guard_current
+    - name: Correct the start-up command when it differs
+      ansible.builtin.command:
+        argv:
+          - midclt
+          - call
+          - initshutdownscript.update
+          - "{{ truenas_storage_guard_current.id }}"
+          - "{{ truenas_storage_guard_entry | to_json }}"
+      register: truenas_storage_guard_update
+      when:
+        - truenas_storage_guard_entry_state == 'ours'
+        - truenas_storage_guard_current | combine(truenas_storage_guard_entry) != truenas_storage_guard_current
+  rescue:
+    - name: Say what a failed registration leaves
+      ansible.builtin.fail:
+        msg: >-
+          The storage guard's rules are loaded, but its start-up command could not be set, so a reboot can
+          drop the guard. Run the deploy again. {{ ansible_failed_result.stderr | default('') }}
 
 - name: Report the storage guard
   ansible.builtin.debug:

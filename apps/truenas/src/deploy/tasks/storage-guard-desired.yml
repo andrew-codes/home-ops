@@ -2,6 +2,12 @@
 # What the storage guard should be, shared by the task that sets it and by
 # storage-verify. Needs truenas_storage_guard_interfaces, the output of
 # interface.query as a list.
+- name: Name what marks the storage guard as ours
+  ansible.builtin.set_fact:
+    # The table comment tells the guard's table from another table of the same name.
+    truenas_storage_guard_table_comment: 'comment "home-ops storage-guard"'
+    truenas_storage_guard_entry_comment: "storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)"
+
 - name: Find the addresses of the storage side
   ansible.builtin.set_fact:
     # What the NIC holds now, not only what is configured for it.
@@ -28,22 +34,36 @@
                'iifname != "' ~ truenas_storage_nic ~ '" iifname != "lo" \1 counter drop')
          | list }}
 
+# The chain hooks prerouting ahead of address translation: a published container
+# port rewrites the destination there, and such traffic never reaches `input`.
+#
 # The listing is what `nft -s list table inet storage_guard` prints, line by
-# line, so it is compared with the live table as it is. The command declares the
-# table before it deletes it, so it runs whether or not the table is there, and
-# nft applies the whole of it at once.
+# line, so it is compared with the live table as it is.
+#
+# The command is what TrueNAS runs at start-up, and it checks for itself what the
+# deploy checks, because the NAS may have changed since: it loads nothing over a
+# table that is not ours, or when the storage NIC does not hold the address. It
+# declares the table before it deletes it, so it runs whether or not the table is
+# there, and nft applies the whole of it at once.
 - name: Write the start-up command and the listing it should give
   ansible.builtin.set_fact:
     truenas_storage_guard_listing: >-
-      {{ ['table inet storage_guard {', 'chain input {', 'type filter hook input priority filter; policy accept;']
+      {{ ['table inet storage_guard {', truenas_storage_guard_table_comment, 'chain prerouting {',
+          'type filter hook prerouting priority raw; policy accept;']
          + truenas_storage_guard_rules + ['}', '}'] }}
     truenas_storage_guard_entry:
       type: COMMAND
       command: >-
+        tables=$(/usr/sbin/nft list tables) || exit 1;
+        if echo "$tables" | grep -qx 'table inet storage_guard';
+        then /usr/sbin/nft list table inet storage_guard | sed -n 2p
+        | grep -qF '{{ truenas_storage_guard_table_comment }}' || exit 1; fi;
+        ip -o addr show dev {{ truenas_storage_nic }} to {{ truenas_storage_address }}/32 | grep -q . || exit 1;
         /usr/sbin/nft 'table inet storage_guard; delete table inet storage_guard;
-        table inet storage_guard { chain input { type filter hook input priority filter; policy accept;
+        table inet storage_guard { {{ truenas_storage_guard_table_comment }};
+        chain prerouting { type filter hook prerouting priority raw; policy accept;
         {{ truenas_storage_guard_rules | join('; ') }}; }; }'
       when: POSTINIT
       enabled: true
       timeout: 10
-      comment: "storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)"
+      comment: "{{ truenas_storage_guard_entry_comment }}"

@@ -104,9 +104,16 @@ esac
 `,
     { mode: 0o755 },
   )
-  fs.writeFileSync(path.join(bin, "nft"), `#!/bin/sh\ncat '${guardTable}'\n`, {
-    mode: 0o755,
-  })
+  fs.writeFileSync(
+    path.join(bin, "nft"),
+    `#!/bin/sh
+case "$*" in
+  "list tables") echo 'table inet storage_guard' ;;
+  *) cat '${guardTable}' ;;
+esac
+`,
+    { mode: 0o755 },
+  )
   const playbook = path.join(dir, "play.yml")
   fs.writeFileSync(
     playbook,
