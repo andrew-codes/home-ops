@@ -1068,7 +1068,8 @@ the moment the deploy finishes:
 
 - **Auto sign-in additionally clears `DevicePasswordLessBuildVersion`.** Windows
   11 ships with passwordless sign-in for Microsoft accounts on, and while it is
-  on, Winlogon ignores `DefaultPassword` and stops at the sign-in screen anyway.
+  on, Winlogon ignores the automatic sign-in password and stops at the sign-in
+  screen anyway.
   Auto-login does not work without this.
 - **Disabling hibernation is what makes Wake-on-LAN work from a full
   shutdown.** Fast Startup is built on hibernation, and it leaves the NIC in a
@@ -1143,10 +1144,11 @@ It comes from 1Password (`gaming-pc/password`), reaches the playbook as the
 `windows_password` play variable, and the task that writes it sets `no_log` so
 it stays out of Ansible's output. It is never committed.
 
-Windows stores it in the registry in plaintext regardless - that is what
-`AutoAdminLogon` is, not a shortcut taken here. Anyone with administrative
-access to the machine can read it back. The account is a local gaming account on
-a machine behind Tailscale, which is the trade the ticket accepts.
+The deploy stores it on the machine as the LSA secret `DefaultPassword`
+([`ansible.windows.win_auto_logon`](https://docs.ansible.com/ansible/latest/collections/ansible/windows/win_auto_logon_module.html)),
+not as a registry value, and removes the `DefaultPassword` registry value that
+earlier deploys wrote. Anyone with administrative access to the machine can still
+read the secret back.
 
 ## Targets
 
