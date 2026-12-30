@@ -109,8 +109,10 @@ if name == "pvesh":
         effect("ssh to " + other)
     if "/storage/" in args[1] and args[1].startswith("/nodes/"):
         effect("activates storages")
+if name == "pvesm" and args[0] == "import":
+    effect("changes: pvesm import")
 # Proxmox activates a storage as the type it is configured with, whatever its name.
-storage = args[1].split(":")[0] if name == "pvesm" else None
+storage = args[1].split(":")[0] if name == "pvesm" and args[0] != "import" else None
 if storage and [one["type"] for one in state["storages"] if one["storage"] == storage] != ["pbs"]:
     effect("activates " + storage)
 # Debian's lvs and pvs create files under /run/lvm and /run/lock/lvm without the first two, and rewrite a devices
@@ -127,15 +129,23 @@ def out(value):
     sys.exit(0)
 
 # A move all the way, with the connections of `qm migrate` (PVE/AbstractMigrate.pm). With a migration network it asks the
-# other node for its address there. At the address it then has, it first runs /bin/true.
+# other node for its address there. At the address it then has, it first runs /bin/true. The disk of a stopped VM then goes
+# through a connection of its own to `pvesm import` (PVE/Storage.pm), and a running VM's disk does not.
 if state["changes_work"] and name == "qm" and args[0] == "migrate":
     with open("/fixture/proxmox-ssh.log", "a") as log:
-        done = subprocess.run(["/usr/bin/perl", "-MPVE::Cluster", "-MPVE::SSHInfo", "-e", "PVE::Cluster::cfs_update();"
-                               "exec(@{PVE::SSHInfo::ssh_info_to_command(PVE::SSHInfo::get_ssh_info(@ARGV))}, '/bin/true')",
-                               args[2], *filter(None, [os.environ["STAND_IN_NETWORK"]])], stdin=subprocess.DEVNULL, stderr=log)
+        done = subprocess.run(["/usr/bin/perl", "-MPVE::Cluster", "-MPVE::SSHInfo", "-e", r"""PVE::Cluster::cfs_update();
+my $running = shift;
+my $ssh = PVE::SSHInfo::ssh_info_to_command(PVE::SSHInfo::get_ssh_info(@ARGV));
+system(@$ssh, '/bin/true') == 0 or die "Can't connect to destination address using public key authentication\n";
+exit(0) if $running;
+exec(@$ssh, '--', qw(pvesm import -with-snapshots 0 -allow-rename 0 -- local-lvm:vm-120144-disk-0 raw+size -));""",
+                               str(int("--online" in args)), args[2], *filter(None, [os.environ["STAND_IN_NETWORK"]])],
+                              stdin=subprocess.DEVNULL, stderr=log)
     if done.returncode:
-        fail("Can't connect to destination address using public key authentication")
+        fail("migration aborted")
     out("")
+if name == "pvesm" and args[0] == "import":
+    out("successfully imported 'local-lvm:vm-120144-disk-0'")
 if name == "pvecm" and args[0] == "mtunnel":
     out("ip: '%s'" % state["migration_address"] if state["migration_address"] else "no ip")
 if state["changes_work"] and name == "qm" and args[0] in ("shutdown", "status"):
@@ -962,7 +972,7 @@ class MoveHop(OnNodes):
     # none comes after it.
     FIRST_CHANGE = {"plan": [], "backup": ["vzdump 120144"], "restart": ["qm shutdown"], "move": ["qm migrate"],
                     "offline": ["qm shutdown"]}
-    ALL_THE_WAY = {"move": ["qm migrate"], "offline": ["qm shutdown", "qm migrate", "pvesh create"]}
+    ALL_THE_WAY = {"move": ["qm migrate"], "offline": ["qm shutdown", "qm migrate", "pvesm import", "pvesh create"]}
     # Each of these alone lets ssh reach a machine with another key, or keep one for later. The last one does once the
     # connection is open.
     WEAK = ["StrictHostKeyChecking no", "KnownHostsCommand /bin/echo %H %t %K", "VerifyHostKeyDNS yes", "UpdateHostKeys yes",
@@ -970,6 +980,8 @@ class MoveHop(OnNodes):
     # Leads only the migration's question for the address to another machine, by the words of that call. OpenSSH 10 has
     # `Match command` for it, which this image's ssh does not know.
     LOOKUP = 'Match exec "grep -qa -e -migration_network /proc/$PPID/cmdline"'
+    # The same for the connection that carries the disk of a stopped VM.
+    IMPORT = 'Match exec "grep -qa pvesm /proc/$PPID/cmdline"'
     LOGIN = Path("/root/.ssh/id_ed25519")
     # Where Proxmox keeps the second node's host key, always the RSA one (PVE/Cluster/Setup.pm), and where ssh looks when
     # there is no such file.
@@ -1061,7 +1073,8 @@ class MoveHop(OnNodes):
                     # The offline mode makes the migration's sign-ins once itself, before the VM stops.
                     self.assertEqual(self.programs().count("/bin/true"), 2 if mode == "offline" else 1)
                     said = (FIXTURE / "proxmox-ssh.log").read_text()
-                    self.assertEqual(re.findall(r"Server host key: (\S+ \S+)", said), ["ssh-ed25519 " + saved] * shown)
+                    self.assertEqual(re.findall(r"Server host key: (\S+ \S+)", said),
+                                     ["ssh-ed25519 " + saved] * (shown + (mode == "offline")))
 
     def test_the_migration_signs_in_to_no_machine_with_another_key(self):
         other = HOSTS["pve-next"]
@@ -1085,6 +1098,18 @@ class MoveHop(OnNodes):
                     self.assertNotEqual(status, 0, output)
                     self.assertEqual(changes, changed, output)
                     self.assertIn("Host key verification failed", output + (FIXTURE / "proxmox-ssh.log").read_text())
+
+    def test_another_machine_for_the_disk_alone_gets_nothing_with_the_vm_already_stopped(self):
+        # The offline mode cannot try this connection without copying, so ssh settings that lead only this one elsewhere
+        # are found out after the VM stops. The saved key still refuses the other machine, whose key the cluster keeps.
+        for address in (None, MIGRATION_ADDRESS):
+            with self.subTest(migration_address=address):
+                self.settings(self.IMPORT, "HostName " + HOSTS["pve-next"], *self.WEAK)
+                status, output, changes = self.play("offline", changes_work=True, migration_address=address, key="host-pve-next")
+                self.assertNotEqual(status, 0, output)
+                self.assertEqual(changes, ["qm shutdown", "qm migrate"], output)
+                self.assertEqual((self.programs().count("/bin/true"), self.programs().count("pvesm")), (2, 0))
+                self.assertIn("Host key verification failed", (FIXTURE / "proxmox-ssh.log").read_text())
 
     def test_a_machine_that_says_nothing_leaves_the_vm_running(self):
         silent = "127.0.0.5"
