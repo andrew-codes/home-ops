@@ -279,7 +279,8 @@ B2_READ = r'''import os, shutil, subprocess
 exec(open("/fixture/bin/record.py").read())
 record(op_reads=[subprocess.run(["op", "read", "--no-newline", name], capture_output=True, text=True).stdout
                  for name in ("HOME_OPS_KEPT_B2_KEY_ID", "HOME_OPS_KEPT_B2_KEY")],
-       found={name: shutil.which(name) for name in ("go", "kubectl", "terraform", "rclone")})
+       found={name: shutil.which(name) for name in ("go", "kubectl", "terraform", "rclone")},
+       rclone=shutil.which("rclone") and subprocess.run(["rclone"], capture_output=True, text=True).stdout)
 print(*(value for name, value in os.environ.items() if name.startswith("HOME_OPS_KEPT_")))
 '''
 
@@ -394,7 +395,7 @@ class Harness(unittest.TestCase):
         unused = "#!/bin/sh\nexit 1\n"
         for path, text in ((STORE / "op", OP), (Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused), (STORE / "go", unused),
-                           (STORE / "terraform", unused), (RCLONE, unused),
+                           (STORE / "terraform", unused), (RCLONE, "#!/bin/sh\necho \"$0\"\n"),
                            (SSHPASS, unused), (Path("/usr/bin/ssh"), SSH), (BIN / "record.py", RECORD),
                            (BIN / "observe.sh", OBSERVE)):
             path.write_text(text)
@@ -1061,6 +1062,36 @@ class Jobs(WindowsCiJobs, Harness):
                 self.assertEqual({name for name, path in found.items() if path}, named)
                 for name in named:
                     self.assertRegex(found[name], r"^/tmp/hop-\w+/job-\w+/bin/%s$" % name)
+
+    # The ask: "rclone at one pinned version", and a job that "restores one small older version". Another rclone is in
+    # each place the launcher takes a program from.
+    def test_requested_the_restore_job_restores_with_the_pinned_rclone_or_stops(self):
+        other = STORE / "rclone"
+        links = [folder / "rclone" for folder in (PROFILE, MAC_PROFILE, SSHPASS.parent, Path("/usr/bin"))]
+        away = RCLONE.with_name("rclone.away")
+        try:
+            shutil.copy(RCLONE, other)
+            for link in links:
+                link.symlink_to(other)
+            code, receipt = self.run_job("truenas:b2-restore", *self.inputs("truenas:b2-restore"))
+            self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+            [child] = self.seen()
+            self.assertEqual(child["env"]["HOME_OPS_B2_REQUEST"], "restore")
+            self.assertEqual(child["rclone"], "%s\n" % RCLONE)
+            RCLONE.rename(away)
+            for case in ("missing", "a link to another rclone in the Nix store"):
+                with self.subTest(case):
+                    self.reset()
+                    if case != "missing":
+                        RCLONE.symlink_to(other)
+                    code, receipt = self.run_job("truenas:b2-restore", *self.inputs("truenas:b2-restore"))
+                    self.assertEqual((code, receipt["STAGE"], receipt.get("TOOL")), (1, "TOOL", "rclone"), receipt)
+                    self.assertEqual((self.calls(), self.seen()), ([], []))
+        finally:
+            for link in (*links, other):
+                link.unlink(missing_ok=True)
+            if away.exists():
+                away.replace(RCLONE)
 
     def test_requested_a_missing_or_loosely_held_tool_stops_before_any_vault_request(self):
         # Only the Mac runs the deploy, so firstmate's tool checks are those of the read that names a tool.

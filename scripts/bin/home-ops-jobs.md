@@ -313,7 +313,7 @@ as the system records it, not `HOME`.
 
 `rclone` is in no profile: its version is pinned by its store path, `STORE_TOOLS` in the launcher, and firstmate's
 `deploy` keeps that path ([rclone](../../resources/firstmate-vm/README.md#rclone)). When a run stops with `TOOL=rclone`,
-`nix-store --realise <path>` as the admin user fetches the same signed build again.
+the next `deploy` puts the same signed build back.
 
 | Job                                          | Changes anything | On firstmate | `--input`                                                                             | `--output` |
 | -------------------------------------------- | ---------------- | ------------ | ------------------------------------------------------------------------------------- | ---------- |
@@ -343,9 +343,10 @@ as the system records it, not `HOME`.
 
 `truenas:b2-restore` shows that an older version in the TrueNAS bucket can be restored with rclone as of a point in time.
 It takes the two kept values of `truenas:b2-read` and refuses the same keys, so it runs only with a key that can read this
-bucket and nothing else. It picks a file of at most 1 MB in a Mac's Time Machine folder that was replaced in the last 3
-days, restores the version from before, compares its SHA-1 with the listed one and keeps nothing. Without `match: yes`
-the job fails.
+bucket and nothing else. It picks a file of at most 1 MB in a Mac's Time Machine folder that a newer upload replaced in
+the last 3 days, restores the version from before, compares its SHA-1 with the listed one and keeps nothing. The output
+also shows the exact time of that upload and the SHA-1 of the current version, which differs. rclone gets one attempt and
+may download no more than that version's size. Without `match: yes` the job fails.
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
 setting shorter than four characters (an address, host name or user name) is replaced only where it

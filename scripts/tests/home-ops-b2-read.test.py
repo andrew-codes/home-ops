@@ -83,8 +83,8 @@ LICENSE = version('license-db/dump.sql', 'rows', NIGHT)
 INFO = 'tm-mba-13/mba-13.sparsebundle/Info.plist'
 TONIGHT, LAST_NIGHT = NIGHT - DAY + 14_250, NIGHT - 2 * DAY + 14_250
 REPLACED = [version(INFO, 'tonight', TONIGHT), version(INFO, 'last night', LAST_NIGHT)]
-# rclone, as far as the job uses it: copies the version that was the newest at the time it is given, and records how
-# it was called.
+# rclone 1.76.0, as far as the job uses it: copies the newest upload at the time it is given, nothing when an
+# unfinished one is newer then, and records how it was called.
 RCLONE = """#!%s -I
 import datetime, json, os, pathlib, sys
 here = pathlib.Path(__file__).parent
@@ -92,8 +92,9 @@ bucket = json.loads((here / 'bucket.json').read_text())
 (here / 'called.json').write_text(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}))
 if bucket['exit'] is not None:
     sys.exit(bucket['exit'])
-option, moment, copy, source, folder = sys.argv[1:]
-assert (option, copy) == ('--b2-version-at', 'copy')
+*options, copy, source, folder = sys.argv[1:]
+assert copy == 'copy'
+moment = dict(zip(options[::2], options[1::2]))['--b2-version-at']
 moment = datetime.datetime.strptime(moment + '+0000', '%%Y-%%m-%%dT%%H:%%M:%%SZ%%z').timestamp() * 1000
 name = source.removeprefix('b2:' + bucket['name'] + '/')
 then = [one for one in bucket['versions'] if one['fileName'] == name and one['uploadTimestamp'] <= moment]
@@ -347,10 +348,17 @@ class ReadTest(unittest.TestCase):
     def test_restores_a_replaced_version_as_of_the_last_second_it_was_the_current_one(self):
         output, failure, called = self.restore(World(REPLACED))
         self.assertIsNone(failure)
-        self.assertIn('restored as of: 2026-11-30T09:00:14Z\n', output)
-        self.assertIn('restored SHA-1: %s\nmatch: yes\n' % sha1('last night'), output)
-        self.assertEqual(called['argv'][:4],
-                         ['--b2-version-at', '2026-11-30T09:00:14Z', 'copy', 'b2:%s/%s' % (BUCKET, INFO)])
+        # The plan's adverse case: the replacing upload, by its exact time and its different content, and the time asked.
+        self.assertIn('replaced: 2026-11-30T09:00:14.250Z\nrestored as of: 2026-11-30T09:00:14Z\n', output)
+        self.assertIn('  2026-11-30T09:00:14.250Z upload %s\n  2026-11-29T09:00:14.250Z upload %s\n'
+                      % (sha1('tonight'), sha1('last night')), output)
+        self.assertIn('current SHA-1:  %s (differs)\nrestored SHA-1: %s\nmatch: yes\n'
+                      % (sha1('tonight'), sha1('last night')), output)
+        # "one small older version": rclone gets one attempt at one file and may transfer that file's size in all.
+        self.assertEqual(called['argv'][:-1],
+                         ['--b2-version-at', '2026-11-30T09:00:14Z', '--max-transfer', '10B', '--cutoff-mode', 'hard',
+                          '--transfers', '1', '--retries', '1', '--low-level-retries', '1',
+                          'copy', 'b2:%s/%s' % (BUCKET, INFO)])
         # The remote gets the kept key without a command line or a settings file that holds it.
         self.assertNotIn(SECRET, ' '.join(called['argv']))
         self.assertEqual({name: value for name, value in called['env'].items() if name.startswith('RCLONE_')},
@@ -361,6 +369,17 @@ class ReadTest(unittest.TestCase):
         unchanged = [version('tm-mbp-14/a/%04x' % i, 'band %d' % i, NIGHT) for i in range(module.PAGE)]
         later = [version('tm-mbp-14/b', 'tonight', TONIGHT), version('tm-mbp-14/b', 'last night', LAST_NIGHT)]
         output, failure, _ = self.restore(World([version(INFO, 'tonight', TONIGHT), *unchanged, *later]))
+        self.assertIsNone(failure)
+        self.assertIn('file: tm-mbp-14/b\n', output)
+
+    def test_restores_no_file_that_has_others_under_its_name(self):
+        # rclone copies those when it does not find the file.
+        under = [version(INFO + '-old', 'x', NIGHT), version(INFO + '/x', 'x', NIGHT)]
+        output, failure, called = self.restore(World([*REPLACED, *under]))
+        self.assertIn('was replaced in the last 3 days', failure)
+        self.assertIsNone(called)
+        later = [version('tm-mbp-14/b', 'tonight', TONIGHT), version('tm-mbp-14/b', 'last night', LAST_NIGHT)]
+        output, failure, _ = self.restore(World([*REPLACED, *under, *later]))
         self.assertIsNone(failure)
         self.assertIn('file: tm-mbp-14/b\n', output)
 
@@ -378,15 +397,17 @@ class ReadTest(unittest.TestCase):
                 self.assertNotIn('match: yes', output)
 
     def test_picks_only_a_version_whose_restore_proves_something(self):
-        # The rule, for every history below: the version picked was the file's newest at the time named, was replaced
-        # less than 3 days before, is small, and has a listed SHA-1 that no other version of the file has. When a
-        # version of the history is so, one is picked.
+        # The rule, for every history below: at the time named, the version picked is the newest row, unfinished uploads
+        # counted, because rclone looks no further than that row. An upload replaced it less than 3 days before, it is
+        # small and not empty, and it has a listed SHA-1 that no other version of the file has. The current version is
+        # an upload with a listed SHA-1. When a version of the history is so, one is picked.
         # Histories: each of one to four versions of a file, at eight times around the 3-day limit and the edges of a
-        # second, where a version is one of two contents, too large, without a SHA-1, a hide marker or unfinished.
+        # second, where a version is one of two contents, empty, too large, without a SHA-1, a hide marker or unfinished.
+        uploads, listed = ('a', 'b', 'empty', 'large', 'none'), ('a', 'b', 'empty', 'large')
         times = [NIGHT - 3 * DAY - 5000, NIGHT - 3 * DAY, NIGHT - 3 * DAY + 1, NIGHT - DAY - 1, NIGHT - DAY,
                  NIGHT - DAY + 1, NIGHT - DAY + 1000, NIGHT - 1]
-        kinds = {'a': {}, 'b': {}, 'large': {'contentLength': module.RESTORE_LIMIT + 1}, 'none': {'contentSha1': 'none'},
-                 'hide': None, 'start': None}
+        kinds = {'a': {}, 'b': {}, 'empty': {'contentLength': 0}, 'large': {'contentLength': module.RESTORE_LIMIT + 1},
+                 'none': {'contentSha1': 'none'}, 'hide': None, 'start': None}
         made = {(kind, at): {**version(INFO, kind, at, kind if more is None else 'upload'), **(more or {})}
                 for kind, more in kinds.items() for at in times}
         before, after = version(INFO[:-1], 'a', NIGHT - DAY), version(INFO + 'x', 'b', NIGHT - 2 * DAY)
@@ -401,9 +422,10 @@ class ReadTest(unittest.TestCase):
                         done = [(kind, at) for kind, at in zip(which, when) if kind != 'start']
                         right = {}
                         for second in seconds:
-                            until = [one for one in done if one[1] <= second]
+                            until = [one for one in zip(which, when) if one[1] <= second]
                             since = [one for one in done if one[1] > second]
-                            if (until and since and until[0][0] in ('a', 'b') and since[-1][1] > NIGHT - 3 * DAY
+                            if (until and since and until[0][0] in ('a', 'b') and since[-1][0] in uploads
+                                    and since[-1][1] > NIGHT - 3 * DAY and done[0][0] in listed
                                     and [kind for kind, _ in done].count(until[0][0]) == 1):
                                 right.setdefault(until[0], set()).add(second)
                         found = module.replaced_lately([before, *history, after])
@@ -412,12 +434,13 @@ class ReadTest(unittest.TestCase):
                             self.assertIsNone(found, history)
                             continue
                         self.assertIsNotNone(found, history)
-                        older, newer, moment = found
+                        older, newer, known, moment = found
                         picked = next(one for one in done if made[one] is older)
                         self.assertIn(picked, right, history)
                         self.assertIs(newer, made[done[done.index(picked) - 1]], history)
+                        self.assertEqual(known, [made[one] for one in done], history)
                         self.assertEqual(moment, max(right[picked]), history)
-        self.assertEqual(tried, 8 * 6 + 28 * 6**2 + 56 * 6**3 + 70 * 6**4)
+        self.assertEqual(tried, 8 * 7 + 28 * 7**2 + 56 * 7**3 + 70 * 7**4)
 
     def test_starts_no_rclone_with_a_key_that_can_do_more_than_read(self):
         for right in FURTHER_RIGHTS:

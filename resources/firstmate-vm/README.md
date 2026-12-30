@@ -949,7 +949,8 @@ with the version and SHA-256 pinned in [`vars/main.yml`](src/deployment/vars/mai
 The reviewed job `truenas:b2-restore` ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)) restores a file from the
 offsite backup with rclone. `deploy` gets rclone from the public Nix cache, which signs it, and links
 `~/.firstmate-vm/rclone` to it ([`tasks/rclone.yml`](src/deployment/tasks/rclone.yml)). The link keeps Nix's garbage
-collection from removing it. rclone is not on `PATH`.
+collection from removing it. rclone is not on `PATH`. `verify` does not check it: the job's launcher does before each run,
+and stops with `TOOL=rclone` when that version is not there. The next `deploy` puts it back.
 
 The version is pinned by its store path. To move it, change `rclone_store_path` in
 [`vars/main.yml`](src/deployment/vars/main.yml) and `STORE_TOOLS` in

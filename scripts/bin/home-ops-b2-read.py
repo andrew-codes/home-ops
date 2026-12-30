@@ -123,6 +123,10 @@ def time_of(version):
     return utc(version['uploadTimestamp'])
 
 
+def exact_time_of(version):
+    return '%s.%03dZ' % (time_of(version)[:-1], version['uploadTimestamp'] % 1000)
+
+
 def folder_of(name):
     for folder in FOLDERS:
         if name.startswith(folder + '/'):
@@ -234,21 +238,26 @@ def versions_in(bucket, folder):
 
 
 def replaced_lately(versions):
-    """A small version replaced in the last 3 days, the version that replaced it, and the last whole second, in
-    milliseconds, at which it was the current one. No other version of the file has its content, so a restore of
-    another one cannot pass for it. Nothing when there is none."""
-    for _, same_name in itertools.groupby(versions, key=lambda version: version['fileName']):
+    """A small version that an upload replaced in the last 3 days, that upload, every version of the file, and the last
+    whole second, in milliseconds, at which rclone finds the older one. No other version of the file has its content,
+    the current one included, so a restore of another one cannot pass for it. Nothing when there is none."""
+    names = itertools.groupby(versions, key=lambda version: version['fileName'])
+    for name, same_name in names:
         # Newest first, as Backblaze lists them. An unfinished upload (start) replaces nothing.
-        known = [version for version in same_name if version['action'] in ('upload', 'hide')]
+        rows = list(same_name)
+        known = [row for row in rows if row['action'] in ('upload', 'hide')]
         contents = [listed_sha1(version) for version in known]
         for newer, older in zip(known, known[1:]):
-            # rclone counts a version uploaded at the very time it is given.
-            moment = (newer['uploadTimestamp'] - 1) // 1000 * 1000
-            if (older['action'] == 'upload' and older['contentLength'] <= RESTORE_LIMIT
-                    and listed_sha1(older) and contents.count(listed_sha1(older)) == 1
-                    and older['uploadTimestamp'] <= moment
+            # rclone takes the first row that is not later than its time, and fails when that one is unfinished.
+            moment = (rows[rows.index(older) - 1]['uploadTimestamp'] - 1) // 1000 * 1000
+            if (older['action'] == newer['action'] == 'upload' and 0 < older['contentLength'] <= RESTORE_LIMIT
+                    and contents[0] and listed_sha1(older) and contents.count(listed_sha1(older)) == 1
+                    and next((row for row in rows if row['uploadTimestamp'] <= moment), None) is older
                     and time.time() * 1000 - newer['uploadTimestamp'] < KEPT_FOR):
-                return older, newer, moment
+                # rclone copies all that is under a name it does not find as a file, so nothing may be there.
+                if next((later for later, _ in names if later >= name + '/'), '').startswith(name + '/'):
+                    break
+                return older, newer, known, moment
     return None
 
 
@@ -259,28 +268,34 @@ def print_restore(bucket):
             break
     else:
         raise Refused('No small version in %s was replaced in the last 3 days' % ' or '.join(RESTORE_FOLDERS))
-    version, newer, moment = found
+    version, newer, known, moment = found
     name, listed = version['fileName'], listed_sha1(version)
     print('key capabilities: %s' % ', '.join(bucket.capabilities))
     print('file: %s' % name)
-    print('version: %s, %d bytes, %s' % (time_of(version), version['contentLength'], version['fileId']))
-    print('replaced: %s' % time_of(newer))
+    print('listed versions:')
+    for one in known:
+        print('  %s %s %s' % (exact_time_of(one), one['action'], listed_sha1(one) or '-'))
+    print('version: %s, %d bytes, %s' % (exact_time_of(version), version['contentLength'], version['fileId']))
+    print('replaced: %s' % exact_time_of(newer))
     print('restored as of: %s' % utc(moment), flush=True)
 
-    # The same command a person restores a file with, so that the run proves it. The remote `b2` is in the environment,
-    # because a command line can be read by other accounts.
+    # The same command a person restores a file with, so that the run proves it, held to one download of this file's
+    # size. The remote `b2` is in the environment, because a command line can be read by other accounts.
+    command = ['rclone', '--b2-version-at', utc(moment), '--max-transfer', '%dB' % version['contentLength'],
+               '--cutoff-mode', 'hard', '--transfers', '1', '--retries', '1', '--low-level-retries', '1',
+               'copy', 'b2:%s/%s' % (BUCKET, name)]
     remote = {'RCLONE_CONFIG': os.devnull, 'RCLONE_CONFIG_B2_TYPE': 'b2',
               'RCLONE_CONFIG_B2_ACCOUNT': os.environ[KEY_ID], 'RCLONE_CONFIG_B2_KEY': os.environ[KEY]}
     # The job's own HOME, which the launcher removes even after a run that was killed.
     with tempfile.TemporaryDirectory(dir=os.environ['HOME']) as folder:
-        copied = subprocess.run(['rclone', '--b2-version-at', utc(moment), 'copy', 'b2:%s/%s' % (BUCKET, name), folder],
-                                env={**os.environ, **remote})
+        copied = subprocess.run([*command, folder], env={**os.environ, **remote})
         file = Path(folder, name.rsplit('/', 1)[-1])
         if copied.returncode or not file.is_file():
             raise Refused('rclone did not restore the file: exit %d' % copied.returncode)
         restored = hashlib.sha1(file.read_bytes()).hexdigest()
 
     print('listed SHA-1:   %s' % listed)
+    print('current SHA-1:  %s (differs)' % listed_sha1(known[0]))
     print('restored SHA-1: %s' % restored)
     print('match: %s' % ('yes' if restored == listed else 'NO'))
     if restored != listed:
