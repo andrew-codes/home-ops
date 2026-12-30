@@ -1021,7 +1021,9 @@ const firstmateKeyLine = async (
 
 export type { MachineHost, MachineName, SshRoute } from "./host-keys"
 export {
+  askHostKey,
   checkHostKeys,
+  hostKeyPin,
   HostKeyRefused,
   machines,
   ownConnection,

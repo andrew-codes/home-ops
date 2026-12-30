@@ -599,6 +599,7 @@ const checkHostKeys = (hosts: ReadonlyArray<MachineHost>): Promise<void> =>
 
 export type { HostKeyCheck, HostKeyPin, MachineHost, MachineName, SshRoute }
 export {
+  askHostKey,
   checkHostKeys,
   fingerprintOf,
   hostKeyPin,

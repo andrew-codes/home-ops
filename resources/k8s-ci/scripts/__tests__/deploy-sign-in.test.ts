@@ -138,8 +138,8 @@ const withCiMachine = (
             )
           }
           signal.addEventListener("abort", stop, { once: true })
+          process.env.HOME_OPS_KNOWN_HOSTS = knownHosts
           mockRun.vars = {
-            known_hosts_file: knownHosts,
             ansible_user: servers.user,
             ...(waitSeconds && { connection_wait_seconds: waitSeconds }),
           }
@@ -157,6 +157,7 @@ const withCiMachine = (
       () => fs.writeFileSync(mark, ""),
     ).finally(() => {
       delete process.env.ANSIBLE_DISPLAY_FAILED_STDERR
+      delete process.env.HOME_OPS_KNOWN_HOSTS
       spies.forEach((spy) => spy.mockRestore())
     })
   })
@@ -243,7 +244,10 @@ const withCiMachine = (
     )
 
     // The machine lets the play in, and the connection is lost before the next step.
-    const twoSteps = (goAhead: string) => [
+    const twoSteps = (
+      goAhead: string,
+      again: object = { "ansible.builtin.raw": "echo signed-in-again" },
+    ) => [
       { "ansible.builtin.raw": "echo signed-in" },
       {
         name: "Wait for the test",
@@ -251,38 +255,53 @@ const withCiMachine = (
         delegate_to: "localhost",
         connection: "local",
       },
-      { "ansible.builtin.raw": "echo signed-in-again" },
+      again,
     ]
     const loseTheConnection = () => closeConnections(mockRun.controlFolder)
 
+    const sshsReason =
+      /Host key verification failed|no matching host key type found/
     it.each([
-      ["ed25519", "stdout"],
-      ["ecdsa", "stderr"],
+      { type: "ed25519", stream: "stdout", what: "says so on stdout" },
+      { type: "ecdsa", stream: "stderr", what: "says so on stderr" },
+      {
+        type: "ed25519",
+        stream: "stdout",
+        what: "was sending it a module, so that it says only that the write failed",
+        // A step of the deploy sends its module over the connection. The raw one above sends none.
+        again: { "ansible.builtin.ping": {} },
+        slowSsh: true,
+      },
     ] as const)(
-      "stops when the machine presents another key, of type %s, once it has let the deploy in, and Ansible says so on %s",
-      (type, stream) =>
-        withCiMachine(async (server, trust, run, _, printed, goAhead) => {
-          trust(server.host.hostKey)
-          process.env.ANSIBLE_DISPLAY_FAILED_STDERR = String(
-            stream === "stderr",
-          )
-          const running = run()
-          await running.until(() => printed().includes("Wait for the test"))
-          await server.rebuild(type)
-          loseTheConnection()
-          goAhead()
+      "stops when the machine presents another key, of type $type, once it has let the deploy in, and Ansible $what",
+      ({ type, stream, ...sending }) =>
+        withCiMachine(
+          async (server, trust, run, _, printed, goAhead) => {
+            trust(server.host.hostKey)
+            process.env.ANSIBLE_DISPLAY_FAILED_STDERR = String(
+              stream === "stderr",
+            )
+            const running = run(undefined, "slowSsh" in sending)
+            await running.until(() => printed().includes("Wait for the test"))
+            await server.rebuild(type)
+            loseTheConnection()
+            goAhead()
 
-          const { failure, output, written, statuses } = await running
+            const { failure, output, written, statuses } = await running
 
-          expect(written[stream]).toContain("UNREACHABLE!")
-          // The status that makes the deploy try again when no key was refused.
-          expect(statuses).toEqual([4])
-          expect(failure).toContain(
-            `ssh refused the CI machine's host key when it connected to ${network.address} again.`,
-          )
-          expect(output.match(/^PLAY \[/gm)).toHaveLength(1)
-          expect(server.signIns()).toBe(1)
-        }, twoSteps),
+            expect(written[stream]).toContain("UNREACHABLE!")
+            expect(sshsReason.test(output)).toBe(!("slowSsh" in sending))
+            // The status that makes the deploy try again when no key was refused.
+            expect(statuses).toEqual([4])
+            expect(failure).toContain(
+              `ssh refused the CI machine's host key when it connected to ${network.address} again.`,
+            )
+            expect(output.match(/^PLAY \[/gm)).toHaveLength(1)
+            expect(server.signIns()).toBe(1)
+          },
+          (goAhead) =>
+            twoSteps(goAhead, "again" in sending ? sending.again : undefined),
+        ),
       120_000,
     )
 
