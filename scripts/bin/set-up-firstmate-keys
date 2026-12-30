@@ -478,13 +478,13 @@ def storage_agent():
     return source
 
 
-def login_line(entry, source, public):
+def login_line(name, entry, source, public):
     """The authorized_keys line for a machine's key: good from firstmate's address alone, with no
     terminal and no forwarding, and for an entry with a command, good for that command alone."""
     options = f'restrict,from="{source}"'
     if 'command' in entry:
         options += f',command="{entry["command"]}"'
-    return f'{options} {public} {MARKER}{entry["name"]}'
+    return f'{options} {public} {MARKER}{name}'
 
 
 class Write:
@@ -920,7 +920,7 @@ class Setup:
         if not public or not public.startswith('ssh-ed25519 ') or not self.ssh.readable(public):
             raise Failed(f'the vault item {machine.item} holds no readable ed25519 public key')
         marker = MARKER + machine.name
-        line = login_line(machine.entry, source, public)
+        line = login_line(machine.name, machine.entry, source, public)
         places = []
         for target in machine.targets:
             label = target.get('node', machine.label)

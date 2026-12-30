@@ -23,7 +23,7 @@ if sys.argv[1] == 'prepare':
     name = entry['prepare']
 else:
     source, public = sys.argv[2:]
-    line = set_up.login_line(entry, source, public)
+    line = set_up.login_line(entry['name'], entry, source, public)
     values = {'account': account, 'line': line, 'marker': set_up.MARKER + entry['name']}
     name = 'authorize.sh'
 sys.stdout.write(set_up.assignments('unix', values) + (BIN / 'firstmate-keys' / name).read_text())
