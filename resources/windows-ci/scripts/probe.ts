@@ -7,6 +7,7 @@ import { lookup } from "node:dns/promises"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { requireConfig } from "../../k8s-ci/scripts/config"
 import { network as ciMachine } from "../../k8s-ci/scripts/vm"
 import { withGuestSession } from "./guest-session"
 import { note } from "./note"
@@ -14,11 +15,13 @@ import { deploymentDir, probeScript, resetDir } from "./paths"
 import { keepReset, releaseReset, whileResetIsHeld } from "./reset"
 import { loadNode } from "./settings"
 import { guestConnection } from "./snapshot"
+import { storageControl, storageTarget } from "./storage-control"
 import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
 
 /**
  * Proves the VM reaches GitHub and nothing at home. HOO-711's probe runs inside Windows
- * as the jobs' user, between two controls from this computer that reach every target.
+ * as the jobs' user, between two controls that reach every target: from this computer,
+ * and from k8s-main for the storage target.
  * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
  * A passing probe releases the service, which rolls the VM back before a job.
  * A probe that proves nothing leaves any existing isolation hold in place.
@@ -37,6 +40,8 @@ const run = async (
     options.inventory,
   )
   const { nodeName, nodeHost } = await loadNode(configurationApi)
+  const controlHost = await requireConfig(configurationApi, "k8s/ip")
+  const storage = storageTarget()
   ensureCollection("ansible.windows")
   // The list is the user's own, so each call holds it to the two paths a job must never have.
   const required = [ciMachine.address, (await lookup(nodeHost, 4)).address]
@@ -50,7 +55,14 @@ const run = async (
     const done = spawnSync(
       "python3",
       [probeScript, mode, "--inventory", inventory, ...args],
-      { encoding: "utf8", env: { ...process.env, PROBE_REQUIRE: required } },
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PROBE_REQUIRE: required,
+          PROBE_STORAGE: storage,
+        },
+      },
     )
     // `guest-targets` answers with addresses, which stay out of the log.
     if (mode !== "guest-targets") {
@@ -78,7 +90,18 @@ const run = async (
     await whileResetIsHeld(
       nodeHost,
       async () => {
-        probe("control-before", ["--out", file("before.json")])
+        await storageControl(controlHost, {
+          phase: "control-before",
+          storage,
+          inventory,
+          out: file("storage-before.json"),
+        })
+        probe("control-before", [
+          "--storage-control",
+          file("storage-before.json"),
+          "--out",
+          file("before.json"),
+        ])
         await onNode(path.join(resetDir, "probe-node.yml"))
         await onNode(path.join(deploymentDir, "start.yml"), {
           from_clean: true,
@@ -129,7 +152,21 @@ const run = async (
           "--host-result",
           file("guest.json"),
         ]
-        probe("control-after", [...records, "--out", file("after.json")])
+        await storageControl(controlHost, {
+          phase: "control-after",
+          storage,
+          inventory,
+          before: file("before.json"),
+          host: file("guest.json"),
+          out: file("storage-after.json"),
+        })
+        probe("control-after", [
+          ...records,
+          "--storage-control",
+          file("storage-after.json"),
+          "--out",
+          file("after.json"),
+        ])
         probe("verify", [...records, "--after", file("after.json")])
         if (guest.status !== 2) throw new Error(failed)
       },

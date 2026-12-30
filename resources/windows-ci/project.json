@@ -91,6 +91,7 @@
           "ansible-playbook --syntax-check --inventory localhost, src/reset/verify.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/probe-node.yml </dev/null",
           "ansible-playbook --syntax-check --inventory localhost, src/reset/probe.yml </dev/null",
+          "ansible-playbook --syntax-check --inventory localhost, src/reset/storage-control.yml </dev/null",
           "terraform -chdir=src/provision fmt -check -recursive",
           "bash scripts/test-terraform.sh"
         ],
@@ -106,6 +107,8 @@
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/apps/pve/src/deploy/vars/pve-next.yml",
         "{workspaceRoot}/infrastructure/base/arc/probe.py",
+        "{workspaceRoot}/infrastructure/base/arc/isolation-job/control_agent.py",
+        "{workspaceRoot}/resources/k8s/src/deployment/vars/storage-network.yml",
         "{workspaceRoot}/deployments/production/alerting/windows-ci-vmrules.yaml",
         "{projectRoot}/tests/**/*",
         "{workspaceRoot}/resources/windows-dev/src/**/*",

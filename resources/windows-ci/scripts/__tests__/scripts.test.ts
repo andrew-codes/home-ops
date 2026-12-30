@@ -4,6 +4,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
 import { spawnSync } from "node:child_process"
 import fs from "fs"
+import os from "os"
 import path from "path"
 import { parse } from "yaml"
 import deploy from "../deploy"
@@ -33,6 +34,7 @@ jest.mock("@ha/logger", () => ({
 const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b",
   "pve-node-2/host": "192.0.2.12",
+  "k8s/ip": "192.0.2.13",
   "pve-next/host": "192.0.2.11",
   "pve-next/password": "not-a-real-password",
   "windows-ci/product-key": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE",
@@ -618,6 +620,42 @@ describe("deploy-reset", () => {
 })
 
 describe("probe", () => {
+  let folder: string
+  let inventory: string
+  let failingControl: string | undefined
+  const nas: string = parse(
+    fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../k8s/src/deployment/vars/storage-network.yml",
+      ),
+      "utf8",
+    ),
+  ).storage_nas_address
+
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), "probe-test-"))
+    inventory = path.join(folder, "targets.json")
+    fs.writeFileSync(inventory, "{}")
+    failingControl = undefined
+    // Stands in for k8s-main: what the storage control playbook writes back.
+    jest
+      .mocked(runPlaybook)
+      .mockImplementation(async (playbook, _hosts, vars, _key, secrets) => {
+        if (named(playbook) !== "reset/storage-control.yml") {
+          steps.push(named(playbook, vars))
+          return
+        }
+        const { phase } = JSON.parse(String(secrets?.control_request))
+        steps.push(`storage ${phase}`)
+        fs.writeFileSync(
+          String(vars?.answer_file),
+          JSON.stringify({ ok: phase !== failingControl, result: "e30=" }),
+        )
+      })
+  })
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true }))
+
   // probe.py answers 2 for observations that still need the control after them.
   const answers = (failing?: string, seen = ["timeout", "timeout"]) =>
     jest.mocked(spawnSync).mockImplementation(((
@@ -626,18 +664,17 @@ describe("probe", () => {
     ) => {
       const mode = args[1]
       steps.push(`probe.py ${mode}`)
-      // The record of what Windows saw, which a failed check writes too.
-      if (mode === "guest")
+      // The guest's record is what Windows saw, which a failed check writes too.
+      if (args.includes("--out"))
         fs.writeFileSync(
           args[args.indexOf("--out") + 1],
-          JSON.stringify({ targets: seen }),
+          JSON.stringify(mode === "guest" ? { targets: seen } : {}),
         )
       const status = mode === failing ? 1 : mode === "guest" ? 2 : 0
       return { status, stdout: "{}\n", stderr: "" }
     }) as unknown as typeof spawnSync)
 
-  const run = () =>
-    probe(configurationApi(), undefined, { inventory: "/private/targets.json" })
+  const run = () => probe(configurationApi(), undefined, { inventory })
 
   it("checks from Windows between two controls, with the reset service held", async () => {
     answers()
@@ -647,12 +684,14 @@ describe("probe", () => {
     expect(steps).toEqual([
       "collection ansible.windows",
       "reset/hold.yml",
+      "storage control-before",
       "probe.py control-before",
       "reset/probe-node.yml",
       "start.yml",
       "probe.py guest-targets",
       "reset/probe.yml",
       "probe.py guest",
+      "storage control-after",
       "probe.py control-after",
       "probe.py verify",
       "reset/command.yml resume",
@@ -668,7 +707,18 @@ describe("probe", () => {
     for (const [, args, options] of jest.mocked(spawnSync).mock.calls) {
       expect((args as string[]).join(" ")).not.toContain("192.0.2.12")
       expect(options?.env?.PROBE_REQUIRE).toBe("192.168.50.10:22 192.0.2.12:22")
+      expect(options?.env?.PROBE_STORAGE).toBe(`${nas}:3260`)
     }
+    // HOO-1506: the storage controls come from k8s-main.
+    const controls = jest
+      .mocked(runPlaybook)
+      .mock.calls.filter(
+        ([playbook]) => named(playbook) === "reset/storage-control.yml",
+      )
+    expect(controls.map(([, hosts]) => hosts)).toEqual([
+      ["192.0.2.13"],
+      ["192.0.2.13"],
+    ])
   })
 
   it.each(["control-before", "guest", "control-after", "verify"])(
@@ -679,6 +729,21 @@ describe("probe", () => {
       await expect(run()).rejects.toThrow("Isolation is not proven")
 
       expect(steps.at(-1)).toBe("reset/command.yml resume")
+      expect(steps).not.toContain("reset/command.yml release")
+    },
+  )
+
+  // HOO-1506: no pass and no released service without both k8s-main storage controls.
+  it.each(["control-before", "control-after"])(
+    "fails when the storage %s from k8s-main fails",
+    async (phase) => {
+      answers()
+      failingControl = phase
+
+      await expect(run()).rejects.toThrow("Isolation is not proven")
+
+      expect(steps.at(-1)).toBe("reset/command.yml resume")
+      expect(steps).not.toContain("probe.py verify")
       expect(steps).not.toContain("reset/command.yml release")
     },
   )
@@ -718,12 +783,11 @@ describe("probe", () => {
 
   it("starts no VM without a filter on the node", async () => {
     answers()
-    jest
-      .mocked(runPlaybook)
-      .mockImplementation(async (playbook, _hosts, vars) => {
-        steps.push(named(playbook, vars))
-        if (named(playbook) === "reset/probe-node.yml") throw new Error("none")
-      })
+    const usual = jest.mocked(runPlaybook).getMockImplementation()!
+    jest.mocked(runPlaybook).mockImplementation(async (...run) => {
+      await usual(...run)
+      if (named(run[0]) === "reset/probe-node.yml") throw new Error("none")
+    })
 
     await expect(run()).rejects.toThrow("none")
 

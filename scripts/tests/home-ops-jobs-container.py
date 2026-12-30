@@ -119,7 +119,7 @@ def items():
     found["windows-ci-firstmate-ssh"]["address"] = "192.0.2.67"
     # The second key of a two-key job is a pair of its own: an agent holds a repeated key once, and would not show
     # whether both were loaded.
-    for second in ("windows-ci", "k8s-ci"):
+    for second in ("windows-ci", "k8s-ci", "k8s-main"):
         second_private, second_public = key_pair(second)
         found[second + "-firstmate-ssh"].update({"public key": second_public, "private key": second_private})
     found["arc-github-app"] = {"github_app_id": "400400", "github_app_installation_id": "50050050",
@@ -551,18 +551,25 @@ class WindowsCiJobs:
         guest = self.line("192.0.2.67", "windows-ci-firstmate-ssh")
         public = {name: self.items["home-ops"][name]["public key"].rsplit(" ", 1)[0]
                   for name in ("proxmox-firstmate-ssh", "windows-ci-firstmate-ssh")}
+        # HOO-1506: the probe alone also signs in on k8s-main, for the storage target's controls.
+        control = self.line("192.0.2.30", "k8s-main-firstmate-ssh")
+        control_public = self.items["home-ops"]["k8s-main-firstmate-ssh"]["public key"].rsplit(" ", 1)[0]
         for job in self.NODE_JOBS + self.GUEST_JOBS:
             with self.subTest(job=job):
                 self.reset()
                 _, child = self.run_windows(job)
                 guest_job = job in self.GUEST_JOBS
+                probe = job == "windows-ci:probe"
                 self.assertEqual(child["files"]["HOME_OPS_KNOWN_HOSTS"],
-                                 node + "\n" + (guest + "\n" if guest_job else ""))
+                                 node + "\n" + (guest + "\n" if guest_job else "") + (control + "\n" if probe else ""))
+                self.assertEqual(child["files"].get("HOME_OPS_CONTROL_IDENTITY"),
+                                 control_public + "\n" if probe else None)
                 self.assertEqual(child["files"]["HOME_OPS_IDENTITY"], public["proxmox-firstmate-ssh"] + "\n")
                 self.assertEqual(child["files"].get("HOME_OPS_GUEST_IDENTITY"),
                                  public["windows-ci-firstmate-ssh"] + "\n" if guest_job else None)
                 loaded = sorted(line.rsplit(" ", 1)[0] for line in child["agent"].splitlines())
-                self.assertEqual(loaded, sorted(public.values()) if guest_job else [public["proxmox-firstmate-ssh"]])
+                keys = [*public.values(), control_public] if probe else public.values()
+                self.assertEqual(loaded, sorted(keys) if guest_job else [public["proxmox-firstmate-ssh"]])
                 self.assertEqual(child["held"], [])
 
     def test_requested_only_deploy_reset_is_handed_the_app_key(self):

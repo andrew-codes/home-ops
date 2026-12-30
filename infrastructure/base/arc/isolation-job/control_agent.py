@@ -17,7 +17,9 @@ def main():
     if phase not in ('control-before', 'control-after'):
         raise ValueError('invalid phase')
     fields = {'phase', 'inventory'} | ({'before', 'host'} if phase == 'control-after' else set())
-    if set(data) != fields:
+    # The Windows CI probe asks for its storage targets alone (resources/windows-ci).
+    storage = data.get('storage')
+    if set(data) - {'storage'} != fields:
         raise ValueError('invalid input fields')
     names = ['probe', 'inventory'] + (['before', 'host'] if phase == 'control-after' else []) + ['result']
     descriptors = []
@@ -33,7 +35,11 @@ def main():
         command = [sys.executable, paths['probe'], phase, '--inventory', paths['inventory'], '--out', paths['result']]
         if phase == 'control-after':
             command += ['--before', paths['before'], '--host-result', paths['host']]
-        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, pass_fds=tuple(descriptors))
+        env = dict(os.environ)
+        if storage is not None:
+            command.append('--storage-only')
+            env['PROBE_STORAGE'] = storage
+        result = subprocess.run(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, pass_fds=tuple(descriptors))
         if result.returncode:
             print(json.dumps({'ok': False}))
             return 1

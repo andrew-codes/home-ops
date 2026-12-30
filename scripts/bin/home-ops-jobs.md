@@ -485,7 +485,9 @@ is held and the filter loaded, and `qm listsnapshot 30400` on the node, in your 
 there are.
 
 - `deploy`, `probe` and `verify` hold the node's key and the guest's key, and check both machines' saved
-  host keys. The other jobs hold the node's key alone, and `router-mac` holds `k8s-ci`'s.
+  host keys. `probe` also holds `k8s-main`'s key and checks its host key: it
+  [takes the storage target's controls there](../../resources/windows-ci/README.md#network). The other jobs hold
+  the node's key alone, and `router-mac` holds `k8s-ci`'s.
 - `deploy-reset` alone is given the GitHub App's private key. The launcher refuses any other entry that
   names it.
 - `deploy` runs with a watchdog: a session on the node asks every 15 seconds whether the VM runs and its

@@ -78,9 +78,9 @@ class ProbeTest(unittest.TestCase):
         subprocess.run(NFT + ["delete", "table", "inet", "probe_test"], capture_output=True, check=False)
         self.temp.cleanup()
 
-    def probe(self, mode, *args):
+    def probe(self, mode, *args, uid=1001):
         result = subprocess.run(
-            ["setpriv", "--reuid=1001", "--regid=1001", "--clear-groups", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs", "python3", str(PROBE), mode,
+            ["setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs", "python3", str(PROBE), mode,
              "--inventory", str(self.inventory), "--test-private-public", "--timeout", "0.5", *map(str, args)],
             capture_output=True, text=True, timeout=20, check=False,
         )
@@ -207,6 +207,101 @@ class ProbeTest(unittest.TestCase):
         )
         self.assertIn("blocked from the Windows guest", output.stdout)
         self.assertNotIn("Runner pod", output.stdout)
+
+    # HOO-1506: "require matching, timed k8s-main storage controls around its own observation before
+    # it reports a pass".
+    def test_a_storage_target_is_controlled_by_the_computer_that_can_reach_it(self):
+        storage = f"127.0.0.1:{self.ports[0]}"
+        # The computer running the probe (uid 1001) has no path to the storage target; another (1002) has.
+        rules = f"table inet probe_test {{\nchain output {{\ntype filter hook output priority 0; policy accept;\nmeta skuid 1001 tcp dport {self.ports[0]} reject with tcp reset\n}}\n}}\n"
+        subprocess.run(NFT + ["-f", "-"], input=rules, text=True, capture_output=True, check=True)
+        before, observed, guest, after = (self.root / name for name in ("before.json", "observed.json", "guest.json", "after.json"))
+        apart_before, apart_after = self.root / "storage-before.json", self.root / "storage-after.json"
+
+        with unittest.mock.patch.dict(os.environ, PROBE_STORAGE=storage):
+            self.assertEqual(self.probe("control-before", "--storage-only", "--out", apart_before, uid=1002).returncode, 0)
+            self.assertEqual(self.probe("control-before", "--storage-control", apart_before, "--out", before).returncode, 0)
+            observed.write_text(json.dumps({"targets": ["timeout"] * 3, "public": "open", "github": "open"}))
+            self.assertEqual(self.probe("guest", "--before", before, "--observed", observed, "--local-subnet", "192.0.2.0/24", "--out", guest).returncode, 2)
+            self.assertEqual(self.probe("control-after", "--storage-only", "--before", before, "--host-result", guest, "--out", apart_after, uid=1002).returncode, 0)
+            self.assertEqual(self.probe("control-after", "--storage-control", apart_after, "--before", before, "--host-result", guest, "--out", after).returncode, 0)
+            checked = self.probe("verify", "--before", before, "--host-result", guest, "--after", after)
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertIn("Target 1: blocked from the Windows guest", checked.stdout)
+
+            # Without the other computer's record there is no control.
+            alone = self.root / "alone.json"
+            self.assertNotEqual(self.probe("control-before", "--out", alone).returncode, 0)
+            self.assertNotEqual(self.probe("control-after", "--before", before, "--host-result", guest, "--out", alone).returncode, 0)
+            self.assertFalse(alone.exists())
+
+        # A list without the storage target shows nothing about it.
+        with unittest.mock.patch.dict(os.environ, PROBE_STORAGE=f"127.0.0.2:{self.ports[0]}"):
+            lacking = self.probe("control-before", "--storage-only", "--out", self.root / "lacking.json", uid=1002)
+            self.assertNotEqual(lacking.returncode, 0)
+            self.assertIn("lacks the storage network's iSCSI target", lacking.stderr)
+            self.assertFalse((self.root / "lacking.json").exists())
+
+    def run_probe(self, mode, *args):
+        """The probe in this process, for cases too many to start it once each."""
+        original = sys.argv
+        output = io.StringIO()
+        try:
+            sys.argv = [str(PROBE), mode, "--inventory", str(self.inventory), "--test-private-public", "--timeout", "0.5", *map(str, args)]
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                result = PROBE_MODULE.main()
+        finally:
+            sys.argv = original
+        return result, output.getvalue()
+
+    # HOO-1506, every case of: "Tie both controls to the saved inventory and the same observation,
+    # within 15 minutes, and fail closed. Keep an unreachable-network result as unproven, never as
+    # blocked". The probe passes only when the other computer reached the storage target before and
+    # after, for this list and this observation, and Windows was refused or saw silence.
+    def test_every_case_of_a_storage_verdict(self):
+        before, observed, guest, after = (self.root / name for name in ("before.json", "observed.json", "guest.json", "after.json"))
+        apart_before, apart_after = self.root / "storage-before.json", self.root / "storage-after.json"
+        controls = ("open", "refused", "timeout", "unproven")
+        observations = ("open", "refused", "timeout", "unreachable", "unproven")
+
+        def verdict(first="open", seen="timeout", last="open", change_first={}, change_last={}, age_first=0, age_last=0):
+            for path in (before, guest, after):
+                path.unlink(missing_ok=True)
+            self.assertEqual(self.run_probe("control-before", "--storage-only", "--out", apart_before)[0], 0)
+            record = json.loads(apart_before.read_text())
+            now = record["observed_at"]
+            record["targets"][0] = first
+            record["observed_at"] = now + age_first
+            apart_before.write_text(json.dumps(dict(record, **change_first)))
+            if self.run_probe("control-before", "--storage-control", apart_before, "--out", before)[0]:
+                return False, ""
+            observed.write_text(json.dumps({"targets": [seen, "timeout", "timeout"], "public": "open", "github": "open"}))
+            self.run_probe("guest", "--before", before, "--observed", observed, "--local-subnet", "192.0.2.0/24", "--out", guest)
+            self.assertEqual(self.run_probe("control-after", "--storage-only", "--before", before, "--host-result", guest, "--out", apart_after)[0], 0)
+            record = json.loads(apart_after.read_text())
+            record["targets"][0] = last
+            record["observed_at"] = now + age_last
+            apart_after.write_text(json.dumps(dict(record, **change_last)))
+            if self.run_probe("control-after", "--storage-control", apart_after, "--before", before, "--host-result", guest, "--out", after)[0]:
+                return False, ""
+            result, output = self.run_probe("verify", "--before", before, "--host-result", guest, "--after", after)
+            return result == 0, output
+
+        with unittest.mock.patch.dict(os.environ, PROBE_STORAGE=f"127.0.0.1:{self.ports[0]}"):
+            for first, seen, last in itertools.product(controls, observations, controls):
+                passed, output = verdict(first, seen, last)
+                self.assertEqual(passed, first == last == "open" and seen in ("refused", "timeout"), (first, seen, last))
+                if seen in ("unreachable", "unproven") and output:
+                    self.assertIn("Target 1: unproven", output)
+            # Another list, phase, run or observation, or no time, is no control.
+            wrong = ({"inventory": "0" * 64}, {"observed_at": None}, {"targets": ["open"]})
+            for change in (*wrong, {"phase": "storage-after"}):
+                self.assertFalse(verdict(change_first=change)[0], change)
+            for change in (*wrong, {"phase": "storage-before"}, {"session": "another"}, {"host_result": "0" * 64}):
+                self.assertFalse(verdict(change_last=change)[0], change)
+            # Both controls count towards the fifteen minutes, whichever computer's clock is ahead.
+            for age_first, age_last, passes in ((-890, 0, True), (-901, 0, False), (0, 890, True), (0, 901, False), (-600, 600, False), (3600, 0, True), (0, -3600, True)):
+                self.assertEqual(verdict(age_first=age_first, age_last=age_last)[0], passes, (age_first, age_last))
 
     def test_closed_target_and_missing_control_are_unproven(self):
         closed_port = self.closed_port()

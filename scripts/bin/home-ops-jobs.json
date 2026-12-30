@@ -1062,12 +1062,14 @@
     "notes": true,
     "reads": [
       "op://home-ops/pve-node-2/hostname",
-      "op://home-ops/pve-node-2/host"
+      "op://home-ops/pve-node-2/host",
+      "op://home-ops/k8s/ip"
     ],
     "env": {
       "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
       "HOME_OPS_IDENTITY": "{file:identity}",
       "HOME_OPS_GUEST_IDENTITY": "{file:guest_identity}",
+      "HOME_OPS_CONTROL_IDENTITY": "{file:control_identity}",
       "HOME_OPS_CONNECTION_LOG": "{state:windows-ci-connections}"
     },
     "files": {
@@ -1079,6 +1081,10 @@
         {
           "host": "op://home-ops/windows-ci-firstmate-ssh/address",
           "hostKey": "op://home-ops/windows-ci-firstmate-ssh/host-key"
+        },
+        {
+          "host": "op://home-ops/k8s/ip",
+          "hostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
         }
       ],
       "identity": {
@@ -1087,13 +1093,17 @@
       "guest_identity": {
         "publicKey": "op://home-ops/windows-ci-firstmate-ssh/public key"
       },
+      "control_identity": {
+        "publicKey": "op://home-ops/k8s-main-firstmate-ssh/public key"
+      },
       "inventory": {
         "private": "op://home-ops/windows-ci/probe-inventory"
       }
     },
     "sshKeys": [
       "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh",
-      "op://home-ops/windows-ci-firstmate-ssh/private key?ssh-format=openssh"
+      "op://home-ops/windows-ci-firstmate-ssh/private key?ssh-format=openssh",
+      "op://home-ops/k8s-main-firstmate-ssh/private key?ssh-format=openssh"
     ],
     "args": ["--inventory={file:inventory}"]
   },
