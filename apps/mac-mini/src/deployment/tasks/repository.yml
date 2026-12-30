@@ -261,4 +261,5 @@
     block: |
       [includeIf "hasconfig:remote.*.url:windows-dev:{{ repository_path }}"]
         path = "{{ admin_home }}/.config/mac-mini/repository.gitconfig"
+  no_log: true
   become: false
