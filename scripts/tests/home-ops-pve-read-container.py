@@ -156,12 +156,12 @@ def qemu(vmid, name, node, status="running", mib=24576):
 
 # What the CI machines' Terraform (resources/k8s-ci, resources/windows-ci) makes of them, as `qm config` prints it.
 CI_CLUSTER = ["agent: 1", "boot: order=scsi0", "cores: 12", "cpu: host", "ide2: local-lvm:vm-30200-cloudinit,media=cdrom",
-              "memory: 24576", "name: k8s-ci", "net0: virtio=BC:24:11:00:00:02,bridge=vmbr0,tag=60", "onboot: 1",
-              "scsi0: local-lvm:vm-30200-disk-0,discard=on,iothread=1,size=200G", "scsihw: virtio-scsi-single"]
+              "memory: 24576", "name: k8s-ci", "net0: virtio=BC:24:11:00:00:02,bridge=vmbr0,tag=50", "onboot: 1",
+              "scsi0: local-lvm:vm-30200-disk-0,discard=on,iothread=1,size=100G", "scsihw: virtio-scsi-single"]
 CI_WINDOWS = ["bios: ovmf", "boot: order=scsi0", "cpu: host",
               "efidisk0: local-lvm:vm-30400-disk-0,efitype=4m,pre-enrolled-keys=1,size=4M", "machine: pc-q35-10.1",
-              "memory: 8192", "name: windows-ci", "net0: virtio=BC:24:11:00:00:03,bridge=vmbr0,tag=60",
-              "scsi0: local-lvm:vm-30400-disk-2,discard=on,iothread=1,size=128G,ssd=1",
+              "memory: 8192", "name: windows-ci", "net0: virtio=BC:24:11:00:00:03,bridge=vmbr0,tag=50",
+              "scsi0: local-lvm:vm-30400-disk-2,discard=on,iothread=1,size=80G,ssd=1",
               "tpmstate0: local-lvm:vm-30400-disk-1,size=4M,version=v2.0"]
 
 
@@ -402,10 +402,10 @@ class ReadJobs(OnNodes):
         guests = nvme[nvme.index("guest disks on it:"):nvme.index("PASS")].splitlines()[1:]
         self.assertEqual([line.strip() for line in guests], [
             "qemu 30200 (k8s-ci, running): ide2: local-lvm:vm-30200-cloudinit,media=cdrom",
-            "qemu 30200 (k8s-ci, running): scsi0: local-lvm:vm-30200-disk-0,discard=on,iothread=1,size=200G",
+            "qemu 30200 (k8s-ci, running): scsi0: local-lvm:vm-30200-disk-0,discard=on,iothread=1,size=100G",
             "qemu 30201 (ubuntu-2404-cloud-ci, stopped): scsi0: local-lvm:base-30201-disk-0,discard=on,size=3584M",
             "qemu 30400 (windows-ci, running): efidisk0: local-lvm:vm-30400-disk-0,efitype=4m,pre-enrolled-keys=1,size=4M",
-            "qemu 30400 (windows-ci, running): scsi0: local-lvm:vm-30400-disk-2,discard=on,iothread=1,size=128G,ssd=1",
+            "qemu 30400 (windows-ci, running): scsi0: local-lvm:vm-30400-disk-2,discard=on,iothread=1,size=80G,ssd=1",
             "qemu 30400 (windows-ci, running): tpmstate0: local-lvm:vm-30400-disk-1,size=4M,version=v2.0",
         ])
         for said in ("model: Samsung SSD 980 PRO 1TB", "serial: S5P2NG0R000001", "powered on, hours: 21034",
@@ -414,6 +414,22 @@ class ReadJobs(OnNodes):
             self.assertIn(said, nvme)
         for said in ("serial: 2105E4F00001", "Percent_Lifetime_Remain: value 92, raw 8", "guest disks on it: none"):
             self.assertIn(said, sata)
+        # HOO-1501's goal, "also read the drive's NVMe error log, safely filtered", and the first mate's limit: "print
+        # counts, status codes and times or hour counts, never addresses or serials". An entry holds no time.
+        log = nvme[nvme.index("NVMe errors counted"):nvme.index("  NVMe wear")].splitlines()
+        self.assertEqual([line.strip() for line in log], [
+            "NVMe errors counted since new: 134",
+            "NVMe error log, which holds no times: 15 entries",
+            "status type 0x0 code 0x02: entries 12, error numbers 119 to 134, admin commands 12, I/O commands 0",
+            "status type 0x2 code 0x81: entries 2, error numbers 130 to 131, admin commands 0, I/O commands 2",
+            "status type 0x1 code 0xc9: entries 1, error numbers 127 to 127, admin commands 1, I/O commands 0",
+        ])
+        # The block addresses and a command's number of the entries for reads that failed.
+        for kept in ("1234567893", "1234567894", "2587"):
+            self.assertIn(kept, ERROR_LOG.read_text())
+            self.assertNotIn(kept, output)
+        self.assertEqual([words for _, *words in self.calls() if "-l" in words],
+                         [["smartctl", "-j", "-l", "error,256", "/dev/nvme0n1"]])
         # Only disk lines of a guest's configuration reach the output.
         for kept in ("sshkeys", "secretish", "not for output", "net0"):
             self.assertNotIn(kept, output)
@@ -476,12 +492,24 @@ class ReadJobs(OnNodes):
             "/dev/sda: wear was not read": lambda s: s["smart"]["/dev/sda"]["ata_smart_attributes"]["table"].pop(0),
             "/dev/nvme0n1: wear was not read":
                 lambda s: s["smart"]["/dev/nvme0n1"]["nvme_smart_health_information_log"].pop("percentage_used"),
+            "/dev/nvme0n1: NVMe errors counted since new was not read":
+                lambda s: s["smart"]["/dev/nvme0n1"]["nvme_smart_health_information_log"].pop("num_err_log_entries"),
+            # smartctl leaves the log out when the drive refuses to give it.
+            "/dev/nvme0n1: NVMe error log, which holds no times was not read":
+                lambda s: s["errors"]["/dev/nvme0n1"].pop("nvme_error_information_log"),
         }
         for said, change in cases.items():
             with self.subTest(said):
                 status, output = self.job("drive", change)
                 self.assertEqual(status, 1, output)
                 self.assertIn(said, output)
+
+    # smartctl answers a log without errors with no table.
+    def test_drive_passes_with_an_empty_error_log(self):
+        status, output = self.job("drive", lambda s: s["errors"]["/dev/nvme0n1"].update(
+            nvme_error_information_log={"size": 64, "read": 64, "unread": 0}))
+        self.assertEqual(status, 0, output)
+        self.assertIn("NVMe error log, which holds no times: 0 entries\n", output)
 
     # A spinning drive has no flash to wear out.
     def test_drive_passes_a_spinning_drive_that_reports_no_wear(self):
@@ -551,9 +579,10 @@ class OnlyReads(unittest.TestCase):
 
     def words(self, random_):
         programs = [*READS.READS, "vzdump", "lvremove", "rm", "sh", "ssh", "systemctl", "tee", "zfs", "apt-get"]
-        arguments = ["get", "config", "list", "status", "/nodes/pve-next", "/cluster/resources", "120144", "+%s",
-                     "--output-format", "json", "--vmid", "local-lvm", "--type", "vm", "-j", "-i", "-H", "-A",
-                     "-t", "-s", "-S", "long", "off", "/dev/nvme0n1", "-J", "-o", "PATH,TYPE,MAJ:MIN", "--noheadings",
+        arguments = ["get", "config", "list", "status", "/nodes/pve-next", "/cluster/resources", "/cluster/status",
+                     "/cluster/config", "120144", "+%s", "--output-format", "json", "--vmid", "local-lvm", "--type", "vm",
+                     "-j", "-i", "-H", "-A", "-t", "-s", "-S", "-l", "error,256", "scttemp,1,p", "long", "off",
+                     "/dev/nvme0n1", "/dev/sda", "-J", "-o", "PATH,TYPE,MAJ:MIN", "--noheadings",
                      "--set", "--delete", "--noproxy", "--current", "1", "pbs-nas", "/storage",
                      "/nodes/pve-node-2/storage/local-lvm/status", "/nodes/pve-next/network", "--tree", "lv_name",
                      "/sys/class/net/eno1/carrier", "/etc/passwd", "/var/lib/vz/snippets/a.yaml",
@@ -564,6 +593,8 @@ class OnlyReads(unittest.TestCase):
     def test_no_words_that_change_a_node_or_reach_its_shell_are_sent(self):
         random_ = random.Random(self.SEED)
         real = [["qm", "config", "120144", "--current", "1"], ["pvesh", "get", "/storage", "--output-format", "json"],
+                ["pvesh", "get", "/cluster/status", "--output-format", "json"],
+                ["smartctl", "-j", "-l", "error,256", "/dev/nvme0n1"],
                 ["pvesh", "get", "/nodes/pve-node-2/network", "--output-format", "json"],
                 ["smartctl", "-j", "-i", "-H", "-A", "/dev/nvme0n1"], ["date", "+%s"], ["pvecm", "status"],
                 ["pvs", *READS.LVM_READ_ONLY.split(), "--reportformat", "json", "-o", "pv_name,vg_name"],
@@ -602,12 +633,101 @@ class OnlyReads(unittest.TestCase):
                     self.assertRegex(" ".join(arguments), r"^/sys/class/net/[^/ ]+/lower_[^/ ]+/carrier$")
                 if program == "smartctl":
                     self.assertFalse({"-t", "-s", "-S", "--set"} & set(arguments))
+                    # Some logs of a SATA drive are written, not read: `-l scttemp,1,p` sets how often it logs.
+                    if "-l" in arguments:
+                        self.assertEqual(arguments, ["-j", "-l", "error,256", "/dev/nvme0n1"])
                 if program == "date":
                     self.assertEqual(arguments, ["+%s"])
                 for mark in ";&|<>$`\n()":
                     self.assertNotIn(mark, line.replace("'", ""))
         # Enough of the cases were reads for the assertions to have looked at something.
         self.assertGreater(sent, 500)
+
+
+class ErrorLogFilter(unittest.TestCase):
+    """Rule: whatever a drive's error log holds, the job prints only how many errors there are, their numbers and their
+    status codes, never an address, a serial or another field of an entry."""
+
+    SEED = 1501
+    CASES = 20000
+    LINE = re.compile(r"(?:no status|status type 0x([0-7]) code 0x([0-9a-f]{2})): entries (\d+), "
+                      r"error numbers (\d+) to (\d+), admin commands (\d+), I/O commands (\d+)")
+    FIRST = re.compile(r"(\d+) entries(?:, and (\d+) more were not read)?")
+
+    def entry(self, random_, number):
+        """An entry as smartctl prints it, each field left out where the drive gave none."""
+        kind, code = random_.choice([(0, 2), (0, 11), (1, 0xC9), (2, 0x81),
+                                     (random_.randrange(8), random_.randrange(256))])
+        entry = {
+            "error_count": number, "submission_queue_id": random_.choice([0, 0, random_.randint(1, 64)]),
+            "command_id": random_.randrange(30000, 65535),
+            "status_field": {"value": kind << 8 | code, "do_not_retry": random_.random() < 0.5,
+                             "status_code_type": kind, "status_code": code,
+                             "string": "Unknown Status S5P2NG0R%06d" % random_.randrange(10 ** 6)},
+            "phase_tag": False, "parm_error_location": random_.randrange(30000, 65535),
+            # Higher than any error number here, so a number that is printed tells which field it came from.
+            "lba": {"value": random_.randrange(10 ** 9, 2 ** 63)}, "nsid": random_.randrange(30000, 2 ** 32),
+            "vendor_specific": random_.randrange(1, 256),
+        }
+        for field in ("submission_queue_id", "command_id", "status_field", "parm_error_location", "lba", "nsid"):
+            if random_.random() < 0.1:
+                del entry[field]
+        return entry
+
+    def spoil(self, random_, log):
+        """Puts something else where the job reads a number."""
+        used = [entry for entry in log["table"] if entry]
+        value = random_.choice(["S5P2NG0R000001", "192.0.2.42", None, True, -1, 1.5, [], {"value": 7}, 2 ** 70])
+        place = random_.choice(["unread", "table", *(["status_code", "status_code_type", "submission_queue_id",
+                                                      "error_count", "entry", "status_field"] if used else [])])
+        if place in log:
+            log[place] = value
+        elif place == "entry":
+            log["table"][log["table"].index(random_.choice(used))] = value
+        elif place in ("status_code", "status_code_type"):
+            random_.choice(used)["status_field"] = {"status_code_type": 0, "status_code": 2, place: value}
+        else:
+            random_.choice(used)[place] = value
+
+    def test_only_counts_error_numbers_and_status_codes_are_printed(self):
+        random_, printed, refused = random.Random(self.SEED), 0, 0
+        for case in range(self.CASES):
+            newest, size = random_.randint(1, 9999), random_.choice([4, 16, 64])
+            table = [None if random_.random() < 0.05 else self.entry(random_, newest - at)
+                     for at in range(random_.randint(0, min(size, newest, 12)))]
+            log = {"size": size, "read": size, "unread": random_.choice([0, 0, 192]), "table": table}
+            spoiled = case % 4 == 0
+            if spoiled:
+                self.spoil(random_, log)
+            lines = READS.error_log({"nvme_error_information_log": log, "serial_number": "S5P2NG0R000001"})
+            with self.subTest(log=log):
+                if lines is None:
+                    self.assertTrue(spoiled, "a log as smartctl prints it was not read")
+                    refused += 1
+                    continue
+                printed += 1
+                used = [entry for entry in log["table"] if entry]
+                first = self.FIRST.fullmatch(lines[0])
+                self.assertTrue(first, lines[0])
+                self.assertEqual(int(first[1]), len(used))
+                self.assertIn(first[2], (None, "192"))
+                counted = 0
+                for line in lines[1:]:
+                    found = self.LINE.fullmatch(line)
+                    self.assertTrue(found, line)
+                    kind = found[1] and {"status_code_type": int(found[1], 16), "status_code": int(found[2], 16)}
+                    # Exactly the entries of this status, so no number on the line can be from another field.
+                    same = [entry for entry in used if (entry.get("status_field") or None) is None and kind is None
+                            or kind and entry.get("status_field") and kind.items() <= entry["status_field"].items()]
+                    numbers = [entry["error_count"] for entry in same]
+                    queues = [entry.get("submission_queue_id") for entry in same]
+                    self.assertEqual([int(one) for one in found.groups()[2:]], [
+                        len(same), min(numbers), max(numbers), queues.count(0), sum(bool(one) for one in queues)])
+                    counted += len(same)
+                self.assertEqual(counted, len(used))
+        # Enough of both, so that each half of the cases had something to look at.
+        self.assertGreater(printed, 10000)
+        self.assertGreater(refused, 2000)
 
 
 if __name__ == "__main__":

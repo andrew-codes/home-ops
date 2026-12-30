@@ -45,7 +45,7 @@ READS = {
     'pvs': LVM_READ_ONLY + r' --reportformat json -o pv_name,vg_name',
     'qm': r'config [0-9]+ --current 1',
     'sha256sum': r'/[A-Za-z0-9/_.-]+/snippets/[A-Za-z0-9_.-]+',
-    'smartctl': r'-j -i -H -A /dev/[a-z0-9]+',
+    'smartctl': r'-j (-i -H -A /dev/[a-z0-9]+|-l error,256 /dev/nvme[0-9]+n[0-9]+)',
 }
 # The lines of a guest's configuration that name a disk. Nothing else of a configuration is printed: it also holds
 # keys, a password mask and free text.
@@ -250,14 +250,52 @@ def drives(devices, drives_of):
     return set().union(*(drives_of.get(device, {None}) for device in devices))
 
 
-def smart(node, disk):
-    """What the drive says of itself. smartctl ends non-zero for a drive with something to report, so its answer is
-    read whatever the status."""
-    done = run_on(node, ['smartctl', '-j', '-i', '-H', '-A', disk])
+def smartctl(node, *words):
+    """What smartctl says. It ends non-zero for a drive with something to report, so its answer is read whatever the
+    status."""
     try:
-        said = json.loads(done.stdout)
+        said = json.loads(run_on(node, ['smartctl', '-j', *words]).stdout)
     except ValueError:
-        said = {}
+        said = None
+    return said if isinstance(said, dict) else {}
+
+
+def error_log(said):
+    """An NVMe drive's error log as lines of counts, error numbers and status codes, or None when it was not read. Nothing
+    else of an entry is printed: it also holds the block address and bytes of the maker's own."""
+    def number(value, end):
+        if type(value) is not int or not 0 <= value < end:
+            raise ValueError
+        return value
+
+    log, groups = said.get('nvme_error_information_log'), {}
+    try:
+        unread = number(log['unread'], 257)
+        for entry in log.get('table', []):
+            # smartctl keeps the place of an entry the drive has not used.
+            if entry is None:
+                continue
+            # Without one when the drive filled its field with ones.
+            status = entry.get('status_field')
+            kind = 'no status' if status is None else 'status type 0x%x code 0x%02x' % (
+                number(status['status_code_type'], 8), number(status['status_code'], 256))
+            # Queue 0 takes the commands that manage the drive, and every other queue takes reads, writes and trims. An
+            # error that belongs to no command has no queue.
+            queue = number(entry.get('submission_queue_id', 65535), 65536)
+            groups.setdefault(kind, []).append((number(entry['error_count'], 2 ** 64), queue))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    lines = ['%d entries%s' % (sum(map(len, groups.values())), ', and %d more were not read' % unread if unread else '')]
+    for kind, found in sorted(groups.items(), key=lambda item: -len(item[1])):
+        numbers, queues = zip(*found)
+        lines.append('%s: entries %d, error numbers %d to %d, admin commands %d, I/O commands %d' % (
+            kind, len(found), min(numbers), max(numbers), queues.count(0), sum(0 < one < 65535 for one in queues)))
+    return lines
+
+
+def smart(node, disk):
+    """What the drive says of itself."""
+    said = smartctl(node, '-i', '-H', '-A', disk)
     health = said.get('smart_status', {}).get('passed')
     nvme = said.get('nvme_smart_health_information_log', {})
     facts = {
@@ -266,6 +304,11 @@ def smart(node, disk):
         'powered on, hours': said.get('power_on_time', {}).get('hours'),
         'health': None if health is None else 'passed' if health else 'FAILED',
     }
+    if disk.startswith('/dev/nvme'):
+        # smartctl reads the 16 newest entries unless told how many. No drive keeps more than 256.
+        errors = error_log(smartctl(node, '-l', 'error,256', disk))
+        facts['NVMe errors counted since new'] = nvme.get('num_err_log_entries')
+        facts['NVMe error log, which holds no times'] = errors and '\n    '.join(errors)
     wear = {
         'NVMe wear used, percent': nvme.get('percentage_used'),
         'NVMe spare left, percent': nvme.get('available_spare'),
