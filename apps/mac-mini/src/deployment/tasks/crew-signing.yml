@@ -1,4 +1,7 @@
 ---
+- name: Find the crew's Git
+  ansible.builtin.import_tasks: find-crew-git.yml
+
 - name: Restore the Infinitary crew signing key
   ansible.builtin.command:
     argv:
@@ -9,10 +12,28 @@
     stdin: "{{ crew_signing_key }}"
     stdin_add_newline: false
   become: false
+  environment:
+    PATH: "{{ crew_git.stdout_lines | last | dirname }}:/usr/bin:/bin:/usr/sbin:/sbin"
   register: crew_signing_setup
-  changed_when: crew_signing_setup.stdout == 'CHANGED'
+  changed_when: crew_signing_setup.stdout in ['CHANGED', 'SETTINGS']
   no_log: true
   when: crew_signing_key | default('') | length > 0
+
+# Said by its own tasks, since the installer's output is hidden with the key.
+- name: Note in the job's receipt that Git is too old
+  ansible.builtin.set_fact:
+    crew_signing_noted: >-
+      {{ lookup('ansible.builtin.pipe',
+                'echo ' ~ ('crew signing needs a newer Git on the Mac and was not changed' | quote)
+                ~ ' >> "$HOME_OPS_NOTES"') }}
+  when: lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0 and crew_signing_setup.stdout | default('') == 'OLD GIT'
+
+- name: Stop when the crew's Git cannot scope the signer by checkout folder
+  ansible.builtin.fail:
+    msg: >-
+      {{ crew_git.stdout_lines | last }} is older than Git 2.56, so it cannot scope the crew signer by checkout
+      folder. Crew signing was not changed.
+  when: crew_signing_setup.stdout | default('') == 'OLD GIT'
 
 - name: Report that the optional crew signing key is missing
   ansible.builtin.debug:

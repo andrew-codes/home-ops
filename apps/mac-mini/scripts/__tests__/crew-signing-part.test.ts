@@ -221,9 +221,13 @@ needsAnsible(it)("loads only the signing part's tasks", () => {
     return match ? [match[1]] : []
   })
   expect(names).toEqual([
+    "Find the Git the crew's shell runs",
     "Restore the Infinitary crew signing key",
+    "Note in the job's receipt that Git is too old",
+    "Stop when the crew's Git cannot scope the signer by checkout folder",
     "Report that the optional crew signing key is missing",
     "Note in the job's receipt whether crew signing changed",
+    "Find the Git the crew's shell runs",
     "Verify the Infinitary crew signing key",
   ])
   const verify = spawnSync(
@@ -243,5 +247,8 @@ needsAnsible(it)("loads only the signing part's tasks", () => {
     const match = line.trim().match(/^(?!play #)(.+?)\s+TAGS:/)
     return match ? [match[1]] : []
   })
-  expect(verifyNames).toEqual(["Verify the Infinitary crew signing key"])
+  expect(verifyNames).toEqual([
+    "Find the Git the crew's shell runs",
+    "Verify the Infinitary crew signing key",
+  ])
 })

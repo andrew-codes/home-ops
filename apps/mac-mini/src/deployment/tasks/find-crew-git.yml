@@ -1,0 +1,13 @@
+---
+# The crew's Git is the one its login shell finds, which devtools installs. A task's own PATH finds the Git Apple
+# ships, which is older and skips the condition that scopes the crew signer.
+- name: Find the Git the crew's shell runs
+  ansible.builtin.command:
+    argv:
+      - /bin/zsh
+      - -l
+      - -c
+      - command -v git
+  become: false
+  register: crew_git
+  changed_when: false

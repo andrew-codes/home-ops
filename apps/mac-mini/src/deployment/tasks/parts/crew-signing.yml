@@ -10,8 +10,10 @@
   ansible.builtin.set_fact:
     crew_signing_noted: >-
       {{ lookup('ansible.builtin.pipe',
-                'echo ' ~ ('crew signing was ' ~ ('changed' if crew_signing_setup is changed else 'already in place')
-                           | quote) ~ ' >> "$HOME_OPS_NOTES"') }}
+                'echo ' ~ ({'CHANGED': 'crew signing was changed',
+                            'SETTINGS': 'crew signing key was already in place and its Git settings changed',
+                            'UNCHANGED': 'crew signing was already in place'}[crew_signing_setup.stdout] | quote)
+                ~ ' >> "$HOME_OPS_NOTES"') }}
   when: lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0 and crew_signing_key | default('') | length > 0
 
 - name: Check the crew signing configuration

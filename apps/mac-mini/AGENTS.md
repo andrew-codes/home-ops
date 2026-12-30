@@ -2,7 +2,7 @@ This project sets up the dedicated Mac mini that runs Infinitary work. It runs n
 
 # Never Run `deploy` Or `verify` Without The Captain's Say
 
-`yarn nx run mac-mini:deploy` (and `scripts/deploy.sh`, which it runs) installs software and changes system settings, sudo and SSH on a real Mac that others reach. `verify` logs in to it. Validate with `yarn nx run mac-mini:test` and `yarn nx run mac-mini:lint`, which contact no Mac. A deploy of a Careful change runs once, after its review, as the task's proof.
+`yarn nx run mac-mini:deploy` (and `scripts/deploy.sh`, which it runs) installs software and changes system settings, sudo and SSH on a real Mac that others reach. `verify` logs in to it. Validate with `yarn nx run mac-mini:test` and `yarn nx run mac-mini:lint`, which contact no Mac. The crew signing tests need Git 2.56 or later on PATH; CI has it, Ubuntu 24.04's own package does not. A deploy of a Careful change runs once, after its review, as the task's proof.
 
 A crew never runs these targets directly. On firstmate it can run the reviewed Mac mini jobs listed in [Home Ops jobs](../../scripts/bin/home-ops-jobs.md), each only with the captain's approval of a request that names the job.
 

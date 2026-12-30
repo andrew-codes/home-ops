@@ -190,7 +190,7 @@ it("restores the vault's key, changes nothing once it is in place, and leaves th
         local,
         pick(["[commit]", "[Commit]", "[COMMIT]"]) + "\n\tgpgSign = false\n",
       )
-      expect({ index, said: deploy() }).toEqual({ index, said: "CHANGED" })
+      expect({ index, said: deploy() }).toEqual({ index, said: "SETTINGS" })
       const crew = path.join(home, ".config/infinitary/work")
       git("init", "-q", crew)
       expect(git("-C", crew, "config", "--get", "commit.gpgsign")).toBe(

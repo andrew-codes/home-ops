@@ -138,9 +138,14 @@ item or `private-key` is missing or empty. The key goes to the Mac over the depl
 then makes and verifies commits in disposable repositories under both of Infinitary's folders, and removes them.
 
 The signer is a block in `~/.gitconfig.local`, so Git reads it only while `~/.gitconfig` includes that file, which
-devtools sets up. Git loads the crew signer for repositories whose `.git` directory is under
-`~/Library/Application Support/infinitary` or `~/.config/infinitary`. A linked worktree follows its main repository,
-wherever the worktree itself is. Other repositories keep their personal signing settings. To run the check without
+devtools sets up. Git loads the crew signer for checkouts under `~/Library/Application Support/infinitary` or
+`~/.config/infinitary`. The folder of the checkout decides: a linked worktree inside them signs with the crew key
+wherever its main repository is, and one outside them signs as your own settings say. Other repositories keep their
+personal signing settings.
+
+The crew's Git must be 2.56 or later, the first with this condition. The part checks the Git that the admin's login
+shell finds, and stops without changing anything when it is older. An older Git on the same Mac, such as the one Apple
+ships in `/usr/bin`, skips the condition, so commits made with it are not signed. To run the check without
 restoring a key, use `yarn nx run mac-mini:deploy-part --part=crew-signing-verify`.
 
 The part holds Git's `.gitconfig.local.lock` while it writes. If an interrupted run leaves that lock, check that no

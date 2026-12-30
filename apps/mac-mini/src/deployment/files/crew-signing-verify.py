@@ -55,6 +55,27 @@ def verify(home):
             run(['git', '-C', worktree] + commit, env)
             run(['git', '-C', worktree, 'verify-commit', 'HEAD'], env)
 
+            # The checkout's folder decides, not the folder of its main repository, in both directions.
+            unsigned = ['-c', 'commit.gpgsign=false'] + commit
+            with tempfile.TemporaryDirectory(prefix='.crew-signing-outside-', dir=home) as outside:
+                checkout = str(pathlib.Path(outside) / 'checkout')
+                run(['git', '-C', repo, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add',
+                     '-q', '-b', 'verify-outside', checkout], env)
+                if run(['git', '-C', checkout, 'config', '--get', 'user.signingkey'],
+                       env, allowed=(0, 1)) == str(key):
+                    raise VerificationFailure("A checkout outside Infinitary selects the crew key")
+                personal = str(pathlib.Path(outside) / 'repo')
+                inside = str(pathlib.Path(temporary) / 'inside')
+                run(['git', '-c', 'init.templateDir=', 'init', '-q', personal], env)
+                run(['git', '-C', personal] + unsigned, env)
+                run(['git', '-C', personal, '-c', 'core.hooksPath=/dev/null', 'worktree', 'add',
+                     '-q', '-b', 'verify-inside', inside], env)
+                if run(['git', '-C', inside, 'config', '--get', 'user.signingkey'],
+                       env, allowed=(0, 1)) != str(key):
+                    raise VerificationFailure("A checkout inside Infinitary does not select the crew key")
+                run(['git', '-C', inside] + commit, env)
+                run(['git', '-C', inside, 'verify-commit', 'HEAD'], env)
+
 
 if __name__ == '__main__':
     try:

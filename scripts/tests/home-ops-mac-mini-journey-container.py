@@ -342,6 +342,21 @@ class Journey(unittest.TestCase):
                 self.assertNotIn("Connection", SSHD_LOG.read_text())
                 self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
 
+    # The captain's choice on review may need a newer Git. An older one skips the condition without a word, so the job
+    # says so and leaves signing as it was.
+    def test_requested_a_signing_job_stops_when_the_crews_git_is_too_old(self):
+        home = self.signing_mac()
+        # The Git the crew's login shell finds: 2.43 reads no value through a condition it does not know.
+        old = MAC / "bin/git"
+        old.write_text('#!/bin/sh\ncase "$*" in *crew.probe) exit 1 ;; esac\nexec /usr/bin/git "$@"\n')
+        old.chmod(0o755)
+        self.addCleanup(old.unlink)
+        before = self.held(home)
+        code, receipt = self.run_job("mac-mini:deploy-crew-signing", host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
+                         (1, "JOB", "crew signing needs a newer Git on the Mac and was not changed"), SSHD_LOG.read_text())
+        self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
+
     # "Without ... weakening an SSH check".
     def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):
         for job, extra in (("mac-mini:deploy-crew-tools", []), ("mac-mini:deploy-crew-signing", []),

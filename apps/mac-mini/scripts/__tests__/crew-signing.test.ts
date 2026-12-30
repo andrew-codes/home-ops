@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -222,6 +223,28 @@ it("signs in both Infinitary folders while personal repositories keep their sign
         ]).trim(),
       ).toBe(nextPersonalKey)
     }
+    // The captain's choice on review: the checkout's folder decides, wherever its main repository is.
+    const crewMain = path.join(home, ".config/infinitary/work/repo")
+    const personalMain = path.join(home, "personal")
+    for (const [main, checkout, signer] of [
+      [crewMain, path.join(home, "outside-checkout"), nextPersonalKey],
+      [
+        personalMain,
+        path.join(home, ".config/infinitary/work/inside-checkout"),
+        path.join(realpathSync(home), ".ssh/infinitary_crew_signing_ed25519"),
+      ],
+    ]) {
+      run("git", ["-C", main, "worktree", "add", "-q", "--detach", checkout])
+      expect(
+        run("git", [
+          "-C",
+          checkout,
+          "config",
+          "--get",
+          "user.signingkey",
+        ]).trim(),
+      ).toBe(signer)
+    }
     // Seeded path variants check that sibling names do not inherit the crew signer.
     let seed = 0x5eed
     for (let i = 0; i < 24; i++) {
@@ -284,6 +307,36 @@ it("signs in both Infinitary folders while personal repositories keep their sign
     })
     expect(brokenWorktree.status).not.toBe(0)
     expect(existsSync(path.join(root, "worktree-verify-attempted"))).toBe(true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// Intent: the captain's choice on review may need a newer Git, and an older one skips the condition without a word,
+// so the installer must stop before it writes.
+it("writes nothing when Git cannot scope the signer by checkout folder", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "crew-signing-old-git-"))
+  try {
+    const home = path.join(root, "home")
+    const bin = path.join(root, "bin")
+    mkdirSync(home)
+    mkdirSync(bin)
+    const realGit = spawnSync("which", ["git"], {
+      encoding: "utf8",
+    }).stdout.trim()
+    // Git 2.43 reads no value through the condition it does not know: exit 1 and no output.
+    writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh\ncase "$*" in *crew.probe) exit 1 ;; esac\nexec ${JSON.stringify(realGit)} "$@"\n`,
+      { mode: 0o755 },
+    )
+    const result = spawnSync("python3", [script, home], {
+      input: "a key that is never read",
+      encoding: "utf8",
+      env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` },
+    })
+    expect(result.stdout.trim()).toBe("OLD GIT")
+    expect(readdirSync(home)).toEqual([])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

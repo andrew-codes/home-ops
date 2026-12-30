@@ -38,6 +38,24 @@ def write(path, content, mode):
     return True
 
 
+def git_scopes_by_checkout():
+    """Whether the Git on PATH reads an includeIf "worktree:" condition, new in Git 2.56. An older Git skips it
+    without a word, which would leave every crew commit unsigned."""
+    with tempfile.TemporaryDirectory() as folder:
+        folder = pathlib.Path(folder).resolve()
+        repository, included, probe = folder / "repository", folder / "included", folder / "config"
+        included.write_text("[crew]\n\tprobe = read\n")
+        # A trailing slash matches the checkouts below a folder, never the folder itself, as for the crew's two.
+        probe.write_text('[includeIf ' + quote('worktree:' + str(folder) + '/') + ']\n\tpath = '
+                         + quote(included) + '\n')
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=str(probe), GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", "-c", "init.templateDir=", "init", "-q", str(repository)], env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        read = subprocess.run(["git", "-C", str(repository), "config", "--get", "crew.probe"], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        return read.stdout.strip() == b"read"
+
+
 def install(home, private):
     home = pathlib.Path(home).resolve()
     ssh = home / ".ssh"
@@ -77,7 +95,9 @@ def install(home, private):
                 text += section + "\n"
         block = BEGIN + "\n"
         for directory in (home / "Library" / "Application Support" / "infinitary", crew):
-            block += '[includeIf ' + quote('gitdir:' + str(directory) + '/') + ']\n\tpath = ' + quote(config) + '\n'
+            # Git matches the condition against the checkout's real path only.
+            block += ('[includeIf ' + quote('worktree:' + str(directory.resolve()) + '/') + ']\n\tpath = '
+                      + quote(config) + '\n')
         block += END + "\n"
         # The block stays where it is unless a line below it overrides it, so that a repeat run changes
         # no file after unrelated settings are added. Git names the settings in those lines; the header
@@ -115,9 +135,10 @@ def install(home, private):
             app_data = home / "Library" / "Application Support" / "infinitary"
             changed = not app_data.is_dir()
             app_data.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if not key.is_file() or key.read_bytes() != private or (key.stat().st_mode & 0o777) != 0o600:
+            key_changed = (not key.is_file() or key.read_bytes() != private
+                           or (key.stat().st_mode & 0o777) != 0o600)
+            if key_changed:
                 os.replace(candidate, key)
-                changed = True
             changed |= write(pathlib.Path(str(key) + '.pub'), public, 0o644)
             # Crew commits can use different configured addresses; only this key is trusted here.
             changed |= write(signers, '* namespaces="git" ' + public, 0o644)
@@ -130,7 +151,7 @@ def install(home, private):
                 os.replace(lock, local)
                 lock_owned = False
                 changed = True
-            return changed
+            return "CHANGED" if key_changed else "SETTINGS" if changed else "UNCHANGED"
         finally:
             if candidate.exists():
                 candidate.unlink()
@@ -156,7 +177,10 @@ def main():
     if not private.strip():
         print("SKIPPED")
         return
-    print("CHANGED" if install(sys.argv[1], private.strip() + b'\n') else "UNCHANGED")
+    if not git_scopes_by_checkout():
+        print("OLD GIT")
+        return
+    print(install(sys.argv[1], private.strip() + b'\n'))
 
 
 if __name__ == '__main__':

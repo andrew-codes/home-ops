@@ -1,4 +1,7 @@
 ---
+- name: Find the crew's Git
+  ansible.builtin.import_tasks: find-crew-git.yml
+
 - name: Verify the Infinitary crew signing key
   ansible.builtin.command:
     argv:
@@ -6,5 +9,7 @@
       - -c
       - "{{ lookup('ansible.builtin.file', '../files/crew-signing-verify.py') }}"
       - "{{ admin_home }}"
+  environment:
+    PATH: "{{ crew_git.stdout_lines | last | dirname }}:/usr/bin:/bin:/usr/sbin:/sbin"
   become: false
   changed_when: false
