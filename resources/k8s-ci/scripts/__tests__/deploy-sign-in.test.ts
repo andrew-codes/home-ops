@@ -8,7 +8,7 @@ import type {
   SshServers,
 } from "@ha/ssh-public-keys/test-support/ssh-servers"
 import { execFileSync } from "node:child_process"
-import type { SpawnOptions } from "node:child_process"
+import type { ChildProcess, SpawnOptions } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { parse } from "yaml"
@@ -28,6 +28,8 @@ const mockRun = {
   vars: {},
   controlFolder: "",
   signal: undefined as AbortSignal | undefined,
+  /** The plays of the deploy, in turn. */
+  plays: [] as ChildProcess[],
 }
 jest.mock("node:child_process", () => {
   const actual = jest.requireActual("node:child_process")
@@ -41,6 +43,7 @@ jest.mock("node:child_process", () => {
       const end = () => process.kill(-play.pid, "SIGTERM")
       mockRun.signal?.addEventListener("abort", end)
       play.once("exit", () => mockRun.signal?.removeEventListener("abort", end))
+      mockRun.plays.push(play)
       return play
     },
   }
@@ -76,6 +79,8 @@ const withCiMachine = (
       failure: string
       output: string
       written: { stdout: string; stderr: string }
+      /** How ansible-playbook ended, for each play. */
+      statuses: (number | null)[]
     }>,
     knownHosts: string,
     printed: () => string,
@@ -114,6 +119,7 @@ const withCiMachine = (
       (waitSeconds) =>
         servers.alongside(async (signal) => {
           mockRun.signal = signal
+          mockRun.plays = []
           mockRun.vars = {
             known_hosts_file: knownHosts,
             ansible_user: servers.user,
@@ -123,7 +129,8 @@ const withCiMachine = (
             () => "",
             (error: Error) => error.message,
           )
-          return { failure, output: printed(), written }
+          const statuses = mockRun.plays.map(({ exitCode }) => exitCode)
+          return { failure, output: printed(), written, statuses }
         }),
       knownHosts,
       printed,
@@ -234,9 +241,11 @@ const withCiMachine = (
           loseTheConnection()
           goAhead()
 
-          const { failure, output, written } = await running
+          const { failure, output, written, statuses } = await running
 
           expect(written[stream]).toContain("UNREACHABLE!")
+          // The status that makes the deploy try again when no key was refused.
+          expect(statuses).toEqual([4])
           expect(failure).toContain(
             `ssh refused the CI machine's host key when it connected to ${network.address} again.`,
           )
@@ -259,9 +268,10 @@ const withCiMachine = (
           await running.until(() => printed().includes("UNREACHABLE!"))
           await server.start()
 
-          const { failure, output } = await running
+          const { failure, output, statuses } = await running
 
           expect(failure).toBe("")
+          expect(statuses).toEqual([4, 0])
           expect(output.match(/^PLAY \[/gm)).toHaveLength(2)
           expect(server.signIns()).toBe(2)
         }, twoSteps),
