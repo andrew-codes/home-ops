@@ -73,18 +73,39 @@
     lvm_read_only: --nolocking --config devices/hints=none --devicesfile=
     # The measured management-path speed, 900 Mbit/s, for the printed estimate. The storage path is not measured.
     link_mib_per_s: 107
-    # To the address Proxmox itself uses for the target, with the host key the target keeps in the cluster's files
-    # (PVE/SSHInfo.pm). Its name need not resolve. -F /dev/null because the ssh settings of the node this runs on could
-    # accept any key, name another source of keys or reuse a connection that is already open.
+    # Every question to the target goes to the address Proxmox itself uses for it, under the saved host key alone.
+    # -F /dev/null because the ssh settings of the node this runs on could accept any key, name another source of keys
+    # or reuse a connection that is already open.
     target_ssh: >-
-      ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
-      -o HostKeyAlias={{ to_node }} -o UserKnownHostsFile=/etc/pve/nodes/{{ to_node }}/ssh_known_hosts
-      -o GlobalKnownHostsFile=none root@{{ to_address }}
-    # The same under the saved host key alone, for the one sign-in that comes before target_ssh may be trusted.
-    saved_key_ssh: >-
       ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
       -o UserKnownHostsFile=none -o GlobalKnownHostsFile=none
       -o "KnownHostsCommand=/bin/echo %H {{ to_host_key }}" root@{{ to_address }}
+    # The target's own API, asked there. Asked for another node's path, pvesh makes this same hop itself, under the key
+    # the cluster keeps (PVE/CLI/pvesh.pm).
+    target_pvesh: "{{ target_ssh }} pvesh --noproxy"
+    # qm migrate makes connections of its own, and takes no ssh options. They trust the key the cluster keeps for the
+    # target and what the ssh settings of this node add (PVE/SSHInfo.pm). So this ends with an error, before it, unless
+    # that key is the one that the machine with the saved key has, and those settings neither accept another one nor
+    # reuse a connection that is already open.
+    cluster_key_file: /etc/pve/nodes/{{ to_node }}/ssh_known_hosts
+    migration_goes_to_the_target: |
+      if [ "$(cat {{ cluster_key_file }})" != {{ ([to_node] + own_host_key.stdout.split()[:2]) | join(' ') | quote }} ]; then
+        echo "The cluster keeps another host key for {{ to_node }} than the machine with the saved key has, or none, so" \
+          "{{ from_node }} could copy the VM to another machine. pvecm updatecerts on {{ to_node }} writes its own key" \
+          "there. Nothing was copied." >&2
+        exit 1
+      fi
+      case "$(ssh -G -e none -o BatchMode=yes -o HostKeyAlias={{ to_node }} -o UserKnownHostsFile={{ cluster_key_file }} \
+        -o GlobalKnownHostsFile=none root@{{ to_address }} |
+        grep -E '^(controlpath|knownhostscommand|stricthostkeychecking|verifyhostkeydns) ' | sort | tr '\n' ,)" in
+      'stricthostkeychecking ask,verifyhostkeydns false,' | 'stricthostkeychecking true,verifyhostkeydns false,') ;;
+      *)
+        echo "The ssh settings of root on {{ from_node }} let it accept another host key for {{ to_node }}, or reuse an" \
+          "open connection. Take StrictHostKeyChecking, KnownHostsCommand, VerifyHostKeyDNS and ControlPath out of" \
+          "them for {{ to_node }}. Nothing was copied." >&2
+        exit 1
+        ;;
+      esac
     # The CPU flags of x86-64-v3 (what QEMU's x86-64-v3 model needs), as /proc/cpuinfo names them.
     shared_cpu_flags: [avx, avx2, bmi1, bmi2, f16c, fma, abm, movbe, xsave]
     shutdown_timeout_seconds: 900
@@ -144,34 +165,34 @@
           second node. Compare the hostname and host fields of the pve-node-2 item with the cluster. Nothing was changed.
         quiet: true
 
-    - name: Read the host key the cluster keeps for the target node
-      ansible.builtin.command: cat /etc/pve/nodes/{{ to_node }}/ssh_known_hosts
-      register: cluster_host_key
-      changed_when: false
-
-    # Proxmox keeps a node's RSA key there (PVE/Cluster/Setup.pm) and the saved one is an ED25519 key, so the two texts
-    # always differ. The machine that proves it holds the saved key says which RSA key is its own.
-    - name: Read that key from the machine that holds the saved one
-      ansible.builtin.command: "{{ saved_key_ssh }} cat /etc/ssh/ssh_host_rsa_key.pub"
+    # Proxmox keeps a node's RSA key in the cluster's files (PVE/Cluster/Setup.pm) and the saved one is an ED25519 key, so
+    # the two texts always differ. The machine that proves it holds the saved key says which RSA key is its own.
+    - name: Read the target node's own RSA host key
+      ansible.builtin.command: "{{ target_ssh }} cat /etc/ssh/ssh_host_rsa_key.pub"
       register: own_host_key
       changed_when: false
 
-    # Before the first pvesh of the target's own API: like target_ssh and qm migrate, it signs in there with the key
-    # the cluster keeps.
-    - name: Require the cluster to keep the host key of the machine that holds the saved one
+    - name: Look at what Proxmox's own connections to the target node would trust
+      ansible.builtin.shell:
+        cmd: "{{ migration_goes_to_the_target }}"
+        executable: /bin/sh
+      register: migration_trust
+      failed_when: false
+      changed_when: false
+
+    - name: Require them to reach that machine and no other, before anything changes
       ansible.builtin.assert:
-        that: cluster_host_key.stdout.split() == [to_node] + own_host_key.stdout.split()[:2]
-        fail_msg: >-
-          The cluster keeps another host key for {{ to_node }} than the machine with the saved key has, so a sign-in from
-          {{ from_node }} could reach another machine. `pvecm updatecerts` on {{ to_node }} writes the node's own key there.
-          Nothing was changed.
+        that: migration_trust.rc == 0
+        fail_msg: "{{ migration_trust.stderr }}"
         quiet: true
 
     - name: Read the CPU flags of both nodes
-      ansible.builtin.command: pvesh get /nodes/{{ item }}/status --output-format json
-      loop: ["{{ from_node }}", "{{ to_node }}"]
+      ansible.builtin.command: "{{ item.pvesh }} get /nodes/{{ item.node }}/status --output-format json"
+      loop:
+        - { node: "{{ from_node }}", pvesh: pvesh }
+        - { node: "{{ to_node }}", pvesh: "{{ target_pvesh }}" }
       loop_control:
-        label: "{{ item }}"
+        label: "{{ item.node }}"
       register: node_status
       changed_when: false
 
@@ -180,11 +201,11 @@
         that:
           - shared_cpu_flags | difference((item.stdout | from_json).cpuinfo.flags.split()) | length == 0
         fail_msg: >-
-          {{ item.item }} does not run the shared CPU type x86-64-v3: its CPU lacks {{ shared_cpu_flags | difference((item.stdout | from_json).cpuinfo.flags.split()) | join(', ') }}. Nothing was changed.
+          {{ item.item.node }} does not run the shared CPU type x86-64-v3: its CPU lacks {{ shared_cpu_flags | difference((item.stdout | from_json).cpuinfo.flags.split()) | join(', ') }}. Nothing was changed.
         quiet: true
       loop: "{{ node_status.results }}"
       loop_control:
-        label: "{{ item.item }}"
+        label: "{{ item.item.node }}"
 
     - name: Find the VM by its ID
       ansible.builtin.set_fact:
@@ -236,7 +257,7 @@
       changed_when: false
 
     - name: Read the bridges of the target node
-      ansible.builtin.command: pvesh get /nodes/{{ to_node }}/network --output-format json
+      ansible.builtin.command: "{{ target_pvesh }} get /nodes/{{ to_node }}/network --output-format json"
       register: target_network
       changed_when: false
 
@@ -515,7 +536,11 @@
       when: move_mode == 'move'
       block:
         - name: Move the running VM online with its local disks
-          ansible.builtin.command: qm migrate {{ vm_id }} {{ to_node }} --online --with-local-disks --targetstorage {{ disk_storage }}
+          ansible.builtin.shell:
+            cmd: |
+              {{ migration_goes_to_the_target }}
+              exec qm migrate {{ vm_id }} {{ to_node }} --online --with-local-disks --targetstorage {{ disk_storage }}
+            executable: /bin/sh
           changed_when: true
       rescue:
         - name: Read where the VM is after the aborted online move (move mode)
@@ -547,17 +572,21 @@
       when: move_mode == 'offline'
 
     - name: Move the VM and its disk to the target node (offline mode)
-      ansible.builtin.command: qm migrate {{ vm_id }} {{ to_node }} --with-local-disks --targetstorage {{ disk_storage }}
+      ansible.builtin.shell:
+        cmd: |
+          {{ migration_goes_to_the_target }}
+          exec qm migrate {{ vm_id }} {{ to_node }} --with-local-disks --targetstorage {{ disk_storage }}
+        executable: /bin/sh
       when: move_mode == 'offline'
       changed_when: true
 
     - name: Start the VM on the target node (offline mode)
-      ansible.builtin.command: pvesh create /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/start
+      ansible.builtin.command: "{{ target_pvesh }} create /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/start"
       when: move_mode == 'offline'
       changed_when: true
 
     - name: Wait for the VM to run on the target node (move and offline modes)
-      ansible.builtin.command: pvesh get /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/current --output-format json
+      ansible.builtin.command: "{{ target_pvesh }} get /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/current --output-format json"
       register: running
       until: (running.stdout | from_json).status == 'running'
       retries: "{{ start_retries | int }}"

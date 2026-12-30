@@ -25,7 +25,7 @@ NODES = {'pve-next': 'PVE_NEXT', 'pve-node-2': 'PVE_NODE_2'}
 
 # What may reach a node: the arguments of each command, joined with one space. No argument holds a space or anything
 # a shell reads, so the joined form says exactly what runs.
-ARGUMENT = re.compile(r'[A-Za-z0-9/_.:,=+%-]+')
+ARGUMENT = re.compile(r'[A-Za-z0-9/_.:,=+%@-]+')
 LVM_READ_ONLY = '--nolocking --config devices/hints=none --devicesfile='
 READS = {
     # lower_<port> exists only while the port is on the running bridge. The other two files are public host keys.
@@ -48,6 +48,9 @@ READS = {
     'qm': r'config [0-9]+ --current 1',
     'sha256sum': r'/[A-Za-z0-9/_.-]+/snippets/[A-Za-z0-9_.-]+',
     'smartctl': r'-j (-i -H -A /dev/[a-z0-9]+|-l error,256 /dev/nvme[0-9]+n[0-9]+)',
+    # The settings ssh would take for Proxmox's own hop. With -G it opens no connection.
+    'ssh': r'-G -e none -o BatchMode=yes -o HostKeyAlias=([a-z0-9-]+)'
+           r' -o UserKnownHostsFile=/etc/pve/nodes/\1/ssh_known_hosts -o GlobalKnownHostsFile=none root@[0-9A-Fa-f.:]+',
 }
 # What `board` alone may send. A play is handed the whole answer and can print it, and these can hold a serial number.
 BOARD_READS = {
@@ -180,18 +183,17 @@ def saved_key(node):
 
 
 def forward_ssh(words):
-    """The one hop a play makes itself, from pve-next to pve-node-2 as root, under the saved host key or the one the
-    cluster keeps. The job signs in to pve-node-2 directly, under the saved one: pve-next has no key of the job's, and no
-    command runs through it."""
-    name = own_name('pve-node-2')
-    for keys in (['-o', f'HostKeyAlias={name}', '-o', f'UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts',
-                  '-o', 'GlobalKnownHostsFile=none'],
-                 ['-o', 'UserKnownHostsFile=none', '-o', 'GlobalKnownHostsFile=none',
-                  '-o', 'KnownHostsCommand=/bin/echo %H ' + saved_key('pve-node-2')]):
-        hop = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
-               *keys, 'root@' + os.environ['HOME_OPS_PVE_NODE_2_HOST']]
-        if words[:len(hop)] == hop:
-            return forward('pve-node-2', words[len(hop):])
+    """The one hop a play makes itself, from pve-next to pve-node-2 as root, under the saved host key. The job signs in to
+    pve-node-2 directly, under that same key: pve-next has no key of the job's, and no command runs through it. What
+    pve-next's ssh would do on Proxmox's own hop, a play asks there."""
+    if words[:1] == ['-G']:
+        return forward('pve-next', ['ssh', *words])
+    hop = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
+           '-o', 'UserKnownHostsFile=none', '-o', 'GlobalKnownHostsFile=none',
+           '-o', 'KnownHostsCommand=/bin/echo %H ' + saved_key('pve-node-2'),
+           'root@' + os.environ['HOME_OPS_PVE_NODE_2_HOST']]
+    if words[:len(hop)] == hop:
+        return forward('pve-node-2', words[len(hop):])
     print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
     return 126
 
