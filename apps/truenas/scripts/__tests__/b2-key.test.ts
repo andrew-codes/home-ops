@@ -102,6 +102,8 @@ type Command = {
   env?: Record<string, string | undefined>
 }
 
+const itemId = "3fqkz7yy5jduhbrbt7wzdfbvxa"
+
 const world = () => ({
   keys: new Map<string, Stored>([
     [
@@ -126,11 +128,15 @@ const world = () => ({
   nas: { account: limitedId, key: secrets[limitedId] as string },
   // As the truenas item stands: an ID with a secret Backblaze refuses.
   item: {
+    id: itemId,
+    version: 8,
     fields: [
       { id: "a", label: "username", type: "STRING", value: "admin" },
       { id: "b", label: "b2-key-id", type: "STRING", value: limitedId },
       { id: "c", label: "b2-key", type: "CONCEALED", value: "K000refused" },
       { id: "d", label: "csi-api-key", type: "CONCEALED", value: "csi-1" },
+      { id: "e", label: "ip", type: "STRING", value: "192.0.2.5" },
+      { id: "f", label: "health-dir", type: "STRING", value: "/mnt/health" },
     ],
   },
   commands: [] as Command[],
@@ -353,7 +359,7 @@ const editItem = (command: string, args: string[], input: string): string => {
   try {
     fs.writeFileSync(
       path.join(bin, "op"),
-      `#!${process.execPath}\nconst fs = require("node:fs")\nif (process.argv.slice(2).join(" ") !== "item edit truenas --vault home-ops") process.exit(2)\nif (fs.fstatSync(0).isFIFO()) fs.writeFileSync(${JSON.stringify(written)}, fs.readFileSync(0))\n`,
+      `#!${process.execPath}\nconst fs = require("node:fs")\nif (process.argv.slice(2).join(" ") !== "item edit ${itemId} --vault home-ops") process.exit(2)\nif (fs.fstatSync(0).isFIFO()) fs.writeFileSync(${JSON.stringify(written)}, fs.readFileSync(0))\n`,
       { mode: 0o755 },
     )
     const result = spawnSync(command, args, {
@@ -431,10 +437,13 @@ const fakeRun =
       }
       return fail()
     }
-    if (line === "op item get truenas --vault home-ops --format json") {
+    if (
+      line ===
+      "op item get truenas --vault home-ops --format json --cache=false"
+    ) {
       return ok(JSON.stringify(w.item))
     }
-    if (line.includes("op item edit truenas")) {
+    if (line.includes("op item edit")) {
       // The test write comes while the item does not yet name a new key.
       const saving = isSave(options!.input!)
       if (!saving && w.testWrite === "refused") {
@@ -447,7 +456,10 @@ const fakeRun =
       const written = shell
         ? editItem(command, args, options!.input!)
         : options!.input!
-      if (written) w.item = JSON.parse(written)
+      // 1Password numbers each save.
+      if (written) {
+        w.item = { ...JSON.parse(written), version: w.item.version + 1 }
+      }
       return !saving && w.testWrite === "failed-after" ? fail() : ok()
     }
     throw new Error(`unexpected command ${line}`)
@@ -459,6 +471,11 @@ const isEdit = (args: string[]): boolean =>
 // The write of a key, as against the test write before it.
 const isSave = (input: string): boolean =>
   Object.values(secrets).some((secret) => input.includes(secret))
+
+/** A person reads the item again and names the version they saw. */
+const inspect = (w: World) => {
+  process.env.B2_ITEM_VERSION = String(w.item.version)
+}
 
 const applied: Record<string, string | undefined>[] = []
 const command = (w: World, over: Partial<Ports> = {}) =>
@@ -506,6 +523,8 @@ beforeEach(() => {
   process.env = {
     ...env,
     OP_VAULT: "home-ops",
+    B2_ITEM_ID: itemId,
+    B2_ITEM_VERSION: "8",
     B2_ADMIN_KEY_ID_REF: "op://Private/admin/key-id",
     B2_ADMIN_KEY_REF: "op://Private/admin/application-key",
   }
@@ -558,6 +577,8 @@ test("moves the NAS to a bucket key that syncs and cannot delete", async () => {
     ["b2-key-id", newId],
     ["b2-key", secrets[newId]],
     ["csi-api-key", "csi-1"],
+    ["ip", "192.0.2.5"],
+    ["health-dir", "/mnt/health"],
     ["b2-key-new-name", w.keys.get(newId)!.name],
     ["b2-key-trial-id", newId],
   ])
@@ -843,6 +864,7 @@ test("a late write that lands after a second run leaves both keys working", asyn
   })
   expect(failure).toContain("until the write has been reconciled")
 
+  inspect(w)
   await command(w)
   land()
 
@@ -852,6 +874,83 @@ test("a late write that lands after a second run leaves both keys working", asyn
     expect(w.keys.has(id)).toBe(true)
     expect(w.proven.has(id)).toBe(true)
   }
+})
+
+// Source: the review's ask that the switch write only the item that was
+// inspected, at its inspected version or the one its own test write made.
+test.each([
+  [
+    "another item answers to the name",
+    (w: World) => (w.item.id = "another"),
+    "it is not the item inspected",
+  ],
+  [
+    "the item was saved since it was inspected",
+    (w: World) => (w.item.version = 9),
+    "it is at version 9, not 8",
+  ],
+  [
+    "no inspected version is given",
+    () => delete process.env.B2_ITEM_VERSION,
+    "set B2_ITEM_ID and B2_ITEM_VERSION",
+  ],
+  [
+    "ip is missing, username twice and health-dir blank",
+    (w: World) => {
+      w.item.fields = w.item.fields.filter((f) => f.label !== "ip")
+      w.item.fields.push({ ...w.item.fields[0] })
+      w.item.fields.find((f) => f.label === "health-dir")!.value = " "
+    },
+    "ip is missing, username is there more than once, health-dir is blank.",
+  ],
+])("when %s, nothing is written and no key made", async (_, arrange, said) => {
+  const w = world()
+  arrange(w)
+  const failure = await failureOf(w)
+
+  expect(failure).toContain("Nothing was written to the truenas item")
+  expect(failure).toContain(said)
+  expect(w.commands.some((c) => c.line.includes("op item edit"))).toBe(false)
+  expectUnchanged(w)
+  expectNoSecretShown(w, failure)
+})
+
+test("an edit between the test write and the save is refused", async () => {
+  const w = world()
+  const backblaze = fakeFetch(w)
+  const failure = await failureOf(w, {
+    fetch: async (input, init) => {
+      if (String(input).endsWith("b2_create_key")) {
+        w.item.fields[0].value = "someone-else"
+        w.item.version++
+      }
+      return backblaze(input, init)
+    },
+  })
+
+  expect(failure).toContain("it is at version 10, not 9")
+  expect(
+    w.commands.filter((c) => c.line.includes("op item edit")),
+  ).toHaveLength(1)
+  expect(field(w, "username")).toBe("someone-else")
+  expectUnchanged(w)
+  expectNoSecretShown(w, failure)
+})
+
+// A save beside this run's own leaves the item two versions on.
+test("a write that does not read back one version on is not confirmed", async () => {
+  const w = world()
+  const commands = fakeRun(w)
+  const failure = await failureOf(w, {
+    run: (name, args, options) => {
+      const result = commands(name, args, options)
+      if (isEdit(args)) w.item.version++
+      return result
+    },
+  })
+
+  expect(failure).toContain("did not confirm the test write")
+  expectUnchanged(w)
 })
 
 test("a NAS field that holds something other than a key ID is not printed", async () => {
@@ -1108,8 +1207,8 @@ test("a stored key is applied as it is exactly when it is narrow", async () => {
 // Rule, from the spec of the switch (refused, reply lost and late requests, up to
 // three runs): the NAS only gets a key that passed the trial; a key 1Password
 // holds is never deleted; every other key made and every trial folder left is
-// named in an error; and a run that starts once late requests have landed
-// finishes, making no key where 1Password holds a proven one. Bounded here: each
+// named in an error; and a run that starts once late requests have landed and
+// the item was inspected again finishes, making no key where 1Password holds a proven one. Bounded here: each
 // command, request and playbook run of a whole switch, alone and in pairs,
 // refused or with the reply lost, and creating the key and saving it also done
 // only after the run ended.
@@ -1196,12 +1295,14 @@ test("no failure of one or two steps leaves a stray key, or an unproven one on t
   const check = async (faults: Fault[]) => {
     const w = world()
     info.mockClear()
+    process.env.B2_ITEM_VERSION = String(w.item.version)
     const first = await attempt(w, faults)
     const after = broken(w, first.failure)
     const held = field(w, "b2-key-id")!
     const proven = w.created.includes(held)
     const created = w.created.length
     const stray = w.versions.length
+    inspect(w)
     const again = await attempt(w, [])
     if (again.failure) after.push(`the next run failed: ${again.failure}`)
     if (w.nas.account !== field(w, "b2-key-id")) after.push("not switched")

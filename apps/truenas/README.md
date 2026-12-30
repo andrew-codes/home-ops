@@ -192,8 +192,17 @@ What this key can still do: `writeFiles` lets it hide or upload over any file in
 
 Backblaze's website cannot make a key with these rights, so [`scripts/b2-key.ts`](scripts/b2-key.ts) makes it through the API. The captain runs it in Terminal on the MacBook Pro, never an agent session. It needs `rclone`, `op` signed in to the 1Password app and, to create the key, a key that may `writeKeys`, `deleteKeys`, `listKeys`, `deleteFiles`, `listBuckets` and `listFiles` (the master application key is one), named by its two 1Password references. A value in place of a reference is refused:
 
+A write to the truenas item replaces the whole item with what `op` is sent, which can remove a passkey. Before you run it, open the item in the 1Password app, check that it shows no passkey, and name that item and its version in `B2_ITEM_ID` and `B2_ITEM_VERSION`:
+
+```bash
+op item get truenas --vault <vault-name> --format json --cache=false | jq '{id, version}'
+```
+
+Do not edit the item while the command runs.
+
 ```bash
 env -u OP_SERVICE_ACCOUNT_TOKEN OP_VAULT=<vault-name> \
+  B2_ITEM_ID=<id> B2_ITEM_VERSION=<version> \
   B2_ADMIN_KEY_ID_REF='op://<vault>/<item>/<field>' B2_ADMIN_KEY_REF='op://<vault>/<item>/<field>' \
   nix shell nixpkgs#rclone -c yarn nx run truenas:b2-key-switch
 ```
@@ -208,7 +217,9 @@ In order, it:
 6. saves the key to `truenas/b2-key-id` and `truenas/b2-key`, and its ID to `truenas/b2-key-trial-id` as the record that it passed;
 7. applies only the cloud credential ([`src/deploy/b2-credential.yml`](src/deploy/b2-credential.yml)) over the same SSH settings, and checks the NAS holds the new key ID.
 
-When a step before the save fails, the new key is deleted and the NAS is left as it was. An answer can be lost, or the work done after the command gave up, so the command says what it cannot know. A key whose creation got no answer is looked for by its name and deleted; when it is not listed yet, the error says to look again. From the save on, the key is never deleted: unless the truenas item reads back as written, the error names the key for you to check. It gives `op`'s reason only as one of a few fixed sentences, because `op`'s own words can quote the item. The command pipes the item to `op item edit`, which reads it from a pipe only. Whatever the command could not confirm it removed, a key or a trial folder, is named too.
+When a step before the save fails, the new key is deleted and the NAS is left as it was. An answer can be lost, or the work done after the command gave up, so the command says what it cannot know. A key whose creation got no answer is looked for by its name and deleted; when it is not listed yet, the error says to look again. From the save on, the key is never deleted: unless the truenas item reads back as written, the error names the key for you to check. It gives `op`'s reason only as one of a few fixed sentences, because `op`'s own words can quote the item. The command sends the item to `op item edit` through a pipe, because `op` has been seen to leave unread what Node hands it directly. Whatever the command could not confirm it removed, a key or a trial folder, is named too.
+
+Before each write it reads the item uncached and writes nothing unless it is the item `B2_ITEM_ID` names, at `B2_ITEM_VERSION` or the version its own confirmed write made, with `ip`, `username` and `health-dir` each there once and not blank. A write is confirmed only when the item reads back as written, one version on. After an interrupted or unconfirmed write the version no longer matches, so look at what changed before giving a new one.
 
 **Hold after an unconfirmed request.** Do not run the command again when the error says 1Password did not confirm a write, the test write of the name included, or that Backblaze may still make a key. The same goes for a run interrupted after a line that starts `Writing the` or `Creating a key named`. The request can still take effect, and one look at the item or the key list does not show that it never will. Each write sends the whole item, so a late one puts back the key the item held when that run read it, while the NAS keeps a newer one. Keep any key the lines name, and report them so the request can be reconciled first. A write is reconciled only when evidence from the computer that sent it, or from 1Password, shows that it was never sent or has settled. An old ID in the item shows neither, and neither does the time the item was last changed.
 

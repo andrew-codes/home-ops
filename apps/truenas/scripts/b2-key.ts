@@ -17,7 +17,8 @@ import { backblazeAddress, syncBuckets, syncCapabilities } from "./b2-sync-key"
  * versions. It creates the key when 1Password does not hold one yet, proves with
  * rclone that it can sync and cannot delete, saves it to truenas/b2-key-id and
  * truenas/b2-key and applies it to the NAS. truenas/b2-key-trial-id names the
- * key that passed the trial. A new key is deleted again when a step before the
+ * key that passed the trial. It writes only the item that B2_ITEM_ID names, at
+ * the version B2_ITEM_VERSION or one its own write made. A new key is deleted again when a step before the
  * save fails. Once 1Password may hold it, or a request about it got no answer,
  * the error names it instead. No key is printed or put on a command line, and
  * nothing the NAS or Backblaze answered is printed unless it is a key ID ending.
@@ -544,12 +545,38 @@ const opReason = (stderr: string): string => {
 
 type Field = [label: string, value: string, type: string]
 
+/** The truenas item as last seen: a write goes to this item at this version. */
+type Item = { vault: string; id: string | undefined; version: number }
+
+// What the deploy and the switch itself read back from the item after a write.
+const keptFields = ["ip", "username", "health-dir"]
+
+/** Names the kept fields that are not there once with a value. */
+const faultyFields = (fields: any[]): string[] =>
+  keptFields.flatMap((label) => {
+    const found = fields.filter((f) => f.label === label)
+    if (found.length === 0) return [`${label} is missing`]
+    if (found.length > 1) return [`${label} is there more than once`]
+    return String(found[0].value ?? "").trim() ? [] : [`${label} is blank`]
+  })
+
 /**
  * Sets fields of the truenas item and reads it back. The item goes to `op` and
  * back on standard input and output, so no value is in an argument or a file.
- * `confirmed` only when the item reads back as written.
+ *
+ * `op` replaces the whole item with what it is sent, which can drop a passkey
+ * or undo another's edit. So the item sent is one just read uncached that is
+ * still the one inspected, at the version inspected or confirmed since.
+ * `confirmed` only when the item reads back as written, one version on.
  */
-const writeItem = (ports: Ports, vault: string, fields: Field[]) => {
+const writeItem = (ports: Ports, seen: Item, fields: Field[]) => {
+  const refuse = (why: string) =>
+    new Error(`Nothing was written to the truenas item: ${why}`)
+  if (!seen.id || !Number.isInteger(seen.version)) {
+    throw refuse(
+      "set B2_ITEM_ID and B2_ITEM_VERSION to its ID and version as you last inspected it.",
+    )
+  }
   const read = () =>
     parsed(
       "1Password",
@@ -558,35 +585,50 @@ const writeItem = (ports: Ports, vault: string, fields: Field[]) => {
         "get",
         "truenas",
         "--vault",
-        vault,
+        seen.vault,
         "--format",
         "json",
+        "--cache=false",
       ]),
     )
   const item = read()
+  if (item.id !== seen.id) throw refuse("it is not the item inspected.")
+  if (item.version !== seen.version) {
+    throw refuse(
+      `it is at version ${Number(item.version)}, not ${seen.version}. Find out what changed it before running this again.`,
+    )
+  }
+  const faults = faultyFields(item.fields)
+  if (faults.length > 0) throw refuse(`${faults.join(", ")}.`)
   for (const [label, value, type] of fields) {
     const found = item.fields.filter((f: any) => f.label === label)
     if (found.length > 1) {
-      throw new Error(`The truenas item has more than one field ${label}`)
+      throw refuse(`it has more than one field ${label}.`)
     }
     if (found.length === 1) found[0].value = value
     else item.fields.push({ id: label, label, type, value })
   }
 
-  // Through cat, because op reads the item from a pipe only, and the standard
-  // input Node gives a child is a socket, which op ignores without a word.
+  // Through cat, so that op reads a pipe: Node gives a child a socket as
+  // standard input, which op has been seen to leave unread.
   const edit = ports.run(
     "sh",
-    ["-c", 'cat | op item edit truenas --vault "$1"', "sh", vault],
+    ["-c", 'cat | op item edit "$1" --vault "$2"', "sh", seen.id, seen.vault],
     { input: JSON.stringify(item) },
   )
   let confirmed = false
   try {
-    const saved = new Set(read().fields.map(fieldValue))
-    confirmed = item.fields.every((f: any) => saved.has(fieldValue(f)))
+    const after = read()
+    const saved = new Set(after.fields.map(fieldValue))
+    confirmed =
+      after.id === seen.id &&
+      after.version === seen.version + 1 &&
+      after.fields.length === item.fields.length &&
+      item.fields.every((f: any) => saved.has(fieldValue(f)))
   } catch {
     // Unread is unconfirmed.
   }
+  if (confirmed) seen.version++
   return { confirmed, status: edit.status, reason: opReason(edit.stderr) }
 }
 
@@ -599,11 +641,11 @@ const writeItem = (ports: Ports, vault: string, fields: Field[]) => {
  * one that lands late undoes later changes, and a run interrupted during it has
  * to say which one it left behind.
  */
-const proveWrite = (ports: Ports, vault: string, keyName: string): void => {
+const proveWrite = (ports: Ports, item: Item, keyName: string): void => {
   logger.info(
     `Writing the name ${keyName} to the truenas item, before the key is made.`,
   )
-  const test = writeItem(ports, vault, [["b2-key-new-name", keyName, "STRING"]])
+  const test = writeItem(ports, item, [["b2-key-new-name", keyName, "STRING"]])
   if (test.status !== 0 || !test.confirmed) {
     throw new Error(
       `No key was created and the NAS is unchanged: 1Password did not confirm the test write of the name ${keyName} to the truenas item (op exited ${test.status}), and may still make it. Do not run this again until this has been reconciled: report this message.${test.reason}`,
@@ -621,7 +663,7 @@ const proveWrite = (ports: Ports, vault: string, keyName: string): void => {
  */
 const save = (
   ports: Ports,
-  vault: string,
+  item: Item,
   key: Key,
   // Known for a key this run made, not for one 1Password already held.
   keyName?: string,
@@ -633,7 +675,7 @@ const save = (
   logger.info(
     `Writing the key ${ending(key.id)}${keyName ? `, named ${keyName},` : ""} to the truenas item.`,
   )
-  const written = writeItem(ports, vault, [
+  const written = writeItem(ports, item, [
     ["b2-key-id", key.id, "STRING"],
     ["b2-key", key.key, "CONCEALED"],
     ["b2-key-trial-id", key.id, "STRING"],
@@ -675,7 +717,7 @@ const createKey = async (
   ports: Ports,
   parent: Account,
   bucket: string,
-  vault: string,
+  item: Item,
 ): Promise<Key> => {
   const { buckets } = await call(ports, parent, "b2_list_buckets", {
     accountId: parent.accountId,
@@ -683,7 +725,7 @@ const createKey = async (
   })
   if (buckets.length !== 1) throw new Error(`No bucket ${bucket}`)
   const keyName = `${keyNamePrefix}-${randomBytes(4).toString("hex")}`
-  proveWrite(ports, vault, keyName)
+  proveWrite(ports, item, keyName)
   let key: Key
   // Before the request: a run interrupted while it is in flight has already said
   // which name to look for.
@@ -713,7 +755,7 @@ const createKey = async (
       )
     }
     await trial(ports, key, account, parent)
-    save(ports, vault, key, keyName)
+    save(ports, item, key, keyName)
   } catch (error: any) {
     // A key 1Password may hold stays: a deploy may already apply it.
     if (error instanceof Kept) throw error
@@ -740,6 +782,11 @@ const run = async (
 ): Promise<void> => {
   const vault = process.env.OP_VAULT
   if (!vault) throw new Error("Set OP_VAULT to the vault of the truenas item.")
+  const item: Item = {
+    vault,
+    id: process.env.B2_ITEM_ID,
+    version: Number(process.env.B2_ITEM_VERSION),
+  }
   // Before anything is created: the trial needs it.
   must(ports.run, "Nothing changed: finding rclone", "rclone", ["version"])
 
@@ -807,7 +854,7 @@ const run = async (
     if (!proven) {
       const parent = await parentAccount(ports, storedAccount)
       await trial(ports, stored, storedAccount, parent)
-      save(ports, vault, stored)
+      save(ports, item, stored)
     }
     logger.info(
       `1Password holds the narrow key ${ending(stored.id)}, which passed the trial; applying it.`,
@@ -815,7 +862,7 @@ const run = async (
     key = stored
   } else {
     const parent = await parentAccount(ports, storedAccount)
-    key = await createKey(ports, parent, bucket, vault)
+    key = await createKey(ports, parent, bucket, item)
   }
 
   await nas.apply(key)
