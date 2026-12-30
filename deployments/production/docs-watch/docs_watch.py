@@ -628,11 +628,15 @@ class Watch:
         """A folder is only its title. A whiteboard, database or embed also holds text the API does not give."""
         content_id = digits(item["id"])
         version = int((item.get("version") or {}).get("number") or 1)
-        title, version, lost = self.latest_title(kind, content_id, f"/wiki/api/v2/{kind}s/{content_id}",
-                                                 str(item.get("title") or ""), version)
+        searched = str(item.get("title") or ""), version
+        title, version, lost = self.latest_title(kind, content_id, f"/wiki/api/v2/{kind}s/{content_id}", *searched)
         check = Check(self.rules, self.accepted)
         check.text("title", title)
-        if kind in UNREADABLE:
+        if kind in UNREADABLE and (title, version) != searched:
+            # No key yet: its date is the search's, so catching up alone would change it and undo a review.
+            unkeyed = "content the check cannot read (no review key until the search shows the latest edit)"
+            check.findings.append((unkeyed, kind))
+        elif kind in UNREADABLE:
             # One key for each version, so a review covers only what was read. A hash, as the title may be private.
             seen = json.dumps([content_id, version, item.get("modified"), title])
             key = "review@" + hashlib.sha256(seen.encode()).hexdigest()[:16]

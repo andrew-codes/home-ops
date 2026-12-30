@@ -1014,6 +1014,24 @@ class Watching(Case):
         self.run_job()
         self.assertFalse(self.site.can_view("3", FRIEND))
 
+    def test_a_review_made_once_the_search_catches_up_is_not_undone(self):
+        # The chosen manual review is of an edit, so the search catching up on that edit must not hide it again.
+        board = self.site.add_other("3", "whiteboard", title=f"At {ADDRESS}")
+        earlier = {"state": board["state"], "grants": board["grants"]}
+        self.site.once_after("/wiki/rest/api/search", lambda: board.update(title="Network", version=2,
+                                                                           modified="2026-12-29T11:00:00Z"))
+        self.run_job()
+        self.assertEqual([one for one in self.site.failing() if "(key " in one and 'version="2"' in one], [],
+                         "a key from a search that is behind would change when it catches up")
+        self.run_job()
+        current = [one for one in self.site.failing() if "(key " in one and 'version="2"' in one]
+        self.site.accepted = [current[0].split("(key ")[1].split(")")[0]]
+        self.run_job()
+        board.update(copy.deepcopy(earlier))
+        self.run_job()
+        self.run_job()
+        self.assertTrue(self.site.can_view("3", FRIEND))
+
     def test_a_listed_title_that_cannot_be_read_again_still_closes(self):
         # Fail closed: an outside reader must not see a title only because reading it again failed.
         self.site.add("1", doc(paragraph("Backups.")), title=f"At {ADDRESS}")

@@ -23,7 +23,7 @@ The job saves the viewing settings, then limits viewing and editing to the owner
 3. The next run restores the page and resolves the alert.
 4. The failed version is still in the page's history. Ask the owner before you delete it.
 
-**A whiteboard or database.** Read it. If it holds nothing sensitive, add the key from the alert, such as `review@0123456789abcdef`, as a line in the code block of the private page of accepted files. The key covers that version only. Then show it again yourself: the job cannot tell that it is still what you read. The log line `WAITING whiteboard <ID>` gives the earlier viewing settings to set.
+**A whiteboard or database.** Read it. If it holds nothing sensitive, add the key from the alert, such as `review@0123456789abcdef`, as a line in the code block of the private page of accepted files. The key covers that version only. An alert that says there is no review key yet means the search is behind the page: wait for one that has a key. Then show it again yourself: the job cannot tell that it is still what you read. The log line `WAITING whiteboard <ID>` gives the earlier viewing settings to set.
 
 **An embed.** Confluence has no viewing settings for one, so it stays visible and the alert says so. Remove it, or read it and add its key the same way.
 
