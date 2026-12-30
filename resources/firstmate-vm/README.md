@@ -109,10 +109,12 @@ defines the VM, Ansible sets up the guest.
 ## Memory budget
 
 `pve-next` has 123.5 GiB. Grafana shows windows-dev pinned at its configured memory by GPU passthrough; the host
-takes about 6.3 GiB and the two containers about 5 GiB. The 85% memory target was set on 2026-12-30. It allows
-the host to use about 105 GiB before ballooning pressure, 6.2 GiB more than the former 80% target. The approved
-analysis estimated that firstmate could rise from about 34 GiB toward 40 GiB, with about 10 GiB free at the
-busiest recorded moment. Those post-change readings still need confirmation.
+takes about 6.3 GiB and the two containers about 5 GiB. The 85% memory target was set at about 4:29 PM New York
+time on Dec 30, 2026. From 4:30 to 5:11 PM, used memory was above 80% in all 42 one-minute readings and peaked at
+83%, while Proxmox continued giving memory out. firstmate grew from 33.5 GiB at 4:29 PM to 47.9 GiB of its 48 GiB
+maximum at 4:56 PM, and windows-dev reached 32 GiB. At least 21.0 GiB remained available, swap did not grow, and
+guest memory pressure was 0. These readings show a limit above 83%, not the exact 85%; no memory return at 85%
+was observed.
 
 | Claim                           | GiB         |
 | ------------------------------- | ----------- |
@@ -124,10 +126,10 @@ busiest recorded moment. Those post-change readings still need confirmation.
 | **Total**                       | **115.3**   |
 | **Below 123.5 by**              | **about 8** |
 
-The configured maximums now fit on `pve-next`. While host use rises above the selected 85% target, Proxmox may
-ask guests to hand memory back; windows-dev's 32 GiB floor means it keeps all its memory. The measurements are
-in windows-dev's [Room on `pve-next`](../windows-dev/README.md#room-on-pve-next). Without k8s-main on `pve-next`,
-the host's own use and the other claims add up to 91.3 GiB.
+The configured maximums now fit on `pve-next`. The target is configured to 85%, but these readings show a limit
+above 83%, not the exact 85%; no memory return at 85% was observed. windows-dev's 32 GiB floor means it keeps all
+its memory. The measurements are in windows-dev's [Room on `pve-next`](../windows-dev/README.md#room-on-pve-next).
+Without k8s-main on `pve-next`, the host's own use and the other claims add up to 91.3 GiB.
 
 `pve-prepare.yml` is stricter on purpose: it adds the **configured maximum** of every running guest
 (not the 6.3 GiB the host really takes), this VM's maximum and an 8 GiB reserve, and stops when the
