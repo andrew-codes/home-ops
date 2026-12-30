@@ -241,8 +241,7 @@ def replaced_lately(versions):
     """A small version that an upload replaced in the last 3 days, that upload, every version of the file, and the last
     whole second, in milliseconds, at which rclone finds the older one. No other version of the file has its content,
     the current one included, so a restore of another one cannot pass for it. Nothing when there is none."""
-    names = itertools.groupby(versions, key=lambda version: version['fileName'])
-    for name, same_name in names:
+    for _, same_name in itertools.groupby(versions, key=lambda version: version['fileName']):
         # Newest first, as Backblaze lists them. An unfinished upload (start) replaces nothing.
         rows = list(same_name)
         known = [row for row in rows if row['action'] in ('upload', 'hide')]
@@ -254,9 +253,6 @@ def replaced_lately(versions):
                     and contents[0] and listed_sha1(older) and contents.count(listed_sha1(older)) == 1
                     and next((row for row in rows if row['uploadTimestamp'] <= moment), None) is older
                     and time.time() * 1000 - newer['uploadTimestamp'] < KEPT_FOR):
-                # rclone copies all that is under a name it does not find as a file, so nothing may be there.
-                if next((later for later, _ in names if later >= name + '/'), '').startswith(name + '/'):
-                    break
                 return older, newer, known, moment
     return None
 
@@ -279,11 +275,14 @@ def print_restore(bucket):
     print('replaced: %s' % exact_time_of(newer))
     print('restored as of: %s' % utc(moment), flush=True)
 
-    # The same command a person restores a file with, so that the run proves it, held to one download of this file's
-    # size. The remote `b2` is in the environment, because a command line can be read by other accounts.
-    command = ['rclone', '--b2-version-at', utc(moment), '--max-transfer', '%dB' % version['contentLength'],
-               '--cutoff-mode', 'hard', '--transfers', '1', '--retries', '1', '--low-level-retries', '1',
-               'copy', 'b2:%s/%s' % (BUCKET, name)]
+    # The same command a person restores a file with, so that the run proves it, held to one download of this file.
+    # rclone copies all that is under a name it does not find as a file: the filter leaves none of that, and does not
+    # reach a file that rclone finds. A cautious cutoff compares a file's size with the limit before it opens the file,
+    # and refuses one that reaches the limit, so the limit is a byte more than this version.
+    # The remote `b2` is in the environment, because a command line can be read by other accounts.
+    command = ['rclone', '--b2-version-at', utc(moment), '--exclude', '**',
+               '--max-transfer', '%dB' % (version['contentLength'] + 1), '--cutoff-mode', 'cautious',
+               '--retries', '1', '--low-level-retries', '1', 'copy', 'b2:%s/%s' % (BUCKET, name)]
     remote = {'RCLONE_CONFIG': os.devnull, 'RCLONE_CONFIG_B2_TYPE': 'b2',
               'RCLONE_CONFIG_B2_ACCOUNT': os.environ[KEY_ID], 'RCLONE_CONFIG_B2_KEY': os.environ[KEY]}
     # The job's own HOME, which the launcher removes even after a run that was killed.

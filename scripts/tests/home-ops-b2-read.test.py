@@ -354,10 +354,11 @@ class ReadTest(unittest.TestCase):
                       % (sha1('tonight'), sha1('last night')), output)
         self.assertIn('current SHA-1:  %s (differs)\nrestored SHA-1: %s\nmatch: yes\n'
                       % (sha1('tonight'), sha1('last night')), output)
-        # "one small older version": rclone gets one attempt at one file and may transfer that file's size in all.
+        # "one small older version": rclone gets one attempt, opens no file over this one's 10 bytes, and copies nothing
+        # from under the name when it does not find the file.
         self.assertEqual(called['argv'][:-1],
-                         ['--b2-version-at', '2026-11-30T09:00:14Z', '--max-transfer', '10B', '--cutoff-mode', 'hard',
-                          '--transfers', '1', '--retries', '1', '--low-level-retries', '1',
+                         ['--b2-version-at', '2026-11-30T09:00:14Z', '--exclude', '**', '--max-transfer', '11B',
+                          '--cutoff-mode', 'cautious', '--retries', '1', '--low-level-retries', '1',
                           'copy', 'b2:%s/%s' % (BUCKET, INFO)])
         # The remote gets the kept key without a command line or a settings file that holds it.
         self.assertNotIn(SECRET, ' '.join(called['argv']))
@@ -372,16 +373,16 @@ class ReadTest(unittest.TestCase):
         self.assertIsNone(failure)
         self.assertIn('file: tm-mbp-14/b\n', output)
 
-    def test_restores_no_file_that_has_others_under_its_name(self):
-        # rclone copies those when it does not find the file.
-        under = [version(INFO + '-old', 'x', NIGHT), version(INFO + '/x', 'x', NIGHT)]
-        output, failure, called = self.restore(World([*REPLACED, *under]))
-        self.assertIn('was replaced in the last 3 days', failure)
-        self.assertIsNone(called)
-        later = [version('tm-mbp-14/b', 'tonight', TONIGHT), version('tm-mbp-14/b', 'last night', LAST_NIGHT)]
-        output, failure, _ = self.restore(World([*REPLACED, *under, *later]))
-        self.assertIsNone(failure)
-        self.assertIn('file: tm-mbp-14/b\n', output)
+    def test_finds_the_one_replaced_file_among_names_that_start_the_same(self):
+        names = (INFO, INFO + '-old', INFO + '/x')
+        for replaced in names:
+            with self.subTest(replaced=replaced):
+                output, failure, _ = self.restore(World(
+                    [version(name, content, at) for name in names
+                     for content, at in (('tonight', TONIGHT), ('last night', LAST_NIGHT))
+                     if name == replaced or at == TONIGHT]))
+                self.assertIsNone(failure)
+                self.assertIn('file: %s\n' % replaced, output)
 
     def test_fails_when_the_restore_is_not_the_older_version(self):
         other = World(REPLACED)
