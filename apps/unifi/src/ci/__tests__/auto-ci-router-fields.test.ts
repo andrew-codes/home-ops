@@ -159,6 +159,11 @@ test("judges every rule in one read and repeats nothing the router said", async 
   expect((await surveySession(session, config)).rules).toEqual(
     expect.arrayContaining([["UPnP and NAT-PMP are off", "refused"]]),
   )
+  // A `upnp` row that says neither way is missing input, not a flag that is on.
+  settings = [usg, { key: "upnp" }]
+  expect((await surveySession(session, config)).rules).toEqual(
+    expect.arrayContaining([["UPnP and NAT-PMP are off", "missing"]]),
+  )
   expect(requests.every((method) => method === "GET")).toBe(true)
   expect(controller.state.writes).toHaveLength(writes)
 })

@@ -15,30 +15,31 @@ inventory = job.inventory
 
 ACCEPTED, REFUSED, MISSING = 'accepted', 'refused', 'missing'
 
-# (rule's name, rule, the fields it needs). A refused row that lacks one of them is reported as missing.
+# (rule's name, rule, the fields it needs, each with a value the rule accepts). A refused row is reported as missing
+# only when those values in place of the fields it lacks would let it pass.
 NETWORK_RULES = (
-    ('a network record has a name and a purpose', inventory.network_record, ('name', 'purpose')),
-    ('no network reports a VPN type', inventory.no_vpn_type, ()),
-    ('no other network reports WAN settings', inventory.no_wan_settings_off_wan, ()),
-    ('the WAN record is marked enabled', inventory.wan_enabled, ('enabled',)),
-    ('the WAN record is in the first WAN group', inventory.wan_first_group, ('wan_networkgroup',)),
-    ('IPv6 is off on the WAN record', inventory.wan_ipv6_off, ('wan_type_v6',)),
-    ('the WAN record is a plain IPv4 connection', inventory.wan_plain_ipv4, ('wan_type',)),
-    ('every unrouted network is the storage network', inventory.unrouted_is_storage, ('name',)),
-    ('IPv6 is off on the storage network', inventory.storage_ipv6_off, ()),
-    ('every network purpose is supported', inventory.supported_purpose, ('purpose',)),
-    ('IPv6 is off on every routed network', inventory.lan_ipv6_off, ('ipv6_interface_type',)),
-    ('every routed network has an IPv4 gateway and range', inventory.lan_range, ('ip_subnet',)),
-    ('the CI gateway is the expected one', inventory.ci_gateway, ('ip_subnet',)),
+    ('a network record has a name and a purpose', inventory.network_record, {'name': 'Home', 'purpose': 'corporate'}),
+    ('no network reports a VPN type', inventory.no_vpn_type, {}),
+    ('no other network reports WAN settings', inventory.no_wan_settings_off_wan, {}),
+    ('the WAN record is marked enabled', inventory.wan_enabled, {'enabled': True}),
+    ('the WAN record is in the first WAN group', inventory.wan_first_group, {'wan_networkgroup': 'WAN'}),
+    ('IPv6 is off on the WAN record', inventory.wan_ipv6_off, {'wan_type_v6': 'disabled'}),
+    ('the WAN record is a plain IPv4 connection', inventory.wan_plain_ipv4, {'wan_type': 'dhcp'}),
+    ('every unrouted network is the storage network', inventory.unrouted_is_storage, {'name': 'Storage'}),
+    ('IPv6 is off on the storage network', inventory.storage_ipv6_off, {}),
+    ('every network purpose is supported', inventory.supported_purpose, {'purpose': 'corporate'}),
+    ('IPv6 is off on every routed network', inventory.lan_ipv6_off, {'ipv6_interface_type': 'none'}),
+    ('every routed network has an IPv4 gateway and range', inventory.lan_range, {'ip_subnet': '10.0.0.1/24'}),
+    ('the CI gateway is the expected one', inventory.ci_gateway, {'ip_subnet': '10.0.0.1/24'}),
 )
 # Rules that say nothing without a record of this role.
 ROLE_RULES = {inventory.wan_enabled: 'wan', inventory.wan_first_group: 'wan', inventory.wan_ipv6_off: 'wan',
               inventory.wan_plain_ipv4: 'wan', inventory.storage_ipv6_off: 'storage'}
 FORWARD_RULES = (
-    ('every forward record says whether it is enabled', inventory.forward_record, ('enabled',)),
-    ('no forward names its own destination', inventory.forward_destination, ()),
-    ('every forward has a supported protocol and WAN binding', inventory.forward_binding, ('proto', 'pfwd_interface')),
-    ('every forwarded port is readable', inventory.forward_ports, ('dst_port',)),
+    ('every forward record says whether it is enabled', inventory.forward_record, {'enabled': True}),
+    ('no forward names its own destination', inventory.forward_destination, {}),
+    ('every forward has a supported protocol and WAN binding', inventory.forward_binding, {'proto': 'tcp', 'pfwd_interface': 'wan'}),
+    ('every forwarded port is readable', inventory.forward_ports, {'dst_port': '443'}),
 )
 NETWORK_FIELDS = {
     'WAN network': ('name', 'purpose', 'enabled', 'wan_networkgroup', 'networkgroup', 'wan_type', 'wan_type_v6',
@@ -69,7 +70,7 @@ def verdict(rows, rule, needs):
     """One verdict for a rule over every record it judges."""
     refused = [row for row in rows if not passes(rule, row)]
     # One record refused for what it states is a known refusal, whatever another one lacks.
-    if any(isinstance(row, dict) and all(name in row for name in needs) for row in refused):
+    if any(isinstance(row, dict) and not passes(rule, {**needs, **row}) for row in refused):
         return REFUSED
     return MISSING if refused else ACCEPTED
 
@@ -243,7 +244,7 @@ def report(survey, storage):
     rules += forward_verdicts(survey.get('forwards'))
     clients = survey.get('clients')
     rules.append(('every client record is readable',
-                  verdict(clients, inventory.client_record, ()) if isinstance(clients, list) else MISSING))
+                  verdict(clients, inventory.client_record, {}) if isinstance(clients, list) else MISSING))
     rules += limit_verdicts(survey, storage)
     agreed = ACCEPTED if passes(inventory.storage_facts, raw) else REFUSED
     rules.append(('the pinned storage facts agree', agreed if storage else MISSING))

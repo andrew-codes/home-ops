@@ -140,6 +140,15 @@ class RouterFields(unittest.TestCase):
         unmarked = {key: value for key, value in wan.items() if key != 'enabled'}
         self.assertIn('rule: the WAN record is marked enabled: refused',
                       said(lambda made: made['networks'].extend([{**wan, 'enabled': False}, unmarked])))
+        # The same for one record that states a contradiction and leaves its partner field out.
+        for change, rule in (({'wan_networkgroup': None, 'networkgroup': 'LAN'},
+                              'the WAN record is in the first WAN group'),
+                             ({'wan_type_v6': None, 'ipv6_interface_type': 'static'}, 'IPv6 is off on the WAN record')):
+            stated = {key: value for key, value in {**wan, **change}.items() if value is not None}
+            self.assertIn(f'rule: {rule}: refused', said(lambda made: made['networks'].__setitem__(3, stated)))
+        for stated in ({'proto': 'gre'}, {'pfwd_interface': 'wan2'}):
+            self.assertIn('rule: every forward has a supported protocol and WAN binding: refused',
+                          said(lambda made: made.update(forwards=[{'enabled': True, 'dst_port': '443', **stated}])))
         self.assertIn('rule: one public WAN address: refused',
                       said(lambda made: made['health'].append({'subsystem': 'wan'})))
         self.assertIn('rule: the router lists are within their limits: refused',

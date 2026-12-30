@@ -246,9 +246,16 @@ export async function surveySession(
     const off = await judge("UPnP and NAT-PMP are off", () =>
       forwardingRule(settings as Row[]),
     )
-    const absent = usg.some(
-      (row) => !("upnp_enabled" in row) || !("upnp_nat_pmp_enabled" in row),
-    )
+    const absent =
+      usg.some(
+        (row) => !("upnp_enabled" in row) || !("upnp_nat_pmp_enabled" in row),
+      ) ||
+      // A `upnp` row has to say by one of these whether UPnP is on.
+      readable.some(
+        (row) =>
+          row.key === "upnp" &&
+          !reported(row, ["upnp_enabled", "enabled"]).length,
+      )
     if (!off && absent && !flagged) {
       rules[rules.length - 1] = ["UPnP and NAT-PMP are off", "missing"]
     }
