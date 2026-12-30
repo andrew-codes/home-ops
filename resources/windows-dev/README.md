@@ -81,8 +81,8 @@ because the provider would otherwise restart the VM to apply a setting, and unsa
 2. Run `OP_VAULT=home-ops yarn nx run windows-dev:finish-install`.
    Do not use `provision` on an installed VM. It builds the autounattend ISO again and adds the install media to the VM's
    settings. If you ran it, `finish-install` takes both back.
-3. A setting that needs a restart, such as the memory, the cores or an ISO, stays pending. The run succeeds and the VM
-   keeps its old value. On `pve-next`, `qm pending 30000` lists what waits.
+3. Changes to `memory`, `cores` or an ISO stay pending until a restart; a change to only `balloon` applies without
+   one. On `pve-next`, `qm pending 30000` lists settings that still wait.
 4. Save open work, then press **Reboot** on the VM in Proxmox, or run `qm reboot 30000` on `pve-next`. A restart from
    inside Windows does not apply a pending setting. If the guest is hung and the reboot times out, run
    `qm stop 30000`, then `qm start 30000`.
@@ -130,19 +130,15 @@ The running VM has 32 GiB and 16 cores. To change its size later:
    for GiB in use). Save open work and stop Hyper-V guests and WSL (`wsl --shutdown`). On `pve-next`, inspect
    `qm config 30000 --current | grep -E '^(memory|balloon|cores|hostpci)'` and `free -g`. If the new maximum is
    larger, check that the host has the difference free.
-2. **Plan and apply.** Set `memory`, `balloon` and `cores` in `provision.tf` (memory values in MiB). Run
-   `OP_VAULT=home-ops yarn nx run windows-dev:plan` first. Continue only if it says
-   `proxmox_vm_qemu.windows_dev update` and does not say create, delete or replace. Then run
-   `OP_VAULT=home-ops yarn nx run windows-dev:finish-install`. It applies the settings and does not restart the
-   running VM. Settings that need a restart remain pending; `qm pending 30000` shows them.
-3. **Restart and verify.** If settings need a restart, save open work and press **Reboot** in Proxmox. Wait for
-   the guest agent (`qm agent 30000 ping`) after the OVMF start with the card, which is slow. Then
-   `qm config 30000 --current | grep -E '^(memory|balloon|cores)'` shows running values; in the
-   guest `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is about the new size,
+2. **Apply.** Set `memory`, `balloon` and `cores` in `provision.tf` (memory values in MiB), then follow
+   [Changing a setting of the VM](#changing-a-setting-of-the-vm) for its update-only plan, apply and restart rules.
+3. **Verify.** After applying, `qm config 30000 --current | grep -E '^(memory|balloon|cores)'` shows running values;
+   a pending setting waits for the restart described in [Changing a setting of the VM](#changing-a-setting-of-the-vm).
+   In the guest, `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is about the new size,
    `Get-CimInstance Win32_ComputerSystem | % NumberOfLogicalProcessors` is the new core count,
    `Get-PnpDevice -Class Display` lists the NVIDIA card, and Remote Desktop and `ssh` work.
-4. **Roll back.** Before a restart, run `qm set 30000 --revert memory,balloon,cores` on `pve-next` and put the
-   old values back in `provision.tf`. After a restart, apply the old values through the same plan and apply steps.
+4. **Roll back this floor change.** Restore `balloon = 24576` in `provision.tf` and follow
+   [Changing a setting of the VM](#changing-a-setting-of-the-vm) to apply it. The floor change does not need a restart.
 
 ## The unattended install
 

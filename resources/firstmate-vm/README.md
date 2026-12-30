@@ -132,8 +132,9 @@ the host's own use and the other claims add up to 91.3 GiB.
 `pve-prepare.yml` is stricter on purpose: it adds the **configured maximum** of every running guest
 (not the 6.3 GiB the host really takes), this VM's maximum and an 8 GiB reserve, and stops when the
 sum is above the host's memory. It reads the guests live, so it notices when one of them grows again.
-The configured maxima are 48 + 32 + 24 GiB for firstmate, windows-dev and k8s-main; with the 8 GiB reserve,
-the check totals 112 GiB, below 123.5 GiB. If k8s-main returns at 64 GiB, it fails, names the numbers and
+The configured maxima are 48 + 32 + 24 GiB for firstmate, windows-dev and k8s-main. The two running LXC
+containers' configured maxima add 5 GiB (pihole1 4 GiB and tailscale 1 GiB); with the 8 GiB reserve, the check
+totals 117 GiB, 6.5 GiB below 123.5 GiB. If k8s-main returns at 64 GiB, it fails, names the numbers and
 changes nothing. It reads every guest in the Proxmox cluster
 (`pvesh get /cluster/resources`) and counts only the running guests on `pve-next`, because only those share
 its memory. A guest that moves to another cluster node, such as k8s-main on `pve-node-2`, leaves the budget,
@@ -142,10 +143,10 @@ and windows-dev's 32 GiB still counts.
 - k8s-main uses about 6.8 GiB at the worst sustained moment (27 days of node and container
   metrics) and 21 GiB at the single worst working-set peak, so 24 GiB is generous. Its old 64 GiB let the
   guest hoard host memory as page cache.
-- 64 GiB for firstmate does not fit beside windows-dev at 32 GiB and k8s-main at 24 GiB with the 8 GiB
-  reserve: the configured maximums total 128 GiB, 4.5 GiB above the host's 123.5 GiB. The maximum is a constant
-  in [`scripts/vm.ts`](scripts/vm.ts), and `tests/test_deploy.py` keeps it equal to the
-  `pve-prepare.yml` default.
+- 64 GiB for firstmate does not fit beside windows-dev at 32 GiB and k8s-main at 24 GiB. The two running LXC
+  containers' configured maxima total 5 GiB; with the 8 GiB reserve, the check totals 133 GiB, 9.5 GiB above
+  the host's 123.5 GiB. The maximum is a constant in [`scripts/vm.ts`](scripts/vm.ts), and `tests/test_deploy.py`
+  keeps it equal to the `pve-prepare.yml` default.
 - The balloon floor is what Proxmox squeezes the VM to when the host runs short.
 
 ## Admin account and 1Password

@@ -166,6 +166,8 @@ class PvePrepareTests(unittest.TestCase):
     def test_prepares_when_the_vm_fits_after_the_resizes(self):
         result = self.run_play()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # Intent: HOO-1521. The budget includes both running LXC containers and the reserve.
+        self.assertIn("Total 119808 MiB.", result.stdout)
         text = self.snippet().read_text()
         self.assertIn("hostname: firstmate", text)
         self.assertIn("name: dev", text)
@@ -203,7 +205,7 @@ class PvePrepareTests(unittest.TestCase):
         self.assertFalse(self.snippet().exists())
 
     def test_the_budget_is_read_live_so_a_smaller_windows_dev_makes_room(self):
-        # k8s-main 24 GiB, windows-dev still 48 GiB: 24+48+4+1+48+8 = 133 GiB, too much.
+        # If windows-dev were still 48 GiB, 24+48+4+1+48+8 = 133 GiB and the guard must stop.
         self.guests([guest(120144, "k8s-main", 24576), guest(30000, "windows-dev", 49152)] + RESIZED[2:4])
         self.assertNotEqual(self.run_play().returncode, 0)
         # Once windows-dev is 32 GiB the same host fits (see RESIZED).
@@ -224,14 +226,16 @@ class PvePrepareTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("k8s-main", result.stdout.split("Running guests:")[1].split("=")[0])
 
-    def test_windows_dev_keeps_its_48_gib_in_the_budget(self):
-        # Intent: HOO-543. Counting only this node's guests must still count windows-dev's 48 GiB.
-        # windows-dev 49152 + pihole1 4096 + tailscale 1024 = 54272 MiB, k8s-main on pve-node-2 excluded.
-        self.guests([guest(30000, "windows-dev", 49152), guest(120144, "k8s-main", 65536, node="pve-node-2")] + RESIZED[2:4])
+    def test_windows_dev_keeps_its_32_gib_in_the_budget(self):
+        # Intent: HOO-543. Counting only this node's guests must still count windows-dev's current 32 GiB.
+        # windows-dev 32768 + pihole1 4096 + tailscale 1024 = 37888 MiB; k8s-main on pve-node-2 is excluded.
+        self.guests(
+            [guest(30000, "windows-dev", 32768), guest(120144, "k8s-main", 65536, node="pve-node-2")] + RESIZED[2:4]
+        )
         result = self.run_play()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("windows-dev", result.stdout.split("Running guests:")[1].split("=")[0])
-        self.assertIn("= 54272 MiB configured", result.stdout)
+        self.assertIn("= 37888 MiB configured", result.stdout)
 
     def test_a_rerun_with_the_vm_already_there_does_not_count_it_twice(self):
         self.answer("qm config 30100", "name: firstmate\nmemory: 49152\n")

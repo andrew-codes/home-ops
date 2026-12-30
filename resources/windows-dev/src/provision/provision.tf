@@ -165,8 +165,7 @@ resource "proxmox_vm_qemu" "windows_dev" {
   # type host passes the host CPU's virtualization extensions (vmx or svm) to the guest,
   # which is all the VM needs for nested virtualization: Hyper-V runs inside it (deploy.yml)
   # as long as the KVM module on pve-next has nested on. pve-prepare.yml checks that.
-  # Keep the 16 cores the running VM has. The host CPU type passes the virtualization
-  # extensions needed for Hyper-V inside Windows.
+
   cpu {
     type    = "host"
     sockets = 1
