@@ -60,6 +60,10 @@ class Unread(Exception):
     """A read that did not answer."""
 
 
+# Where no address starts or ends: inside a number, a word or a row of dotted numbers, or at a :: that touches a word.
+INSIDE = re.compile(r'(?<=[0-9])\.?[0-9]|(?<=[0-9]\.)[0-9]|(?<=[A-Za-z])[A-Za-z]|(?<=[0-9A-Za-z])::|(?<=::)[0-9A-Za-z]')
+
+
 def is_network_address(text):
     try:
         ipaddress.ip_address(text)
@@ -70,11 +74,13 @@ def is_network_address(text):
 
 def say(text):
     """Prints a line with [address] in place of each network address, because the name of a guest's disk or of a mount can
-    hold its server's. ipaddress decides, so a PCI address (0000:01:00.0), which only looks like one, stays."""
+    hold its server's. ipaddress decides, so a PCI address (0000:01:00.0), which only looks like one, stays. So does a
+    name that only holds the text of one, such as disk-300.1.2.3."""
     def hide(found):
         run, shown, start = found[0], '', 0
+        edges = [at for at in range(len(run), -1, -1) if not INSIDE.match(text, found.start() + at)]
         while start < len(run):
-            end = next((end for end in range(len(run), start, -1) if is_network_address(run[start:end])), None)
+            end = next((end for end in edges if start < end and start in edges and is_network_address(run[start:end])), None)
             shown += '[address]' if end else run[start]
             start = end or start + 1
         return shown
@@ -308,7 +314,11 @@ def error_log(said):
         missing = size - read
         if read < 1 or missing < 0 or unread not in (0, missing):
             raise ValueError
-        for entry in log.get('table', []):
+        # smartctl gives no table when no entry is used.
+        table = log.get('table', [])
+        if not isinstance(table, list) or len(table) > read:
+            raise ValueError
+        for entry in table:
             # smartctl keeps the place of an entry the drive has not used.
             if entry is None:
                 continue
