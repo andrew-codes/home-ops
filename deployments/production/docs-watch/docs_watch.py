@@ -299,6 +299,8 @@ class Watch:
         # says restricted, nobody else is among them.
         users = sorted({self.owner, self.me})
         self.set_grants(collection, content_id, [{"operation": "update", "type": "user", "id": u} for u in users])
+        # Asked again before each further write, as the content can move between two.
+        self.require_here(kind, content_id, just_seen)
         self.set_state(collection, content_id, "VIEW_RESTRICTED")
         record.pop("opened", None)
         self._save()
@@ -322,6 +324,7 @@ class Watch:
         try:
             # The earlier settings may leave the job's account out, which Confluence refuses unless told that it may.
             self.set_state(collection, content_id, earlier["state"], lock_out=True)
+            self.require_here(kind, content_id)
             self.set_grants(collection, content_id, earlier["grants"], lock_out=True)
             # Both read back, as the saved copy is dropped next. Either fails when the earlier settings leave the job
             # unable to see the content.
@@ -404,13 +407,21 @@ class Watch:
                     # The rest of the page is still read and reported.
                     unheld.append(error)
 
+        def titled(title, number):
+            check = Check(self.rules, self.accepted)
+            check.text("title", title)
+            flag(kind, number, check)
+
         def read_body():
+            title = str(item.get("title") or "")
+            titled(title, listed)
             # An edit may land after the listing, so what is recorded as read is the version this answer holds.
             answer = self.api.get(content_id, f"/wiki/api/v2/{collection}/{content_id}",
                                   **{"body-format": "atlas_doc_format"})
-            check = Check(self.rules, self.accepted)
-            check.text("title", str(answer.get("title") or ""))
             number = int(answer["version"]["number"])
+            if (str(answer.get("title") or ""), number) != (title, listed):
+                titled(str(answer.get("title") or ""), number)
+            check = Check(self.rules, self.accepted)
             media.append((kind, number, check.document(adf(content_id, answer), "body").media))
             flag(kind, number, check)
             return answer
@@ -430,10 +441,12 @@ class Watch:
             label = f"comment {digits(comment['id'])}"
             number = int(comment["version"]["number"])
             check = Check(self.rules, self.accepted)
-            media.append((label, number, check.document(adf(label, comment), label).media))
             selected = (comment.get("properties") or {}).get("inlineOriginalSelection")
             check.text(label + ", selected text", str(selected or ""))
-            flag(label, number, check)
+            try:
+                media.append((label, number, check.document(adf(label, comment), label).media))
+            finally:
+                flag(label, number, check)
         files = list(self.api.paged(f"the attachments of {content_id}",
                                     f"/wiki/api/v2/{collection}/{content_id}/attachments", limit=250))
 
@@ -445,12 +458,21 @@ class Watch:
         version = int(published["version"]["number"])
         fingerprint = self.fingerprint(published, comments, files)
 
+        described = {}
+        for one in files:
+            attachment = attachment_id(content_id, one)
+            check = self.describe(f"attachment {attachment}", one)
+            described[attachment] = {(found, place.split(",")[0]) for found, place in check.findings}
+            flag(f"attachment {attachment}", int(one["version"]["number"]), check)
         accepted = set()
         for one in files:
             attachment = attachment_id(content_id, one)
             check = Check(self.rules, self.accepted)
             if self.current_attachment(check, content_id, attachment, one):
                 accepted.add(one.get("fileId"))
+            # What its name and description alone show is already reported.
+            check.findings = [(found, place) for found, place in check.findings
+                              if (found, place.split(",")[0]) not in described[attachment]]
             flag(f"attachment {attachment}", int(one["version"]["number"]), check)
         for name, number, shown in media:
             check = Check(self.rules, self.accepted)
@@ -473,6 +495,13 @@ class Watch:
         # A failing page stays unrecorded, so every run reads it again, whatever was done to its restrictions.
         self.state["items"][content_id] = {"type": kind, "read": [self.digest, version],
                                            "fingerprint": fingerprint if passed else ""}
+
+    def describe(self, label, item):
+        """An attachment's name and description, which are read without downloading it."""
+        check = Check(self.rules, self.accepted)
+        check.text(label + ", name", str(item.get("title") or ""))
+        check.text(label + ", description", str(item.get("comment") or ""))
+        return check
 
     def current_attachment(self, check, content_id, attachment, item):
         """What the current version of an attachment holds, kept from the run that downloaded it, so a page with more
@@ -500,8 +529,6 @@ class Watch:
         description = str(item.get("comment") or "")
         if content is not None:
             return check.file(place, name, description, content)
-        check.text(place + ", name", name)
-        check.text(place + ", description", description)
         key = f"large@{attachment}-{number}"
         if key in self.accepted:
             return True
@@ -542,8 +569,10 @@ class Watch:
                                **{"body-format": "atlas_doc_format"})
             check = Check(self.rules, self.accepted)
             check.text("title", str(old.get("title") or ""))
-            check.document(adf(f"{content_id} version {number}", old), "body")
-            self.replaced(content_id, kind, number, check)
+            try:
+                check.document(adf(f"{content_id} version {number}", old), "body")
+            finally:
+                self.replaced(content_id, kind, number, check)
         for comment in comments:
             part = digits(comment["id"])
             path = f"/wiki/api/v2/{comment['surface']}/{part}"
@@ -559,8 +588,9 @@ class Watch:
             path = f"/wiki/api/v2/attachments/{part}"
             label = f"attachment {part}"
             for number in self.superseded(covered, part, label, path, int(item["version"]["number"])):
-                check = Check(self.rules, self.accepted)
                 old = self.api.get(f"{label} version {number}", path, version=number)
+                self.replaced(content_id, label, number, self.describe(label, old))
+                check = Check(self.rules, self.accepted)
                 self.attachment(check, content_id, part, number, old)
                 self.replaced(content_id, label, number, check)
 

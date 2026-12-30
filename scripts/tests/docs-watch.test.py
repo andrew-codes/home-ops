@@ -278,9 +278,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", f"http://127.0.0.1:{media.server_port}{url.path}")
             self.end_headers()
             return
-        self.reply(status, answer)
+        content = json.dumps(answer).encode() if answer is not None else b""
         if (self.command, url.path) in site.after:
             site.after.pop((self.command, url.path))()
+        self.reply(status, content)
 
     def reply(self, status, answer):
         content = b"" if answer is None else answer if isinstance(answer, bytes) else json.dumps(answer).encode()
@@ -809,7 +810,8 @@ class Watching(Case):
         first = key("1", 2, "internal address in comment 7", "comment 7")
         attached = [name for name in self.site.failing() if 'item="attachment att5",version="4"' in name]
         self.assertIn(first, self.site.failing())
-        self.assertEqual(len(attached), 1)
+        # One for its name, read before the download, and one for the file nobody has accepted.
+        self.assertEqual(len(attached), 2)
         comment["version"] = 3
         self.run_job()
         self.assertIn(key("1", 3, "internal address in comment 7", "comment 7"), self.site.failing())
@@ -826,16 +828,58 @@ class Watching(Case):
                 self.assertEqual([r for r in self.site.requests if r[0] in ("PUT", "DELETE")], [])
             self.doCleanups()
 
-    def test_a_page_moved_while_its_settings_are_given_back_is_left_alone_and_keeps_them(self):
-        self.site.add("1", doc(paragraph(ADDRESS)))
-        self.run_job()
-        self.site.edit("1", doc(paragraph("Backups.")))
-        self.site.once_after("/wiki/api/v2/pages/1/restriction-state",
-                             lambda: self.site.pages["1"].update(space="300"), method="PUT")
-        self.run_job(status=1)
-        # Only what the restore had under way: nothing hides it again in the other space.
-        self.assertEqual(self.site.settings("1"), ("OPEN", []))
-        self.assertIn("1", json.loads(self.state.read_text())["hidden"])
+    def writes(self):
+        return [(method, path) for method, path, _, _ in self.site.requests if method in ("PUT", "DELETE")]
+
+    def test_a_page_moved_between_two_writes_gets_no_further_one_and_keeps_its_settings(self):
+        permissions, state = "/wiki/api/v2/pages/1/permissions", "/wiki/api/v2/pages/1/restriction-state"
+        cases = [("hiding", [("PUT", permissions)]), ("giving back", [("PUT", state)]),
+                 # The earlier settings here hold no grants, which are given back by removing them all.
+                 ("given back", [("PUT", state), ("DELETE", permissions)])]
+        for doing, written in cases:
+            with self.subTest(doing):
+                self.setUp()
+                self.site.add("1", doc(paragraph(ADDRESS)))
+                if doing != "hiding":
+                    self.run_job()
+                    self.site.edit("1", doc(paragraph("Backups.")))
+                before = len(self.writes())
+                method, path = written[-1]
+                self.site.once_after(path, lambda: self.site.pages["1"].update(space="300"), method=method)
+                self.run_job(status=1)
+                self.assertEqual(self.writes()[before:], written)
+                self.assertIn("1", json.loads(self.state.read_text())["hidden"])
+            self.doCleanups()
+
+    def test_what_the_listing_shows_fails_though_the_content_cannot_be_read(self):
+        with self.subTest("a title, with a body that cannot be parsed"):
+            self.site.add("1", {"type": "broken"}, title=f"{WORD}'s notes")
+            self.run_job(status=1)
+            self.assertEqual(self.site.failing(), [key("1", 1, "private word in title")])
+            self.assertFalse(self.site.can_view("1", FRIEND))
+        self.doCleanups()
+
+        with self.subTest("a comment's selected words, with a comment that cannot be parsed"):
+            self.setUp()
+            self.commented({"id": "7", "parent": None, "surface": "inline-comments", "document": {"type": "broken"},
+                            "selected": WORD})
+            self.run_job(status=1)
+            self.assertEqual(self.site.failing(), [key("1", 1, "private word in comment 7", "comment 7")])
+        self.doCleanups()
+
+        file = {"id": "att5", "title": "notes.txt", "comment": ADDRESS, "fileId": "f-5", "content": b"ok"}
+        cases = [("a description, stopped at its download", {**file, "version": {"number": 1}}, 1),
+                 ("a replaced version's, stopped at its download",
+                  {**file, "comment": "", "version": {"number": 2}, "history": {1: {**file}}}, 1)]
+        for name, attached, number in cases:
+            with self.subTest(name):
+                self.setUp()
+                self.site.add("1", doc(paragraph("Backups.")))
+                self.site.pages["1"]["files"] = [attached]
+                self.killed_at(f"/att5/download?version={number}")
+                self.assertIn(key("1", number, "internal address in attachment att5", "attachment att5"),
+                              self.site.failing())
+            self.doCleanups()
 
     def test_an_old_removal_line_is_void_though_the_run_stops_after_hiding_the_page_again(self):
         self.site.add("1", doc(paragraph(ADDRESS)))
