@@ -111,8 +111,8 @@ needsAnsible(describe)("deploy.yml automatic sign-in", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line))
-    // win_auto_logon keeps the password as an LSA secret and deletes the DefaultPassword
-    // registry value; any other module given the password would store another copy.
+    // Only win_auto_logon may receive the password: it is the module that keeps it as an LSA
+    // secret and deletes the DefaultPassword registry value.
     expect(
       sent.filter((call) =>
         JSON.stringify(call.args).includes("correct horse"),
