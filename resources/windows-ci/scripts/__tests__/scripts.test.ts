@@ -878,7 +878,11 @@ describe("probe", () => {
   // HOO-1506, "fail closed": a lost reply leaves it unknown whether the node took the hold.
   it("claims no hold when the node does not confirm the isolation hold", async () => {
     answers(undefined, ["open", "timeout"])
-    jest.mocked(logger.info).mockClear()
+    const written = path.join(
+      fs.mkdtempSync(path.join(os.tmpdir(), "receipt-")),
+      "notes",
+    )
+    process.env.HOME_OPS_NOTES = written
     jest
       .mocked(runPlaybook)
       .mockImplementation(async (playbook, _hosts, vars) => {
@@ -887,12 +891,33 @@ describe("probe", () => {
       })
 
     await expect(run()).rejects.toThrow("unreachable")
+    delete process.env.HOME_OPS_NOTES
 
-    const notes = jest.mocked(logger.info).mock.calls.map(([line]) => line)
-    expect(notes).toContain(
+    // A changing job returns only its receipt, so the launcher's own reader says what arrives.
+    const kept = jest
+      .requireActual<typeof childProcess>("node:child_process")
+      .execFileSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          "import runpy, sys; print(*runpy.run_path(sys.argv[1])['job_notes'](sys.argv[2], []), sep='\\n')",
+          path.resolve(
+            __dirname,
+            "../../../../scripts/bin/with-home-ops-secrets",
+          ),
+          written,
+        ],
+        { encoding: "utf8" },
+      )
+    fs.rmSync(path.dirname(written), { recursive: true })
+    expect(kept).toContain(
       "The isolation hold on the node could not be confirmed",
     )
-    expect(notes.join()).not.toContain("stays held")
+    expect(kept).toContain(
+      "Do not resume or deploy before you have checked the node",
+    )
+    expect(kept).not.toContain("stays held")
     expect(steps).not.toContain("reset/command.yml resume")
   })
 

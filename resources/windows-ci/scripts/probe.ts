@@ -232,7 +232,7 @@ const run = async (
         logger.info("Close that hole, then run the probe again.")
       } else {
         note("The isolation hold on the node could not be confirmed")
-        logger.info("Do not resume or deploy before you have checked the node.")
+        note("Do not resume or deploy before you have checked the node.")
       }
     }
     fs.rmSync(work, { recursive: true, force: true })
