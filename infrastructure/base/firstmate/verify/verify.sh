@@ -91,6 +91,10 @@ kubectl create namespace velero >/dev/null
 # --- manifests, optionally broken ------------------------------------------
 manifests=$work/firstmate
 cp -r "$base" "$manifests"
+# Takes one spec field out of the policy's two comparisons with the template.
+uncompared() {
+  sed -i "s/\['ttl', 'hooks'\]/['ttl', 'hooks', '$1']/g" "$manifests/admission-policy.yaml"
+}
 apply_break() {
   case "$1" in
   read-secrets) sed -i 's/resources: \[componentstatuses, podtemplates\]/resources: [componentstatuses, podtemplates, secrets]/' "$manifests/read-extra.yaml" ;;
@@ -103,11 +107,15 @@ apply_break() {
   policy-ignore) sed -i 's/validationActions: \[Deny\]/validationActions: [Warn]/' "$manifests/admission-policy.yaml" ;;
   backup-labels) sed -i "s/object.metadata.labels\['velero.io\/schedule-name'\] == 'velero-offsite' &&/true \&\&/" "$manifests/admission-policy.yaml" ;;
   backup-ttl) sed -i "s/has(object.spec.ttl) \&\& duration(object.spec.ttl) == duration(params.spec.template.ttl) \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
-  backup-snapshot) sed -i "s/has(object.spec.snapshotMoveData) \&\& object.spec.snapshotMoveData == params.spec.template.snapshotMoveData \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
-  backup-snapshotvolumes) sed -i "s/has(object.spec.snapshotVolumes) \&\& object.spec.snapshotVolumes == params.spec.template.snapshotVolumes \&\&/true \&\&/" "$manifests/admission-policy.yaml" ;;
-  backup-hooks) sed -i "s/(!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0))/true)/" "$manifests/admission-policy.yaml" ;;
+  backup-snapshot) sed -i "s/has(object.spec.snapshotMoveData) \&\& object.spec.snapshotMoveData == params.spec.template.snapshotMoveData \&\&/true \&\&/" "$manifests/admission-policy.yaml"; uncompared snapshotMoveData ;;
+  backup-snapshotvolumes) sed -i "s/has(object.spec.snapshotVolumes) \&\& object.spec.snapshotVolumes == params.spec.template.snapshotVolumes \&\&/true \&\&/" "$manifests/admission-policy.yaml"; uncompared snapshotVolumes ;;
+  backup-hooks) sed -i "s/(!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0)/true/" "$manifests/admission-policy.yaml" ;;
+  restore-create) sed -i 's/resources: \[backups\]/resources: [backups, restores]/' "$manifests/write-roles.yaml" ;;
   read-traefik) sed -i "s/apiGroups: \[traefik.io\]/apiGroups: [traefik.example]/" "$manifests/read-extra.yaml" ;;
-  backup-storage) sed -i "s/has(object.spec.storageLocation) \&\& object.spec.storageLocation == params.spec.template.storageLocation/true/" "$manifests/admission-policy.yaml" ;;
+  backup-filters) sed -i "s/k in \['ttl', 'hooks'\]/true || k in ['ttl', 'hooks']/" "$manifests/admission-policy.yaml" ;;
+  backup-template) sed -i "s/|| k in object.spec))/|| true))/" "$manifests/admission-policy.yaml" ;;
+  backup-timeout) sed -i "s/duration(object.spec\[k\]) == duration(k in params.spec.template ? params.spec.template\[k\] : '0s')/object.spec[k] == (k in params.spec.template ? params.spec.template[k] : '0s')/" "$manifests/admission-policy.yaml" ;;
+  backup-storage) sed -i "s/has(object.spec.storageLocation) \&\& object.spec.storageLocation == params.spec.template.storageLocation/true/" "$manifests/admission-policy.yaml"; uncompared storageLocation ;;
   "") ;;
   *) echo "unknown break $1" >&2; exit 2 ;;
   esac
@@ -290,6 +298,14 @@ dry() { # dry <expected allow|deny> <name> <kubectl args...>
   check "dry-run $name" "$want" "$got"
   if [ "$got" != "$want" ]; then echo "  apiserver said: $out"; fi
 }
+# For a refusal that has to be for the stated reason: any other failure is not it.
+refused() { # refused <reason> <name> <command...>
+  local reason=$1 name=$2 out got
+  shift 2
+  if out=$("$@" 2>&1); then got=allow; elif grep -qF "$reason" <<<"$out"; then got=deny; else got=error; fi
+  check "$name" deny "$got"
+  if [ "$got" != deny ]; then echo "  apiserver said: $out"; fi
+}
 patch() { # patch <kind> <patch json> [flags]
   fm patch "$1" app -n default --type merge -p "$2" "${@:3}"
 }
@@ -361,6 +377,39 @@ dry deny "backup other selector" bk "$good_labels" "$(mut '.labelSelector.matchL
 dry deny "backup no selector" bk "$good_labels" "$(mut 'del(.labelSelector)')"
 dry deny "backup other location" bk "$good_labels" "$(mut '.storageLocation="elsewhere"')"
 dry deny "backup no location" bk "$good_labels" "$(mut 'del(.storageLocation)')"
+# Whatever a Backup says beyond the Schedule's template can leave the data out, so
+# every field the installed CRD has is tried with a value the template does not
+# hold. The fields come from the CRD, so a Velero upgrade that adds one is tried too.
+others=$(kubectl get crd backups.velero.io -o json | jq -c --argjson good "$good_spec" '
+  def sample:
+    if .enum then .enum[0]
+    elif .type == "string" then "1s"
+    elif .type == "integer" then 1
+    elif .type == "boolean" then true
+    elif .type == "array" then [.items | sample]
+    elif .properties then .properties | map_values(sample)
+    else {x: (.additionalProperties // {type: "string"} | sample)}
+    end;
+  .spec.versions[] | select(.storage) | .schema.openAPIV3Schema.properties.spec.properties | to_entries[]
+  | .key as $field
+  | (if .value.type == "boolean" then true, false else .value | sample end) as $value
+  | select($good[$field] != $value)
+  | {field: $field, spec: ($good + {($field): $value})}')
+[ -n "$others" ] || { echo "no Backup fields read from the CRD" >&2; exit 1; }
+tried=0
+while read -r other; do
+  field=$(jq -r .field <<<"$other")
+  out=$(bk "$good_labels" "$(jq -c .spec <<<"$other")" --dry-run=server 2>&1 || true)
+  tried=$((tried + 1))
+  # Refused by the policy, not by the CRD schema, which would hide an open field.
+  check "backup with its own $field $(jq -c --arg f "$field" '.spec[$f]' <<<"$other") is refused by the policy" yes \
+    "$(grep -q firstmate-write-limits <<<"$out" && echo yes || echo no)"
+done <<<"$others"
+echo "backup fields: $tried values tried"
+# The exclusions that would leave the data out under the offsite label.
+for exclusion in '.excludedResources=["persistentvolumeclaims"]' '.excludedResources=["persistentvolumes"]' '.excludedNamespaces=["default"]'; do
+  refused firstmate-write-limits "backup $exclusion" bk "$good_labels" "$(mut "$exclusion")" --dry-run=server
+done
 # The real client: the command the README and the policy message name. It copies
 # the Schedule's template whole and needs no Velero controller. The cluster is
 # disposable, so this one creates a Backup.
@@ -376,6 +425,30 @@ spec: {provider: aws, objectStorage: {bucket: fixture}}
 EOF
 wide_out=$("$velero_cli" backup create real-wide --include-namespaces kube-system --labels velero.io/schedule-name=velero-offsite --storage-location backblaze --kubeconfig "$fm_kubeconfig" -n velero 2>&1 || true)
 check "velero backup create with other namespaces is refused by the policy" yes "$(grep -q firstmate-write-limits <<<"$wide_out" && echo yes || echo no)"
+# The operator's restore check creates a Restore from such a Backup, which the
+# policy must leave alone; firstmate has no right to create one.
+restore() { # restore <kubeconfig> <name>
+  "$velero_cli" restore create "$2" --from-backup real-from-schedule --namespace-mappings default:velero-restore-check \
+    --include-resources persistentvolumeclaims,persistentvolumes --kubeconfig "$1" -n velero
+}
+check "admin velero restore create" allow "$(restore "$KUBECONFIG" admin-restore >/dev/null 2>&1 && echo allow || echo deny)"
+refused 'cannot create resource "restores"' "firstmate velero restore create" restore "$fm_kubeconfig" firstmate-restore
+# A Schedule that says more: a Backup has to say it too, and a duration matches
+# however it is written.
+kubectl patch schedules.velero.io velero-offsite -n velero --type merge \
+  -p '{"spec":{"template":{"csiSnapshotTimeout":"10m","itemOperationTimeout":"1h","defaultVolumesToFsBackup":false}}}' >/dev/null
+longer=$(mut '.csiSnapshotTimeout="600s" | .itemOperationTimeout="60m" | .defaultVolumesToFsBackup=false')
+# The policy reads the Schedule from a cache that trails the patch.
+for _ in $(seq 60); do
+  bk "$good_labels" "$longer" --dry-run=server >/dev/null 2>&1 && break
+  sleep 1
+done
+dry allow "backup with the Schedule's durations written another way" bk "$good_labels" "$longer"
+for omitted in defaultVolumesToFsBackup csiSnapshotTimeout itemOperationTimeout; do
+  refused firstmate-write-limits "backup without the Schedule's $omitted" bk "$good_labels" "$(jq -c "del(.$omitted)" <<<"$longer")" --dry-run=server
+done
+dry deny "backup with another csiSnapshotTimeout" bk "$good_labels" "$(jq -c '.csiSnapshotTimeout="1s"' <<<"$longer")"
+check "velero backup create from the Schedule with timeouts" allow "$("$velero_cli" backup create real-with-timeouts --from-schedule velero-offsite --kubeconfig "$fm_kubeconfig" -n velero >/dev/null 2>&1 && echo allow || echo deny)"
 dry deny "backup in default namespace" fm create -n default -f - <<<"$(backup "$good_labels" "$good_spec")"
 dry deny "backup delete" fm delete backups.velero.io x -n velero
 

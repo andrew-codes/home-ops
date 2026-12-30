@@ -12,7 +12,12 @@
 #                 and the includedNamespaces, includedResources, labelSelector,
 #                 storageLocation, snapshotVolumes, snapshotMoveData and ttl of the
 #                 velero-offsite Schedule, which is the policy's parameter, and no
-#                 hooks. Otherwise a Backup could pass as an offsite run while it
+#                 hooks. Apart from ttl and hooks, the Backup and the Schedule
+#                 hold the same spec fields with the same values, so an exclude
+#                 field or resourcePolicy cannot leave the data out. Timeouts are
+#                 compared as durations, and `velero backup create` may send an
+#                 empty metadata or a zero timeout that the Schedule leaves unset.
+#                 Otherwise a Backup could pass as an offsite run while it
 #                 uploads nothing or lives for any time.
 #
 # failurePolicy is Fail and the binding denies, so a CEL error, a missing
@@ -124,7 +129,7 @@ spec:
           (has(oldObject.spec.template.metadata) ? oldObject.spec.template.metadata : {}).all(k, k == 'annotations' || (has(object.spec.template.metadata) && k in object.spec.template.metadata)) &&
           variables.newTplAnn.all(k, k == 'kubectl.kubernetes.io/restartedAt' || (k in variables.oldTplAnn && variables.newTplAnn[k] == variables.oldTplAnn[k])) &&
           variables.oldTplAnn.all(k, k == 'kubectl.kubernetes.io/restartedAt' || k in variables.newTplAnn))
-    - message: Firstmate may only create a Backup of the velero-offsite Schedule with that Schedule's namespaces, resources, label selector and storage location.
+    - message: Firstmate may only create a Backup of the velero-offsite Schedule with that Schedule's namespaces, resources, label selector and storage location, and no filter or option of its own.
       expression: >-
         !variables.backup || (
           request.operation == 'CREATE' && !(has(request.subResource) && request.subResource != '') &&
@@ -138,7 +143,13 @@ spec:
           has(object.spec.snapshotVolumes) && object.spec.snapshotVolumes == params.spec.template.snapshotVolumes &&
           has(object.spec.snapshotMoveData) && object.spec.snapshotMoveData == params.spec.template.snapshotMoveData &&
           has(object.spec.ttl) && duration(object.spec.ttl) == duration(params.spec.template.ttl) &&
-          (!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0))
+          (!has(object.spec.hooks) || !has(object.spec.hooks.resources) || size(object.spec.hooks.resources) == 0) &&
+          object.spec.all(k, k in ['ttl', 'hooks'] || (k in ['csiSnapshotTimeout', 'itemOperationTimeout']
+            ? duration(object.spec[k]) == duration(k in params.spec.template ? params.spec.template[k] : '0s')
+            : k in params.spec.template
+            ? object.spec[k] == params.spec.template[k]
+            : k == 'metadata' && size(object.spec[k]) == 0)) &&
+          params.spec.template.all(k, k in ['ttl', 'hooks'] || k in object.spec))
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
