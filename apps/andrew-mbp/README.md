@@ -126,8 +126,8 @@ Instead `setup.sh` pipes it to [`set-time-machine-destination.tcl`](src/set-time
 The result:
 
 - never on a command line, so never in `ps`
-- never written to disk and never committed; only a SHA-256 hash of the password is kept, in a root-owned file, so a re-run notices a changed password
-- never echoed or logged: `setup.sh` turns xtrace off around the credential path, so `bash -x setup.sh` does not trace the password
+- the script keeps only a SHA-256 hash of the password, to notice a changed password on a re-run; the keychain step below stores the password itself
+- the setup script disables shell tracing around the credential handoff, so `bash -x setup.sh` does not trace the password
 - stored by `tmutil` itself in the **system keychain**, which is what lets `backupd` remount the share unattended
 
 ### Keeping the destination available
