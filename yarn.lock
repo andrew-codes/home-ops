@@ -1376,6 +1376,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@babel/runtime@npm:^7.28.4":
+  version: 7.29.20
+  resolution: "@babel/runtime@npm:7.29.20"
+  checksum: 10/d9156a877b0abf1f50271f635e594c097849abb8b437f8b2d4549d1459e45da75aa5ee049c156529efc3161c7276b13e76777e3f5918cfe7cec2c47fe6c73b5d
+  languageName: node
+  linkType: hard
+
 "@babel/template@npm:^7.25.9, @babel/template@npm:^7.29.7, @babel/template@npm:^7.3.3":
   version: 7.29.7
   resolution: "@babel/template@npm:7.29.7"
@@ -2595,7 +2602,7 @@ __metadata:
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     redux: "npm:^4.2.1"
-    redux-saga: "npm:^1.3.0"
+    redux-saga: "npm:^1.6.0"
     redux-saga-test-plan: "npm:^4.0.6"
     ts-jest: "npm:^29.4.15"
     typescript: "npm:^5.7.3"
@@ -4892,10 +4899,31 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@redux-saga/core@npm:^1.6.0":
+  version: 1.6.0
+  resolution: "@redux-saga/core@npm:1.6.0"
+  dependencies:
+    "@babel/runtime": "npm:^7.28.4"
+    "@redux-saga/deferred": "npm:^1.3.1"
+    "@redux-saga/delay-p": "npm:^1.3.1"
+    "@redux-saga/is": "npm:^1.2.1"
+    "@redux-saga/symbols": "npm:^1.2.1"
+    "@redux-saga/types": "npm:^1.4.1"
+  checksum: 10/4ea8562e56116041da9cc2da8a7ef8b977c28b470284b15133ea0971001336358bf547edfc75729e47884c015fdf0d3aefb768cd2c2d3e71b85b7dbeb0a92c14
+  languageName: node
+  linkType: hard
+
 "@redux-saga/deferred@npm:^1.2.1":
   version: 1.2.1
   resolution: "@redux-saga/deferred@npm:1.2.1"
   checksum: 10/d06af67b3da8fb9932e5ab6c75de999be113c757f0bc05688e3509ec26c73e823eae6d16626079691342caedc3b179bd2665a006690a9fc372eea80b5bf0d404
+  languageName: node
+  linkType: hard
+
+"@redux-saga/deferred@npm:^1.3.1":
+  version: 1.3.1
+  resolution: "@redux-saga/deferred@npm:1.3.1"
+  checksum: 10/c4bd6a09d3b71e603dc025cb27df9345919d9e11619e15943fadedeb85b42ae88cd9db021dd7f4a4a94edd1011b387fab6b9f5dcc5faa031d4b8080afad3a820
   languageName: node
   linkType: hard
 
@@ -4908,6 +4936,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@redux-saga/delay-p@npm:^1.3.1":
+  version: 1.3.1
+  resolution: "@redux-saga/delay-p@npm:1.3.1"
+  dependencies:
+    "@redux-saga/symbols": "npm:^1.2.1"
+  checksum: 10/07bb86a7437e4786c4ad3dc44fe60a2549eb08be42cc4c5bcf4e53fed817b14c2bda124d56385891235ddc88a19331bde636ec4d63015fb151a83f13aa753aab
+  languageName: node
+  linkType: hard
+
 "@redux-saga/is@npm:^1.1.3":
   version: 1.1.3
   resolution: "@redux-saga/is@npm:1.1.3"
@@ -4915,6 +4952,16 @@ __metadata:
     "@redux-saga/symbols": "npm:^1.1.3"
     "@redux-saga/types": "npm:^1.2.1"
   checksum: 10/36907fcd8bd6acfdcc2e4cca8bb1ae0676e4169375da7dc1ef0dab66b6e367417e1653def98d02ee8e8f654de1f3694d15e5110a614444d3f9f1ad6169476bea
+  languageName: node
+  linkType: hard
+
+"@redux-saga/is@npm:^1.2.1":
+  version: 1.2.1
+  resolution: "@redux-saga/is@npm:1.2.1"
+  dependencies:
+    "@redux-saga/symbols": "npm:^1.2.1"
+    "@redux-saga/types": "npm:^1.3.1"
+  checksum: 10/fe8cdf64f8e3a56fb263a36be4879cf0bf3d8f35d36dbfca36ac429188a553f5a3a396a6db1737b72fddb98205648fa8365bca1601300ed7f938d34f935fcc8d
   languageName: node
   linkType: hard
 
@@ -4936,6 +4983,13 @@ __metadata:
   version: 1.2.1
   resolution: "@redux-saga/types@npm:1.2.1"
   checksum: 10/521bda9f19cb28c9572bcef28b065908d10b3acec5ad27d0b8993f4d21ecb2ccef8cdbce459e27c60f7cc6a8b87d5d5231048ddb1026527e05d145ea0db5aec2
+  languageName: node
+  linkType: hard
+
+"@redux-saga/types@npm:^1.3.1, @redux-saga/types@npm:^1.4.1":
+  version: 1.4.1
+  resolution: "@redux-saga/types@npm:1.4.1"
+  checksum: 10/ac79133863d2fad650ef873ea2c9c428e096031712eec904bcb9187aa7d6d70d2e547091b5f379bf7fb7b560dba4e0e061819a33c16abb0398a0f0f64ecc193f
   languageName: node
   linkType: hard
 
@@ -11865,12 +11919,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"redux-saga@npm:^1.3.0":
-  version: 1.3.0
-  resolution: "redux-saga@npm:1.3.0"
+"redux-saga@npm:^1.6.0":
+  version: 1.6.0
+  resolution: "redux-saga@npm:1.6.0"
   dependencies:
-    "@redux-saga/core": "npm:^1.3.0"
-  checksum: 10/caa8bbc46f23ac6e4c87ddd55f0f496bfd6b2b6dfbc8c5639372c304ae83a9fa593529d83eefcbd79e15c518d9ad59e6d1b4e7e742fc1a5e5a2e92d39e960291
+    "@babel/runtime": "npm:^7.28.4"
+    "@redux-saga/core": "npm:^1.6.0"
+  checksum: 10/d271a9d4a96137f03553c14ff23d1ad5d26650dd3c69e6823fa6d2bf3e5f5c9c85d2b4054080966673a4b07c4fe7fbf0121d67f1ad2febdc41cd3d4dab6cf272
   languageName: node
   linkType: hard
 
