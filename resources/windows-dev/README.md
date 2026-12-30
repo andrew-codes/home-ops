@@ -128,17 +128,20 @@ The running VM has 32 GiB and 16 cores. To change its size later:
 1. **Pre-flight.** In Windows, check memory use over several days (Task Manager, Performance, Memory; or over SSH
    `Get-CimInstance Win32_OperatingSystem | % { [math]::Round(($_.TotalVisibleMemorySize - $_.FreePhysicalMemory)/1MB,1) }`
    for GiB in use). Save open work and stop Hyper-V guests and WSL (`wsl --shutdown`). On `pve-next`, inspect
-   `qm config 30000 --current | grep -E '^(memory|balloon|cores|hostpci)'` and `free -g`. If the new maximum is
-   larger, check that the host has the difference free.
+   `qm config 30000 --current | grep -E '^(memory|balloon|cores|hostpci)'` and `free -g`; record the running
+   `memory`, `balloon` and `cores` values for step 4. If the new maximum is larger, check that the host has the
+   difference free.
 2. **Apply.** Set `memory`, `balloon` and `cores` in `provision.tf` (memory values in MiB), then follow
    [Changing a setting of the VM](#changing-a-setting-of-the-vm) for its update-only plan, apply and restart rules.
-3. **Verify.** After applying, `qm config 30000 --current | grep -E '^(memory|balloon|cores)'` shows running values;
+3. **Verify.** If a setting needs a restart, wait for the guest agent (`qm agent 30000 ping`) after the slow OVMF
+   start with the card. Then `qm config 30000 --current | grep -E '^(memory|balloon|cores)'` shows running values;
    a pending setting waits for the restart described in [Changing a setting of the VM](#changing-a-setting-of-the-vm).
    In the guest, `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is about the new size,
    `Get-CimInstance Win32_ComputerSystem | % NumberOfLogicalProcessors` is the new core count,
    `Get-PnpDevice -Class Display` lists the NVIDIA card, and Remote Desktop and `ssh` work.
-4. **Roll back this floor change.** Restore `balloon = 24576` in `provision.tf` and follow
-   [Changing a setting of the VM](#changing-a-setting-of-the-vm) to apply it. The floor change does not need a restart.
+4. **Roll back.** Restore the running `memory`, `balloon` and `cores` values noted in step 1 in `provision.tf`, then
+   follow [Changing a setting of the VM](#changing-a-setting-of-the-vm) to apply them. A changed balloon floor takes
+   effect at once; follow the linked restart instructions if memory or cores changed.
 
 ## The unattended install
 
