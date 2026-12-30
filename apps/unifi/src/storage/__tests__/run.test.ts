@@ -1,6 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import type { UnifiSession } from "@ha/unifi-client"
 
@@ -468,6 +474,85 @@ describe("remove, and who made the network and the profile", () => {
     expect(controller.state.writes).toEqual([])
     expect(text).toContain('network "Storage"')
     expect(text).toContain('port profile "Storage access"')
+  })
+})
+
+// Intent (HOO-1472): the record is the only proof, so a missing id matches
+// nothing, a record that cannot be kept stops the apply before it creates, and
+// one controller's apply does not take another's proof away.
+describe("the record of what the tool made", () => {
+  test.each(["networks", "profiles"] as const)(
+    "refuses an object the controller returns with no id, among the %s",
+    async (kind) => {
+      const controller = fakeController()
+      const { _id, ...nameless } =
+        kind === "networks" ? storageNetwork : storageProfile
+      controller.state[kind].push(nameless)
+
+      const { ok } = await go(controller, "apply", { UNIFI_STORAGE: "remove" })
+
+      expect(ok).toBe(false)
+      expect(controller.state.writes).toEqual([])
+    },
+  )
+
+  test("creates nothing when the record cannot be saved", async () => {
+    const controller = fakeController()
+    // A file where the record's folder should be.
+    writeFileSync(dirname(controller.madeFile), "")
+
+    await expect(
+      go(controller, "apply", { UNIFI_STORAGE: "apply" }),
+    ).rejects.toThrow()
+
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("creates nothing when the record is not one the tool wrote", async () => {
+    const controller = fakeController()
+    mkdirSync(dirname(controller.madeFile))
+    writeFileSync(controller.madeFile, "{}")
+
+    await expect(
+      go(controller, "apply", { UNIFI_STORAGE: "apply" }),
+    ).rejects.toThrow("is not a record this tool wrote")
+
+    expect(controller.state.writes).toEqual([])
+  })
+
+  test("says what it left behind when the save fails after a create", async () => {
+    const controller = fakeController()
+    const post = controller.session.post.bind(controller.session)
+    controller.session.post = (async (
+      path: string,
+      body: Record<string, unknown>,
+    ) => {
+      const created = await post(path, body)
+      // The record turns into a folder while the controller is answering.
+      rmSync(controller.madeFile)
+      mkdirSync(controller.madeFile)
+      return created
+    }) as UnifiSession["post"]
+
+    await expect(
+      go(controller, "apply", { UNIFI_STORAGE: "apply" }),
+    ).rejects.toThrow('Created network "Storage" (id new-1) but could not record it')
+
+    expect(controller.state.writes).toEqual([`POST ${BASE}/rest/networkconf`])
+  })
+
+  test("still removes the first controller's setup after an apply on a second", async () => {
+    const first = fakeController()
+    const second = fakeController()
+    second.state.nextId = 100
+    second.madeFile = first.madeFile
+    await go(first, "apply", { UNIFI_STORAGE: "apply" })
+    await go(second, "apply", { UNIFI_STORAGE: "apply" })
+
+    const { ok } = await go(first, "apply", { UNIFI_STORAGE: "remove" })
+
+    expect(ok).toBe(true)
+    expect(first.state.networks.map((n) => n.name)).toEqual(["Default"])
   })
 })
 

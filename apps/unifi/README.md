@@ -119,7 +119,9 @@ pve-node-2's port 16 stays on `Storage access` after the storage test that ran o
 OP_VAULT=<vault> UNIFI_STORAGE=remove yarn nx run unifi:storage-apply
 ```
 
-`storage-apply` records the id of each network and profile it creates in `~/.local/state/home-ops/unifi-storage-made.json`, on the computer it runs on; the controller keeps no field that could carry that mark. `remove` changes nothing, and says why, when the `Storage` network or the `Storage access` profile is there and that file does not record it. That is so for one made before the tool kept the record, by hand, or by a run on another computer; the setup already in place is one of these. Delete such an object in the UniFi UI, after taking its profile off every port.
+`storage-apply` adds the id of each network and profile it creates to `~/.local/state/home-ops/unifi-storage-made.json`, on the computer it runs on. The record is kept there because the controller silently drops a field made up to mark an object. `remove` changes nothing, and says why, when the `Storage` network or the `Storage access` profile is there and that file does not record it. That is so for one made before the tool kept the record, by hand, or by a run on another computer; the setup already in place is one of these.
+
+When the computer that ran the apply still has its record, run `remove` there. Without a record, delete by hand in the UniFi UI, and only once you know the two objects are this project's and the cluster no longer uses the storage network (its iSCSI has moved off it): take `Storage access` off every port, delete the profile, then delete the network.
 
 It puts every port that has the `Storage access` profile back on `All` (an override that only carried the profile is dropped), deletes the profile, and deletes the network unless something else still uses it. On a controller with no profile named `All`, which the 2026-12-15 probe found, the profile is removed from the port's override instead, and the port keeps its other settings. It reports what it kept. Unplugging a cable needs nothing in UniFi.
 
