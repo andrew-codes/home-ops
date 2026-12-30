@@ -52,6 +52,8 @@ METRIC = "docs_check_failing"
 # What a run can leave unfinished, and the words its alert then gives. The state holds, by content ID, how often a run
 # has started it, its type and the version to name. History has no version: which one failed, if any, is not known.
 PENDING = (("unfinished", "not read"), ("unfinished_history", "history not read"))
+# Ends the kind of each of those alerts, which are up only while the state still holds the work.
+OWED = "before a run's deadline"
 
 
 class NoRedirectAuth(urllib.request.HTTPRedirectHandler):
@@ -702,7 +704,7 @@ class Watch:
 
     def run(self, metrics_url):
         self.failing, self.closed, self.metrics_url, self.history, self.late = set(), set(), metrics_url, [], {}
-        self.removed = set()
+        self.unread = set()
         # Saved before any call: a first run stopped early still marks where history starts.
         if self.state["since"] is None:
             self.state["since"] = time.time()
@@ -719,7 +721,6 @@ class Watch:
         gone = {one.removeprefix("gone@") for one in self.accepted if one.startswith("gone@")}
         self.state["void_gone"] = sorted((set(self.state["void_gone"]) | listed) & gone)
         self._save()
-        self.read_all = True
         unfinished = self.state["unfinished"]
         # What a killed run was reading goes last, the more often it was the later, so that it keeps neither the others
         # nor their history from being read.
@@ -731,7 +732,7 @@ class Watch:
         self.check_history(stopped_before=True)
         self.unlisted(listed)
         self._save()
-        self.report(self.read_all)
+        self.report()
         return 1 if self.failed else 0
 
     def refresh(self):
@@ -739,11 +740,16 @@ class Watch:
         cannot be read, and what a stopped run left is alerted though this run is stopped too."""
         for name, what in PENDING:
             for content_id, (_, kind, version) in self.state[name].items():
-                self.late[name, content_id] = (content_id, kind, version, f"{what} before a run's deadline")
-        series = {*map(tuple, self.state["reported"]), *self.late.values()}
-        if series and self.send([(one, 1) for one in sorted(series)]):
-            self.state["reported"] = sorted(series)
-            self._save()
+                self.late[name, content_id] = (content_id, kind, version, f"{what} {OWED}")
+        before = {tuple(one) for one in self.state["reported"]}
+        kept = {one for one in before - self.expired() if not one[3].endswith(OWED)}
+        self.publish(kept | set(self.late.values()), before)
+
+    def expired(self):
+        """The findings on replaced versions that have had their time."""
+        now = time.time()
+        return {tuple(json.loads(key)) for key, since in self.state["replaced"].items()
+                if now - since >= REPLACED_ALERT_SECONDS}
 
     def check_current(self, items):
         unfinished = self.state["unfinished"]
@@ -767,10 +773,12 @@ class Watch:
                 self.late.pop(("unfinished", content_id), None)
                 unfinished.pop(content_id, None)
             except (Unchecked, KeyError, TypeError, ValueError) as error:
-                self.read_all = False
+                self.unread.add(content_id)
                 # Only Unchecked carries text written here.
                 reason = error if isinstance(error, Unchecked) else type(error).__name__
-                self.error(f"{kind} {item.get('id') if str(item.get('id')).isdigit() else ''}: {reason}")
+                # An ID or a type that is none could hold anything, so neither is printed.
+                named = kind if kind in KINDS else "content of an unknown type"
+                self.error(f"{named} {content_id if content_id.isdigit() else ''}: {reason}")
                 # What a stopped run left stays owed until a read succeeds.
                 if not before:
                     unfinished.pop(content_id, None)
@@ -829,7 +837,6 @@ class Watch:
                     self.error(f"{record['type']} {content_id} is hidden but no longer listed; its earlier settings "
                                "are kept")
                     continue
-            self.removed.add(content_id)
             self.state["items"].pop(content_id, None)
             self.state["hidden"].pop(content_id, None)
             self.state["covered"].pop(content_id, None)
@@ -840,7 +847,6 @@ class Watch:
                     continue
                 found = place(kind, content_id)
                 if found == "gone" or found == "unseen" and content_id in confirmed:
-                    self.removed.add(content_id)
                     del self.state[name][content_id]
                     self.late.pop((name, content_id), None)
 
@@ -870,24 +876,26 @@ class Watch:
             return False
         return True
 
-    def report(self, read_all):
+    def report(self):
         """One series for each failing version: 1 while it fails, then one 0 so its alert resolves at once."""
-        now = time.time()
-        active = set(self.failing)
-        for key, since in list(self.state["replaced"].items()):
-            if now - since < REPLACED_ALERT_SECONDS:
-                active.add(tuple(json.loads(key)))
-            else:
-                del self.state["replaced"][key]
-        active |= set(self.late.values())
+        expired = self.expired()
+        active = set(self.failing) | set(self.late.values())
+        active |= {tuple(json.loads(key)) for key in self.state["replaced"]} - expired
         before = {tuple(one) for one in self.state["reported"]}
-        if not read_all:
-            # A page this run could not read may still fail, so its series stays up.
-            active |= {one for one in before if one[0] not in self.removed
-                       and (one[0] not in self.state["items"] or one[0] in self.state["hidden"])}
+        # A page this run could not read may still fail, so what was found on it stays up.
+        active |= {one for one in before - expired if one[0] in self.unread and not one[3].endswith(OWED)
+                   and (one[0] not in self.state["items"] or one[0] in self.state["hidden"])}
+        self.publish(active, before)
+
+    def publish(self, active, before):
+        """Sends 1 for each active series and 0 for each that was up and no longer is."""
+        expired = self.expired()
         series = [(one, value) for value, group in ((1, active), (0, before - active)) for one in sorted(group)]
         if series and self.send(series):
             self.state["reported"] = sorted(active)
+            # Kept until here, so that a 0 that was not received is sent again.
+            self.state["replaced"] = {key: since for key, since in self.state["replaced"].items()
+                                      if tuple(json.loads(key)) not in expired - active}
         self._save()
 
 

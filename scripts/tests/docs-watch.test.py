@@ -909,6 +909,91 @@ class Watching(Case):
         self.run_job(status=1)
         self.assertEqual(self.site.failing(), [])
 
+    # Source: the same alerts: owed work is alerted only while it is owed.
+    def test_an_alert_for_work_that_is_done_or_gone_does_not_come_back_while_a_page_cannot_be_read(self):
+        history = key("1", "", "history not read before a run's deadline")
+        for name, gone, sent, then in (("read", False, True, "2 unreadable"),
+                                       ("read, unsent", False, False, "2 unreadable"),
+                                       ("gone, unsent", True, False, "2 unreadable"),
+                                       ("read, unsent, no start", False, False, "cannot start")):
+            with self.subTest(name):
+                self.setUp()
+                self.site.add("1", doc(paragraph("Backups.")))
+                self.run_job()
+                for text in ("Backups run nightly.", "Backups."):
+                    self.site.edit("1", doc(paragraph(text)))
+                for _ in range(2):
+                    self.killed_at("/pages/1/versions?limit=50")
+                self.assertEqual(self.site.failing(), [history])
+                if gone:
+                    self.site.pages["1"]["status"] = "trashed"
+                    self.site.unlisted = {"1"}
+                if not sent:
+                    with mock.patch.object(docs_watch.Watch, "send", return_value=False), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        docs_watch.main(self.environment())
+                self.site.add("2", doc(paragraph("Backups.")))
+                if then == "cannot start":
+                    self.site.drops = {("GET", "/user/current"): ["unanswered"] * 3}
+                    self.run_job(status=1)
+                else:
+                    self.site.broken = {"2"}
+                    self.run_job(status=1)
+                self.assertEqual(self.site.failing(), [])
+            self.doCleanups()
+
+    # Source: the same.
+    def test_a_hidden_page_read_at_last_loses_its_deadline_alert_though_another_page_cannot_be_read(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.run_job()
+        self.site.edit("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        self.site.edit("1", doc(paragraph(f"{ADDRESS} still.")))
+        for _ in range(2):
+            self.killed_at("/pages/1?body-format=atlas_doc_format")
+        finding = key("1", 3, "internal address in body")
+        self.assertIn(key("1", 3, "not read before a run's deadline"), self.site.failing())
+        self.site.add("2", doc(paragraph("Backups.")))
+        self.site.broken = {"2"}
+        self.run_job(status=1)
+        self.assertEqual(self.site.failing(), [finding])
+
+    # Source: the same.
+    def test_a_deadline_alert_whose_clear_was_lost_stays_away_though_its_hidden_page_cannot_be_read(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.run_job()
+        self.site.edit("1", doc(paragraph(ADDRESS)))
+        self.run_job()
+        self.site.edit("1", doc(paragraph(f"{ADDRESS} still.")))
+        for _ in range(2):
+            self.killed_at("/pages/1?body-format=atlas_doc_format")
+        self.assertIn(key("1", 3, "not read before a run's deadline"), self.site.failing())
+        with mock.patch.object(docs_watch.Watch, "send", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            docs_watch.main(self.environment())
+        # The clear sent before anything is read is lost too, which leaves it to the end of the run.
+        self.site.broken = {"1"}
+        send, lost = docs_watch.Watch.send, iter([True])
+        with mock.patch.object(docs_watch.Watch, "send", autospec=True,
+                               side_effect=lambda *call: not next(lost, False) and send(*call)):
+            self.run_job(status=1)
+        self.assertEqual(self.site.failing(), [key("1", 2, "internal address in body")])
+
+    # Source: the runbook's hour for the finding on a replaced version.
+    def test_the_finding_on_a_replaced_version_ends_after_its_hour_whatever_cannot_be_read(self):
+        for page in ("1", "2"):
+            self.site.add(page, doc(paragraph("Backups.")))
+        self.run_job()
+        for text in (ADDRESS, "Backups."):
+            self.site.edit("1", doc(paragraph(text)))
+        self.site.edit("2", doc(paragraph(ADDRESS)))
+        self.run_job()
+        replaced, hidden = key("1", 2, "internal address in body"), key("2", 2, "internal address in body")
+        self.assertEqual(self.site.failing(), [replaced, hidden])
+        with mock.patch.object(docs_watch, "REPLACED_ALERT_SECONDS", 0):
+            self.site.drops = {("GET", "/user/current"): ["unanswered"] * 3}
+            self.run_job(status=1)
+        self.assertEqual(self.site.failing(), [hidden])
+
     # Source: the project's rule that an alert never holds a value: what a listing says is checked before it is kept.
     def test_what_a_listing_says_reaches_no_alert_unless_it_is_an_id_a_type_or_a_number(self):
         for part, content_id, change in (("id", f"7 {WORD}", {}), ("type", "7", {"kind": WORD}),
@@ -923,7 +1008,10 @@ class Watching(Case):
                             mock.patch.object(docs_watch.Watch, "error", side_effect=Stopped()), \
                             contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Stopped):
                         docs_watch.main(self.environment())
-                self.assertNotIn(WORD, "\n".join(self.site.metrics))
+                self.run_job(status=1)
+                for held in ("\n".join(self.site.metrics), self.output,
+                             pathlib.Path(self.environment()["STATE_FILE"]).read_text()):
+                    self.assertNotIn(WORD, held)
             self.doCleanups()
 
     def test_a_comment_or_attachment_that_fails_is_named_with_its_own_version(self):
