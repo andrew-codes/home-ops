@@ -1,0 +1,136 @@
+---
+- name: Read the repository private key metadata
+  ansible.builtin.stat:
+    path: "{{ admin_home }}/.ssh/repository_ed25519"
+    follow: false
+  register: repository_verify_key
+  become: false
+
+- name: Require a private repository key
+  ansible.builtin.assert:
+    that:
+      - repository_verify_key.stat.exists
+      - repository_verify_key.stat.isreg | default(false)
+      - repository_verify_key.stat.mode == '0600'
+    quiet: true
+    fail_msg: The repository private key is missing or is not a private regular file.
+  become: false
+
+- name: Check the repository key and host pin on the Mac
+  ansible.builtin.shell: |
+    python3 - {{ admin_home | quote }} {{ repository_host_fingerprint | quote }} <<'PY'
+    import os
+    import re
+    import stat
+    import subprocess
+    import sys
+
+    ssh = os.path.join(sys.argv[1], '.ssh')
+    private = os.path.join(ssh, 'repository_ed25519')
+
+    def read_regular(name):
+        fd = os.open(os.path.join(ssh, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError('not a regular file')
+            return source.read(16385).decode('ascii').strip()
+
+    try:
+        public = read_regular('repository_ed25519.pub').split()
+        host = read_regular('repository_known_hosts')
+        if not re.fullmatch(r'windows-dev ssh-ed25519 [A-Za-z0-9+/=]+', host):
+            raise ValueError('invalid host record')
+        derived = subprocess.run(
+            ['ssh-keygen', '-y', '-P', '', '-f', private],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        ).stdout.split()
+        if len(public) < 2 or len(derived) < 2 or derived[0] != 'ssh-ed25519' or public[:2] != derived[:2]:
+            raise ValueError('invalid repository key')
+        fingerprint = subprocess.run(
+            ['ssh-keygen', '-lf', '-'], input=host, check=True,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        ).stdout.split()
+        if len(fingerprint) < 2 or fingerprint[1] != sys.argv[2]:
+            raise ValueError('invalid host fingerprint')
+    except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
+        sys.exit(1)
+    PY
+  changed_when: false
+  no_log: true
+  become: false
+
+- name: Read the effective SSH settings without connecting
+  ansible.builtin.command:
+    argv: [ssh, -G, -F, "{{ admin_home }}/.ssh/config", windows-dev]
+  register: repository_verify_ssh
+  changed_when: false
+  no_log: true
+  become: false
+
+- name: Require the restricted connection settings
+  ansible.builtin.assert:
+    that:
+      - "'hostname ' ~ repository_windows_host in repository_verify_ssh.stdout_lines"
+      - "'user ' ~ repository_windows_user in repository_verify_ssh.stdout_lines"
+      - "'hostkeyalias windows-dev' in repository_verify_ssh.stdout_lines"
+      - "'identitiesonly yes' in repository_verify_ssh.stdout_lines"
+      - "'identityagent none' in repository_verify_ssh.stdout_lines"
+      - "'stricthostkeychecking true' in repository_verify_ssh.stdout_lines"
+      - "'identityfile ' ~ admin_home ~ '/.ssh/repository_ed25519' in repository_verify_ssh.stdout_lines"
+      - "'userknownhostsfile ' ~ admin_home ~ '/.ssh/repository_known_hosts' in repository_verify_ssh.stdout_lines"
+      - "'globalknownhostsfile /dev/null' in repository_verify_ssh.stdout_lines"
+      - "(repository_verify_ssh.stdout_lines | select('match', '^knownhostscommand ') | reject('equalto', 'knownhostscommand none') | list | length) == 0"
+      - "'verifyhostkeydns false' in repository_verify_ssh.stdout_lines"
+      - "'hostkeyalgorithms ssh-ed25519' in repository_verify_ssh.stdout_lines"
+      - "'updatehostkeys false' in repository_verify_ssh.stdout_lines"
+      - "'controlmaster false' in repository_verify_ssh.stdout_lines"
+      - "'controlpersist no' in repository_verify_ssh.stdout_lines"
+      - "(repository_verify_ssh.stdout_lines | select('match', '^controlpath ') | list | length) == 0"
+      - "(repository_verify_ssh.stdout_lines | select('match', '^proxy(command|jump) ') | list | length) == 0"
+      - "(repository_verify_ssh.stdout_lines | select('match', '^identityfile ') | reject('equalto', 'identityfile ' ~ admin_home ~ '/.ssh/repository_ed25519') | list | length) == 0"
+    quiet: true
+    fail_msg: The effective windows-dev SSH settings do not match the restricted connection.
+  no_log: true
+  become: false
+
+- name: Check effective Git LFS settings for the repository remote
+  ansible.builtin.shell: |
+    set -eu
+    d=$(mktemp -d)
+    trap 'rm -rf "$d"' EXIT
+    git -C "$d" init -q
+    git -C "$d" config remote.origin.url 'windows-dev:git/repository.git'
+    git -C "$d" config --get lfs.sshtransfer
+    git -C "$d" config --get lfs.ssh.automultiplex
+    git -C "$d" config --get filter.lfs.process
+    git -C "$d" config --get filter.lfs.required
+  environment:
+    GIT_CONFIG_GLOBAL: "{{ admin_home }}/.gitconfig"
+    GIT_CONFIG_NOSYSTEM: "1"
+    GIT_CONFIG_COUNT: "0"
+  register: repository_verify_git_config
+  changed_when: false
+  become: false
+
+- name: Require repository LFS filters and pure SSH without connection reuse
+  ansible.builtin.assert:
+    that:
+      - repository_verify_git_config.stdout_lines == ['always', 'false', ((((devtools_homebrew | dirname) ~ '/git-lfs') | quote) ~ ' filter-process'), 'true']
+    quiet: true
+    fail_msg: The repository Git LFS filters or restricted SSH settings are missing.
+  become: false
+
+- name: Check that Git LFS runs
+  ansible.builtin.command:
+    argv: ["{{ devtools_homebrew | dirname }}/git-lfs", version]
+  register: repository_verify_lfs
+  changed_when: false
+  become: false
+
+- name: Require Git LFS
+  ansible.builtin.assert:
+    that:
+      - repository_verify_lfs.stdout is match('^git-lfs/')
+    quiet: true
+    fail_msg: Git LFS did not report its version.
+  become: false

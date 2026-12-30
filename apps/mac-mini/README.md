@@ -93,6 +93,13 @@ It needs no admin password and restarts nothing. The connection rules of the 1Pa
 On firstmate the same part runs as the reviewed job `mac-mini:deploy-crew-tools`, and `mac-mini:verify` runs `verify`
 ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)). A job logs in with firstmate's own key and checks the Mac's host key
 against the one in 1Password. It reads no SSH configuration of the account, and reads and writes no known hosts file of it.
+## repository repository access
+
+The `repository` deploy part creates an ed25519 key on the Mac and installs Git LFS. It keeps the private key on the Mac, pins the saved windows-dev ED25519 host key, and configures only the repository account for `Host windows-dev`. The alias disables SSH connection reuse. Verification rejects an effective SSH proxy before a live connection. For this repository remote, setup installs Git LFS filters in a scoped Git configuration, requires pure SSH LFS and disables LFS multiplexing; other repositories keep their own LFS settings.
+
+Run the part only after the Windows host public key file has been read from that computer. Pass the saved firstmate record with `--savedHostKeyFile`, the Windows public key file with `--windowsHostKeyFile`, and the restricted account with `--windowsUser`. The part compares the two keys and the approved fingerprint before it connects to the Mac. It never learns the host key from the network. The files are inputs on the computer running the deploy; the deploy does not save them in the repository. This part creates no Windows account or authorized key. A separate Windows setup follows before repository access can work.
+
+With approval, `yarn nx run mac-mini:deploy-part --part=repository --savedHostKeyFile=<file> --windowsHostKeyFile=<file> --windowsUser=<account>` applies and checks this part. `yarn nx run mac-mini:deploy-part --part=verify-repository --windowsUser=<account>` checks the Mac's key, SSH settings, host pin and Git LFS without changing them. Both use the Mac connection options above. Neither restarts the Mac. The check does not prove the Windows account's permissions or a successful clone; those need the end-to-end checks after both deploys.
 
 ## Adding a deploy part
 

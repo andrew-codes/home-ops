@@ -84,6 +84,7 @@ def items():
             "nut": {"monitor-username": "monitor", "monitor-password": "ups-watcher-9931"},
             "k8s-firstmate-readonly": {"kubeconfig": KUBECONFIG},
             "mac-mini": {"ip": "192.0.2.60", "username": "operator"},
+            "windows-dev": {"ip": "192.0.2.70"},
             "mac-mini-firstmate-ssh": {"host-key": mac_public, "public key": mac_public, "private key": mac_private},
             "firstmate-vm": {"public": public, "ip": "192.0.2.5"},
             # What vm-plan reads.
@@ -402,6 +403,12 @@ class Harness(unittest.TestCase):
         listing = REPO / "scripts/bin/home-ops-jobs.json"
         cls.listed = listing.read_text()
         cls.jobs = json.loads(cls.listed)
+        # The copied job list pins disposable handoffs, not the real machine's host-key files.
+        for name in ("saved_host_key", "windows_host_key"):
+            content = HANDED[name]
+            cls.jobs["mac-mini:deploy-repository"]["files"][name]["sha256"] = hashlib.sha256(content).hexdigest()
+            (FIXTURE / "handed").mkdir(exist_ok=True)
+            (FIXTURE / "handed" / name).write_bytes(content)
         (FIXTURE / "kubeconfig-empty").write_text("")
         for name in ("cluster:status", "k8s-main:node-ready"):
             cls.jobs[name]["env"] = {"KUBECTL": str(STAND_IN_KUBECTL), "KUBECONFIG": str(FIXTURE / "kubeconfig-empty")}
@@ -528,7 +535,9 @@ HOST_KEY = b"192.0.2.70 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBvWl0Yk7Yy6lSmzRrX2
 # What another task handed over: a public key, and host keys as a Windows machine writes them, with a comment that
 # makes the file as long as the launcher takes, 64 KiB.
 HANDED = {"machine_key": b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl operator@mac\n",
-          "host_keys": HOST_KEY + b"#".ljust(65536 - len(HOST_KEY) - 2, b" ") + b"\r\n"}
+          "host_keys": HOST_KEY + b"#".ljust(65536 - len(HOST_KEY) - 2, b" ") + b"\r\n",
+          "saved_host_key": HOST_KEY,
+          "windows_host_key": b" ".join(HOST_KEY.split()[1:]) + b"\n"}
 
 
 class WindowsCiJobs:

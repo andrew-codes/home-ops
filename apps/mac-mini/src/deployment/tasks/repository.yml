@@ -1,0 +1,262 @@
+---
+- name: Check the repository connection inputs
+  ansible.builtin.assert:
+    that:
+      - repository_windows_host is match('^[A-Za-z0-9][A-Za-z0-9.-]*$')
+      - repository_windows_user is match('^[a-z][a-z0-9_-]{0,30}$')
+      - repository_known_host is match('^windows-dev ssh-ed25519 [A-Za-z0-9+/=]+$')
+      - repository_host_fingerprint is match('^SHA256:[A-Za-z0-9+/]+$')
+      - admin_home is match('^/[^"\n\r]*$')
+    quiet: true
+    fail_msg: Invalid repository connection input.
+  no_log: true
+  become: false
+
+- name: Check the saved host key fingerprint before writing it
+  ansible.builtin.command:
+    argv: [ssh-keygen, -lf, "-"]
+    stdin: "{{ repository_known_host }}"
+  register: repository_host_key_reading
+  changed_when: false
+  no_log: true
+  become: false
+
+- name: Require the expected saved host key
+  ansible.builtin.assert:
+    that:
+      - repository_host_key_reading.stdout.split()[1] == repository_host_fingerprint
+    quiet: true
+    fail_msg: The saved windows-dev host key does not match the expected fingerprint.
+  no_log: true
+  become: false
+
+- name: Create the SSH directory
+  ansible.builtin.file:
+    path: "{{ admin_home }}/.ssh"
+    state: directory
+    mode: "0700"
+  become: false
+
+- name: Inspect the repository key files
+  ansible.builtin.stat:
+    path: "{{ admin_home }}/.ssh/{{ item }}"
+    follow: false
+  loop:
+    - repository_ed25519
+    - repository_ed25519.pub
+  register: repository_key_files
+  become: false
+
+- name: Refuse an incomplete or unsafe existing key
+  ansible.builtin.assert:
+    that:
+      - not repository_key_files.results[1].stat.exists or repository_key_files.results[0].stat.exists
+      - not repository_key_files.results[0].stat.exists or repository_key_files.results[0].stat.isreg
+      - not repository_key_files.results[1].stat.exists or repository_key_files.results[1].stat.isreg
+    quiet: true
+    fail_msg: The existing repository key files are incomplete or unsafe.
+  become: false
+
+- name: Generate the Mac mini's repository key
+  ansible.builtin.command:
+    argv:
+      [
+        ssh-keygen,
+        -q,
+        -t,
+        ed25519,
+        -N,
+        "",
+        -f,
+        "{{ admin_home }}/.ssh/repository_ed25519",
+      ]
+    creates: "{{ admin_home }}/.ssh/repository_ed25519"
+  no_log: true
+  become: false
+
+- name: Restrict the repository private key
+  ansible.builtin.file:
+    path: "{{ admin_home }}/.ssh/repository_ed25519"
+    mode: "0600"
+  become: false
+
+- name: Read the public half of the repository key
+  ansible.builtin.command:
+    argv:
+      [ssh-keygen, -y, -P, "", -f, "{{ admin_home }}/.ssh/repository_ed25519"]
+  register: repository_derived_public_key
+  changed_when: false
+  no_log: true
+  become: false
+
+- name: Require an ed25519 repository key
+  ansible.builtin.assert:
+    that:
+      - repository_derived_public_key.stdout is match('^ssh-ed25519 ')
+    quiet: true
+    fail_msg: The repository private key is not an ed25519 key.
+  no_log: true
+  become: false
+
+- name: Write the matching public half
+  ansible.builtin.copy:
+    content: "{{ repository_derived_public_key.stdout }}\n"
+    dest: "{{ admin_home }}/.ssh/repository_ed25519.pub"
+    mode: "0644"
+  no_log: true
+  become: false
+
+- name: Pin the saved windows-dev host key
+  ansible.builtin.copy:
+    content: "{{ repository_known_host }}\n"
+    dest: "{{ admin_home }}/.ssh/repository_known_hosts"
+    mode: "0600"
+  no_log: true
+  become: false
+
+- name: Put the repository connection first in the local SSH settings
+  ansible.builtin.blockinfile:
+    path: "{{ admin_home }}/.ssh/config.local"
+    create: true
+    mode: "0600"
+    insertbefore: BOF
+    marker: "# {mark} home-ops repository"
+    block: |
+      Host windows-dev
+        HostName {{ repository_windows_host }}
+        User {{ repository_windows_user }}
+        IdentityFile "{{ admin_home }}/.ssh/repository_ed25519"
+        IdentitiesOnly yes
+        IdentityAgent none
+        HostKeyAlias windows-dev
+        UserKnownHostsFile "{{ admin_home }}/.ssh/repository_known_hosts"
+        GlobalKnownHostsFile /dev/null
+        KnownHostsCommand none
+        VerifyHostKeyDNS no
+        HostKeyAlgorithms ssh-ed25519
+        UpdateHostKeys no
+        StrictHostKeyChecking yes
+        ControlPath none
+        ControlMaster no
+        ControlPersist no
+      Host *
+  become: false
+
+- name: Include local SSH settings only for the repository alias
+  ansible.builtin.blockinfile:
+    path: "{{ admin_home }}/.ssh/config"
+    create: true
+    mode: "0600"
+    insertbefore: BOF
+    marker: "# {mark} home-ops local SSH settings"
+    block: |
+      Match host windows-dev
+        Include "{{ admin_home }}/.ssh/config.local"
+      Match all
+  become: false
+
+- name: Create the repository Git settings directory
+  ansible.builtin.file:
+    path: "{{ admin_home }}/.config/mac-mini"
+    state: directory
+    mode: "0755"
+  become: false
+
+- name: Check whether Git LFS is installed
+  ansible.builtin.command:
+    argv: ["{{ devtools_homebrew }}", list, --versions, git-lfs]
+  register: repository_lfs_installed
+  changed_when: false
+  failed_when: false
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+
+- name: Install Git LFS
+  ansible.builtin.command:
+    argv: ["{{ devtools_homebrew }}", install, git-lfs]
+  when: repository_lfs_installed.rc != 0
+  become: false
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: "1"
+    HOMEBREW_NO_ANALYTICS: "1"
+
+- name: Create a temporary repository Git configuration
+  ansible.builtin.tempfile:
+    state: file
+    prefix: mac-mini-lfs-
+  register: repository_lfs_temp
+  changed_when: false
+  become: false
+
+- name: Generate repository-scoped Git LFS settings
+  block:
+    - name: Install Git LFS filters into the temporary configuration
+      ansible.builtin.command:
+        argv:
+          - "{{ devtools_homebrew | dirname }}/git-lfs"
+          - install
+          - "--file={{ repository_lfs_temp.path }}"
+          - --skip-repo
+      environment:
+        HOME: "{{ admin_home }}"
+        GIT_CONFIG_GLOBAL: /dev/null
+        GIT_CONFIG_NOSYSTEM: "1"
+      changed_when: false
+      become: false
+
+    - name: Set repository LFS executable paths
+      ansible.builtin.command:
+        argv: [git, config, --file, "{{ repository_lfs_temp.path }}", "{{ item.key }}", "{{ item.value }}"]
+      loop:
+        - { key: filter.lfs.clean, value: "{{ (((devtools_homebrew | dirname) ~ '/git-lfs') | quote) ~ ' clean -- %f' }}" }
+        - { key: filter.lfs.smudge, value: "{{ (((devtools_homebrew | dirname) ~ '/git-lfs') | quote) ~ ' smudge -- %f' }}" }
+        - { key: filter.lfs.process, value: "{{ (((devtools_homebrew | dirname) ~ '/git-lfs') | quote) ~ ' filter-process' }}" }
+      changed_when: false
+      become: false
+
+    - name: Read the generated repository LFS filters
+      ansible.builtin.command:
+        argv: [git, config, --file, "{{ repository_lfs_temp.path }}", --get, "{{ item }}"]
+      loop:
+        - filter.lfs.clean
+        - filter.lfs.smudge
+        - filter.lfs.process
+        - filter.lfs.required
+      register: repository_lfs_filters
+      changed_when: false
+      become: false
+
+    - name: Install the repository Git configuration
+      ansible.builtin.copy:
+        dest: "{{ admin_home }}/.config/mac-mini/repository.gitconfig"
+        mode: "0644"
+        content: |
+          [filter "lfs"]
+            clean = {{ repository_lfs_filters.results[0].stdout }}
+            smudge = {{ repository_lfs_filters.results[1].stdout }}
+            process = {{ repository_lfs_filters.results[2].stdout }}
+            required = {{ repository_lfs_filters.results[3].stdout }}
+          [lfs]
+            sshtransfer = always
+          [lfs "ssh"]
+            automultiplex = false
+      become: false
+  always:
+    - name: Remove the temporary repository Git configuration
+      ansible.builtin.file:
+        path: "{{ repository_lfs_temp.path }}"
+        state: absent
+      changed_when: false
+      become: false
+
+- name: Apply the Git LFS settings only to the repository remote
+  ansible.builtin.blockinfile:
+    path: "{{ admin_home }}/.gitconfig"
+    create: true
+    mode: "0600"
+    marker: "# {mark} home-ops repository"
+    block: |
+      [includeIf "hasconfig:remote.*.url:windows-dev:git/repository.git"]
+        path = "{{ admin_home }}/.config/mac-mini/repository.gitconfig"
+  become: false

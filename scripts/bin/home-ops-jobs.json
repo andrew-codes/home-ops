@@ -1164,5 +1164,84 @@
       "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh"
     ],
     "output": true
+  },
+  "mac-mini:deploy-repository": {
+    "changes": true,
+    "firstmate": true,
+    "timeoutSeconds": 900,
+    "target": "mac-mini:deploy-part",
+    "args": [
+      "--part=repository",
+      "--windowsUser=repository-svc",
+      "--savedHostKeyFile={file:saved_host_key}",
+      "--windowsHostKeyFile={file:windows_host_key}"
+    ],
+    "tools": [
+      "ansible-playbook"
+    ],
+    "reads": [
+      "op://home-ops/mac-mini/ip",
+      "op://home-ops/mac-mini/username",
+      "op://home-ops/firstmate-vm/public",
+      "op://home-ops/windows-dev/ip"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/mac-mini/ip",
+        "hostKey": "op://home-ops/mac-mini-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/mac-mini-firstmate-ssh/public key"
+      },
+      "saved_host_key": {
+        "sha256": "7eeec03bd75de194dd6d900ea1520faf3c016e020022d4fe81f1931d847b7938"
+      },
+      "windows_host_key": {
+        "sha256": "5b3dbe3d985712ba1f212ec12bde4c4ff212e51946058cabc46807394d9dcb18"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/mac-mini-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "mac-mini:verify-repository": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 300,
+    "target": "mac-mini:deploy-part",
+    "args": [
+      "--part=verify-repository",
+      "--windowsUser=repository-svc"
+    ],
+    "output": true,
+    "tools": [
+      "ansible-playbook"
+    ],
+    "reads": [
+      "op://home-ops/mac-mini/ip",
+      "op://home-ops/mac-mini/username",
+      "op://home-ops/firstmate-vm/public",
+      "op://home-ops/windows-dev/ip"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/mac-mini/ip",
+        "hostKey": "op://home-ops/mac-mini-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/mac-mini-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/mac-mini-firstmate-ssh/private key?ssh-format=openssh"
+    ]
   }
 }

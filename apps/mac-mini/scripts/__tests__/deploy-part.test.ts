@@ -81,13 +81,20 @@ suite("the Mac mini deploy-part target", () => {
     expect(tasks("deploy.yml").slice(-toolTasks.length)).toEqual(toolTasks)
   })
 
-  it("rejects direct and parent-relative names for every machine setup task", () => {
+  it("rejects unregistered tasks and every parent-relative task name", () => {
     const machineTasks = readdirSync(path.join(deployment, "tasks"))
       .filter((file) => file.endsWith(".yml"))
       .map((file) => path.basename(file, ".yml"))
+    const registered = new Set(
+      readdirSync(path.join(deployment, "tasks", "parts"))
+        .filter((file) => file.endsWith(".yml"))
+        .map((file) => path.basename(file, ".yml")),
+    )
     expect(machineTasks).toContain("macos-update")
     for (const name of machineTasks) {
-      for (const part of [name, `../${name}`]) {
+      for (const part of registered.has(name)
+        ? [`../${name}`]
+        : [name, `../${name}`]) {
         const result = ansible("part.yml", ["--list-tasks"], {
           mac_mini_part: part,
         })
