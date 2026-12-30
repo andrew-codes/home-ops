@@ -75,7 +75,7 @@ export async function readSession(session: UnifiSession, config: RouterConfig) {
     throw new Unproven("Dynamic forwarding settings are incomplete")
   }
   const dynamicSettings = settings.flatMap((row) => {
-    const natPmp = ["natpmp_enabled", "nat_pmp_enabled"]
+    const natPmp = ["upnp_nat_pmp_enabled", "natpmp_enabled", "nat_pmp_enabled"]
       .filter((key) => key in row)
       .map((key) => row[key])
     if (row.key === "upnp") {
@@ -84,7 +84,10 @@ export async function readSession(session: UnifiSession, config: RouterConfig) {
         .map((key) => row[key])
       return [...natPmp, ...(flags.length ? flags : [undefined])]
     }
-    if (row.key === "usg") return [...natPmp, row.upnp_enabled]
+    // `usg` must say both are off: a flag it leaves out is not an off one.
+    if (row.key === "usg") {
+      return [...natPmp, row.upnp_enabled, row.upnp_nat_pmp_enabled]
+    }
     return natPmp
   })
   if (

@@ -35,6 +35,14 @@ def step(name):
 def failure(reason=''):
     print('Isolation is unproven; failed while %s%s.' % (STEP, ': ' + reason if reason else ''), file=sys.stderr)
 
+# The router reader's sentences. Its output is repeated only when it is one of
+# these, so that nothing it was sent can reach the log.
+ROUTER_REASONS = {
+    'Router plan did not pass', 'Router verification did not pass', 'Router response is incomplete',
+    'Dynamic forwarding settings are incomplete', 'Dynamic forwarding cannot be ruled out',
+    *('The router %s step did not complete' % name for name in ('sign-in', 'plan', 'verification', 'settings', 'network list', 'forward list', 'client list', 'health')),
+}
+
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, HERE / path)
     module = importlib.util.module_from_spec(spec)
@@ -89,8 +97,12 @@ def read_router(cfg, sources, router_pin):
         value = json.loads(raw)
     except ValueError:
         raise Stop('Router output is invalid') from None
+    if not isinstance(value, dict):
+        raise Stop('Router output is invalid')
     if 'unproven' in value:
-        raise Stop(value['unproven'])
+        reason = value['unproven']
+        known = isinstance(reason, str) and reason in ROUTER_REASONS
+        raise Stop(reason if known else 'The router gave no recognised reason')
     return value
 
 def reachable(address, port):
@@ -218,13 +230,15 @@ def main(argv=None, fields=None):
         raise Stop('The job was interrupted')
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGHUP, interrupted)
+    step('checking the job\'s inputs')
     try:
         run(config(fields), args.pin_file, args.evidence_dir, args.agent_socket, args.control_identity, args.control_known_hosts, args.host_identity, args.host_known_hosts)
         return 0
     except (Stop, inventory.Unproven, runner.Unproven) as error:
         failure(str(error))
         return 1
-    except (ValueError, OSError):
+    except Exception:
+        # A traceback would quote the reply that caused it.
         failure()
         return 1
     except KeyboardInterrupt:

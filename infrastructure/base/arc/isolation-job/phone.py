@@ -79,7 +79,7 @@ def main():
     except job.Stop as error:
         job.failure(str(error))
         return 1
-    except (OSError, ValueError):
+    except Exception:
         job.failure()
         return 1
     return job.main([

@@ -47,7 +47,7 @@ test("reads the inventory without changing the controller", async () => {
   const usg = {
     key: "usg",
     upnp_enabled: false,
-    upnp_nat_pmp_enabled: true,
+    upnp_nat_pmp_enabled: false,
     upnp_secure_mode: true,
   }
   let settings: Array<Record<string, unknown>> = [usg]
@@ -93,8 +93,11 @@ test("reads the inventory without changing the controller", async () => {
     ["/stat/health", "health"],
   ]) {
     unanswered = suffix
-    const error = await readSession(session, config).catch((error) => error)
-    expect(refusal(error)).toBe(`The router ${step} step did not complete`)
+    const said = await readSession(session, config).then(
+      () => "the listing went ahead",
+      refusal,
+    )
+    expect(said).toBe(`The router ${step} step did not complete`)
   }
   unanswered = ""
 
@@ -109,40 +112,41 @@ test("reads the inventory without changing the controller", async () => {
     )
   }
 
-  settings = [
-    { key: "upnp", enabled: false, natpmp_enabled: true },
-    { key: "usg", upnp_enabled: false },
-  ]
+  settings = [{ key: "upnp", enabled: false, natpmp_enabled: true }, usg]
   await expect(readSession(session, config)).rejects.toThrow(
     "Dynamic forwarding cannot be ruled out",
   )
 
-  // The listing goes ahead only when `usg` says UPnP is off and no other UPnP
-  // or NAT-PMP flag is on. Every case of the three.
+  // The listing goes ahead only when `usg` says UPnP and NAT-PMP are off and no
+  // other such flag is on. Every case of the four.
   for (const reported of [false, true, undefined]) {
     for (const own of ["no row", false, true, undefined]) {
-      for (const natPmp of ["not reported", false, true]) {
-        settings = [
-          {
-            ...usg,
-            upnp_enabled: reported,
-            ...(natPmp === "not reported" ? {} : { natpmp_enabled: natPmp }),
-          },
-          ...(own === "no row" ? [] : [{ key: "upnp", upnp_enabled: own }]),
-        ]
-        const off =
-          reported === false &&
-          (own === "no row" || own === false) &&
-          natPmp !== true
-        if (off) {
-          await expect(readSession(session, config)).resolves.toHaveProperty(
-            "dynamic_forwards_excluded",
-            true,
-          )
-        } else {
-          await expect(readSession(session, config)).rejects.toThrow(
-            "Dynamic forwarding cannot be ruled out",
-          )
+      for (const natPmp of [false, true, undefined]) {
+        for (const alias of ["not reported", false, true]) {
+          settings = [
+            {
+              ...usg,
+              upnp_enabled: reported,
+              upnp_nat_pmp_enabled: natPmp,
+              ...(alias === "not reported" ? {} : { natpmp_enabled: alias }),
+            },
+            ...(own === "no row" ? [] : [{ key: "upnp", upnp_enabled: own }]),
+          ]
+          const off =
+            reported === false &&
+            (own === "no row" || own === false) &&
+            natPmp === false &&
+            alias !== true
+          if (off) {
+            await expect(readSession(session, config)).resolves.toHaveProperty(
+              "dynamic_forwards_excluded",
+              true,
+            )
+          } else {
+            await expect(readSession(session, config)).rejects.toThrow(
+              "Dynamic forwarding cannot be ruled out",
+            )
+          }
         }
       }
     }

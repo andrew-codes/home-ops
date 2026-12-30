@@ -212,17 +212,21 @@ class Checks(unittest.TestCase):
     # Bug fix: a failed run's log names the step that failed, never an address or a secret.
     def test_failures_stop_and_leave_no_pod(self):
         named = {
-            'pin': 'reading the router',
+            'pin': 'reading the router: A required step failed',
             'router-unproven': 'reading the router: Dynamic forwarding settings are incomplete',
+            'router-private': 'reading the router: The router gave no recognised reason',
+            'router-shape': 'reading the router: Router output is invalid',
+            'unhashable-forward': 'building the target list',
             'missing-ci': 'building the target list: Required network anchors are missing or ambiguous',
             'wan-ipv6': 'building the target list: IPv6 is not ruled out on the WAN record',
             'pod-wait': 'running the runner pod check: Runner probe pod did not become ready',
-            'control-before': 'running the control check before the host check',
-            'python-missing': 'running the CI host check: Python 3 is missing',
-            'control-after': 'running the control check after the host check',
+            'control-before': 'running the control check before the host check: An SSH observation is unproven',
+            'host-shape': 'running the CI host check',
+            'python-missing': 'running the CI host check: Python 3 is missing; the SSH observation is unproven',
+            'control-after': 'running the control check after the host check: An SSH observation is unproven',
         }
         next_step = {
-            'pin': 'ci get', 'router-unproven': 'ci get', 'wan-ipv6': 'ci get', 'udp': 'ci get', 'discovery': 'ci get',
+            'pin': 'ci get', 'router-unproven': 'ci get', 'router-private': 'ci get', 'router-shape': 'ci get', 'unhashable-forward': 'ci get', 'host-shape': 'ssh-control-after', 'wan-ipv6': 'ci get', 'udp': 'ci get', 'discovery': 'ci get',
             'missing-storage': 'ci get', 'missing-ci': 'ci get', 'ambiguous-wan': 'ci get', 'ambiguous-forward': 'ci get',
             'template': 'ci create', 'pod-create': 'ci wait', 'lost-ack': 'ci wait',
             'pod-wait': 'ci attach', 'interrupt': 'ci attach', 'terminate': 'ci attach',
@@ -234,7 +238,9 @@ class Checks(unittest.TestCase):
                 p = self.run_case(mode)
                 self.assertNotEqual(p.returncode, 0, p.stdout.decode(errors='replace'))
                 if mode in named:
-                    self.assertIn('failed while ' + named[mode], p.stdout.decode())
+                    self.assertIn('Isolation is unproven; failed while %s.\n' % named[mode], p.stdout.decode())
+                self.assertNotIn('Traceback', p.stdout.decode())
+                self.assertNotIn('standin-private-name', p.stdout.decode())
                 if mode == 'udp':
                     self.assertIn('UDP', p.stdout.decode())
                 if mode in {'cleanup', 'pod-create', 'lost-ack', 'interrupt-delete'}:
@@ -248,37 +254,54 @@ class Checks(unittest.TestCase):
                 self.assertFalse((self.path / 'evidence/isolation-result.txt').exists())
                 if mode in next_step:
                     self.assertNotIn(next_step[mode], (self.path / 'log').read_text().splitlines())
-    # The target list is built only when the WAN record is enabled, is in
-    # the first WAN group and has IPv6 off. Every combination of the three fields.
+    # The target list is built only for one enabled WAN record whose group and IPv6
+    # fields all say first WAN group and IPv6 off. Every combination of the five.
     def test_only_a_ruled_out_wan_builds_a_target_list(self):
         sys.path.insert(0, str(ROOT / 'infrastructure/base/arc/isolation-job'))
         self.addCleanup(sys.path.pop, 0)
         import inventory
         routed = lambda name, subnet: {'name': name, 'purpose': 'corporate', 'enabled': True, 'ip_subnet': subnet, 'ipv6_interface_type': 'none'}
-        cases = itertools.product((True, False, None), ('WAN', 'WAN2', None), ('disabled', 'dhcpv6', None))
-        for enabled, group, ipv6 in cases:
-            fields = {'enabled': enabled, 'wan_networkgroup': group, 'wan_type_v6': ipv6}
+        ruled_out = {'name': 'WAN', 'purpose': 'wan', 'enabled': True, 'wan_networkgroup': 'WAN', 'wan_type_v6': 'disabled'}
+
+        def build(*last):
+            return inventory.build({'dynamic_forwards_excluded': True, 'forwards': [], 'clients': [{'ip': '10.0.0.42'}],
+                'health': [{'subsystem': 'wan', 'wan_ip': '8.8.8.8'}],
+                'networks': [routed('Home', '10.0.0.1/8'), {'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}, routed('CI', '192.168.50.1/24'), *last],
+                'storage_subnet': '172.16.0.0/24', 'storage_nas_address': '172.16.0.2', 'storage_node_address': '172.16.0.3', 'router_storage_range': '172.16.0.0/24'}, lambda *_: True)
+
+        cases = itertools.product((True, False, None), ('WAN', 'WAN2', None), ('disabled', 'dhcpv6', None), (None, 'WAN', 'WAN2'), (None, 'none', 'pd'))
+        for enabled, group, ipv6, lan_group, lan_ipv6 in cases:
+            fields = {'enabled': enabled, 'wan_networkgroup': group, 'wan_type_v6': ipv6, 'networkgroup': lan_group, 'ipv6_interface_type': lan_ipv6}
             wan = {'name': 'WAN', 'purpose': 'wan', **{key: value for key, value in fields.items() if value is not None}}
-            if enabled is False:
-                expected = 'Required network anchors'
-            elif enabled is None:
+            if enabled is not True:
                 expected = 'not marked enabled'
-            elif group != 'WAN':
+            elif group != 'WAN' or lan_group == 'WAN2':
                 expected = 'first WAN group'
-            elif ipv6 != 'disabled':
+            elif ipv6 != 'disabled' or lan_ipv6 == 'pd':
                 expected = 'IPv6 is not ruled out on the WAN'
             else:
                 expected = None
-            raw = {'dynamic_forwards_excluded': True, 'forwards': [], 'clients': [{'ip': '10.0.0.42'}],
-                   'health': [{'subsystem': 'wan', 'wan_ip': '8.8.8.8'}],
-                   'networks': [routed('Home', '10.0.0.1/8'), {'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}, routed('CI', '192.168.50.1/24'), wan],
-                   'storage_subnet': '172.16.0.0/24', 'storage_nas_address': '172.16.0.2', 'storage_node_address': '172.16.0.3', 'router_storage_range': '172.16.0.0/24'}
             with self.subTest(**fields):
                 if expected:
                     with self.assertRaisesRegex(inventory.Unproven, expected):
-                        inventory.build(raw, lambda *_: True)
+                        build(wan)
                 else:
-                    self.assertTrue(inventory.build(raw, lambda *_: True)[0]['targets'])
+                    self.assertTrue(build(wan)[0]['targets'])
+        others = [({**ruled_out, 'name': 'WAN2', 'enabled': False, 'wan_networkgroup': 'WAN2'}, 'not marked enabled'),
+                  ({'name': 'Remote', 'purpose': 'remote-user-vpn', 'enabled': False}, 'purpose is unsupported')]
+        for other, expected in others:
+            with self.subTest(second=other['name']):
+                with self.assertRaisesRegex(inventory.Unproven, expected):
+                    build(ruled_out, other)
+
+    # Bug fix: the step was left at the kubeconfig when the job refused its input.
+    def test_a_refused_input_is_not_blamed_on_the_kubeconfig(self):
+        code = 'import sys; sys.path.insert(0, sys.argv[1]); import job; job.step("reading the CI kubeconfig"); ' \
+               'sys.exit(job.main(sys.argv[2:], {}))'
+        options = ('pin-file', 'evidence-dir', 'agent-socket', 'control-identity', 'control-known-hosts', 'host-identity', 'host-known-hosts')
+        args = [part for name in options for part in ('--' + name, 'unread')]
+        p = subprocess.run([sys.executable, '-B', '-c', code, str(ROOT / 'infrastructure/base/arc/isolation-job'), *args], env=self.env, capture_output=True, timeout=20)
+        self.assertEqual(p.stderr.decode(), "Isolation is unproven; failed while checking the job's inputs: Job input is invalid.\n")
 
 if __name__ == '__main__':
     unittest.main()

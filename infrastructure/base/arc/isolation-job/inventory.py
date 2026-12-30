@@ -66,16 +66,18 @@ def build(raw, reachable):
     for item in raw['networks']:
         if not isinstance(item, dict) or not isinstance(item.get('name'), str) or (not isinstance(item.get('purpose'), str)):
             raise Unproven('A network record is malformed')
-        if item.get('enabled') is False:
-            continue
         purpose, name = (item['purpose'], item['name'])
+        # A WAN, VPN or unknown network is judged even when the router marks it disabled.
+        if item.get('enabled') is False and purpose in {'corporate', 'guest', 'vlan-only'}:
+            continue
         if purpose == 'wan':
-            # A WAN record keeps its group and IPv6 type under `wan_` names; `networkgroup` is a LAN's.
+            # A WAN record keeps its group and IPv6 type under `wan_` names. The names a LAN uses
+            # may be absent, but must not say otherwise.
             if item.get('enabled') is not True:
                 raise Unproven('The WAN record is not marked enabled')
-            if item.get('wan_networkgroup') != 'WAN':
+            if item.get('wan_networkgroup') != 'WAN' or item.get('networkgroup', 'WAN') != 'WAN':
                 raise Unproven('The WAN record is not in the first WAN group')
-            if item.get('wan_type_v6') != 'disabled':
+            if item.get('wan_type_v6') != 'disabled' or item.get('ipv6_interface_type', 'none') not in {'none', 'disabled'}:
                 raise Unproven('IPv6 is not ruled out on the WAN record')
             wan_count += 1
             continue

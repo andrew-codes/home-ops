@@ -12,6 +12,12 @@ failure = os.environ.get('FAIL')
 if failure == 'router-unproven':
     print(json.dumps({'unproven': 'Dynamic forwarding settings are incomplete'}))
     sys.exit(0)
+if failure == 'router-private':
+    print(json.dumps({'unproven': 'connect standin-private-name at 192.0.2.1'}))
+    sys.exit(0)
+if failure == 'router-shape':
+    print(json.dumps([]))
+    sys.exit(0)
 networks = [network('Home', '10.0.0.1/8'), {'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}, network('CI', '192.168.50.1/24'), wan('WAN')]
 if failure == 'missing-storage':
     networks = [row for row in networks if row['name'] != 'Storage']
@@ -24,4 +30,6 @@ if failure == 'wan-ipv6':
 forwards = [{'enabled': True, 'proto': 'udp', 'pfwd_interface': 'wan', 'dst_port': '443'}] if failure == 'udp' else []
 if failure == 'ambiguous-forward':
     forwards = [{'enabled': True, 'proto': 'tcp', 'pfwd_interface': 'wan1', 'dst_port': '443'}]
+if failure == 'unhashable-forward':
+    forwards = [{'enabled': True, 'proto': {'standin-private-name': 1}, 'pfwd_interface': 'wan', 'dst_port': '443'}]
 print(json.dumps({'dynamic_forwards_excluded': True, 'networks': networks, 'forwards': forwards, 'clients': [{'ip': '10.0.0.42'}], 'health': [{'subsystem': 'wan', 'wan_ip': '8.8.8.8'}]}))
