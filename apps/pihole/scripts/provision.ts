@@ -85,7 +85,7 @@ const run = async (
     )
   if (changes.join() !== "proxmox_lxc.pihole1[0] create") {
     throw new Error(
-      `pihole:provision only creates a lost Pi-hole 1, and the Terraform plan does not (${changes.join(", ") || "no changes"}), so nothing was changed. If an earlier run made the container and then stopped, run \`pct start ${vmId}\` on pve-next, then \`scripts/bin/save-host-key pihole\`, then \`yarn nx run pihole:provision-pihole2\`.`,
+      `pihole:provision only creates a lost Pi-hole 1, and the Terraform plan does not (${changes.join(", ") || "no changes"}), so nothing was changed. If an earlier run made the container and then stopped, run \`pct start ${vmId}\` on pve-next, then \`scripts/bin/save-host-key pihole --through pve-next\`, then \`yarn nx run pihole:provision-pihole2\`.`,
     )
   }
   await terraform.applyPlan(plan, vars, provisionDir, dataDir)

@@ -51,6 +51,7 @@ failures = []
 DATASET = 'fast/.truenas_containers/containers/pihole2'
 ROOTFS = '/mnt/.truenas_containers/fast/containers/pihole2'
 HOST_KEY = '/etc/ssh/ssh_host_ed25519_key.pub'
+SSHD_LOG = '/var/log/sshd.log'
 
 
 def docker(*words, data=None, check=True):
@@ -149,7 +150,7 @@ def start_sshd(host):
         write(host, '/programdata/ssh/sshd_config', '# no shared file' if host == 'gaming-pc' else match)
         sh(host, 'mkdir -p /users/Public; cp /etc/ssh/ssh_host_ed25519_key.pub /programdata/ssh/; '
                  'printf "export ProgramData=/programdata PUBLIC=/users/Public\\n" > /etc/stand-in-env')
-    sh(host, '/usr/sbin/sshd')
+    sh(host, f'/usr/sbin/sshd -E {SSHD_LOG}')
 
 
 def stop_sshd(host):
@@ -1098,13 +1099,17 @@ def add_fields(title, **fields):
 
 def rebuilt_exit_node(guests):
     """The exit node's own provision and deploy, whose plays only say where they ran. The other node holds another guest
-    under the same number."""
+    under the same number, and answers under its own saved key as well as the one that is checked."""
     print('\n=== a rebuild, from the provision to the next deploy ===')
     vmid = ''.join(address['tailscale'].split('.')[1:])
     guests['pve-next'][vmid] = {'host': address['tailscale'], 'status': 'running', 'tool': 'pct'}
     guests['pve-node-2'][vmid] = {'host': address['k8s-main'], 'status': 'running', 'tool': 'pct'}
     place_guests(guests)
-    write('tailscale', '/etc/agent-channel.pub', read('pve-next', '/etc/stand-in/channel.pub'))
+    channels = {node: read(node, '/etc/stand-in/channel.pub') for node in ('pve-next', 'pve-node-2')}
+    write('tailscale', '/etc/agent-channel.pub', channels['pve-next'])
+    write('k8s-main', '/etc/agent-channel.pub', '\n'.join(channels.values()))
+    add_fields('pve-node-2', ssh_host_key=public_key('pve-node-2', HOST_KEY))
+    connections = lambda: read('pve-node-2', SSHD_LOG).count('Connection from')
     old = public_key('tailscale', HOST_KEY)
     agent = read('mac', '/root/agent_key.pub').strip()
     add_fields('tailscale', ip=address['tailscale'], ssh_host_key=old, auth_key='stand-in-key', subnet_routes='192.0.2.0/24')
@@ -1130,12 +1135,24 @@ def rebuilt_exit_node(guests):
     code, output = nx('tailscale:deploy-observability')
     expect('after the rebuild it signs in no more, and says which command saves the new key',
            code != 0 and len(ran('tailscale')) == 1 and 'scripts/bin/save-host-key tailscale' in output, output)
+    earlier = connections()
     code, output = nx('tailscale:provision')
     expect("the provision saves the new key, read on the host it made the container on, and its deploy goes on",
            code == 0 and new != old and field('tailscale', 'ssh-host-key') == new and ran('pve-next') == ['provision']
            and ran('tailscale') == ['observability', 'deployment', 'observability'], output)
+    expect('the provision asks no other node', connections() == earlier, read('pve-node-2', SSHD_LOG))
     code, output = nx('tailscale:deploy-observability')
     expect('the next deploy signs in', code == 0 and len(ran('tailscale')) == 4, output)
+    code, output = save('tailscale')
+    expect('with no node named, the command asks the other node too, so its log would have shown it',
+           code == 0 and connections() > earlier, output)
+
+    print('\n=== the named node does not answer ===')
+    stop_sshd('pve-next')
+    before, earlier = vault(), connections()
+    code, output = save('tailscale', '--through', 'pve-next')
+    expect("nothing is saved, though the other node has a guest under that number",
+           code == 1 and 'NOT SAVED' in output and vault() == before and connections() == earlier, output)
 
 
 started = time.monotonic()

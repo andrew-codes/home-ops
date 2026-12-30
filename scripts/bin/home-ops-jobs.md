@@ -67,7 +67,7 @@ so that Infinitary can be quit before the long part. In order, it:
    [a rebuild](#after-a-machines-host-key-changes) and always for Pi-hole 2, that one counts. A run that finds a
    field missing from an item, or a machine with another host key than the saved one, names it, says what to do
    and leaves the items as they are. The command never replaces a saved `firstmate-vm/ssh-host-key`: after a
-   rebuild of firstmate, run [`save-host-key firstmate-vm`](save-host-key) first;
+   rebuild of firstmate, run [`save-host-key firstmate-vm --through pve-next`](save-host-key) first;
 2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
    terminal and no forwarding. The key in `k8s-main-storage-firstmate-ssh` also carries a `command=`: it is
    for a `storage-check` account on `k8s-main` that the command makes, and runs one installed
@@ -137,7 +137,7 @@ The host that the command asks for a guest's or Pi-hole 2's key has to present i
 command never takes that one from this computer's `known_hosts`: it stops and says which key to save first.
 `provision` adds `--through <host>` with the host it checked and changed, and then no other host is asked,
 because another node can hold another guest under the same number. Without it the command looks on `pve-next` and
-`pve-node-2`.
+`pve-node-2`, so add it yourself when you know which node holds the guest.
 
 The key is saved in the machine's own item, such as `pbs/ssh-host-key`. Some machines also have an older copy in
 the SSH Key item of firstmate's login key, such as `pbs-firstmate-ssh/host-key`, which 1Password's CLI cannot

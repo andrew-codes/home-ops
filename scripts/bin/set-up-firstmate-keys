@@ -763,7 +763,7 @@ class Setup:
             self.say('OK', 'firstmate-vm/ssh-host-key', 'already saved')
         else:
             raise Failed('firstmate-vm/ssh-host-key holds another key than firstmate has now, so nothing was changed; '
-                         'if firstmate was rebuilt, run scripts/bin/save-host-key firstmate-vm')
+                         'if firstmate was rebuilt, run scripts/bin/save-host-key firstmate-vm --through pve-next')
 
     def read_container_key(self, name):
         """The host key in a TrueNAS container's own files, over the sign-in to TrueNAS and its own saved key."""

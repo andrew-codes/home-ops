@@ -196,8 +196,8 @@ Before step 1, in the terminal you run every `nx` command from: `export OP_VAULT
 the same Pi-hole 2 step as `provision-pihole2`, then deploys. Use it only when Pi-hole 1 is gone from `pve-next`: it
 applies only a plan that creates Pi-hole 1, so once the state holds it again a second run stops and changes nothing. If
 a run made the container and then stopped, run `pct start <vmid>` on `pve-next`, then
-`scripts/bin/save-host-key pihole`, then `provision-pihole2`. **Without the option it stops before it reads anything**,
-because Pi-hole 1 there was restored from a PBS backup: the Terraform state (key `pihole/terraform.tfstate` of the
+`scripts/bin/save-host-key pihole --through pve-next`, then `provision-pihole2`. **Without the option it stops before it
+reads anything**, because Pi-hole 1 there was restored from a PBS backup: the Terraform state (key `pihole/terraform.tfstate` of the
 shared bucket) does not hold it, and Proxmox refuses a second container with its ID. For Pi-hole 2 alone, run
 `provision-pihole2`. Do not import the restored container: Terraform then follows the old container id and plans to
 replace the running container.

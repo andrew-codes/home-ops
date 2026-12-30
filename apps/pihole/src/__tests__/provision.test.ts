@@ -256,7 +256,7 @@ describe("pihole:provision", () => {
       terraformPlan.mockResolvedValue(planned(...actions))
 
       await expect(provisionPihole1()).rejects.toThrow(
-        /only creates a lost Pi-hole 1.*nothing was changed/,
+        /only creates a lost Pi-hole 1.*nothing was changed.*save-host-key pihole --through pve-next`/,
       )
 
       expect(terraformApplyPlan).not.toHaveBeenCalled()

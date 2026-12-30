@@ -1243,8 +1243,8 @@ item for the system disk only when the filesystem is smaller than that. `provisi
   [cloud-init template](src/provision/templates/cloud-init-user.yaml.j2):** cloud-init repeats its first-boot steps at
   the next **Reboot** in Proxmox. It locks the admin password, which the desktop and RDP need, and makes new SSH host
   keys. Any change of the template counts, even with the same keys and username, once `provision` has written the file
-  to the host. Your SSH key still works. **After** the Reboot, run `scripts/bin/save-host-key firstmate-vm`, which reads
-  the [new host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) through the Proxmox node, then `yarn nx run firstmate-vm:deploy` to unlock the password.
+  to the host. Your SSH key still works. **After** the Reboot, run `scripts/bin/save-host-key firstmate-vm --through pve-next`, which reads
+  the [new host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) through that Proxmox node, then `yarn nx run firstmate-vm:deploy` to unlock the password.
   A `deploy` before the Reboot does not help, because the Reboot locks the password again.
 - **Rebuild:** `prevent_destroy` stops a plan that would destroy or replace the VM. Remove it by hand
   in `provision.tf`, deliberately, and restore it afterwards.
