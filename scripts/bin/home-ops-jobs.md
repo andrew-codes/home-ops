@@ -112,6 +112,26 @@ Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, 
 key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`,
 `k8s-main`, `tailscale`, `truenas`, `pihole2`, `gaming-pc` and `pbs`.
 
+## Which machines have a firstmate key, and replacing them
+
+Eleven machines have a key from firstmate: the two Proxmox nodes (which share one key), the CI cluster, Windows CI,
+windows-dev, the Mac mini, k8s-main, the Tailscale exit node, TrueNAS, Pi-hole 2, the gaming PC and PBS. Pi-hole 1
+keeps its own key. firstmate itself has none. Each machine's read job is listed under "Firstmate's own keys" above.
+
+Read jobs answered from `main` on December 30, 2026, one run each: pve-next, k8s-ci, windows-ci, windows-dev, mac-mini,
+k8s-main, tailscale, truenas, pihole2, gaming-pc and pbs. pve-node-2 shares the pve-next key and was not run.
+
+To take one machine away, remove its line tagged `home-ops-firstmate:<machine>` from that machine's login file, and
+delete its saved key.
+
+To replace every key after a suspected leak:
+
+1. Delete the saved key of each machine, the Proxmox nodes' included, so the setup command makes new ones.
+2. Run the setup command from a fresh clone, as above, with Infinitary quit on the MacBook Pro.
+3. Run each machine's read job. A machine whose read job fails keeps its old login, so leave it until it answers.
+4. For each machine whose read job answered, remove the old line, the one tagged `home-ops-firstmate:<machine>` that
+   holds the old key. Each machine should then have one line with that tag.
+
 ## The k8s-main move's reads
 
 These jobs check the [move of k8s-main to pve-node-2](../../resources/k8s/README.md#moving-the-vm-to-pve-node-2)
