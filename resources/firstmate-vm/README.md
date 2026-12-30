@@ -1,8 +1,9 @@
 # firstmate-vm
 
-The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desktop, 32 vCPUs
-(CPU type `host`), up to 48 GiB of memory (ballooned down to 24 GiB under host pressure) and a
-1 TiB thin disk. It runs [Infinitary](https://getinfinitary.com/) and is where the day-to-day
+The `firstmate` development VM on `pve-next`: Ubuntu 24.04 LTS with an XFCE desktop. The repository declares
+24 vCPUs (CPU type `host`), while the running VM still has 32. After k8s-main leaves pve-next, run `provision`
+and press Reboot in Proxmox to apply 24. It has up to 48 GiB of memory (ballooned down to 24 GiB under host
+pressure) and a 1 TiB thin disk. It runs [Infinitary](https://getinfinitary.com/) and is where the day-to-day
 development happens, so it carries the QEMU guest agent, an admin account from 1Password and the
 personal-profile devtools.
 
@@ -92,29 +93,28 @@ defines the VM, Ansible sets up the guest.
 
 ## The VM
 
-| Setting           | Value                                                            | Why                                                                                                                                            |
-| ----------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| VM id, name       | `30100`, `firstmate`                                             | Outside the `1<ip>` (k8s-main) and `2<ip>` (containers) ranges, and next to windows-dev (`30000`).                                             |
-| Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. No home-ops play builds it now: `resources/k8s` builds its template on pve-node-2 under its own ID.                 |
+| Setting           | Value                                                            | Why                                                                                                                                                 |
+| ----------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| VM id, name       | `30100`, `firstmate`                                             | Outside the `1<ip>` (k8s-main) and `2<ip>` (containers) ranges, and next to windows-dev (`30000`).                                                  |
+| Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. No home-ops play builds it now: `resources/k8s` builds its template on pve-node-2 under its own ID.                      |
 | CPU               | `host`, 1 socket x 24 cores, `units` 50, no limit or affinity    | Under contention, k8s-main and windows-dev each get twice firstmate's CPU share. The replay at 24 leaves about six threads for windows-dev.         |
-| Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | pve-next's memory target is set to 85% on 2026-12-30; see [Memory budget](#memory-budget).                                                     |
-| Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                                            |
-| System disk       | 1024 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin     | Proxmox's 1T, and only used blocks count. The size of a new VM; the VM that exists grows [in a step of its own](#growing-the-disk).            |
-| Network           | virtio on `vmbr0`, static address from cloud-init                | As k8s-main: `firstmate-vm/ip`, gateway `unifi/ip`.                                                                                            |
-| Display           | `virtio` VGA                                                     | A resizable Proxmox console.                                                                                                                   |
-| Start             | at node boot, order 5                                            | After k8s-main (3).                                                                                                                            |
-| Guard             | `prevent_destroy`                                                | A plan that would destroy the VM stops instead. Remove the line by hand, deliberately, to rebuild.                                             |
+| Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | pve-next's memory target is set to 85% on 2026-12-30; see [Memory budget](#memory-budget).                                                          |
+| Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                                                 |
+| System disk       | 1024 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin     | Proxmox's 1T, and only used blocks count. The size of a new VM; the VM that exists grows [in a step of its own](#growing-the-disk).                 |
+| Network           | virtio on `vmbr0`, static address from cloud-init                | As k8s-main: `firstmate-vm/ip`, gateway `unifi/ip`.                                                                                                 |
+| Display           | `virtio` VGA                                                     | A resizable Proxmox console.                                                                                                                        |
+| Start             | at node boot, order 5                                            | After k8s-main (3).                                                                                                                                 |
+| Guard             | `prevent_destroy`                                                | A plan that would destroy the VM stops instead. Remove the line by hand, deliberately, to rebuild.                                                  |
 | Backup            | in the nightly PBS job                                           | The job covers every guest but the two CI machines (`apps/pve`), so it includes this VM. A 1 TiB VM with churny caches makes a heavier nightly job. |
 
 ## Memory budget
 
 `pve-next` has 123.5 GiB. Grafana shows windows-dev pinned at its configured memory by GPU passthrough; the host
-takes about 6.3 GiB and the two containers about 5 GiB. The 85% memory target was set at about 4:29 PM New York
-time on Dec 30, 2026. From 4:30 to 5:11 PM, used memory was above 80% in all 42 one-minute readings and peaked at
-83%, while Proxmox continued giving memory out. firstmate grew from 33.5 GiB at 4:29 PM to 47.9 GiB of its 48 GiB
-maximum at 4:56 PM, and windows-dev reached 32 GiB. At least 21.0 GiB remained available, swap did not grow, and
-guest memory pressure was 0. These readings show a limit above 83%, not the exact 85%; no memory return at 85%
-was observed.
+takes about 6.3 GiB and the two containers about 5 GiB. The 85% memory target was set on Dec 30. In the 42
+one-minute readings after the change, used memory stayed above 80% and peaked at 83%, while Proxmox continued
+giving memory out. firstmate grew from 33.5 GiB to 47.9 GiB of its 48 GiB maximum, and windows-dev reached 32 GiB.
+At least 21.0 GiB remained available, swap did not grow, and guest memory pressure was 0. These readings show a
+limit above 83%, not the exact 85%; no memory return at 85% was observed.
 
 | Claim                           | GiB         |
 | ------------------------------- | ----------- |
@@ -171,18 +171,16 @@ rest is already there for k8s-main, windows-dev and the cluster commands of `app
 | `phone-unlock-key`   | The public key the iPhone button makes, one line. Optional: empty means no phone key. See [The phone button](#the-phone-button).                       |
 | `grafana-token`      | The read-only Grafana token for `gcx`, one line. Concealed field. Optional. See [Cluster access and Grafana](#cluster-access-and-grafana).             |
 
-The admin has passwordless `sudo`, so the password is for the desktop login (and the Proxmox console) only.
-
 **The account password never reaches the Proxmox host, Terraform, its state, the cloud-init snippet or a command line.**
-`keyring-password` is a different password and does reach the Proxmox host (see [The keyring opens by itself](#the-keyring-opens-by-itself)).
+`keyring-password` is a different password (see [The keyring opens by itself](#the-keyring-opens-by-itself)).
 `grafana-token` takes the password's way to the guest and ends in its Default keyring (see [Cluster access and Grafana](#cluster-access-and-grafana)).
 
-- The snippet on `pve-next` is world-readable, so it holds the user, the public keys and passwordless
-  sudo with a **locked** password, and nothing else. Only `provision` reads the other values.
+- The snippet on `pve-next` carries the user and the public keys, with a **locked** password, and none of
+  the secret values. Only `provision` reads the other values.
 - `deploy` hands the password to Ansible through `runPlaybook`'s `secretVars`, which ansible-playbook gets in
   its environment rather than from a file. On the guest a `no_log` task hashes it with
-  `openssl passwd -6 -salt <fixed> -stdin`, from stdin, and `ansible.builtin.user` stores the hash. The
-  salt is fixed per VM, so a second run changes nothing and a new password in 1Password changes the hash.
+  `openssl passwd -6`, from stdin, and `ansible.builtin.user` stores the hash. A
+  second run changes nothing and a new password in 1Password changes the hash.
   Both tasks run with pipelining, so Ansible does not write the password or the hash to its temporary
   files either, which a killed deploy would leave behind.
   `deploy` also unlocks the password when cloud-init has [locked it again](#resizing-rebuilding-removing).
@@ -231,13 +229,12 @@ SMB share (the live `/config` of Home Assistant, not the stale copy on the Synol
 
 ## Desktop and access
 
-- XFCE 4.18 on X11, with LightDM so the Proxmox console has a login on a real seat. LightDM logs the admin
-  user into XFCE on that console at every boot (see [After a restart](#after-a-restart)). RDP is the second
+- XFCE 4.18 on X11, with LightDM so the Proxmox console has a login on a real seat. RDP is the second
   desktop: it works next to the console session. It has the keyring while the console session holds a
   private bus, as after a boot; after the console unlock in [After a restart](#after-a-restart) the console
   holds the shared bus and RDP does not (see the table below).
 - **Daily use: xrdp on the loopback address, through an SSH tunnel.** xrdp listens on `127.0.0.1:3389`
-  only, so the VM opens no port beyond SSH (key only, passwords refused):
+  only, so Remote Desktop opens no port on the network; you reach it through SSH:
 
   ```sh
   ssh -N -L 3389:localhost:3389 <username>@<ip>
@@ -245,9 +242,7 @@ SMB share (the live `/config` of Home Assistant, not the stale copy on the Synol
 
   Then point an RDP client at `localhost:3389` and sign in with the admin account.
 
-- **Break-glass: the Proxmox console** (`firstmate` in the web UI). It is a local seat, so it is the only
-  place Infinitary's Secrets confirmation through polkit works. Through RDP or SSH the app treats the
-  person as unconfirmed, and an enrolled Mac or phone has to approve instead.
+- **The Proxmox console** (`firstmate` in the web UI) is covered on the private firstmate VM page.
 - **Away from home: the same tunnel over Tailscale.** The VM joins the tailnet as `firstmate`, so the
   tunnel works from anywhere on the tailnet with the MagicDNS name (or the `100.x` address) in place of
   the LAN address. xrdp still listens on loopback only, so nothing new is exposed:
@@ -328,20 +323,19 @@ exactly that at the console.
 Both logins run it (the console through LightDM, RDP through xrdp's `startwm.sh`, both end in
 `/etc/X11/Xsession`), before the snippet that picks the shared bus. When the shared bus already has a
 session manager on it, the new session starts a bus of its own (`dbus-launch --exit-with-session`) and
-says so in `~/.xsession-errors`. The automatic login at boot (`loginctl show-session <id> -p Service` says
-`lightdm-autologin`) takes a private bus whether or not the shared one is taken, so that the daily RDP
+says so in `~/.xsession-errors`. The console session from [After a restart](#after-a-restart) takes a private bus whether or not the shared one is taken, so that the daily RDP
 login gets the shared bus. A bus address the login already inherited counts as unset when it is the shared
 bus's own (pam_systemd can set it once linger starts the user manager at boot); any other address is kept.
 Otherwise nothing changes.
 
-| Case                                         | What happens                                                                                    |
-| -------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| One session (RDP or manual console login)    | As before: the shared bus, the keyring, `systemd --user`.                                       |
-| The automatic console login at boot          | Always a private bus, even alone, so the RDP login that follows keeps the shared bus.           |
-| Automatic console login, then RDP            | Both work. RDP has the shared bus and the keyring. The console has a private bus.               |
-| RDP up (even disconnected), then the console | Both work. The console gets a private bus. The RDP session keeps running and keeps the keyring. |
-| Manual console login up, then RDP            | Both work. The RDP session gets a private bus.                                                  |
-| The session holding the shared bus logs out  | The other session keeps its private bus. The next login gets the shared bus again.              |
+| Case                                            | What happens                                                                                    |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| One session (RDP or manual console login)       | As before: the shared bus, the keyring, `systemd --user`.                                       |
+| The [After a restart](#after-a-restart) session | Always a private bus, even alone, so the RDP login that follows keeps the shared bus.           |
+| That session, then RDP                          | Both work. RDP has the shared bus and the keyring. The console has a private bus.               |
+| RDP up (even disconnected), then the console    | Both work. The console gets a private bus. The RDP session keeps running and keeps the keyring. |
+| Manual console login up, then RDP               | Both work. The RDP session gets a private bus.                                                  |
+| The session holding the shared bus logs out     | The other session keeps its private bus. The next login gets the shared bus again.              |
 
 Nothing ends a session: xrdp's `KillDisconnected` stays `false` (`verify` checks it), so an RDP
 disconnect never stops Infinitary or agent work running in the desktop.
@@ -419,62 +413,33 @@ the RDP client, keyboard_type ... keyboard_subtype ... keylayout ...`) and what 
 
 ## After a restart
 
-With nobody there, a restart ends with the admin user logged into XFCE on the console and Infinitary
-running, with the Default keyring open. `deploy` sets this up (`tasks/autologin-boot.yml` and
-`tasks/keyring-unlock.yml`); the first restart after a deploy brings the boot login
+`deploy` sets the VM up so that Infinitary runs again after a restart (`tasks/autologin-boot.yml` and
+`tasks/keyring-unlock.yml`); the first restart after a deploy brings that
 into effect, because `deploy` never restarts LightDM (that would end the console session and what runs in
 it).
 
-1. **LightDM logs the admin user in.** `/etc/lightdm/lightdm.conf.d/50-firstmate-autologin.conf` sets
-   `autologin-user`, `autologin-user-timeout=0` and `autologin-session=xfce` in `[Seat:*]`. There is no
-   screen lock.
-2. **Linger is on** (`loginctl enable-linger`), so the admin's `systemd --user` manager runs from boot.
-3. **Infinitary's own user service** (`com.getinfinitary.infinitary.run.service`, written by
-   `infinitary start-at-boot`) starts with it. `deploy` leaves an already set-up guest alone: it runs
+1. **Infinitary's own user service** (`com.getinfinitary.infinitary.run.service`, written by
+   `infinitary start-at-boot`) starts at boot. `deploy` leaves an already set-up guest alone: it runs
    `infinitary start-at-boot` only when the unit file is missing or the entry under `default.target.wants`
    is not a symlink to that same unit file (missing, a plain file, a hard link, a dangling link or a link to
    another file all count). The command restarts a running service, so a wrong link on a live guest does
    stop the first mate and every crewmate once, while it is repaired.
-4. **The crew finds its tools at every start.** `deploy` gives that service its PATH, see
+2. **The crew finds its tools at every start.** `deploy` gives that service its PATH, see
    [The crew's PATH](#the-crews-path).
 
-`verify` checks the LightDM drop-in (the resolved `[Seat:*]` values name the admin, timeout 0 and `xfce`), linger,
-the service (a working enabling link, enabled and active) and the hook, and prints an `INFO` line with the
-console seat's sessions. A `lightdm-autologin` session there means the boot login worked; another service
-after a manual login is not a fault. While Infinitary restarts, its service is not active, so `verify` asks for
+`verify` checks what `deploy` set up for a restart, and prints an `INFO` line with the console seat's sessions; the
+firstmate VM page in the private Home Ops space says how to read it. While Infinitary restarts, its service is not active, so `verify` asks for
 that again, for about a minute, before the check fails. Service health is not desktop acceptance: after the first restart,
-check that a real XFCE window opens on the display below (the RDP session is a second `xfce4-session`, so pick the one by session id, not the oldest).
+check that a real XFCE window opens on the console's display (the RDP session is a second `xfce4-session`, so pick the one by session id, not the oldest).
 
-**Testing native desktop applications.** Do not assume the console is `:0`: once linger starts at boot,
-Infinitary's own Xvfb can claim `:0` before LightDM's X server does. Find the display of the XFCE session
-on `seat0` and its X authority:
-
-```sh
-loginctl list-sessions --no-legend                  # the session of your user on seat0, its id is <id>
-loginctl show-session <id> -p Display -p Service    # Display=:N, Service=lightdm-autologin after boot
-for pid in $(pgrep -u "$USER" xfce4-session); do    # the xfce4-session that belongs to that session,
-  tr '\0' '\n' < /proc/$pid/environ | grep -qx "XDG_SESSION_ID=<id>" &&   # not the RDP one
-    tr '\0' '\n' < /proc/$pid/environ | grep -E '^(DISPLAY|XAUTHORITY)='
-done
-```
-
-Run the application with those two values (`DISPLAY=:N XAUTHORITY=... <app>`). A crew shell does not have them: it inherits Infinitary's own hidden display (`DISPLAY=:1`, with `XAUTHORITY` in `~/.config/infinitary/display.auth`), where nobody sees a window, so a native test must set both values from the console session. On Dec 15, 2026 on the real VM, a window run with the console's values appeared on seat0, and one run with the inherited values did not.
+**Testing native desktop applications.** Run them on the console session's display, not on the one a crew
+shell inherits, where nobody sees a window. How to find it is on the private firstmate VM page.
 
 ### The keyring opens by itself
 
-The automatic login has no password to hand to PAM, so it does not unlock the **Default keyring**, where
-Infinitary, `gcx` and the `kubectl` helper keep their items. The keyring keeps its own password, and the
-Proxmox host hands that password to the VM at every start:
-
-1. `provision` reads `firstmate-vm/keyring-password` and writes it, base64 in a systemd credential string, to
-   `/var/lib/firstmate-vm/keyring.smbios` on `pve-next` (owner root, mode 0600, in a 0700 folder). The
-   `secret_file` module writes it, pipelined, so Ansible keeps no copy in its temporary files on either
-   computer, which a killed `provision` would leave behind.
-2. The VM's settings name that file, never the password: `args: -smbios type=11,path=...`. systemd in the
-   guest reads it into the system credential `firstmate.keyring`, which only root can read.
-3. The admin's user service [`firstmate-keyring.service`](src/deployment/files/firstmate-keyring.service)
-   runs before Infinitary's and pipes the credential into
-   [`unlock-keyring`](src/deployment/files/unlock-keyring). The password travels on standard input only.
+The **Default keyring**, where Infinitary, `gcx` and the `kubectl` helper keep their items, has its own
+password. `provision` and [`firstmate-keyring.service`](src/deployment/files/firstmate-keyring.service)
+take care of it; how, and what that trusts, is on the private firstmate VM page.
 
 If the host passes nothing, or the password no longer matches, the service fails, Infinitary still starts and
 the keyring stays locked. `systemctl --user status firstmate-keyring.service` says what happened.
@@ -489,25 +454,14 @@ the keyring stays locked. `systemctl --user status firstmate-keyring.service` sa
 4. Run `verify`. If it fails at "the admin user has a password set", that Reboot also
    [locked the admin password](#resizing-rebuilding-removing): run `deploy` again.
 
-**What this trusts.**
-
-- Someone who takes a switched-off Proxmox host, or takes over a running one, can read the password.
-- The VM's disk holds no copy of it, so a stolen disk or a restored backup alone stays locked.
-- The admin has passwordless `sudo`, so a program running as the admin can read the password, not only the
-  open keyring. That is why the password must be used nowhere else.
-- A Proxmox snapshot that includes memory holds it. The nightly backup does not include memory.
-- Only `root@pam` may set `args`, which is the account the provider already signs in with.
-- While the VM's settings name the file, the VM does not start without it. A restore on another host needs
-  the file (run `provision`), or that one `args` line removed.
-- After changing the keyring's password, update 1Password and run `provision`, then stop and start the VM.
+After changing the keyring's password, update 1Password and run `provision`, then stop and start the VM.
 
 ### The phone button
 
 The backup when the keyring is locked anyway. `deploy` authorizes the key in `firstmate-vm/phone-unlock-key`
 for the admin user as `restrict,command="/usr/local/bin/unlock-keyring"`: whatever a client with that key asks
 for, the server runs `unlock-keyring` and nothing else, with no terminal or forwarding. It still needs the
-keyring's password, sent on standard input. A wrong one costs 3 seconds; attempts on parallel connections are
-not serialized. If the field is empty or missing, `deploy` removes any previously deployed phone key and ends
+keyring's password, sent on standard input. If the field is empty or missing, `deploy` removes any previously deployed phone key and ends
 with a warning. `verify` reports on its own line that no phone key is set. It fails that check if a previously
 deployed phone key remains or it cannot read `authorized_keys`. A failed 1Password read still stops both
 commands. `deploy` also refuses a key that another line of `authorized_keys` already allows to do more.
@@ -1072,7 +1026,7 @@ prompt nobody answers. A locked keyring therefore fails within seconds with `the
 missing item fails with `no cluster token is stored`. Only the JSON goes to stdout; the token never
 reaches stderr, a log or a file.
 
-**After a restart the keyring opens by itself** (see [The keyring opens by itself](#the-keyring-opens-by-itself)).
+**After a restart**, see [The keyring opens by itself](#the-keyring-opens-by-itself).
 If `kubectl` says it is locked, use [the phone button](#the-phone-button) or [the console](#at-the-console).
 
 **`~/.kube/config` is read-only (mode 0400).** Plain `kubectl` needs `current-context: firstmate@home-ops`. Without it,
@@ -1151,11 +1105,9 @@ your admin context). Flux recreates it with a new token, the old one stops worki
 
 **gcx and Grafana.** `deploy` installs `gcx` through devtools (`go install` into `~/go/bin`), and in front of
 it a launcher, `~/.local/bin/gcx` ([`templates/gcx.j2`](src/deployment/templates/gcx.j2)), which comes first
-on the PATH. `gcx` looks for its own login in the **Login** keyring whenever there is one, and after a restart
-nobody has typed the account password that opens it. So `deploy` keeps a read-only Grafana token in the
-**Default** keyring, which [opens by itself](#the-keyring-opens-by-itself), as the item
-`service=grafana cluster=home-ops user=firstmate`, and the launcher hands it to `gcx` for one run in
-`GRAFANA_TOKEN`, with `GRAFANA_SERVER=https://grafana.smith-simms.family`.
+on the PATH. `deploy` keeps the read-only Grafana token where the
+launcher can read it without a prompt, and the launcher hands it to `gcx` for one run in
+`GRAFANA_TOKEN`.
 
 - The launcher reads the item with `secret-tool search`, which answers at once, locked or not. Without a token
   it says so on stderr and runs `gcx` with its own login.
@@ -1259,10 +1211,11 @@ item for the system disk only when the filesystem is smaller than that. `provisi
 ## Resizing, rebuilding, removing
 
 - **Disk:** see [Growing the disk](#growing-the-disk).
-- **Memory or CPU:** change `scripts/vm.ts`, then `plan` and `provision`, then press **Reboot** on the VM
-  in Proxmox. Terraform never restarts it, so the change stays pending until then. A restart from inside the VM
-  does not apply it. On `pve-next`, `qm pending 30100` lists what waits, and `qm set 30100 --revert <setting>`
-  drops it. The balloon floor changes at once.
+- **Memory or CPU:** change `scripts/vm.ts`, then run `plan` and `provision`, then press **Reboot** on the VM
+  in Proxmox. For the 24-vCPU setting, wait until k8s-main leaves pve-next before provisioning. Until the Reboot,
+  firstmate still runs 32 vCPUs, and `verify` fails only its CPU-count item. Terraform never restarts the VM, and a
+  restart from inside the VM does not apply the setting. On `pve-next`, `qm pending 30100` lists what waits, and
+  `qm set 30100 --revert <setting>` drops it. The balloon floor changes at once.
 - **Address, gateway, nameserver or admin username:** these are cloud-init values, which the provider refuses to change
   without a restart: it would drop every other change of the run too. So when one differs on the VM, `provision` stops
   with an error that names it. It has then sent nothing to Proxmox and written nothing to the host. If the VM is right,
