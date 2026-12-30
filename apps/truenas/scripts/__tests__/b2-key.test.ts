@@ -149,7 +149,6 @@ const world = () => ({
     ],
   ),
   backups: [] as Task[],
-  b2Bucket: undefined as string | undefined,
   apiUrl: "https://api004.backblazeb2.com",
   created: [] as string[],
   proven: new Set<string>(),
@@ -482,17 +481,8 @@ const command = (w: World, over: Partial<Ports> = {}) =>
   run(
     {
       get: async (name: string) => {
-        const values: Record<string, string> = {
-          "truenas/ip": "192.0.2.5",
-          "truenas/username": "admin",
-          "truenas/b2-key-id": field(w, "b2-key-id")!,
-          "truenas/b2-key": field(w, "b2-key")!,
-          "truenas/b2-key-trial-id": field(w, "b2-key-trial-id")!,
-          "truenas/b2-bucket": w.b2Bucket!,
-          "andrew-mbp/public-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA",
-        }
-        if (!values[name]) throw new Error(`no ${name}`)
-        return values[name]
+        if (name !== "andrew-mbp/public-key") throw new Error(`no ${name}`)
+        return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA"
       },
     } as never,
     undefined,
@@ -604,11 +594,14 @@ test("a second run only applies the key 1Password already holds", async () => {
   w.commands.length = 0
   applied.length = 0
   delete process.env.B2_ADMIN_KEY_ID_REF
+  inspect(w)
   await command(w)
 
   expect(applied).toHaveLength(1)
   expect(w.created).toEqual([newId])
-  expect(w.commands.some((c) => /^(rclone sync|op )/.test(c.line))).toBe(false)
+  expect(w.commands.some((c) => /^rclone sync|op item edit/.test(c.line))).toBe(
+    false,
+  )
 })
 
 /** 1Password holds a narrow key that no trial of this command has seen. */
@@ -908,7 +901,7 @@ test.each([
   arrange(w)
   const failure = await failureOf(w)
 
-  expect(failure).toContain("Nothing was written to the truenas item")
+  expect(failure).toContain("The truenas item was refused")
   expect(failure).toContain(said)
   expect(w.commands.some((c) => c.line.includes("op item edit"))).toBe(false)
   expectUnchanged(w)
@@ -935,6 +928,82 @@ test("an edit between the test write and the save is refused", async () => {
   expect(field(w, "username")).toBe("someone-else")
   expectUnchanged(w)
   expectNoSecretShown(w, failure)
+})
+
+/** 1Password holds a narrow key that already passed the trial. */
+const withProvenKey = () => {
+  const w = withUntriedKey()
+  w.item.fields.push({
+    id: "g",
+    label: "b2-key-trial-id",
+    type: "STRING",
+    value: limitedId,
+  })
+  return w
+}
+
+// Source: the review's ask that an earlier save landing between the run's check
+// of the item and the write to the NAS changes nothing there, on each of the
+// three ways to it. The save lands while the NAS is read, or after this run's
+// own last write.
+test.each([
+  ["a new key", world, 2],
+  ["a stored key with no trial record", withUntriedKey, 1],
+  ["a stored key that passed before", withProvenKey, 0],
+])(
+  "an earlier save landing before the NAS write is refused, for %s",
+  async (_, made, edits) => {
+    const w = made()
+    const commands = fakeRun(w)
+    let written = 0
+    let landed = false
+    const land = () => {
+      if (landed) return
+      landed = true
+      w.item.fields.find((f) => f.label === "b2-key-id")!.value = madeId(1)
+      w.item.version++
+    }
+    const failure = await failureOf(w, {
+      run: (name, args, options) => {
+        if (!edits && name === "ssh") land()
+        const result = commands(name, args, options)
+        if (isEdit(args)) written++
+        // The answer to the read that confirms the last write is already made.
+        else if (edits && written === edits && args[0] === "item") land()
+        return result
+      },
+    })
+
+    expect(landed).toBe(true)
+    expect(applied).toEqual([])
+    expect(failure).toContain("The NAS was not changed")
+    expectNoSecretShown(w, failure)
+  },
+)
+
+// Source: the review's ask that a field the switch keeps is compared by which
+// field it is and all it holds, not by label and value alone.
+test.each([
+  ["changes a field's type", (f: any[]) => (f[3].type = "STRING")],
+  ["moves a field to a section", (f: any[]) => (f[3].section = { id: "s" })],
+  [
+    "keeps one of two like fields twice",
+    (f: any[]) => (f[f.findIndex((x) => x.id === "d2")] = { ...f[3] }),
+  ],
+])("a write that %s is not confirmed", async (_, alter) => {
+  const w = world()
+  w.item.fields.push({ ...w.item.fields[3], id: "d2" })
+  const commands = fakeRun(w)
+  const failure = await failureOf(w, {
+    run: (name, args, options) => {
+      const result = commands(name, args, options)
+      if (isEdit(args)) alter(w.item.fields)
+      return result
+    },
+  })
+
+  expect(failure).toContain("did not confirm the test write")
+  expect(w.created).toEqual([])
 })
 
 // A save beside this run's own leaves the item two versions on.
@@ -978,7 +1047,7 @@ test("a value where a 1Password reference belongs reaches no command line", asyn
   const failure = await failureOf(w)
 
   expect(failure).toContain("never to the values")
-  expect(w.commands.some((c) => c.line.startsWith("op "))).toBe(false)
+  expect(w.commands.some((c) => c.line.startsWith("op read"))).toBe(false)
   expectUnchanged(w)
   expectNoSecretShown(w, failure)
 })
@@ -1023,7 +1092,13 @@ test("a sign-in that names another address gets no token sent there", async () =
 test.each([
   [
     "truenas/b2-bucket names another bucket",
-    (w: World) => (w.b2Bucket = "another-bucket"),
+    (w: World) =>
+      w.item.fields.push({
+        id: "g",
+        label: "b2-bucket",
+        type: "STRING",
+        value: "another-bucket",
+      }),
     "names another bucket than",
   ],
   [
@@ -1160,7 +1235,7 @@ test("a stored key is applied as it is exactly when it is narrow", async () => {
           const w = world()
           w.item.fields[2].value = secrets[limitedId]
           w.item.fields.push({
-            id: "e",
+            id: "g",
             label: "b2-key-trial-id",
             type: "STRING",
             value: limitedId,

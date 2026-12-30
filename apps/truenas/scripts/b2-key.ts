@@ -232,21 +232,6 @@ const isNarrow = (account: Account, bucket: string): boolean =>
   account.buckets?.length === 1 &&
   account.buckets[0].name === bucket
 
-const readOptional = async (
-  configurationApi: ConfigurationApi<Configuration>,
-  name:
-    | "truenas/b2-key-id"
-    | "truenas/b2-key"
-    | "truenas/b2-key-trial-id"
-    | "truenas/b2-bucket",
-): Promise<string | undefined> => {
-  try {
-    return (await configurationApi.get(name)) || undefined
-  } catch {
-    return undefined
-  }
-}
-
 type NasTask = [
   description: string,
   path: string,
@@ -517,9 +502,6 @@ const trial = async (
   }
 }
 
-const fieldValue = (field: any): string =>
-  JSON.stringify([field.label, field.value])
-
 // What op says can quote the item it was sent, escaped or cut where no search for
 // its values finds them, so only which of these it says is repeated.
 const opReasons: [RegExp, string][] = [
@@ -561,70 +543,101 @@ const faultyFields = (fields: any[]): string[] =>
   })
 
 /**
- * Sets fields of the truenas item and reads it back. The item goes to `op` and
- * back on standard input and output, so no value is in an argument or a file.
- *
- * `op` replaces the whole item with what it is sent, which can drop a passkey
- * or undo another's edit. So the item sent is one just read uncached that is
- * still the one inspected, at the version inspected or confirmed since.
- * `confirmed` only when the item reads back as written, one version on.
+ * The one way the truenas item is read: uncached, and only when it is still the
+ * item inspected, at the version inspected or confirmed since.
  */
-const writeItem = (ports: Ports, seen: Item, fields: Field[]) => {
-  const refuse = (why: string) =>
-    new Error(`Nothing was written to the truenas item: ${why}`)
+const readItem = (ports: Ports, seen: Item): any => {
+  const stop = (why: string) =>
+    new Error(`The truenas item was refused: ${why}`)
   if (!seen.id || !Number.isInteger(seen.version)) {
-    throw refuse(
+    throw stop(
       "set B2_ITEM_ID and B2_ITEM_VERSION to its ID and version as you last inspected it.",
     )
   }
-  const read = () =>
-    parsed(
-      "1Password",
-      must(ports.run, "Reading the truenas item", "op", [
-        "item",
-        "get",
-        "truenas",
-        "--vault",
-        seen.vault,
-        "--format",
-        "json",
-        "--cache=false",
-      ]),
-    )
-  const item = read()
-  if (item.id !== seen.id) throw refuse("it is not the item inspected.")
+  const item = parsed(
+    "1Password",
+    must(ports.run, "Reading the truenas item", "op", [
+      "item",
+      "get",
+      "truenas",
+      "--vault",
+      seen.vault,
+      "--format",
+      "json",
+      "--cache=false",
+    ]),
+  )
+  if (item.id !== seen.id) throw stop("it is not the item inspected.")
   if (item.version !== seen.version) {
-    throw refuse(
+    throw stop(
       `it is at version ${Number(item.version)}, not ${seen.version}. Find out what changed it before running this again.`,
     )
   }
   const faults = faultyFields(item.fields)
-  if (faults.length > 0) throw refuse(`${faults.join(", ")}.`)
+  if (faults.length > 0) throw stop(`${faults.join(", ")}.`)
+  return item
+}
+
+/** A field's value, or undefined when it is not there or blank. */
+const fieldOf = (item: any, label: string): string | undefined => {
+  const found = item.fields.filter((f: any) => f.label === label)
+  if (found.length > 1) {
+    throw new Error(`The truenas item has more than one field ${label}.`)
+  }
+  return found[0]?.value || undefined
+}
+
+/**
+ * Every field as identity and content, in an order of their own. A field this
+ * run adds has no identity yet: 1Password may give it another.
+ */
+const shapes = (fields: any[], added: Set<string>): string =>
+  JSON.stringify(
+    fields
+      .map((f) =>
+        JSON.stringify([
+          added.has(f.label) ? null : f.id,
+          f.label,
+          f.type,
+          f.section?.id,
+          f.value,
+        ]),
+      )
+      .sort(),
+  )
+
+/**
+ * Sets fields of the truenas item and reads it back. The item goes to `op` and
+ * back on standard input and output, so no value is in an argument or a file.
+ *
+ * `op` replaces the whole item with what it is sent, which can drop a passkey
+ * or undo another's edit, so what it is sent starts from a read just checked.
+ * `confirmed` only when the item reads back as written, one version on.
+ */
+const writeItem = (ports: Ports, seen: Item, fields: Field[]) => {
+  const item = readItem(ports, seen)
+  const added = new Set<string>()
   for (const [label, value, type] of fields) {
-    const found = item.fields.filter((f: any) => f.label === label)
-    if (found.length > 1) {
-      throw refuse(`it has more than one field ${label}.`)
+    fieldOf(item, label)
+    const found = item.fields.find((f: any) => f.label === label)
+    if (found) found.value = value
+    else {
+      item.fields.push({ id: label, label, type, value })
+      added.add(label)
     }
-    if (found.length === 1) found[0].value = value
-    else item.fields.push({ id: label, label, type, value })
   }
 
   // Through cat, so that op reads a pipe: Node gives a child a socket as
   // standard input, which op has been seen to leave unread.
   const edit = ports.run(
     "sh",
-    ["-c", 'cat | op item edit "$1" --vault "$2"', "sh", seen.id, seen.vault],
+    ["-c", 'cat | op item edit "$1" --vault "$2"', "sh", item.id, seen.vault],
     { input: JSON.stringify(item) },
   )
   let confirmed = false
   try {
-    const after = read()
-    const saved = new Set(after.fields.map(fieldValue))
-    confirmed =
-      after.id === seen.id &&
-      after.version === seen.version + 1 &&
-      after.fields.length === item.fields.length &&
-      item.fields.every((f: any) => saved.has(fieldValue(f)))
+    const after = readItem(ports, { ...seen, version: seen.version + 1 })
+    confirmed = shapes(after.fields, added) === shapes(item.fields, added)
   } catch {
     // Unread is unconfirmed.
   }
@@ -790,24 +803,25 @@ const run = async (
   // Before anything is created: the trial needs it.
   must(ports.run, "Nothing changed: finding rclone", "rclone", ["version"])
 
-  const ip = await configurationApi.get("truenas/ip")
-  const username = await configurationApi.get("truenas/username")
+  // Everything the run takes from the item comes from this checked read.
+  const inspected = readItem(ports, item)
+  const ip = fieldOf(inspected, "ip")!
+  const username = fieldOf(inspected, "username")!
   const vars = parse(
     fs.readFileSync(path.join(deployDir, "vars", "cloudsync.yml"), "utf8"),
   )
   // The one bucket the key may reach, so every task has to upload there.
   const bucket: string = vars.truenas_cloudsync_bucket
-  const elsewhere = syncBuckets(
-    vars,
-    await readOptional(configurationApi, "truenas/b2-bucket"),
-  ).filter((other) => other !== bucket)
+  const elsewhere = syncBuckets(vars, fieldOf(inspected, "b2-bucket")).filter(
+    (other) => other !== bucket,
+  )
   if (elsewhere.length > 0) {
     throw new Error(
       `Nothing changed: truenas/b2-bucket or a task in vars/cloudsync.yml names another bucket than ${bucket}, the only one the new key reaches.`,
     )
   }
-  const id = await readOptional(configurationApi, "truenas/b2-key-id")
-  const secret = await readOptional(configurationApi, "truenas/b2-key")
+  const id = fieldOf(inspected, "b2-key-id")
+  const secret = fieldOf(inspected, "b2-key")
   const stored = id && secret ? { id, key: secret } : undefined
   const storedAccount = stored ? await authorize(ports, stored) : undefined
 
@@ -848,10 +862,7 @@ const run = async (
 
   let key: Key
   if (stored && storedAccount && isNarrow(storedAccount, bucket)) {
-    const proven =
-      (await readOptional(configurationApi, "truenas/b2-key-trial-id")) ===
-      stored.id
-    if (!proven) {
+    if (fieldOf(inspected, "b2-key-trial-id") !== stored.id) {
       const parent = await parentAccount(ports, storedAccount)
       await trial(ports, stored, storedAccount, parent)
       save(ports, item, stored)
@@ -865,10 +876,25 @@ const run = async (
     key = await createKey(ports, parent, bucket, item)
   }
 
+  // The one check every way to the NAS passes. It locks nothing: a write can
+  // still land after it.
+  try {
+    const current = readItem(ports, item)
+    if (
+      fieldOf(current, "b2-key-id") !== key.id ||
+      fieldOf(current, "b2-key") !== key.key
+    ) {
+      throw new Error("The truenas item does not hold the pair to be applied.")
+    }
+  } catch (error: any) {
+    throw new Error(
+      `The NAS was not changed. Keep the key ${ending(key.id)} on Backblaze and report this. ${error.message}`,
+    )
+  }
   await nas.apply(key)
   if ((await nas.read()).keyId !== key.id) {
     throw new Error(
-      `The NAS credential still is not the key ${ending(key.id)}. 1Password holds the new key; run this again.`,
+      `The NAS credential still is not the key ${ending(key.id)}. 1Password holds the new key; inspect the item again before another run.`,
     )
   }
   logger.info(
