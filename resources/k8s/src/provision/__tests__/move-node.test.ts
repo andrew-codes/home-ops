@@ -13,6 +13,10 @@ import crypto from "node:crypto"
 const playbook = path.join(__dirname, "..", "move-node.yml")
 const tmpDirs: string[] = []
 
+// The target's name in Proxmox, which is not the title of its 1Password item (HOO-1501).
+const TARGET = "node-b"
+const TARGET_ADDRESS = "192.0.2.42"
+
 afterAll(() => {
   tmpDirs.forEach((dir) => fs.rmSync(dir, { recursive: true, force: true }))
 })
@@ -21,7 +25,7 @@ afterAll(() => {
 // from STANDIN_STATE, logs its arguments to STANDIN_LOG and applies the change a real command
 // would make (a migration moves the VM, a start runs it, a backup adds one).
 const standin = `#!/usr/bin/env python3
-import hashlib, json, os, sys, time
+import json, os, sys, time
 name = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 state_path = os.environ["STANDIN_STATE"]
@@ -91,19 +95,24 @@ if name == "pvesh":
     if verb == "get" and path == "/cluster/resources":
         items = [
             {"type": "node", "node": "pve-next", "status": "online"},
-            {"type": "node", "node": "pve-node-2", "status": "online" if state["target_online"] else "offline"},
+            {"type": "node", "node": "${TARGET}", "status": "online" if state["target_online"] else "offline"},
             {"type": "qemu", "vmid": 120144, "name": "k8s-main", "node": state["vm_node"], "status": state["vm_status"]},
         ]
         out(json.dumps(items))
+    if verb == "get" and path == "/cluster/status":
+        out(json.dumps([{"type": "cluster", "id": "cluster", "name": "home", "nodes": 2, "quorate": 1},
+                        {"type": "node", "id": "node/pve-next", "name": "pve-next", "local": 1, "online": 1, "ip": "192.0.2.41"},
+                        {"type": "node", "id": "node/${TARGET}", "name": "${TARGET}", "local": 0,
+                         "online": int(state["target_online"]), "ip": "${TARGET_ADDRESS}"}]))
     if verb == "get" and path == "/storage/local":
         out(json.dumps({"storage": "local", "type": "dir", "path": os.environ["STANDIN_STORAGE"], "content": "iso,vztmpl,backup,snippets"}))
     if verb == "get" and path == "/storage/local-lvm":
         out(json.dumps({"storage": "local-lvm", "type": "lvmthin", "vgname": "pve", "thinpool": "data"}))
-    if verb == "get" and path == "/nodes/pve-node-2/network":
+    if verb == "get" and path == "/nodes/${TARGET}/network":
         out(json.dumps([{"iface": bridge, "type": "bridge", "bridge_ports": state["target_bridge_ports"]} for bridge in state["target_bridges"]]))
-    if verb == "get" and path == "/nodes/pve-node-2/qemu/120144/status/current":
-        out(json.dumps({"status": state["vm_node"] == "pve-node-2" and state["vm_status"] or "stopped"}))
-    if verb == "create" and path == "/nodes/pve-node-2/qemu/120144/status/start":
+    if verb == "get" and path == "/nodes/${TARGET}/qemu/120144/status/current":
+        out(json.dumps({"status": state["vm_node"] == "${TARGET}" and state["vm_status"] or "stopped"}))
+    if verb == "create" and path == "/nodes/${TARGET}/qemu/120144/status/start":
         if state["start_rc"] != 0:
             fail("start failed")
         state["vm_status"] = "running"
@@ -128,14 +137,17 @@ if name == "lvs":
     out("%d %s\\n" % (state["disk_virtual_bytes"], state["disk_data_percent"]))
 
 if name == "ssh":
-    # ssh -o BatchMode=yes root@pve-node-2 mkdir -p <folder>
-    if "mkdir" in args:
-        sys.exit(0)
-    # ssh -o BatchMode=yes root@pve-node-2 lvs --noheadings ... pve/data, a 4000 GiB pool
+    # Proxmox keeps a node's host key in the node's own file, under its name. A node with another name has no file.
+    hop = ["-o", "BatchMode=yes", "-o", "HostKeyAlias=${TARGET}", "-o",
+           "UserKnownHostsFile=/etc/pve/nodes/${TARGET}/ssh_known_hosts", "-o", "GlobalKnownHostsFile=none",
+           "root@${TARGET_ADDRESS}"]
+    if args[:len(hop)] != hop:
+        fail("Host key verification failed.", 255)
+    # lvs --noheadings ... pve/data, a 4000 GiB pool
     if "lvs" in args and args[-1] == "pve/data":
         size = 4000 * 1024 ** 3
         out("  %d %.2f\\n" % (size, 100 * (1 - state["target_pool_avail"] / size)))
-    # ssh -o BatchMode=yes root@pve-node-2 cat /sys/class/net/<bridge>/lower_<port>/carrier
+    # cat /sys/class/net/<bridge>/lower_<port>/carrier
     if args[-2] == "cat" and args[-1].endswith("/carrier"):
         # A port has its own carrier file whether or not it is on a bridge; the bridge holds lower_<port> only for
         # a port on it now.
@@ -144,19 +156,12 @@ if name == "ssh":
         if off or state["target_carrier"] is None:
             fail("cat: No such device", 1)
         out("%s\\n" % state["target_carrier"])
-    # ssh -o BatchMode=yes root@pve-node-2 sha256sum <path>
+    # sha256sum <path>
     if args[-2] == "sha256sum" or args[-1].startswith("/"):
         if state["target_snippet"] is None:
             fail("No such file or directory", 1)
         out("%s  %s\\n" % (state["target_snippet"], args[-1]))
     fail("unexpected ssh")
-
-if name == "scp":
-    # scp -o BatchMode=yes <source> root@pve-node-2:<path>
-    source = args[-2]
-    state["target_snippet"] = hashlib.sha256(open(source, "rb").read()).hexdigest()
-    save()
-    sys.exit(0)
 
 if name == "vzdump":
     state["backups"].append({"volid": "pbs-nas:backup/vm/120144/%d" % int(time.time()),
@@ -180,7 +185,7 @@ type Cluster = {
   target_carrier: string | null
   pool_volumes: string[]
   target_online: boolean
-  // The snippet on pve-node-2: null when missing, "same" for the copy of pve-next's, else another hash.
+  // The snippet on the target: null when missing, "same" for the copy of pve-next's, else another hash.
   target_snippet: string | null
   target_pool_avail: number
   quorate: boolean
@@ -229,7 +234,7 @@ const healthy = (now: number): Cluster => ({
   vzdump_readable: true,
   // The VM after its restart: the shared CPU type. Tests that need the host type set it.
   cpu: "x86-64-v3",
-  flags: { "pve-next": SHARED_FLAGS, "pve-node-2": SHARED_FLAGS },
+  flags: { "pve-next": SHARED_FLAGS, [TARGET]: SHARED_FLAGS },
   shutdown_rc: 0,
   migrate_rc: 0,
   online_migrate_rc: 0,
@@ -267,7 +272,6 @@ const run = (
     "lvs",
     "vzdump",
     "ssh",
-    "scp",
   ]) {
     fs.writeFileSync(path.join(bin, name), standin, { mode: 0o755 })
   }
@@ -297,6 +301,7 @@ const run = (
       "-e",
       JSON.stringify({
         move_mode: mode,
+        to_node: TARGET,
         ansible_connection: "local",
         ansible_become: false,
         start_delay_seconds: 0,
@@ -394,7 +399,7 @@ needsAnsible(describe)("move-node plan", () => {
         state.target_carrier = "0"
       })
       expect(result.status).not.toBe(0)
-      expect(result.output).toContain("has no link on pve-node-2")
+      expect(result.output).toContain(`has no link on ${TARGET}`)
       expect(changed(result.calls)).toEqual([])
     },
   )
@@ -404,7 +409,7 @@ needsAnsible(describe)("move-node plan", () => {
       state.target_carrier = null
     })
     expect(result.status).not.toBe(0)
-    expect(result.output).toContain("has no link on pve-node-2")
+    expect(result.output).toContain(`has no link on ${TARGET}`)
     expect(changed(result.calls)).toEqual([])
   })
 
@@ -445,6 +450,21 @@ needsAnsible(describe)("move-node plan", () => {
     )
     expect(changed(result.calls)).toEqual([])
   })
+
+  // Intent: HOO-1501's goal, "check sibling jobs for the same identifier mismatch". The title of the
+  // node's 1Password item is not its name, and the play has no name of its own to fall back to.
+  it.each([
+    ["the title of its item", "pve-node-2", "is not online in the cluster"],
+    ["no name", null, "must be the target node's name in Proxmox"],
+  ])(
+    "refuses to move when it is given %s for the target",
+    (_what, name, said) => {
+      const result = run("move", () => undefined, { to_node: name })
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain(said)
+      expect(changed(result.calls)).toEqual([])
+    },
+  )
 
   it("refuses when the target node is offline", () => {
     const result = run("plan", (state) => {
@@ -537,7 +557,7 @@ needsAnsible(describe)("move-node move", () => {
     expect(changed(result.calls)).toEqual([])
   })
 
-  it("offline mode stops the VM, moves it and starts it on pve-node-2, with the snippet already there", () => {
+  it("offline mode stops the VM, moves it and starts it on the target, with the snippet already there", () => {
     const result = run("offline")
     expect(result.status).toBe(0)
     const order = changed(result.calls).map(([name, ...args]) =>
@@ -545,10 +565,10 @@ needsAnsible(describe)("move-node move", () => {
     )
     expect(order).toEqual([
       "qm shutdown 120144 --timeout 900",
-      "qm migrate 120144 pve-node-2 --with-local-disks --targetstorage local-lvm",
-      "pvesh create /nodes/pve-node-2/qemu/120144/status/start",
+      `qm migrate 120144 ${TARGET} --with-local-disks --targetstorage local-lvm`,
+      `pvesh create /nodes/${TARGET}/qemu/120144/status/start`,
     ])
-    expect(result.state.vm_node).toBe("pve-node-2")
+    expect(result.state.vm_node).toBe(TARGET)
     expect(result.state.vm_status).toBe("running")
   })
 
@@ -613,9 +633,9 @@ needsAnsible(describe)("move-node route A", () => {
       `${name} ${args.join(" ")}`.trim(),
     )
     expect(order).toEqual([
-      "qm migrate 120144 pve-node-2 --online --with-local-disks --targetstorage local-lvm",
+      `qm migrate 120144 ${TARGET} --online --with-local-disks --targetstorage local-lvm`,
     ])
-    expect(result.state.vm_node).toBe("pve-node-2")
+    expect(result.state.vm_node).toBe(TARGET)
     expect(result.state.vm_status).toBe("running")
   })
 
@@ -632,7 +652,7 @@ needsAnsible(describe)("move-node route A", () => {
       `${name} ${args.join(" ")}`.trim(),
     )
     expect(order).toEqual([
-      "qm migrate 120144 pve-node-2 --online --with-local-disks --targetstorage local-lvm",
+      `qm migrate 120144 ${TARGET} --online --with-local-disks --targetstorage local-lvm`,
     ])
     expect(result.state.vm_node).toBe("pve-next")
     expect(result.state.vm_status).toBe("running")
@@ -669,11 +689,11 @@ needsAnsible(describe)("move-node route A", () => {
 
   it("plan refuses when a node lacks a flag of the shared CPU type, before anything changes", () => {
     const result = run("plan", (state) => {
-      state.flags["pve-node-2"] = NO_AVX2
+      state.flags[TARGET] = NO_AVX2
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain(
-      "pve-node-2 does not run the shared CPU type x86-64-v3",
+      `${TARGET} does not run the shared CPU type x86-64-v3`,
     )
     expect(result.output).toContain("its CPU lacks avx2")
     expect(changed(result.calls)).toEqual([])
@@ -682,7 +702,7 @@ needsAnsible(describe)("move-node route A", () => {
   it("restart refuses when a node lacks a flag of the shared CPU type, before the VM stops", () => {
     const result = run("restart", (state) => {
       state.cpu = "host"
-      state.flags["pve-node-2"] = NO_AVX2
+      state.flags[TARGET] = NO_AVX2
     })
     expect(result.status).not.toBe(0)
     expect(result.output).toContain(

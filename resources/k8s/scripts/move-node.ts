@@ -51,11 +51,12 @@ const runMove = async (
   configurationApi: ConfigurationApi<Configuration>,
   mode: MoveMode,
 ): Promise<void> => {
-  const { pveNextHost } = await vmSettings(configurationApi, {
+  const { pveNextHost, terraformVars } = await vmSettings(configurationApi, {
     installKeys: false,
   })
   await runPlaybook(path.join(provisionDir, "move-node.yml"), [pveNextHost], {
     move_mode: mode,
+    to_node: terraformVars.targetNode,
   })
   if (mode === "move" || mode === "restart" || mode === "offline") {
     await waitForNodeReady()

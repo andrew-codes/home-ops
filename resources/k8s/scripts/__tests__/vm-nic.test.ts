@@ -20,6 +20,7 @@ const api = () => {
     "unifi/ip": "10.0.0.1",
     "pve-next/host": "pve-next.local",
     "pve-next/password": "pw",
+    "pve-node-2/hostname": "node-b",
     "pve-node-2/host": "pve-node-2.local",
     "proxmox/ssh-key/public": KEY,
     // A bad line in a key field: the NIC-only workflow does not install keys.
@@ -129,7 +130,7 @@ describe.each([
     holdsState(state)
 
     await expect(run(api())).rejects.toThrow(
-      `The Terraform state does not hold the running VM pve-node-2/qemu/120144: it holds ${holds}.`,
+      `The Terraform state does not hold the running VM node-b/qemu/120144: it holds ${holds}.`,
     )
     expect(terraform.plan).not.toHaveBeenCalled()
     expect(terraform.applyPlan).not.toHaveBeenCalled()

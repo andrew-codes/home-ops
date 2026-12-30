@@ -136,10 +136,14 @@ def forward(node, words):
 def forward_ssh(words):
     """The one hop a play makes itself, from pve-next to pve-node-2 as root. The job signs in to pve-node-2 directly:
     pve-next has no key of the job's, and no command runs through it."""
-    if words[:3] != ['-o', 'BatchMode=yes', 'root@' + own_name('pve-node-2')]:
+    name = own_name('pve-node-2')
+    hop = ['-o', 'BatchMode=yes', '-o', f'HostKeyAlias={name}', '-o',
+           f'UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts', '-o', 'GlobalKnownHostsFile=none']
+    options, address, command = words[:len(hop)], ''.join(words[len(hop):len(hop) + 1]), words[len(hop) + 1:]
+    if options != hop or not re.fullmatch('root@[0-9a-f.:]+', address):
         print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
         return 126
-    return forward('pve-node-2', words[3:])
+    return forward('pve-node-2', command)
 
 
 def play_setting(play, name):

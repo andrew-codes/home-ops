@@ -14,19 +14,11 @@ const nodeHostname = "k8s-main"
 const vmIdFromIp = (ip: string): string => `1${ip.split(".").slice(1).join("")}`
 
 /**
- * The Proxmox node the k8s-main VM is meant to run on, once `move-node` has moved it there
- * (src/provision/move-node.yml). Terraform's target_node names it. Until the move, the VM is
- * on pve-next, and a different target plans an in-place update that the provider sends as a
- * live migration of the running VM, so `provision` refuses unless the VM is on this node.
- */
-const vmNode = "pve-node-2"
-
-/**
- * The ID of the Ubuntu cloud-image template on vmNode, which pve-prepare builds there. A clone
- * needs its template on the node it runs on, and a template's disk sits on that node's local
- * storage, so pve-next's template cannot serve vmNode. The ID must be free in the cluster;
+ * The ID of the Ubuntu cloud-image template on the second node, which pve-prepare builds there. A
+ * clone needs its template on the node it runs on, and a template's disk sits on that node's local
+ * storage, so pve-next's template cannot serve the second node. The ID must be free in the cluster;
  * pve-prepare refuses it when another guest holds it.
  */
 const vmTemplateId = "9001"
 
-export { nodeHostname, vmIdFromIp, vmNode, vmTemplateId }
+export { nodeHostname, vmIdFromIp, vmTemplateId }

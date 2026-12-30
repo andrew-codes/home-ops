@@ -691,6 +691,7 @@
       "op://home-ops/unifi/ip",
       "op://home-ops/pve-next/host",
       "op://home-ops/pve-next/password",
+      "op://home-ops/pve-node-2/hostname",
       "op://home-ops/proxmox-ssh-key/public",
       "op://home-ops/dev-ssh-key/public",
       "op://home-ops/proxmox/nameserver",

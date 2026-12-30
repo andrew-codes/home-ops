@@ -51,7 +51,8 @@
     vm_id: "120144"
     vm_name: k8s-main
     from_node: pve-next
-    to_node: pve-node-2
+    # to_node is the target's name in Proxmox, which scripts/move-node.ts reads from the `hostname` field of the
+    # pve-node-2 item. It has no default here, because the title of that item is not the name.
     move_mode: plan
     vg_name: pve
     disk_storage: local-lvm
@@ -70,6 +71,12 @@
     lvm_read_only: --nolocking --config devices/hints=none --devicesfile=
     # The measured management-path speed, 900 Mbit/s, for the printed estimate. The storage path is not measured.
     link_mib_per_s: 107
+    # As Proxmox signs in from one node to another (PVE/SSHInfo.pm), `qm migrate` below included: to the address the
+    # cluster has for the target, with the host key the target keeps in the cluster's files. Its name need not resolve.
+    target_ssh: >-
+      ssh -o BatchMode=yes -o HostKeyAlias={{ to_node }}
+      -o UserKnownHostsFile=/etc/pve/nodes/{{ to_node }}/ssh_known_hosts -o GlobalKnownHostsFile=none
+      root@{{ target_address }}
     # The CPU flags of x86-64-v3 (what QEMU's x86-64-v3 model needs), as /proc/cpuinfo names them.
     shared_cpu_flags: [avx, avx2, bmi1, bmi2, f16c, fma, abm, movbe, xsave]
     shutdown_timeout_seconds: 900
@@ -81,6 +88,12 @@
       ansible.builtin.assert:
         that: move_mode in ['plan', 'backup', 'restart', 'move', 'offline']
         fail_msg: move_mode must be plan, backup, restart, move or offline. Nothing was changed.
+        quiet: true
+
+    - name: Require the name of the target node
+      ansible.builtin.assert:
+        that: to_node | default('') is match('[a-z0-9-]+$')
+        fail_msg: to_node must be the target node's name in Proxmox. Nothing was changed.
         quiet: true
 
     - name: Require a quorate cluster
@@ -108,6 +121,15 @@
           - cluster_items | selectattr('type', 'equalto', 'node') | selectattr('node', 'equalto', to_node) | selectattr('status', 'equalto', 'online') | list | length == 1
         fail_msg: "{{ to_node }} is not online in the cluster. Nothing was changed."
         quiet: true
+
+    - name: Read the addresses of the cluster's nodes
+      ansible.builtin.command: pvesh get /cluster/status --output-format json
+      register: cluster_status
+      changed_when: false
+
+    - name: Work out the address of the target node
+      ansible.builtin.set_fact:
+        target_address: "{{ cluster_status.stdout | from_json | selectattr('type', 'equalto', 'node') | selectattr('name', 'equalto', to_node) | map(attribute='ip') | first }}"
 
     - name: Read the CPU flags of both nodes
       ansible.builtin.command: pvesh get /nodes/{{ item }}/status --output-format json
@@ -210,7 +232,7 @@
       # lower_<port> is there only while the port is on the running bridge; the bridge list above can name a port
       # that is only staged.
       ansible.builtin.command: >-
-        ssh -o BatchMode=yes root@{{ to_node }} cat /sys/class/net/{{ item.iface }}/lower_{{ item.bridge_ports | trim }}/carrier
+        {{ target_ssh }} cat /sys/class/net/{{ item.iface }}/lower_{{ item.bridge_ports | trim }}/carrier
       loop: "{{ used_bridges }}"
       loop_control:
         label: "{{ item.iface }}"
@@ -267,7 +289,7 @@
     # lvs, not the storage's status: to answer that, Proxmox activates every enabled storage, which mounts shares.
     - name: Read the thin pool on the target node
       ansible.builtin.command: >-
-        ssh -o BatchMode=yes root@{{ to_node }} lvs {{ lvm_read_only }} --noheadings --units b --nosuffix -o lv_size,data_percent
+        {{ target_ssh }} lvs {{ lvm_read_only }} --noheadings --units b --nosuffix -o lv_size,data_percent
         {{ (disk_storage_config.stdout | from_json).vgname }}/{{ (disk_storage_config.stdout | from_json).thinpool }}
       register: target_pool
       changed_when: false
@@ -310,7 +332,7 @@
         quiet: true
 
     - name: Read the snippet on the target node
-      ansible.builtin.command: ssh -o BatchMode=yes root@{{ to_node }} sha256sum {{ snippet_path }}
+      ansible.builtin.command: "{{ target_ssh }} sha256sum {{ snippet_path }}"
       register: snippet_target
       failed_when: false
       changed_when: false

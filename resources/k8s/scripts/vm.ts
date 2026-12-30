@@ -3,7 +3,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
 import path from "path"
 import { requireConfig } from "./config"
-import { nodeHostname, vmIdFromIp, vmNode, vmTemplateId } from "./node"
+import { nodeHostname, vmIdFromIp, vmTemplateId } from "./node"
 
 const provisionDir = path.join(__dirname, "..", "src", "provision")
 
@@ -57,7 +57,12 @@ const terraformSettings = async (
       sshKey,
       nameserver,
       vmId: vmIdFromIp(ip),
-      targetNode: vmNode,
+      // The node the VM is meant to run on, once `move-node` has moved it there
+      // (src/provision/move-node.yml), by its name in Proxmox, which is not the title of its
+      // 1Password item. Until the move the VM is on pve-next, and this target plans an in-place
+      // update that the provider sends as a live migration of the running VM, so `provision`
+      // refuses unless the VM is on this node.
+      targetNode: await requireConfig(configurationApi, "pve-node-2/hostname"),
       sourceTemplateId: vmTemplateId,
     },
   }
@@ -69,8 +74,8 @@ const vmSettings = async (
   options: { installKeys?: boolean } = {},
 ) => {
   const settings = await terraformSettings(configurationApi, options)
-  const vmNodeHost = await requireConfig(configurationApi, `${vmNode}/host`)
-  return { ...settings, vmNode, vmNodeHost }
+  const vmNodeHost = await requireConfig(configurationApi, "pve-node-2/host")
+  return { ...settings, vmNodeHost }
 }
 
 /** The ID Terraform's state holds for the VM. */

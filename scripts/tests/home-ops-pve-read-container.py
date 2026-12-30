@@ -545,11 +545,15 @@ class ReadJobs(OnNodes):
         (FIXTURE / "state.json").write_text(json.dumps(healthy()))
         # The names, as run_play hands them to the commands of a play.
         env = {**self.env, **{"HOME_OPS_%s_OWN_NAME" % READS.NODES[node]: name for node, name in OWN_NAMES.items()}}
+        hop = lambda name: ["-o", "BatchMode=yes", "-o", "HostKeyAlias=" + name, "-o",
+                            "UserKnownHostsFile=/etc/pve/nodes/%s/ssh_known_hosts" % name, "-o",
+                            "GlobalKnownHostsFile=none", "root@192.0.2.42"]
         for words in (["as", "pve-next", "qm", "shutdown", "120144"],
                       ["as", "pve-next", "vzdump", "120144"],
-                      ["as-ssh", "-o", "BatchMode=yes", "root@" + TARGET, "rm", "-rf", "/var/lib/vz"],
+                      ["as-ssh", "-o", "BatchMode=yes", "root@" + TARGET, "date", "+%s"],
+                      ["as-ssh", *hop(TARGET), "rm", "-rf", "/var/lib/vz"],
                       # A read, so only the check of the hop itself refuses it.
-                      ["as-ssh", "-o", "BatchMode=yes", "root@pve-next", "date", "+%s"],
+                      ["as-ssh", *hop("pve-next"), "date", "+%s"],
                       # The title of a node's item is no name of a node.
                       ["as", "pve-next", "pvesh", "get", "/nodes/pve-node-2/status", "--output-format", "json"],
                       ["as", "pve-next", "pvesm", "list", "pbs-nas", "--vmid", "120144", "--output-format", "json"],

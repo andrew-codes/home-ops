@@ -39,7 +39,6 @@ const run = async (
   const {
     ip,
     pveNextHost,
-    vmNode,
     vmNodeHost,
     sshPublicKeys,
     sourceTemplateId,
@@ -47,13 +46,13 @@ const run = async (
   } = await vmSettings(configurationApi)
   const guestId = vmGuestId(terraformVars)
 
-  // Terraform would plan to move the running VM to vmNode, and the provider does that as a live
-  // migration. Refuse until move-node has moved the VM there, so the apply never does it. With no
-  // guest holding the ID, the plan creates the VM on vmNode instead.
+  // Terraform would plan to move the running VM to its target node, and the provider does that as a
+  // live migration. Refuse until move-node has moved the VM there, so the apply never does it. With
+  // no guest holding the ID, the plan creates the VM on the target node instead.
   const runningOn = await runningNode(pveNextHost, terraformVars.vmId)
-  if (runningOn !== undefined && runningOn !== vmNode) {
+  if (runningOn !== undefined && runningOn !== terraformVars.targetNode) {
     throw new Error(
-      `k8s-main runs on ${runningOn}, and provision targets ${vmNode}. Run move-node first; provision would otherwise live-migrate the running VM. Nothing was changed.`,
+      `k8s-main runs on ${runningOn}, and provision targets ${terraformVars.targetNode}. Run move-node first; provision would otherwise live-migrate the running VM. Nothing was changed.`,
     )
   }
 
