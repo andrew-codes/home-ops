@@ -3,6 +3,7 @@ import {
   withSshServers,
 } from "@ha/ssh-public-keys/test-support/ssh-servers"
 import type { SshServers } from "@ha/ssh-public-keys/test-support/ssh-servers"
+import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 
@@ -71,6 +72,29 @@ const nothing = { folder: false, server: false }
       expect(left).toEqual(nothing)
     },
   )
+
+  test.each(["192.168.50.10", "pve-next.local", "192.0.2.1.example"])(
+    "cannot put a server at %s, which can be a real machine",
+    async (address) => {
+      await expect(
+        withSshServers(
+          async (servers) => void (await servers.serve("k8s-ci", address)),
+        ),
+      ).rejects.toThrow(`${address} can be a real machine.`)
+    },
+  )
+
+  test("reaches nothing at an address without a server", () =>
+    withSshServers(async (servers) => {
+      await servers.serve("k8s-ci", "192.0.2.1")
+      const { status, stderr } = spawnSync("ssh", ["192.0.2.9", "true"], {
+        encoding: "utf8",
+        // Jest gives a program the PATH from before the test when none is named.
+        env: process.env,
+      })
+      expect(status).toBe(255)
+      expect(stderr).toContain("connect to host 127.0.0.1 port 1:")
+    }))
 
   test("takes the servers away when its run does not stop", async () => {
     const { failure, left } = await failing(async (servers) => {

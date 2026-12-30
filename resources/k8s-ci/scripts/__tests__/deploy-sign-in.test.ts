@@ -71,6 +71,10 @@ jest.mock("@ha/ansible", () => {
   }
 })
 jest.mock("@ha/logger", () => ({ logger: { warn: jest.fn() } }))
+jest.mock("../vm", () => {
+  const actual = jest.requireActual("../vm")
+  return { ...actual, network: { ...actual.network, address: "192.0.2.1" } }
+})
 
 const source = path.join(__dirname, "../../src")
 

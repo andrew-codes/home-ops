@@ -25,6 +25,9 @@ const SSHD = "/usr/sbin/sshd"
 /** Whether this computer has the sshd the servers run. */
 const sshdAvailable = spawnSync(SSHD, ["-V"]).error === undefined
 
+/** RFC 5737's ranges, which no real machine has. */
+const documentation = /^(192\.0\.2|198\.51\.100|203\.0\.113)\.\d+$/
+
 /** How long an operation that was told to stop has to end: a play takes about three seconds. */
 const stopSeconds = 10
 
@@ -61,9 +64,9 @@ type Alongside<T> = Promise<T> & {
 }
 
 /**
- * Real sshd servers on local ports, each standing in for the machine at an address of its own
- * (RFC 5737's, so nothing real is ever reached). `bin/ssh` is this computer's ssh with a
- * configuration that leads each address to its server and signs in with the operator key: with
+ * Real sshd servers on local ports, each standing in for the machine at an address of its own.
+ * `bin/ssh` is this computer's ssh with a configuration that leads each address to its server, any
+ * other one to a closed port of this computer, and signs in with the operator key: with
  * `bin` first on PATH, the code under test and Ansible use it. The servers run as this computer's
  * own account and share its files, so a play marks a machine in a file named after it.
  */
@@ -118,6 +121,8 @@ const sshServers = async (dir: string, ends: (() => unknown)[]) => {
       [
         ...blocks,
         "Host *",
+        "  HostName 127.0.0.1",
+        "  Port 1",
         ...shared,
         `  User ${user}`,
         `  IdentityFile "${operator.file}"`,
@@ -139,6 +144,12 @@ const sshServers = async (dir: string, ends: (() => unknown)[]) => {
     machine: string,
     address: string,
   ): Promise<SshServer> => {
+    // A program that does not take ssh from PATH, as Ansible's sftp, goes to the address itself.
+    if (!documentation.test(address)) {
+      throw new Error(
+        `${address} can be a real machine. Use an address of 192.0.2.0/24.`,
+      )
+    }
     const port = await holdPort()
     blocks.push(
       `Host ${address}`,
