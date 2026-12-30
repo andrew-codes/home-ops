@@ -374,12 +374,14 @@ ERROR_MAX_LENGTH = 300
 SECRET_NAME = r"[\w.-]*(?:key|token|secret|passw(?:or)?d|pass|auth|credential)[\w.-]*"
 # Error messages do not reliably percent-encode a password in an address. The job
 # hides everything from the password's start to the last "@" on the line, and
-# withholds the whole reason where what it would keep reads as an address end but
+# withholds the whole line where what it would keep reads as an address end but
 # a later "@" says it may all be password.
 DOTTED_HOST = r"""(?:\[[0-9a-f:.%]*\]|[\w-]+(?:\.[\w-]+)+)"""
-# A whole JSON string that is an address with a port and no password.
-ADDRESS_WITH_PORT = (
-    r"://" + DOTTED_HOST + r""":\d{1,5}(?:/[^\s@"']*)?["'](?=\s*(?:[,:}\]]|$))"""
+# An address with a port and no password that is the whole quoted value of a
+# field, as JSON and repr write one: both its quotes show where it ends.
+ADDRESS_IN_FIELD = (
+    r"""[:\[,{]\s*\\*(?P<quote>["'])[a-z][\w+.-]*://""" + DOTTED_HOST
+    + r""":\d{1,5}(?:/[^\s@"']*|\\+)?(?P=quote)(?=\s*[,}\]])"""
 )
 # What follows the "@" where a password reads as ending: a host, then a port, a
 # path, a colon or a closing mark. A host followed by a bare space may be more of
@@ -395,18 +397,19 @@ HOST_AFTER_PASSWORD = (
 NEXT_CREDENTIAL = (
     r"""[\s,;&{]["']?""" + SECRET_NAME + r"""["']?(?:[:=]|\s*[:=]\s*\\*["'])"""
 )
-# An address that reads as ended, with a password or with only a port and a path,
-# followed by another "@".
+# An address that reads as ended, with a password or with only a port, followed by
+# another "@".
 EITHER_WAY = re.compile(
     r"(?i)(?:://(?!\[)[^\s/:]*:[^\s@]*@" + HOST_AFTER_PASSWORD
-    + r"|://" + DOTTED_HOST + r""":\d{1,5}/[^\s@"']*:(?=\s))"""
+    + r"|://" + DOTTED_HOST + r""":\d{1,5}(?:/[^\s@"']*:(?=\s)|(?:/[^\s@"']*)?["']))"""
     r"(?=(?:(?!" + NEXT_CREDENTIAL + r")[^\n])*@)"
 )
 SECRET_IN_ADDRESS = re.compile(
-    r"(?i)(?P<plain>" + ADDRESS_WITH_PORT + ")"
+    r"(?i)(?P<plain>" + ADDRESS_IN_FIELD + ")"
     r"|(?P<user>://(?!\[)[^\s/:]*:)"
     r"(?:(?:(?!" + NEXT_CREDENTIAL + r")[^\n])*@|[^\n]*@)"
 )
+FIELD_ADDRESS = re.compile("(?i)" + ADDRESS_IN_FIELD)
 REASON_WITHHELD = "reason withheld: it may hold a password"
 # A quoted value ends at its own closing quote, or at the end of a message that
 # was cut off. The first form is JSON carried inside a JSON string.
@@ -468,9 +471,12 @@ def redact(message: str) -> str:
     # An address needs an "@" to hold a password, and without this check a long
     # line of addresses is rescanned whole for each one.
     if "@" in message:
-        # Nothing past the last "@" can have a later one.
-        if EITHER_WAY.search(message, 0, message.rfind("@") + 1):
-            return REASON_WITHHELD
+        # Line by line, so that a cause rclone reports on another line stays.
+        for line in re.finditer(r"[^\n]+", message):
+            rest = FIELD_ADDRESS.sub(" ", line[0])
+            # Nothing past the last "@" can have a later one.
+            if EITHER_WAY.search(rest, 0, rest.rfind("@") + 1):
+                found.append((line.start(), line.end(), REASON_WITHHELD))
         found += [
             (m.end("user"), m.end(), "<redacted>@")
             for m in SECRET_IN_ADDRESS.finditer(message)
@@ -491,8 +497,8 @@ def scrub_error(text: object) -> str:
     """A task's failure message, for a label.
 
     One line, the credentials the job recognises replaced with <redacted>, cut to
-    ERROR_MAX_LENGTH. REASON_WITHHELD where it cannot tell a password from the
-    reason.
+    ERROR_MAX_LENGTH. A line where it cannot tell a password from the reason
+    reads REASON_WITHHELD.
     """
     # Redact first: summarizing cuts lines, and can cut off the quote or key
     # that marks a value as a secret.

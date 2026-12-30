@@ -672,6 +672,9 @@ describe("truenas-health.py", () => {
           `smb://tmuser:${password("abc")}@nas${pick([".example", ""])}${pick([": ", "/x ", ":445 "])}${password("abc ")}@nas.example/tm`,
         () =>
           `smb://svc.backup:${below(9000)}/x: ${password("abc ")}@nas.example/tm`,
+        // A port and a closing mark that no quoted field opened.
+        () =>
+          `smb://svc.backup:${below(9000)}${pick(['", ', "', ", '"} ', '"]'])}${password("abc ")}@nas.example/tm`,
         // An unclear address in front of a setting, which it must not eat.
         () =>
           `see http://nas: ${key()}${pick([" = ", ": ", "= "])}${JSON.stringify(password(inQuotes))}`,
@@ -757,11 +760,23 @@ describe("truenas-health.py", () => {
     // the failure reason, the failed task is shown without the reason.
     it("withholds a reason it cannot tell from a password", () => {
       const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
-      for (const name of ["Later", "Short", "Plain"])
+      for (const name of ["Later", "Short", "Plain", "Unquoted"])
         expect(
           find(samples, "truenas_task_error", task("cloudsync", name))[0].labels
             .error,
         ).toBe("reason withheld: it may hold a password")
+    })
+
+    // Intent (the captain's choice): only a reason that may hold a password is
+    // withheld, so a cause rclone reports on its own line stays.
+    it("keeps rclone's cause after a retry line it must withhold", () => {
+      const samples = collect({ cloudsync: "tasks/cloudsync_secret_error" })
+      const [retried] = find(
+        samples,
+        "truenas_task_error",
+        task("cloudsync", "Retried"),
+      )
+      expect(retried.labels.error).toBe("connection refused")
     })
 
     it("publishes the cause rclone reports, not the progress block in front of it", () => {
