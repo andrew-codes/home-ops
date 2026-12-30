@@ -1,4 +1,4 @@
-# The windows-dev VM on pve-next: Windows 11, 32 host-type cores, 48 GiB of memory,
+# The windows-dev VM on pve-next: Windows 11, 16 host-type cores, 32 GiB of memory,
 # a 400 GiB SSD-emulated disk and the RTX 5080 passed through. Terraform only
 # defines the VM. Everything that has to exist before it starts (the autounattend
 # ISO, the PCI resource mappings, the check that the ISOs are on nas-iso) is done by
@@ -141,10 +141,9 @@ resource "proxmox_vm_qemu" "windows_dev" {
 
   qemu_os = "win11"
 
-  # The guest agent only answers once Windows is installed and the virtio guest
-  # tools are in (the autounattend first-logon script installs them). While the
-  # install media is attached the agent stays off, so this apply does not wait
-  # for an address that cannot arrive; the reboot that detaches the media turns it on.
+  # The guest agent is installed at first logon, so keep Proxmox's agent off during
+  # installation. `define_connection_info = false` means Terraform never waits for an
+  # agent address; finish-install enables it for the separate reboot after Windows is in.
   agent = var.installMedia ? 0 : 1
 
   # Windows 11 wants UEFI and a TPM 2.0. Both are real devices here (OVMF and a
@@ -166,19 +165,19 @@ resource "proxmox_vm_qemu" "windows_dev" {
   # type host passes the host CPU's virtualization extensions (vmx or svm) to the guest,
   # which is all the VM needs for nested virtualization: Hyper-V runs inside it (deploy.yml)
   # as long as the KVM module on pve-next has nested on. pve-prepare.yml checks that.
-  # 32 cores is every thread pve-next has, the most Proxmox lets one VM take. Other guests
-  # share those threads, so a busy windows-dev slows them down rather than failing.
+  # Keep the 16 cores the running VM has. The host CPU type passes the virtualization
+  # extensions needed for Hyper-V inside Windows.
   cpu {
     type    = "host"
     sockets = 1
-    cores   = 32
+    cores   = 16
   }
-  # 48 GiB is the real ceiling. balloon is the 24 GiB floor Proxmox would balloon down to,
-  # but the RTX 5080 is passed through (VFIO), which pins all guest memory and makes QEMU
-  # refuse balloon requests (ram_block_discard_disable), so the guest keeps all 48 GiB.
-  # The floor is set only so the configuration says what was asked for. See ../../README.md.
-  memory  = 49152
-  balloon = 24576
+  # The passed-through GPU pins guest RAM. QEMU skips discarding the backing RAM on the
+  # host, but it does not skip balloon requests: Windows gave memory back while the host
+  # footprint stayed fixed. Match the floor to the maximum so Windows keeps all 32 GiB.
+  # See ../../README.md.
+  memory  = 32768
+  balloon = 32768
 
   # virtio-scsi-single gives the disk its own I/O thread.
   scsihw = "virtio-scsi-single"
