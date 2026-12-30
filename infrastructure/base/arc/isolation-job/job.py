@@ -25,7 +25,8 @@ PROBE = ROOT / 'infrastructure/base/arc/probe.py'
 class Stop(Exception):
     pass
 
-# What a failed run was doing: the only account of it that the run keeps.
+# What the run is doing, for its failure line: fixed words, because a reply's own
+# text can hold private values.
 STEP = 'checking the job\'s inputs'
 
 def step(name):

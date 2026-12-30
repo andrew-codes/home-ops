@@ -85,11 +85,16 @@ def build(raw, reachable):
                 raise Unproven('The WAN record is not in the first WAN group')
             if item.get('wan_type_v6') != 'disabled' or item.get('ipv6_interface_type', 'none') not in {'none', 'disabled'}:
                 raise Unproven('IPv6 is not ruled out on the WAN record')
+            # The other types carry IPv4 over IPv6, or no IPv4; the check isolates IPv4 alone.
+            if item.get('wan_type') not in {'dhcp', 'static', 'pppoe'}:
+                raise Unproven('The WAN record is not a plain IPv4 connection')
             wan_count += 1
             continue
         if purpose == 'vlan-only':
             if name.lower() != 'storage':
                 raise Unproven('An unrouted network has no known address range')
+            if item.get('ipv6_interface_type', 'none') not in {'none', 'disabled'}:
+                raise Unproven('IPv6 cannot be ruled out on the storage network')
             storage_count += 1
             ranges.add(storage)
             continue

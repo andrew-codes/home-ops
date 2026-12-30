@@ -88,8 +88,8 @@ test("reads the inventory without changing the controller", async () => {
   expect(controller.state.writes).toHaveLength(writes)
   expect(reads.filter((item) => item.endsWith("/stat/sysinfo"))).toHaveLength(2)
 
-  // Bug fix: a failed run could not say which step failed. It names the router
-  // read, never the address in the transport's error.
+  // The log names the router read that failed, never the address in the
+  // transport's error.
   for (const [suffix, step] of [
     ["/get/setting", "settings"],
     ["/rest/portforward", "forward list"],

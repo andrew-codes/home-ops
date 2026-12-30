@@ -209,7 +209,7 @@ class Checks(unittest.TestCase):
         for f in (self.path / 'evidence').iterdir():
             self.assertNotRegex(f.read_text(), '(?:\\d{1,3}\\.){3}\\d{1,3}')
 
-    # Bug fix: a failed run's log names the step that failed, never an address or a secret.
+    # A failed run's log names the step that failed, never an address or a secret.
     def test_failures_stop_and_leave_no_pod(self):
         named = {
             'pin': 'reading the router: A required step failed',
@@ -262,17 +262,17 @@ class Checks(unittest.TestCase):
         self.addCleanup(sys.path.pop, 0)
         import inventory
         routed = lambda name, subnet: {'name': name, 'purpose': 'corporate', 'enabled': True, 'ip_subnet': subnet, 'ipv6_interface_type': 'none'}
-        ruled_out = {'name': 'WAN', 'purpose': 'wan', 'enabled': True, 'wan_networkgroup': 'WAN', 'wan_type_v6': 'disabled'}
+        ruled_out = {'name': 'WAN', 'purpose': 'wan', 'enabled': True, 'wan_networkgroup': 'WAN', 'wan_type': 'dhcp', 'wan_type_v6': 'disabled'}
 
-        def build(*last):
+        def build(*last, storage={'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}):
             return inventory.build({'dynamic_forwards_excluded': True, 'forwards': [], 'clients': [{'ip': '10.0.0.42'}],
                 'health': [{'subsystem': 'wan', 'wan_ip': '8.8.8.8'}],
-                'networks': [routed('Home', '10.0.0.1/8'), {'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}, routed('CI', '192.168.50.1/24'), *last],
+                'networks': [routed('Home', '10.0.0.1/8'), storage, routed('CI', '192.168.50.1/24'), *last],
                 'storage_subnet': '172.16.0.0/24', 'storage_nas_address': '172.16.0.2', 'storage_node_address': '172.16.0.3', 'router_storage_range': '172.16.0.0/24'}, lambda *_: True)
 
-        cases = itertools.product((True, False, None), ('WAN', 'WAN2', None), ('disabled', 'dhcpv6', None), (None, 'WAN', 'WAN2'), (None, 'none', 'pd'))
-        for enabled, group, ipv6, lan_group, lan_ipv6 in cases:
-            fields = {'enabled': enabled, 'wan_networkgroup': group, 'wan_type_v6': ipv6, 'networkgroup': lan_group, 'ipv6_interface_type': lan_ipv6}
+        cases = itertools.product((True, False, None), ('WAN', 'WAN2', None), ('disabled', 'dhcpv6', None), (None, 'WAN', 'WAN2'), (None, 'none', 'pd'), (None, 'dhcp', 'static', 'pppoe', 'dslite', 'disabled'))
+        for enabled, group, ipv6, lan_group, lan_ipv6, ipv4 in cases:
+            fields = {'enabled': enabled, 'wan_networkgroup': group, 'wan_type_v6': ipv6, 'networkgroup': lan_group, 'ipv6_interface_type': lan_ipv6, 'wan_type': ipv4}
             wan = {'name': 'WAN', 'purpose': 'wan', **{key: value for key, value in fields.items() if value is not None}}
             if enabled is not True:
                 expected = 'not marked enabled'
@@ -280,6 +280,8 @@ class Checks(unittest.TestCase):
                 expected = 'first WAN group'
             elif ipv6 != 'disabled' or lan_ipv6 == 'pd':
                 expected = 'IPv6 is not ruled out on the WAN'
+            elif ipv4 not in ('dhcp', 'static', 'pppoe'):
+                expected = 'not a plain IPv4 connection'
             else:
                 expected = None
             with self.subTest(**fields):
@@ -297,12 +299,21 @@ class Checks(unittest.TestCase):
                        ({**lan, 'wan_type': 'dhcp'}, 'not a WAN reports WAN settings'),
                        ({**lan, 'wan_type_v6': 'dhcpv6'}, 'not a WAN reports WAN settings'),
                        ({**lan, 'vpn_type': 'wireguard-server'}, 'reports a VPN type')]
+        storage = {'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}
+        for kind, refused in ((None, False), ('none', False), ('disabled', False), ('pd', True), ('static', True)):
+            with self.subTest(storage_ipv6=kind):
+                row = storage if kind is None else {**storage, 'ipv6_interface_type': kind}
+                if refused:
+                    with self.assertRaisesRegex(inventory.Unproven, 'IPv6 cannot be ruled out on the storage network'):
+                        build(ruled_out, storage=row)
+                else:
+                    self.assertTrue(build(ruled_out, storage=row)[0]['targets'])
         for other, expected in others:
             with self.subTest(second=other):
                 with self.assertRaisesRegex(inventory.Unproven, expected):
                     build(ruled_out, other)
 
-    # Bug fix: the step was left at the kubeconfig when the job refused its input.
+    # A refused input is reported as the job's input, not as the step before it.
     def test_a_refused_input_is_not_blamed_on_the_kubeconfig(self):
         code = 'import sys; sys.path.insert(0, sys.argv[1]); import job; job.step("reading the CI kubeconfig"); ' \
                'sys.exit(job.main(sys.argv[2:], {}))'
