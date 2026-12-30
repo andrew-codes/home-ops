@@ -157,6 +157,31 @@ sys.exit(2)
 '''
 
 
+# Every form of command that may reach a node, written down apart from the job's own patterns.
+LVM = "--nolocking --config devices/hints=none --devicesfile="
+LISTED = [
+    "cat /sys/class/net/{name}/lower_{name}/carrier",
+    "date +%s",
+    "findmnt -n -o SOURCE --target {path}",
+    "lsblk -J --tree -o PATH,TYPE,MAJ:MIN",
+    "lvs " + LVM + " --noheadings -o lv_name {name}",
+    "lvs " + LVM + " --noheadings --units b --nosuffix -o lv_size,data_percent {name}/{name}",
+    "pct config {number} --current 1",
+    "pvecm status",
+    *("pvesh --noproxy get %s --output-format json" % path for path in (
+        "/cluster/status", "/cluster/resources", "/cluster/resources --type vm", "/storage", "/storage/{name}",
+        "/nodes/{name}/status", "/nodes/{name}/network")),
+    "pvs " + LVM + " --reportformat json -o pv_name,vg_name",
+    "qm config {number} --current 1",
+    "sha256sum {path}/snippets/{name}",
+    "smartctl -j -i -H -A /dev/{name}",
+    "smartctl -j -l error,256 /dev/nvme{number}n{number}",
+]
+PLACES = {"{name}": "[A-Za-z0-9_.-]+", "{number}": "[0-9]+", "{path}": "(?:/[A-Za-z0-9_.-]+)+"}
+IS_LISTED = re.compile("|".join(
+    "".join(PLACES.get(part, re.escape(part)) for part in re.split(r"(\{\w+\})", form)) for form in LISTED))
+
+
 def qemu(vmid, name, node, status="running", mib=24576):
     return {"type": "qemu", "vmid": vmid, "name": name, "node": node, "status": status, "maxmem": mib * MIB}
 
@@ -318,7 +343,7 @@ class ReadJobs(OnNodes):
         # What the sshds were asked to run, so a module Ansible sent or a command around run_on would show.
         self.assertTrue(self.sent(), "no command reached a node")
         for _, line in self.sent():
-            self.assertEqual(READS.read_command(shlex.split(line)), line)
+            self.assertTrue(IS_LISTED.fullmatch(line), "no read on the list: " + line)
         self.assertNodesUntouched()
 
     def after_move(self, state):
@@ -650,7 +675,7 @@ class OnlyReads(unittest.TestCase):
                      "--set", "--delete", "--noproxy", "--current", "1", "pbs-nas", "/storage",
                      "/nodes/%s/storage/local-lvm/status" % TARGET, "/nodes/pve-next/network", "/nodes/%s/network" % TARGET,
                      "/nodes/pve-node-2/status", "--tree", "lv_name",
-                     "/sys/class/net/eno1/carrier", "/etc/passwd", "/var/lib/vz/snippets/a.yaml",
+                     "/sys/class/net/eno1/carrier", "/etc/passwd", "/var/lib/vz/snippets/a.yaml", "/access/users",
                      ";", "&&", "|", ">", "$(reboot)", "`reboot`", "a b", "\n", "rm", "-rf", "/",
                      *sorted(set().union(*self.CHANGING.values()))]
         return [random_.choice(programs)] + [random_.choice(arguments) for _ in range(random_.randint(0, 7))]
@@ -691,13 +716,21 @@ class OnlyReads(unittest.TestCase):
                 ["pvs", *READS.LVM_READ_ONLY.split(), "--reportformat", "json", "-o", "pv_name,vg_name"],
                 ["lvs", *READS.LVM_READ_ONLY.split(), "--noheadings", "-o", "lv_name", "pve"],
                 ["cat", "/sys/class/net/vmbr0/lower_enp5s0/carrier"]]
+        # What the same programs can also read, and no job may send.
+        unlisted = [["pvesh", "get", path, "--output-format", "json"] for path in (
+            "/cluster/config", "/cluster/backup", "/access/users", "/nodes/%s/config" % TARGET, "/nodes/pve-next/qemu",
+            "/nodes/%s/storage" % TARGET, "/storage/local/content")]
+        unlisted += [["qm", "list"], ["qm", "config", "120144"], ["pct", "list"], ["pvecm", "nodes"], ["date"],
+                     ["smartctl", "-j", "-x", "/dev/nvme0n1"], ["smartctl", "-j", "-l", "selftest", "/dev/nvme0n1"],
+                     ["sha256sum", "/etc/shadow"], ["cat", "/etc/pve/user.cfg"], ["lsblk", "-J"], ["findmnt", "-J"],
+                     ["lvs", *READS.LVM_READ_ONLY.split()], ["pvs", *READS.LVM_READ_ONLY.split()]]
         sent, passed_on, kept_back = 0, 0, 0
         for case in range(self.CASES):
             if case % 2:
                 words = self.words(random_)
             else:
-                # A real read with words changed, added or dropped, so cases come close to what is sent.
-                words = list(random_.choice(real))
+                # A read, listed or not, with words changed, added or dropped, so cases come close to what is sent.
+                words = list(random_.choice(random_.choice((real, real, unlisted))))
                 for _ in range(random_.randint(0, 2)):
                     at = random_.randrange(len(words) + 1)
                     words[at:at + random_.randint(0, 1)] = self.words(random_)[1:2]
@@ -716,29 +749,11 @@ class OnlyReads(unittest.TestCase):
                 passed_on += recipient != node
                 self.assertEqual(argv[-2], HOSTS[recipient])
                 self.assertIn('UserKnownHostsFile="/keys/%s"' % recipient, argv)
-                program, arguments = words[0], [word for word in words[1:] if word != "--noproxy"]
                 # As asked, but never without the word that keeps pvesh from the other node over the cluster's ssh.
-                self.assertEqual(argv[-1], " ".join([program, *["--noproxy"] * (program == "pvesh"), *arguments]))
-                self.assertIn(program, ("cat", "date", "findmnt", "lsblk", "lvs", "pct", "pvecm", "pvesh",
-                                        "pvs", "qm", "sha256sum", "smartctl"))
-                if program == "pvesh":
-                    # A node's storage status or content activates storages.
-                    self.assertFalse(re.match(r"/nodes/[^/]+/storage", arguments[1]), arguments)
-                if program in self.CHANGING:
-                    self.assertNotIn(arguments[0], self.CHANGING[program])
-                if program in ("lvs", "pvs"):
-                    self.assertEqual(arguments[:4], ["--nolocking", "--config", "devices/hints=none", "--devicesfile="])
-                if program == "cat":
-                    self.assertRegex(" ".join(arguments), r"^/sys/class/net/[^/ ]+/lower_[^/ ]+/carrier$")
-                if program == "smartctl":
-                    self.assertFalse({"-t", "-s", "-S", "--set"} & set(arguments))
-                    # Some logs of a SATA drive are written, not read: `-l scttemp,1,p` sets how often it logs.
-                    if "-l" in arguments:
-                        self.assertEqual(arguments, ["-j", "-l", "error,256", "/dev/nvme0n1"])
-                if program == "date":
-                    self.assertEqual(arguments, ["+%s"])
-                for mark in ";&|<>$`\n()":
-                    self.assertNotIn(mark, argv[-1])
+                if words[0] == "pvesh" and words[1] != "--noproxy":
+                    words = ["pvesh", "--noproxy", *words[1:]]
+                self.assertEqual(argv[-1], " ".join(words))
+                self.assertTrue(IS_LISTED.fullmatch(argv[-1]), "no read on the list: " + argv[-1])
         # Enough of each kind for the assertions to have looked at something.
         self.assertGreater(sent, 500)
         self.assertGreater(passed_on, 100)
