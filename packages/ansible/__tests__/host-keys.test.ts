@@ -200,16 +200,16 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
       withPlayground(
         async (servers, { deploy, leaveConnectionsOpen, closeConnections }) => {
           const places = [1, 2, 3]
-          const serve = (kind: string, network: string) =>
+          const serve = (kind: string, addresses: string) =>
             Promise.all(
               places.map((place) =>
-                servers.serve(`${kind}-${place}`, `${network}.${place}`),
+                servers.serve(`${kind}-${place}`, `${addresses}${place}`),
               ),
             )
-          const right = await serve("right", "192.0.2")
-          const wrong = await serve("wrong", "198.51.100")
-          const late = await serve("late", "203.0.113")
-          const off = await serve("off", "192.0.2.1")
+          const right = await serve("right", "192.0.2.")
+          const wrong = await serve("wrong", "198.51.100.")
+          const late = await serve("late", "203.0.113.")
+          const off = await serve("off", "192.0.2.10")
           await Promise.all(off.map((server) => server.stop()))
           const another = (await servers.serve("another", "192.0.2.200")).host
             .hostKey
