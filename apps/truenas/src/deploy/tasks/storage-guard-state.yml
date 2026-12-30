@@ -18,26 +18,22 @@
   failed_when: false
   check_mode: false
 
-- name: List the start-up commands
-  ansible.builtin.command: midclt call initshutdownscript.query
+# A reply that is not a list of commands fails the filter, so it reads as
+# unreadable and never as "no command".
+- name: Read the start-up commands that concern the guard
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail; midclt call initshutdownscript.query
+      | python3 -c {{ truenas_storage_guard_filter | quote }} {{ truenas_storage_guard_entry_comment | quote }}
+    executable: /bin/bash
   register: truenas_storage_guard_scripts
   changed_when: false
   failed_when: false
   check_mode: false
 
-- name: Read the start-up commands and the table lines
+- name: Read the table lines
   ansible.builtin.set_fact:
     truenas_storage_guard_table_lines: "{{ truenas_storage_guard_table.stdout_lines | default([]) | map('trim') | list }}"
-    truenas_storage_guard_all: >-
-      {{ truenas_storage_guard_scripts.stdout | from_json if truenas_storage_guard_scripts.rc == 0 else [] }}
-
-# A start-up command concerns the guard when it has the guard's name or acts on
-# the guard's table.
-- name: Find the start-up commands that concern the guard
-  ansible.builtin.set_fact:
-    truenas_storage_guard_related: >-
-      {{ (truenas_storage_guard_all | selectattr('comment') | selectattr('comment', 'match', 'storage-guard') | list)
-         | union(truenas_storage_guard_all | selectattr('command') | selectattr('command', 'search', 'inet storage_guard') | list) }}
 
 - name: Say whose the table and the start-up command are
   ansible.builtin.set_fact:
@@ -48,8 +44,10 @@
          else 'ours' if truenas_storage_guard_table_lines[1:2] == [truenas_storage_guard_table_comment]
          else 'not ours' }}
     truenas_storage_guard_entry_state: >-
-      {{ 'unreadable' if truenas_storage_guard_scripts.rc != 0
-         else 'absent' if truenas_storage_guard_related | length == 0
-         else 'ours' if truenas_storage_guard_related | map(attribute='comment') | list == [truenas_storage_guard_entry_comment]
-         else 'not ours' }}
-    truenas_storage_guard_current: "{{ truenas_storage_guard_related | first | default({}) }}"
+      {{ 'not ours' if truenas_storage_guard_scripts.rc == 3
+         else 'unreadable' if truenas_storage_guard_scripts.rc != 0
+         else 'absent' if truenas_storage_guard_scripts.stdout | from_json | length == 0
+         else 'ours' }}
+    truenas_storage_guard_current: >-
+      {{ truenas_storage_guard_scripts.stdout | from_json | first | default({})
+         if truenas_storage_guard_scripts.rc == 0 else {} }}

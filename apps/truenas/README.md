@@ -240,23 +240,33 @@ It runs only when the deploy names its tag, so a normal deploy and the `exposure
 ANSIBLE_RUN_TAGS=storage-guard OP_VAULT=<vault-name> yarn nx run truenas:deploy --output-style=stream
 ```
 
-TrueNAS keeps no nftables rules across a reboot. The play registers the rules as a `POSTINIT` start-up command (`initshutdownscript.create`), and loads them with that same command, so no reboot is necessary. The command loads nothing when the storage port does not hold the storage address, or when another table has the guard's name.
+After the first run on the NAS, check in this order, and undo the guard if a check fails:
 
-The play reads the interfaces, the table and the start-up commands before it writes. It stops and changes nothing when it cannot read one of them, when the table or a start-up command with the guard's name is not the guard's, or when the storage port does not hold the storage address. A guard from an earlier run then stays in place. When the rules load but the start-up command cannot be set, the play says so: run it again. [`storage-verify`](#storage-network) prints one PASS or FAIL line with what it read of the table and the start-up command. The line fails until the guard was run.
+1. `storage-verify` passes the guard line, which reads back the table and the `POSTINIT` command.
+2. The NAS web page and SSH still answer, the node still has its iSCSI sessions, and the cluster volumes are healthy.
+3. From the main network, port 3260 does not answer at the storage address, and does answer at the main address.
+
+TrueNAS keeps no nftables rules across a reboot. The play registers the rules as a `POSTINIT` start-up command (`initshutdownscript.create`), and loads them with that same command, so no reboot is necessary. The command checks the same as the play, and loads nothing when the storage port does not hold the storage address, or when another table or start-up command uses the guard's name. It replaces only the table it read, by its handle, and creates a missing one with `create`, so a table that takes the name in between is left alone.
+
+The play reads the interfaces, the table and the start-up commands before it writes. It stops and changes nothing when it cannot read one of them, when the table with the guard's name is not the guard's, when another start-up command has a name that starts with `storage-guard` or acts on `inet storage_guard`, or when the storage port does not hold the storage address. A guard from an earlier run then stays in place. When the rules load but the start-up command cannot be set, the play says so: run it again. [`storage-verify`](#storage-network) prints one PASS or FAIL line with what it read of the table and the start-up command. The line fails until the guard was run.
 
 What it does not cover:
 
-- After a reboot, the storage address answers on every port until the start-up command has run, late in the boot (`POSTINIT`).
+- After a reboot, the storage address answers on every port until the start-up command has run, late in the boot (`POSTINIT`). It stays that way when the command loads nothing.
+- A reload of the whole nftables ruleset, such as `nft flush ruleset` or a stop of the `nftables` service, removes the loaded table. Nothing sets it again until the next reboot or run of the guard.
 - An IPv6 address that the port gets after a run of the guard is not covered until the guard runs again.
+
+`storage-verify` shows a guard that did not load, or was removed, as a FAIL line that reads `table absent`. Run the guard again, and read what it refuses.
 
 Do not rename the storage port while the guard is loaded. The guard then drops the cluster's traffic too. Undo the guard first.
 
-To undo it, run these on the NAS as root. Do not run the deploy with the `storage-guard` tag afterwards, or it sets the guard again.
+To undo it, run these on the NAS as root. Do not run the deploy with the `storage-guard` tag afterwards, or it sets the guard again. A failed registration or boot can leave only the table or only the start-up command, so read both before you delete either. A command that fails is not an absence: stop there.
 
-1. Run `midclt call initshutdownscript.query`. Note the `id` of the entry whose comment is `storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)`. If more than one comment starts with `storage-guard`, stop and find out why.
-2. Run `midclt call initshutdownscript.delete <id>`.
-3. Run `nft list table inet storage_guard`. Its second line must be `comment "home-ops storage-guard"`.
-4. Run `nft delete table inet storage_guard`.
+1. Run `midclt call initshutdownscript.query`. Look for each entry whose comment starts with `storage-guard` or whose command names `inet storage_guard`. There must be none, or only the one whose comment is `storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)`. Note its `id`. Otherwise stop and find out why.
+2. Run `nft list tables`. When it lists `table inet storage_guard`, run `nft -a list table inet storage_guard`. The second line must be `comment "home-ops storage-guard"`. Note the handle at the end of the first line. Otherwise stop.
+3. When step 1 found the entry, run `midclt call initshutdownscript.delete <id>`.
+4. When step 2 found the table, run `nft delete table inet handle <handle>`.
+5. Repeat steps 1 and 2. Both must find nothing.
 
 ## Storage network
 
@@ -276,7 +286,7 @@ Moves iSCSI off the flat network onto its own: VLAN 20, `192.168.20.0/29`, the N
 
 **The address.** [`tasks/storage-network.yml`](src/deploy/tasks/storage-network.yml) reads `interface.query` and sets the alias with `interface.update`, then `interface.commit` with a rollback timer and `interface.checkin`, only when `TRUENAS_STORAGE_NETWORK=apply`. It refuses a NIC that is missing, carries the NAS address (`truenas/ip`), uses DHCP or already holds another address, and refuses to commit while someone else has staged network changes, because the commit would apply them too. The management port is never touched. An address on a port without link is valid, so this step needs no cable.
 
-**The iSCSI path.** `TRUENAS_ISCSI_PATH` picks what the portal listens on and what the CSI targets accept:
+**The iSCSI path.** `TRUENAS_ISCSI_PATH` picks the addresses the portal is configured with and what the CSI targets accept:
 
 | Path                | Portal allows                   | Targets accept                       |
 | ------------------- | ------------------------------- | ------------------------------------ |
@@ -290,7 +300,7 @@ The cutover adds the new address first (`both`), moves the cluster over, and onl
 
 The way back is the same in reverse: `both` first, then move the cluster, then `mgmt`. `mgmt` refuses while a session comes from the storage node address. When the sessions do not report their address, it needs `TRUENAS_STORAGE_PATH_CHECKED=yes`, which says that the node has no session to the storage portal. If the storage link is down, `both` cannot apply and no session is live, so `mgmt` applies directly.
 
-**Verify.** `yarn nx run truenas:storage-verify` ([`tasks/storage-verify.yml`](src/deploy/tasks/storage-verify.yml)) prints PASS or FAIL per check: the NIC and its address, link up (with the negotiated media), the portal listen list, the [storage guard](#storage-guard), every CSI target's `auth_networks`, and the sessions grouped by source address. It changes nothing. The link check fails until the cable is in, which is expected.
+**Verify.** `yarn nx run truenas:storage-verify` ([`tasks/storage-verify.yml`](src/deploy/tasks/storage-verify.yml)) prints PASS or FAIL per check: the NIC and its address, link up (with the negotiated media), the portal's configured addresses, the [storage guard](#storage-guard), every CSI target's `auth_networks`, and the sessions grouped by source address. It changes nothing. The link check fails until the cable is in, which is expected.
 
 The `interface.update`, `interface.commit` (with `rollback` and `checkin_timeout`), and `interface.checkin` calls have run on the NAS, when the storage address was set, so their names and payloads are confirmed. Unconfirmed: that `iscsi.global.sessions` reports the initiator address as `initiator_addr`. Check it with `midclt call core.get_methods` and a query before the next apply that reads it. `interface.has_pending_changes` is confirmed on 27.0: `midclt` prints it as `True` or `False`, not JSON, and the play stops on any other answer.
 

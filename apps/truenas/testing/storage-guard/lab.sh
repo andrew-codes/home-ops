@@ -47,6 +47,9 @@ by_hand probe eth0 enp3s0f1np1
 by_hand node st0 enp3s0f0np0
 by_hand app eth0 veth-app
 
+# The middleware's client is on the PATH of every user on the NAS.
+ln -s /truenas/testing/storage-guard/midclt /usr/bin/midclt
+
 # Port 8080 of the NAS is published to the app container's port 3260, by
 # translating the destination in prerouting, as Docker publishes a port.
 ip -n app route add default via 198.51.100.1
