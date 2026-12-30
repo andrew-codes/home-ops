@@ -482,9 +482,9 @@ def blank_field_addresses(message: str) -> str:
 def redact(message: str) -> str:
     # The value stays quoted, so that SECRET_ASSIGNMENT ends at its quote too.
     message = SECRET_FIELD.sub(lambda m: m.group(1) + ': "<redacted>"', message)
-    # (start, end, replacement). Every rule reads the same text and what any of
-    # them finds is hidden, so that no rule can take away the name or the "@"
-    # that another needs.
+    # (start, end, replacement), in offsets of this message. No rule edits it
+    # until all have looked, and what any of them finds is hidden, so that no rule
+    # can take away the name or the "@" that another needs.
     found = []
     # An address needs an "@" to hold a password, and without this check a long
     # line of addresses is rescanned whole for each one.
