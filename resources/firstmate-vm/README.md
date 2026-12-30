@@ -63,8 +63,8 @@ Deploy leaves an existing working `op` in place. Otherwise it installs only the 
 checksum-checked release archive. Verify runs `op --version` as the admin user and reports PASS or FAIL.
 
 For a CLI-only install and version check, run `OP_VAULT=home-ops yarn nx run firstmate-vm:deploy-op`
-from Andrew's MacBook Pro with approval. It requires direct SSH and an already verified server key in
-`~/.ssh/known_hosts`. It refuses configured proxies and does not change SSH trust. This target restarts nothing. It does not install the app,
+from Andrew's MacBook Pro with approval. It requires direct SSH and the guest's saved
+[host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes). It refuses configured proxies and does not change SSH trust. This target restarts nothing. It does not install the app,
 configure a 1Password account.
 
 Live Home Ops commands run here only as jobs of the [reviewed list](../../scripts/bin/home-ops-jobs.md), with a
