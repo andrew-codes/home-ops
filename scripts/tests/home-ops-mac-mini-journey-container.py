@@ -45,6 +45,7 @@ def start_mac(host_key):
     Path("/opt/homebrew/bin/brew").symlink_to(STAND_IN)
     Path("/opt/homebrew/bin/git-lfs").symlink_to("/usr/bin/git-lfs")
     (MAC / "home/.ssh").mkdir()
+    (MAC / "home/.ssh/config").write_text('Include "/Users/operator/.ssh/config.local"\n')
     let_in()
     run("chown", "-R", "operator", str(MAC))
     key = harness.FIXTURE / "mac_host_key"

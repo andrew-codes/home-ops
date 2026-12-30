@@ -144,19 +144,6 @@
       Host *
   become: false
 
-- name: Include local SSH settings only for the repository alias
-  ansible.builtin.blockinfile:
-    path: "{{ admin_home }}/.ssh/config"
-    create: true
-    mode: "0600"
-    insertbefore: BOF
-    marker: "# {mark} home-ops local SSH settings"
-    block: |
-      Match host windows-dev
-        Include "{{ admin_home }}/.ssh/config.local"
-      Match all
-  become: false
-
 - name: Create the repository Git settings directory
   ansible.builtin.file:
     path: "{{ admin_home }}/.config/mac-mini"

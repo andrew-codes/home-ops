@@ -31,10 +31,10 @@ suite("Mac mini repository setup", () => {
       mkdirSync(home)
       mkdirSync(bin)
       mkdirSync(path.join(home, ".ssh"))
-      writeFileSync(
-        path.join(home, ".ssh", "config"),
-        `Include "${home}/.ssh/config.local"\nHost *\n  ServerAliveInterval 30\n`,
-      )
+      const devtoolsConfig = path.join(root, "devtools-ssh-config")
+      const originalSshConfig = `Include "${home}/.ssh/config.local"\nHost *\n  ServerAliveInterval 30\n`
+      writeFileSync(devtoolsConfig, originalSshConfig)
+      symlinkSync(devtoolsConfig, path.join(home, ".ssh", "config"))
       writeFileSync(
         path.join(home, ".ssh", "config.local"),
         "ServerAliveInterval 45\nHost another-host\n  User existing\n",
@@ -174,7 +174,6 @@ suite("Mac mini repository setup", () => {
         "Write the matching public half",
         "Pin the saved windows-dev host key",
         "Put the repository connection first in the local SSH settings",
-        "Include local SSH settings only for the repository alias",
         "Create the repository Git settings directory",
         "Check whether Git LFS is installed",
         "Install Git LFS",
@@ -242,6 +241,7 @@ suite("Mac mini repository setup", () => {
       expect(setup.output).not.toContain(values.repository_path)
       expect(setup.output).toEqual(expect.stringContaining("failed=0"))
       expect(setup.status).toBe(0)
+      expect(readFileSync(devtoolsConfig, "utf8")).toBe(originalSshConfig)
       const otherAfter = otherSsh()
       expect(otherAfter.status).toBe(0)
       expect(otherAfter.stdout).toBe(otherBefore.stdout)

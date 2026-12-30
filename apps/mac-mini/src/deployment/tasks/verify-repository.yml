@@ -16,12 +16,15 @@
         fingerprint = 'ABSENT'
     print('MAC_REPO_KEY=' + fingerprint)
     for name, relative, marker in (
-        ('SSH_CONFIG', '.ssh/config', 'home-ops local SSH settings'),
+        ('SSH_CONFIG', '.ssh/config', None),
         ('SSH_LOCAL', '.ssh/config.local', 'home-ops repository'),
         ('GIT_CONFIG', '.gitconfig', 'home-ops repository'),
     ):
         path = home / relative
         lines = path.read_bytes().splitlines(keepends=True) if path.exists() else []
+        if marker is None:
+            print(name + '_UNMANAGED_SHA256=' + hashlib.sha256(b''.join(lines)).hexdigest())
+            continue
         begin, end = ('# BEGIN ' + marker).encode(), ('# END ' + marker).encode()
         outside = bytearray()
         inside = False
