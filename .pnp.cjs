@@ -5920,7 +5920,7 @@ const RAW_RUNTIME_STATE =
           ["open", "npm:10.2.0"],\
           ["package-manager-detector", "npm:1.6.0"],\
           ["stacktrace-parser", "npm:0.1.11"],\
-          ["tar", "npm:8.1.7"],\
+          ["tar", "npm:8.2.3"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"],\
           ["winston", "npm:3.17.0"],\
           ["winston-console-format", "npm:1.0.8"],\
@@ -14574,7 +14574,7 @@ const RAW_RUNTIME_STATE =
           ["nopt", "npm:10.0.1"],\
           ["proc-log", "npm:7.0.0"],\
           ["semver", "npm:7.8.6"],\
-          ["tar", "npm:8.1.7"],\
+          ["tar", "npm:8.2.3"],\
           ["tinyglobby", "npm:0.2.17"],\
           ["undici", "npm:8.14.1"],\
           ["which", "npm:7.0.0"]\
@@ -16758,10 +16758,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["tar", [\
-      ["npm:8.1.7", {\
-        "packageLocation": "./.yarn/cache/tar-npm-8.1.7-5eeb6bcc98-52b9bb313a.zip/node_modules/tar/",\
+      ["npm:8.2.3", {\
+        "packageLocation": "./.yarn/cache/tar-npm-8.2.3-6da1e34993-fdb7f2f8ea.zip/node_modules/tar/",\
         "packageDependencies": [\
-          ["tar", "npm:8.1.7"]\
+          ["tar", "npm:8.2.3"]\
         ],\
         "linkType": "HARD"\
       }]\
