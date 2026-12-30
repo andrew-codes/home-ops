@@ -16,6 +16,7 @@ const tmpDirs: string[] = []
 // The target's name in Proxmox, which is not the title of its 1Password item.
 const TARGET = "node-b"
 const TARGET_ADDRESS = "192.0.2.42"
+const MIGRATION_ADDRESS = "192.0.2.52"
 // The host key 1Password has for it.
 const SAVED_KEY = "ssh-ed25519 AAAAsaved"
 // The node the VM leaves, as the fields of the second node's item would hold it by mistake.
@@ -33,7 +34,7 @@ afterAll(() => {
 // from STANDIN_STATE, logs its arguments to STANDIN_LOG and applies the change a real command
 // would make (a migration moves the VM, a start runs it, a backup adds one).
 const standin = `#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 name = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 state_path = os.environ["STANDIN_STATE"]
@@ -56,7 +57,11 @@ def fail(text, code=2):
 if name == "unshare":
     if args[:3] != ["--mount", "--propagation", "slave"]:
         fail("the view would not be its own")
-    os.execvp(args[3], args[3:])
+    status = subprocess.call(args[3:])
+    state = json.load(open(state_path))
+    state["ssh_in_view"] = ""
+    save()
+    sys.exit(status)
 if name == "mount":
     if state["mount_rc"] != 0:
         fail("mount: permission denied")
@@ -76,13 +81,23 @@ if name == "ssh":
                                 "-o", "KnownHostsCommand=/bin/echo %H " + key, "root@" + address]
     end = len(hop("", ""))
     reached = [one for one, (address, saved) in nodes.items() if args[:end] == hop(address, saved)]
+    # As qm migrate signs in, at either address of the target, each with the host key it shows there.
+    migration = ["-e", "none", "-o", "BatchMode=yes", "-o", "HostKeyAlias=${TARGET}"]
+    if args[:len(migration)] == migration:
+        end = len(migration) + 1
+        shown = {"root@${TARGET_ADDRESS}": "${SAVED_KEY}", "root@${MIGRATION_ADDRESS}": state["migration_key"]}
+        reached = ["${TARGET}"] if "/bin/echo %H " + shown[args[end - 1]] in state["ssh_in_view"] else []
     if not reached:
         fail("Host key verification failed.", 255)
     node, name, args = reached[0], args[end], args[end + 1:]
+    if name == "/bin/true":
+        sys.exit(0)
     if name == "pvesh" and args[0] != "--noproxy":
         fail("pvesh could ask another node over the cluster's own ssh")
 on_target = node == "${TARGET}"
 
+if name == "pvecm" and args == ["mtunnel", "-get_migration_ip"]:
+    out(state["migration_answer"] + "\\n")
 if name == "pvecm":
     out("Quorate:          " + ("Yes" if state["quorate"] else "No") + "\\n")
 
@@ -223,6 +238,9 @@ type Cluster = {
   // What else the cluster says of the VM.
   vm_more: Record<string, string>
   mount_rc: number
+  // What the target says of its address on the cluster's migration network, and the host key shown there.
+  migration_answer: string
+  migration_key: string
   // The program in the place of /usr/bin/ssh for what runs in a view of its own.
   ssh_in_view: string
   // The snippet on the target: null when missing, "same" for the copy of pve-next's, else another hash.
@@ -263,6 +281,8 @@ const healthy = (now: number): Cluster => ({
   target_online: true,
   vm_more: {},
   mount_rc: 0,
+  migration_answer: "no ip",
+  migration_key: SAVED_KEY,
   ssh_in_view: "",
   target_snippet: "same",
   target_pool_avail: 3000 * GIB,
@@ -440,24 +460,39 @@ needsAnsible(describe)("move-node plan", () => {
     },
   )
 
-  it.each([
-    ["move", [], "running"],
-    ["offline", ["qm shutdown 120144 --timeout 900"], "stopped"],
-  ] as const)(
-    "copies nothing in %s mode when qm migrate cannot be held to the saved key",
-    (mode, before, status) => {
+  it.each(["move", "offline"] as const)(
+    "changes nothing in %s mode when qm migrate cannot be held to the saved key",
+    (mode) => {
       const result = run(mode, (state) => {
         state.mount_rc = 32
       })
       expect(result.status).not.toBe(0)
       expect(result.output).toContain("mount: permission denied")
-      expect(changed(result.calls).map((call) => call.join(" "))).toEqual(
-        before,
-      )
+      expect(changed(result.calls)).toEqual([])
       expect(result.state.vm_node).toBe("pve-next")
-      expect(result.state.vm_status).toBe(status)
+      expect(result.state.vm_status).toBe("running")
     },
   )
+
+  // HOO-1363: every key is checked before a machine changes. qm migrate would sign in to a second address of the target
+  // only once the offline mode has stopped the VM.
+  it.each([
+    [
+      "another machine answers there",
+      `ip: '${MIGRATION_ADDRESS}'`,
+      "ssh-ed25519 AAAAother",
+    ],
+    ["the target cannot say where it is", "no quorum", SAVED_KEY],
+  ])("leaves the VM running in offline mode when %s", (_what, answer, key) => {
+    const result = run("offline", (state) => {
+      state.migration_answer = answer
+      state.migration_key = key
+    })
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("k8s-main was not stopped")
+    expect(changed(result.calls)).toEqual([])
+    expect(result.state.vm_status).toBe("running")
+  })
 
   it("refuses when the target has no bridge the VM's network cards use, before anything stops", () => {
     const result = run("plan", (state) => {
@@ -666,20 +701,39 @@ needsAnsible(describe)("move-node move", () => {
     expect(changed(result.calls)).toEqual([])
   })
 
-  it("offline mode stops the VM, moves it and starts it on the target, with the snippet already there", () => {
-    const result = run("offline")
-    expect(result.status).toBe(0)
-    const order = changed(result.calls).map(([name, ...args]) =>
-      `${name} ${args.join(" ")}`.trim(),
-    )
-    expect(order).toEqual([
-      "qm shutdown 120144 --timeout 900",
-      `qm migrate 120144 ${TARGET} --with-local-disks --targetstorage local-lvm --migration_type secure`,
-      `pvesh --noproxy create /nodes/${TARGET}/qemu/120144/status/start`,
-    ])
-    expect(result.state.vm_node).toBe(TARGET)
-    expect(result.state.vm_status).toBe("running")
-  })
+  it.each([
+    ["its usual address", "no ip", TARGET_ADDRESS],
+    [
+      "an address on a migration network",
+      `ip: '${MIGRATION_ADDRESS}'`,
+      MIGRATION_ADDRESS,
+    ],
+  ])(
+    "offline mode stops the VM, moves it to %s and starts it there",
+    (_what, answer, address) => {
+      const result = run("offline", (state) => {
+        state.migration_answer = answer
+      })
+      expect(result.status).toBe(0)
+      // Where the migration goes, before the VM stops.
+      const at = (words: string) =>
+        result.calls.findIndex((call) => call.join(" ").endsWith(words))
+      expect(at(`root@${address} /bin/true`)).toBeGreaterThan(-1)
+      expect(at(`root@${address} /bin/true`)).toBeLessThan(
+        at("qm shutdown 120144 --timeout 900"),
+      )
+      const order = changed(result.calls).map(([name, ...args]) =>
+        `${name} ${args.join(" ")}`.trim(),
+      )
+      expect(order).toEqual([
+        "qm shutdown 120144 --timeout 900",
+        `qm migrate 120144 ${TARGET} --with-local-disks --targetstorage local-lvm --migration_type secure`,
+        `pvesh --noproxy create /nodes/${TARGET}/qemu/120144/status/start`,
+      ])
+      expect(result.state.vm_node).toBe(TARGET)
+      expect(result.state.vm_status).toBe("running")
+    },
+  )
 
   // Intent: HOO-997 owns the snippet on pve-node-2 (resource-k8s:snippet-node). The move never
   // copies it: it refuses before anything stops when the snippet is missing or differs.

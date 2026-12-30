@@ -83,18 +83,22 @@
     # the cluster keeps (PVE/CLI/pvesh.pm).
     target_pvesh: "{{ target_ssh }} pvesh --noproxy"
     # qm migrate signs in to the target itself: at to_address, and at a second address when the cluster has a migration
-    # network. It takes no ssh options and always runs /usr/bin/ssh (PVE/SSHInfo.pm), so it gets a script with those
-    # options in that place, which only it can see. --migration_type secure, because a cluster set to insecure sends the
-    # VM's disk and memory past ssh.
-    migrate: |-
+    # network. It takes no ssh options and always runs /usr/bin/ssh (PVE/SSHInfo.pm), so the command after this gets a
+    # script with those options in that place, which only it can see.
+    with_saved_key: |-
       set -e
       dir=$(mktemp -d)
       trap 'rm -rf "$dir"' EXIT
       cp /usr/bin/ssh "$dir/ssh"
       printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$dir/ssh" {{ saved_key_options | quote }} >"$dir/saved-key-ssh"
       chmod 755 "$dir/saved-key-ssh"
-      unshare --mount --propagation slave /bin/sh -ec 'mount --bind "$0" /usr/bin/ssh; exec "$@"' "$dir/saved-key-ssh" \
-        qm migrate {{ vm_id }} {{ to_node }} --with-local-disks --targetstorage {{ disk_storage }} --migration_type secure
+      unshare --mount --propagation slave /bin/sh -ec 'mount --bind "$0" /usr/bin/ssh; exec "$@"' "$dir/saved-key-ssh"
+    # --migration_type secure, because a cluster set to insecure sends the VM's disk and memory past ssh.
+    migrate: >-
+      {{ with_saved_key }} qm migrate {{ vm_id }} {{ to_node }} --with-local-disks --targetstorage {{ disk_storage }}
+      --migration_type secure
+    # A sign-in as qm migrate makes it, under the ssh settings of the node it starts on.
+    migration_ssh: "{{ with_saved_key }} ssh -e none -o BatchMode=yes -o HostKeyAlias={{ to_node }}"
     # The CPU flags of x86-64-v3 (what QEMU's x86-64-v3 model needs), as /proc/cpuinfo names them.
     shared_cpu_flags: [avx, avx2, bmi1, bmi2, f16c, fma, abm, movbe, xsave]
     shutdown_timeout_seconds: 900
@@ -534,6 +538,33 @@
           ansible.builtin.fail:
             msg: >-
               The online move aborted, so {{ vm_name }} stays running on {{ from_node }}. Nothing was copied and the VM was not stopped. Read the migration error above. The offline copy stops the VM for about an hour; run it only as the offline mode, when you choose it.
+
+    # qm migrate first signs in once the VM is stopped here, so the play makes the same sign-ins before that. A key that
+    # changes in between is still refused, but then the VM stays stopped on the source node.
+    - name: Sign in to the target node as qm migrate will, before the VM stops (offline mode)
+      when: move_mode == 'offline'
+      block:
+        - name: Ask the target node for its address on the cluster's migration network
+          ansible.builtin.shell:
+            cmd: "{{ migration_ssh }} root@{{ to_address }} pvecm mtunnel -get_migration_ip"
+            executable: /bin/sh
+          register: migration_ip
+          changed_when: false
+          failed_when: >-
+            migration_ip.rc != 0 or migration_ip.stdout is not match("(ip: '[0-9A-Fa-f.:]+'|no ip)$")
+
+        - name: Sign in to the address the migration will use
+          ansible.builtin.shell:
+            cmd: >-
+              {{ migration_ssh }}
+              root@{{ migration_ip.stdout | regex_search("[0-9A-Fa-f.:]+(?='$)") | default(to_address, true) }} /bin/true
+            executable: /bin/sh
+          changed_when: false
+      rescue:
+        - name: Stop with the reason, the VM still running on the source node (offline mode)
+          ansible.builtin.fail:
+            msg: >-
+              {{ from_node }} cannot sign in to {{ to_node }} as qm migrate would, with the saved host key. Read the error above. Nothing was changed, and {{ vm_name }} was not stopped.
 
     - name: Stop the VM before the copy (offline mode)
       ansible.builtin.command: qm shutdown {{ vm_id }} --timeout {{ shutdown_timeout_seconds }}

@@ -225,8 +225,8 @@ writes temporary files on a host it runs a task on. The play's own `ssh` from `p
 sign-in from firstmate to `pve-node-2`, since `pve-next` has no key of the job's. So
 `nx run resource-k8s:move-node/plan` as it is stays off the list. The rehearsal therefore does not show that `pve-next`
 can sign in to `pve-node-2`. Every mode of the play signs in that way before its first change, and stops when it cannot.
-The rehearsal does not show the connections that `qm migrate` makes either. Only the move makes those, and it holds them
-to the saved host key.
+The rehearsal does not show the connections that `qm migrate` makes either. Only the move and the offline copy make
+those. They hold them to the saved host key, and the offline copy tries them before it stops the VM.
 
 `pve-node-2` is the title of a 1Password item. The node has another name in Proxmox, the `hostname` field of that item.
 Proxmox lists the node's guests under that name only. The jobs on the Proxmox nodes ask each node for its own name
