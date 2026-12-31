@@ -18,6 +18,34 @@
       changed_when: false
       failed_when: false
 
+    - name: Look for this version of Xcode
+      ansible.builtin.shell: "{{ xcode_installed }}"
+      become: false
+      register: xcode_present
+      changed_when: false
+      failed_when: false
+
+    # An app that is replaced goes with everything in it, and so does an old Xcode that a killed deploy left aside. The
+    # folders themselves are compared: a link or another case gives one folder several paths.
+    - name: Require the Xcode archive outside the apps this deploy removes
+      ansible.builtin.shell: |
+        archive={{ xcode_xip | quote }}
+        [ -e "$archive" ] || exit 0
+        folder="$(realpath "$archive")" || exit 1
+        until [ "$folder" = / ]; do
+          folder="$(dirname "$folder")"
+          for app in {{ removed | map('quote') | join(' ') }}; do
+            [ ! "$folder" -ef "$app" ] || { echo "$archive lies in $app. Move it to another folder first." >&2; exit 1; }
+          done
+        done
+      become: false
+      changed_when: false
+      when: xcode_xip is defined
+      vars:
+        removed: >-
+          {{ [xcode_replaced] + ([xcode_app] if xcode_present.rc != 0 else [])
+          + ([epic_launcher_app] if epic_launcher.rc != 0 else []) }}
+
     # Homebrew's install does nothing for a cask it still lists, also when the app itself is gone. Its reinstall also
     # installs a cask it does not list, and --force lets it replace an app folder that has no program.
     - name: Install the Epic Games Launcher
@@ -29,13 +57,6 @@
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
         HOMEBREW_NO_ANALYTICS: "1"
       when: epic_launcher.rc != 0
-
-    - name: Look for this version of Xcode
-      ansible.builtin.shell: "{{ xcode_installed }}"
-      become: false
-      register: xcode_present
-      changed_when: false
-      failed_when: false
 
     - name: Install Xcode
       when: xcode_present.rc != 0
@@ -69,14 +90,6 @@
             fail_msg: >-
               Xcode {{ xcode_version }} is not installed{{ ', and ' ~ xcode_xip ~ ' is not on the Mac' if xcode_xip is
               defined }}. Copy its .xip to the Mac, then deploy with --xcodeXip=<the file's path there>.
-            quiet: true
-
-        # The deploy removes the Xcode it replaces, with everything in it.
-        - name: Require the Xcode archive outside the Xcode it replaces
-          ansible.builtin.assert:
-            that: >-
-              not (xcode_xip | normpath | lower).startswith((xcode_app | lower ~ '/', xcode_replaced | lower ~ '/'))
-            fail_msg: "{{ xcode_xip }} lies in the Xcode that this deploy replaces. Move it to another folder first."
             quiet: true
 
         - name: Read who signed the Xcode archive

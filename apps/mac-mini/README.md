@@ -123,9 +123,9 @@ The deploy, the full one included, needs the `.xip` only when this version of Xc
 5. It accepts the license, does the first launch and then selects Xcode. In the other order, `git` and `python3` refuse to run for the whole Mac until the license is accepted.
 6. It removes the old Xcode.
 
-The deploy never changes or deletes the `.xip`. It refuses a file that lies in the Xcode it replaces, because step 6 removes everything in there. A second run changes nothing. If a run stops, the next one finishes what is left. The download of the Metal toolchain stops after 10 minutes (`metal_download_minutes`) and says so. Deploy again to try it once more.
+The deploy never changes or deletes the `.xip`. It refuses a file that lies in an app it is about to remove, also when the path leads there through a link, because everything in that app goes too. A second run changes nothing. If a run stops, the next one finishes what is left. The download of the Metal toolchain stops after 10 minutes (`metal_download_minutes`) and says so. Deploy again to try it once more.
 
-A deploy that was killed leaves its folder in the cache folder. The name starts with `mac-mini-xcode.`. No later deploy removes it, so delete it when no deploy runs.
+A deploy that was killed leaves its folder in the cache folder. The name starts with `mac-mini-xcode.`. No later deploy removes it. The folder can hold the `.xip` or another file you need, so move those out first. Then delete the folder when no deploy runs.
 
 To move to another Xcode, change `xcode_version` in `src/deployment/vars/main.yml` and deploy with the `.xip` of that version. The deploy replaces the old one. Unreal Engine 5.9.0 accepts Xcode 15.2.0 up to 27.9.0.
 

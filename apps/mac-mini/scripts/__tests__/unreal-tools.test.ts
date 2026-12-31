@@ -331,35 +331,48 @@ suite("the unreal-tools part", () => {
     }
   })
 
-  // The deploy removes the Xcode it replaces, so it takes no archive from there. macOS takes either case in a path.
-  it("takes no archive that lies in the Xcode it replaces", () => {
-    const macs = {
-      inside: add("inside", ["xcode=26.1.1", "epic"]),
-      aside: add("aside", ["replaced=26.1.1", "epic"]),
-    }
-    const places = {
-      inside: "applications/../applications//Xcode.app/Xcode.xip",
-      aside: "Applications/.Xcode.app.replaced/Xcode.xip",
-    }
-    const names = ["inside", "aside"] as const
-    for (const name of names) {
-      const { root } = macs[name]
-      if (!existsSync(`${root}/applications`))
-        symlinkSync("Applications", `${root}/applications`)
-      macs[name].xip = `${root}/${places[name]}`
-      layOutArchive(`${root}/${places[name]}`, "apple", "Xcode.app", "27.3")
-    }
-    const refused = deployUnrealTools(folder, macs)
-    for (const name of names) {
-      expect({ name, ...refused[name] }).toMatchObject({
+  // Everything in an app goes with it, so a deploy that would remove the app which holds its archive stops before it
+  // changes anything, wherever the path it is given seems to lead. It keeps an app that is as it should be, and then
+  // the archive can lie in there.
+  it("removes no app that holds the archive, also when a link leads there", () => {
+    const done = [...finished, "metal"]
+    const held: [string, string[], boolean][] = [
+      ["Xcode.app", ["xcode=26.1.1", "epic"], true],
+      [".Xcode.app.replaced", ["replaced=26.1.1", "epic"], true],
+      [".Xcode.app.replaced", [...done, "replaced=26.1.1", "epic"], true],
+      ["Epic Games Launcher.app", [...done, "epic-empty"], true],
+      ["Xcode.app", [...done, "epic"], false],
+    ]
+    const macs = held.flatMap(([app, state, refused], index) =>
+      ["folder", "file"].map((link) => {
+        const name = `${link}${index}`
+        const mac = add(name, state)
+        const archive = path.join(mac.root, "Applications", app, "Xcode.xip")
+        layOutArchive(archive, "apple", "Xcode.app", "27.3")
+        mac.xip = path.join(mac.root, link === "file" ? "a.xip" : "a/Xcode.xip")
+        if (link === "file") symlinkSync(archive, mac.xip)
+        else symlinkSync(path.dirname(archive), path.dirname(mac.xip))
+        return { name, mac, archive, app, refused, before: stateOf(mac) }
+      }),
+    )
+    const results = deployUnrealTools(
+      folder,
+      Object.fromEntries(macs.map(({ name, mac }) => [name, mac])),
+    )
+    for (const { name, mac, archive, app, refused, before } of macs) {
+      expect({ name, app, ...results[name] }).toMatchObject({
         name,
-        failed: true,
+        app,
+        failed: refused,
+        changed: 0,
         calls: [],
       })
-      expect(refused[name].message).toContain(
-        "lies in the Xcode that this deploy replaces",
-      )
-      expect(existsSync(`${macs[name].root}/${places[name]}`)).toBe(true)
+      if (refused)
+        expect(results[name].message).toContain(
+          "Stopped at: Require the Xcode archive outside the apps",
+        )
+      expect({ name, ...stateOf(mac) }).toEqual({ name, ...before })
+      expect({ name, kept: existsSync(archive) }).toEqual({ name, kept: true })
     }
   })
 
@@ -441,7 +454,7 @@ suite("the unreal-tools part", () => {
     // Someone selected an Xcode by hand and did not accept its license, so python3 starts no task on this Mac.
     rmSync(path.join(mac.root, "state/license"))
     expect(deploy()).toEqual([
-      "Stopped at - Install the Epic Games Launcher",
+      "Stopped at - Require the Xcode archive outside the apps this deploy removes",
       "Before - unknown",
       "After - unknown",
       "Changed - nothing",
