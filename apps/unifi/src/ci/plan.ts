@@ -5,7 +5,6 @@ import type {
   UnifiNetwork,
 } from "@ha/unifi-client"
 
-import type { Check } from "../ports"
 import {
   anyEnd,
   diffPolicies,
@@ -29,6 +28,7 @@ import {
   SSH_PORT,
   STORAGE_RANGE,
 } from "./settings"
+import type { CiCheck } from "./rules"
 
 type Step =
   | { kind: "create-network"; summary: string }
@@ -43,7 +43,7 @@ type Step =
 
 interface CiPlan {
   steps: Step[]
-  checks: Check[]
+  checks: CiCheck[]
   /** Policies that would be created or changed, by name. */
   policyChanges: string[]
   /** Whether anything but an allow would change, which needs the network empty. */
@@ -281,19 +281,22 @@ const buildPlan = (
   versionKnown: boolean,
 ): CiPlan => {
   const steps: Step[] = []
-  const checks: Check[] = []
+  const checks: CiCheck[] = []
 
   checks.push({
+    rule: "network application version",
     name: `the Network application version is one this was written for (${KNOWN_MAJOR_VERSIONS.join(", ")}x)`,
     ok: versionKnown,
   })
   const { missing } = ciShapeEvidence(observed)
   checks.push({
+    rule: "fields the controller shows",
     name: `the controller shows the fields this preflight lists on existing objects${missing.length ? ` (not seen: ${missing.join(", ")})` : ""}`,
     ok: missing.length === 0,
   })
   const clash = vlanClashes(observed)
   checks.push({
+    rule: "VLAN and subnet unused elsewhere",
     name: `VLAN ${CI.vlan} and ${CI.gatewaySubnet} are not used by another network${
       clash.length ? ` (used by ${clash.map((n) => n.name).join(", ")})` : ""
     }`,
@@ -309,6 +312,7 @@ const buildPlan = (
   } else {
     const ours = isOurNetwork(network)
     checks.push({
+      rule: "CI network",
       name: `existing network "${CI.networkName}" is ours: VLAN ${CI.vlan}, ${CI.gatewaySubnet} (found ${network.purpose}, VLAN ${network.vlan}, ${network.ip_subnet ?? "no subnet"})`,
       ok: ours,
     })
@@ -330,6 +334,7 @@ const buildPlan = (
         ? " (it holds no network: if a rollback left it, delete it in the UniFi console and apply again)"
         : ""
     checks.push({
+      rule: "CI zone",
       name: `existing zone "${CI.zoneName}" is ours: it holds the CI network and nothing else${empty}`,
       ok: network !== undefined && holdsOnly(zone, network),
     })
@@ -342,6 +347,7 @@ const buildPlan = (
 
   const wanted = wantedFor(observed.zones, sources)
   checks.push({
+    rule: "CI, Internal, Gateway and External zones",
     name: "the Internal, Gateway and External zones exist",
     ok: wanted !== undefined,
   })
@@ -350,12 +356,14 @@ const buildPlan = (
   if (wanted) {
     const unclear = policyProblem(observed.policies, wanted)
     checks.push({
+      rule: "each policy ours and listed once",
       name: `every policy named "${CI.policyPrefix}..." is one of ours and listed once${unclear ? ` (${unclear})` : ""}`,
       ok: unclear === undefined,
     })
     const ours = prefixed(observed.policies)
     const order = zone ? orderProblem(ours, wanted) : undefined
     checks.push({
+      rule: "policy order",
       name: `our policies keep the planned order${order ? ` (${order}; take it out with UNIFI_CI=remove and apply again)` : ""}`,
       ok: order === undefined,
     })

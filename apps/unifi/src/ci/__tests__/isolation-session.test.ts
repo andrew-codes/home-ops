@@ -8,48 +8,62 @@ import {
   checkSession,
   readRouter,
   refusal,
+  report,
 } from "../../../../../infrastructure/base/arc/isolation-job/router-session"
 import { UnifiSession } from "../../../../../packages/unifi-client/src/session"
-import { NODE, fakeController } from "../test-support/controller"
+import { NODE, fakeController, fakeReach } from "../test-support/controller"
 import { parseCiSources } from "../config"
 import { run } from "../run"
+import ruleNames from "../rules.json"
+
+const config = {
+  host: "router.example",
+  username: "test",
+  password: "test",
+  macbook: "10.9.0.20",
+  k8s: "10.9.0.10",
+  nodeHost: NODE.address,
+  nodeName: NODE.hostname,
+  pin: "00".repeat(32),
+}
+
+const configure = (controller: ReturnType<typeof fakeController>) =>
+  run("apply", {
+    session: controller.session,
+    sources: parseCiSources({
+      macbookIps: config.macbook,
+      k8sIp: config.k8s,
+    }),
+    node: NODE,
+    env: { UNIFI_CI: "apply" },
+    out: () => undefined,
+    reach: fakeReach(),
+  })
+
+// What router-session.ts hands the job when the check refuses.
+const refused = async (
+  session: UnifiSession,
+  reach = fakeReach(),
+): Promise<ReturnType<typeof report>> =>
+  checkSession(session, config, reach).then(() => {
+    throw new Error("the check passed")
+  }, report)
 
 // The owner took the smaller proof: the router's CI block rules are read back.
 // That is the plan having nothing to change and the verification passing, in
 // one read-only session.
 test("reads the CI rules back without changing the controller", async () => {
   const controller = fakeController()
-  const config = {
-    host: "router.example",
-    username: "test",
-    password: "test",
-    macbook: "10.9.0.20",
-    k8s: "10.9.0.10",
-    nodeHost: NODE.address,
-    nodeName: NODE.hostname,
-    pin: "00".repeat(32),
-  }
-  const sources = parseCiSources({
-    macbookIps: config.macbook,
-    k8sIp: config.k8s,
-  })
-
   // A router that lacks the CI setup does not pass.
-  await expect(checkSession(controller.session, config)).rejects.toThrow(
-    "Router plan did not pass",
-  )
+  await expect(
+    checkSession(controller.session, config, fakeReach()),
+  ).rejects.toThrow("Router plan did not pass")
 
-  expect(
-    await run("apply", {
-      session: controller.session,
-      sources,
-      node: NODE,
-      env: { UNIFI_CI: "apply" },
-      out: () => undefined,
-    }),
-  ).toBe(true)
+  expect(await configure(controller)).toBe(true)
   const writes = controller.state.writes.length
-  await expect(checkSession(controller.session, config)).resolves.toEqual({
+  await expect(
+    checkSession(controller.session, config, fakeReach()),
+  ).resolves.toEqual({
     verified: true,
   })
   expect(controller.state.writes).toHaveLength(writes)
@@ -59,9 +73,9 @@ test("reads the CI rules back without changing the controller", async () => {
   // its port cannot be judged.
   const clients = controller.state.clients
   controller.state.clients = []
-  await expect(checkSession(controller.session, config)).rejects.toThrow(
-    "Router verification did not pass",
-  )
+  await expect(
+    checkSession(controller.session, config, fakeReach()),
+  ).rejects.toThrow("Router verification did not pass")
   controller.state.clients = clients
 
   // The log names the step that failed, never the address in the transport's
@@ -70,11 +84,97 @@ test("reads the CI rules back without changing the controller", async () => {
     throw new Error("connect ETIMEDOUT 192.0.2.1:443")
   })
   expect(
-    await checkSession(unanswered, config).then(
+    await checkSession(unanswered, config, fakeReach()).then(
       () => "the check passed",
       refusal,
     ),
   ).toBe("The router plan step did not complete")
+})
+
+// Intent (the captain's ask): the job log names each router rule that failed
+// or was not checked, so that nobody needs a second read.
+describe("the rules a refused check names", () => {
+  test("are those the router lacks, under names that hold nothing of the router's", async () => {
+    const controller = fakeController()
+    // A zone made by hand: its name is the owner's and stays out of the log.
+    controller.state.zones.push({
+      _id: "z-own",
+      name: "Garage lab",
+      network_ids: [],
+    })
+
+    const said = await refused(controller.session)
+
+    expect(said).toMatchObject({
+      unproven: "Router plan did not pass",
+      unchecked: [],
+    })
+    const { failed = [] } = said as { failed?: string[] }
+    expect(failed).toEqual(
+      expect.arrayContaining([
+        "CI network",
+        "CI zone",
+        "plan with nothing to change",
+      ]),
+    )
+    expect(ruleNames).toEqual(expect.arrayContaining(failed))
+    expect(JSON.stringify(said)).not.toContain("Garage")
+  })
+
+  test("name each policy by its zone's kind, and every name is one the job repeats", async () => {
+    const controller = fakeController()
+    controller.state.zones.push({
+      _id: "z-own",
+      name: "Garage lab",
+      network_ids: [],
+    })
+    await configure(controller)
+    for (const policy of controller.state.policies) {
+      policy.enabled = false
+    }
+
+    const { failed = [] } = (await refused(controller.session)) as {
+      failed?: string[]
+    }
+
+    expect(failed).toEqual(
+      expect.arrayContaining([
+        "policy internet",
+        "policy block to the dmz zone",
+        "policy block from the another zone",
+      ]),
+    )
+    expect(ruleNames).toEqual(expect.arrayContaining(failed))
+  })
+
+  test("says an unlisted node's port was not checked, not that it failed", async () => {
+    const controller = fakeController()
+    await configure(controller)
+    controller.state.clients = []
+    const reach = fakeReach()
+
+    expect(await refused(controller.session, reach)).toEqual({
+      unproven: "Router verification did not pass",
+      failed: [],
+      unchecked: ["node switch port"],
+    })
+    expect(reach.connected).toEqual([NODE.address])
+  })
+
+  test("are none for a node that answers the wake", async () => {
+    const controller = fakeController()
+    await configure(controller)
+    const listed = controller.state.clients
+    controller.state.clients = []
+    const reach = fakeReach(() => {
+      controller.state.clients = listed
+    })
+
+    await expect(
+      checkSession(controller.session, config, reach),
+    ).resolves.toEqual({ verified: true })
+    expect(reach.connected).toEqual([NODE.address])
+  })
 })
 
 // HOO-1045 requires a wrong router pin to stop before credentials are sent.

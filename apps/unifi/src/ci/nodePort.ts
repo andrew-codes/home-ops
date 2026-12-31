@@ -1,11 +1,11 @@
 import type { UnifiNetwork, UnifiPortProfile } from "@ha/unifi-client"
 
-import type { Check } from "../ports"
 import { normalizeMac, type NodeRef } from "./config"
 import type { RunnerObserved } from "./firewall"
+import type { CiCheck } from "./rules"
 import { CI, NODE_PORT_ENV } from "./settings"
 
-interface NodePortCheck extends Check {
+interface NodePortCheck extends CiCheck {
   /** The port is known to drop the VLAN, as opposed to not being judged. */
   blocks: boolean
 }
@@ -107,6 +107,8 @@ const checkNodePort = (
         name: `the new node's switch port passes tagged VLAN ${CI.vlan} (not checked: the controller lists no wired client for the node; power it on, or set ${NODE_PORT_ENV}=<switch mac>/<port>)`,
         ok: false,
         blocks: false,
+        rule: "node switch port",
+        unchecked: true,
       },
     ]
   }
@@ -148,9 +150,11 @@ const checkNodePort = (
       name: `the new node's switch port (${at.switchMac} port ${at.port}, profile "${profile?.name ?? "none"}") passes tagged VLAN ${CI.vlan}${problem ? ` (${problem.reason})` : ""}`,
       ok: problem === undefined,
       blocks: problem?.proven === true,
+      rule: "node switch port",
+      unchecked: problem?.proven === false,
     }
   })
 }
 
 export type { NodePortCheck }
-export { checkNodePort, taggedProblem }
+export { checkNodePort, locate, taggedProblem }

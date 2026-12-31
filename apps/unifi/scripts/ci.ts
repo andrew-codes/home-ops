@@ -5,6 +5,7 @@ import { withUnifiSession } from "@ha/unifi-client"
 import { parseCiSources, parseNodePort } from "../src/ci/config"
 import type { Mode } from "../src/ci/run"
 import { run as runCi } from "../src/ci/run"
+import { nodeReach } from "../src/ci/wake"
 import { APPLY_ENV, MACBOOK_ENV, NODE_PORT_ENV } from "../src/ci/settings"
 import { pinnedRouter } from "../src/pinnedRouter"
 
@@ -95,6 +96,7 @@ const run = async (
         sources,
         node,
         env: process.env,
+        reach: nodeReach,
         out: options.out ?? ((line) => console.log(line)),
         fingerprint: router.fingerprint,
       }),

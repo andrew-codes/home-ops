@@ -3,7 +3,12 @@
 // everything back, then enable; use VLAN 50 only if it is free; check that the
 // new node's switch port passes the tagged VLAN.
 import type { Options, Row, State } from "../test-support/controller"
-import { NODE, NODE_PORT, fakeController } from "../test-support/controller"
+import {
+  NODE,
+  NODE_PORT,
+  fakeController,
+  fakeReach,
+} from "../test-support/controller"
 import { SWITCH } from "../../storage/test-support/fixtures"
 import type { NodeRef } from "../config"
 import { parseCiSources, parseNodePort } from "../config"
@@ -37,6 +42,7 @@ const go = async (
   mode: Parameters<typeof run>[0],
   env: NodeJS.ProcessEnv = {},
   node: NodeRef = NODE,
+  reach = fakeReach(),
 ) => {
   const lines: string[] = []
   const ok = await run(mode, {
@@ -45,6 +51,7 @@ const go = async (
     node,
     env,
     out: (line) => lines.push(line),
+    reach,
   })
   return { ok, text: lines.join("\n") }
 }
@@ -1302,5 +1309,74 @@ describe("the addresses", () => {
     expect(() =>
       parseCiSources({ macbookIps: "macbook.lan", k8sIp: "10.9.0.10" }),
     ).toThrow("not an IPv4 address")
+  })
+})
+
+// Intent (the captain's ask): the router check settles a node the controller
+// does not list while it is up: one connection to it, the list read again within
+// a limit, and the same failure when it stays away.
+describe("a node the controller does not list", () => {
+  const quiet = async () => {
+    const controller = fakeController()
+    await apply(controller)
+    const listed = controller.state.clients
+    controller.state.clients = []
+    return { controller, listed }
+  }
+
+  test("is connected to once, found on a later read and passes verify", async () => {
+    const { controller, listed } = await quiet()
+    const writes = controller.state.writes.length
+    const reach = fakeReach((pauses) => {
+      if (pauses === 2) {
+        controller.state.clients = listed
+      }
+    })
+
+    const { ok, text } = await go(controller, "verify", {}, NODE, reach)
+
+    expect(ok).toBe(true)
+    expect(text).toContain("the controller did not list the node")
+    expect(text).toMatch(/PASS - the new node's switch port .*tagged VLAN 50/)
+    expect(reach.connected).toEqual([NODE.address])
+    expect(reach.pauses).toHaveLength(2)
+    expect(controller.state.writes).toHaveLength(writes)
+  })
+
+  test("still fails as not checked when it stays unlisted", async () => {
+    const { controller } = await quiet()
+    const reach = fakeReach()
+
+    const { ok, text } = await go(controller, "verify", {}, NODE, reach)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("not checked: the controller lists no wired client")
+    expect(reach.connected).toEqual([NODE.address])
+    // Six reads, five seconds apart.
+    expect(reach.pauses).toEqual(Array(6).fill(5000))
+  })
+
+  test.each<[string, () => Promise<Controller>, NodeRef]>([
+    [
+      "listed",
+      async () => {
+        const controller = fakeController()
+        await apply(controller)
+        return controller
+      },
+      NODE,
+    ],
+    [
+      "given its port by CI_NODE_PORT",
+      async () => (await quiet()).controller,
+      { ...NODE, port: parseNodePort(`${SWITCH}/${NODE_PORT}`) },
+    ],
+  ])("is not connected to when it is %s", async (_what, setUp, node) => {
+    const reach = fakeReach()
+
+    const { ok } = await go(await setUp(), "verify", {}, node, reach)
+
+    expect(ok).toBe(true)
+    expect(reach.connected).toEqual([])
   })
 })

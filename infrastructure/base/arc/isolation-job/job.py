@@ -88,6 +88,18 @@ def pin(path):
         raise Stop('The router pin is invalid')
     return ':'.join((value[i:i + 2] for i in range(0, 64, 2)))
 
+def router_rules(value):
+    """The rules the reader names, each repeated only when rules.json holds it."""
+    known = set(json.loads((ROOT / 'apps/unifi/src/ci/rules.json').read_text()))
+    said = ''
+    for key, label in (('failed', 'Failed'), ('unchecked', 'Not checked')):
+        names = value.get(key)
+        if isinstance(names, list) and names:
+            said += '. %s: %s' % (label, ', '.join(
+                name if isinstance(name, str) and name in known else 'an unrecognised rule' for name in names))
+    return said
+
+
 def check_router(cfg, sources, router_pin):
     """The router's plan has nothing to change and its CI rules read back as intended."""
     payload = {key: cfg[key] for key in ('host', 'username', 'password', 'k8s', 'nodeHost', 'nodeName')}
@@ -102,7 +114,7 @@ def check_router(cfg, sources, router_pin):
     if 'unproven' in value:
         reason = value['unproven']
         known = isinstance(reason, str) and reason in ROUTER_REASONS
-        raise Stop(reason if known else 'The router gave no recognised reason')
+        raise Stop(reason + router_rules(value) if known else 'The router gave no recognised reason')
     # `== {'verified': True}` would also take 1.
     if not isinstance(value, dict) or list(value) != ['verified'] or value['verified'] is not True:
         raise Stop('Router output is invalid')

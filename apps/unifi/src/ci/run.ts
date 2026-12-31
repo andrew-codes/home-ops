@@ -1,7 +1,6 @@
 import type { SysInfo, UnifiSession } from "@ha/unifi-client"
 import { getSysInfo } from "@ha/unifi-client"
 
-import type { Check } from "../ports"
 import { StopError, observeRunner as observe } from "./observe"
 import { describeFirewall } from "./probe"
 import { describeController } from "../storage/probe"
@@ -10,8 +9,10 @@ import type { CiSources, NodeRef } from "./config"
 import { checkNodePort } from "./nodePort"
 import { isOurNetwork } from "./ownership"
 import { buildPlan, ciShapeEvidence, vlanClashes } from "./plan"
+import type { CiCheck } from "./rules"
 import { APPLY_ENV, CI, KNOWN_MAJOR_VERSIONS } from "./settings"
 import { verifyCi } from "./verify"
+import { wakeNode, type NodeReach } from "./wake"
 
 type Mode = "probe" | "plan" | "apply" | "verify"
 
@@ -22,10 +23,14 @@ interface RunDeps {
   node: NodeRef
   env: NodeJS.ProcessEnv
   out: (line: string) => void
+  /** How verify wakes a node the controller does not list. */
+  reach: NodeReach
+  /** Told the checks that did not pass. */
+  notPassed?: ((checks: CiCheck[]) => void) | undefined
   fingerprint?: (() => string | undefined) | undefined
 }
 
-const printChecks = (checks: Check[], out: (line: string) => void): void =>
+const printChecks = (checks: CiCheck[], out: (line: string) => void): void =>
   checks.forEach((check) =>
     out(`${check.ok ? "PASS" : "FAIL"} - ${check.name}`),
   )
@@ -96,14 +101,22 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   }
 
   if (mode === "verify") {
-    const checks = [
+    const found = await wakeNode(session, observed, node, deps.reach)
+    if (found.woke) {
+      out(
+        "INFO - the controller did not list the node, so one connection to its port 22 was tried and the client list read again",
+      )
+    }
+    const checks: CiCheck[] = [
       {
+        rule: "network application version",
         name: `the Network application version is one this was written for (${KNOWN_MAJOR_VERSIONS.join(", ")}x; saw ${info.version})`,
         ok: knownVersion(info),
       },
-      ...verifyCi(observed, sources, node),
+      ...verifyCi(found.observed, sources, node),
     ]
     printChecks(checks, out)
+    deps.notPassed?.(checks.filter((check) => !check.ok))
     out(
       "INFO - this reads what the controller stores. That the router refuses CI is shown by a probe from a runner pod.",
     )
@@ -132,6 +145,7 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   plan.policyChanges.forEach((change) => out(`  would: ${change}`))
   const port = checkNodePort(observed, node)
   printChecks(port, out)
+  deps.notPassed?.([...plan.checks, ...port].filter((check) => !check.ok))
 
   // A port that cannot be judged does not hold the run: the node may not be
   // listed yet. One known to drop the VLAN does.
