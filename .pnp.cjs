@@ -3923,7 +3923,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@types/jest", "npm:30.0.0"],\
-          ["@types/lodash", "npm:4.17.15"],\
+          ["@types/lodash", "npm:4.17.28"],\
           ["@types/node", "npm:18.19.76"],\
           ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
@@ -3957,7 +3957,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/logger", "workspace:packages/logger"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@types/jest", "npm:30.0.0"],\
-          ["@types/lodash", "npm:4.17.15"],\
+          ["@types/lodash", "npm:4.17.28"],\
           ["@types/node", "npm:18.19.76"],\
           ["jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:30.5.2"],\
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
@@ -8420,10 +8420,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@types/lodash", [\
-      ["npm:4.17.15", {\
-        "packageLocation": "./.yarn/cache/@types-lodash-npm-4.17.15-0a7d38c4ec-27b348b597.zip/node_modules/@types/lodash/",\
+      ["npm:4.17.28", {\
+        "packageLocation": "./.yarn/cache/@types-lodash-npm-4.17.28-25901ad59a-8164e097e5.zip/node_modules/@types/lodash/",\
         "packageDependencies": [\
-          ["@types/lodash", "npm:4.17.15"]\
+          ["@types/lodash", "npm:4.17.28"]\
         ],\
         "linkType": "HARD"\
       }]\
