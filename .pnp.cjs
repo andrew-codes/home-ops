@@ -409,20 +409,21 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@anthropic-ai/sdk", [\
-      ["npm:0.103.0", {\
-        "packageLocation": "./.yarn/cache/@anthropic-ai-sdk-npm-0.103.0-1630c52fe9-b4bfb7b6c7.zip/node_modules/@anthropic-ai/sdk/",\
+      ["npm:1.25.0", {\
+        "packageLocation": "./.yarn/cache/@anthropic-ai-sdk-npm-1.25.0-23c87c7cc1-56bde3f2eb.zip/node_modules/@anthropic-ai/sdk/",\
         "packageDependencies": [\
-          ["@anthropic-ai/sdk", "npm:0.103.0"]\
+          ["@anthropic-ai/sdk", "npm:1.25.0"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:765c926d3b3a877dddab02ce0a12aa2758671bd1bec0c6714d856ef1657e489e9c67a2477f55df69107200a7a7f54d1a007efa6b5e020b6865e99517c769ad16#npm:0.103.0", {\
-        "packageLocation": "./.yarn/__virtual__/@anthropic-ai-sdk-virtual-6406419f30/0/cache/@anthropic-ai-sdk-npm-0.103.0-1630c52fe9-b4bfb7b6c7.zip/node_modules/@anthropic-ai/sdk/",\
+      ["virtual:d9c667afb5c0f3715c8c9d4809498606588bf367ca5869ea3f38458ea3ade385ffabddfb5c2942f3baa0c13eadf0a2f63411a16be259a71e0480e8772073b485#npm:1.25.0", {\
+        "packageLocation": "./.yarn/__virtual__/@anthropic-ai-sdk-virtual-316c41bba3/0/cache/@anthropic-ai-sdk-npm-1.25.0-23c87c7cc1-56bde3f2eb.zip/node_modules/@anthropic-ai/sdk/",\
         "packageDependencies": [\
-          ["@anthropic-ai/sdk", "virtual:765c926d3b3a877dddab02ce0a12aa2758671bd1bec0c6714d856ef1657e489e9c67a2477f55df69107200a7a7f54d1a007efa6b5e020b6865e99517c769ad16#npm:0.103.0"],\
+          ["@anthropic-ai/sdk", "virtual:d9c667afb5c0f3715c8c9d4809498606588bf367ca5869ea3f38458ea3ade385ffabddfb5c2942f3baa0c13eadf0a2f63411a16be259a71e0480e8772073b485#npm:1.25.0"],\
+          ["@opentelemetry/api", "npm:1.10.0"],\
           ["@types/zod", null],\
           ["json-schema-to-ts", "npm:3.1.1"],\
-          ["standardwebhooks", "npm:1.0.0"],\
+          ["standardwebhooks", "npm:1.3.0"],\
           ["zod", "npm:4.6.7"]\
         ],\
         "packagePeers": [\
@@ -5032,7 +5033,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/docker", "workspace:packages/docker"],\
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/voice-agent", "workspace:apps/voice-agent"],\
-          ["@langchain/anthropic", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.5.0"],\
+          ["@langchain/anthropic", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.6.12"],\
           ["@langchain/core", "npm:1.5.7"],\
           ["@langchain/langgraph", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.7.9"],\
           ["@langchain/langgraph-checkpoint", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.2.3"],\
@@ -5734,18 +5735,18 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["@langchain/anthropic", [\
-      ["npm:1.5.0", {\
-        "packageLocation": "./.yarn/cache/@langchain-anthropic-npm-1.5.0-c4d22489e7-ae436d864e.zip/node_modules/@langchain/anthropic/",\
+      ["npm:1.6.12", {\
+        "packageLocation": "./.yarn/cache/@langchain-anthropic-npm-1.6.12-05b3ea175e-e71434469f.zip/node_modules/@langchain/anthropic/",\
         "packageDependencies": [\
-          ["@langchain/anthropic", "npm:1.5.0"]\
+          ["@langchain/anthropic", "npm:1.6.12"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.5.0", {\
-        "packageLocation": "./.yarn/__virtual__/@langchain-anthropic-virtual-765c926d3b/0/cache/@langchain-anthropic-npm-1.5.0-c4d22489e7-ae436d864e.zip/node_modules/@langchain/anthropic/",\
+      ["virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.6.12", {\
+        "packageLocation": "./.yarn/__virtual__/@langchain-anthropic-virtual-d9c667afb5/0/cache/@langchain-anthropic-npm-1.6.12-05b3ea175e-e71434469f.zip/node_modules/@langchain/anthropic/",\
         "packageDependencies": [\
-          ["@anthropic-ai/sdk", "virtual:765c926d3b3a877dddab02ce0a12aa2758671bd1bec0c6714d856ef1657e489e9c67a2477f55df69107200a7a7f54d1a007efa6b5e020b6865e99517c769ad16#npm:0.103.0"],\
-          ["@langchain/anthropic", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.5.0"],\
+          ["@anthropic-ai/sdk", "virtual:d9c667afb5c0f3715c8c9d4809498606588bf367ca5869ea3f38458ea3ade385ffabddfb5c2942f3baa0c13eadf0a2f63411a16be259a71e0480e8772073b485#npm:1.25.0"],\
+          ["@langchain/anthropic", "virtual:2734f6a938b3eb72cf3a75b277829ed1258b5fe04dcb02bfa41fe2cc2fe91bf19cffa63190c36ed175a6eef69488e6801fbb6b8e73d71c200be05e263921b987#npm:1.6.12"],\
           ["@langchain/core", "npm:1.5.7"],\
           ["@types/langchain__core", null],\
           ["zod", "npm:4.6.7"]\
@@ -7216,6 +7217,15 @@ const RAW_RUNTIME_STATE =
         "packageDependencies": [\
           ["@octokit/openapi-types", "npm:18.1.1"],\
           ["@octokit/types", "npm:9.3.2"]\
+        ],\
+        "linkType": "HARD"\
+      }]\
+    ]],\
+    ["@opentelemetry/api", [\
+      ["npm:1.10.0", {\
+        "packageLocation": "./.yarn/cache/@opentelemetry-api-npm-1.10.0-7fbec5d3dd-630356af2c.zip/node_modules/@opentelemetry/api/",\
+        "packageDependencies": [\
+          ["@opentelemetry/api", "npm:1.10.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -16521,12 +16531,12 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["standardwebhooks", [\
-      ["npm:1.0.0", {\
-        "packageLocation": "./.yarn/cache/standardwebhooks-npm-1.0.0-841d0cb294-02b74a3e4c.zip/node_modules/standardwebhooks/",\
+      ["npm:1.3.0", {\
+        "packageLocation": "./.yarn/cache/standardwebhooks-npm-1.3.0-f45fae52c9-9b603521b6.zip/node_modules/standardwebhooks/",\
         "packageDependencies": [\
           ["@stablelib/base64", "npm:1.0.1"],\
           ["fast-sha256", "npm:1.3.0"],\
-          ["standardwebhooks", "npm:1.0.0"]\
+          ["standardwebhooks", "npm:1.3.0"]\
         ],\
         "linkType": "HARD"\
       }]\
