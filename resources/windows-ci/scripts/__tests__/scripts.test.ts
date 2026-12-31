@@ -998,7 +998,11 @@ describe("probe", () => {
       .mockRejectedValue(new Error("getaddrinfo ENOTFOUND node-b.invalid"))
 
     const failure = await probe(
-      configurationApi({ ...home, "pve-node-2/host": "node-b.invalid" }),
+      configurationApi({
+        ...home,
+        ...login,
+        "pve-node-2/host": "node-b.invalid",
+      }),
     ).catch((error: Error) => error)
     lookup.mockRestore()
 
