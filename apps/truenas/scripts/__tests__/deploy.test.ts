@@ -230,4 +230,20 @@ esac
       fs.readFileSync(path.join(dir, "calls.log"), "utf8").trim().split("\n"),
     ).toEqual(["system.version", "interface.query"])
   }, 60_000)
+
+  // The guard's play checks health_dir before its first read, so a run that
+  // stops before that read was given the value in 1Password.
+  it("passes truenas/health-dir on to the storage guard's play", async () => {
+    await expect(
+      deploy(
+        backblaze(stored["truenas/b2-key"], syncBucket),
+        { "truenas/health-dir": "not/a/pool/path" },
+        "storage-guard",
+      ),
+    ).rejects.toThrow()
+
+    expect(
+      fs.readFileSync(path.join(dir, "calls.log"), "utf8").trim().split("\n"),
+    ).toEqual(["system.version"])
+  }, 60_000)
 })

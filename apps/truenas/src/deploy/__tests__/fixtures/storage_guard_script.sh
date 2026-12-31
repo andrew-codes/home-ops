@@ -1,7 +1,7 @@
 # home-ops storage-guard start-up script (apps/truenas)
 # Written by the storage-guard deploy. The start-up command runs it only as written.
 entries=$(midclt call initshutdownscript.query) || exit 1
-printf '%s\n' "$entries" | python3 -c 'import json, sys; a = json.load(sys.stdin); assert isinstance(a, list); assert all(type(e["id"]) is int and isinstance(e["comment"], str) and isinstance(e["command"], (str, type(None))) for e in a); f = [e for e in a if e["comment"].startswith("storage-guard") or any(w in (e["command"] or "") for w in ("inet storage_guard", "storage-guard.sh"))]; print(json.dumps(f)); sys.exit(3 if [e["comment"] for e in f] not in ([], [sys.argv[1]]) else 0)' 'storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)' >/dev/null || exit 1
+printf '%s\n' "$entries" | python3 -c 'import json, sys; a = json.load(sys.stdin); assert isinstance(a, list); assert all(type(e["id"]) is int and isinstance(e["comment"], str) and all(isinstance(e[k], (str, type(None))) for k in ("command", "script")) for e in a); f = [e for e in a if e["comment"].startswith("storage-guard") or any(w in (e[k] or "") for k in ("command", "script") for w in ("inet storage_guard", "storage-guard-"))]; print(json.dumps(f)); sys.exit(3 if [e["comment"] for e in f] not in ([], [sys.argv[1]]) else 0)' 'storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)' >/dev/null || exit 1
 tables=$(/usr/sbin/nft list tables) || exit 1
 old=
 if echo "$tables" | grep -qx 'table inet storage_guard'; then

@@ -19,8 +19,11 @@ const run = async (
   const truenasIp = await configurationApi.get("truenas/ip")
   const truenasUsername = await configurationApi.get("truenas/username")
   const observabilityHost = await configurationApi.get("k8s/ip")
-  // Holds the storage guard's start-up script.
-  const healthDir = await configurationApi.get("truenas/health-dir")
+  // Holds the storage guard's start-up script. Without it only the guard's check
+  // fails, so the other checks still run.
+  const healthDir = await configurationApi
+    .get("truenas/health-dir")
+    .catch(() => "")
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "deploy", "storage-verify.yml"),

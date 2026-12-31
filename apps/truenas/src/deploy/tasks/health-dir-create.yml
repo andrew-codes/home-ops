@@ -1,0 +1,25 @@
+---
+# Root runs the scripts in health_dir, so only root may write there. Each caller
+# reads what it needs before it imports this.
+- name: Check that the install directory's parent exists
+  ansible.builtin.stat:
+    path: "{{ health_dir | dirname }}"
+  register: truenas_health_parent_stat
+  become: true
+
+- name: Fail when the install directory's parent is missing
+  ansible.builtin.assert:
+    that: truenas_health_parent_stat.stat.isdir | default(false)
+    fail_msg: >-
+      {{ health_dir | dirname }} is not a directory. Its pool dataset must
+      exist; the play creates only the last path component.
+    quiet: true
+
+- name: Create the install directory
+  ansible.builtin.file:
+    path: "{{ health_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  become: true

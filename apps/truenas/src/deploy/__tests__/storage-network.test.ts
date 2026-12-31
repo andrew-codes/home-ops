@@ -11,7 +11,7 @@ const guardTable = path.join(__dirname, "fixtures", "storage_guard_table.txt")
 const guardRecord = path.join(__dirname, "fixtures", "storage_guard_table.json")
 const guardScript = path.join(__dirname, "fixtures", "storage_guard_script.sh")
 // Where the recorded start-up command reads the script.
-const recordedScript = "/mnt/tank/health/storage-guard.sh"
+const recordedScript = "/mnt/tank/health/storage-guard-3d6013b9d673.sh"
 const guardStartup = path.join(
   __dirname,
   "fixtures",

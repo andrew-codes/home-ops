@@ -43,4 +43,22 @@ describe("storage-verify", () => {
       health_dir: "/mnt/tank/health",
     })
   })
+
+  test("still verifies the NAS when truenas/health-dir cannot be read", async () => {
+    const values: Record<string, string> = {
+      "truenas/ip": "10.0.0.5",
+      "truenas/username": "admin",
+      "k8s/ip": "10.0.0.9",
+    }
+
+    await run({
+      get: async (name: string) => {
+        if (!(name in values)) throw new Error(`no ${name}`)
+        return values[name]
+      },
+    } as never)
+
+    expect(runPlaybook).toHaveBeenCalledTimes(1)
+    expect(runPlaybook.mock.calls[0][2]).toMatchObject({ health_dir: "" })
+  })
 })

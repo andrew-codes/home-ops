@@ -1,21 +1,11 @@
 ---
 # What the storage guard should be, shared by the task that sets it and by
 # storage-verify. Needs truenas_storage_guard_interfaces, the output of
-# interface.query as a list, and health_dir.
+# interface.query as a list, and health_dir, the script's directory.
 #
 # TrueNAS rejects a start-up command over 1024 characters, so the guard's checks
 # are in a script on a pool dataset, beside the health collector. An upgrade
 # keeps a pool dataset and resets the boot pool.
-- name: Check that the directory of the start-up script is set
-  ansible.builtin.assert:
-    that:
-      - health_dir is defined
-      - health_dir | string is match('^/mnt/[^/]+/.+')
-    fail_msg: >-
-      health_dir (1Password field truenas/health-dir) must be an absolute
-      path to a directory on a pool dataset, under /mnt/<pool>/.
-    quiet: true
-
 - name: Name what marks the storage guard as ours
   ansible.builtin.set_fact:
     # The table comment tells the guard's table from another table of the same
@@ -25,21 +15,21 @@
     truenas_storage_guard_entry_comment: "storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)"
     # The first line tells the guard's script from another file at its path.
     truenas_storage_guard_script_marker: "# home-ops storage-guard start-up script (apps/truenas)"
-    truenas_storage_guard_script_path: "{{ health_dir }}/storage-guard.sh"
     # What TrueNAS 27.0.1 accepts, in characters: BaseModel's str_max_length for
     # `command`, and the Field of `comment` (api/v27_0_0/initshutdownscript.py).
     truenas_storage_guard_command_limit: 1024
     truenas_storage_guard_comment_limit: 255
     # Reads initshutdownscript.query and prints the commands that concern the
-    # guard: the ones with its name, or that act on its table or run its script.
+    # guard: the ones with its name, or whose command or script file acts on its
+    # table or is a script of its.
     # Exits 0 when there is none or only ours, 3 when another one is among them,
     # and 1 when the reply cannot be read, which includes a command without the
     # id, comment and command it is judged and changed by. The play and the
     # start-up script both judge by it.
     truenas_storage_guard_filter: >-
       import json, sys; a = json.load(sys.stdin); assert isinstance(a, list);
-      assert all(type(e["id"]) is int and isinstance(e["comment"], str) and isinstance(e["command"], (str, type(None))) for e in a);
-      f = [e for e in a if e["comment"].startswith("storage-guard") or any(w in (e["command"] or "") for w in ("inet storage_guard", "storage-guard.sh"))];
+      assert all(type(e["id"]) is int and isinstance(e["comment"], str) and all(isinstance(e[k], (str, type(None))) for k in ("command", "script")) for e in a);
+      f = [e for e in a if e["comment"].startswith("storage-guard") or any(w in (e[k] or "") for k in ("command", "script") for w in ("inet storage_guard", "storage-guard-"))];
       print(json.dumps(f)); sys.exit(3 if [e["comment"] for e in f] not in ([], [sys.argv[1]]) else 0)
 
 - name: Name how the start-up command reads the table
@@ -116,6 +106,15 @@
 - name: Write the script file
   ansible.builtin.set_fact:
     truenas_storage_guard_script_file: "{{ truenas_storage_guard_script }}\n"
+
+# The script's name carries its hash, so a changed guard is a new file, and the
+# start-up command that is registered keeps its own until TrueNAS has accepted
+# the next one. An invalid health_dir names a path that holds nothing, which
+# storage-verify reports without stopping.
+- name: Name the start-up script after what it holds
+  ansible.builtin.set_fact:
+    truenas_storage_guard_script_path: >-
+      {{ health_dir | default('') }}/storage-guard-{{ (truenas_storage_guard_script | hash('sha256'))[:12] }}.sh
 
 # The start-up command reads the script once and runs that text only when it
 # hashes to what the deploy wrote. A script that is missing, changed or on a pool

@@ -78,7 +78,8 @@
                         | selectattr('comment', 'equalto', truenas_storage_guard_table_marker) | list | length == 1
          else 'not ours' }}
     truenas_storage_guard_script_state: >-
-      {{ 'unreadable' if truenas_storage_guard_script_stat.stat is not defined
+      {{ 'unreadable' if health_dir | default('') is not match('^/mnt/[^/]+/.+')
+         or truenas_storage_guard_script_stat.stat is not defined
          else 'absent' if not truenas_storage_guard_script_stat.stat.exists
          else 'not ours' if not truenas_storage_guard_script_stat.stat.isreg
          else 'unreadable' if truenas_storage_guard_script_read.content is not defined

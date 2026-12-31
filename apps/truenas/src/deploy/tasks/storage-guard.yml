@@ -12,6 +12,9 @@
 # rules it loads and the command accepts the installed script.
 #
 # To undo it: see "Storage guard" in the README.
+- name: Check the script's directory setting
+  ansible.builtin.import_tasks: health-dir-check.yml
+
 - name: Read the interfaces
   ansible.builtin.command: midclt call interface.query
   register: truenas_storage_guard_interface_query
@@ -81,28 +84,8 @@
     quiet: true
 
 # Root runs the script, so only root may write it or its directory.
-- name: Check that the script directory's parent exists
-  ansible.builtin.stat:
-    path: "{{ health_dir | dirname }}"
-  register: truenas_storage_guard_parent
-  become: true
-
-- name: Refuse when the script directory's parent is missing
-  ansible.builtin.assert:
-    that: truenas_storage_guard_parent.stat.isdir | default(false)
-    fail_msg: >-
-      The storage guard was not set, and nothing changed: {{ health_dir | dirname }}
-      is not a directory. Its pool dataset must exist.
-    quiet: true
-
-- name: Create the script directory
-  ansible.builtin.file:
-    path: "{{ health_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0700"
-  become: true
+- name: Prepare the script's directory
+  ansible.builtin.import_tasks: health-dir-create.yml
 
 - name: Install the start-up script
   ansible.builtin.copy:
@@ -167,6 +150,25 @@
         msg: >-
           The storage guard's rules are loaded, but its start-up command could not be set, so a reboot can
           drop the guard. Run the deploy again. {{ ansible_failed_result.stderr | default('') }}
+
+# Only once the start-up command names the installed script: until then the
+# registered command may still run an earlier one.
+- name: Find the guard's scripts
+  ansible.builtin.find:
+    paths: "{{ health_dir }}"
+    patterns: storage-guard-*.sh
+    contains: "{{ truenas_storage_guard_script_marker | regex_escape }}$"
+  register: truenas_storage_guard_scripts_on_disk
+  become: true
+
+- name: Remove the scripts of earlier start-up commands
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  become: true
+  loop: >-
+    {{ truenas_storage_guard_scripts_on_disk.files | map(attribute='path')
+       | reject('equalto', truenas_storage_guard_script_path) | list }}
 
 - name: Report the storage guard
   ansible.builtin.debug:
