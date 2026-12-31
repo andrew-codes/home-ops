@@ -884,11 +884,13 @@ class Jobs(WindowsCiJobs, Harness):
                  "mac-mini:deploy-crew-signing": "--part=crew-signing", "mac-mini:deploy-repository": "--part=repository",
                  "mac-mini:verify-repository": "--part=verify-repository", "mac-mini:verify": None}
         crew = "op://home-ops/mac-mini-crew-signing/"
+        windows = ["op://home-ops/windows-dev/ip", "op://home-ops/windows-dev/repository-path"]
         unlisted = "op://home-ops/unifi/password"
         for job, part in parts.items():
             with self.subTest(job=job):
-                # Each job asks for both halves of the signer and a field of another system, whatever it lists.
-                data = self.reset(also_read=[crew + "private-key", crew + "public-key", unlisted])
+                # Each job asks for both halves of the signer, the repository's Windows fields and a field of another
+                # system, whatever it lists.
+                data = self.reset(also_read=[crew + "private-key", crew + "public-key", *windows, unlisted])
                 code, receipt = self.run_job(job, *self.inputs(job))
                 self.assertEqual(code, 0, receipt)
                 [child] = self.seen()
@@ -902,6 +904,11 @@ class Jobs(WindowsCiJobs, Harness):
                     held = data["vaults"]["home-ops"]["mac-mini-crew-signing"][field]
                     self.assertTrue(child["reads"][crew + field] ==
                                     (held if job == "mac-mini:deploy-crew-signing" else None), field)
+                # The private repository's address and path go to the two repository jobs alone.
+                for reference in windows:
+                    held = data["vaults"]["home-ops"]["windows-dev"][reference.rsplit("/", 1)[1]]
+                    self.assertEqual(child["reads"][reference], held if part and part.endswith("repository") else None,
+                                     reference)
                 self.assertIsNone(child["reads"][unlisted])
 
     # HOO-1197: "A job cannot use files another crew task handed over ... Pin each to a reviewed checksum and refuse

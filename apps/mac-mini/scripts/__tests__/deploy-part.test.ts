@@ -85,14 +85,16 @@ suite("the Mac mini deploy-part target", () => {
     const machineTasks = readdirSync(path.join(deployment, "tasks"))
       .filter((file) => file.endsWith(".yml"))
       .map((file) => path.basename(file, ".yml"))
-    const registered = new Set(
-      readdirSync(path.join(deployment, "tasks", "parts"))
-        .filter((file) => file.endsWith(".yml"))
-        .map((file) => path.basename(file, ".yml")),
-    )
+    // Written out, so that a new wrapper in tasks/parts cannot excuse itself.
+    const exposed = [
+      "crew-signing",
+      "crew-tools",
+      "repository",
+      "verify-repository",
+    ]
     expect(machineTasks).toContain("macos-update")
     for (const name of machineTasks) {
-      for (const part of registered.has(name)
+      for (const part of exposed.includes(name)
         ? [`../${name}`]
         : [name, `../${name}`]) {
         const result = ansible("part.yml", ["--list-tasks"], {
