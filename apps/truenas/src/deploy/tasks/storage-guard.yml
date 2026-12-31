@@ -86,6 +86,8 @@
 # Root runs the script, so only root may write it or its directory.
 - name: Prepare the script's directory
   ansible.builtin.import_tasks: health-dir-create.yml
+  vars:
+    truenas_health_directory: "{{ truenas_storage_guard_directory }}"
 
 - name: Install the start-up script
   ansible.builtin.copy:

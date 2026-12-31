@@ -88,7 +88,9 @@ const runPlay = (
   fs.copyFileSync(guardScript, scriptPath)
   fs.writeFileSync(
     path.join(dir, "startup.json"),
-    fs.readFileSync(guardStartup, "utf8").replace(recordedScript, scriptPath),
+    fs
+      .readFileSync(guardStartup, "utf8")
+      .replaceAll(recordedScript, scriptPath),
   )
   // The real midclt prints a boolean Python-style, not as JSON.
   fs.writeFileSync(
@@ -151,6 +153,8 @@ esac
         truenas_iscsi_portal_ip: NAS,
         health_dir: path.dirname(recordedScript),
         truenas_storage_guard_script_path: scriptPath,
+        // Resolved on the NAS; this machine's own /mnt plays no part.
+        truenas_storage_guard_directory: "/mnt/tank/health",
         // The stand-ins need no root, and sudo would leave them off the PATH.
         ansible_become: false,
         ...vars,

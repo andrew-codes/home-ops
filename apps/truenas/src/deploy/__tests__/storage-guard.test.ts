@@ -173,6 +173,7 @@ const pathOf = (text: string) =>
 const entryFor = (text: string) => ({
   type: "COMMAND",
   command:
+    `[ "$(realpath -- ${pathOf(text)})" = ${pathOf(text)} ] && ` +
     `script=$(cat ${pathOf(text)}) && ` +
     `[ "$(printf '%s' "$script" | sha256sum)" = '${sha(text)}  -' ] || exit 1; sh -c "$script"`,
   when: "POSTINIT",
@@ -803,6 +804,30 @@ needsAnsible(describe, "docker")("storage guard", () => {
     expect(writes()).toEqual([])
     expect(run("test -e /etc/guard").status).not.toBe(0)
     must("rm /mnt/tank/out")
+  }, 120_000)
+
+  it("names the resolved directory in its start-up command", () => {
+    must("ln -sfn /mnt/tank/health /mnt/tank/via")
+
+    const result = deploy("/mnt/tank/via")
+
+    expect(result.status).toBe(0)
+    expect(entries().map((e) => e.command)).toContain(entry.command)
+    must("rm /mnt/tank/via")
+    writes()
+  }, 120_000)
+
+  it("loads nothing at start-up when a link now takes the script off the pools", () => {
+    dropTable()
+    must(`mv ${healthDir} /tmp/moved && ln -s /tmp/moved ${healthDir}`)
+
+    const booted = boot()
+    const loaded = guardTable().status === 0
+    must(`rm ${healthDir} && mv /tmp/moved ${healthDir}`)
+
+    expect(booted.status).not.toBe(0)
+    expect(loaded).toBe(false)
+    expect(boot().status).toBe(0)
   }, 120_000)
 
   it("fails storage-verify when only the table is gone", () => {

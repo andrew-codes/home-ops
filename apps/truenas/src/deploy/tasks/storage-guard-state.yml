@@ -39,18 +39,6 @@
   failed_when: false
   check_mode: false
 
-# A link on the way can lead a path under /mnt/<pool>/ off the pools, where root
-# reads and writes nothing for the guard. -m: the directory need not exist yet.
-- name: Resolve the script's directory
-  ansible.builtin.command:
-    argv: [realpath, -m, --, "{{ health_dir }}"]
-  register: truenas_storage_guard_script_directory
-  become: true
-  changed_when: false
-  failed_when: false
-  check_mode: false
-  when: health_dir | default('') is match('^/mnt/[^/]+/.+')
-
 - name: Look at the start-up script
   ansible.builtin.stat:
     path: "{{ truenas_storage_guard_script_path }}"
@@ -60,7 +48,7 @@
   become: true
   failed_when: false
   check_mode: false
-  when: truenas_storage_guard_script_directory.stdout | default('') is match('^/mnt/[^/]+/.+')
+  when: truenas_storage_guard_directory | length > 0
 
 - name: Read the start-up script
   ansible.builtin.slurp:

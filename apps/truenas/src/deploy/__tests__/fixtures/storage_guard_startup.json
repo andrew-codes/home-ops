@@ -3,7 +3,7 @@
     "script": "",
     "id": 1,
     "type": "COMMAND",
-    "command": "script=$(cat /mnt/tank/health/storage-guard-3d6013b9d673.sh) && [ \"$(printf '%s' \"$script\" | sha256sum)\" = '3d6013b9d6732103728136ca6e5df4db233b7aa4abfb2908a2997b78d24ab66e  -' ] || exit 1; sh -c \"$script\"",
+    "command": "[ \"$(realpath -- /mnt/tank/health/storage-guard-3d6013b9d673.sh)\" = /mnt/tank/health/storage-guard-3d6013b9d673.sh ] && script=$(cat /mnt/tank/health/storage-guard-3d6013b9d673.sh) && [ \"$(printf '%s' \"$script\" | sha256sum)\" = '3d6013b9d6732103728136ca6e5df4db233b7aa4abfb2908a2997b78d24ab66e  -' ] || exit 1; sh -c \"$script\"",
     "when": "POSTINIT",
     "enabled": true,
     "timeout": 10,

@@ -107,23 +107,46 @@
   ansible.builtin.set_fact:
     truenas_storage_guard_script_file: "{{ truenas_storage_guard_script }}\n"
 
+# A link on the way can lead a path under /mnt/<pool>/ off the pools, where root
+# reads and writes nothing for the guard. So the path is resolved once, and only
+# the result is used. -m: the directory need not exist yet.
+- name: Resolve the script's directory
+  ansible.builtin.command:
+    argv: [realpath, -m, --, "{{ health_dir }}"]
+  register: truenas_storage_guard_script_directory
+  become: true
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: health_dir | default('') is match('^/mnt/[^/]+/.+')
+
+# Empty when the setting cannot be used, which reads as unreadable.
+- name: Name the directory of the script
+  ansible.builtin.set_fact:
+    truenas_storage_guard_directory: >-
+      {{ truenas_storage_guard_script_directory.stdout | default('')
+         if truenas_storage_guard_script_directory.stdout | default('') is match('^/mnt/[^/]+/.+')
+         else '' }}
+
 # The script's name carries its hash, so a changed guard is a new file, and the
 # start-up command that is registered keeps its own. No deploy removes a script:
 # one that overlaps another could remove the file the registered command runs.
-# Only the undo in the README removes them. An invalid health_dir is never read,
-# and storage-verify reports it without stopping.
+# Only the undo in the README removes them.
 - name: Name the start-up script after what it holds
   ansible.builtin.set_fact:
     truenas_storage_guard_script_path: >-
-      {{ health_dir | default('') }}/storage-guard-{{ (truenas_storage_guard_script | hash('sha256'))[:12] }}.sh
+      {{ truenas_storage_guard_directory }}/storage-guard-{{ (truenas_storage_guard_script | hash('sha256'))[:12] }}.sh
 
 # The start-up command reads the script once and runs that text only when it
 # hashes to what the deploy wrote. A script that is missing, changed or on a pool
-# that is not mounted loads nothing. $(cat) drops the file's final newline, so
+# that is not mounted loads nothing. The path in it is resolved, so it reads
+# nothing when a link was put on the way since. $(cat) drops the file's final newline, so
 # the hash is of the script without it.
 - name: Write the start-up command
   ansible.builtin.set_fact:
     truenas_storage_guard_check: >-
+      [ "$(realpath -- {{ truenas_storage_guard_script_path | quote }})" =
+      {{ truenas_storage_guard_script_path | quote }} ] &&
       script=$(cat {{ truenas_storage_guard_script_path | quote }}) &&
       [ "$(printf '%s' "$script" | sha256sum)" = '{{ truenas_storage_guard_script | hash('sha256') }}  -' ] || exit 1;
 
