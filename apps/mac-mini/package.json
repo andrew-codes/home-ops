@@ -12,7 +12,7 @@
     "@ha/ssh-public-keys": "workspace:^0.0.1",
     "@types/jest": "^30.0.0",
     "@types/node": "^18.19.76",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.2",
     "esbuild-register": "^3.6.0",
     "jest": "^30.5.2",
     "nx": "^24.1.1",
