@@ -7,6 +7,7 @@ fails". The node's sshd is the stand-in of home-ops-pve-read-container.py. The p
 device of the kernel's, whose identity a stand-in sysfs tells; a preloaded library stands for a slow or failing drive, and
 kills the program or puts another drive in its place at a chosen step."""
 from contextlib import contextmanager, suppress
+import ctypes
 import errno
 import fcntl
 from importlib.machinery import SourceFileLoader
@@ -345,11 +346,12 @@ def enter(group):
     (group / "cgroup.procs").write_text("0")
 
 
-def program(what, *more, group=None, **drive):
-    """The program, as the play that gives the drive its storage runs it. `drive` is as in DiskSync.start."""
+def program(what, *more, first=None, **drive):
+    """The program, as the play that gives the drive its storage runs it. `drive` is as in DiskSync.start, and `first` is what
+    its process does before."""
     return subprocess.Popen(["/usr/bin/python3", "-I", str(JOB.PROGRAM), what, *more], stdout=subprocess.PIPE, text=True,
                             env={**os.environ, **({"LD_PRELOAD": str(SLOW_DRIVE), **drive} if drive else {})},
-                            preexec_fn=group and (lambda: enter(group)))
+                            preexec_fn=first)
 
 
 def ask(what, *more, **how):
@@ -748,8 +750,22 @@ class DiskSync(SentToTheNode):
                 self.assertEqual(said, "" if killed else '{"status": 0, "said": ""}\n')
                 self.assertTrue(wait_for(lambda: tries() == "written"))
         # Whatever else runs in a group that is not this connection's alone could write too.
-        self.assertEqual(ask("give", "any", *command, group=SESSION.parent),
+        self.assertEqual(ask("give", "any", *command, first=lambda: enter(SESSION.parent)),
                          (1, {"stopped": "this connection has no group of its own"}))
+
+    # "keep both writes off if it cannot be established"
+    def test_nothing_is_written_when_the_kernel_does_not_keep_others_out(self):
+        def without_the_right_to_ask():
+            ctypes.CDLL(None).prctl(24, 21)  # PR_CAPBSET_DROP of CAP_SYS_ADMIN, from the next program on.
+        said = 1, {"stopped": "the kernel did not keep others out"}
+        self.assertEqual(ask("measure", "1", "64", "60", "30", "15", first=without_the_right_to_ask), said)
+        self.assertEqual(self.drive.written(), {})
+        self.assertEqual(self.run_job()[0], 0)
+        ran = nodes.FIXTURE / "ran"
+        ran.unlink(missing_ok=True)
+        state = ask("measured")[1]["state"]
+        self.assertEqual(ask("give", state, "touch", str(ran), first=without_the_right_to_ask), said)
+        self.assertFalse(ran.exists())
 
     # The kernel asks when a file is opened, and not at each write.
     def test_a_program_that_can_write_already_stops_the_test_and_the_command(self):
