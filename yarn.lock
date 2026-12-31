@@ -46,7 +46,7 @@ __metadata:
     nx: "npm:24.1.1"
     prettier: "npm:^3.10.3"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:29.4.15"
+    ts-jest: "npm:29.4.16"
     ts-node: "npm:10.9.1"
     tslib: "npm:^2.3.0"
     tsx: "npm:^4.19.3"
@@ -2049,7 +2049,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2096,7 +2096,7 @@ __metadata:
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     yaml: "npm:^2.7.0"
   languageName: unknown
@@ -2115,7 +2115,7 @@ __metadata:
     jest: "npm:^30.5.2"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2131,7 +2131,7 @@ __metadata:
     jest: "npm:^30.5.2"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2147,7 +2147,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2167,7 +2167,7 @@ __metadata:
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2197,7 +2197,7 @@ __metadata:
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2213,7 +2213,7 @@ __metadata:
     jest-config: "npm:^29.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   peerDependencies:
     "@types/jest": ^29.2.5
@@ -2235,7 +2235,7 @@ __metadata:
     jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2263,7 +2263,7 @@ __metadata:
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2289,7 +2289,7 @@ __metadata:
     jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2310,7 +2310,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2333,7 +2333,7 @@ __metadata:
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     uuid: "npm:^11.1.1"
   languageName: unknown
@@ -2354,7 +2354,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     yaml: "npm:^2.8.3"
   languageName: unknown
@@ -2378,7 +2378,7 @@ __metadata:
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   bin:
     seal-github-secret: dist/seal.js
@@ -2405,7 +2405,7 @@ __metadata:
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2423,7 +2423,7 @@ __metadata:
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2439,7 +2439,7 @@ __metadata:
     jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2458,7 +2458,7 @@ __metadata:
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2479,7 +2479,7 @@ __metadata:
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     uuid: "npm:^11.1.1"
   languageName: unknown
@@ -2494,7 +2494,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2510,7 +2510,7 @@ __metadata:
     jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     winston: "npm:^3.17.0"
   languageName: unknown
@@ -2533,7 +2533,7 @@ __metadata:
     esbuild-register: "npm:^3.6.0"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2552,7 +2552,7 @@ __metadata:
     jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2569,7 +2569,7 @@ __metadata:
     jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   peerDependencies:
     async-mqtt: ^2.6.3
@@ -2599,7 +2599,7 @@ __metadata:
     redux: "npm:^4.2.1"
     redux-saga: "npm:^1.3.0"
     redux-saga-test-plan: "npm:^4.0.6"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2625,7 +2625,7 @@ __metadata:
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2646,7 +2646,7 @@ __metadata:
     "@types/node": "npm:22.19.21"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2666,7 +2666,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2707,7 +2707,7 @@ __metadata:
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     uuid: "npm:^11.1.1"
     yaml: "npm:^2.8.3"
@@ -2730,7 +2730,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2764,7 +2764,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     yaml: "npm:^2.8.3"
   languageName: unknown
@@ -2792,7 +2792,7 @@ __metadata:
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     yaml: "npm:^2.8.3"
   languageName: unknown
@@ -2814,7 +2814,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     yaml: "npm:^2.8.3"
   languageName: unknown
@@ -2834,7 +2834,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2850,7 +2850,7 @@ __metadata:
     jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2870,7 +2870,7 @@ __metadata:
     jsonc-eslint-parser: "npm:^2.4.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     tslib: "npm:^2.3.0"
     typescript: "npm:^5.7.3"
     yaml: "npm:^2.8.3"
@@ -2890,7 +2890,7 @@ __metadata:
     jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2905,7 +2905,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2922,7 +2922,7 @@ __metadata:
     jest-when: "npm:^3.7.0"
     lodash: "npm:^4.18.1"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -2947,7 +2947,7 @@ __metadata:
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     uuid: "npm:^11.1.1"
   languageName: unknown
@@ -2968,7 +2968,7 @@ __metadata:
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
     shelljs: "npm:^0.8.5"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -3005,7 +3005,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
     yaml: "npm:^2.8.3"
   languageName: unknown
@@ -3022,7 +3022,7 @@ __metadata:
     jest: "npm:^30.5.2"
     jest-when: "npm:^3.7.0"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -3040,7 +3040,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -3082,7 +3082,7 @@ __metadata:
     "@types/node": "npm:^18.19.76"
     jest: "npm:^30.5.2"
     nx: "npm:^24.1.1"
-    ts-jest: "npm:^29.4.15"
+    ts-jest: "npm:^29.4.16"
     typescript: "npm:^5.7.3"
   languageName: unknown
   linkType: soft
@@ -12129,7 +12129,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"semver@npm:7.8.6, semver@npm:^7.3.5, semver@npm:^7.3.8, semver@npm:^7.5.3, semver@npm:^7.5.4, semver@npm:^7.6.3, semver@npm:^7.7.1, semver@npm:^7.7.2, semver@npm:^7.7.3, semver@npm:^7.8.5":
+"semver@npm:7.8.6, semver@npm:^7.3.5, semver@npm:^7.3.8, semver@npm:^7.5.3, semver@npm:^7.5.4, semver@npm:^7.6.3, semver@npm:^7.7.1, semver@npm:^7.7.2, semver@npm:^7.7.3, semver@npm:^7.8.6":
   version: 7.8.6
   resolution: "semver@npm:7.8.6"
   bin:
@@ -12725,9 +12725,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ts-jest@npm:29.4.15, ts-jest@npm:^29.4.15":
-  version: 29.4.15
-  resolution: "ts-jest@npm:29.4.15"
+"ts-jest@npm:29.4.16, ts-jest@npm:^29.4.16":
+  version: 29.4.16
+  resolution: "ts-jest@npm:29.4.16"
   dependencies:
     bs-logger: "npm:^0.2.6"
     fast-json-stable-stringify: "npm:^2.1.0"
@@ -12735,7 +12735,7 @@ __metadata:
     json5: "npm:^2.2.3"
     lodash.memoize: "npm:^4.1.2"
     make-error: "npm:^1.3.6"
-    semver: "npm:^7.8.5"
+    semver: "npm:^7.8.6"
     type-fest: "npm:^4.41.0"
     yargs-parser: "npm:^21.1.1"
   peerDependencies:
@@ -12761,7 +12761,7 @@ __metadata:
       optional: true
   bin:
     ts-jest: cli.js
-  checksum: 10/762c9a5d2f93bbaf7143807410256b50c22c47e0a16599757330391a85fc7cba9b7a7c8b9bdef4760852b71ed866d03e5942aa343cda23e479261c0e7954b524
+  checksum: 10/a43316982a2ef88df177bffc5dc4a25ad357ae19ff6a43d85af0be1fb7d7ab286fda6f88ff1a4f92ea43de7ef27eff705a6367d0bf33252a782a39262530c8f1
   languageName: node
   linkType: hard
 
