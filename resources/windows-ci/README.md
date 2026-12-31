@@ -204,9 +204,9 @@ those machines' provision or deploy targets prerequisites. The steps below are s
 
 1. Join the second node to the cluster, and apply the CI network, as in the
    [`k8s-ci` run order](../k8s-ci/README.md#run-order).
-2. The operator runs `OP_VAULT=home-ops yarn nx run pve:deploy`, so that the nightly PBS job leaves VM
-   `30400` out. Then read the job back on pve-next:
-   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must list `30400` in `exclude`.
+2. The operator runs `OP_VAULT=home-ops yarn nx run pve:deploy`, so that the nightly PBS job excludes this VM.
+   Then read the job back on pve-next:
+   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must list this VM's id in `exclude`.
 3. Save a spare Windows 11 Pro product key in the 1Password item `windows-ci`, field `product-key`.
    A key that was used before can fail to activate.
 4. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`. On the node,

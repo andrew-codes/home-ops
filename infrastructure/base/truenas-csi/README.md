@@ -46,7 +46,7 @@ The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERV
 3. **API user and key.** Create a local user for the driver, for example `k8s-csi`, with no password login and no SSH access. Give it the Full Administrator privilege. Narrower roles do not cover dataset and snapshot deletion on 25.10 ([truenas-csi issue 12](https://github.com/truenas/truenas-csi/issues/12)). The `Retain` policy limits the damage a mistaken PVC delete can do. Create an API key for that user under Credentials, API Keys. The key is shown once.
 4. **1Password.** Add the key to the `truenas` item as the field `csi-api-key`. The same item already holds `ip`, `username` and `health-dir` for [`apps/truenas`](../../../apps/truenas/README.md).
 5. **Reachability.** The driver pods need `wss://10.5.90.74:443`, and the node needs TCP 3260. The node and TrueNAS are on different subnets, so both cross the router. Check both from the node before the Kustomizations are on.
-6. **Replication of `fast/k8s` (playbook).** The play creates `tank/replicas/fast-k8s` and a recursive replication task from `fast/k8s` to it, using the snapshots the driver creates (naming schema `auto-%Y-%m-%d_%H-%M`), daily at 03:00, with the destination keeping what the source keeps (`retention_policy` `SOURCE`, change it in `vars/replication.yml`). A task that already exists with the same source, target and schema is adopted, not duplicated. See [Backup caveat](#backup-caveat) for what this does and does not cover.
+6. **Replication of `fast/k8s` (playbook).** The play creates `tank/replicas/fast-k8s` and a recursive replication task from `fast/k8s` to it, using the snapshots the driver creates (naming schema `auto-%Y-%m-%d_%H-%M`), daily at 03:00, with the destination keeping what the source keeps (`retention_policy` `SOURCE`, change it in `vars/replication.yml`). A task that already exists with the same source, target and schema is adopted, not duplicated.
 
 ### NFS volumes (`truenas-nfs`)
 
@@ -191,10 +191,6 @@ Do this, in order, before the first volume of this class:
    The login is the `username` field of the `truenas` item in 1Password, the one [`apps/truenas`](../../../apps/truenas/README.md) logs in with. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first. If TrueNAS refuses the login, the canary stops before it creates anything.
 
    It binds a ReadWriteMany PVC, shares it between two pods, checks ownership and the live mount options, expands it online, checks that TrueNAS has a snapshot task for the new dataset, and that the dataset stays after the PVC is deleted. Remove the orphan dataset it prints on TrueNAS by hand.
-
-## Backup caveat
-
-The replication task copies the zvols to `tank/replicas/fast-k8s` as ZFS volumes. That is a local backup on a second pool. The existing Backblaze cloud sync task for `tank/replicas` uploads files, and a zvol has no files in it, so the cloud sync does not upload these copies. Offsite backup of the block volumes goes through Velero with CSI snapshots to Backblaze B2, and the Home Assistant database through a nightly `pg_dump` to the offsite-synced NFS share. See [`../velero`](../velero/README.md). Git configures Velero as on, with no suspend line, and every in-scope volume is on `truenas-iscsi`. A read-only check on 2026-12-14 found the `velero` Kustomization and HelmRelease Ready and not suspended, the Backblaze backup location Available, and every DataUpload Completed, including those of the `velero-offsite` backups, with none failed or canceled. To confirm that data reached the bucket, check for Completed DataUploads, not only a Completed Backup.
 
 ## TLS
 

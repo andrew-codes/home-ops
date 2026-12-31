@@ -581,8 +581,7 @@ only when it differs, so a second run changes nothing.
 | Target  | `backup-failures-mail` | a `sendmail` target that mails your address (`src/deploy/vars/pve-next.yml`)                                               |
 | Matcher | `backup-failures`      | field `type` is `vzdump` and severity is `error`, sent to `backup-failures-mail`                                           |
 
-The list is `backup_exclude_vmids` in
-[`vars/pve-next.yml`](src/deploy/vars/pve-next.yml), and the job on the host changes at the next `deploy` of pve-next.
+The list is `backup_exclude_vmids` in the pve-next variables, and the job on the host changes at the next `deploy` of pve-next.
 
 The job uses the Proxmox notification system (`notification-mode notification-system`),
 so the matcher decides who hears about it.

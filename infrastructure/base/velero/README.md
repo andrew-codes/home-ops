@@ -1,6 +1,6 @@
 # Offsite backup
 
-Three paths copy data offsite. The local replication of `fast/k8s` to `tank/replicas/fast-k8s` stays as it is (see [Backup caveat](../truenas-csi/README.md#backup-caveat)).
+Three paths copy data offsite. The local replication of `fast/k8s` to `tank/replicas/fast-k8s` stays as it is.
 
 | Path                             | What it covers                                                                    | How it gets offsite                                                      |
 | -------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
