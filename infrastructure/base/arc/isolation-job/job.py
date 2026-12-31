@@ -121,10 +121,10 @@ def ci_address():
         raise Stop('CI address is ambiguous')
     return str(ipaddress.IPv4Address(found[0]))
 
-def ssh_command(address, remote, agentsock, identity, known_hosts):
+def ssh_command(address, remote, agentsock, identity, known_hosts, user='root'):
     if any(not os.path.isabs(path) or '"' in path or '\n' in path for path in (agentsock, identity, known_hosts)):
         raise Stop('SSH paths are invalid')
-    return ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ForwardAgent=no', '-o', f'IdentityAgent="{agentsock}"', '-o', 'ConnectTimeout=10', 'root@' + address, remote]
+    return ['/usr/bin/ssh', '-F', '/dev/null', '-i', identity, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null', '-o', f'UserKnownHostsFile="{known_hosts}"', '-o', 'HostKeyAlgorithms=ssh-ed25519', '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ForwardAgent=no', '-o', f'IdentityAgent="{agentsock}"', '-o', 'ConnectTimeout=10', user + '@' + address, remote]
 
 def ssh(agent, address, payload, agentsock, identity, known_hosts):
     source = (HERE / agent).read_text()
@@ -134,6 +134,10 @@ def ssh(agent, address, payload, agentsock, identity, known_hosts):
     source = source.replace(marker, b64(PROBE.read_bytes()))
     remote = 'command -v python3 >/dev/null || { printf \'%s\\n\' \'{"ok":false,"python_missing":true}\'; exit 0; }; python3 -u -c ' + shlex.quote(source)
     args = ssh_command(address, remote, agentsock, identity, known_hosts)
+    return reply(args, payload, 'result' if agent == 'control_agent.py' else 'host')
+
+def reply(args, payload, field):
+    """What an agent answered over `args`, or a failure that names no host."""
     try:
         raw = invoke(args, json.dumps(payload).encode() + b'\n', 150)
     except Stop:
@@ -146,7 +150,7 @@ def ssh(agent, address, payload, agentsock, identity, known_hosts):
             raise Stop('CI host isolation failed: a target answered')
         if value.get('ok') is not True:
             raise ValueError()
-        return base64.b64decode(value['result' if agent == 'control_agent.py' else 'host'], validate=True)
+        return base64.b64decode(value[field], validate=True)
     except (ValueError, KeyError, TypeError):
         raise Stop('An SSH observation is unproven') from None
 

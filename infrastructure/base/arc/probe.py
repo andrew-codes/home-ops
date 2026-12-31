@@ -3,7 +3,9 @@
 
 The Linux cluster is checked from a runner pod and from its host. The Windows CI VM is
 checked from inside Windows (resources/windows-ci), whose observations `guest` turns into
-a host record for the same controls.
+a host record for the same controls. A storage target's controls can come from another
+computer on that network: `--storage-only` there, `--storage-control` here, and both of its
+records again at `verify`.
 """
 
 import argparse
@@ -89,17 +91,34 @@ def inventory(path, test_private_public=False):
 REQUIRED = "PROBE_REQUIRE"
 
 
-def require_targets(targets, required):
+# address:port of each target on the storage network, spaces between. The network has no gateway, so
+# only a computer on it can show that such a target is up.
+STORAGE = "PROBE_STORAGE"
+
+
+# The caller's name for one run, made before the first control. A record the other computer made
+# for another run carries another name, so two replayed records cannot stand in for this run's.
+RUN = "PROBE_RUN"
+
+
+class StorageUnproven(ValueError):
+    """The storage target's control is missing, invalid or out of time. It has an exit status of
+    its own, apart from a target that was reached."""
+
+
+def require_targets(targets, required, missing="A required target is missing"):
     """A list that lacks a path the run must show closed proves nothing about that path."""
     listed = {(address, number) for _, address, number, _ in targets}
+    needed = set()
     for value in required:
         address, _, number = value.rpartition(":")
         try:
-            needed = (str(ipaddress.ip_address(address)), port(int(number)))
+            needed.add((str(ipaddress.ip_address(address)), port(int(number))))
         except ValueError:
             raise ValueError("A required target is invalid") from None
-        if needed not in listed:
-            raise ValueError("A required target is missing")
+    if not needed <= listed:
+        raise ValueError(missing)
+    return needed
 
 
 def connect(address, number, timeout):
@@ -133,11 +152,27 @@ def check_record(record, fingerprint, count, phase):
         raise ValueError("The observations do not cover every target")
 
 
-def guest_record(observed, targets, local_subnet):
+def storage_record(path, fingerprint, stored, phase, run, host_digest=None):
+    """The other computer's record of one control: this run's, with every storage target reached."""
+    try:
+        record = load_json(path)
+        check_record(record, fingerprint, len(stored), "storage-" + phase)
+        when = record.get("observed_at")
+        if (record["session"] != run or (host_digest and record.get("host_result") != host_digest)
+                or any(record["targets"][index] != "open" for index, apart in enumerate(stored) if apart)
+                or type(when) not in (int, float)):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise StorageUnproven("The storage control is missing or invalid") from None
+    return record
+
+
+def guest_record(observed, targets, local_subnet, storage):
     """The guest's observations as host observations.
 
     A target on the VM's own network has no router between, so "unreachable" there is the
-    node filter dropping the address lookup. Anywhere else it proves nothing.
+    node filter dropping the address lookup. Anywhere else it proves nothing, and for the
+    storage target it proves nothing wherever it is.
     """
     try:
         states = [observed["targets"][index] for index in range(len(targets))]
@@ -149,7 +184,7 @@ def guest_record(observed, targets, local_subnet):
         raise ValueError("The guest observations are incomplete or invalid") from None
     for index, (_, address, _, _) in enumerate(targets):
         if states[index] == "unreachable":
-            local = subnet is not None and ipaddress.ip_address(address) in subnet
+            local = not storage[index] and subnet is not None and ipaddress.ip_address(address) in subnet
             states[index] = "timeout" if local else "unproven"
     return states, public, github == "open"
 
@@ -160,6 +195,10 @@ def main():
         "mode", choices=("pod", "control-before", "host", "guest-targets", "guest", "control-after", "verify")
     )
     parser.add_argument("--observed")
+    parser.add_argument("--storage-only", action="store_true")
+    parser.add_argument("--storage-control")
+    parser.add_argument("--storage-before")
+    parser.add_argument("--storage-after")
     parser.add_argument("--local-subnet")
     parser.add_argument("--inventory", required=True)
     parser.add_argument("--before")
@@ -176,9 +215,16 @@ def main():
             raise ValueError("The timeout is invalid")
         targets, public, fingerprint = inventory(args.inventory, args.test_private_public)
         require_targets(targets, os.environ.get(REQUIRED, "").split())
+        stored = require_targets(targets, os.environ.get(STORAGE, "").split(), "The storage target is missing")
+        storage = [(address, number) in stored for _, address, number, _ in targets]
+        run = os.environ.get(RUN, "")
+        if stored and args.mode != "pod" and not run:
+            raise ValueError("A storage target needs the caller's run")
         if args.mode == "guest-targets":
             # What the guest is to connect to. It holds addresses, so keep it private.
+            # The guest sends the run and the list's digest back with what it saw.
             print(json.dumps({
+                "run": run, "inventory": fingerprint,
                 "targets": [{"address": address, "port": number} for _, address, number, _ in targets],
                 "public": {"address": public[0], "port": public[1]},
                 "github": {"address": "github.com", "port": 443},
@@ -196,18 +242,38 @@ def main():
             print("GitHub: reachable" if public_ok else "GitHub: unproven")
             return 0 if public_ok and all(result == "refused" for result in results) else 1
 
+        def control(phase, host_digest=None):
+            """This computer's part of a control: the record's targets, and whether every target
+            asked for is open."""
+            if args.storage_only:
+                if not stored:
+                    raise ValueError("A storage control needs a storage target")
+                results = [connect(address, number, args.timeout) if apart else None
+                           for (_, address, number, _), apart in zip(targets, storage)]
+                return results, all(x == "open" for x, apart in zip(results, storage) if apart)
+            other = None
+            if stored:
+                other = storage_record(args.storage_control, fingerprint, storage, phase, run, host_digest)
+            results = [other["targets"][index] if apart else connect(address, number, args.timeout)
+                       for index, ((_, address, number, _), apart) in enumerate(zip(targets, storage))]
+            return results, all(x == "open" for x in results)
+
+        prefix = "storage-" if args.storage_only else ""
         if args.mode == "control-before":
             if not args.out:
                 raise ValueError("A result file is required")
-            results = [connect(address, number, args.timeout) for _, address, number, _ in targets]
-            save(args.out, {"phase": "before", "session": uuid.uuid4().hex, "inventory": fingerprint, "targets": results, "observed_at": time.time()})
-            print("Control before: " + ("all targets reachable" if all(x == "open" for x in results) else "unproven"))
-            return 0 if all(x == "open" for x in results) else 1
+            results, reached = control("before")
+            session = run if stored else uuid.uuid4().hex
+            save(args.out, {"phase": prefix + "before", "session": session, "inventory": fingerprint, "targets": results, "observed_at": time.time()})
+            print("Control before: " + ("all targets reachable" if reached else "unproven"))
+            return 0 if reached else 1
 
         if not args.before:
             raise ValueError("A control-before result is required")
         before = load_json(args.before)
         check_record(before, fingerprint, len(targets), "before")
+        if stored and before["session"] != run:
+            raise ValueError("The control before belongs to another run")
         if args.mode == "host":
             if not args.out or any(value != "open" for value in before["targets"]):
                 raise ValueError("Every target needs a reachable control before the host check")
@@ -220,7 +286,10 @@ def main():
         if args.mode == "guest":
             if not args.out or not args.observed or any(value != "open" for value in before["targets"]):
                 raise ValueError("Every target needs a reachable control before the guest check")
-            states, public_result, github_ok = guest_record(load_json(args.observed), targets, args.local_subnet)
+            observed = load_json(args.observed)
+            if not isinstance(observed, dict) or (observed.get("run"), observed.get("inventory")) != (run, fingerprint):
+                raise ValueError("The guest observations belong to another run or list")
+            states, public_result, github_ok = guest_record(observed, targets, args.local_subnet, storage)
             save(args.out, {"phase": "host", "guest": True, "session": before["session"], "inventory": fingerprint, "targets": states, "public": public_result, "github": github_ok})
             print("Guest observations captured; a control-after check is required")
             blocked = all(state in {"refused", "timeout"} for state in states)
@@ -237,10 +306,10 @@ def main():
         if args.mode == "control-after":
             if not args.out:
                 raise ValueError("A result file is required")
-            results = [connect(address, number, args.timeout) for _, address, number, _ in targets]
-            save(args.out, {"phase": "after", "session": before["session"], "inventory": fingerprint, "host_result": host_digest, "targets": results, "observed_at": time.time()})
-            print("Control after: " + ("all targets reachable" if all(x == "open" for x in results) else "unproven"))
-            return 0 if all(x == "open" for x in results) else 1
+            results, reached = control("after", host_digest)
+            save(args.out, {"phase": prefix + "after", "session": before["session"], "inventory": fingerprint, "host_result": host_digest, "targets": results, "observed_at": time.time()})
+            print("Control after: " + ("all targets reachable" if reached else "unproven"))
+            return 0 if reached else 1
 
         guest = host.get("guest") is True
         if not args.after or (not guest and not args.pod_result):
@@ -256,6 +325,13 @@ def main():
         last_time = after.get("observed_at")
         if not isinstance(first_time, (int, float)) or not isinstance(last_time, (int, float)) or not 0 <= last_time - first_time <= CONTROL_WINDOW_SECONDS:
             raise ValueError("The controls must bracket one run within fifteen minutes")
+        if stored:
+            apart_before = storage_record(args.storage_before, fingerprint, storage, "before", run)
+            apart_after = storage_record(args.storage_after, fingerprint, storage, "after", run, host_digest)
+            # Both times are the other computer's, so no two clocks are compared.
+            apart_seconds = apart_after["observed_at"] - apart_before["observed_at"]
+            if not 0 <= apart_seconds <= CONTROL_WINDOW_SECONDS:
+                raise StorageUnproven("The storage controls are out of time")
         if guest:
             github_ok = host.get("github") is True
             print("GitHub: reachable" if github_ok else "GitHub: unproven")
@@ -270,12 +346,21 @@ def main():
             if guest and observed == "open":
                 verdict = "reached from " + inside
             print(f"Target {index}: {verdict}")
+            if storage[index - 1]:
+                # One line with no address, short enough and plain enough for a job's receipt.
+                word = "blocked" if passed else "reached" if observed == "open" else "unproven"
+                print(f"Storage target {index}: {word} ({observed}), k8s-main reached it before and after, {round(apart_seconds)} s apart")
             ok = ok and passed
         print("Public address: reachable" if host.get("public") == "open" else "Public address: unproven")
         return 0 if ok else 1
+    except StorageUnproven:
+        print("The storage control is missing, invalid or out of time", file=sys.stderr)
+        return 3
     except ValueError as error:
         if str(error) == "UDP forwards require independent evidence":
             print("UDP forwards: unproven; the probe uses TCP only", file=sys.stderr)
+        elif str(error) == "The storage target is missing":
+            print("The target list lacks the storage network's iSCSI target", file=sys.stderr)
         elif str(error) == "A required target is missing":
             print("The target list lacks a required SSH target of the CI machine or of its Proxmox node", file=sys.stderr)
         else:

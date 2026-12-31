@@ -29,7 +29,9 @@ On the same allowed control computer, run `python3 probe.py control-after --inve
 The CI host must not have an outbound firewall that blocks these targets: that would make a host refusal unable to demonstrate the router. Pod isolation comes from the init container's nftables rules. Run the live checks: a successful disposable test is not a substitute for them.
 
 The [Windows CI VM](../../../resources/windows-ci/README.md#network) is checked with the same
-inventory and controls, from inside Windows: `resource-windows-ci:probe` runs them.
+inventory and controls, from inside Windows: `resource-windows-ci:probe` runs them. It takes the storage
+target's controls from `k8s-main`: `--storage-only` there, `--storage-control` and, at `verify`, both records on
+the computer running it, with `PROBE_STORAGE` naming the target on both and `PROBE_RUN` the run.
 
 ## Monitoring and activation
 
