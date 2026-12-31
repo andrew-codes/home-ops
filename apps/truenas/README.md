@@ -153,6 +153,27 @@ The `provider` payload shape (`{"type": "B2", "account": ..., "key": ...}`) is t
 
 **Schedule.** The Home Assistant task runs at 07:00 local, after the 04:00 to 05:15 uploads. It used to run at 06:00.
 
+### Bucket lifecycle: how many versions are kept
+
+The bucket `smith-simms-family-truenas` holds every cloud sync task's folder, and the license database backup's folder too (`license-db`, pinned to this bucket in [`cloudsync.yml`](src/deploy/vars/cloudsync.yml)). The job `truenas:b2-read` lists only the five sync folders named below, so the bucket's total size is read from Backblaze's bucket usage, never by adding up those five folders. The cloud sync copies files, not ZFS snapshots: the bucket stores each file's versions, and its lifecycle rule decides how long old versions stay. Read on 28 December 2026 with a read-only key limited to the bucket, the one rule was `daysFromHidingToDeleting: 30`, `daysFromUploadingToHiding: null`, `fileNamePrefix: ""`. The rule has no prefix and no hide value, so it applies to every file.
+
+The rule was changed to `daysFromHidingToDeleting: 3` on 30 December 2026, and a read-back the same night confirmed it, with `daysFromUploadingToHiding` unset and the prefix empty. It was 30 days until then. Never set a days-from-uploading-to-hiding value: it would hide current files. The clock starts when a version is hidden, not when it was uploaded. A newer upload that replaces a file hides its older version, and so does deleting the source file. An older version becomes eligible for deletion three days after the replacement; Backblaze deletes it on its next daily run. So a version can stay listed a little longer than three days, and each file keeps its current version plus the versions hidden in roughly the last 3 days.
+
+"Four nightly backups" is an approximation, not a guarantee. A file that changes every night and whose nightly upload succeeds ends up with its current version and three replaced ones, so four copies. A file that does not change keeps only its current version. A failed sync can upload some files and not others, so counts differ from file to file. Three failed nights in a row can leave only the newest copy of a file.
+
+Restore a file as it was on an earlier night with rclone's `--b2-version-at` (read only; it writes only the local folder you name). A restore with these steps was tried on this bucket on 30 December 2026: a small file in `tm-mba-13` came back as it was the night before, with the SHA-1 that Backblaze lists. Pick a UTC time after the version you want was uploaded and before the next newer row of that file in the `truenas:b2-read` list (the row above it), whatever that row is: an upload, a hide marker or an unfinished upload (`start`). rclone takes the newest row at that time and looks no further, so the restore fails when that row is an unfinished upload, even though the version you want is still listed. The nightly syncs start 04:00 to 07:00 local, which is 09:00 to 12:00 UTC in winter (one hour earlier in summer, when US clocks are on daylight time). Quote the path, since it may contain spaces or shell characters:
+
+```bash
+rclone --b2-version-at "2026-12-25T10:00:00Z" copy \
+  "b2:smith-simms-family-truenas/tm-mba-13/<path-in-folder>" ./restore/
+```
+
+rclone exits 0 and restores nothing when no version is that old or the file was hidden at that time. Start each restore in a new, empty folder: a file left there by an earlier restore would make a zero-exit run look successful. Then check that the file is in `./restore/` and that its SHA-1 is the one in the list. The job `truenas:b2-restore` repeats that check: it restores one small Time Machine file from before a newer upload and compares its SHA-1 with the listed one, and it keeps nothing.
+
+The remote `b2` is an rclone B2 remote set up with a read-only key limited to this bucket; the key never goes on the command line. A version past its limit is deleted on Backblaze's next daily run. Until that run it can still be listed and restored, so check for an older version before you give up on it.
+
+Folders in the bucket, as read on 28 December: `tm-mba-13`, `tm-mbp-14`, `gaming-pc`, `tank-replicas` and `backup-home-assistant`. The vars file leaves the folders of the last three tasks unset until they are confirmed against the live tasks.
+
 ### TODO: values to confirm before the first deploy
 
 The author had no SSH access to the NAS. The task names, paths and daily start times came from the `truenas_task_*` health metrics, and the bucket (`smith-simms-family-truenas`) and the folder of the mba-13 task (`tm-mba-13`) from the failed task's error. Check the rest with one read-only call, then correct the vars file:
