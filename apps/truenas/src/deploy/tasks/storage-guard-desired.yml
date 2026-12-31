@@ -108,9 +108,10 @@
     truenas_storage_guard_script_file: "{{ truenas_storage_guard_script }}\n"
 
 # The script's name carries its hash, so a changed guard is a new file, and the
-# start-up command that is registered keeps its own until TrueNAS has accepted
-# the next one. An invalid health_dir names a path that holds nothing, which
-# storage-verify reports without stopping.
+# start-up command that is registered keeps its own. No deploy removes a script:
+# one that overlaps another could remove the file the registered command runs.
+# Only the undo in the README removes them. An invalid health_dir is never read,
+# and storage-verify reports it without stopping.
 - name: Name the start-up script after what it holds
   ansible.builtin.set_fact:
     truenas_storage_guard_script_path: >-

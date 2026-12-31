@@ -2,7 +2,7 @@
 # Drops packets for the storage address that arrive on any port but the storage
 # one (and lo). Linux answers for an address on every port, and TrueNAS's iSCSI
 # service listens on every address, so without this the main network reaches the
-# storage address. It owns one nftables table, one script and one start-up
+# storage address. It owns one nftables table, its scripts and one start-up
 # command, and touches no other table, interface, portal or target. TrueNAS
 # keeps no firewall rules of its own across a reboot, hence the start-up command.
 #
@@ -150,25 +150,6 @@
         msg: >-
           The storage guard's rules are loaded, but its start-up command could not be set, so a reboot can
           drop the guard. Run the deploy again. {{ ansible_failed_result.stderr | default('') }}
-
-# Only once the start-up command names the installed script: until then the
-# registered command may still run an earlier one.
-- name: Find the guard's scripts
-  ansible.builtin.find:
-    paths: "{{ health_dir }}"
-    patterns: storage-guard-*.sh
-    contains: "{{ truenas_storage_guard_script_marker | regex_escape }}$"
-  register: truenas_storage_guard_scripts_on_disk
-  become: true
-
-- name: Remove the scripts of earlier start-up commands
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  become: true
-  loop: >-
-    {{ truenas_storage_guard_scripts_on_disk.files | map(attribute='path')
-       | reject('equalto', truenas_storage_guard_script_path) | list }}
 
 - name: Report the storage guard
   ansible.builtin.debug:

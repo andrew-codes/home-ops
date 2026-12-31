@@ -185,7 +185,9 @@ const script = scriptFor(rules)
 const scriptPath = pathOf(script)
 const entry = entryFor(script)
 const scripts = () =>
-  must(`find ${healthDir} -name 'storage-guard-*' | sort`)
+  must(
+    `[ ! -e ${healthDir} ] || find ${healthDir} -name 'storage-guard-*' | sort`,
+  )
     .split("\n")
     .filter(Boolean)
 
@@ -265,9 +267,16 @@ const undo = () => {
     expect(table.comment).toBe(marker)
     handle = table.handle
   }
-  const files = must(
-    `find ${healthDir} -maxdepth 1 -name 'storage-guard-*.sh' -printf '%y %p\\n'`,
+  const directory = must(
+    `find ${path.dirname(healthDir)} -maxdepth 1 -name ${path.basename(healthDir)} -printf '%y'`,
   )
+  expect(["", "d"]).toContain(directory)
+  const listed = directory
+    ? must(
+        `find ${healthDir} -maxdepth 1 -name 'storage-guard-*.sh' -printf '%y %p\\n'`,
+      )
+    : ""
+  const files = listed
     .split("\n")
     .filter(Boolean)
     .map((line) => {
@@ -479,6 +488,8 @@ needsAnsible(describe, "docker")("storage guard", () => {
       expect(otherTables()).toBe(untouched)
     }
 
+    // A script of an earlier guard, which no deploy removes.
+    must(`cp ${scriptPath} ${healthDir}/storage-guard-000000000000.sh`)
     undo()
     gone()
     expect(reach()).toEqual(allOpen)
@@ -494,6 +505,17 @@ needsAnsible(describe, "docker")("storage guard", () => {
       "initshutdownscript.delete",
       String(entries().find((e) => e.comment === entryComment)!.id),
     )
+    undo()
+    gone()
+
+    // The table alone with no script directory, as the guard that kept its
+    // checks in the start-up command left it.
+    expect(deploy().status).toBe(0)
+    midclt(
+      "initshutdownscript.delete",
+      String(entries().find((e) => e.comment === entryComment)!.id),
+    )
+    must(`rm -r ${healthDir}`)
     undo()
     gone()
 
@@ -724,26 +746,49 @@ needsAnsible(describe, "docker")("storage guard", () => {
 
     expect(retried.status).toBe(0)
     expect(entries().map((e) => e.command)).toContain(entryFor(next).command)
-    expect(scripts()).toEqual([pathOf(next)])
+    // The earlier script stays, for a command that another run may register.
+    expect(scripts()).toEqual([scriptPath, pathOf(next)].sort())
+    expect(boot(entry.command).status).toBe(0)
     must(`ip -n nas addr del ${added}/64 dev enp3s0f0np0`)
     expect(deploy().status).toBe(0)
-    expect(scripts()).toEqual([scriptPath])
     writes()
   }, 300_000)
 
-  it("fails storage-verify on the guard alone when the script's directory is not set", () => {
-    const result = playbook(
-      "storage-verify.yml",
-      "",
-      `-e observability_host=192.0.2.2 -e truenas_iscsi_portal_ip=${main} -e health_dir=`,
-    )
+  // Source: a directory setting that ends in a slash is a valid one.
+  it("keeps the registered command runnable when the directory setting ends in a slash", () => {
+    const result = deploy(`${healthDir}/`)
 
-    expect(result.output).toContain(
-      `FAIL ${verifyLine("ours", "ours", "unreadable")}`,
-    )
-    expect(result.output).toContain("PASS - enp3s0f0np0 link is up")
-    expect(result.output).toContain("1 of 9 storage network checks failed")
-  }, 120_000)
+    expect(result.status).toBe(0)
+    expect(scripts()).toContain(scriptPath)
+    dropTable()
+    expect(boot().status).toBe(0)
+    expect(reach()).toEqual(guarded)
+    expect(deploy().status).toBe(0)
+    writes()
+  }, 180_000)
+
+  // Source: a guard setting that cannot be used fails only the guard's line,
+  // and root reads nothing outside the pools for it.
+  it.each(["", "/etc/guard"])(
+    "fails storage-verify on the guard alone when the script's directory is '%s'",
+    (directory) => {
+      const result = playbook(
+        "storage-verify.yml",
+        "",
+        `-e observability_host=192.0.2.2 -e truenas_iscsi_portal_ip=${main} -e health_dir=${directory}`,
+      )
+
+      expect(result.output).toContain(
+        `FAIL ${verifyLine("ours", "ours", "unreadable")}`,
+      )
+      expect(result.output).toContain("PASS - enp3s0f0np0 link is up")
+      expect(result.output).toContain("1 of 9 storage network checks failed")
+      expect(result.output).toMatch(
+        /TASK \[Look at the start-up script\] \*+\nskipping:/,
+      )
+    },
+    120_000,
+  )
 
   it("fails storage-verify when only the table is gone", () => {
     dropTable()
