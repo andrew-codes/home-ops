@@ -64,7 +64,7 @@ elif words[0] == "python3":
         answer.update(status=done.returncode, said=done.stderr.strip())
     if "killed" in answer:
         os.kill(os.getpid(), answer["killed"])
-    print(json.dumps(answer)[:state["answer_ends_at"].get(words[4])])
+    print(state["prints"].get(words[4], json.dumps(answer)[:state["answer_ends_at"].get(words[4])]))
     sys.exit(state["exits"].get(words[4], "stopped" in answer))
 elif words[0] == "pvs":
     print(json.dumps({"report": [{"pv": [{"pv_name": drive, "vg_name": name} for drive, name in state["volume_groups"]]}]}))
@@ -104,7 +104,7 @@ class VmDriveTest(unittest.TestCase):
         """Whether the play passed, what it said, and the calls that are none of the reads."""
         state = {"name": "node-b", "create_fails": False, "made": dict(MADE), "pool": "twi-a-tz--",
                  "measured": LOOK, "give": {}, "which": {"path": PATH}, "made_on": None, "fails_at": None, "breaks_at": None,
-                 "answer_ends_at": {}, "exits": {},
+                 "answer_ends_at": {}, "prints": {}, "exits": {},
                  "volume_groups": [["/dev/nvme1n1p3", "pve"]],
                  "storages": [{"storage": "local", "type": "dir", "path": "/var/lib/vz"},
                               {"storage": "local-lvm", "type": "lvmthin", "vgname": "pve", "thinpool": "data"}]}
@@ -190,6 +190,9 @@ class VmDriveTest(unittest.TestCase):
                                                           "nvme-vm: the program on the node gave no answer. ", asked),
             "a part of the answer is missing after Proxmox made it": (
                 cut("give"), [GIVE, CREATE], "nvme-vm: the program on the node gave no answer. ", asked),
+            "the answer is JSON and no answer after Proxmox made it": (
+                lambda state: state.update(prints={"give": "null"}), [GIVE, CREATE],
+                "nvme-vm: the program on the node gave no answer. ", asked),
             "the program failed after it said that Proxmox made it": (
                 failed_after("give"), [GIVE, CREATE], "nvme-vm: the program on the node gave no answer. ", asked),
             "a part of the new drive's path is missing after that": (

@@ -310,13 +310,13 @@ def gpu_check_lines(checks):
 
 
 def new_drive_answer(result):
-    """What the program that finds the new drive printed (scripts/bin/home-ops-disk-sync-node.py), or nothing when a part is missing
-    or the program failed after it. It ends with 1 when it stopped, and with 0 after any other answer."""
+    """What the program that finds the new drive printed (scripts/bin/home-ops-disk-sync-node.py), or nothing when that is no
+    whole answer or the program failed after it. It ends with 1 when it stopped, and with 0 after any other answer."""
     try:
         answer = json.loads(result.get("stdout") or "{}")
     except ValueError:
         return {}
-    return answer if result.get("rc") == int("stopped" in answer) else {}
+    return answer if isinstance(answer, dict) and result.get("rc") == int("stopped" in answer) else {}
 
 
 REDACTION = "***"
