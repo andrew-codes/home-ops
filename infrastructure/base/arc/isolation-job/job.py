@@ -92,8 +92,8 @@ def pin(path):
         raise Stop('The router pin is invalid')
     return ':'.join((value[i:i + 2] for i in range(0, 64, 2)))
 
-def read_router(cfg, sources, router_pin):
-    payload = {**cfg, 'macbook': sources, 'pin': router_pin}
+def read_router(cfg, sources, router_pin, survey=False):
+    payload = {**cfg, 'macbook': sources, 'pin': router_pin, 'survey': survey}
     raw = invoke(['yarn', 'tsx', str(HERE / 'router-session.ts')], json.dumps(payload).encode(), 120)
     try:
         value = json.loads(raw)
