@@ -65,14 +65,15 @@ const installed = (mac: Mac) =>
     read(mac, "Applications/Xcode.app/Contents/Info.plist") ?? "",
   )?.[1]
 const python = "home/.local/share/mac-mini/python"
-/** The versions of Pillow and NumPy that a script gets, or nothing when it cannot import both. */
+/** The versions of Pillow and NumPy that a script gets, with the path of one that lies outside the environment. */
 const packages = (mac: Mac) =>
   spawnSync(
     path.join(mac.root, python, "bin/python3"),
     [
       "-B",
       "-c",
-      "import numpy, PIL.Image; print(PIL.__version__, numpy.__version__)",
+      "import sys, numpy, PIL.Image; print(PIL.__version__, numpy.__version__, " +
+        "*(p.__file__ for p in (PIL, numpy) if not p.__file__.startswith(sys.prefix)))",
     ],
     { encoding: "utf8" },
   ).stdout?.trim()
