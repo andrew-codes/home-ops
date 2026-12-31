@@ -3840,7 +3840,7 @@ const RAW_RUNTIME_STATE =
           ["@ha/nx-executors", "workspace:packages/nx-executors"],\
           ["@ha/shell-utils", "workspace:packages/shell-utils"],\
           ["@ha/ssh-public-keys", "workspace:packages/ssh-public-keys"],\
-          ["@jest/globals", "npm:29.7.0"],\
+          ["@jest/globals", "npm:30.5.2"],\
           ["@types/jest", "npm:30.0.0"],\
           ["@types/node", "npm:18.19.76"],\
           ["@types/shelljs", "npm:0.8.15"],\
