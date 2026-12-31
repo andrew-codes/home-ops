@@ -7,7 +7,7 @@ set -euo pipefail
 root="$(cd "$TESTS_DIR/../.." && pwd)"
 journey=home-ops-ci-isolation-journey-test:noble
 printf '%s\n' "FROM $image" \
-  'RUN apt-get update && apt-get install -y --no-install-recommends iproute2 libatomic1 openssh-server' \
+  'RUN apt-get update && apt-get install -y --no-install-recommends iproute2 libatomic1 openssh-server openssl' \
   'COPY --from=node:26.15.1-bookworm /usr/local/bin/node /usr/local/bin/node' \
   'COPY --from=registry.k8s.io/kubectl:v1.36.3 /bin/kubectl /usr/local/bin/kubectl-real' |
   docker build --quiet --label home-ops.test-run=kept --tag "$journey" - >/dev/null

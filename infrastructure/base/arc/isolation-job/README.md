@@ -27,6 +27,12 @@ Once `get pod` answers not found, the operator says so and approves removing the
 
 The CI-host check captures its own TCP probes on their common interface. A target is blocked only when its probe is seen leaving, no response shows it was reached, the capture reports no drops, and a public control is seen in both directions before and after. An XDP attachment, missing capture or unreadable check leaves isolation unproven. Runner-pod observations are separate.
 
+## Reading the router fields
+
+The job `ci:router-fields` of the [reviewed job list](../../../../scripts/bin/home-ops-jobs.md) reads the router and changes nothing. `--input` takes the same addresses as `ci:network-isolation`. It signs in once and, for each rule that the isolation run puts on the router's data, prints `accepted`, `refused` or `missing`. `missing` means that a field, record or list the rule reads is absent. It judges every rule, also after one is refused, with the same code the run uses. It also prints which fields are present, and whether a VPN network or a second WAN network exists. The output holds fixed names only, never a value, a network's name or an address. It does describe the live router, so keep it out of public text.
+
+An accepted result does not show that the next isolation run passes. The read connects to no home device and no router address, so it cannot show that each home range has a sampled device that answers, or that each router address answers. It also shows nothing about the runner pod, the CI host, the two SSH controls or the storage path.
+
 ## Rehearsal
 
 Run `bash infrastructure/base/arc/isolation-job/tests/rehearse.sh` from the repository. The test runs the job in a network-isolated container with disposable command stand-ins. It checks the success path, UDP stop, SSH and pod failures, both controls, pod cleanup and the refusal to start while a cleanup handle remains. Run `scripts/tests/home-ops-ci-isolation-journey.sh` when the job, its entry or the launcher changes: it runs the entry with the real launcher, systemd, Nx and OpenSSH. The existing `ci-probe.test.ts` exercises the actual probe against disposable TCP endpoints and a firewall. Neither rehearsal contacts the live router, cluster or hosts.

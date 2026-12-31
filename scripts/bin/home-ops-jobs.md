@@ -354,6 +354,7 @@ as the system records it, not `HOME`.
 | `truenas:b2-read`                            | no               | yes          | a request, such as `rule` (required)                                                  | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
+| `ci:router-fields`                           | no               | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | yes        |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
 | `<machine>:ssh-check`                        | no               | yes          |                                                                                       | yes        |
 | `k8s-main:iscsi-verify`                      | no               | yes          | `confirmed`, the cables are in (required)                                             | yes        |
@@ -367,8 +368,8 @@ as the system records it, not `HOME`.
 | `windows-ci:probe`                           | yes              | yes          |                                                                                       | no         |
 | `windows-ci:verify`                          | no               | yes          |                                                                                       | yes        |
 | `windows-ci:reset-timing`                    | no               | yes          |                                                                                       | yes        |
-| `mac-mini:deploy-repository`               | yes              | yes          |                                         | no         |
-| `mac-mini:verify-repository`               | no               | yes          |                                         | yes        |
+| `mac-mini:deploy-repository`                 | yes              | yes          |                                                                                       | no         |
+| `mac-mini:verify-repository`                 | no               | yes          |                                                                                       | yes        |
 
 `--output` saves what a read job printed, with the values it was given replaced by `[redacted]`. A
 setting shorter than four characters (an address, host name or user name) is replaced only where it
@@ -417,7 +418,7 @@ normalization keeps only the key type and data, followed by a newline; comments 
 checksum. A missing or different key stops the job before it reads 1Password. The verification job needs no handoffs.
 A separate Windows setup follows; these Mac jobs create no Windows account or authorized key.
 
-The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage,
+The receipt holds the job, the revision, whether the job changes anything, its `--input` (`accepted` in its place for `ci:router-fields`, whose input is addresses), the stage,
 the `FIELD` (`item/field`, or a kept value's variable), `TOOL` or `FILE` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
 Infinitary records the approval and use separately.
 
