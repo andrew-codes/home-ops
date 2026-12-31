@@ -386,5 +386,13 @@ suite("the unreal-tools part", () => {
       `After - ${reading("27-3")}`,
       "Changed - nothing",
     ])
+    // Someone selected an Xcode by hand and did not accept its license, so python3 starts no task on this Mac.
+    rmSync(path.join(mac.root, "state/license"))
+    expect(deploy()).toEqual([
+      "Stopped at - Install the Epic Games Launcher",
+      "Before - unknown",
+      "After - unknown",
+      "Changed - nothing",
+    ])
   })
 })

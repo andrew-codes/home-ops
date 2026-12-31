@@ -270,7 +270,8 @@
           selection: "{{ xcode_select | default({}) }}"
           Metal toolchain: "{{ metal_download | default({}) }}"
         done: "{{ steps | dict2items | selectattr('value', 'changed') | rejectattr('value', 'failed') | map(attribute='key') }}"
+        # A Mac whose selected Xcode has no accepted license runs no task, so its reading has no output.
         notes:
-          - "Before - {{ xcode_before.stdout }}"
-          - "After - {{ xcode_after.stdout }}"
+          - "Before - {{ xcode_before.stdout | default('unknown') }}"
+          - "After - {{ xcode_after.stdout | default('unknown') }}"
           - "Changed - {{ done | join(', ') | default('nothing', true) }}"
