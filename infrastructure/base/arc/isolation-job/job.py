@@ -199,7 +199,7 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
     try:
         pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe, evidence)
     except runner.NotPassed as error:
-        # The controls and the host check only read, so one run shows their verdicts too. The run still fails.
+        # The controls and the host check only read, so the run goes on to them and still fails.
         # Said at once: a later step that fails would otherwise take this reason's place.
         print('The runner pod check did not pass: %s.' % error, flush=True)
         pod, pod_failure = None, error

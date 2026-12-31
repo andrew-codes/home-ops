@@ -44,9 +44,11 @@ A pod that was asked for its observations and did not pass is named in `job.log`
 When the pod returned observations, `job.log` also holds one line for each target, by its number in the list
 above, with `open`, `refused`, `timeout` or `unproven`, and whether GitHub was reached.
 
-In those cases, once the pod is confirmed removed, the controls and the CI host check still run. Their
-observations are not verified as a set, so they show no pass, and the run fails all the same. A pod that could
-not be made, started or removed stops the run at once.
+In those cases, once the pod is confirmed removed, the job goes on to the control before, the CI host check and
+the control after. The first of them that fails stops the ones after it, and `job.log` then ends with that step's
+failure, below the pod's. When all three return, their observations are not verified as a set, so they show no
+pass. The run fails in every case. A pod that could not be made, never became ready or was not confirmed removed
+stops the run before any of them.
 
 The CI-host check captures its own TCP probes on their common interface. A target is blocked only when its probe is seen leaving, no response shows it was reached, the capture reports no drops, and a public control is seen in both directions before and after. An XDP attachment, missing capture or unreadable check leaves isolation unproven. Runner-pod observations are separate.
 

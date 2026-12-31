@@ -308,29 +308,35 @@ class Checks(unittest.TestCase):
                 if mode in next_step:
                     self.assertNotIn(next_step[mode], (self.path / 'log').read_text().splitlines())
     # Intent (bug fix): a failed pod check stays failed and keeps its reason whatever the later checks do, and
-    # nothing calls the host check passed without the verifier. Every pod reason against every later outcome.
+    # nothing calls the host check passed without the verifier. A later failure is reported as its own, under its
+    # own step. All seven reasons runner.judge and runner.run give, against no later failure or one in each SSH step.
     def test_a_later_failure_keeps_the_pod_reason(self):
         sys.path.insert(0, str(ROOT / 'infrastructure/base/arc/isolation-job'))
         import job
         reasons = ('No complete answer came from kubectl attach', 'The probe in the pod hit an error',
                    'The probe in the pod timed out', 'A listed target answered the runner pod',
-                   'A listed target was not shown refused to the runner pod', 'github.com was not reached from the runner pod')
-        later = (None, 'control-before', 'host', 'control-after')
+                   'A listed target was not shown refused to the runner pod', 'github.com was not reached from the runner pod',
+                   'The pod agent gave an answer this job does not know')
+        later = {None: 'running the runner pod check', 'control-before': 'running the control check before the host check',
+                 'host': 'running the CI host check', 'control-after': 'running the control check after the host check'}
         cfg = json.loads(self.input)
         files = [str(self.path / 'ssh inputs' / name) for name in ('control.pub', 'control-hosts', 'host.pub', 'host-hosts')]
         for reason, broken in itertools.product(reasons, later):
             with self.subTest(reason=reason, broken=broken):
                 def ssh(agent, address, payload, *rest):
                     if payload.get('phase', 'host') == broken:
-                        raise job.Stop('An SSH observation is unproven')
+                        raise job.Stop('The %s stand-in failed' % broken)
                     return b'{}'
                 out = io.StringIO()
                 with patch.dict(os.environ, SSH_AUTH_SOCK=str(self.path / 'agent'), OP_SERVICE_ACCOUNT_TOKEN=''), \
                         patch.object(job, 'check_router'), patch.object(job, 'target_list', return_value={'targets': []}), \
                         patch.object(job, 'ci_address', return_value='192.0.2.1'), patch.object(job, 'ssh', ssh), \
                         patch.object(job.runner, 'run', side_effect=job.runner.NotPassed(reason)), patch('sys.stdout', out):
-                    with self.assertRaises((job.Stop, job.runner.NotPassed)):
+                    with self.assertRaises(job.runner.NotPassed if broken is None else job.Stop) as raised:
                         job.run(cfg, str(self.path / 'pin'), str(self.path / 'evidence'), str(self.path / 'agent'), *files)
+                self.assertEqual(str(raised.exception), reason if broken is None else 'The %s stand-in failed' % broken)
+                # main() names this step beside the reason it prints.
+                self.assertEqual(job.STEP, later[broken])
                 self.assertIn('The runner pod check did not pass: %s.' % reason, out.getvalue())
                 self.assertNotIn('passed', out.getvalue())
                 self.assertEqual('returned observations' in out.getvalue(), broken is None)
