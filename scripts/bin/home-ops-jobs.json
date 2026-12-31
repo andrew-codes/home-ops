@@ -618,7 +618,8 @@
     "files": {
       "pve_node_two_known_hosts": {
         "host": "op://home-ops/pve-node-2/host",
-        "hostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
+        "hostKey": "op://home-ops/pve-node-2/ssh-host-key",
+        "olderHostKey": "op://home-ops/proxmox-firstmate-ssh/host-key-pve-node-2"
       },
       "identity": {
         "publicKey": "op://home-ops/proxmox-firstmate-ssh/public key"
