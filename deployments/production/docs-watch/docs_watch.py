@@ -16,9 +16,11 @@ import http.client
 import json
 import os
 import pathlib
+import queue
 import re
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -76,9 +78,32 @@ class NoRedirectAuth(urllib.request.HTTPRedirectHandler):
 
 def seconds_left(job_name):
     """What is left of the run's Job. A CronJob ends a Job's name with the minute it scheduled it for, counted from
-    1970, which is never after the Job's start, where the deadline counts from. A name with no such minute gives none."""
+    1970, which is never after the Job's start, where the deadline counts from. A name with no such minute, or with one
+    still to come, gives none."""
     scheduled = re.fullmatch(r"docs-watch-([0-9]{1,10})", job_name or "")
-    return int(scheduled[1]) * 60 + RUN_SECONDS - time.time() if scheduled else 0
+    since = time.time() - int(scheduled[1]) * 60 if scheduled else -1
+    return RUN_SECONDS - since if since >= 0 else 0
+
+
+def answer_within(seconds, read):
+    """What `read` gives, or TimeoutError when it takes longer in all, which a socket's timeout does not limit. A read
+    given up goes on in its thread until the process ends, so only a read may come here."""
+    done = queue.Queue()
+
+    def work():
+        try:
+            done.put((True, read()))
+        except BaseException as error:  # Raised again by the caller.
+            done.put((False, error))
+
+    threading.Thread(target=work, daemon=True).start()
+    try:
+        answered, value = done.get(timeout=seconds)
+    except queue.Empty:
+        raise TimeoutError from None
+    if answered:
+        return value
+    raise value
 
 
 class Confluence:
@@ -111,25 +136,33 @@ class Confluence:
         request.add_header("Accept", "application/json")
         if body is not None:
             request.add_header("Content-Type", "application/json")
+
+        def send():
+            with self.opener.open(request, timeout=READ_TIMEOUT_SECONDS) as response:
+                if raw:
+                    # Unlike read(), a bounded read of a dropped body returns short without raising.
+                    content = response.read(MAX_FILE_BYTES + 1)
+                    if len(content) <= MAX_FILE_BYTES and response.length:
+                        raise http.client.IncompleteRead(content, response.length)
+                    return content if len(content) <= MAX_FILE_BYTES else None
+                content = response.read()
+            return json.loads(content) if content else content
+
+        # A download is two requests, each with its own timeout.
+        longest_read = READ_TIMEOUT_SECONDS * (2 if raw else 1)
+        # Whether the job has waited for this read, which then has only the time the wait left for it.
+        waited = False
         for attempt in range(1, READ_ATTEMPTS + 1):
             try:
-                with self.opener.open(request, timeout=READ_TIMEOUT_SECONDS) as response:
-                    if raw:
-                        # Unlike read(), a bounded read of a dropped body returns short without raising.
-                        content = response.read(MAX_FILE_BYTES + 1)
-                        if len(content) <= MAX_FILE_BYTES and response.length:
-                            raise http.client.IncompleteRead(content, response.length)
-                        return content if len(content) <= MAX_FILE_BYTES else None
-                    content = response.read()
-                return json.loads(content) if content else content
+                return answer_within(longest_read, send) if waited else send()
             except urllib.error.HTTPError as error:
                 error.close()
                 # A download redirects to a media host, whose refusals are not Confluence's.
                 if error.code == 429 and urllib.parse.urlsplit(error.url).netloc == urllib.parse.urlsplit(self.base).netloc:
-                    # Only a read is sent again, after a wait as after a dropped connection. A download is two requests,
-                    # each with its own timeout.
-                    if (method == "GET" and attempt < READ_ATTEMPTS and self.wait_to_read_again(
-                            error.headers.get("Retry-After"), READ_TIMEOUT_SECONDS * (2 if raw else 1))):
+                    # Only a read is sent again, after a wait as after a dropped connection.
+                    if (method == "GET" and attempt < READ_ATTEMPTS
+                            and self.wait_to_read_again(error.headers.get("Retry-After"), longest_read)):
+                        waited = True
                         continue
                     self.refused = self.refused or method == "GET"
                 failure = Unchecked(f"{what} failed with status {error.code}")
@@ -140,6 +173,7 @@ class Confluence:
                 cause = error.reason if isinstance(error, urllib.error.URLError) else error
                 # Only a read is sent again: a write whose answer was lost may already have happened.
                 if method != "GET" or attempt == READ_ATTEMPTS or not isinstance(cause, TRANSIENT):
+                    self.refused = self.refused or waited
                     raise Unchecked(f"{what} failed") from None
             except ValueError:
                 raise Unchecked(f"{what} failed") from None

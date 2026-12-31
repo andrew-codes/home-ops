@@ -77,6 +77,8 @@ class Site:
         self.limits, self.media_limits = {}, {}
         # When each request arrived on the job's clock.
         self.clock, self.arrivals = None, []
+        # The pause before each byte of an answer to a call, in real seconds.
+        self.drips = {}
         self.words = [WORD]
         self.error = f"could not render {ADDRESS}"
         self.accepted = []
@@ -330,6 +332,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for name, value in headers.items():
             self.send_header(name, value)
         self.end_headers()
+        pause = self.server.role == "api" and self.server.site.drips.get((self.command, urllib.parse.urlsplit(self.path).path))
+        if pause and status == 200:
+            for byte in content:
+                time.sleep(pause)
+                self.wfile.write(bytes([byte]))
+                self.wfile.flush()
+            return
         if dropped:
             self.close_connection = True
             content = content[:len(content) // 2]
@@ -1543,6 +1552,19 @@ class Watching(Case):
     def test_the_time_left_is_counted_from_the_minute_in_the_jobs_name(self):
         self.clock.time = lambda: 1798740492.0  # 18:08:12 UTC
         self.assertEqual(docs_watch.seconds_left("docs-watch-29979008"), 318)
+        self.assertEqual(docs_watch.seconds_left("docs-watch-29979009"), 0)  # A minute still to come.
+
+    # Each byte arrives well inside the socket timeout, and the whole answer not inside the time kept for the read.
+    def test_a_slow_answer_to_the_read_after_a_wait_is_given_up(self):
+        path = "/wiki/rest/api/user/current"
+        api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
+        self.site.limits, self.site.drips = {("GET", path): ["0"]}, {("GET", path): 0.2}
+        with mock.patch.object(docs_watch, "READ_TIMEOUT_SECONDS", 1):
+            began = time.monotonic()
+            with self.assertRaises(docs_watch.Unchecked):
+                api.get("the read", path)
+        self.assertLess(time.monotonic() - began, 3)  # The whole answer takes over 5 seconds.
+        self.assertTrue(api.refused)
 
     # A page a stopped run still owed, and the listing no longer holds: the job asks where it is, takes a refusal for
     # "unknown" and goes on.
@@ -1567,7 +1589,7 @@ class Watching(Case):
         self.assertEqual(docs_watch.RUN_SECONDS, int(re.search(r"activeDeadlineSeconds: (\d+)", manifest)[1]))
 
     def test_a_write_refused_for_too_many_requests_is_not_sent_again(self):
-        api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN)
+        api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
         for method in ("PUT", "DELETE", "POST"):
             with self.subTest(method):
                 self.site.requests.clear()

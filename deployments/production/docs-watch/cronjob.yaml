@@ -63,7 +63,8 @@ spec:
                     secretKeyRef:
                       name: docs-watch
                       key: owner-account-id
-                # Ends with the minute the run was scheduled for, which tells the job when its deadline is.
+                # Ends with the minute the run was scheduled for. The job counts its deadline from that minute, which
+                # is never later than the real one. With no minute there, or one still to come, it never waits.
                 - name: JOB_NAME
                   valueFrom:
                     fieldRef:
