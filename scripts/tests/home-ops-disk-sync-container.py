@@ -738,7 +738,7 @@ class OnlyTheNewDrive(unittest.TestCase):
 
         real_write, real_hold, held = self.NODE.write_whole, self.NODE.hold, []
         events = ("test", "test killed at its mark", "test killed at its writes", "other drive fitted",
-                  "somebody writes in the place", "somebody writes elsewhere")
+                  "drive copied to the other", "somebody writes in the place", "somebody writes elsewhere")
         counted = tested = 0
         with tempfile.TemporaryDirectory(dir=STORE) as folder, mock.patch.multiple(
                 self.NODE, FACTS=folder + "/facts/", NAMES=folder + "/nvme-", PLACE=place, AREA=area, MIB=block,
@@ -750,25 +750,31 @@ class OnlyTheNewDrive(unittest.TestCase):
             (facts / "device").mkdir(parents=True)
             (facts / "device/model").write_text(MODEL + "\n")
             for order in itertools.chain.from_iterable(itertools.product(events, repeat=count) for count in range(5)):
-                # Of each of the two drives: what somebody wrote and where, and how far its last test came.
-                others, came = [{}, {}], [None, None]
-                for number in (0, 1):
-                    with open(folder + "/nvme-eui.%d" % number, "wb") as drive:
+                # What each of the two drives holds: what somebody wrote and where, and the last test, of which drive it was
+                # and how far it came.
+                holds = [({}, None), ({}, None)]
+                drives = [folder + "/nvme-eui.%d" % number for number in (0, 1)]
+                for path in drives:
+                    with open(path, "wb") as drive:
                         drive.truncate(size)
                 fitted = 0
                 for number, event in enumerate(order):
                     if event == "other drive fitted":
                         fitted = 1 - fitted
                     (facts / "wwid").write_text("eui.%d\n" % fitted)
-                    path = folder + "/nvme-eui.%d" % fitted
-                    if event.startswith("somebody"):
+                    path = drives[fitted]
+                    others, last = holds[fitted]
+                    if event.startswith("drive copied"):
+                        shutil.copyfile(path, drives[1 - fitted])
+                        holds[1 - fitted] = (dict(others), last)
+                    elif event.startswith("somebody"):
                         at = place + block if event.endswith("place") else size - 1
                         with open(path, "r+b") as drive:
                             drive.seek(at)
                             drive.write(b"\xff")
-                        # In the place of a test of this drive, nothing tells its bytes from a test's own.
-                        if not (event.endswith("place") and came[fitted]):
-                            others[fitted][at] = 0xFF
+                        # In the place of a test, nothing tells its bytes from the test's own.
+                        if not (event.endswith("place") and last):
+                            others[at] = 0xFF
                     elif event.startswith("test"):
                         wrote, kill = [], {"mark": 1, "writes": 4}.get(event.split()[-1])
                         tested += 1
@@ -780,22 +786,24 @@ class OnlyTheNewDrive(unittest.TestCase):
                                 ended = self.NODE.STARTED
                             except self.NODE.Stopped:
                                 ended = None
-                        self.assertEqual(ended is None, bool(others[fitted]), (order[:number + 1], ended))
+                        used = bool(others) or last is not None and last[0] != fitted
+                        self.assertEqual(ended is None, used, (order[:number + 1], ended))
                         if ended:
-                            came[fitted] = ended
+                            last = (fitted, ended)
+                            holds[fitted] = (others, last)
                             # The mark is on the drive before any other byte is on its way.
                             self.assertEqual(wrote[:1 if kill == 1 else 2], [place, "flushed"][:1 if kill == 1 else 2])
                         else:
                             self.assertEqual(wrote, [])
                     with open(path, "rb") as drive:
-                        holds = drive.read()
-                    self.assertEqual([holds[at] for at in others[fitted]], [0xFF] * len(others[fitted]), order)
-                    self.assertFalse(any(holds[:place]) or any(holds[place + area:-1]), order)
+                        found = drive.read()
+                    self.assertEqual([found[at] for at in others], [0xFF] * len(others), order)
+                    self.assertFalse(any(found[:place]) or any(found[place + area:-1]), order)
                     try:
                         given = self.NODE.measured()["path"] == path
                     except self.NODE.Stopped:
                         given = False
-                    if given != (came[fitted] == self.NODE.MEASURED and not others[fitted]):
+                    if given != (last == (fitted, self.NODE.MEASURED) and not others):
                         self.fail("the storage is %s after %s" % ("given" if given else "refused", order[:number + 1]))
                     # Each run is a process of its own on the node.
                     while held:
