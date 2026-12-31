@@ -240,7 +240,7 @@ It runs only when the deploy names its tag, so a normal deploy and the `exposure
 ANSIBLE_RUN_TAGS=storage-guard OP_VAULT=<vault-name> yarn nx run truenas:deploy --output-style=stream
 ```
 
-With exactly that tag, the deploy reads only the NAS address, user and `truenas/health-dir` from 1Password, and does not sign in to Backblaze.
+With exactly that tag, the deploy reads only the NAS address, user, SSH host key and `truenas/health-dir` from 1Password, and does not sign in to Backblaze.
 
 After the first run on the NAS, check in this order, and undo the guard if a check fails:
 
