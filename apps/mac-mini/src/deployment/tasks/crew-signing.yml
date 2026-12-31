@@ -1,0 +1,52 @@
+---
+- name: Find the crew's Git
+  ansible.builtin.import_tasks: find-crew-git.yml
+  when: crew_signing_key | default('') | length > 0
+
+- name: Restore the Infinitary crew signing key
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', '../files/crew-signing.py') }}"
+      - "{{ admin_home }}"
+    stdin: "{{ crew_signing_key }}"
+    stdin_add_newline: false
+  become: false
+  environment: "{{ crew_git_environment }}"
+  register: crew_signing_setup
+  changed_when: crew_signing_setup.stdout in ['CHANGED', 'SETTINGS']
+  no_log: true
+  when: crew_signing_key | default('') | length > 0
+
+# Said by its own tasks, since the installer's output is hidden with the key.
+- name: Note in the job's receipt that Git did not read the checkout condition
+  ansible.builtin.set_fact:
+    crew_signing_noted: >-
+      {{ lookup('ansible.builtin.pipe',
+                'printf "%s\\n" '
+                ~ ('Git on the Mac did not read the checkout condition and crew signing was not changed' | quote) ~ ' '
+                ~ (('Git seen was ' ~ (crew_signing_setup.stdout_lines[1] | replace('.', '-')) ~ ' in '
+                    ~ (crew_signing_setup.stdout_lines[3]
+                       | regex_replace('(/Contents/Resources/git/[^/]+)?(/lib(exec)?/git-core)?$', '')
+                       | regex_replace('[^A-Za-z0-9_()-]+', ' ') | trim))[:100] | quote)
+                ~ ' >> "$HOME_OPS_NOTES"') }}
+  when: >-
+    lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0
+    and (crew_signing_setup.stdout | default('')).startswith('NO SCOPE')
+
+- name: Stop when the crew's Git cannot scope the signer by checkout folder
+  ansible.builtin.fail:
+    msg: >-
+      Git {{ crew_signing_setup.stdout_lines[1] }} at {{ crew_signing_setup.stdout_lines[2] }}, running from
+      {{ crew_signing_setup.stdout_lines[3] }}, did not read the checkout condition that scopes the crew signer, which
+      needs Git 2.56 or later. Crew signing was not changed.
+      {{ 'That Git is older than 2.56: update Infinitary.'
+         if crew_signing_setup.stdout_lines[1] != 'unknown' and crew_signing_setup.stdout_lines[1] is version('2.56', '<')
+         else '' }}
+  when: (crew_signing_setup.stdout | default('')).startswith('NO SCOPE')
+
+- name: Report that the optional crew signing key is missing
+  ansible.builtin.debug:
+    msg: "The dedicated Mac mini crew signing item or key is missing in 1Password; crew signing was not changed."
+  when: crew_signing_key | default('') | length == 0

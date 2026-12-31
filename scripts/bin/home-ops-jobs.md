@@ -444,6 +444,7 @@ the next `deploy` puts the same signed build back.
 | `truenas:b2-read`                            | no               | yes          | a request, such as `rule` (required)                                                  | yes        |
 | `truenas:b2-restore`                         | no               | yes          |                                                                                       | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
+| `mac-mini:deploy-crew-signing`               | yes              | yes          |                                                                                       | no         |
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
 | `ci:router-fields`                           | no               | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | yes        |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
@@ -477,6 +478,11 @@ something returns only its receipt, with a `NOTE=` line for each thing an entry 
 itself: a note holds no dot and no colon, so no address fits in one, and one that holds a given value is
 left out. Nx's cache of a run is kept in a folder that goes with it, and
 the copy of the task's output that Nx writes there is left empty.
+
+`mac-mini:deploy-crew-signing` puts the crew's commit-signing key from the `mac-mini-crew-signing` item on the
+Mac mini, and never makes a key. It stops before reaching the Mac when the item's private key is not the half of its
+saved public key. Its receipt says whether crew signing was `already in place`, was `changed`, or kept the key and `changed` its Git settings
+([Mac mini README](../../apps/mac-mini/README.md#crew-commit-signing)).
 
 `ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. It keeps its
 results on firstmate, since a changing job returns only its receipt
@@ -697,7 +703,8 @@ packages for Linux x64.
 Four journeys run on demand. `scripts/tests/home-ops-launcher-journey.sh` checks the real Yarn and Nx path; run
 it when the launcher or its coverage changes. `scripts/tests/home-ops-mac-mini-journey.sh` runs the Mac mini's
 jobs with the real Ansible and OpenSSH against a stand-in Mac; run it when the launcher, those jobs or the Mac
-mini's targets change. `scripts/tests/home-ops-ci-isolation-journey.sh` runs `ci:network-isolation` with the real
+mini's targets change. Its signing cases also run with every scripts test, through
+`scripts/tests/auto-mac-mini-signing-journey`. `scripts/tests/home-ops-ci-isolation-journey.sh` runs `ci:network-isolation` with the real
 OpenSSH against a stand-in router, cluster and CI host; run it when the launcher, that job or its code changes.
 `scripts/tests/home-ops-disk-sync-journey.sh` runs `pve-node-2:disk-sync` at its full length against a stand-in node;
 run it when the launcher, that job or its code changes.

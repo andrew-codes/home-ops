@@ -235,10 +235,40 @@
     "reads": [
       "op://home-ops/mac-mini/ip",
       "op://home-ops/mac-mini/username",
-      "op://home-ops/firstmate-vm/public",
-      "op://home-ops/firstmate-vm/ip",
       "op://home-ops/mac-mini-firstmate-ssh/public key"
     ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/mac-mini/ip",
+        "hostKey": "op://home-ops/mac-mini-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/mac-mini-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/mac-mini-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
+  "mac-mini:deploy-crew-signing": {
+    "changes": true,
+    "firstmate": true,
+    "timeoutSeconds": 1800,
+    "target": "mac-mini:deploy-part",
+    "args": ["--part=crew-signing"],
+    "tools": ["ansible-playbook"],
+    "reads": [
+      "op://home-ops/mac-mini/ip",
+      "op://home-ops/mac-mini/username",
+      "op://home-ops/mac-mini-firstmate-ssh/public key",
+      "op://home-ops/mac-mini-crew-signing/private-key",
+      "op://home-ops/mac-mini-crew-signing/public-key"
+    ],
+    "notes": true,
     "env": {
       "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
       "HOME_OPS_IDENTITY": "{file:identity}"
@@ -1285,8 +1315,6 @@
     "reads": [
       "op://home-ops/mac-mini/ip",
       "op://home-ops/mac-mini/username",
-      "op://home-ops/firstmate-vm/public",
-      "op://home-ops/firstmate-vm/ip",
       "op://home-ops/mac-mini-firstmate-ssh/public key",
       "op://home-ops/windows-dev/ip",
       "op://home-ops/windows-dev/repository-path"
@@ -1330,8 +1358,6 @@
     "reads": [
       "op://home-ops/mac-mini/ip",
       "op://home-ops/mac-mini/username",
-      "op://home-ops/firstmate-vm/public",
-      "op://home-ops/firstmate-vm/ip",
       "op://home-ops/mac-mini-firstmate-ssh/public key",
       "op://home-ops/windows-dev/ip",
       "op://home-ops/windows-dev/repository-path"

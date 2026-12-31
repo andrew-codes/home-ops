@@ -86,6 +86,7 @@ def items():
             "mac-mini": {"ip": "192.0.2.60", "username": "operator"},
             "windows-dev": {"ip": "192.0.2.70", "repository-path": "git/design-project.git"},
             "mac-mini-firstmate-ssh": {"host-key": mac_public, "public key": mac_public, "private key": mac_private},
+            "mac-mini-crew-signing": {"private-key": mac_private, "public-key": mac_public},
             "firstmate-vm": {"public": public, "ip": "192.0.2.5"},
             # What vm-plan reads.
             "proxmox": {"nameserver": "192.0.2.1"},
@@ -879,17 +880,36 @@ class Jobs(WindowsCiJobs, Harness):
 
     # HOO-1197: "the launcher writes a pinned known_hosts", and the Mac mini's targets have to accept that file.
     def test_requested_a_mac_mini_job_gets_that_machines_host_key_and_identity(self):
-        for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify", "mac-mini:deploy-repository",
-                    "mac-mini:verify-repository"):
+        parts = {"mac-mini:deploy-crew-tools": "--part=crew-tools",
+                 "mac-mini:deploy-crew-signing": "--part=crew-signing", "mac-mini:deploy-repository": "--part=repository",
+                 "mac-mini:verify-repository": "--part=verify-repository", "mac-mini:verify": None}
+        crew = "op://home-ops/mac-mini-crew-signing/"
+        windows = ["op://home-ops/windows-dev/ip", "op://home-ops/windows-dev/repository-path"]
+        unlisted = "op://home-ops/unifi/password"
+        for job, part in parts.items():
             with self.subTest(job=job):
-                self.reset()
+                # Each job asks for both halves of the signer, the repository's Windows fields and a field of another
+                # system, whatever it lists.
+                data = self.reset(also_read=[crew + "private-key", crew + "public-key", *windows, unlisted])
                 code, receipt = self.run_job(job, *self.inputs(job))
                 self.assertEqual(code, 0, receipt)
                 [child] = self.seen()
                 public = self.items["home-ops"]["mac-mini-firstmate-ssh"]["public key"].rsplit(" ", 1)[0]
                 self.assertEqual(child["files"], {"HOME_OPS_KNOWN_HOSTS": "192.0.2.60 %s\n" % public,
                                                   "HOME_OPS_IDENTITY": public + "\n"})
-                self.assertEqual("--part=crew-tools" in child["argv"], job == "mac-mini:deploy-crew-tools")
+                self.assertEqual([word for word in child["argv"] if word.startswith("--part=")],
+                                 [part] if part else [])
+                # The crew's signing key goes to the signing job alone.
+                for field in ("private-key", "public-key"):
+                    held = data["vaults"]["home-ops"]["mac-mini-crew-signing"][field]
+                    self.assertTrue(child["reads"][crew + field] ==
+                                    (held if job == "mac-mini:deploy-crew-signing" else None), field)
+                # The private repository's address and path go to the two repository jobs alone.
+                for reference in windows:
+                    held = data["vaults"]["home-ops"]["windows-dev"][reference.rsplit("/", 1)[1]]
+                    self.assertEqual(child["reads"][reference], held if part and part.endswith("repository") else None,
+                                     reference)
+                self.assertIsNone(child["reads"][unlisted])
 
     # HOO-1197: "A job cannot use files another crew task handed over ... Pin each to a reviewed checksum and refuse
     # the job when one is absent or differs."
