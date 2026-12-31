@@ -19,7 +19,7 @@ import { guestConnection } from "./snapshot"
 import { storageControl, storageTarget, type Control } from "./storage-control"
 import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
 
-// Ansible and ssh name the machine they reach, and no output of this run may.
+// Ansible and ssh print the machine's address, which no output of this run may hold.
 const quiet = { quiet: true }
 
 // probe.py's CONTROL_WINDOW_SECONDS.
