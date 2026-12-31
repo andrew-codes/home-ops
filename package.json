@@ -51,7 +51,7 @@
     "@ha/nx-executors": "workspace:^0.1.0",
     "@ha/shell-utils": "workspace:^1.0.0",
     "@nx/eslint": "24.1.1",
-    "@nx/eslint-plugin": "24.1.1",
+    "@nx/eslint-plugin": "24.2.1",
     "@nx/jest": "24.1.1",
     "@nx/js": "24.1.1",
     "@nx/plugin": "24.1.1",
