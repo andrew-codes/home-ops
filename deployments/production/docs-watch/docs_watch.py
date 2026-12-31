@@ -38,9 +38,16 @@ UNHIDEABLE = ("embed",)
 KINDS = (*READABLE, *UNREADABLE, "folder")
 # The most of one attachment that is read, so one large file cannot run the pod out of memory.
 MAX_FILE_BYTES = 32 * 1024 * 1024
-# How often a read is sent when the connection drops or times out, so that one passing fault alerts nobody. Each more
-# try adds up to the timeout to a run that must still finish in time for the next alert.
+# How often a read is sent when the connection drops or times out, or Confluence answers 429, so that one passing fault
+# alerts nobody. Each more try adds up to the timeout to a run that must still finish in time for the next alert.
 READ_ATTEMPTS = 2
+READ_TIMEOUT_SECONDS = 60
+# The most a run waits, over all its reads, because Confluence answered 429: half the time between two runs.
+RETRY_WAIT_SECONDS = 60
+# The wait after a 429 whose Retry-After is missing or is not a number of seconds.
+UNNAMED_WAIT_SECONDS = 5
+# The CronJob's activeDeadlineSeconds.
+RUN_SECONDS = 330
 # A connection that was refused, lost or timed out, or an answer cut short. A refused certificate or an answer that is
 # not HTTP would fail the same way again.
 TRANSIENT = (ConnectionError, TimeoutError, http.client.IncompleteRead, ssl.SSLEOFError)
@@ -71,6 +78,19 @@ class Confluence:
         self.base = base.rstrip("/")
         self.authorization = "Basic " + base64.b64encode(f"{email}:{token}".encode()).decode()
         self.opener = urllib.request.build_opener(NoRedirectAuth)
+        self.started, self.waited = time.monotonic(), 0
+
+    def wait_to_read_again(self, retry_after):
+        """Waits as long as a 429 asks, and says whether it did: not when the run has no room for it."""
+        named = (retry_after or "").strip()
+        seconds = int(named) if named.isascii() and named.isdigit() else UNNAMED_WAIT_SECONDS
+        # The read after the wait can take its whole timeout, and has to end before the deadline kills the run.
+        if (self.waited + seconds > RETRY_WAIT_SECONDS
+                or time.monotonic() - self.started + seconds + READ_TIMEOUT_SECONDS > RUN_SECONDS):
+            return False
+        time.sleep(seconds)
+        self.waited += seconds
+        return True
 
     def call(self, what, method, path, body=None, raw=False):
         """`what` names the call in an error, so it is fixed text or an ID. `raw` gives a file's bytes, or None when it
@@ -83,7 +103,7 @@ class Confluence:
             request.add_header("Content-Type", "application/json")
         for attempt in range(1, READ_ATTEMPTS + 1):
             try:
-                with self.opener.open(request, timeout=60) as response:
+                with self.opener.open(request, timeout=READ_TIMEOUT_SECONDS) as response:
                     if raw:
                         # Unlike read(), a bounded read of a dropped body returns short without raising.
                         content = response.read(MAX_FILE_BYTES + 1)
@@ -94,6 +114,10 @@ class Confluence:
                 return json.loads(content) if content else content
             except urllib.error.HTTPError as error:
                 error.close()
+                # Only a read is sent again, after a wait as after a dropped connection.
+                if (method == "GET" and error.code == 429 and attempt < READ_ATTEMPTS
+                        and self.wait_to_read_again(error.headers.get("Retry-After"))):
+                    continue
                 failure = Unchecked(f"{what} failed with status {error.code}")
                 failure.status = error.code
                 raise failure from None

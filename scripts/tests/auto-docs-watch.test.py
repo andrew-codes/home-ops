@@ -11,6 +11,7 @@ import base64
 import contextlib
 import copy
 import datetime
+import email.message
 import hashlib
 import http.server
 import io
@@ -19,10 +20,13 @@ import json
 import pathlib
 import random
 import socket
+import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
+import urllib.error
 import urllib.parse
 import zipfile
 from unittest import mock
@@ -69,6 +73,8 @@ class Site:
     def __init__(self):
         self.pages, self.others, self.metrics, self.requests, self.broken = {}, {}, [], [], set()
         self.drops = {}
+        # The Retry-After of each 429 still to answer a call with, None for one that names no wait.
+        self.limits = {}
         self.words = [WORD]
         self.error = f"could not render {ADDRESS}"
         self.accepted = []
@@ -136,10 +142,14 @@ class Site:
     def drop(self, method, path):
         """How this request's connection drops, if it does: before the answer ("unanswered"), half way through it, or
         after an answer that is not HTTP ("garbled")."""
-        for (dropped_method, ending), ways in self.drops.items():
-            if method == dropped_method and path.endswith(ending) and ways:
-                return ways.pop(0)
-        return None
+        return self.following(self.drops, method, path)[0]
+
+    def following(self, planned, method, path):
+        """(what is next planned for this request, whether anything was)"""
+        for (planned_method, ending), ways in planned.items():
+            if method == planned_method and path.endswith(ending) and ways:
+                return ways.pop(0), True
+        return None, False
 
     def sent(self, method, ending):
         return sum(1 for command, path, *_ in self.requests if command == method and path.endswith(ending))
@@ -283,6 +293,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, self.server.files[url.path], site.drop(self.command, url.path))
         if authorization != "Basic " + base64.b64encode(f"{EMAIL}:{TOKEN}".encode()).decode():
             return self.reply(401, {})
+        retry_after, limited = site.following(site.limits, self.command, url.path)
+        if limited:
+            return self.reply(429, {}, headers={} if retry_after is None else {"Retry-After": retry_after})
         # A download is dropped at the media host, which its redirect leads to.
         dropped = None if url.path.endswith("/download") else site.drop(self.command, url.path)
         if dropped == "garbled":
@@ -304,10 +317,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             site.after.pop((self.command, url.path))()
         self.reply(status, content, dropped)
 
-    def reply(self, status, answer, dropped=None):
+    def reply(self, status, answer, dropped=None, headers={}):
         content = b"" if answer is None else answer if isinstance(answer, bytes) else json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(content)))
+        for name, value in headers.items():
+            self.send_header(name, value)
         self.end_headers()
         if dropped:
             self.close_connection = True
@@ -329,8 +344,28 @@ class Stopped(BaseException):
     """The pod being killed: nothing in the job may catch it."""
 
 
+class Clock:
+    """The job's clock, so that a wait is recorded and takes no time."""
+
+    time = staticmethod(time.time)
+
+    def __init__(self):
+        self.now, self.waits = 1000.0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.waits.append(seconds)
+        self.now += seconds
+
+
 class Case(unittest.TestCase):
     def setUp(self):
+        self.clock = Clock()
+        patched = mock.patch.object(docs_watch, "time", self.clock)
+        patched.start()
+        self.addCleanup(patched.stop)
         self.site = Site()
         self.servers = {role: serve(self.site, role) for role in ("api", "metrics", "media")}
         self.servers["api"].media = self.servers["media"]
@@ -1427,11 +1462,77 @@ class Watching(Case):
                     api.get("the read", "/wiki/api/v2/pages/1")
         self.assertEqual(opened.call_count, 2)
 
-    def test_a_refused_read_is_not_sent_again(self):
+    def test_a_read_refused_for_another_reason_is_not_sent_again(self):
         self.site.add("1", doc(paragraph("Backups.")))
         self.site.broken = {"1"}
         self.run_job(status=1)
         self.assertEqual(self.site.sent("GET", "/pages/1"), 1)
+
+    # Source: one 429 failed a live run, and the owner chose to send a refused read once more after its wait.
+    def test_a_read_refused_once_for_too_many_requests_is_sent_again_after_the_wait_confluence_names(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.limits = {("GET", "/pages/1/attachments"): ["7"]}
+        self.run_job()
+        self.assertEqual(self.clock.waits, [7])
+        self.assertEqual(self.site.sent("GET", "/pages/1/attachments"), 2)
+
+    def test_a_read_refused_twice_for_too_many_requests_fails_the_run(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.add("2", doc(paragraph(ADDRESS)))
+        self.site.limits = {("GET", "/pages/1/attachments"): ["1", "1", "1"]}
+        self.run_job(status=1)
+        self.assertIn("NOT CHECKED: page 1: the attachments of 1 failed with status 429", self.output)
+        self.assertEqual(self.site.sent("GET", "/pages/1/attachments"), 2)
+        self.assertFalse(self.site.can_view("2", FRIEND))
+        self.assertNotIn("1", json.loads(self.state.read_text())["items"])
+
+    def test_a_wait_that_is_missing_or_unreadable_is_short(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+        for named in (None, "soon", "-3", "1.5", "Thu, 31 Dec 2026 18:08:45 GMT"):
+            with self.subTest(named=named):
+                self.clock.waits.clear()
+                self.site.limits = {("GET", "/user/current"): [named]}
+                self.run_job()
+                self.assertEqual(self.clock.waits, [docs_watch.UNNAMED_WAIT_SECONDS])
+
+    # The two refusals of that run came one second apart, on the attachments of two pages.
+    def test_the_waits_of_several_refused_reads_add_up_to_no_more_than_the_runs_allowance(self):
+        half_and_more = docs_watch.RETRY_WAIT_SECONDS // 2 + 1
+        for named, waited, status in (("1", [1, 1], 0), (str(half_and_more), [half_and_more], 1)):
+            with self.subTest(named=named):
+                self.setUp()
+                for page in ("1", "2"):
+                    self.site.add(page, doc(paragraph("Backups.")))
+                self.site.limits = {("GET", f"/pages/{page}/attachments"): [named] for page in ("1", "2")}
+                self.run_job(status=status)
+                self.assertEqual(self.clock.waits, waited)
+
+    def test_a_wait_that_would_run_into_the_runs_deadline_is_not_waited(self):
+        self.site.add("1", doc(paragraph("Backups.")))
+
+        def take_most_of_the_run():
+            self.clock.now += docs_watch.RUN_SECONDS - docs_watch.READ_TIMEOUT_SECONDS - 6
+
+        self.site.once_after("/wiki/api/v2/pages/1", take_most_of_the_run)
+        self.site.limits = {("GET", "/pages/1/attachments"): ["7"]}
+        self.run_job(status=1)
+        self.assertEqual(self.clock.waits, [])
+        self.assertEqual(self.site.sent("GET", "/pages/1/attachments"), 1)
+
+    def test_the_run_is_as_long_as_the_cron_job_lets_it_be(self):
+        manifest = (ROOT / "deployments/production/docs-watch/cronjob.yaml").read_text()
+        self.assertEqual(docs_watch.RUN_SECONDS, int(re.search(r"activeDeadlineSeconds: (\d+)", manifest)[1]))
+
+    def test_a_write_refused_for_too_many_requests_is_not_sent_again(self):
+        api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN)
+        for method in ("PUT", "DELETE", "POST"):
+            with self.subTest(method):
+                self.site.requests.clear()
+                self.site.limits = {(method, "/restriction-state"): ["1"]}
+                with self.assertRaises(docs_watch.Unchecked):
+                    api.call("the write", method, "/wiki/api/v2/pages/1/restriction-state", {})
+                self.assertEqual(self.site.sent(method, "/restriction-state"), 1)
+        self.assertEqual(self.clock.waits, [])
 
     def test_an_unreadable_word_list_fails_the_run_before_anything_is_changed(self):
         self.site.add("1", doc(paragraph(ADDRESS)))
@@ -1507,6 +1608,93 @@ class NoFoundValue(Case):
                 self.assertRegex(self.output, "FAIL |NOT CHECKED")
                 self.assert_no_value()
             self.doCleanups()
+
+
+class Answers:
+    """Stands in for the opener: each request gets the next of the planned answers, and is counted."""
+
+    def __init__(self):
+        self.planned, self.count = [], 0
+
+    def open(self, request, timeout):
+        self.count += 1
+        way, named = self.planned.pop(0) if self.planned else ("answered", None)
+        if way == "dropped":
+            raise ConnectionResetError
+        if way != "answered":
+            headers = email.message.Message()
+            if named is not None:
+                headers["Retry-After"] = named
+            raise urllib.error.HTTPError(request.full_url, way, "", headers, io.BytesIO())
+        return contextlib.nullcontext(io.BytesIO(b"{}"))
+
+
+class RefusedReads(unittest.TestCase):
+    """Bounded check of three rules, on the real request code.
+
+    A read is sent at most twice and a write once, whatever the first answer is, and a call whose last send was not
+    answered fails. A read refused with 429 is sent again exactly when its wait fits both what is left of the run's waiting allowance and the time before the run's deadline.
+    """
+
+    # Source: the owner's choice to send a read refused with 429 once more after its wait.
+    ALLOWANCE = docs_watch.RETRY_WAIT_SECONDS
+    ANSWERS = [("answered", None), ("dropped", None), (500, None), (429, None), (429, "0"),
+               (429, str(ALLOWANCE)), (429, str(ALLOWANCE + 1))]
+
+    def setUp(self):
+        self.clock = Clock()
+        patched = mock.patch.object(docs_watch, "time", self.clock)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def api(self):
+        api = docs_watch.Confluence("http://confluence.invalid", EMAIL, TOKEN)
+        api.opener = Answers()
+        return api
+
+    def test_every_method_and_pair_of_answers(self):
+        for method, first, second in itertools.product(("GET", "PUT", "POST", "DELETE"), self.ANSWERS, self.ANSWERS):
+            with self.subTest(method=method, first=first, second=second):
+                api = self.api()
+                api.opener.planned = [first, second, ("answered", None)]
+                fits = first[1] is None or int(first[1]) <= self.ALLOWANCE
+                again = method == "GET" and (first[0] == "dropped" or first[0] == 429 and fits)
+                last = second if again else first
+                failed = False
+                try:
+                    api.call("the call", method, "/x")
+                except docs_watch.Unchecked:
+                    failed = True
+                self.assertEqual(failed, last[0] != "answered")
+                self.assertEqual(api.opener.count, 2 if again else 1)
+
+    def test_every_run_of_up_to_four_refused_reads(self):
+        named = (1, self.ALLOWANCE // 2, self.ALLOWANCE // 2 + 1, self.ALLOWANCE)
+        # Seconds into the run at which its first read is refused.
+        latest = docs_watch.RUN_SECONDS - docs_watch.READ_TIMEOUT_SECONDS
+        starts = (0, latest - self.ALLOWANCE, latest - 1, latest, latest + 1)
+        for length, begun in itertools.product((1, 2, 3, 4), starts):
+            for waits in itertools.product(named, repeat=length):
+                with self.subTest(begun=begun, waits=waits):
+                    api = self.api()
+                    started = self.clock.now
+                    self.clock.now += begun
+                    self.clock.waits.clear()
+                    expected = []
+                    for wait in waits:
+                        fits = (sum(expected) + wait <= self.ALLOWANCE
+                                and begun + sum(expected) + wait <= latest)
+                        api.opener.planned = [(429, str(wait))]
+                        if fits:
+                            api.get("the read", "/x")
+                            expected.append(wait)
+                        else:
+                            with self.assertRaises(docs_watch.Unchecked):
+                                api.get("the read", "/x")
+                    self.assertEqual(self.clock.waits, expected)
+                    self.assertLessEqual(sum(self.clock.waits), self.ALLOWANCE)
+                    if expected:
+                        self.assertLessEqual(self.clock.now - started, latest)
 
 
 class ViewingSettings(Case):
