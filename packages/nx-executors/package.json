@@ -8,7 +8,7 @@
   "dependencies": {
     "@ha/logger": "workspace:^0.0.1",
     "@nx/devkit": "^24.1.1",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.2",
     "esbuild-register": "^3.6.0",
     "lodash": "^4.18.1",
     "nx": "^24.1.1",
