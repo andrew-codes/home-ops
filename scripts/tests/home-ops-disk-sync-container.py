@@ -193,7 +193,10 @@ def make_node(name, number):
 
 
 def there(minor):
-    return Path("/sys/block/loop%d" % minor).exists()
+    """The kernel's own number for the loop device that has this one now. A later device never gets it, so nobody takes one that
+    another run has made meanwhile for the one before."""
+    with suppress(FileNotFoundError):
+        return Path("/sys/block/loop%d" % minor).stat().st_ino
 
 
 def ours(minor, owner):
@@ -936,8 +939,9 @@ class DiskSync(SentToTheNode):
 class ThisComputer(unittest.TestCase):
     """The tests leave the computer they run on as it was."""
 
-    # A run that is over.
-    OVER = "0a1b2c3d.4321.98765.1790000000"
+    # Stands for a run that is over. It begins as this run's own id, so that no other run removes its devices before this one
+    # has ended.
+    OVER = os.environ["HOME_OPS_TEST_RUN"] + ".over"
 
     # The container may make device nodes, so only its rules keep it from this computer's own drives. No drive has the number
     # that is asked for here: with a rule that allows too much, Linux finds none, and still no real drive is opened.
@@ -952,11 +956,15 @@ class ThisComputer(unittest.TestCase):
     def test_only_what_an_ended_run_left_is_removed(self):
         used = Drive()
         self.addCleanup(used.close)
-        idle, stale = self.add_idle(), self.leave_one()
+        with alone():
+            idle = self.add_idle()
+        stale = self.leave_one()
+        left, others = there(stale), [there(used.minor), there(idle)]
         remove_left([])
-        self.assertTrue(there(stale))
+        self.assertEqual(there(stale), left)
         remove_left([self.OVER])
-        self.assertEqual([there(minor) for minor in (stale, used.minor, idle)], [False, True, True])
+        self.assertNotEqual(there(stale), left)
+        self.assertEqual([there(used.minor), there(idle)], others)
 
     # Two runs can find what a third one left. When the second one comes to it, the number can be another run's.
     def test_a_loop_device_that_got_the_number_of_a_removed_one_stays(self):

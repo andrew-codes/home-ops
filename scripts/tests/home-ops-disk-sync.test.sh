@@ -10,7 +10,9 @@ options=(--label "home-ops.test-folder=$HOME_OPS_TEST_FOLDER" --network none "${
 tests=(python3 -B /source/scripts/tests/home-ops-disk-sync-container.py)
 # Linux gives a partition its number only once its drive is there. So another container fits the one drive that has a
 # partition, and the tests can then open that one too.
-fitter=$(docker run --detach --rm "${options[@]}" -v "$TESTS_DIR/../..:/source:ro" -v /var/lib/drive "$image" \
+# The drives keep their bytes in memory: on this computer's disk, a busy hour makes a fast drive slow.
+fitter=$(docker run --detach --rm "${options[@]}" -v "$TESTS_DIR/../..:/source:ro" \
+  --mount type=volume,dst=/var/lib/drive,volume-opt=type=tmpfs,volume-opt=device=tmpfs,volume-opt=o=size=1g "$image" \
   "${tests[@]}" fit-partitioned)
 read -r drive partition file < <(docker logs --follow "$fitter")
 status=0
