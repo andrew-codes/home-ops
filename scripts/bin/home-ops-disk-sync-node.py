@@ -11,13 +11,15 @@ drive its storage (apps/pve/src/deploy/vm-drive.yml). Prints one line of JSON.
     which     Which drive is the new one, and the path it has now.
 
 The drive is the one that calls itself a WD_BLACK SN850X of 2 TB. Linux gives the path and the number of a drive to
-whichever it finds there, so the drive is opened by its lasting identity, and asked for it again once it is held.
+whichever it finds there, so the drive is opened by its lasting identity, and asked for its model and identity again once
+it is held.
 
 `measure` and `measured` read the whole drive first. Each byte has to be a zero, but for the mark that a whole test of this
 very drive leaves. Any other byte is somebody's, and then nothing is written. They also stop when the drive has a partition,
 or when somebody wrote on it during that read. Nothing keeps other programs from writing on the drive after the last check,
 so nobody else may use it until the test or the command has ended."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import errno
 import glob
 import json
@@ -104,16 +106,17 @@ def new_drive():
             pass
     if len(found) != 1:
         raise Stopped('%d drives can be the new one' % len(found))
-    try:
-        return fact(found[0], 'wwid')
-    except OSError:
-        raise Stopped('the new drive has no identity')
+    with suppress(OSError):
+        if wwid := fact(found[0], 'wwid'):
+            return wwid
+    raise Stopped('the new drive has no identity')
 
 
 def certain(device, wwid):
-    """Stops unless this is the drive with that identity. Its name can lead to another drive than when it was made, also to
-    one with the same path and number."""
-    if not stat.S_ISBLK(device.st_mode) or fact(number(device), 'wwid') != wwid:
+    """Stops unless this is a drive of that model with that identity. Its name can lead to another drive than when it was
+    made, and its number can have gone to another one since the model or the identity was read."""
+    if not (stat.S_ISBLK(device.st_mode) and MODEL.fullmatch(fact(number(device), 'device/model'))
+            and fact(number(device), 'wwid') == wwid):
         raise Stopped('the drive is another one now')
 
 

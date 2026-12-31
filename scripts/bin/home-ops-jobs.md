@@ -316,7 +316,8 @@ it does not end with `OK`, do not move `k8s-main`.
 [`home-ops-disk-sync-node.py`](home-ops-disk-sync-node.py) there. That program writes nothing unless all of this holds:
 
 - Exactly one NVMe drive says that it is a `WD_BLACK SN850X` of 2 TB. Linux gives a path such as `/dev/nvme1n1` to whichever
-  drive it finds first, so the program opens the drive by its lasting identity and asks for that again once it has it.
+  drive it finds first, so the program opens the drive by its lasting identity and asks for its model and identity again
+  once it has it.
 - No file system, LVM or RAID uses the drive or a partition of it. The kernel refuses the test otherwise, and refuses those
   the drive until the test ends.
 - The drive has no partition.

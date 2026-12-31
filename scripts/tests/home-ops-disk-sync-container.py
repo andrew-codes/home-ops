@@ -71,7 +71,7 @@ SHORT = {"SECONDS": 1, "LOOK": 60, "LIMIT": 30, "SLOW": 5000000, "STALLED": 1000
 # counted apart from the smaller ones: HOLD="size:count" makes one take 512 ms, and CUT="size:count" writes only half of
 # one when it has that size. WRITES names a file that gets two microseconds for each write of 1 MiB: when its thread last
 # read the clock, and when it began. READ_US is how much longer each read of the look takes, and CUT_READ the size of those
-# that read only half. SWAP="file>file" puts one file in the place of another when the drive is opened by its lasting name.
+# that read only half. SWAP="path>file>file" puts the first file in the place of the second one when that path is opened.
 SLOW_DRIVE_SOURCE = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -132,10 +132,10 @@ int open64(const char *path, int flags, ...) {
   va_start(more, flags);
   mode_t mode = va_arg(more, mode_t);
   va_end(more);
-  if (getenv("SWAP") && !strncmp(path, "/dev/disk/by-id/", 16)) {
-    char *from = strdup(getenv("SWAP")), *to = strchr(from, '>');
-    *to++ = 0;
-    rename(from, to);
+  if (getenv("SWAP")) {
+    char *opened = strdup(getenv("SWAP")), *from = strchr(opened, '>'), *to = strrchr(opened, '>');
+    *from++ = *to++ = 0;
+    if (!strcmp(path, opened)) rename(from, to);
   }
   return real(path, flags, mode);
 }
@@ -674,12 +674,16 @@ class DiskSync(SentToTheNode):
         def unknown():
             (FACTS / fitted[-1].number() / "wwid").unlink()
 
+        def empty():
+            (FACTS / fitted[-1].number() / "wwid").write_text("\n")
+
         none = "the test stopped on the node: 0 drives can be the new one"
         cases = {
             "it is the Sabrent": (lambda: self.drive.identify(WWID, "Sabrent Rocket 4.0 Plus"), none),
             "it is another model of the maker": (lambda: self.drive.identify(WWID, "WD_BLACK SN850 2TB"), none),
             "it is the same model of another size": (lambda: self.drive.identify(WWID, "WD_BLACK SN850X 4000GB"), none),
             "it has no identity": (unknown, "the test stopped on the node: the new drive has no identity"),
+            "its identity is empty": (empty, "the test stopped on the node: the new drive has no identity"),
             "two can be it": (another, none.replace("0", "2")),
             "two can be it, and the other one has no identity": (unknown, none.replace("0", "2")),
         }
@@ -705,8 +709,7 @@ class DiskSync(SentToTheNode):
             status, kept = self.run_job(drive)
             self.assertEqual(status, 1, kept)
             self.assertIn("the test stopped on the node: " + said, kept)
-            if drive is None:
-                self.assertEqual(ask("measured"), (1, {"stopped": said}))
+            self.assertEqual(ask("measured", **(drive or {})), (1, {"stopped": said}))
             self.assertEqual([one.changed(held) for one, held in before.items()], [[] for _ in before])
 
     def test_a_drive_with_something_on_it_is_not_written(self):
@@ -741,11 +744,12 @@ class DiskSync(SentToTheNode):
                                   ("the end of the drive", 4 * MIB - 4096, SIZE - 1)):
             self.fit_another()
             self.drive.write(place, b"\1")
-            self.refuse("something in the part of %s that was not read" % what, "a read was cut short", {"CUT_READ": size})
+            self.refuse("something in the part of %s that was not read" % what, "a read was cut short",
+                        {"CUT_READ": str(size)})
 
     # A path and a number go to whichever drive Linux finds there.
     def test_another_drive_under_its_name_is_not_written(self):
-        other, wwid = "eui.e8238fa6bf530001001b448b41000002", FACTS / self.drive.number() / "wwid"
+        other = "eui.e8238fa6bf530001001b448b41000002"
         self.assertEqual(self.run_job()[0], 0)
         self.drive.identify(other)
         with self.subTest("fitted after the test of the first one"):
@@ -754,9 +758,6 @@ class DiskSync(SentToTheNode):
             self.assertEqual(self.drive.used(), {})
             self.assertEqual(ask("measured"), (1, {"stopped": "no test measured this drive"}))
         self.drive.write(100 * MIB, b"somebody's file")
-        wwid.with_suffix(".next").write_text("eui.e8238fa6bf530001001b448b41000003\n")
-        self.refuse("fitted between the choice and the opening", "the drive is another one now",
-                    {"SWAP": "%s>%s" % (wwid.with_suffix(".next"), wwid)})
         self.drive.identify(WWID)
         second = Drive("/dev/nvme2n1", other, "Sabrent Rocket 4.0 Plus")
         self.addCleanup(second.close)
@@ -764,6 +765,23 @@ class DiskSync(SentToTheNode):
         (NAMES / ("nvme-" + WWID)).unlink()
         (NAMES / ("nvme-" + WWID)).symlink_to(second.name)
         self.refuse("the lasting name leads to another drive", "the drive is another one now", also=[second])
+
+    # The number can go to another drive after each question about it.
+    def test_a_drive_that_got_the_number_during_the_choice_is_not_taken(self):
+        model, wwid = (FACTS / self.drive.number() / name for name in ("device/model", "wwid"))
+        asked = [("measure", "1", "64", "60", "30", "15"), ("measured",), ("give", "", "false"), ("which",)]
+        for when, opened, fact, other, asks in (
+                ("after its model was read", wwid, model, "Sabrent Rocket 4.0 Plus", asked),
+                # `which` opens no drive.
+                ("after its identity was read", NAMES / ("nvme-" + WWID), wwid, "eui.e8238fa6bf530001001b448b41000002",
+                 asked[:3])):
+            for ask_for in asks:
+                with self.subTest(when, what=ask_for[0]):
+                    self.drive.identify(WWID)
+                    fact.with_suffix(".next").write_text(other + "\n")
+                    self.assertEqual(ask(*ask_for, SWAP="%s>%s>%s" % (opened, fact.with_suffix(".next"), fact)),
+                                     (1, {"stopped": "the drive is another one now"}))
+        self.assertEqual(self.drive.changed({}), [])
 
     def test_a_write_during_the_look_is_seen(self):
         read, reads = NODE.only_zeros, []
