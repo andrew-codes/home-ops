@@ -240,6 +240,67 @@ describe("the rules a refused check names", () => {
     expect(ruleNames).toEqual(expect.arrayContaining(said.unchecked))
   })
 
+  // Every mix of four faults, with what the log then has to name.
+  test.each(
+    Array.from({ length: 16 }, (_, mix) => ({
+      zoneMissing: Boolean(mix & 1),
+      policiesOff: Boolean(mix & 2),
+      portBlocked: Boolean(mix & 4),
+      unlisted: Boolean(mix & 8),
+    })),
+  )("name every fault of %o and nothing of the router's", async (fault) => {
+    const controller = fakeController()
+    await configure(controller)
+    controller.state.zones.push({
+      _id: "z-own",
+      name: "Garage lab",
+      network_ids: [],
+    })
+    if (fault.zoneMissing) {
+      controller.state.zones = controller.state.zones.filter(
+        (zone) => zone.zone_key !== "gateway",
+      )
+    }
+    if (fault.policiesOff) {
+      for (const policy of controller.state.policies) {
+        policy.enabled = false
+      }
+    }
+    if (fault.portBlocked) {
+      controller.state.reported = { tagged_vlan_mgmt: "block_all" }
+    }
+    if (fault.unlisted) {
+      controller.state.clients = []
+    }
+
+    // The zone added by hand has no policies yet, so no mix passes.
+    const said = (await refused(controller.session)) as {
+      failed: string[]
+      unchecked: string[]
+    }
+
+    expect(ruleNames).toEqual(
+      expect.arrayContaining([...said.failed, ...said.unchecked]),
+    )
+    expect(JSON.stringify(said)).not.toMatch(/Garage|10\.9\.|192\.168|02:/)
+    const has = (list: string[], rule: string) => list.includes(rule)
+    expect({
+      zone: has(said.failed, "CI, Internal, Gateway and External zones"),
+      everyPolicyUnmade: has(said.unchecked, "every policy"),
+      orderUnmade: has(said.unchecked, "policy order"),
+      internetOff: has(said.failed, "policy internet"),
+      portFailed: has(said.failed, "node switch port"),
+      portUnmade: has(said.unchecked, "node switch port"),
+    }).toEqual({
+      zone: fault.zoneMissing,
+      everyPolicyUnmade: fault.zoneMissing,
+      orderUnmade: fault.zoneMissing,
+      internetOff: fault.policiesOff && !fault.zoneMissing,
+      portFailed: fault.portBlocked && !fault.unlisted,
+      portUnmade: fault.unlisted,
+    })
+  })
+
   test("are none for a node that answers the wake", async () => {
     const controller = fakeController()
     await configure(controller)
