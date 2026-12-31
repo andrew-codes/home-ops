@@ -571,20 +571,17 @@ deletes it, and the storage is added without `--encryption-key`. The key is not 
 
 ### 6. Backup job ([`tasks/backup-job.yml`](src/deploy/tasks/backup-job.yml))
 
-Creates the daily backup to PBS of every guest but the CI machines, and the notification that mails
+Creates the daily backup to PBS of the guests the job selects, and the notification that mails
 failures. All of it is cluster-wide state kept with `pvesh`, checked first and changed
 only when it differs, so a second run changes nothing.
 
-| Object  | Id                     | Setting                                                                                                                    |
-| ------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Job     | `daily-pbs`            | schedule `21:00` daily, selection mode all guests but VMs `30200` and `30400`, mode `snapshot`, enabled, storage `pbs-nas` |
-| Target  | `backup-failures-mail` | a `sendmail` target that mails your address (`src/deploy/vars/pve-next.yml`)                                               |
-| Matcher | `backup-failures`      | field `type` is `vzdump` and severity is `error`, sent to `backup-failures-mail`                                           |
+| Object  | Id                     | Setting                                                                                                                 |
+| ------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Job     | `daily-pbs`            | schedule `21:00` daily, selection mode all guests less the excluded guests, mode `snapshot`, enabled, storage `pbs-nas` |
+| Target  | `backup-failures-mail` | a `sendmail` target that mails your address (`src/deploy/vars/pve-next.yml`)                                            |
+| Matcher | `backup-failures`      | field `type` is `vzdump` and severity is `error`, sent to `backup-failures-mail`                                        |
 
-VM `30200` is the Linux CI machine from [resources/k8s-ci](../../resources/k8s-ci/README.md) and VM `30400` the
-Windows one from [resources/windows-ci](../../resources/windows-ci/README.md). They are left out because
-commands rebuild them. The list is `backup_exclude_vmids` in
-[`vars/pve-next.yml`](src/deploy/vars/pve-next.yml), and the job on the host changes at the next `deploy` of pve-next.
+The job on the host changes at the next `deploy` of pve-next.
 
 The job uses the Proxmox notification system (`notification-mode notification-system`),
 so the matcher decides who hears about it.
