@@ -16,6 +16,7 @@ import http.client
 import json
 import os
 import pathlib
+import re
 import ssl
 import sys
 import time
@@ -73,20 +74,29 @@ class NoRedirectAuth(urllib.request.HTTPRedirectHandler):
         return new
 
 
+def seconds_left(job_name):
+    """What is left of the run's Job. A CronJob ends a Job's name with the minute it scheduled it for, counted from
+    1970, which is never after the Job's start, where the deadline counts from. A name with no such minute gives none."""
+    scheduled = re.fullmatch(r"docs-watch-([0-9]{1,10})", job_name or "")
+    return int(scheduled[1]) * 60 + RUN_SECONDS - time.time() if scheduled else 0
+
+
 class Confluence:
-    def __init__(self, base, email, token):
+    def __init__(self, base, email, token, time_left=0):
         self.base = base.rstrip("/")
         self.authorization = "Basic " + base64.b64encode(f"{email}:{token}".encode()).decode()
         self.opener = urllib.request.build_opener(NoRedirectAuth)
-        self.started, self.waited = time.monotonic(), 0
+        self.deadline, self.waited = time.monotonic() + time_left, 0
+        # Whether a read stayed refused with 429, which fails the run even where the caller goes on without the answer.
+        self.refused = False
 
-    def wait_to_read_again(self, retry_after):
+    def wait_to_read_again(self, retry_after, longest_read):
         """Waits as long as a 429 asks, and says whether it did: not when the run has no room for it."""
         named = (retry_after or "").strip()
-        seconds = int(named) if named.isascii() and named.isdigit() else UNNAMED_WAIT_SECONDS
-        # The read after the wait can take its whole timeout, and has to end before the deadline kills the run.
-        if (self.waited + seconds > RETRY_WAIT_SECONDS
-                or time.monotonic() - self.started + seconds + READ_TIMEOUT_SECONDS > RUN_SECONDS):
+        # A float, since Python refuses to make an int of thousands of digits.
+        seconds = float(named) if named.isascii() and named.isdigit() else UNNAMED_WAIT_SECONDS
+        # The read after the wait has to end before the deadline kills the run.
+        if self.waited + seconds > RETRY_WAIT_SECONDS or time.monotonic() + seconds + longest_read > self.deadline:
             return False
         time.sleep(seconds)
         self.waited += seconds
@@ -114,10 +124,14 @@ class Confluence:
                 return json.loads(content) if content else content
             except urllib.error.HTTPError as error:
                 error.close()
-                # Only a read is sent again, after a wait as after a dropped connection.
-                if (method == "GET" and error.code == 429 and attempt < READ_ATTEMPTS
-                        and self.wait_to_read_again(error.headers.get("Retry-After"))):
-                    continue
+                # A download redirects to a media host, whose refusals are not Confluence's.
+                if error.code == 429 and urllib.parse.urlsplit(error.url).netloc == urllib.parse.urlsplit(self.base).netloc:
+                    # Only a read is sent again, after a wait as after a dropped connection. A download is two requests,
+                    # each with its own timeout.
+                    if (method == "GET" and attempt < READ_ATTEMPTS and self.wait_to_read_again(
+                            error.headers.get("Retry-After"), READ_TIMEOUT_SECONDS * (2 if raw else 1))):
+                        continue
+                    self.refused = self.refused or method == "GET"
                 failure = Unchecked(f"{what} failed with status {error.code}")
                 failure.status = error.code
                 raise failure from None
@@ -757,6 +771,8 @@ class Watch:
         self.unlisted(listed)
         self._save()
         self.report()
+        if self.api.refused:
+            self.error("Confluence refused a read with status 429")
         return 1 if self.failed else 0
 
     def refresh(self):
@@ -930,7 +946,7 @@ def escape(value):
 def main(environment=os.environ):
     try:
         api = Confluence(environment["API_BASE"], environment["ATLASSIAN_EMAIL"].strip(),
-                         environment["ATLASSIAN_API_TOKEN"].strip())
+                         environment["ATLASSIAN_API_TOKEN"].strip(), seconds_left(environment.get("JOB_NAME")))
         watch = Watch(api, environment["STATE_FILE"], environment["SPACE_KEY"], environment["WORD_LIST_SPACE"],
                       environment["OWNER_ACCOUNT_ID"].strip())
         return watch.run(environment["METRICS_URL"])
