@@ -2086,7 +2086,7 @@ __metadata:
     "@ha/nx-executors": "workspace:^0.1.0"
     "@ha/shell-utils": "workspace:^1.0.0"
     "@ha/ssh-public-keys": "workspace:^0.0.1"
-    "@jest/globals": "npm:^29.5.0"
+    "@jest/globals": "npm:^30.5.2"
     "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^18.19.76"
     "@types/shelljs": "npm:^0.8.15"
@@ -3366,7 +3366,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jest/globals@npm:30.5.2":
+"@jest/globals@npm:30.5.2, @jest/globals@npm:^30.5.2":
   version: 30.5.2
   resolution: "@jest/globals@npm:30.5.2"
   dependencies:
@@ -3378,7 +3378,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@jest/globals@npm:^29.5.0, @jest/globals@npm:^29.7.0":
+"@jest/globals@npm:^29.7.0":
   version: 29.7.0
   resolution: "@jest/globals@npm:29.7.0"
   dependencies:
