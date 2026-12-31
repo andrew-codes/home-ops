@@ -120,3 +120,8 @@
 
     - name: Git LFS
       ansible.builtin.import_tasks: tasks/git-lfs.yml
+
+    # Nix comes from devtools, so without it there is no store to keep it in.
+    - name: rclone for the restore check of the offsite backup
+      ansible.builtin.import_tasks: tasks/rclone.yml
+      when: devtools_enabled | bool

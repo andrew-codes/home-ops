@@ -161,6 +161,11 @@ grafana_url: https://grafana.smith-simms.family
 # Where Nix lands (setup/linux.sh installs it); `verify` checks for it.
 nix_binary: /nix/var/nix/profiles/default/bin/nix
 
+# rclone 1.76.0 (tasks/rclone.yml), by the store path that cache.nixos.org serves and signs. It is STORE_TOOLS' path in
+# scripts/bin/with-home-ops-secrets, which runs no other: move both together.
+rclone_store_path: /nix/store/bqvfcrp1lfknf12g11yjvs0rnbaxax4l-rclone-1.76.0
+rclone_link: "{{ admin_home }}/.firstmate-vm/rclone"
+
 # What `verify` expects of the VM Terraform created (kept equal to scripts/vm.ts by a test).
 expected_cores: 24
 expected_disk_gib: 1024

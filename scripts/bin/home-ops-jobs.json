@@ -972,6 +972,16 @@
       "env": "HOME_OPS_B2_REQUEST"
     }
   },
+  "truenas:b2-restore": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 300,
+    "command": ["/usr/bin/python3", "-I", "scripts/bin/home-ops-b2-read.py"],
+    "output": true,
+    "tools": ["rclone"],
+    "kept": ["HOME_OPS_KEPT_B2_KEY_ID", "HOME_OPS_KEPT_B2_KEY"],
+    "env": { "HOME_OPS_B2_REQUEST": "restore" }
+  },
   "windows-ci:router-mac": {
     "changes": false,
     "firstmate": true,

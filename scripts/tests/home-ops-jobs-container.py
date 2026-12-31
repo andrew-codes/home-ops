@@ -245,7 +245,8 @@ if behaviour.get("notes"):
     if notes:
         with open(notes, "a") as out:
             out.write("".join(line + "\n" for line in behaviour["notes"]))
-found = {name: shutil.which(name) for name in ("ansible-galaxy", "ansible-playbook", "go", "kubectl", "terraform", "sshpass")}
+found = {name: shutil.which(name)
+         for name in ("ansible-galaxy", "ansible-playbook", "go", "kubectl", "terraform", "sshpass", "rclone")}
 # What is still alive of the jobs that started before this one.
 earlier = []
 for name in os.listdir("/fixture/seen"):
@@ -275,10 +276,12 @@ if "wait" in sys.argv and json.load(open("/fixture/vault/behaviour.json")).get("
 '''
 
 # In place of the bucket read, which would call Backblaze: records what it is handed and prints the kept values.
-B2_READ = r'''import os, subprocess
+B2_READ = r'''import os, shutil, subprocess
 exec(open("/fixture/bin/record.py").read())
 record(op_reads=[subprocess.run(["op", "read", "--no-newline", name], capture_output=True, text=True).stdout
-                 for name in ("HOME_OPS_KEPT_B2_KEY_ID", "HOME_OPS_KEPT_B2_KEY")])
+                 for name in ("HOME_OPS_KEPT_B2_KEY_ID", "HOME_OPS_KEPT_B2_KEY")],
+       found={name: shutil.which(name) for name in ("go", "kubectl", "terraform", "rclone")},
+       rclone=shutil.which("rclone") and subprocess.run(["rclone"], capture_output=True, text=True).stdout)
 print(*(value for name, value in os.environ.items() if name.startswith("HOME_OPS_KEPT_")))
 '''
 
@@ -323,6 +326,8 @@ os.execv("/usr/bin/ssh-keygen.real", ["ssh-keygen"] + sys.argv[1:])
 '''
 
 LAUNCHER = SourceFileLoader("launcher", str(Path(__file__).parents[1] / "bin/with-home-ops-secrets")).load_module()
+# No profile links to it.
+RCLONE = LAUNCHER.STORE_TOOLS["rclone"]
 
 
 def add_routes(launcher, jobs):
@@ -379,7 +384,7 @@ class Harness(unittest.TestCase):
     def setUpClass(cls):
         start_user_manager()
         for folder in (REPO / "scripts/bin", BIN, VAULT, SEEN, FIXTURE / "out", STORE, PROFILE, MAC_PROFILE,
-                       SSHPASS.parent, NODE_PROGRAM.parent):
+                       SSHPASS.parent, NODE_PROGRAM.parent, RCLONE.parent):
             folder.mkdir(parents=True, exist_ok=True)
         for name in ("with-home-ops-secrets", "home-ops-jobs.json", "home-ops-cluster-status.sh",
                      "with-stream-token.sh", "home-ops-ansible.cfg", "home-ops-machine-check.py",
@@ -391,7 +396,7 @@ class Harness(unittest.TestCase):
         unused = "#!/bin/sh\nexit 1\n"
         for path, text in ((STORE / "op", OP), (Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused), (STORE / "go", unused),
-                           (STORE / "terraform", unused),
+                           (STORE / "terraform", unused), (RCLONE, "#!/bin/sh\necho \"$0\"\n"),
                            (SSHPASS, unused), (Path("/usr/bin/ssh"), SSH), (BIN / "record.py", RECORD),
                            (BIN / "observe.sh", OBSERVE)):
             path.write_text(text)
@@ -1064,7 +1069,8 @@ class Jobs(WindowsCiJobs, Harness):
     def test_requested_a_job_finds_only_the_tools_its_entry_names(self):
         for job, named in (("pbs:deploy", {"ansible-galaxy", "ansible-playbook", "sshpass"}), ("unifi:probe", set()),
                            ("mac-mini:deploy-crew-tools", {"ansible-playbook"}), ("stand-in:handed", {"go"}),
-                           ("k8s-main:vm-no-change", {"terraform"})):
+                           ("k8s-main:vm-no-change", {"terraform"}), ("truenas:b2-read", set()),
+                           ("truenas:b2-restore", {"rclone"})):
             with self.subTest(job=job):
                 self.reset()
                 code, receipt = self.run_job(job, *self.inputs(job))
@@ -1074,6 +1080,36 @@ class Jobs(WindowsCiJobs, Harness):
                 for name in named:
                     self.assertRegex(found[name], r"^/tmp/hop-\w+/job-\w+/bin/%s$" % name)
 
+    # The ask: "rclone at one pinned version", and a job that "restores one small older version". Another rclone is in
+    # each place the launcher takes a program from.
+    def test_requested_the_restore_job_restores_with_the_pinned_rclone_or_stops(self):
+        other = STORE / "rclone"
+        links = [folder / "rclone" for folder in (PROFILE, MAC_PROFILE, SSHPASS.parent, Path("/usr/bin"))]
+        away = RCLONE.with_name("rclone.away")
+        try:
+            shutil.copy(RCLONE, other)
+            for link in links:
+                link.symlink_to(other)
+            code, receipt = self.run_job("truenas:b2-restore", *self.inputs("truenas:b2-restore"))
+            self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+            [child] = self.seen()
+            self.assertEqual(child["env"]["HOME_OPS_B2_REQUEST"], "restore")
+            self.assertEqual(child["rclone"], "%s\n" % RCLONE)
+            RCLONE.rename(away)
+            for case in ("missing", "a link to another rclone in the Nix store"):
+                with self.subTest(case):
+                    self.reset()
+                    if case != "missing":
+                        RCLONE.symlink_to(other)
+                    code, receipt = self.run_job("truenas:b2-restore", *self.inputs("truenas:b2-restore"))
+                    self.assertEqual((code, receipt["STAGE"], receipt.get("TOOL")), (1, "TOOL", "rclone"), receipt)
+                    self.assertEqual((self.calls(), self.seen()), ([], []))
+        finally:
+            for link in (*links, other):
+                link.unlink(missing_ok=True)
+            if away.exists():
+                away.replace(RCLONE)
+
     def test_requested_a_missing_or_loosely_held_tool_stops_before_any_vault_request(self):
         # Only the Mac runs the deploy, so firstmate's tool checks are those of the read that names a tool.
         jobs = {"linux": "cluster:status", "darwin": "pbs:deploy"}
@@ -1081,7 +1117,7 @@ class Jobs(WindowsCiJobs, Harness):
         def run_tool_job(platform, name=None):
             self.reset()
             # HOO-1197: "The Windows build calls go ... add it with the same ownership checks".
-            job = "stand-in:handed" if name == "go" else jobs[platform]
+            job = {"go": "stand-in:handed", "rclone": "truenas:b2-restore"}.get(name, jobs[platform])
             return self.run_job(job, *self.inputs(job), platform=platform)
 
         def refused(name, platform):
@@ -1090,7 +1126,7 @@ class Jobs(WindowsCiJobs, Harness):
             self.assertEqual((self.calls(), self.seen()), ([], []))
 
         for path, name, platform in ((STAND_IN_KUBECTL, "kubectl", "linux"), (SSHPASS, "sshpass", "darwin"),
-                                     (STORE / "go", "go", "linux"),
+                                     (STORE / "go", "go", "linux"), (RCLONE, "rclone", "linux"),
                                      (STORE / "ansible-playbook", "ansible-playbook", "darwin")):
             with self.subTest(tool=name):
                 path.chmod(0o775)
