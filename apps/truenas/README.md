@@ -161,12 +161,14 @@ The planned rule is `daysFromHidingToDeleting: 3`, with `daysFromUploadingToHidi
 
 "Four nightly backups" is an approximation, not a guarantee. A file that changes every night and whose nightly upload succeeds ends up with its current version and three replaced ones, so four copies. A file that does not change keeps only its current version. A failed sync can upload some files and not others, so counts differ from file to file. Three failed nights in a row can leave only the newest copy of a file.
 
-Restore a file as it was on an earlier night with rclone's `--b2-version-at` (read only; it writes only the local folder you name). These rclone steps have not been tried on this bucket yet; the retrieval of an older version by file id was checked on 29 December 2026 (see the plan of the change). Until a restore with these steps has run, treat them as untested. Pick a UTC time after the sync you want had finished and before the next upload replaced the version: the nightly syncs start 04:00 to 07:00 local, which is 09:00 to 12:00 UTC in winter (one hour earlier in summer, when US clocks are on daylight time). Quote the path, since it may contain spaces or shell characters:
+Restore a file as it was on an earlier night with rclone's `--b2-version-at` (read only; it writes only the local folder you name). A restore with these steps was tried on this bucket on 30 December 2026: a small file in `tm-mba-13` came back as it was the night before, with the SHA-1 that Backblaze lists. Pick a UTC time after the version you want was uploaded and before the next newer row of that file in the `truenas:b2-read` list (the row above it), whatever that row is: an upload, a hide marker or an unfinished upload (`start`). rclone takes the newest row at that time and looks no further, so the restore fails when that row is an unfinished upload, even though the version you want is still listed. The nightly syncs start 04:00 to 07:00 local, which is 09:00 to 12:00 UTC in winter (one hour earlier in summer, when US clocks are on daylight time). Quote the path, since it may contain spaces or shell characters:
 
 ```bash
 rclone --b2-version-at "2026-12-25T10:00:00Z" copy \
   "b2:smith-simms-family-truenas/tm-mba-13/<path-in-folder>" ./restore/
 ```
+
+rclone exits 0 and restores nothing when no version is that old or the file was hidden at that time. Check that the file is in `./restore/` and that its SHA-1 is the one in the list.
 
 The remote `b2` is an rclone B2 remote set up with a read-only key limited to this bucket; the key never goes on the command line. A version past its limit is deleted on Backblaze's next daily run. Until that run it can still be listed and restored, so check for an older version before you give up on it.
 
