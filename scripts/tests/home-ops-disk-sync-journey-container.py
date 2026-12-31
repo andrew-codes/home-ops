@@ -81,9 +81,10 @@ class Journey(disk.SentToTheNode):
         self.assertNotIn(harness.TOKEN, kept)
         self.assertNotRegex(kept, r"(?:\d{1,3}\.){3}\d{1,3}")
         self.assertEqual(self.drive.holders(), set())
-        # At its real length too, all the program wrote is in the one place.
-        used = sorted(self.drive.used())
-        self.assertTrue(used and disk.PLACE <= used[0] and used[-1] < disk.PLACE_END, (used[:1], used[-1:]))
+        # At its real length too, the program wrote in the one place alone, and left nothing but its mark.
+        written = sorted(self.drive.written())
+        self.assertTrue(disk.PLACE <= written[0] and written[-1] < disk.PLACE_END, (written[0], written[-1]))
+        self.assertEqual(list(self.drive.used()), [disk.PLACE])
         self.assertSentOnly("60", "64", "1500", "180", "15")
 
     def test_a_fast_drive(self):

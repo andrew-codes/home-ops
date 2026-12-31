@@ -2,9 +2,10 @@
 """The job pve-node-2:disk-sync (home-ops-jobs.md): whether the new drive fitted in pve-node-2 for VM disks completes
 small synced writes fast enough for etcd, before the drive gets its storage and k8s-main moves there.
 
-It signs in to pve-node-2 alone and sends it one program, home-ops-disk-sync-node.py. That finds the new drive, reads all
-of it, and writes on it only when nothing but an earlier test of the same drive ever did. The figures and the verdict stay
-on this computer, since a job that changes something returns only its receipt. The job succeeds only on a pass."""
+It signs in to pve-node-2 alone and sends it one program, home-ops-disk-sync-node.py. That finds the new drive, keeps other
+programs from writing on it, reads all of it, and writes only when it holds nothing but the mark of an earlier test. The
+figures and the verdict stay on this computer, since a job that changes something returns only its receipt. The job succeeds
+only on a pass."""
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 import math

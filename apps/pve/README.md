@@ -1258,8 +1258,9 @@ PVE_NODE=pve-node-2 PVE_VM_DRIVE=apply OP_VAULT=home-ops yarn nx run pve:add-vm-
 
 The command reads the whole drive again, so keep the MacBook Pro awake for 10 to 20 minutes. It refuses unless this is the
 drive that the test in step 2 measured to its end, and nothing else was written on it. Then it makes an LVM thin pool over the
-whole drive and the storage `nvme-vm` for this node alone. It ends with `PASS` once the storage is an active pool on that
-drive and on no other. Run again, it only checks that. No VM moves and nothing restarts.
+whole drive and the storage `nvme-vm` for this node alone. Until Proxmox is done, the kernel refuses every other program that
+tries to open the drive to write. The command ends with `PASS` once the storage is an active pool on that drive and on no
+other. Run again, it only checks that. No VM moves and nothing restarts.
 
 - If the connection breaks while it reads, it made nothing. The read on the node ends by itself within 25 minutes. Run the
   command again after that.
