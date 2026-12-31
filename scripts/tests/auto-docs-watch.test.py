@@ -25,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.parse
@@ -1579,27 +1580,36 @@ class Watching(Case):
 
     def test_a_read_is_not_sent_again_once_its_time_has_passed(self):
         path = "/wiki/rest/api/user/current"
+        for slept_late, started_late in ((61, 0), (0, 61)):  # Of the 60 seconds kept for the read.
+            with self.subTest(slept_late=slept_late, started_late=started_late):
+                workers = []
 
-        started = []
+                class Worker(threading.Thread):
+                    def start(worker):
+                        self.clock.now += started_late
+                        workers.append(worker)
+                        super().start()
 
-        class LateThread(threading.Thread):
-            def start(thread):
-                self.clock.now += 61  # Of the 60 seconds kept for the read.
-                started.append(thread)
-                super().start()
-
-        for slept_late, thread in ((61, threading.Thread), (0, LateThread)):
-            with self.subTest(slept_late=slept_late):
                 api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
                 self.clock.late = slept_late
                 self.site.requests.clear()
                 self.site.limits = {("GET", path): ["0"]}
-                with mock.patch.object(docs_watch.threading, "Thread", thread), self.assertRaises(docs_watch.Unchecked):
+                # Only the job's own threads: the stand-in starts one for each request.
+                with mock.patch.object(docs_watch, "threading", types.SimpleNamespace(Thread=Worker)), \
+                        self.assertRaises(docs_watch.Unchecked):
                     api.get("the read", path)
-                for late in started:
-                    late.join()  # So that anything it sends has arrived.
+                self.assertEqual(len(workers), 1)
+                workers[0].join()  # So that anything it sends has arrived.
                 self.assertEqual(self.site.sent("GET", path), 1)
                 self.assertTrue(api.refused)
+
+    def test_an_answer_that_is_complete_only_after_the_cutoff_does_not_count(self):
+        def read():
+            self.clock.now += 2  # The caller wakes to an answer already there, a second past the cutoff.
+            return {}
+
+        with self.assertRaises(TimeoutError):
+            docs_watch.answer_by(self.clock.now + 1, read)
 
     def test_a_read_sent_again_near_its_cutoff_has_only_what_is_left(self):
         path = "/wiki/rest/api/user/current"

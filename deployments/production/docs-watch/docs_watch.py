@@ -87,8 +87,8 @@ def seconds_left(job_name):
 
 def answer_by(cutoff, read):
     """What `read` gives, or TimeoutError when it has not by `cutoff`, a time on the monotonic clock that a socket's
-    timeout does not hold it to. Nothing is read once the cutoff has passed. A read given up goes on in its thread until
-    the process ends, so only a read may come here."""
+    timeout does not hold it to. No read starts at or past the cutoff, and no answer counts that arrives after it. A
+    read given up goes on in its thread until the process ends, so only a read may come here."""
     done = queue.Queue()
 
     def work():
@@ -105,6 +105,9 @@ def answer_by(cutoff, read):
         answered, value = done.get(timeout=max(cutoff - time.monotonic(), 0))
     except queue.Empty:
         raise TimeoutError from None
+    # get() hands over an answer already queued, however late the caller wakes.
+    if time.monotonic() > cutoff:
+        raise TimeoutError
     if answered:
         return value
     raise value
