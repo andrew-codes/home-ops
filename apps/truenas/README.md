@@ -174,6 +174,71 @@ The remote `b2` is an rclone B2 remote set up with a read-only key limited to th
 
 Folders in the bucket, as read on 28 December: `tm-mba-13`, `tm-mbp-14`, `gaming-pc`, `tank-replicas` and `backup-home-assistant`. The vars file leaves the folders of the last three tasks unset until they are confirmed against the live tasks.
 
+### The sync key
+
+The NAS syncs with a Backblaze application key that cannot delete a stored version:
+
+| Setting          | Value                                                 |
+| ---------------- | ----------------------------------------------------- |
+| Name             | `smith-simms-family-truenas-sync-<random ending>`     |
+| Bucket           | `smith-simms-family-truenas` only                     |
+| Rights           | `listBuckets`, `listFiles`, `readFiles`, `writeFiles` |
+| File name prefix | none                                                  |
+| Expiry           | none                                                  |
+
+A sync lists, uploads and hides. Hiding a removed file needs only `writeFiles`, and `readFiles` lets rclone copy a file in place when only its modification time changed. TrueNAS 27.0 does not tell rclone to delete for good on B2, so a sync needs no `deleteFiles`. The bucket's lifecycle rule removes hidden files.
+
+What this key can still do: `writeFiles` lets it hide or upload over any file in the bucket, including files another backup method keeps there. The hidden version stays only as long as the lifecycle rule keeps it. A backup that must be out of this key's reach needs a bucket of its own.
+
+Backblaze's website cannot make a key with these rights, so [`scripts/b2-key.ts`](scripts/b2-key.ts) makes it through the API. The captain runs it in Terminal on the MacBook Pro, never an agent session. It needs `rclone`, `op` signed in to the 1Password app and, to create the key, a key that may `writeKeys`, `deleteKeys`, `listKeys`, `deleteFiles`, `listBuckets` and `listFiles` (the master application key is one), named by its two 1Password references. A value in place of a reference is refused:
+
+A write to the truenas item replaces the whole item with what `op` is sent, which can remove a passkey. Before you run it, open the item in the 1Password app, check that it shows no passkey, and name that item in `B2_ITEM_ID` and, in `B2_ITEM_VERSION`, the version you checked in the app. The command below prints both; if the item was saved since your check, check it again:
+
+```bash
+op item get truenas --vault <vault-name> --format json --cache=false | jq '{id, version}'
+```
+
+Do not edit the item while the command runs.
+
+```bash
+env -u OP_SERVICE_ACCOUNT_TOKEN OP_VAULT=<vault-name> \
+  B2_ITEM_ID=<id> B2_ITEM_VERSION=<version> \
+  B2_ADMIN_KEY_ID_REF='op://<vault>/<item>/<field>' B2_ADMIN_KEY_REF='op://<vault>/<item>/<field>' \
+  nix shell nixpkgs#rclone -c yarn nx run truenas:b2-key-switch
+```
+
+In order, it:
+
+1. stops if `truenas/b2-bucket` names another bucket than `vars/cloudsync.yml`;
+2. sends a signing request with `andrew-mbp/public-key`, so 1Password shows its prompt, then reads the NAS over SSH with that key alone, only when the NAS presents its saved host key (`truenas/ssh-host-key`, or the older `truenas-firstmate-ssh/host-key` while that field is absent or empty; see [Home Ops jobs](../../scripts/bin/home-ops-jobs.md)). The write is held to the same key. It stops unless every cloud sync task in the vars uses the credential on the NAS, and everything that uses the credential uploads to the bucket;
+3. picks the key's name, which ends in random characters, prints it, and writes it to `truenas/b2-key-new-name`. It creates no key unless `op` reports success and the item reads back with the name, so an item that takes no write costs no key. That field, and the version it adds to the item's history, stay even when no key follows;
+4. creates the key;
+5. proves it with rclone, with none of your `RCLONE_*` settings, in a throwaway `_key-trial-*` folder: two syncs that change, remove and re-date files, the folder's contents and modification time checked, the removed file hidden with its version kept, and an attempt to delete a version refused for the key's rights. It removes the folder's files with the admin key;
+6. saves the key to `truenas/b2-key-id` and `truenas/b2-key`, and its ID to `truenas/b2-key-trial-id` as the record that it passed;
+7. applies only the cloud credential ([`src/deploy/b2-credential.yml`](src/deploy/b2-credential.yml)) over the same SSH settings, and checks the NAS holds the new key ID.
+
+When a step before the save fails, the new key is deleted and the NAS is left as it was. An answer can be lost, or the work done after the command gave up, so the command says what it cannot know. A key whose creation got no answer is looked for by its name and deleted; when it is not listed yet, the error says to look again. From the save on, the key is never deleted: unless the truenas item reads back as written, the error names the key for you to check. It gives `op`'s reason only as one of a few fixed sentences, because `op`'s own words can quote the item. The command sends the item to `op item edit` through a pipe, because `op` has been seen to leave unread what Node hands it directly. Whatever the command could not confirm it removed, a key or a trial folder, is named too. A connection to the NAS that drops during the write or the read after it leaves the NAS either way: the command says it cannot confirm that the NAS uses the key, and tries nothing again. The one request it sends twice is a Backblaze read that got no answer.
+
+It takes the stored key from the item, and reads it uncached before it starts, before each write and before it writes the NAS. It stops unless it is the item `B2_ITEM_ID` names, at `B2_ITEM_VERSION` or the version its own confirmed write made, with `ip`, `username` and `health-dir` each there once and not blank. The NAS gets only the key pair the item then holds. A write is confirmed only when every field reads back as written, one version on. These checks do not lock the item: an earlier save can still land between a check and the write that follows.
+
+An interrupted or unconfirmed edit needs reconciling even when the old version still reads back, because the edit can arrive later.
+
+**Hold after an unconfirmed request.** Do not run the command again when the error says 1Password did not confirm a write, the test write of the name included, that Backblaze may still make a key, or that the run cannot confirm the NAS uses the key. The same goes for a run interrupted after a line that starts `Writing the` or `Creating a key named`. The request can still take effect, and one look at the item or the key list does not show that it never will. Each write sends the whole item, so a late one puts back the key the item held when that run read it, while the NAS keeps a newer one. Keep any key the lines name, and report them so the request can be reconciled first. A write is reconciled only when evidence from the computer that sent it, or from 1Password, shows that it was never sent or has settled. An old ID in the item shows neither, and neither does the time the item was last changed.
+
+Running it again after a run that saved the key is safe. Name the item's new version, checked as above. With a key in 1Password that is limited as above and matches `truenas/b2-key-trial-id`, it needs no admin key and only applies it. With one that has no such record it runs the trial first, which needs the admin key. The command revokes no old key.
+
+**Revoking a replaced key.** The command leaves the old key working. Revoke a key only when all of these are true:
+
+- the job below shows the new key's ending on the NAS's `Backblaze B2` credential, and every cloud sync task, the license database's included, using that credential;
+- each of those tasks has succeeded since the switch: `truenas_task_state{type="cloudsync",state="SUCCESS"}` is present for it and its `truenas_task_last_run_timestamp_seconds` is after the switch. `truenas_task_failed` being 0 is not enough, since it is also 0 for a run that is pending, running or aborted;
+- no task and no other place in the job's output uses the old key's ending, and nothing the job does not read uses it. It reads the NAS, the backup server and three 1Password fields, not the whole account.
+
+The keys `smith-simms-family-truenas`, `smith-simms-family-truenas-next` and `SmithSimmsBucket` were deleted on 31 December 2026. The NAS still saves a cloud credential named `smith-simms-family-truenas` that holds the first of them. No task uses it.
+
+One more unused key, left by a switch run that stopped, is not covered by the list above. Keep it until at least 29 January 2027. Before revoking it, run the job below again to see that `truenas/b2-key-id` and the NAS credential name the same new key, check that nothing else uses the unused key, and get the captain's own yes.
+
+**Which key each place uses.** The reviewed job `truenas:b2-key-ids` ([`home-ops-b2-key-ids.py`](../../scripts/bin/home-ops-b2-key-ids.py)) prints the last four characters of the key ID of every B2 credential on the NAS, of the backup server's S3 endpoints and of `truenas/b2-key-id`, `velero/key-id` and `terraform-state/key-id`, and which credential each NAS task uses. Anything in those places that is not a key ID is shown as `not a Backblaze key ID`, and no key leaves the NAS or the backup server.
+
 ### TODO: values to confirm before the first deploy
 
 The author had no SSH access to the NAS. The task names, paths and daily start times came from the `truenas_task_*` health metrics, and the bucket (`smith-simms-family-truenas`) and the folder of the mba-13 task (`tm-mba-13`) from the failed task's error. Check the rest with one read-only call, then correct the vars file:
@@ -196,7 +261,7 @@ The captain runs the whole play with `OP_VAULT=<vault-name> yarn nx run truenas:
 
 ### Checking the backups without the NAS key
 
-The NAS's key stays with the NAS. To read the bucket, a second key is made on Backblaze's website, under Application Keys: access to `smith-simms-family-truenas` only, type of access `Read Only`, no file name prefix, duration `1209600` seconds (14 days). Its ID and the key itself are kept in Infinitary Secrets as `truenas-b2-read-key-id` and `truenas-b2-read-application-key`. The website shows the key once. After the 14 days, make a new one and replace both secrets.
+[The sync key](#the-sync-key) stays with the NAS. To read the bucket, a second key is made on Backblaze's website, under Application Keys: access to `smith-simms-family-truenas` only, type of access `Read Only`, no file name prefix, duration `1209600` seconds (14 days). Its ID and the key itself are kept in Infinitary Secrets as `truenas-b2-read-key-id` and `truenas-b2-read-application-key`. The website shows the key once. After the 14 days, make a new one and replace both secrets.
 
 The reviewed job `truenas:b2-read` ([`home-ops-b2-read.py`](../../scripts/bin/home-ops-b2-read.py)) reads the bucket with it ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)). A run maps the two secrets to `HOME_OPS_KEPT_B2_KEY_ID` and `HOME_OPS_KEPT_B2_KEY`, beside the service account token. It needs `listBuckets`, `listFiles` and `readFiles` (`listBuckets` also returns the lifecycle rules). It refuses a key with a right that a `Read Only` key on one bucket does not have, such as `listAllBucketNames`, and a key that does not end within 14 days. `--input` is one of:
 

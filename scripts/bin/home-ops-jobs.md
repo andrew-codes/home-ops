@@ -440,6 +440,7 @@ the next `deploy` puts the same signed build back.
 | `unifi:ci-plan`, `unifi:ci-verify`           | no               | yes          | `CI_MACBOOK_IPS`, such as `192.0.2.10,192.0.2.5`: the MacBook Pro's, then firstmate's | yes        |
 | `stream-token:check`                         | no               | yes          |                                                                                       | yes        |
 | `cluster:status`                             | no               | yes          |                                                                                       | yes        |
+| `truenas:b2-key-ids`                         | no               | yes          |                                                                                       | yes        |
 | `truenas:b2-read`                            | no               | yes          | a request, such as `rule` (required)                                                  | yes        |
 | `truenas:b2-restore`                         | no               | yes          |                                                                                       | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |

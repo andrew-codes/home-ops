@@ -1010,6 +1010,48 @@
       "env": "PBS_ENABLE_NUT"
     }
   },
+  "truenas:b2-key-ids": {
+    "changes": false,
+    "firstmate": true,
+    "timeoutSeconds": 180,
+    "command": ["/usr/bin/python3", "-I", "scripts/bin/home-ops-b2-key-ids.py"],
+    "output": true,
+    "env": {
+      "HOME_OPS_CHECK_HOST": "{field:op://home-ops/truenas/ip}",
+      "HOME_OPS_CHECK_USER": "{field:op://home-ops/truenas/username}",
+      "HOME_OPS_CHECK_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_CHECK_IDENTITY": "{file:identity}",
+      "HOME_OPS_PBS_HOST": "{field:op://home-ops/pbs/ip}",
+      "HOME_OPS_PBS_USER": "{field:op://home-ops/pbs/username}",
+      "HOME_OPS_PBS_KNOWN_HOSTS": "{file:pbs_known_hosts}",
+      "HOME_OPS_PBS_IDENTITY": "{file:pbs_identity}",
+      "HOME_OPS_B2_TRUENAS_KEY_ID": "{field:op://home-ops/truenas/b2-key-id}",
+      "HOME_OPS_B2_VELERO_KEY_ID": "{field:op://home-ops/velero/key-id}",
+      "HOME_OPS_B2_TERRAFORM_KEY_ID": "{field:op://home-ops/terraform-state/key-id}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/truenas/ip",
+        "hostKey": "op://home-ops/truenas/ssh-host-key",
+        "olderHostKey": "op://home-ops/truenas-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/truenas-firstmate-ssh/public key"
+      },
+      "pbs_known_hosts": {
+        "host": "op://home-ops/pbs/ip",
+        "hostKey": "op://home-ops/pbs/ssh-host-key",
+        "olderHostKey": "op://home-ops/pbs-firstmate-ssh/host-key"
+      },
+      "pbs_identity": {
+        "publicKey": "op://home-ops/pbs-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/truenas-firstmate-ssh/private key?ssh-format=openssh",
+      "op://home-ops/pbs-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
   "truenas:b2-read": {
     "changes": false,
     "firstmate": true,
