@@ -235,6 +235,8 @@ Running it again after a run that saved the key is safe. Name the item's new ver
 
 The keys `smith-simms-family-truenas`, `smith-simms-family-truenas-next` and `SmithSimmsBucket` were deleted on 31 December 2026. The NAS still saves a cloud credential named `smith-simms-family-truenas` that holds the first of them. No task uses it.
 
+One more unused key, left by a switch run that stopped, is not covered by the list above. Keep it until at least 29 January 2027. Before revoking it, run the job below again to see that `truenas/b2-key-id` and the NAS credential name the same new key, check that nothing else uses the unused key, and get the captain's own yes.
+
 **Which key each place uses.** The reviewed job `truenas:b2-key-ids` ([`home-ops-b2-key-ids.py`](../../scripts/bin/home-ops-b2-key-ids.py)) prints the last four characters of the key ID of every B2 credential on the NAS, of the backup server's S3 endpoints and of `truenas/b2-key-id`, `velero/key-id` and `terraform-state/key-id`, and which credential each NAS task uses. Anything in those places that is not a key ID is shown as `not a Backblaze key ID`, and no key leaves the NAS or the backup server.
 
 ### TODO: values to confirm before the first deploy
