@@ -14,9 +14,10 @@ The drive is the one that calls itself a WD_BLACK SN850X of 2 TB. Linux gives th
 whichever it finds there, so the drive is opened by its lasting identity, and asked for it again once it is held.
 
 `measure` and `measured` read the whole drive first. Each byte has to be a zero, but for the mark that a whole test of this
-very drive leaves. Any other byte is somebody's, and then nothing is written. From before that read to its last write,
-`measure` has the kernel refuse every other program that would open the drive to write. `give` does so from before it
-compares the state until the command has ended."""
+very drive leaves. Any other byte is somebody's, and then nothing is written. They also stop when the drive has a partition,
+or when anything else has the drive open. From before that read to its last write, `measure` has the kernel refuse every
+other program that would open the drive to write. `give` does so from before it compares the state until the command has
+ended."""
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import errno
@@ -24,6 +25,7 @@ import glob
 import json
 import mmap
 import os
+from pathlib import Path
 import re
 import select
 import signal
@@ -31,6 +33,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -41,6 +44,8 @@ FACTS = '/sys/dev/block/'
 NAMES = '/dev/disk/by-id/nvme-'
 # The top of the groups that hold every process of the node (cgroup v2).
 GROUPS = '/sys/fs/cgroup'
+# What the running kernel says of its own structures (BTF), and the name of this start of the node.
+KERNEL, BOOT = '/sys/kernel/btf/vmlinux', '/proc/sys/kernel/random/boot_id'
 # The write size of the fio test that is commonly used to judge a disk for etcd. This cluster's own etcd wrote about
 # 3600 bytes a sync in December 2026.
 RECORD_BYTES = 2300
@@ -62,6 +67,8 @@ MARK_BYTES = 4096
 CLEAR_SECONDS = 5
 # What one read of the look takes, and after how much it stops when something was found.
 LOOK_BYTES, LOOK_STRETCH = 4 * MIB, 256 * MIB
+# How long somebody else can still have the drive open, as udev and LVM do for a moment when they look at a drive.
+OTHERS_SECONDS = 10
 # The seconds for a look at 2 TB. PCIe 3.0 lets it end in about 11 minutes.
 LOOK_LIMIT = 1500
 
@@ -94,16 +101,26 @@ def bpf(command, *layout):
     return answer
 
 
+def load(kind, steps, name, attached=0):
+    """A small program for the kernel (BPF_PROG_LOAD). Its instructions are as linux/bpf.h has them: code, registers, offset
+    and number."""
+    program = ctypes.create_string_buffer(b''.join(struct.pack('<BBhI', *step) for step in steps))
+    terms = ctypes.create_string_buffer(b'GPL')
+    return bpf(5, '<IIQQIIQII16sII', kind, len(steps), ctypes.addressof(program), ctypes.addressof(terms), 0, 0, 0, 0, 0,
+               name, 0, attached)
+
+
 def keep_others_out(device, own=0):
     """Until every process that has the returned file closed it, the kernel lets no process open this drive to write, but
-    those of the group with the number `own`. That also ends when they are killed. Files that are open already go on.
+    those of the group with the number `own`. That also ends when they are killed. Files that are open already go on, so
+    only_open_here comes after it.
 
     An exclusive claim does not do that: it refuses only those who ask for one too. This is the rule by which the kernel
     keeps a container from the drives of its host, laid on the group that holds all others. It is asked each time that
     anything opens a drive by its number, also by another name and for a mount or for LVM."""
     major, minor = os.major(device.st_rdev), os.minor(device.st_rdev)
     a_drive_to_write = 4 << 16 | 1
-    # The instructions, as linux/bpf.h has them: code, registers, offset and number. An offset counts from the next one.
+    # An offset counts from the next instruction.
     steps = (
         (0x61, 0x12, 0, 0), (0x61, 0x13, 4, 0), (0x61, 0x14, 8, 0),  # What is opened and how, its major and its minor.
         (0x55, 0x03, 9, major), (0x55, 0x04, 8, minor),  # Another device: allow.
@@ -112,12 +129,9 @@ def keep_others_out(device, own=0):
         (0x18, 0x01, 0, own & 0xffffffff), (0, 0, 0, own >> 32), (0x1d, 0x10, 2, 0),  # The own group: allow.
         (0xb7, 0, 0, 0), (0x95, 0, 0, 0),  # Refuse.
         (0xb7, 0, 0, 1), (0x95, 0, 0, 0))  # Allow.
-    program = ctypes.create_string_buffer(b''.join(struct.pack('<BBhI', *step) for step in steps))
-    terms = ctypes.create_string_buffer(b'GPL')
-    # BPF_PROG_LOAD of a BPF_PROG_TYPE_CGROUP_DEVICE, and BPF_LINK_CREATE. A link ends with its last open file, which an
-    # attached program does not.
-    loaded = bpf(5, '<IIQQIIQII16sII', 15, len(steps), ctypes.addressof(program), ctypes.addressof(terms), 0, 0, 0, 0, 0,
-                 b'keep_others_out', 0, 6)
+    # A BPF_PROG_TYPE_CGROUP_DEVICE, and then BPF_LINK_CREATE. A link ends with its last open file, which an attached
+    # program does not.
+    loaded = load(15, steps, b'keep_others_out', 6)
     everybody = os.open(GROUPS, os.O_RDONLY)
     try:
         return bpf(28, '<IIII', loaded, everybody, 6, 0)
@@ -126,29 +140,90 @@ def keep_others_out(device, own=0):
         os.close(loaded)
 
 
-def own_group():
-    """The number of the group that the node made for this connection. A command and all it starts stay in it."""
+def enter_own_group():
+    """Moves this process to a new group with nothing else in it, and returns the number of that group. All that the process
+    starts stays in it. systemd removes the group with the one of this connection, which it is in."""
     with open('/proc/self/cgroup') as groups:
-        path = groups.read().strip().rpartition('::')[2]
-    # Any other group can hold processes that have nothing to do with this one.
-    if not re.search(r'/session-[^/]+\.scope$', path):
-        raise Stopped('this connection has no group of its own')
-    return os.stat(GROUPS + path).st_ino
+        above = GROUPS + groups.read().strip().rpartition('::')[2]
+    try:
+        group = tempfile.mkdtemp(prefix='home-ops-disk-sync-', dir=above)
+        with open(group + '/cgroup.procs', 'w') as inside:
+            inside.write('0')
+    except OSError:
+        raise Stopped('the command cannot have a group of its own')
+    return os.stat(group).st_ino
 
 
-def opened_to_write(device):
-    """Whether another process has this drive open to write, so from before others were kept out."""
-    for file in glob.iglob('/proc/[0-9]*/fd/*'):
-        try:
-            found = os.stat(file)
-            if (stat.S_ISBLK(found.st_mode) and found.st_rdev == device.st_rdev
-                    and file.split('/')[2] != str(os.getpid())):
-                with open(file.replace('/fd/', '/fdinfo/')) as about:
-                    if int(re.search(r'flags:\s*(\d+)', about.read())[1], 8) & os.O_ACCMODE != os.O_RDONLY:
-                        return True
-        except OSError:  # The process ended or closed the file meanwhile.
-            continue
-    return False
+def places(*members):
+    """How many bytes after the start of its structure each of these members is in the running kernel."""
+    # The description of a type takes 12 bytes, then this many by its kind, and this many more for each member.
+    behind = {1: (4, 0), 3: (12, 0), 4: (0, 12), 5: (0, 12), 6: (0, 8), 13: (0, 8), 14: (4, 0), 15: (0, 12), 17: (4, 0),
+              19: (0, 12), **dict.fromkeys((2, 7, 8, 9, 10, 11, 12, 16, 18), (0, 0))}
+    with open(KERNEL, 'rb') as file:
+        held = file.read()
+    header, types, length, names = struct.unpack_from('<4xIIII', held)
+
+    def name(at):
+        return held[header + names + at:held.index(b'\0', header + names + at)].decode()
+
+    found, at = {}, header + types
+    while at < header + types + length:
+        called, about, _ = struct.unpack_from('<III', held, at)
+        kind, count, at = about >> 24 & 31, about & 0xffff, at + 12
+        if kind not in behind:
+            raise Stopped('the kernel describes itself in a way that is not known here')
+        more = behind[kind][0] + behind[kind][1] * count
+        if kind == 4 and name(called) in dict(members):
+            for member, _, place in struct.iter_unpack('<III', held[at:at + more]):
+                # In bits, and with bit fields in the structure, the number of bits comes before it.
+                found.setdefault((name(called), name(member)), set()).add((place & 0xffffff if about >> 31 else place) // 8)
+        at += more
+    if any(len(found.get(member, ())) != 1 for member in members):
+        raise Stopped('the kernel does not say who has the drive open')
+    return [place for member in members for place in found[member]]
+
+
+def only_open_here(direct):
+    """Stops unless the two files of `hold` are all that has this drive open. The kernel counts them to know when nobody uses
+    a drive any more. So its count also has a file that a mapping or the kernel itself still uses, which no process lists.
+
+    It shows that count to no program. So a small one inside it copies the count each time that a read or a write of this
+    drive begins."""
+    device = os.fstat(direct)
+    drive, number, count = places(('bio', 'bi_bdev'), ('block_device', 'bd_dev'), ('block_device', 'bd_openers'))
+
+    def copy(register, offset, size, *to):
+        """bpf_probe_read_kernel from this many bytes behind the address in the register."""
+        return ((0xbf, register << 4 | 3, 0, 0), (0x07, 0x03, 0, offset), (0xb7, 0x02, 0, size), *to, (0x85, 0, 0, 113))
+
+    # BPF_MAP_CREATE of an array with one number, which this process can map.
+    shared = bpf(0, '<IIIII', 2, 4, 4, 1, 1 << 10)
+    stack = (0xbf, 0xa1, 0, 0), (0x07, 0x01, 0, 2 ** 32 - 8)
+    loaded = load(17, (  # BPF_PROG_TYPE_RAW_TRACEPOINT
+        (0x79, 0x16, 0, 0), *copy(6, drive, 8, *stack), (0x79, 0xa7, -8, 0),
+        *copy(7, number, 4, *stack), (0x61, 0xa1, -8, 0),
+        (0x56, 0x01, 6, os.major(device.st_rdev) << 20 | os.minor(device.st_rdev)),  # Another drive.
+        *copy(7, count, 4, (0x18, 0x21, 0, shared), (0, 0, 0, 0)),
+        (0xb7, 0, 0, 0), (0x95, 0, 0, 0)), b'only_open_here')
+    event = ctypes.create_string_buffer(b'block_bio_queue')
+    attached = bpf(17, '<QQ', ctypes.addressof(event), loaded)
+    try:
+        with mmap.mmap(shared, mmap.PAGESIZE) as seen, mmap.mmap(-1, MARK_BYTES) as block:
+            until = time.perf_counter() + OTHERS_SECONDS
+            while True:
+                seen[:4] = bytes(4)
+                os.preadv(direct, [block], 0)
+                files = int.from_bytes(seen[:4], sys.byteorder)
+                if files == 2:
+                    return
+                if not files:
+                    raise Stopped('the kernel does not say who has the drive open')
+                if time.perf_counter() > until:
+                    raise Stopped('another program has the drive open')
+                time.sleep(0.1)
+    finally:
+        for file in (attached, loaded, shared):
+            os.close(file)
 
 
 def number(device):
@@ -219,17 +294,19 @@ def only_zeros(direct, start, end):
 
 
 def writes(direct):
-    """The sectors that anybody wrote on the drive and discarded since the node started, as the kernel counts them. The
-    count is final once others are kept out."""
-    device = os.fstat(direct)
-    # Before the count: what such a process writes later would be in no count.
-    if opened_to_write(device):
-        raise Stopped('another program can write on the drive')
+    """What stays the same as long as nobody writes on the drive: this start of the node, the number of times that the kernel
+    had found a drive when it found this one, and the sectors that were written and discarded since then. The kernel counts
+    those from zero again when the node restarts, or when the drive was taken out and put back."""
+    facts = FACTS + number(os.fstat(direct))
+    # A partition has a number of its own, and others are kept from that of the drive alone.
+    if glob.glob(facts + '/*/partition'):
+        raise Stopped('the drive has a partition')
+    # Before the sectors are read: what such a program writes later would not be among them.
+    only_open_here(direct)
     # What still waits in the node's memory counts only once it is on its way to the drive.
     os.fsync(direct)
-    with open(FACTS + number(device) + '/stat') as fact:
-        counts = fact.read().split()
-    return '%s %s' % (counts[6], counts[13])
+    boot, found, counts = (Path(fact).read_text().split() for fact in (BOOT, facts + '/diskseq', facts + '/stat'))
+    return ' '.join(boot + found + [counts[6], counts[13]])
 
 
 def look(direct, wwid):
@@ -337,6 +414,8 @@ def measure(seconds, mib_per_second, look_limit, limit, silent):
         # The place held nothing at the look and nobody else could write since, so all that is in it is from this test.
         write_whole(file, bytes(AREA), PLACE)
         os.fdatasync(file)
+    # A test counts only when the job was there until its end.
+    wait_until(0)
     write_whole(file, mark(wwid), PLACE)
     os.fdatasync(file)
     return answer
@@ -365,7 +444,7 @@ def measured(look_limit=LOOK_LIMIT):
 def give(seen, *command):
     wwid = new_drive()
     file, direct = hold(wwid, os.O_RDONLY)
-    kept_out = keep_others_out(os.fstat(direct), own_group())
+    kept_out = keep_others_out(os.fstat(direct), enter_own_group())
     if state(wwid, writes(direct)) != seen:
         raise Stopped('this is not the drive that was read or something wrote on it since')
     path = os.readlink('/proc/self/fd/%d' % direct)

@@ -12,9 +12,9 @@ tests=(python3 -B /source/scripts/tests/home-ops-disk-sync-container.py)
 # partition, and the tests can then open that one too.
 fitter=$(docker run --detach --rm "${options[@]}" -v "$TESTS_DIR/../..:/source:ro" -v /var/lib/drive "$image" \
   "${tests[@]}" fit-partitioned)
-read -r drive partition < <(docker logs --follow "$fitter")
+read -r drive partition file < <(docker logs --follow "$fitter")
 status=0
-docker run --rm "${options[@]}" --volumes-from "$fitter" --env "PARTITIONED=$drive $partition" \
+docker run --rm "${options[@]}" --volumes-from "$fitter" --env "PARTITIONED=$drive $partition $file" \
   --device-cgroup-rule "b $partition rm" "$image" "${tests[@]}" "$@" || status=$?
 docker stop "$fitter" >/dev/null
 exit "$status"

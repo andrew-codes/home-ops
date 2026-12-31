@@ -319,8 +319,10 @@ it does not end with `OK`, do not move `k8s-main`.
   drive it finds first, so the program opens the drive by its lasting identity and asks for that again once it has it.
 - No file system, LVM or RAID uses the drive or a partition of it. The kernel refuses the test otherwise, and refuses those
   the drive until the test ends.
-- No other program has the drive open to write. From then until the test ends, the kernel refuses every other program that
-  tries to open it to write.
+- The drive has no partition, since a partition is a second way to write on it.
+- Nothing else has the drive open. The program asks the kernel's own count for that, so a mapping of the drive or a loop
+  device on it stops the test too. From then until the test ends, the kernel refuses every other program that tries to open
+  the drive to write.
 - Each byte of the drive is a zero. Only the mark that a whole test of this same drive leaves can be there too.
 - Nothing wrote on the drive while the program read it. The kernel counts the writes on each drive.
 
@@ -329,8 +331,9 @@ then writes nothing. The program reads all 2 TB to know this, which takes about 
 
 [`pve:add-vm-drive`](../../apps/pve/README.md#a-drive-for-vm-disks) makes the same check before it gives the drive its
 storage, and also asks for the mark of a whole test. Right before Proxmox makes the storage, it has the kernel refuse all
-others again, and asks once more that this is the same drive and that nothing wrote on it since. Until Proxmox is done, only
-that command and what it starts can write on the drive.
+others again, and asks once more that this is the same drive and that nothing wrote on it since. A drive that was taken out
+and put back, or a node that restarted, stops it too, because the kernel then counts the writes from zero again. Until Proxmox
+is done, only that command and what it starts can write on the drive, and no other program of the same connection.
 
 These rules stop a program that knows nothing of the test. They do not stop an administrator who sets out to get around them.
 
