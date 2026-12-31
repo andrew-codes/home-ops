@@ -59,7 +59,8 @@ reach the machines today. While Infinitary runs on the MacBook Pro, it says so f
 so that Infinitary can be quit before the long part. In order, it:
 
 1. saves each key, with the machine's host key, in an item `<machine>-firstmate-ssh` in `home-ops`. Both
-   Proxmox nodes share `proxmox-firstmate-ssh`. It also saves `mac-mini-crew-signing` (the key the Mac
+   Proxmox nodes share `proxmox-firstmate-ssh`. The item of the storage check on `k8s-main` holds no host key,
+   since that machine's is saved once. It also saves `mac-mini-crew-signing` (the key the Mac
    mini already has), `pbs/ssh-host-key`, `andrew-mbp/public-key` and `firstmate-vm/ssh-host-key`, firstmate's
    own host key. It reads a Proxmox guest's host key through the guest agent or the node, not from the
    guest's address. 1Password's CLI cannot edit an SSH Key item, so an item is saved only once the machine's
@@ -600,7 +601,7 @@ is held and the filter loaded, and `qm listsnapshot 30400` on the node, in your 
 there are.
 
 - `deploy`, `probe` and `verify` hold the node's key and the guest's key, and check both machines' saved
-  host keys. `probe` also holds the key of `k8s-main`'s `storage-check` account, and checks its host key. That
+  host keys. `probe` also holds the key of `k8s-main`'s `storage-check` account, and checks that machine's host key. That
   key runs the [storage check](../../resources/windows-ci/README.md#network) and no other command, and gives no
   root or cluster access. The other jobs hold the node's key alone, and `router-mac` holds `k8s-ci`'s.
 - `deploy-reset` alone is given the GitHub App's private key. The launcher refuses any other entry that

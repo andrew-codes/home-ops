@@ -566,7 +566,7 @@ class WindowsCiJobs:
         public = {name: self.items["home-ops"][name]["public key"].rsplit(" ", 1)[0]
                   for name in ("proxmox-firstmate-ssh", "windows-ci-firstmate-ssh")}
         # HOO-1506: the probe alone also signs in on k8s-main, for the storage target's controls.
-        control = self.line("192.0.2.30", "k8s-main-storage-firstmate-ssh")
+        control = self.line("192.0.2.30", "k8s-main-firstmate-ssh")
         control_public = self.items["home-ops"]["k8s-main-storage-firstmate-ssh"]["public key"].rsplit(" ", 1)[0]
         for job in self.NODE_JOBS + self.GUEST_JOBS:
             with self.subTest(job=job):

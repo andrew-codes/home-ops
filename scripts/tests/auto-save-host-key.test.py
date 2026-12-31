@@ -176,6 +176,22 @@ class Saving(unittest.TestCase):
                                                     else ('pve-next', 'pve-node-2'))
                 self.assertEqual((bool(writes), ended, asked), (can, can, False))
 
+    # A second login of a machine is a row of its own, whose item keeps the host key it was made with.
+    def test_setting_up_every_login_of_a_rebuilt_guest_takes_the_key_the_rebuild_saved(self):
+        rows = [row for row in set_up.MACHINES if row['route'] == 'qm' and any(
+            row.get('address') == '{%s}' % place['address'] for place in PLACES.values())]
+        self.assertGreater(len(rows), len({row['address'] for row in rows}))
+        for row in rows:
+            item = f"{row['name']}-firstmate-ssh"
+            [place] = [place for place in PLACES.values() if row['address'] == '{%s}' % place['address']]
+            with self.subTest(row=row['name']), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(set_up.Machine, 'read_host_key', lambda _: NEW):
+                vault, writes = vault_with({**VALUES, place['hostKey']: NEW, f'{item}/public key': OLD,
+                                            f'{item}/host-key': OLD, f'{item}/address': 'saved'})
+                setup = set_up.Setup(vault, None)
+                setup.save_keys(set_up.Machine(row, setup))
+                self.assertEqual(writes, [])
+
     def test_a_vault_that_does_not_give_the_key_back_is_a_failure(self):
         vault, _ = vault_with({'k8s/ip': '192.0.2.13'})
         vault.set_text = lambda *_: None

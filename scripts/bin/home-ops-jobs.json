@@ -1174,7 +1174,8 @@
         },
         {
           "host": "op://home-ops/k8s/ip",
-          "hostKey": "op://home-ops/k8s-main-storage-firstmate-ssh/host-key"
+          "hostKey": "op://home-ops/k8s/ssh-host-key",
+          "olderHostKey": "op://home-ops/k8s-main-firstmate-ssh/host-key"
         }
       ],
       "identity": {

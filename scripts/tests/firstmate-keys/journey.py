@@ -383,7 +383,8 @@ def storage_login():
            held.splitlines() == [wanted], held)
     owners = read_command('k8s-main', f'stat -c %U {agent} {os.path.dirname(agent)}').split()
     expect('the account cannot change what its key runs', owners == ['root', 'root'], owners)
-    expect('its host key is saved', field(STORAGE_ITEM, 'host-key') == public_key('k8s-main', HOST_KEY))
+    expect("its host key is k8s-main's, which is saved once",
+           field(ITEMS['k8s-main'], 'host-key') == public_key('k8s-main', HOST_KEY) and field(STORAGE_ITEM, 'host-key') is None)
 
 
 def rehearse():

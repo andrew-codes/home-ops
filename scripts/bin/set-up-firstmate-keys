@@ -78,7 +78,7 @@ MACHINES = (
     # The Windows CI probe's login on k8s-main: an account of its own, whose key runs the storage
     # check and nothing else.
     {'name': 'k8s-main-storage', 'label': 'k8s-main storage check', 'route': 'qm', 'system': 'unix',
-     'accounts': ['storage-check'], 'vmid': 'from-address', 'prefix': '1', 'address': '{k8s/ip}',
+     'accounts': ['storage-check'], 'vmid': 'from-address', 'prefix': '1', 'address': '{k8s/ip}', 'deployed_as': 'k8s-main',
      'command': f'/usr/bin/python3 -I {STORAGE_AGENT}', 'prepare': 'storage-check.sh'},
     {'name': 'tailscale', 'label': 'Tailscale exit node', 'route': 'pct', 'system': 'unix', 'accounts': ['root'],
      'vmid': 'from-address', 'address': '{tailscale/ip}'},
@@ -818,8 +818,9 @@ class Setup:
 
     def deployed_as(self, machine, field):
         """The name in PLACES of the machine a host key field is about, or None for one whose deploy keeps its own."""
-        # The two nodes share one item, whose fields end in their names.
-        name = field[len('host-key-'):] if 'nodes' in machine.entry else machine.name
+        # The two nodes share one item, whose fields end in their names. A second login of a machine has an item of
+        # its own, but the host key is the machine's.
+        name = field[len('host-key-'):] if 'nodes' in machine.entry else machine.entry.get('deployed_as', machine.name)
         return name if name in PLACES else None
 
     def saved_host_key(self, machine, field):

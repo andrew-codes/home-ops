@@ -210,6 +210,20 @@ class ScopeTest(unittest.TestCase):
                         self.assertEqual(stop.stage == "FIELD_FORMAT", (own if named == "hostKey" else older) in malformed)
                     self.assertEqual(held, expected)
 
+    # A job that names another copy of a machine's key goes on refusing the machine after a rebuild has saved the new one.
+    def test_requested_a_job_reads_the_two_fields_a_deploy_reads(self):
+        jobs = json.loads((ROOT / "scripts/bin/home-ops-jobs.json").read_text())
+        places = {"op://home-ops/" + place["address"]: {name: "op://home-ops/" + field for name, field in place.items()}
+                  for place in json.loads((ROOT / "packages/ssh-public-keys/machines.json").read_text()).values()}
+        found = [(job, part) for job, entry in jobs.items() for part in module.file_parts(entry)
+                 if "hostKey" in part and part.get("host") in places]
+        self.assertTrue(found)
+        for job, part in found:
+            with self.subTest(job=job, host=part["host"]):
+                place = places[part["host"]]
+                self.assertEqual({name: part.get(name) for name in ("hostKey", "olderHostKey")},
+                                 {name: place.get(name) for name in ("hostKey", "olderHostKey")})
+
     # HOO-1105: each entry names "vault fields ... it may load": the job's op reads those and nothing else.
     def test_requested_job_op_answers_only_its_fields(self):
         held = "op://home-ops/pbs/password"
