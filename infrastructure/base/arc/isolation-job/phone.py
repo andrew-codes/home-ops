@@ -27,7 +27,8 @@ STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/ci-isola
 
 def unconfirmed(state):
     """The cleanup handles earlier runs left: each names a probe pod that may still exist.
-    The launcher runs one changing job at a time, so none of them belongs to a running check."""
+    The launcher runs one changing job at a time, so only the job's own process can read them with no run coming
+    between."""
     return sorted(state.glob('*/evidence/pod-cleanup.json'))
 
 
@@ -68,6 +69,16 @@ def main():
     with open(folder / 'job.log', 'wb') as log:
         os.dup2(log.fileno(), 1)
         os.dup2(log.fileno(), 2)
+    kept = unconfirmed(STATE)
+    for handle in kept:
+        try:
+            record = json.loads(handle.read_text())
+            pod = 'pod %s in namespace %s' % (record['name'], record['namespace'])
+        except (OSError, ValueError, KeyError, TypeError):
+            pod = 'which names no pod'
+        print('No check starts while this cleanup record is kept: %s, %s.' % (handle, pod), file=sys.stderr)
+    if kept:
+        return 1
     agentsock = os.environ['SSH_AUTH_SOCK']
     host = (os.environ['HOME_OPS_HOST_IDENTITY'], os.environ['HOME_OPS_HOST_KNOWN_HOSTS'])
     try:
@@ -76,10 +87,7 @@ def main():
                   for name, reference in FIELDS.items()}
         job.step('reading the CI kubeconfig')
         kubeconfig(job.ci_address(), agentsock, *host)
-        job.step('removing the probe pod an earlier run left')
-        for handle in unconfirmed(STATE):
-            job.runner.settle(job.KUBECTL, str(job.CI_CONFIG), handle)
-    except (job.Stop, job.runner.Unproven) as error:
+    except job.Stop as error:
         job.failure(str(error))
         return 1
     except Exception:

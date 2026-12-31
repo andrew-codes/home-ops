@@ -311,20 +311,25 @@ class Journey(unittest.TestCase):
         self.assertNotIn("evidence/isolation-result.txt", kept)
 
     # HOO-1198: "private evidence kept when pod cleanup is uncertain".
-    def test_requested_an_unconfirmed_cleanup_keeps_its_handle_and_stops_a_run_that_cannot_delete_the_pod(self):
+    def test_requested_an_unconfirmed_cleanup_keeps_its_handle_and_stops_the_next_run(self):
         (STATE / "delete-fails").touch()
         code, receipt = self.run_job()
         self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
-        handle = json.loads(self.kept()["evidence/pod-cleanup.json"])
-        self.assertRegex(handle.pop("name"), r"^ci-isolation-[0-9a-f]{16}$")
+        [record] = KEPT.glob("*/evidence/pod-cleanup.json")
+        handle = json.loads(record.read_text())
+        name = handle.pop("name")
+        self.assertRegex(name, r"^ci-isolation-[0-9a-f]{16}$")
         # Nothing in it names a file the run deletes.
         self.assertEqual(handle, {"namespace": "arc-runners"})
+        (STATE / "delete-fails").unlink()
+        first = set(KEPT.iterdir())
         code, receipt = self.run_job()
         self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
-        # It asked for that deletion and nothing more: not the router, k8s-main or another pod.
-        self.assertEqual(CALLS.read_text().split("\n")[:-1], ["ci-host kubeconfig", "kubectl config", "kubectl delete"])
-        self.assertEqual(self.accepted("main"), set())
-        self.assertEqual(len(list(KEPT.glob("*/evidence/pod-cleanup.json"))), 1)
+        # Nothing was asked of the router, the cluster or either machine.
+        self.assertEqual((CALLS.read_text(), self.accepted("main"), self.accepted("ci")), ("", set(), set()))
+        [second] = set(KEPT.iterdir()) - first
+        self.assertIn("%s, pod %s in namespace arc-runners." % (record, name), (second / "job.log").read_text())
+        self.assertTrue(record.exists())
 
     # HOO-1198: "with the smallest change": the check's strict host key rule holds for what the launcher hands it.
     def test_requested_a_machine_with_another_host_key_is_never_logged_in_to(self):

@@ -443,9 +443,8 @@ left out. Nx's cache of a run is kept in a folder that goes with it, and
 the copy of the task's output that Nx writes there is left empty.
 
 `ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. A lost connection or
-a killed job can leave that pod: its deadline stops it, but it stays until deleted. The next run first deletes it by
-the name the earlier run kept, and makes no new pod until it reads that the old one is gone. It keeps its
-results on firstmate, since a changing job returns only its receipt
+a killed job can leave that pod: its deadline stops it, but it stays until deleted. While the run's record of it is
+kept, the job starts no check. It keeps its results on firstmate, since a changing job returns only its receipt
 ([CI isolation job](../../infrastructure/base/arc/isolation-job/README.md)).
 
 No job deploys the backup server from a phone. The `pbs:deploy` entry is not marked for firstmate, and Andrew

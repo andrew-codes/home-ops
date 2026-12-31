@@ -162,70 +162,39 @@ class Checks(unittest.TestCase):
             observations = [(before, 'open'), (key, 'timeout'), (after, 'open')]
             self.assertEqual(module.verdict(observations, cap.sent, cap.reached, True), 'unproven')
 
-    def run_after(self, records, fail=None):
-        """Starts the phone job over earlier runs' cleanup handles, one folder per record, or none for a None. The
-        vault, the SSH login and the check itself are left out: what runs is the order between the handles and the
-        check, with the job's own deletion. Answers the exit code, whether the check started, the names deleted and
-        the handles still kept."""
+    # HOO-1198: "private evidence kept when pod cleanup is uncertain". The rule: no run goes past a kept cleanup record,
+    # so none deletes an earlier run's pod, and its log names the record and the pod. Every mix of up to three earlier
+    # runs, each with or without its record.
+    def test_no_run_starts_while_an_earlier_cleanup_is_unconfirmed(self):
         # A state folder of this test's own: the account's holds real cleanup handles.
         state = self.path / 'state'
-        phone = '''
-import pathlib, sys
-sys.path.insert(0, sys.argv[1])
-import phone
-phone.STATE = pathlib.Path(sys.argv[2])
-phone.kubeconfig = lambda *given: None
-phone.job.ci_address = lambda: 'unused'
-phone.job.invoke = lambda *given, **more: b'unused'
-phone.job.main = lambda *given: pathlib.Path(sys.argv[3]).touch() or 0
-sys.exit(phone.main())
-'''
-        names = ('HOME_OPS_CI_PIN_FILE', 'HOME_OPS_CONTROL_IDENTITY', 'HOME_OPS_CONTROL_KNOWN_HOSTS', 'HOME_OPS_HOST_IDENTITY', 'HOME_OPS_HOST_KNOWN_HOSTS')
-        shutil.rmtree(state, True)
-        checked, deleted, pod = self.path / 'checked', self.path / 'ci-deleted', self.path / 'ci-pod'
-        for left in (checked, deleted, pod):
-            left.unlink(missing_ok=True)
-        handles = []
-        for number, record in enumerate(records):
-            evidence = state / str(number) / 'evidence'
-            evidence.mkdir(parents=True)
-            if record is not None:
-                handles.append(evidence / 'pod-cleanup.json')
-                handles[-1].write_text(record)
-                pod.touch()
-        env = dict(self.env, **dict.fromkeys(names, 'unused'), **({'FAIL': fail} if fail else {}))
-        p = subprocess.run([sys.executable, '-B', '-c', phone, str(ROOT / 'infrastructure/base/arc/isolation-job'), str(state), str(checked)], env=env, capture_output=True, timeout=20)
-        return (p.returncode, checked.exists(), deleted.read_text().split() if deleted.exists() else [],
-                sum(handle.exists() for handle in handles))
-
-    # The rule: no check starts while a pod an earlier run made may still exist. Each kept handle's pod is deleted by
-    # name and read as gone first, and a handle goes only with its pod. Every mix of up to three earlier runs, each
-    # with or without its handle, with the deletion working, failing, or accepted while the pod stays.
-    def test_no_check_starts_until_every_earlier_pod_is_gone(self):
+        phone = 'import pathlib, sys; sys.path.insert(0, sys.argv[1]); import phone; ' \
+                'phone.STATE = pathlib.Path(sys.argv[2]); sys.exit(phone.main())'
         cases = [case for size in range(4) for case in itertools.product((False, True), repeat=size)]
         self.assertEqual(len(cases), 15)
-        for case, fail in itertools.product(cases, (None, 'cleanup', 'lingers')):
-            with self.subTest(case=case, fail=fail):
-                pods = ['ci-isolation-%016x' % number for number, held in enumerate(case) if held]
-                records = [json.dumps({'name': 'ci-isolation-%016x' % number, 'namespace': 'arc-runners'}) if held else None for number, held in enumerate(case)]
-                got = self.run_after(records, fail)
-                if pods and fail:
-                    self.assertEqual(got, (1, False, [], len(pods)))
+        for case in cases:
+            with self.subTest(case=case):
+                shutil.rmtree(state, True)
+                records = {}
+                for number, held in enumerate(case):
+                    evidence = state / str(number) / 'evidence'
+                    evidence.mkdir(parents=True)
+                    if held:
+                        record = json.dumps({'name': 'ci-isolation-%016x' % number, 'namespace': 'arc-runners'})
+                        records[evidence / 'pod-cleanup.json'] = record
+                        (evidence / 'pod-cleanup.json').write_text(record)
+                # With no op on PATH, a run that starts stops at its first field.
+                p = subprocess.run([sys.executable, '-B', '-c', phone, str(ROOT / 'infrastructure/base/arc/isolation-job'), str(state)], env=dict(self.env, PATH='/nowhere', HOME_OPS_HOST_IDENTITY='x', HOME_OPS_HOST_KNOWN_HOSTS='x'), capture_output=True, timeout=20)
+                self.assertEqual(p.returncode, 1)
+                [log] = state.glob('*/job.log')
+                said = log.read_text()
+                if records:
+                    self.assertEqual(said, ''.join(
+                        'No check starts while this cleanup record is kept: %s, pod ci-isolation-%016x in namespace arc-runners.\n'
+                        % (handle, int(handle.parts[-3])) for handle in records))
                 else:
-                    self.assertEqual(got, (0, True, pods, 0))
-
-    # The rule: a handle deletes nothing but the one kind of pod the job makes, in the namespace it makes it in.
-    def test_a_handle_the_job_did_not_write_deletes_nothing(self):
-        name = 'ci-isolation-0123456789abcdef'
-        def record(**changes):
-            return json.dumps(dict({'name': name, 'namespace': 'arc-runners'}, **changes))
-        wrong = [record(namespace='default'), record(namespace='flux-system'), record(name='control4-drivers-linux'),
-                 record(name='ci-isolation-0123456789ABCDEF'), record(name='ci-isolation-0123456789abcde'),
-                 record(name=name + ' other-pod'), record(name='--all'), record(name=None), record(name=[name]),
-                 record(selector='app'), json.dumps({'name': name}), json.dumps([name]), '{}', record()[:-5], '']
-        for text in wrong:
-            with self.subTest(record=text):
-                self.assertEqual(self.run_after([text]), (1, False, [], 1))
+                    self.assertIn('failed while loading the router fields', said)
+                self.assertEqual({handle: handle.read_text() for handle in state.glob('*/evidence/pod-cleanup.json')}, records)
 
     def test_phone_job_and_readonly_ssh_controls(self):
         p = self.run_case()
