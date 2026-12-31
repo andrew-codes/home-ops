@@ -227,13 +227,13 @@ An interrupted or unconfirmed edit needs reconciling even when the old version s
 
 Running it again after a run that saved the key is safe. Name the item's new version, checked as above. With a key in 1Password that is limited as above and matches `truenas/b2-key-trial-id`, it needs no admin key and only applies it. With one that has no such record it runs the trial first, which needs the admin key. The command revokes no old key.
 
-**Revoking the old keys.** Revoke `smith-simms-family-truenas` and `SmithSimmsBucket` only when all of these are true:
+**Revoking a replaced key.** The command leaves the old key working. Revoke a key only when all of these are true:
 
 - the job below shows the new key's ending on the NAS's `Backblaze B2` credential, and every cloud sync task, the license database's included, using that credential;
 - each of those tasks has succeeded since the switch: `truenas_task_state{type="cloudsync",state="SUCCESS"}` is present for it and its `truenas_task_last_run_timestamp_seconds` is after the switch. `truenas_task_failed` being 0 is not enough, since it is also 0 for a run that is pending, running or aborted;
-- the old key's ending appears nowhere in the job's output, and nothing the job does not read uses it. It reads the NAS, the backup server and three 1Password fields, not the whole account.
+- no task and no other place in the job's output uses the old key's ending, and nothing the job does not read uses it. It reads the NAS, the backup server and three 1Password fields, not the whole account.
 
-`smith-simms-family-truenas-next`, the key the switch replaces, is revoked only when all of the above is true for it too, and then only after its own yes from the captain. Leaving it is fine.
+The keys `smith-simms-family-truenas`, `smith-simms-family-truenas-next` and `SmithSimmsBucket` were deleted on 31 December 2026. The NAS still saves a cloud credential named `smith-simms-family-truenas` that holds the first of them. No task uses it.
 
 **Which key each place uses.** The reviewed job `truenas:b2-key-ids` ([`home-ops-b2-key-ids.py`](../../scripts/bin/home-ops-b2-key-ids.py)) prints the last four characters of the key ID of every B2 credential on the NAS, of the backup server's S3 endpoints and of `truenas/b2-key-id`, `velero/key-id` and `terraform-state/key-id`, and which credential each NAS task uses. Anything in those places that is not a key ID is shown as `not a Backblaze key ID`, and no key leaves the NAS or the backup server.
 
