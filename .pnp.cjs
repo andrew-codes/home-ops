@@ -3022,6 +3022,13 @@ const RAW_RUNTIME_STATE =
           ["@babel/runtime", "npm:7.29.15"]\
         ],\
         "linkType": "HARD"\
+      }],\
+      ["npm:7.29.20", {\
+        "packageLocation": "./.yarn/cache/@babel-runtime-npm-7.29.20-e31a282553-d9156a877b.zip/node_modules/@babel/runtime/",\
+        "packageDependencies": [\
+          ["@babel/runtime", "npm:7.29.20"]\
+        ],\
+        "linkType": "HARD"\
       }]\
     ]],\
     ["@babel/template", [\
@@ -4527,7 +4534,7 @@ const RAW_RUNTIME_STATE =
           ["jest-when", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:3.7.0"],\
           ["nx", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:24.1.1"],\
           ["redux", "npm:4.2.1"],\
-          ["redux-saga", "npm:1.3.0"],\
+          ["redux-saga", "npm:1.6.0"],\
           ["redux-saga-test-plan", "virtual:6f91e7b0bde71c6cb901ab70791e8fb603ca9d11b29a28717f53661d1ac75d552cf24389ad50b592d98ad4c71c07045310c0baa14b2e87b9ada5b45041f150b1#npm:4.0.6"],\
           ["ts-jest", "virtual:20ff1ee6d460bc472214d17cf0dbfd8e47709999cadc35cfcd9ec31857f0d87b67470e30028e3941501d0584989f441772b2ab14cd332863ce20e8d439b12cde#npm:29.4.15"],\
           ["typescript", "patch:typescript@npm%3A5.7.3#optional!builtin<compat/typescript>::version=5.7.3&hash=5786d5"]\
@@ -7590,6 +7597,19 @@ const RAW_RUNTIME_STATE =
           ["typescript-tuple", "npm:2.2.1"]\
         ],\
         "linkType": "HARD"\
+      }],\
+      ["npm:1.6.0", {\
+        "packageLocation": "./.yarn/cache/@redux-saga-core-npm-1.6.0-2d44413e21-4ea8562e56.zip/node_modules/@redux-saga/core/",\
+        "packageDependencies": [\
+          ["@babel/runtime", "npm:7.29.20"],\
+          ["@redux-saga/core", "npm:1.6.0"],\
+          ["@redux-saga/deferred", "npm:1.3.1"],\
+          ["@redux-saga/delay-p", "npm:1.3.1"],\
+          ["@redux-saga/is", "npm:1.2.1"],\
+          ["@redux-saga/symbols", "npm:1.2.1"],\
+          ["@redux-saga/types", "npm:1.4.1"]\
+        ],\
+        "linkType": "HARD"\
       }]\
     ]],\
     ["@redux-saga/deferred", [\
@@ -7597,6 +7617,13 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/@redux-saga-deferred-npm-1.2.1-ec57ca1b3b-d06af67b3d.zip/node_modules/@redux-saga/deferred/",\
         "packageDependencies": [\
           ["@redux-saga/deferred", "npm:1.2.1"]\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["npm:1.3.1", {\
+        "packageLocation": "./.yarn/cache/@redux-saga-deferred-npm-1.3.1-eb527e3def-c4bd6a09d3.zip/node_modules/@redux-saga/deferred/",\
+        "packageDependencies": [\
+          ["@redux-saga/deferred", "npm:1.3.1"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -7609,6 +7636,14 @@ const RAW_RUNTIME_STATE =
           ["@redux-saga/symbols", "npm:1.1.3"]\
         ],\
         "linkType": "HARD"\
+      }],\
+      ["npm:1.3.1", {\
+        "packageLocation": "./.yarn/cache/@redux-saga-delay-p-npm-1.3.1-dbb55c5fe2-07bb86a743.zip/node_modules/@redux-saga/delay-p/",\
+        "packageDependencies": [\
+          ["@redux-saga/delay-p", "npm:1.3.1"],\
+          ["@redux-saga/symbols", "npm:1.2.1"]\
+        ],\
+        "linkType": "HARD"\
       }]\
     ]],\
     ["@redux-saga/is", [\
@@ -7618,6 +7653,15 @@ const RAW_RUNTIME_STATE =
           ["@redux-saga/is", "npm:1.1.3"],\
           ["@redux-saga/symbols", "npm:1.1.3"],\
           ["@redux-saga/types", "npm:1.2.1"]\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["npm:1.2.1", {\
+        "packageLocation": "./.yarn/cache/@redux-saga-is-npm-1.2.1-668daef3fb-fe8cdf64f8.zip/node_modules/@redux-saga/is/",\
+        "packageDependencies": [\
+          ["@redux-saga/is", "npm:1.2.1"],\
+          ["@redux-saga/symbols", "npm:1.2.1"],\
+          ["@redux-saga/types", "npm:1.4.1"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -7643,6 +7687,13 @@ const RAW_RUNTIME_STATE =
         "packageLocation": "./.yarn/cache/@redux-saga-types-npm-1.2.1-e3cea8c4d4-521bda9f19.zip/node_modules/@redux-saga/types/",\
         "packageDependencies": [\
           ["@redux-saga/types", "npm:1.2.1"]\
+        ],\
+        "linkType": "HARD"\
+      }],\
+      ["npm:1.4.1", {\
+        "packageLocation": "./.yarn/cache/@redux-saga-types-npm-1.4.1-6ee9def49c-ac79133863.zip/node_modules/@redux-saga/types/",\
+        "packageDependencies": [\
+          ["@redux-saga/types", "npm:1.4.1"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -15938,11 +15989,12 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["redux-saga", [\
-      ["npm:1.3.0", {\
-        "packageLocation": "./.yarn/cache/redux-saga-npm-1.3.0-4fd21782e4-caa8bbc46f.zip/node_modules/redux-saga/",\
+      ["npm:1.6.0", {\
+        "packageLocation": "./.yarn/cache/redux-saga-npm-1.6.0-294352101a-d271a9d4a9.zip/node_modules/redux-saga/",\
         "packageDependencies": [\
-          ["@redux-saga/core", "npm:1.3.0"],\
-          ["redux-saga", "npm:1.3.0"]\
+          ["@babel/runtime", "npm:7.29.20"],\
+          ["@redux-saga/core", "npm:1.6.0"],\
+          ["redux-saga", "npm:1.6.0"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -15966,7 +16018,7 @@ const RAW_RUNTIME_STATE =
           ["fsm-iterator", "npm:1.1.0"],\
           ["lodash.isequal", "npm:4.5.0"],\
           ["lodash.ismatch", "npm:4.4.0"],\
-          ["redux-saga", "npm:1.3.0"],\
+          ["redux-saga", "npm:1.6.0"],\
           ["redux-saga-test-plan", "virtual:6f91e7b0bde71c6cb901ab70791e8fb603ca9d11b29a28717f53661d1ac75d552cf24389ad50b592d98ad4c71c07045310c0baa14b2e87b9ada5b45041f150b1#npm:4.0.6"]\
         ],\
         "packagePeers": [\
