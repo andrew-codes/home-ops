@@ -196,6 +196,7 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
     "prints neither its hosts nor what a quiet play says, when the play ends with %i",
     async (ending) => {
       const directory = mkdtempSync(join(tmpdir(), "run-playbook-"))
+      standInSsh(directory)
       writeFileSync(
         join(directory, "ansible-playbook"),
         `#!/bin/sh\necho "ok: [192.0.2.1]"\necho "connect to host 192.0.2.1 port 22" >&2\nexit ${ending}\n`,
@@ -207,8 +208,8 @@ case "$ENDING" in SIG*) exec sleep 60 ;; *) exit "$ENDING" ;; esac
           "-e",
           `require("esbuild-register/dist/node").register()
           require("./src/index.ts")
-            .runPlaybook("play.yml", ["192.0.2.1"], {}, undefined, {}, { quiet: true })
-            .then(() => process.exit(0), () => process.exit(1))`,
+            .runPlaybook("play.yml", [${JSON.stringify(machine)}], {}, undefined, {}, { quiet: true })
+            .then(() => process.exit(0), (error) => (console.error(error.message), process.exit(1)))`,
         ],
         {
           cwd: join(__dirname, ".."),

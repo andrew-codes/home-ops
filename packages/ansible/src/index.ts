@@ -234,8 +234,8 @@ type PlaybookOptions = {
   signal?: AbortSignal
   /**
    * Shows nothing the play or ssh prints, and keeps the hosts out of the log: for a run whose
-   * output must hold no address. A failure then says only the status. Not for a run with
-   * `signal` or `uninterruptible`.
+   * output must hold no address. A failure then says only the status, or which machine's host key
+   * did not pass. Not for a run with `signal` or `uninterruptible`.
    */
   quiet?: boolean
   /**
@@ -344,6 +344,7 @@ const runPlaybook = async (
         sshCommand: vars?.ansible_ssh_executable,
       },
       signal,
+      quiet,
       // One that cleans up has to be running before nx ends this process, a few seconds after a
       // Ctrl-C, and a machine that is off would hold the question longer than that. That holds for
       // a play on one machine: with several, the first could be changed before another is refused.

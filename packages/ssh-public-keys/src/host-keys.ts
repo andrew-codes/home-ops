@@ -79,7 +79,11 @@ const fingerprintOfHostKey = (hostKey: string): string =>
  * What a job of the reviewed list may trust is in the known_hosts file its launcher wrote, plain
  * `address type key` lines: the job may read no other field that holds a host key.
  */
-const jobHostKey = (file: string, address: string): string => {
+const jobHostKey = (
+  file: string,
+  machine: MachineName,
+  address: string,
+): string => {
   const keys = readFileSync(file, "utf8")
     .split("\n")
     .map((line) => line.trim().split(/\s+/))
@@ -87,7 +91,7 @@ const jobHostKey = (file: string, address: string): string => {
     .map((words) => words.slice(1).join(" "))
   if (keys.length !== 1) {
     throw new Error(
-      `This job was given ${keys.length} host keys for ${address}, not one. Nothing was sent to it.`,
+      `This job was given ${keys.length} host keys for ${machine}, not one. Nothing was sent to it.`,
     )
   }
   return keys[0]!
@@ -116,7 +120,7 @@ const savedHost = async (
     return {
       machine,
       address: at,
-      hostKey: parseHostKey(jobHostKey(jobFile, at)),
+      hostKey: parseHostKey(jobHostKey(jobFile, machine, at)),
     }
   }
   for (const name of [names.hostKey, names.olderHostKey]) {
@@ -330,13 +334,17 @@ class HostKeyRefused extends Error {
   }
 }
 
-const refusedLine = ({
-  machine,
-  address,
-  hostKey,
-  presented = "a key of another type",
-}: MachineHost & { presented?: string }): string =>
-  `  ${machine} (${address}): saved ${fingerprintOfHostKey(hostKey)}, presented ${presented}`
+const named = ({ machine, address }: MachineHost, quiet: boolean): string =>
+  quiet ? machine : `${machine} (${address})`
+
+const refusedLine = (
+  {
+    presented = "a key of another type",
+    ...host
+  }: MachineHost & { presented?: string },
+  quiet: boolean,
+): string =>
+  `  ${named(host, quiet)}: saved ${fingerprintOfHostKey(host.hostKey)}, presented ${presented}`
 
 /** What a stopped step says about the jump hosts it went through, if there are any. */
 const jumpLines = (behindAnother: ReadonlySet<string>): string[] =>
@@ -349,11 +357,12 @@ const jumpLines = (behindAnother: ReadonlySet<string>): string[] =>
 const refusal = (
   refused: ReadonlyArray<MachineHost & { presented?: string }>,
   behindAnother: ReadonlySet<string>,
+  quiet: boolean,
 ): HostKeyRefused =>
   new HostKeyRefused(
     [
       "ssh refused a host key, so this step signed in to none of its machines and sent nothing.",
-      ...refused.map(refusedLine),
+      ...refused.map((host) => refusedLine(host, quiet)),
       ...jumpLines(behindAnother),
       "When you know the machine was rebuilt, save its new key and run this again:",
       ...refused.map(({ machine }) => `  ${saveCommand(machine)}`),
@@ -373,13 +382,14 @@ const afterRefusal = 2_000
 const unanswered = (
   silent: ReadonlyArray<MachineHost & { said?: string }>,
   behindAnother: ReadonlySet<string>,
+  quiet: boolean,
 ): Error =>
   new Error(
     [
       `ssh got no answer within ${answerWaitSeconds} seconds from a machine this step needs, so it signed in to none of its machines and sent nothing.`,
       ...silent.map(
-        ({ machine, address, said = "no answer" }) =>
-          `  ${machine} (${address}): ${said}`,
+        ({ said = "no answer", ...host }) =>
+          `  ${named(host, quiet)}: ${quiet ? "no answer" : said}`,
       ),
       ...jumpLines(behindAnother),
       "Run this again when it answers.",
@@ -405,7 +415,8 @@ const refuseWrongKeys = async (
     route,
     signal,
     everyAnswer = false,
-  }: Pick<HostKeyCheck, "route" | "signal" | "everyAnswer"> = {},
+    quiet = false,
+  }: Pick<HostKeyCheck, "route" | "signal" | "everyAnswer" | "quiet"> = {},
 ): Promise<void> => {
   // Not the time of day, which a computer may correct while this waits.
   const deadline = performance.now() + answerWaitSeconds * 1000
@@ -458,8 +469,8 @@ const refuseWrongKeys = async (
   }
 
   await Promise.all(hosts.map(ask))
-  if (refused.length > 0) throw refusal(refused, behindAnother)
-  if (silent.length > 0) throw unanswered(silent, behindAnother)
+  if (refused.length > 0) throw refusal(refused, behindAnother, quiet)
+  if (silent.length > 0) throw unanswered(silent, behindAnother, quiet)
 }
 
 /** The known_hosts line that trusts this machine's key. It throws unless the machine has one address and one key. */
@@ -525,6 +536,8 @@ type HostKeyCheck = {
   skip?: boolean
   /** Stops for a host that stays silent even when it is the only one. */
   everyAnswer?: boolean
+  /** The error then names machines only: no address, and nothing ssh said, which can hold one. */
+  quiet?: boolean
 }
 
 /**
@@ -545,6 +558,7 @@ const withHostKeyPin = async <T>(
     signal,
     skip = false,
     everyAnswer = new Set(hosts.map(({ address }) => address)).size > 1,
+    quiet = false,
   }: HostKeyCheck = {},
 ): Promise<T> => {
   signal?.throwIfAborted()
@@ -566,6 +580,7 @@ const withHostKeyPin = async <T>(
         route,
         signal,
         everyAnswer,
+        quiet,
       })
     }
     return await use({

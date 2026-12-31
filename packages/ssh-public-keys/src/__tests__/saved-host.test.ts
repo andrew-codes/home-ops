@@ -141,7 +141,7 @@ describe("in a job of the reviewed list", () => {
     async (_how, lines, count) => {
       await given(lines)
       await expect(savedHost(vault(address), "pve-next")).rejects.toThrow(
-        `This job was given ${count} host keys for 192.0.2.5, not one. Nothing was sent to it.`,
+        `This job was given ${count} host keys for pve-next, not one. Nothing was sent to it.`,
       )
     },
   )

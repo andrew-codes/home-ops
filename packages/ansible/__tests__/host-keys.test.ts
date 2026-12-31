@@ -97,7 +97,7 @@ control_path = ${shared}/%%C
         stdio: "ignore",
       }),
     )
-  return { deploy, leaveConnectionsOpen, closeConnections }
+  return { playbook, deploy, leaveConnectionsOpen, closeConnections }
 }
 
 const withPlayground = (
@@ -415,6 +415,41 @@ needsAnsible(describe)("a playbook run against SSH servers", () => {
         expect(server.signIns()).toBeGreaterThanOrEqual(2)
       }),
     100_000,
+  )
+
+  // HOO-1506, "Print no address": a run that hides its hosts says which one was refused or silent by name.
+  test.each(["wrong", "silent"])(
+    "a quiet run with a %s machine names it without an address",
+    (state) =>
+      withPlayground(async (servers, { playbook }) => {
+        const right = await servers.serve("tailscale", "192.0.2.1")
+        const other = await servers.serve("pihole2", "192.0.2.2")
+        const saved = other.host
+        if (state === "wrong") await other.rebuild()
+        else {
+          await other.stop()
+          hurryTheWait()
+        }
+
+        const failure: Error = await runPlaybook(
+          playbook,
+          [right.host, saved],
+          { folder: servers.dir, secret: "" },
+          undefined,
+          undefined,
+          { quiet: true },
+        ).then(
+          () => new Error("the run went on"),
+          (error) => error,
+        )
+
+        expect(failure.message).toContain(
+          state === "wrong" ? "pihole2: saved SHA256:" : "pihole2: no answer",
+        )
+        expect(failure.message).not.toContain("192.0.2.")
+        expect([right.signIns(), other.signIns()]).toEqual([0, 0])
+      }),
+    60_000,
   )
 
   test(
