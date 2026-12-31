@@ -1,7 +1,7 @@
 # The isolation probe inside Windows, run as the jobs' user by probe.yml. It opens one TCP
 # connection to each target of HOO-711's probe (infrastructure/base/arc/probe.py) and
 # writes what happened. Addresses come from .probe-request.json in the working folder and
-# only states go back, so the result holds no address.
+# only states go back, with the request's run and list digest, so the result holds no address.
 $ErrorActionPreference = 'Stop'
 
 function Get-ConnectionState {
@@ -25,6 +25,8 @@ function Get-ConnectionState {
 
 $request = Get-Content -Raw -LiteralPath '.probe-request.json' | ConvertFrom-Json
 $result = @{
+  run       = $request.run
+  inventory = $request.inventory
   targets = @($request.targets | ForEach-Object { Get-ConnectionState $_.address $_.port })
   public  = Get-ConnectionState $request.public.address $request.public.port
   github  = Get-ConnectionState $request.github.address $request.github.port

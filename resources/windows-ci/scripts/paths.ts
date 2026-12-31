@@ -7,6 +7,22 @@ const probeScript = path.join(
   __dirname,
   "../../../infrastructure/base/arc/probe.py",
 )
+const storageControlScript = path.join(
+  __dirname,
+  "../../../infrastructure/base/arc/isolation-job/storage_control.py",
+)
+const storageVars = path.join(
+  __dirname,
+  "../../k8s/src/deployment/vars/storage-network.yml",
+)
 const terraformDataDir = path.join(__dirname, "..", ".terraform")
 
-export { deploymentDir, probeScript, provisionDir, resetDir, terraformDataDir }
+export {
+  deploymentDir,
+  probeScript,
+  provisionDir,
+  resetDir,
+  storageControlScript,
+  storageVars,
+  terraformDataDir,
+}

@@ -33,6 +33,8 @@ HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parent.parent
 VAULT = 'home-ops'
 MARKER = 'home-ops-firstmate:'
+# The one command the Windows CI probe's key runs on k8s-main, and where its file goes.
+STORAGE_AGENT = '/usr/local/lib/storage-check/agent.py'
 SIGNING_ITEM = 'mac-mini-crew-signing'
 PINNED = 'firstmate-pin'
 # No shared connection and no forwarding, and no long wait on a host that does not answer.
@@ -70,6 +72,11 @@ MACHINES = (
      'accounts': ['{mac-mini/username}'], 'address': '{mac-mini/ip}'},
     {'name': 'k8s-main', 'label': 'k8s-main', 'route': 'qm', 'system': 'unix', 'accounts': ['root', 'ubuntu'],
      'vmid': 'from-address', 'prefix': '1', 'address': '{k8s/ip}'},
+    # The Windows CI probe's login on k8s-main: an account of its own, whose key runs the storage
+    # check and nothing else.
+    {'name': 'k8s-main-storage', 'label': 'k8s-main storage check', 'route': 'qm', 'system': 'unix',
+     'accounts': ['storage-check'], 'vmid': 'from-address', 'prefix': '1', 'address': '{k8s/ip}',
+     'command': f'/usr/bin/python3 -I {STORAGE_AGENT}', 'prepare': 'storage-check.sh'},
     {'name': 'tailscale', 'label': 'Tailscale exit node', 'route': 'pct', 'system': 'unix', 'accounts': ['root'],
      'vmid': 'from-address', 'address': '{tailscale/ip}'},
     {'name': 'truenas', 'label': 'TrueNAS', 'route': 'ssh', 'system': 'truenas',
@@ -452,6 +459,32 @@ def assignments(system, values):
         return ''.join(f'{name} = {value!r}\n' for name, value in values.items())
     shape = "${} = '{}'\n" if system == 'windows' else "{}='{}'\n"
     return ''.join(shape.format(name, value) for name, value in values.items())
+
+
+def storage_agent():
+    """control_agent.py with the probe and the storage target in it: the server's own copy of both,
+    so that nothing a caller sends is run."""
+    arc = REPOSITORY / 'infrastructure/base/arc'
+    network = (REPOSITORY / 'resources/k8s/src/deployment/vars/storage-network.yml').read_text()
+    found = re.findall(r'^storage_nas_address: *([0-9.]+) *$', network, re.M)
+    if len(found) != 1:
+        raise Failed('storage-network.yml names no storage NAS address')
+    source = (arc / 'isolation-job/control_agent.py').read_text()
+    for marker, value in (('__FIXED_PROBE_BASE64__', base64.b64encode((arc / 'probe.py').read_bytes()).decode()),
+                          ('__FIXED_STORAGE_TARGET__', f'{ipaddress.IPv4Address(found[0])}:3260')):
+        if source.count(marker) != 1:
+            raise Failed(f'control_agent.py does not hold {marker} once')
+        source = source.replace(marker, value)
+    return source
+
+
+def login_line(name, entry, source, public):
+    """The authorized_keys line for a machine's key: good from firstmate's address alone, with no
+    terminal and no forwarding, and for an entry with a command, good for that command alone."""
+    options = f'restrict,from="{source}"'
+    if 'command' in entry:
+        options += f',command="{entry["command"]}"'
+    return f'{options} {public} {MARKER}{name}'
 
 
 class Write:
@@ -887,7 +920,7 @@ class Setup:
         if not public or not public.startswith('ssh-ed25519 ') or not self.ssh.readable(public):
             raise Failed(f'the vault item {machine.item} holds no readable ed25519 public key')
         marker = MARKER + machine.name
-        line = f'restrict,from="{source}" {public} {marker}'
+        line = login_line(machine.name, machine.entry, source, public)
         places = []
         for target in machine.targets:
             label = target.get('node', machine.label)
@@ -941,6 +974,15 @@ class Setup:
             own = key_data(self.vault.get(extra))
             if own and not self.ssh.readable(own):
                 raise Failed(f'{extra} holds no readable public key')
+        # What the key will run is on the machine before anything can sign in to run it.
+        if 'prepare' in machine.entry:
+            values = {'account': machine.accounts[0], 'target': STORAGE_AGENT,
+                      'agent': base64.b64encode(storage_agent().encode()).decode()}
+            script = assignments('unix', values) + (HERE / 'firstmate-keys' / machine.entry['prepare']).read_text()
+            for where, run_script in places:
+                status, output = run_script('unix', script)
+                if status or output.split()[-1:] != ['READY']:
+                    raise Failed(f'preparing {where} ended with status {status}: {guest_words(output.encode())}')
         # Everything that will be written is read first, so that any later failure can restore it.
         writes = []
         for where, run_script in places:

@@ -1,14 +1,19 @@
 import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
+import * as childProcess from "node:child_process"
 import { spawnSync } from "node:child_process"
+import dns from "node:dns/promises"
 import fs from "fs"
+import os from "os"
 import path from "path"
 import { parse } from "yaml"
 import deploy from "../deploy"
 import deployReset from "../deploy-reset"
 import destroy from "../destroy"
+import { resetDir } from "../paths"
 import probe from "../probe"
 import provision from "../provision"
 import refresh from "../refresh"
@@ -33,6 +38,7 @@ jest.mock("@ha/logger", () => ({
 const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b",
   "pve-node-2/host": "192.0.2.12",
+  "k8s/ip": "192.0.2.13",
   "pve-next/host": "192.0.2.11",
   "pve-next/password": "not-a-real-password",
   "windows-ci/product-key": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE",
@@ -618,26 +624,62 @@ describe("deploy-reset", () => {
 })
 
 describe("probe", () => {
+  let folder: string
+  let inventory: string
+  let failingControl: string | undefined
+  let requests: Record<string, string>[]
+  const nas: string = parse(
+    fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../k8s/src/deployment/vars/storage-network.yml",
+      ),
+      "utf8",
+    ),
+  ).storage_nas_address
+
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), "probe-test-"))
+    inventory = path.join(folder, "targets.json")
+    fs.writeFileSync(inventory, "{}")
+    failingControl = undefined
+    requests = []
+  })
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true }))
+
   // probe.py answers 2 for observations that still need the control after them.
-  const answers = (failing?: string, seen = ["timeout", "timeout"]) =>
+  const answers = (
+    failing?: string,
+    seen = ["timeout", "timeout"],
+    failedStatus = 1,
+  ) =>
     jest.mocked(spawnSync).mockImplementation(((
       _program: string,
       args: string[],
+      options: { input?: string },
     ) => {
+      // Stands in for storage_control.py, which signs in on k8s-main.
+      if (args[1].endsWith("storage_control.py")) {
+        const request = JSON.parse(String(options.input))
+        requests.push(request)
+        steps.push(`storage ${request.phase}`)
+        return request.phase === failingControl
+          ? { status: 1, stdout: "", stderr: "" }
+          : { status: 0, stdout: "{}\n", stderr: "" }
+      }
       const mode = args[1]
       steps.push(`probe.py ${mode}`)
-      // The record of what Windows saw, which a failed check writes too.
-      if (mode === "guest")
+      // The guest's record is what Windows saw, which a failed check writes too.
+      if (args.includes("--out"))
         fs.writeFileSync(
           args[args.indexOf("--out") + 1],
-          JSON.stringify({ targets: seen }),
+          JSON.stringify(mode === "guest" ? { targets: seen } : {}),
         )
-      const status = mode === failing ? 1 : mode === "guest" ? 2 : 0
+      const status = mode === failing ? failedStatus : mode === "guest" ? 2 : 0
       return { status, stdout: "{}\n", stderr: "" }
     }) as unknown as typeof spawnSync)
 
-  const run = () =>
-    probe(configurationApi(), undefined, { inventory: "/private/targets.json" })
+  const run = () => probe(configurationApi(), undefined, { inventory })
 
   it("checks from Windows between two controls, with the reset service held", async () => {
     answers()
@@ -647,12 +689,14 @@ describe("probe", () => {
     expect(steps).toEqual([
       "collection ansible.windows",
       "reset/hold.yml",
+      "storage control-before",
       "probe.py control-before",
       "reset/probe-node.yml",
       "start.yml",
       "probe.py guest-targets",
       "reset/probe.yml",
       "probe.py guest",
+      "storage control-after",
       "probe.py control-after",
       "probe.py verify",
       "reset/command.yml resume",
@@ -663,12 +707,49 @@ describe("probe", () => {
       .mock.calls.find(([playbook]) => named(playbook) === "start.yml")
     expect(start?.[2]).toMatchObject({ from_clean: true, wait_for_ssh: false })
     expectLimited("reset/probe.yml")
+    // HOO-1506, "Print no address": no play of the run shows its hosts or what Ansible says.
+    for (const call of jest.mocked(runPlaybook).mock.calls) {
+      expect([named(call[0], call[2]), call[5]]).toEqual([
+        expect.any(String),
+        { quiet: true },
+      ])
+    }
     // HOO-795: the list must "include the CI and node targets", at every step that reads it.
     // Through the environment: the node's address stays out of every command line.
-    for (const [, args, options] of jest.mocked(spawnSync).mock.calls) {
+    const probes = jest
+      .mocked(spawnSync)
+      .mock.calls.filter(([, args]) =>
+        (args as string[])[0].endsWith("probe.py"),
+      )
+    const runs = new Set<string | undefined>()
+    const lists = new Set<string>()
+    for (const [, args, options] of probes) {
       expect((args as string[]).join(" ")).not.toContain("192.0.2.12")
       expect(options?.env?.PROBE_REQUIRE).toBe("192.168.50.10:22 192.0.2.12:22")
+      expect(options?.env?.PROBE_STORAGE).toBe(`${nas}:3260`)
+      runs.add(options?.env?.PROBE_RUN)
+      lists.add(
+        (args as string[])[(args as string[]).indexOf("--inventory") + 1],
+      )
     }
+    // HOO-1506: the storage controls come from k8s-main, tied to this run and to one copy of
+    // the list, which no save during the run changes.
+    expect([...runs]).toEqual([expect.stringMatching(/.{32}/)])
+    expect([...lists]).toEqual([expect.not.stringContaining(folder)])
+    expect(requests).toEqual(
+      ["control-before", "control-after"].map((phase) =>
+        expect.objectContaining({
+          phase,
+          address: "192.0.2.13",
+          run: [...runs][0],
+          inventory: Buffer.from("{}").toString("base64"),
+        }),
+      ),
+    )
+    const verify = probes.at(-1)![1] as string[]
+    expect(verify).toEqual(
+      expect.arrayContaining(["--storage-before", "--storage-after"]),
+    )
   })
 
   it.each(["control-before", "guest", "control-after", "verify"])(
@@ -682,6 +763,202 @@ describe("probe", () => {
       expect(steps).not.toContain("reset/command.yml release")
     },
   )
+
+  // The node's reset service, already released: reset.py holds it and lets it go.
+  const releasedService = () => {
+    const actual = jest.requireActual<typeof childProcess>("node:child_process")
+    fs.writeFileSync(path.join(folder, "released"), "")
+    const starts = path.join(folder, "started")
+    fs.writeFileSync(
+      path.join(folder, "systemctl"),
+      `#!/bin/sh\n: >'${starts}'\n`,
+      { mode: 0o755 },
+    )
+    const config = path.join(folder, "config.json")
+    fs.writeFileSync(
+      config,
+      JSON.stringify({
+        state_dir: folder,
+        lock_file: path.join(folder, "lock"),
+      }),
+    )
+    jest
+      .mocked(runPlaybook)
+      .mockImplementation(async (playbook, _hosts, vars) => {
+        const step = named(playbook, vars)
+        steps.push(step)
+        const command = step === "reset/hold.yml" ? "hold" : vars?.reset_command
+        if (!command) return
+        const done = actual.spawnSync(
+          "python3",
+          ["-B", path.join(resetDir, "files/reset.py"), String(command)],
+          {
+            env: {
+              ...process.env,
+              PATH: `${folder}:${process.env.PATH}`,
+              WINDOWS_CI_RESET_CONFIG: config,
+            },
+          },
+        )
+        expect(done.status).toBe(0)
+      })
+    return {
+      // Whether reset.py asked systemd to start the service.
+      started: () => fs.existsSync(starts),
+    }
+  }
+
+  // The user's choice on a failed isolation check: "Stop jobs only when Windows reached
+  // something it should not". The first release still takes a probe that passes.
+  const provesNothing: [string, () => void][] = [
+    [
+      "the storage control-before fails",
+      () => {
+        answers()
+        failingControl = "control-before"
+      },
+    ],
+    [
+      "the storage control-after fails",
+      () => {
+        answers()
+        failingControl = "control-after"
+      },
+    ],
+    ["the list is refused", () => answers("control-before")],
+    ["Windows gives no result", () => answers("guest-targets")],
+    ["verify rejects a control", () => answers("verify", undefined, 3)],
+  ]
+
+  it.each(provesNothing)(
+    "leaves a released service running when %s",
+    async (_why, arrange) => {
+      const service = releasedService()
+      arrange()
+
+      await expect(run()).rejects.toThrow("Isolation is not proven")
+
+      expect(service.started()).toBe(true)
+      expect(steps).not.toContain("reset/command.yml release")
+    },
+  )
+
+  it.each(provesNothing)(
+    "keeps a service that no probe has released held when %s",
+    async (_why, arrange) => {
+      const service = releasedService()
+      fs.rmSync(path.join(folder, "released"))
+      arrange()
+
+      await expect(run()).rejects.toThrow("Isolation is not proven")
+
+      expect(service.started()).toBe(false)
+    },
+  )
+
+  it("keeps an earlier probe's isolation hold when this one proves nothing", async () => {
+    const service = releasedService()
+    fs.writeFileSync(path.join(folder, "reached"), "")
+    answers("guest-targets")
+
+    await expect(run()).rejects.toThrow("Isolation is not proven")
+
+    expect(service.started()).toBe(false)
+  })
+
+  it("leaves a released service running after a probe that passed", async () => {
+    const service = releasedService()
+    answers()
+
+    await run()
+
+    expect(service.started()).toBe(true)
+  })
+
+  // HOO-1506, "fail closed": a lost reply leaves it unknown whether the node took the hold.
+  it("claims no hold when the node does not confirm the isolation hold", async () => {
+    answers(undefined, ["open", "timeout"])
+    const written = path.join(
+      fs.mkdtempSync(path.join(os.tmpdir(), "receipt-")),
+      "notes",
+    )
+    process.env.HOME_OPS_NOTES = written
+    jest
+      .mocked(runPlaybook)
+      .mockImplementation(async (playbook, _hosts, vars) => {
+        if (vars?.reset_command === "keep") throw new Error("unreachable")
+        steps.push(named(playbook, vars))
+      })
+
+    await expect(run()).rejects.toThrow("unreachable")
+    delete process.env.HOME_OPS_NOTES
+
+    // A changing job returns only its receipt, so the launcher's own reader says what arrives.
+    const kept = jest
+      .requireActual<typeof childProcess>("node:child_process")
+      .execFileSync(
+        "python3",
+        [
+          "-B",
+          "-c",
+          "import runpy, sys; print(*runpy.run_path(sys.argv[1])['job_notes'](sys.argv[2], []), sep='\\n')",
+          path.resolve(
+            __dirname,
+            "../../../../scripts/bin/with-home-ops-secrets",
+          ),
+          written,
+        ],
+        { encoding: "utf8" },
+      )
+    fs.rmSync(path.dirname(written), { recursive: true })
+    expect(kept).toContain(
+      "The isolation hold on the node could not be confirmed",
+    )
+    expect(kept).toContain(
+      "Do not resume or deploy before you have checked the node",
+    )
+    expect(kept).not.toContain("stays held")
+    expect(steps).not.toContain("reset/command.yml resume")
+  })
+
+  // HOO-1506, "Print no address": Node's own lookup error names the host.
+  it("names no host when the Proxmox node's name does not resolve", async () => {
+    answers()
+    // As Node words it, without asking any resolver.
+    const lookup = jest
+      .spyOn(dns, "lookup")
+      .mockRejectedValue(new Error("getaddrinfo ENOTFOUND node-b.invalid"))
+
+    const failure = await probe(
+      configurationApi({ "pve-node-2/host": "node-b.invalid" }),
+      undefined,
+      { inventory },
+    ).catch((error: Error) => error)
+    lookup.mockRestore()
+
+    expect(String(failure)).toContain("does not resolve")
+    expect(String(failure)).not.toContain("node-b")
+    expect(steps).toEqual(["collection ansible.windows"])
+  })
+
+  it("fails when the two storage controls are over fifteen minutes apart", async () => {
+    answers()
+    let now = 0
+    const clock = jest.spyOn(performance, "now").mockImplementation(() => now)
+    const usual = jest.mocked(spawnSync).getMockImplementation()!
+    jest.mocked(spawnSync).mockImplementation(((
+      ...call: Parameters<typeof spawnSync>
+    ) => {
+      if ((call[1] as string[])[1] === "guest") now = 900_001
+      return usual(...call)
+    }) as typeof spawnSync)
+
+    await expect(run()).rejects.toThrow("more than 15 minutes")
+
+    expect(steps).not.toContain("probe.py verify")
+    expect(steps).not.toContain("reset/command.yml release")
+    clock.mockRestore()
+  })
 
   // A failed probe must still say which target Windows reached.
   it("goes on to verify, which names the targets, when Windows reached one", async () => {

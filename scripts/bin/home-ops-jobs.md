@@ -68,7 +68,9 @@ so that Infinitary can be quit before the long part. In order, it:
    `pihole2/ssh-host-key`. The command never replaces a saved `firstmate-vm/ssh-host-key`: after a rebuild of
    firstmate, delete that field and run the command again;
 2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
-   terminal and no forwarding. It reaches the Proxmox guests through their node. Old logins stay. A
+   terminal and no forwarding. The key in `k8s-main-storage-firstmate-ssh` also carries a `command=`: it is
+   for a `storage-check` account on `k8s-main` that the command makes, and runs one installed
+   [storage check](../../resources/windows-ci/README.md#network) alone. It reaches the Proxmox guests through their node. Old logins stay. A
    machine that refuses the line is left without a key, with what it had. The two Proxmox nodes share root's
    key file, so a refusal on either leaves both as they were, and neither gets a key while one is off or
    unverified: run the command again once both answer. The command names any account it could not
@@ -110,13 +112,15 @@ the machine. To take a machine away, follow the revocation steps below, not this
 
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host
 key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`,
-`k8s-main`, `tailscale`, `truenas`, `pihole2`, `gaming-pc` and `pbs`.
+`k8s-main`, `tailscale`, `truenas`, `pihole2`, `gaming-pc` and `pbs`. The storage check's key has none: it
+runs no `hostname`.
 
 ## Which machines have a firstmate key, and replacing them
 
-Eleven keys cover twelve machine targets. The two Proxmox nodes share one key, so each of them has its own read
+Twelve keys cover thirteen targets. The two Proxmox nodes share one key, so each of them has its own read
 job but one saved key. The other keys belong to the CI cluster, Windows CI, windows-dev, the Mac mini, k8s-main,
-the Tailscale exit node, TrueNAS, Pi-hole 2, the gaming PC and PBS. Pi-hole 1 keeps its own key. firstmate itself
+k8s-main's `storage-check` account, the Tailscale exit node, TrueNAS, Pi-hole 2, the gaming PC and PBS. Pi-hole 1
+keeps its own key. firstmate itself
 has none. The machine table at the top of `set-up-firstmate-keys` lists the accounts each target gets.
 
 To take a machine's key away, every step below is needed, and a step left out leaves a way back in:
@@ -148,7 +152,8 @@ To replace every key after a suspected leak:
    makes a new key for each deleted item and replaces the marked line on each machine it reaches.
 3. Run `yarn nx run resource-windows-ci:refresh`, so Windows CI's clean snapshot holds the new key.
 4. Run each machine's read job. A job that fails or is skipped is unverified: name the machine and leave it. Do not read a
-   failed login as proof that its old key still works or that it is gone.
+   failed login as proof that its old key still works or that it is gone. The storage check's key has no read job,
+   so it stays unverified until a `windows-ci:probe` run takes its storage controls.
 
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host key, and runs
 `hostname`. The job list above has all of them.
@@ -499,7 +504,8 @@ read-back that the nightly backup leaves VM `30400` out, then the product key. `
 through `pve-next`, so it stays there too, as do two steps after it:
 
 1. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`.
-2. [`set-up-firstmate-keys`](#firstmates-own-keys), so that `windows-ci-firstmate-ssh` holds the VM's key.
+2. [`set-up-firstmate-keys`](#firstmates-own-keys), so that `windows-ci-firstmate-ssh` holds the VM's key and
+   `k8s-main` has the probe's `storage-check` login.
    Run it before the first `deploy`: it skips the VM once a clean snapshot exists.
 3. [`build-probe-inventory`](build-probe-inventory) builds the probe's target list and saves it as
    `windows-ci/probe-inventory`. Run it from a clone of `main`, after step 2, because it reads the router as
@@ -512,26 +518,17 @@ through `pve-next`, so it stays there too, as do two steps after it:
 Then the jobs, in this order, each with
 `scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-new-receipt-path>` and:
 
-| Order | Arguments                                                       | Go on only with `OK` on the receipt, and                                                    |
-| ----- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 4     | `--job windows-ci:router-mac --output <path>`                   | one `ROUTER_MAC=` line in the output                                                        |
-| 5     | `--job windows-ci:deploy`                                       | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
-| 6     | `--job windows-ci:deploy-reset --input <MAC>`                   | a `NOTE=The reset service is installed` line                                                |
-| 7     | `--job windows-ci:filter-check --input <MAC> --output <path>`   | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
-| 8     | `--job k8s-main:iscsi-verify --input confirmed --output <path>` | `OK`, and `PASS` for TCP 3260 in the output. The storage cables must be in                  |
-| 9     | `--job windows-ci:probe`                                        | a `NOTE=The probe passed` line                                                              |
-| 10    | `--job k8s-main:iscsi-verify --input confirmed --output <path>` | `OK`, and `PASS` for TCP 3260 in the output                                                 |
-| 11    | `--job windows-ci:verify --output <path>`                       | `PASS` for every check in the output, and no `FAIL`                                         |
-| 12    | `--job windows-ci:reset-timing --output <path>`                 | a `total` line in the output                                                                |
+| Order | Arguments                                                     | Go on only with `OK` on the receipt, and                                                    |
+| ----- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| 4     | `--job windows-ci:router-mac --output <path>`                 | one `ROUTER_MAC=` line in the output                                                        |
+| 5     | `--job windows-ci:deploy`                                     | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
+| 6     | `--job windows-ci:deploy-reset --input <MAC>`                 | a `NOTE=The reset service is installed` line                                                |
+| 7     | `--job windows-ci:filter-check --input <MAC> --output <path>` | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
+| 8     | `--job windows-ci:probe`                                      | a `NOTE=The probe passed` line                                                              |
+| 9     | `--job windows-ci:verify --output <path>`                     | `PASS` for every check in the output, and no `FAIL`                                         |
+| 10    | `--job windows-ci:reset-timing --output <path>`               | a `total` line in the output                                                                |
 
 The session that runs the jobs reads the address from step 4's output and passes it as `<MAC>`; nobody types it.
-
-Steps 8 and 10 are the probe's positive control for the storage network: each shows that the NAS's iSCSI port answers
-`k8s-main` over the storage path ([what it needs](#the-k8s-main-moves-reads)). Run one right before the probe and one right after it, and
-finish the second within 15 minutes of starting the first. Keep each run's receipt and output, and note when it
-started and ended: a receipt alone shows neither the address checked nor the time. Step 9 is held: the probe's own controls still ask for every listed
-target, the storage one too, from the computer it runs on, which has no way onto the storage network. Until that
-changes, it ends at its first control, before it starts Windows.
 
 Send no job to the runner until `probe` and `verify` pass. Anything short of the row above stops the run, a job
 that ended before it printed a `FAIL` too: do not run the job again, report it. That goes for a port 22 block on
@@ -545,7 +542,9 @@ is held and the filter loaded, and `qm listsnapshot 30400` on the node, in your 
 there are.
 
 - `deploy`, `probe` and `verify` hold the node's key and the guest's key, and check both machines' saved
-  host keys. The other jobs hold the node's key alone, and `router-mac` holds `k8s-ci`'s.
+  host keys. `probe` also holds the key of `k8s-main`'s `storage-check` account, and checks its host key. That
+  key runs the [storage check](../../resources/windows-ci/README.md#network) and no other command, and gives no
+  root or cluster access. The other jobs hold the node's key alone, and `router-mac` holds `k8s-ci`'s.
 - `deploy-reset` alone is given the GitHub App's private key. The launcher refuses any other entry that
   names it.
 - `deploy` runs with a watchdog: a session on the node asks every 15 seconds whether the VM runs and its

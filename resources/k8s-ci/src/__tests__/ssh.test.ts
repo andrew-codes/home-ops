@@ -1,6 +1,7 @@
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { holdPort } from "@ha/configure-jest/src/hold-port"
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
+import { once } from "node:events"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -66,7 +67,7 @@ const answers = (port: number): Promise<boolean> =>
           hosts: "all",
           gather_facts: false,
           vars_files: [path.join(__dirname, "..", "ssh.yml")],
-          tasks: [{ "ansible.builtin.raw": "true" }],
+          tasks: [{ "ansible.builtin.raw": "{{ command }}" }],
         },
       ]),
     )
@@ -77,18 +78,51 @@ const answers = (port: number): Promise<boolean> =>
     fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  const play = (knownHosts: string) =>
+  // HOO-1506: a job's agent holds the other machines' keys, so no machine gets it.
+  it("forwards no agent, also where the caller's ssh settings forward one", async () => {
+    const socket = path.join(dir, "agent.sock")
+    const agent = spawn("ssh-agent", ["-D", "-a", socket], {
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+    try {
+      await once(agent.stdout!, "data")
+      const settings = path.join(dir, "forwarding")
+      fs.writeFileSync(
+        settings,
+        `ForwardAgent yes\nIdentityAgent "${socket}"\n`,
+      )
+      const knownHosts = path.join(dir, "forwarding_known_hosts")
+      fs.writeFileSync(knownHosts, `[127.0.0.1]:${port} ${publicKey("host")}\n`)
+
+      const done = play(
+        knownHosts,
+        `-F "${settings}"`,
+        'echo "agent=${SSH_AUTH_SOCK:-none}"',
+      )
+
+      expect(done.stdout).toContain("agent=none")
+    } finally {
+      agent.kill()
+    }
+  }, 60_000)
+
+  const play = (
+    knownHosts: string,
+    client = "-F /dev/null -o IdentityAgent=none",
+    command = "true",
+  ) =>
     spawnSync(
       "ansible-playbook",
       [
-        ...["--inventory", "127.0.0.1,", path.join(dir, "play.yml")],
+        ...["--inventory", "127.0.0.1,", path.join(dir, "play.yml"), "-v"],
         "--extra-vars",
         JSON.stringify({
           known_hosts_file: knownHosts,
           ansible_port: port,
           ansible_ssh_private_key_file: path.join(dir, "operator"),
           // The settings of whoever runs the test: their ssh configuration and agent.
-          ansible_ssh_extra_args: "-F /dev/null -o IdentityAgent=none",
+          ansible_ssh_extra_args: client,
+          command,
         }),
       ],
       {

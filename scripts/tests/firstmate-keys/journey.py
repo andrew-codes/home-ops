@@ -367,6 +367,23 @@ def not_installed(machine):
     return not any(firstmate_lines(read(machine, path), machine) for _, path in ACCOUNTS[machine])
 
 
+# HOO-1506, the user's choice in review: the Windows CI probe's login on k8s-main is one of its own,
+# whose key runs one installed command.
+STORAGE_ITEM = 'k8s-main-storage-firstmate-ssh'
+
+
+def storage_login():
+    agent = '/usr/local/lib/storage-check/agent.py'
+    wanted = f"restrict,from=\"{address['firstmate']}\",command=\"/usr/bin/python3 -I {agent}\" " \
+             f"{field(STORAGE_ITEM, 'public key')} home-ops-firstmate:k8s-main-storage"
+    held = read('k8s-main', '/home/storage-check/.ssh/authorized_keys')
+    expect('the storage check account holds one line, restricted to its one command',
+           held.splitlines() == [wanted], held)
+    owners = read_command('k8s-main', f'stat -c %U {agent} {os.path.dirname(agent)}').split()
+    expect('the account cannot change what its key runs', owners == ['root', 'root'], owners)
+    expect('its host key is saved', field(STORAGE_ITEM, 'host-key') == public_key('k8s-main', HOST_KEY))
+
+
 def rehearse():
     guests = prepare()
     before = key_files()
@@ -388,6 +405,7 @@ def rehearse():
     for machine in reached:
         expect(f'{machine}: one restricted line per account', installed(machine),
                [read(machine, path) for _, path in ACCOUNTS[machine]])
+    storage_login()
     for machine, why in (('pihole2', 'off or unreachable'), ('k8s-ci', 'it is off'), ('windows-ci', 'snapshot clean-20261101'),
                          ('truenas', 'refused the restricted key'),
                          ('pve-node-2', 'installing for andrew on pve-node-2'), ('pve-next', 'refused the restricted key')):
@@ -404,8 +422,9 @@ def rehearse():
     # HOO-1426: 1Password's CLI edits no SSH Key item, so none is made for a machine that is off and whose host key a
     # later run would have to add.
     off = {ITEMS['pihole2'], ITEMS['k8s-ci']}
-    expect('nine SSH keys are saved, none for firstmate and none for a machine that is off',
-           sorted(i['title'] for i in keys) == sorted(set(ITEMS.values()) - off) and len(keys) == 9, titles)
+    expect('ten SSH keys are saved, none for firstmate and none for a machine that is off',
+           sorted(i['title'] for i in keys) == sorted(set(ITEMS.values()) - off | {STORAGE_ITEM}) and len(keys) == 10,
+           titles)
     expect('each key that can be read has its host key',
            field('proxmox-firstmate-ssh', 'host-key-pve-next') == public_key('pve-next', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('proxmox-firstmate-ssh', 'host-key-pve-node-2') == public_key('pve-node-2', '/etc/ssh/ssh_host_ed25519_key.pub')
