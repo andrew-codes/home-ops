@@ -458,15 +458,15 @@ through `pve-next`, so it stays there too, as do two steps after it:
 Then the jobs, in this order, each with
 `scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-new-receipt-path>` and:
 
-| Order | Arguments                                                       | Go on only with `OK` on the receipt, and                                                    |
-| ----- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 4     | `--job windows-ci:router-mac --output <path>`                   | one `ROUTER_MAC=` line in the output                                                        |
-| 5     | `--job windows-ci:deploy`                                       | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
-| 6     | `--job windows-ci:deploy-reset --input <MAC>`                   | a `NOTE=The reset service is installed` line                                                |
-| 7     | `--job windows-ci:filter-check --input <MAC> --output <path>`   | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
-| 8     | `--job windows-ci:probe`                                        | a `NOTE=The probe passed` line                                                              |
-| 9     | `--job windows-ci:verify --output <path>`                       | `PASS` for every check in the output, and no `FAIL`                                         |
-| 10    | `--job windows-ci:reset-timing --output <path>`                 | a `total` line in the output                                                                |
+| Order | Arguments                                                     | Go on only with `OK` on the receipt, and                                                    |
+| ----- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| 4     | `--job windows-ci:router-mac --output <path>`                 | one `ROUTER_MAC=` line in the output                                                        |
+| 5     | `--job windows-ci:deploy`                                     | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
+| 6     | `--job windows-ci:deploy-reset --input <MAC>`                 | a `NOTE=The reset service is installed` line                                                |
+| 7     | `--job windows-ci:filter-check --input <MAC> --output <path>` | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
+| 8     | `--job windows-ci:probe`                                      | a `NOTE=The probe passed` line                                                              |
+| 9     | `--job windows-ci:verify --output <path>`                     | `PASS` for every check in the output, and no `FAIL`                                         |
+| 10    | `--job windows-ci:reset-timing --output <path>`               | a `total` line in the output                                                                |
 
 The session that runs the jobs reads the address from step 4's output and passes it as `<MAC>`; nobody types it.
 
