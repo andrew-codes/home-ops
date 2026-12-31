@@ -8,7 +8,7 @@ import { run as runCi } from "../src/ci/run"
 import { APPLY_ENV, MACBOOK_ENV, NODE_PORT_ENV } from "../src/ci/settings"
 import { pinnedRouter } from "../src/pinnedRouter"
 
-type CiOptions = { mode?: string }
+type CiOptions = { mode?: string; out?: (line: string) => void }
 
 const MODES: Mode[] = ["probe", "plan", "apply", "verify"]
 
@@ -94,7 +94,7 @@ const run = async (
         sources,
         node,
         env: process.env,
-        out: (line) => console.log(line),
+        out: options.out ?? ((line) => console.log(line)),
         fingerprint: router.fingerprint,
       }),
   )

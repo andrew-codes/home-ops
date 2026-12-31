@@ -610,7 +610,7 @@ class WindowsCiJobs:
         for exit_code, expected in ((0, (0, "OK")), (1, (1, "JOB"))):
             with self.subTest(exit=exit_code):
                 self.reset(notes=written, exit=exit_code)
-                code, receipt = self.run_job("windows-ci:probe", platform="linux")
+                code, receipt = self.run_job("windows-ci:probe", *self.inputs("windows-ci:probe"), platform="linux")
                 self.assertEqual((code, receipt["STAGE"]), expected, receipt)
                 text = (FIXTURE / "out/receipt").read_text()
                 self.assertEqual([line for line in text.splitlines() if line.startswith("NOTE=")],

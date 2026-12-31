@@ -375,7 +375,7 @@ the next `deploy` puts the same signed build back.
 | `windows-ci:deploy`                          | yes              | yes          |                                                                                       | no         |
 | `windows-ci:deploy-reset`                    | yes              | yes          | the router's MAC address                                                              | no         |
 | `windows-ci:filter-check`                    | no               | yes          | the router's MAC address                                                              | yes        |
-| `windows-ci:probe`                           | yes              | yes          |                                                                                       | no         |
+| `windows-ci:probe`                           | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
 | `windows-ci:verify`                          | no               | yes          |                                                                                       | yes        |
 | `windows-ci:reset-timing`                    | no               | yes          |                                                                                       | yes        |
 | `mac-mini:deploy-repository`                 | yes              | yes          |                                                                                       | no         |
@@ -526,14 +526,16 @@ Then the jobs, in this order, each with
 
 | Order | Arguments                                                     | Go on only with `OK` on the receipt, and                                                    |
 | ----- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 3     | `--job unifi:ci-verify --input <addresses>`                   | the router's CI block rules read back. The probe does not read the router                   |
 | 4     | `--job windows-ci:router-mac --output <path>`                 | one `ROUTER_MAC=` line in the output                                                        |
 | 5     | `--job windows-ci:deploy`                                     | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
 | 6     | `--job windows-ci:deploy-reset --input <MAC>`                 | a `NOTE=The reset service is installed` line                                                |
 | 7     | `--job windows-ci:filter-check --input <MAC> --output <path>` | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
-| 8     | `--job windows-ci:probe`                                      | a `NOTE=The probe passed` line                                                              |
+| 8     | `--job windows-ci:probe --input <addresses>`                  | a `NOTE=The probe passed` line                                                              |
 | 9     | `--job windows-ci:verify --output <path>`                     | `PASS` for every check in the output, and no `FAIL`                                         |
 | 10    | `--job windows-ci:reset-timing --output <path>`               | a `total` line in the output                                                                |
+
+`<addresses>` is what `unifi:ci-verify` takes. `probe` runs that check itself, before it holds, probes or
+releases anything.
 
 The session that runs the jobs reads the address from step 4's output and passes it as `<MAC>`; nobody types it.
 

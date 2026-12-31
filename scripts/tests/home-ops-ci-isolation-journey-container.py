@@ -292,6 +292,120 @@ class Journey(unittest.TestCase):
         self.assertNotRegex(said.replace(receipt["INPUT"], ""), r"(?:\d{1,3}\.){3}\d{1,3}")
         self.assertEqual({path.stat().st_mode & 0o077 for path in KEPT.rglob("*")}, {0})
 
+    # HOO-1198: "fails on any verdict but passed".
+    def test_requested_a_target_that_answers_the_ci_host_fails_the_run(self):
+        (STATE / "target-answers").touch()
+        code, receipt = self.run_job()
+        self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
+        kept = self.kept()
+        self.assertIn("CI host isolation failed: a target answered", kept["job.log"])
+        self.assertNotIn("evidence/isolation-result.txt", kept)
+
+    # HOO-1198: "private evidence kept when pod cleanup is uncertain".
+    def test_requested_an_unconfirmed_cleanup_keeps_its_handle_and_stops_the_next_run(self):
+        (STATE / "delete-fails").touch()
+        code, receipt = self.run_job()
+        self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
+        handle = json.loads(self.kept()["evidence/pod-cleanup.json"])
+        self.assertRegex(handle.pop("name"), r"^ci-isolation-[0-9a-f]{16}$")
+        # Nothing in it names a file the run deletes.
+        self.assertEqual(handle, {"namespace": "arc-runners"})
+        (STATE / "delete-fails").unlink()
+        code, receipt = self.run_job()
+        self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
+        # Nothing was asked of the router, the cluster or either machine.
+        self.assertEqual((CALLS.read_text(), self.accepted("main"), self.accepted("ci")), ("", set(), set()))
+        self.assertEqual(len(list(KEPT.iterdir())), 1)
+
+    # HOO-1198: "with the smallest change": the check's strict host key rule holds for what the launcher hands it.
+    def test_requested_a_machine_with_another_host_key_is_never_logged_in_to(self):
+        for name in ("ci", "main"):
+            with self.subTest(name):
+                self.setUp()
+                hosts = {machine: pair[1] for machine, pair in self.hosts.items()}
+                hosts[name] = self.other
+                code, receipt = self.run_job(hosts=hosts)
+                self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
+                self.assertEqual(self.accepted(name), set())
+                self.assertNotIn("evidence/isolation-result.txt", self.kept())
+
+    def assert_no_pod_or_result(self, code, receipt):
+        self.assertEqual(code, 1)
+        self.assertNotEqual(receipt["STAGE"], "OK")
+        self.assertNotIn("kubectl create", CALLS.read_text())
+        self.assertNotIn("evidence/isolation-result.txt", self.kept())
+
+    # HOO-1198: "the check takes six fields on stdin while the launcher gives an empty one"; the fixed list added two.
+    def test_requested_a_run_without_one_of_its_fields_makes_no_pod(self):
+        for without in (("unifi", "ip"), ("unifi", "username"), ("unifi", "password"), ("k8s", "ip"),
+                        ("pve-node-2", "host"), ("pve-node-2", "hostname"),
+                        ("pve-next", "host"), ("truenas", "ip")):
+            with self.subTest(without):
+                self.setUp()
+                self.assert_no_pod_or_result(*self.run_job(without=without))
+
+    # HOO-1198: "the source address without the Mac-only ipconfig call". The router's answer stands in for a plan that
+    # proposes a change when the addresses are not the ones it admits, in any order.
+    def test_requested_a_wrong_source_list_makes_no_pod(self):
+        self.assert_no_pod_or_result(*self.run_job(sources="10.9.0.20,10.9.0.99"))
+        self.assertIn("router", CALLS.read_text())
+
+    # HOO-1198: "the approved CI kubeconfig".
+    def test_requested_a_kubeconfig_without_the_clusters_own_credentials_makes_no_pod(self):
+        program = "exec: {apiVersion: client.authentication.k8s.io/v1, command: /bin/false}"
+        for name, text in (
+                ("another server", K3S.replace("127.0.0.1", "10.0.0.1")),
+                ("a program for its credentials", K3S[:K3S.index("    client-certificate-data")] + "    " + program),
+                ("files for its credentials", K3S.replace("certificate-data: " + CERTIFICATE, "certificate: /etc/hosts")),
+                ("a second cluster", K3S.replace("contexts:", "- {name: two, cluster: {server: x}}\ncontexts:"))):
+            with self.subTest(name):
+                self.setUp()
+                (STATE / "k3s.yaml").write_text(text)
+                self.assert_no_pod_or_result(*self.run_job())
+                # Refused once the offline reader has shown it, before any kubectl works the cluster.
+                self.assertNotIn("kubectl patch", CALLS.read_text())
+
+    # HOO-1198: "the approved CI kubeconfig": approved for the CI cluster, not for what its machine's file asks of
+    # firstmate. Only the offline `config view` reads that file; a kubectl that works the cluster gets the rebuilt one.
+    def test_requested_what_the_ci_machines_file_adds_never_reaches_a_cluster_operation(self):
+        (STATE / "k3s.yaml").write_text(K3S.replace(
+            "    server:", "    proxy-url: http://10.0.0.1:80\n    server:").replace(
+            "    client-key-data:", "    exec: {apiVersion: client.authentication.k8s.io/v1, command: /bin/false}\n"
+            "    client-key: /etc/hosts\n    client-key-data:"))
+        code, receipt = self.run_job()
+        self.assertEqual((code, receipt["STAGE"]), (0, "OK"), self.kept().get("job.log"))
+
+    # HOO-1198: "Never print a secret": a launcher that is killed deletes nothing, and the run goes on without it.
+    def test_requested_a_killed_launcher_leaves_no_cluster_key_on_disk(self):
+        (STATE / "hold").touch()
+        command, env = self.command()
+        launcher = subprocess.Popen(command, cwd=harness.REPO, env=env)
+        self.addCleanup(launcher.wait)
+        self.addCleanup(launcher.kill)
+        self.wait_for((STATE / "held").exists)
+        launcher.kill()
+        launcher.wait()
+
+        def holding():
+            return [str(path) for folder in ("/tmp", "/var/tmp", "/root", "/run", "/dev/shm")
+                    for path in Path(folder).rglob("*")
+                    if path.is_file() and not path.is_symlink() and KEY.encode() in path.read_bytes()]
+
+        self.assertEqual(holding(), [])
+        (STATE / "hold").unlink()
+        # The run ends by itself, and with it the unit it ran in.
+        self.wait_for(lambda: subprocess.run(
+            ["systemctl", "--user", "is-active", "--quiet", "home-ops-changing-job.service"],
+            env={"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": "/run/user/0"}).returncode)
+        self.assertFalse((STATE / "pod").exists())
+        self.assertEqual(holding(), [])
+
+    def wait_for(self, reached):
+        deadline = time.monotonic() + 120
+        while not reached():
+            self.assertLess(time.monotonic(), deadline, "waited too long")
+            time.sleep(0.05)
+
 
 if __name__ == "__main__":
     unittest.main()

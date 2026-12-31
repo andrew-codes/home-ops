@@ -1,11 +1,19 @@
 # Phone-approved CI isolation job
 
 This check reads the router's CI block rules back, then runs the runner and host isolation checks against a short
-fixed list of home addresses. A pass says those rules read back as intended and no listed address answered from the
-runner or the CI machine. It claims nothing about devices off the list, forwarded ports or ports opened by UPnP.
+fixed list of home addresses, one TCP port each. A pass says those rules read back as intended and no listed port
+answered from the runner or the CI machine. It claims nothing about other ports or devices, forwarded ports or
+ports opened by UPnP.
 
-The list, built by [`../targets.py`](../targets.py): the router (`unifi/ip`, port 443), `pve-next`, `pve-node-2`,
-`k8s-main`, the NAS (`truenas/ip`) and the NAS on the storage network. It is the job `ci:network-isolation` of the [reviewed job list](../../../../scripts/bin/home-ops-jobs.md), which runs from firstmate after the run is approved on a phone. `--input` takes the addresses the CI network admits, the MacBook Pro's and then firstmate's, as `unifi:ci-verify` does. The check never changes `C4_RUNNER_LINUX`.
+The list, built by [`../targets.py`](../targets.py):
+
+- the router (`unifi/ip`), port 443;
+- `pve-next` and `pve-node-2`, port 22;
+- `k8s-main`, port 22, or 6443 when 22 is closed;
+- the NAS (`truenas/ip`), the first of ports 22, 443 and 80 that answers;
+- the NAS on the storage network, port 3260.
+
+It is the job `ci:network-isolation` of the [reviewed job list](../../../../scripts/bin/home-ops-jobs.md), which runs from firstmate after the run is approved on a phone. `--input` takes the addresses the CI network admits, the MacBook Pro's and then firstmate's, as `unifi:ci-verify` does. The check never changes `C4_RUNNER_LINUX`.
 
 The run needs, in `home-ops`, the router fields that `unifi:ci-verify` reads, with its certificate fingerprint, and firstmate's keys and host keys for `k8s-main` and the CI cluster (`k8s-main-firstmate-ssh` and `k8s-ci-firstmate-ssh`, which [`set-up-firstmate-keys`](../../../../scripts/bin/set-up-firstmate-keys) saves). The job succeeds only when every step ran and the verdict is passed. A target that answered and an unproven result both end with `STAGE=JOB`.
 
@@ -14,8 +22,9 @@ The run needs, in `home-ops`, the router fields that `unifi:ci-verify` reads, wi
 The job returns only its receipt. Each run keeps what the check said (`job.log`) and its records (`evidence/`) on firstmate, in a new private folder under `~/.local/state/home-ops/ci-isolation/`. A failed run's `job.log` names the step it stopped at, with the reason where that is fixed text. That line never quotes an address or a secret.
 
 The router session checks that the CI plan has nothing to change and that the CI rules verify, and reads nothing
-else. The job then builds the list. Every address on it must answer the computer running the job, or the run stops
-and names the target.
+else. The job then builds the list. Every address on it but the storage one must answer the computer running the
+job, or the run stops and names the target. That computer is not on the storage network, so only `k8s-main`'s
+controls show that the storage target answers.
 
 The job creates one temporary CI runner-template pod, transfers the private inventory through its standard input and removes the pod after the observation. It then uses the production node's SSH key for a control before, the CI host's key for the host probe, and the production node's key for a control after. The controls must reach every target, including the NAS storage port. The host must reach the public target. The existing verifier requires the same inventory and a 15-minute bracket. A missing control or a failed check is unproven.
 

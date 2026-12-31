@@ -115,7 +115,7 @@ over another guest's address. `deploy-reset` reads the VM's hardware address fro
 
 ## Network
 
-The CI network lets the VM reach the internet and nothing at home. It allows SSH in from the
+The CI network's router rules let the VM reach the internet and block it from home. They allow SSH in from the
 MacBook Pro and firstmate only ([`apps/unifi`](../../apps/unifi)).
 
 A few new connections close together stop the MacBook Pro reaching the VM for at least two minutes,
@@ -152,11 +152,13 @@ same one `ci:network-isolation` uses plus the last three rows:
 | The home gateway's tailnet address | `home-gateway/ip` | 443 or 80     |
 | `k8s-ci`                           | the repository    | 22            |
 
-Every target must answer the computer running `probe`, or no list is built and nothing is probed.
+One port is tried on each: where the table names several, the first that answers. Every target but the storage one
+must answer the computer running `probe`, or no list is built and nothing is probed.
 
-A passing probe shows only that these addresses did not answer from Windows. It says nothing about other devices,
-forwarded ports or ports opened by UPnP. Run the `unifi:ci-verify` job first: it reads the router's CI block rules
-back.
+`probe` first runs the `unifi:ci-verify` check, which reads the router's CI block rules back, so it needs
+`UNIFI_TLS_FINGERPRINT` and `CI_MACBOOK_IPS` as that check does. When the check does not pass, `probe` holds,
+probes and releases nothing. A passing probe shows that those rules read back and that these TCP ports did not
+answer from Windows. It says nothing about other ports or devices, forwarded ports or ports opened by UPnP.
 
 The storage network has no gateway, so the computer running `probe` cannot reach the storage target. For that
 target alone, both controls come from `k8s-main`, which is on the network. `probe` signs in there as
@@ -212,8 +214,7 @@ those machines' provision or deploy targets prerequisites. The steps below are s
 7. `OP_VAULT=home-ops yarn nx run resource-windows-ci:deploy-reset --routerMac=<MAC>`, where
    `<MAC>` is the router's hardware address on the CI network. On `k8s-ci`, run
    `ping -c1 192.168.50.1` and then `ip neigh show 192.168.50.1`.
-8. Run the `unifi:ci-verify` job, then the `windows-ci:probe` job while the reset service is held. If either
-   fails, fix the cause and run both again.
+8. Run the `windows-ci:probe` job while the reset service is held. If it fails, fix the cause and run it again.
 9. After the probe passes and starts the reset service, run
    `OP_VAULT=home-ops yarn nx run resource-windows-ci:verify`. Send no jobs until both checks pass.
 

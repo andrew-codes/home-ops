@@ -97,6 +97,11 @@ class FixedList(unittest.TestCase):
             with self.subTest(first=first, second=second):
                 with self.assertRaisesRegex(targets.Unproven, 'address of another target'):
                     self.build(True, {**VALUES, second: VALUES[first]})
+        # The storage target is on every list, so no named machine may take its address.
+        for name in WINDOWS:
+            with self.subTest(name=name, taken='storage'):
+                with self.assertRaisesRegex(targets.Unproven, 'address of another target'):
+                    self.build(True, {**VALUES, name: STORAGE['storage_nas_address']})
 
     def test_the_next_port_is_tried_when_the_first_is_closed(self):
         found = targets.build(VALUES, STORAGE, False, lambda address, port: (address, port) != ('192.0.2.30', 22))

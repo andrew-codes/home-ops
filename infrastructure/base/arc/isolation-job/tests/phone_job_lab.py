@@ -217,6 +217,7 @@ class Checks(unittest.TestCase):
             'router-incomplete': 'reading the router: The router verification step did not complete',
             'router-private': 'reading the router: The router gave no recognised reason',
             'router-shape': 'reading the router: Router output is invalid',
+            'router-number': 'reading the router: Router output is invalid',
             'discovery': 'building the target list: router: it does not answer from this computer, so its silence would prove nothing',
             'pod-wait': 'running the runner pod check: Runner probe pod did not become ready',
             'control-before': 'running the control check before the host check: An SSH observation is unproven',
@@ -225,7 +226,7 @@ class Checks(unittest.TestCase):
             'control-after': 'running the control check after the host check: An SSH observation is unproven',
         }
         next_step = {
-            'pin': 'ci get', 'router-unproven': 'ci get', 'router-incomplete': 'ci get', 'router-private': 'ci get', 'router-shape': 'ci get', 'host-shape': 'ssh-control-after', 'discovery': 'ci get',
+            'pin': 'ci get', 'router-unproven': 'ci get', 'router-incomplete': 'ci get', 'router-private': 'ci get', 'router-shape': 'ci get', 'router-number': 'ci get', 'host-shape': 'ssh-control-after', 'discovery': 'ci get',
             'template': 'ci create', 'pod-create': 'ci wait', 'lost-ack': 'ci wait',
             'pod-wait': 'ci attach', 'interrupt': 'ci attach', 'terminate': 'ci attach',
             'pod-attach': 'ssh-control-before', 'cleanup': 'ssh-control-before', 'interrupt-delete': 'ssh-control-before', 'control-before': 'ssh-host',

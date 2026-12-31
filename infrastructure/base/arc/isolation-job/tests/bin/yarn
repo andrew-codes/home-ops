@@ -18,4 +18,4 @@ if failure == 'router-private':
 if failure == 'router-shape':
     print(json.dumps([]))
     sys.exit(0)
-print(json.dumps({'verified': True}))
+print(json.dumps({'verified': 1 if failure == 'router-number' else True}))

@@ -54,6 +54,16 @@ test("reads the CI rules back without changing the controller", async () => {
   })
   expect(controller.state.writes).toHaveLength(writes)
 
+  // A plan with nothing to change is not the read-back: the verification can
+  // still refuse, here because the controller no longer lists the CI node, so
+  // its port cannot be judged.
+  const clients = controller.state.clients
+  controller.state.clients = []
+  await expect(checkSession(controller.session, config)).rejects.toThrow(
+    "Router verification did not pass",
+  )
+  controller.state.clients = clients
+
   // The log names the step that failed, never the address in the transport's
   // error.
   const unanswered = new UnifiSession(async () => {

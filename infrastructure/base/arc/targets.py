@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The short fixed list of home addresses a CI machine must not reach, built the same way for both probes.
 
-It proves only that these addresses did not answer. It says nothing about other devices, forwarded ports or
-ports opened by UPnP.
+It proves only that one TCP port of each address did not answer. It says nothing about other ports or devices,
+forwarded ports or ports opened by UPnP.
 
 Run as a program it reads one JSON object of the values on stdin, by their 1Password names, and writes the
 list to stdout. The list holds home addresses, so it is never printed to a log.
@@ -74,7 +74,8 @@ def build(values, storage, windows=False, answers=reachable):
     is on it, or there is no list."""
     home = (*HOME, *WINDOWS_ONLY) if windows else HOME
     wanted = [(ROUTER, 'router'), *((entry, 'home') for entry in home)]
-    targets, ranges, routers, seen = [], [], [], set()
+    targets, ranges, routers = [], [], []
+    seen = {storage['storage_nas_address']}
     for (label, name, ports), kind in wanted:
         address = address_of(label, values.get(name))
         # Two names for one machine would be one check counted as two.

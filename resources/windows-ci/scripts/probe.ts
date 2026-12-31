@@ -8,6 +8,7 @@ import { lookup } from "node:dns/promises"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import unifiCi from "../../../apps/unifi/scripts/ci"
 import { requireConfig } from "../../k8s-ci/scripts/config"
 import { network as ciMachine } from "../../k8s-ci/scripts/vm"
 import { withGuestSession } from "./guest-session"
@@ -56,22 +57,44 @@ const targetList = async (
   return built.stdout
 }
 
+/**
+ * `unifi:ci-verify`, before anything is held, probed or released: the fixed list
+ * says nothing about the router's own CI rules.
+ */
+const verifyRouter = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<void> => {
+  try {
+    // Its lines and errors can quote addresses, which this run never prints.
+    await unifiCi(configurationApi, undefined, {
+      mode: "verify",
+      out: () => undefined,
+    })
+  } catch {
+    note("The router's CI rules did not verify")
+    throw new Error(
+      "The router's CI rules did not verify, so nothing was probed. Run unifi:ci-verify to see why.",
+    )
+  }
+}
+
 // probe.py's CONTROL_WINDOW_SECONDS.
 const controlWindowMs = 900_000
 
 /**
- * Proves the VM reaches GitHub and nothing at home. HOO-711's probe runs inside Windows
+ * Shows that the VM reaches GitHub and none of a fixed list of home TCP ports. HOO-711's probe runs inside Windows
  * as the jobs' user, between two controls that reach every target: from this computer,
  * and from k8s-main for the storage target.
- * It shows only that the fixed list's addresses did not answer: it claims nothing about
- * other devices, forwarded ports or ports opened by UPnP. `unifi:ci-verify` is what reads
- * the router's CI block rules back.
+ * It passes only after `unifi:ci-verify` has, and then shows only that the fixed list's TCP
+ * ports did not answer: it claims nothing about other ports or devices, forwarded ports or
+ * ports opened by UPnP.
  * A passing probe releases the service, which rolls the VM back before a job.
  * A probe that proves nothing leaves any existing isolation hold in place.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
+  await verifyRouter(configurationApi)
   const { nodeName, nodeHost } = await loadNode(configurationApi)
   const controlHost = await requireConfig(configurationApi, "k8s/ip")
   const storage = storageTarget()

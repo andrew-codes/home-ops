@@ -103,7 +103,8 @@ def check_router(cfg, sources, router_pin):
         reason = value['unproven']
         known = isinstance(reason, str) and reason in ROUTER_REASONS
         raise Stop(reason if known else 'The router gave no recognised reason')
-    if value != {'verified': True}:
+    # `== {'verified': True}` would also take 1.
+    if not isinstance(value, dict) or list(value) != ['verified'] or value['verified'] is not True:
         raise Stop('Router output is invalid')
 
 def ci_address():
